@@ -141,7 +141,7 @@ first line is quoted and the KWP2000 service line, if any, follows after " — "
 (`durationMs` 14745). Cable in the VM, not in the car. Under policy version 4 (2026-11-22,
 `durationMs` 16545): 22 allowed, 21 runnable; the one change is `STATUS_PAIRING`, below.
 
-**Allowed by the policy** (all runnable under version 4 except `STATUS_PAIRING`: flagged for review and approved by the owner on 2026-11-23, it is not runnable since 0.10.0, because its telegram `31 FA` is not on the telegram list and the pin is removed from `reviewedJobs`):
+**Allowed by the policy** (all runnable under version 4 except `STATUS_PAIRING`: flagged for review and approved by the owner on 2026-11-23; since 0.10.0 its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches: do not run it. The owner removes its pin from `reviewedJobs` so the job policy refuses it first, with `job_needs_review`):
 
 | Job | Rule (review) | Description as returned | *(gloss)* |
 |---|---|---|---|
@@ -164,7 +164,7 @@ first line is quoted and the KWP2000 service line, if any, follows after " — "
 | `STATUS_KLEMMEN` | `allow.pattern` (review passed) | `read clamp status` | (already English) |
 | `STATUS_BORDNETZSPANNUNG` | `allow.pattern` (review passed) | `Bordnetzspannung in Volt` | on-board supply voltage in volts |
 | `STATUS_ENERGIESPARMODUS` | `allow.pattern` (review passed) | `read out status of energy saving mode` | (already English) |
-| `STATUS_PAIRING` | `allow.pattern` (**not runnable since 0.10.0**: its telegram `31 FA` is not on the telegram list, and the pin `NVE_65:STATUS_PAIRING@f62e5f225aaf`, approved 2026-11-23, is removed from `reviewedJobs`; flagged under version 4 because `schaltet`, in `freigeschaltet`, matches the screen) | `Gibt den Pairing-Status aus zwischen ECU und CAM` (more lines below) | gives the pairing status between the ECU and the camera |
+| `STATUS_PAIRING` | `allow.pattern` (**do not run it since 0.10.0**: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches; the owner removes the pin `NVE_65:STATUS_PAIRING@f62e5f225aaf`, approved 2026-11-23, from `reviewedJobs` so the job policy refuses it first (`job_needs_review`); flagged under version 4 because `schaltet`, in `freigeschaltet`, matches the screen) | `Gibt den Pairing-Status aus zwischen ECU und CAM` (more lines below) | gives the pairing status between the ECU and the camera |
 | `STATUS_NIVI` | `allow.pattern` (review passed) | `Liest den Status von NIVI` | reads the night-vision status |
 | `STATUS_FSC_LESEN` | `allow.pattern` (review passed) | `gibt den detaillierten Status des Freischaltcodes aus` | gives the detailed status of the enabling code (FSC) |
 
@@ -339,7 +339,7 @@ combine the full list (4) and the `STATUS` filter (6): `STATUS_RDL`, `STATUS_RDU
 
 | File | Job | Matched |
 |---|---|---|
-| `NVE_65` | `STATUS_PAIRING` | `schaltet` (in `freigeschaltet`); approved by the owner on 2026-11-23; not runnable since 0.10.0: its telegram `31 FA` is not on the telegram list, and the pin is removed from `reviewedJobs` |
+| `NVE_65` | `STATUS_PAIRING` | `schaltet` (in `freigeschaltet`); approved by the owner on 2026-11-23; do not run it since 0.10.0: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches; the owner removes the pin from `reviewedJobs` so the job policy refuses it first (`job_needs_review`) |
 | `CAS` | `STATUS_CC_DATEN_ARG`, `STATUS_FNDCOM_FUNKTION`, `STATUS_RDL`, `STATUS_RDU` | `start` |
 | `CAS` | `STATUS_ELV_HISTORY_AUS_BUFFER` | `write` |
 | `CAS` | `STATUS_MECHANISCHER_SCHLUESSELCODE`, `STATUS_THS_HANDSENDER1` | no description |
@@ -604,5 +604,6 @@ Described again: unchanged from the tables above. `KOMB60` `STATUS_KLEMMENSPANNU
 (hash `f62e5f225aaf`): no arguments, results `STAT_PAIRING_WERT` (int) and `STAT_PAIRING_TEXT`
 (`00: Pairing erfolgreich FE: Pairing nicht erfolgt`). The owner approved it on 2026-11-23
 (`NVE_65:STATUS_PAIRING@f62e5f225aaf` in the VM's `reviewedJobs`); `ediabas_describe` then
-showed it as runnable. Not yet run on the car. Since 0.10.0 it is not runnable: its telegram `31 FA`
-is off the telegram list and the pin is removed.
+showed it as runnable. Not yet run on the car. Since 0.10.0 its telegram `31 FA` is not on the
+telegram list, so the gate refuses it and the agent latches: do not run it. The owner removes
+the pin from `reviewedJobs` so the job policy refuses it first (`job_needs_review`).
