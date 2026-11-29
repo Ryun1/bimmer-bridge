@@ -58,6 +58,9 @@ turns it on.
    say it is closed. If it is WinKFP or NCS Expert, add that it must never be
    closed mid-flash or mid-coding: an interrupted flash can brick an ECU. `vm_*` tools are fine
    while a BMW tool runs (that is how watching mode in `bmw-standard-tools` works). Do not poll.
+   Any `WARNING` line about the telegram gate, the telegram check or a remote shell means no
+   read from the car until the user has dealt with it: tell them the line, and never work
+   around it.
 2. **Find the names before the ignition goes on.** Never guess an SGBD or job name, from memory
    or the web. `references/ecu-map.md` and `references/job-cookbook.md` hold what sessions on a 2005
    E61 recorded; on another car treat them as examples only, and even on an E61 anything not

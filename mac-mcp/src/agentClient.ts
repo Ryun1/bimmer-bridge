@@ -57,6 +57,18 @@ export const HealthSchema = z.object({
     // Both absent from an agent before the telegram check.
     interface: z.string().nullable().optional(),
     requireGate: z.boolean().nullable().optional(),
+    // null unless `interface` is a GATE: one: XGate.ini's mode now, and what the loaded gate last
+    // reported (all three null until a request went through it, or from an older gate DLL).
+    // Absent from an agent before it.
+    gate: z
+      .object({
+        iniMode: z.string(),
+        loadedMode: z.string().nullable(),
+        loadedRule: z.number().int().nullable(),
+        loadedList: z.string().nullable(),
+      })
+      .nullable()
+      .optional(),
   }),
   lastCableUseAt: z.string().nullable(),
   // Phase 2 additions; an older agent omits them.
@@ -103,6 +115,9 @@ export const HealthSchema = z.object({
     })
     .nullable()
     .optional(),
+  // The remote shells running in the VM (["sshd"]); null when the agent could not list the
+  // processes; absent from an agent before it.
+  remoteShells: z.array(z.string()).nullable().optional(),
 });
 export type Health = z.infer<typeof HealthSchema>;
 
