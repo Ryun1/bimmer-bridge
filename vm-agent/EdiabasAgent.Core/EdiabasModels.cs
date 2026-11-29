@@ -83,6 +83,11 @@ public sealed record DescribeJobResponse(
     IReadOnlyList<JobParameterInfo> Results,
     long DurationMs);
 
+/// <summary>A job in <see cref="FileDescribeListResponse"/>: as <see cref="DescribeJobEntry"/>, plus
+/// <c>Code</c>, the base64 of the job's code bytes when the request had <c>code=true</c>, else
+/// <c>null</c>.</summary>
+public sealed record FileDescribeJobEntry(string Name, string? Comment, JobVerdict Verdict, string? Code);
+
 /// <summary><c>/ediabas/describe-file</c> without <c>job</c> or <c>table</c>: the job list read
 /// from the SGBD file itself. Verdicts as <see cref="DescribeListResponse"/> gives them, with
 /// every description read. <c>File</c> is the file's name with its extension; <c>Info</c> its own
@@ -94,12 +99,12 @@ public sealed record FileDescribeListResponse(
     string Source,
     IReadOnlyDictionary<string, string> Info,
     int JobCount,
-    IReadOnlyList<DescribeJobEntry> Jobs,
+    IReadOnlyList<FileDescribeJobEntry> Jobs,
     IReadOnlyList<string> Tables,
     long DurationMs,
     string? CommentsCutOff = null);
 
-/// <summary><c>/ediabas/describe-file</c> with <c>job</c>.</summary>
+/// <summary><c>/ediabas/describe-file</c> with <c>job</c>. <c>Code</c> as in <see cref="FileDescribeJobEntry"/>.</summary>
 public sealed record FileDescribeJobResponse(
     string Ecu,
     string Variant,
@@ -111,7 +116,8 @@ public sealed record FileDescribeJobResponse(
     JobVerdict Verdict,
     IReadOnlyList<JobParameterInfo> Arguments,
     IReadOnlyList<JobParameterInfo> Results,
-    long DurationMs);
+    long DurationMs,
+    string? Code = null);
 
 /// <summary><c>/ediabas/describe-file</c> with <c>table</c>: the rows that match the filter (any
 /// cell, case-insensitive substring), at most <see cref="EdiabasService.MaxTableRows"/>.
