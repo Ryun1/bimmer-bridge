@@ -207,9 +207,9 @@
   {
    "concept": "010F",
    "frame": "82 57 F1 31 FA",
-   "allowed": true,
-   "reason": null,
-   "note": "exact: NVE_65 STATUS_PAIRING"
+   "allowed": false,
+   "reason": "service",
+   "note": "NVE_65 STATUS_PAIRING: a start-routine; off the list until the routine is known to only report (review 2026-11-29)"
   },
   {
    "concept": "010F",
