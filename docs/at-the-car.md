@@ -40,7 +40,10 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       `C:\EDIABAS\TRACE\XGate.log` should gain no `REFUSED` line. On 2026-11-29 the
       whole-car reads, six ECUs' fault and info memory and nine status jobs passed this way
       ([gate/README.md](../gate/README.md#desk-dry-run-with-a-whole-sessions-reads-2026-11-29-agent-070-at-a51f7d0-same-setup)).
-      A refusal there is cheap; at the car it ends the session.
+      A refusal there is cheap; at the car it ends the session. One kind can come from the
+      missing car itself: a `no_concept` refusal of a `B8 …` frame after a module did not
+      answer (its fallback; see the gate README). Note it, restart Windows in the VM, and
+      expect no fallback at the car from a module that answers.
 - [ ] For the session, set `"ediabasIdleReleaseSeconds": 90` in the VM's
       `C:\ProgramData\EdiabasBridge\config.json` (allowed 5 to 600, default 20), so EDIABAS is
       not unloaded and reloaded after every pause between reads. Unlike `reviewedJobs`, this

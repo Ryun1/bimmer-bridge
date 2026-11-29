@@ -236,8 +236,8 @@ Confirmed:
 - **The fallback went the other way this time.** `D_MOTOR`, `D_PGS` and `D_KBM` (group files)
   fell back after no answer under `010F`: 27 to `010D` returned `rc=0`, and their `B8 … 02 1A 80`
   frames were judged under `010D` and allowed. On 2026-11-25 (`ME9N62_2`, `N62_TUE2`, `GS19B`
-  by SGBD name) `XStd32.dll` rejected that switch with `rc=4` and the same frames were refused
-  (`no_concept`). So with no answer from a module, whether the fallback latches depends on
+  by SGBD name) `XStd32.dll` rejected the same switch with `rc=4`, and once the gate recorded a
+  concept only on `rc=0`, `ME9N62_2`'s `B812F1021A80` was refused (`no_concept`). So with no answer from a module, whether the fallback latches depends on
   `XStd32.dll`; at the car, a module that answers under `010F` takes no fallback. `D_MOTOR`
   also set concept `0110` and sent `8212F11A80` under it, allowed.
 
