@@ -66,25 +66,32 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.8.0, job policy version 5, telegram rule version 1, eleven MCP tools. The first session
+Version 0.9.0, job policy version 5, telegram rule version 1, eleven MCP tools. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
-### What changed in 0.8.0
+### What changed in 0.9.0
 
-Describing an SGBD without EDIABAS, after `ediabas_describe` `N62_TUE` latched the agent at the
-desk (2026-11-29). **Deploy the Mac server and the agent together** (`./release.sh`, the Update
-line, restart Claude). The policy and the telegram rule are unchanged.
+Four read-only follow-ups to 0.8.0. **Deploy the Mac server and the agent together**
+(`./release.sh`, the Update line, restart Claude): a 0.8.0 agent refuses the Mac's new `code`
+query parameter with `bad_request`, so a 0.9.0 Mac server cannot describe from the file until the
+agent is 0.9.0. The job policy, the telegram rule and the latch are unchanged.
 
-- **`ediabas_describe` reads the file by default** (`GET /ediabas/describe-file`; `fromFile: false` asks EDIABAS): the agent reads
-  the `.prg` itself. It does not load EDIABAS, send anything or need the cable or the car, and
-  gives the same verdicts (every description, argument, result and approval hash in the
-  recorded describe fixtures matched). It works while a BMW tool holds the cable. The latch and
-  the policy still apply. It also lists the file's tables, and `table` reads one (fault texts,
-  environment conditions with units). It cannot read a group file (`sgbd_unreadable`). New
-  errors: `sgbd_unreadable`, `table_not_found`.
-- [docs/sgbd/N62_TUE.md](docs/sgbd/N62_TUE.md): the DME's battery and power-management jobs and
-  fault `2DED`'s environment conditions, read from the file.
+- **`ediabas_describe` shows what each job's code sends.** The agent's `/ediabas/describe-file`
+  returns each job's code (`code=true`), and the Mac lists the services it sends and their kind
+  (read, write, control, define, session, other). Write, control, define and session services
+  get a `!` flag, whatever the verdict says. It is read from the job's code, decides nothing,
+  and a clean result is not a proof.
+- **`ediabas_describe` reads the `.prg` file by default.** `fromFile: false` asks EDIABAS (at the
+  car). A group file gets `sgbd_unreadable`, which says so. `namesOnly` applies only with
+  `fromFile: false`.
+- **`ediabas_read_faults` with `details: true`** runs `FS_LESEN_DETAIL` for each fault code (up
+  to 20 per call; the rest are named as not detailed) and shows the conditions under each fault.
+  It sends `F_CODE` as the decimal of `F_ORT_NR`, which is not yet confirmed at the car.
+- **Battery view** for the N62 DME's `STATUS_SYSTEMCHECK_PM_INFO_1`, `STATUS_SYSTEMCHECK_PM_INFO_2`
+  and `STATUS_IBS_MESSWERTE`: battery, registrations, mileage history, charge balance, charge
+  and temperature bands, closed-circuit current, sensors and error counters. It is built from the
+  SGBD's declared result names and has not yet been run at the car. `raw: true` is unchanged.
 
 Evals run 2026-11-23 against the Phase 6 fixtures: 03 passes; 01 and 06 fail with the skill because Claude takes names from the skill's references instead of `ediabas_list_ecus`/`ediabas_describe` (rubric vs skill: owner to decide). See [docs/history/evals-2026-11-23.md](docs/history/evals-2026-11-23.md).
 
