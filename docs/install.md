@@ -156,6 +156,41 @@ agent uses (nothing in it is called; skipped while a BMW tool or the running age
 loaded), the log-path refusals and a desktop capture. It sends no network traffic and does not
 use the cable, and writes the same report to `selftest.txt`.
 
+### 3a. The telegram check and the gate
+
+The agent checks every telegram EDIABAS sends ([api.md](api.md#telegram-check-agent)), and its
+`telegramCheck` defaults to `enforce`. It reads what was sent from EDIABAS's interface trace,
+so **until `IfhTrace` is 3, every EDIABAS request is refused** with
+`telegram_check_unavailable`. Both changes below are the owner's to make, by hand, in the VM.
+
+1. **The trace (required).** Back up `C:\EDIABAS\BIN\EDIABAS.INI`, then in its
+   `[Configuration]` section set `IfhTrace = 3`, and check that `TracePath` is a full path
+   (`C:\EDIABAS\TRACE` on a usual install). Leave it at 3 from then on. INPA, Tool32 and NCS
+   Expert write the same trace; that is harmless. Never restore an `EDIABAS.INI` from before
+   this change: the bridge would refuse everything again.
+2. **The gate (recommended).** The trace check proves what was sent after the fact; the gate,
+   `XGate32.dll`, stops a refused telegram before it reaches the cable. Build it on the Mac
+   with Zig 0.16.0 (`cd gate && zig build`), then follow
+   [gate/README.md "Install"](../gate/README.md#install-in-the-vm-the-owners-call): copy
+   `XGate32.dll` and `XGate.ini` into `C:\EDIABAS\BIN`, first in `Mode=log`, then `enforce`.
+   Then add to the VM's `C:\ProgramData\EdiabasBridge\config.json`:
+
+   ```json
+   "ediabasInterface": "GATE:OBD",
+   "requireGate": true
+   ```
+
+   and restart Windows in the VM (the agent reads these keys only at start-up). INPA, Tool32
+   and NCS Expert are not affected: they keep `STD:OBD`.
+3. **Check** with the cable in the VM (no car needed): `vm_health` shows
+   `EDIABAS interface: GATE:OBD (apiInitExt); only a GATE: interface is allowed.` and
+   `Telegram rule: … check: enforce.`, with no `LATCHED`; `ediabas_vehicle_status` reads
+   `UTILITY` and `TMODE`; and `C:\EDIABAS\TRACE\XGate.log` has a `LOAD … mode=enforce` line
+   and no `REFUSED` line.
+
+The release zip does not contain the gate, and Update does not touch it, `EDIABAS.INI` or the
+three keys above.
+
 ### 4. Register the MCP server
 
 Use a stable Node path, `/opt/homebrew/bin/node`, not a path inside an nvm version folder, so
@@ -257,6 +292,11 @@ After a code change, or to install a newer build:
    `SKILL.md` on its own: it replaces all the skill's files and drops its references.
 7. Check with `vm_health`: the Mac server's version and the agent's should both be the new
    one, with no version or policy-version warning.
+
+A change to the gate (`gate/` or `policy/telegrams.json`, which is compiled into it) is not
+part of Update: rebuild `XGate32.dll` and copy it over the old one by hand while `vm_health`
+says EDIABAS is not loaded, then restart Windows in the VM. Until then, the agent's
+telegram rule (`vm_health`) and the gate's can differ.
 
 ## Upgrading to 0.6.0
 
@@ -362,6 +402,10 @@ no longer needed and is ignored.)
 It leaves the sleep setting as the installer set it, and prints how to restore it
 (for example `powercfg /change standby-timeout-ac 30`).
 
+It also leaves what [step 3a](#3a-the-telegram-check-and-the-gate) changed by hand. To remove the
+gate, follow [gate/README.md "Install"](../gate/README.md#install-in-the-vm-the-owners-call)
+(Uninstall). Setting `IfhTrace` back is the owner's choice: nothing else needs it at 3.
+
 On the Mac:
 
 ```sh
@@ -457,6 +501,10 @@ hashes it prints are those of the files when it started.
 | `C:\ProgramData\EdiabasBridge\token.txt` | bearer token | read |
 | `C:\ProgramData\EdiabasBridge\logs\agent.log` | agent's own log | write |
 | `C:\ProgramData\EdiabasBridge\logs\audit.log` | one line per request | write |
+| `C:\EDIABAS\BIN\EDIABAS.INI` | EDIABAS's configuration; `IfhTrace = 3` is set by hand ([step 3a](#3a-the-telegram-check-and-the-gate)) | read |
+| `C:\EDIABAS\TRACE\IFH.trc` | EDIABAS's interface trace, which the telegram check reads | read |
+| `C:\EDIABAS\BIN\XGate32.dll`, `XGate.ini` | the gate and its mode, copied by hand ([step 3a](#3a-the-telegram-check-and-the-gate)) | loaded by EDIABAS in the agent's process; `XGate.ini` read |
+| `C:\EDIABAS\TRACE\XGate.log`, `XGate.log.1` | the gate's log, which the telegram check also reads | read |
 
 - Scheduled task name: `ediabas-bridge agent`. Triggers: at log-on, and every 5 minutes (a
   second copy exits at once, so this only matters after a crash).
@@ -501,6 +549,11 @@ codes are listed in [tools.md](tools.md#errors).
 | **ediabas_request_lost**: the job may have run | The connection broke or timed out after the request may have reached the agent. Such requests are never sent a second time | Call `vm_health`; ask again only if the result is still needed |
 | **ediabas_busy** | Another EDIABAS call from this Mac was still running after 120 s; this one was not sent | Wait for the other call's answer, then ask once more |
 | `vm_health` warns "The Mac server and the agent are different versions" | Claude is running a Mac server from before an update, or the agent in the VM was not updated | Restart Claude, or run the Update line ([Updating](#updating)) |
+| **telegram_check_unavailable** on every EDIABAS call, before anything is sent | `IfhTrace` in `EDIABAS.INI` is below 3 (a new install, or an `EDIABAS.INI` restored from a backup), its `TracePath` is not a full path, or the file cannot be read | The owner sets `IfhTrace = 3` ([step 3a](#3a-the-telegram-check-and-the-gate)); no restart is needed unless the message says one is |
+| **telegram_check_unavailable** after a request, then on every call (`gate_not_seen`, `no_trace`, `trace_rewritten`, …) | The check could not see what that request sent, so it latched | Stop using the `ediabas_*` tools; at the car, switch the ignition off. Find out why from `agent.log` in the VM, then restart Windows in the VM |
+| **telegram_not_allowed**, then on every call | EDIABAS sent, or the gate refused, a telegram the telegram rule does not allow; the agent and the gate latched. With the gate, EDIABAS itself reports only error 2 `ERRORCODE OUT OF RANGE` | By design. Do not retry or look for another job; at the car, switch the ignition off. Note the function, telegram and reason from the message (also in `agent.log` and `XGate.log`). The agent stays latched until Windows in the VM restarts; allowing that telegram is a reviewed change to `policy/telegrams.json`, never a quick fix |
+| **ediabas_error** 37 `IFH-0027: IFH NOT FOUND` on every call | `ediabasInterface` is `GATE:OBD` but `XGate32.dll` is not in `C:\EDIABAS\BIN` (so the bridge does not run ungated) | Copy the gate back ([step 3a](#3a-the-telegram-check-and-the-gate)), or, to run without it, remove `ediabasInterface` and `requireGate` and restart Windows in the VM |
+| **ediabas_unavailable**: "EDIABAS is not used: requireGate is set in the agent config, but ediabasInterface is …" | `requireGate` is `true` but `ediabasInterface` does not start with `GATE:` | Set `"ediabasInterface": "GATE:OBD"` ([step 3a](#3a-the-telegram-check-and-the-gate)) and restart Windows in the VM |
 | **job_not_allowed** | The job policy refused the job by name | By design. Do not look for another job or tool that does the same; writes are done by hand in INPA or NCS Expert |
 | **desktop_unavailable** (screenshots) | Windows is locked, showing a secure desktop (for example a UAC prompt), or nobody is logged in | Log in to or unlock Windows. The installer does not change the screen lock |
 | **window_minimized** | The window asked for is minimised; the agent never restores windows | Restore it in the VM, then ask again |
