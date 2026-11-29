@@ -290,38 +290,47 @@ public sealed class TelegramCheck
         string text;
         var rotated = false;
         long readFrom = start.Length;
+        var old = EdiabasIni.OldTraceFileFor(start.TraceFile);
         try
         {
             var now = _files.Length(start.TraceFile) ?? 0;
-            if (now < start.Length)
+            var earlier = "";
+            if (now < start.Length || !SameBytes(start.TraceFile, start.Length, start.Tail))
             {
-                // The file is shorter than before the request: EDIABAS started a new one.
+                // EDIABAS started the trace again during the request (at TraceSize, 2026-11-29: a
+                // 512 KB IFH.trc renamed to ifhold.trc between two lines of one SENDECUTEL). The
+                // request's first part is then at the end of ifhold.trc, after the same bytes
+                // IFH.trc ended with before the request. If it is not there, that part is lost.
+                var oldLength = _files.Length(old);
+                if (oldLength is not { } ol || ol < start.Length || ol - start.Length > MaxSegmentBytes || !SameBytes(old, start.Length, start.Tail))
+                {
+                    findings.Add(new TelegramFinding(CheckUnavailable, ReasonRewritten, null, null, null,
+                        $"{start.TraceFile} was replaced or rewritten during the request and its earlier part is not at the end of {old}, so what EDIABAS sent cannot all be found."));
+                    return Finish(start, findings, 0, null, null);
+                }
+
+                var first = ol > start.Length ? _files.Read(old, start.Length, (int)(ol - start.Length)) : [];
+                earlier = Win1252.Encoding.GetString(first);
+                if (earlier.Length > 0 && !earlier.EndsWith('\n'))
+                {
+                    earlier += "\r\n";
+                }
+
                 rotated = true;
                 readFrom = 0;
             }
 
-            if (!rotated && start.Tail.Length > 0)
-            {
-                var again = _files.Read(start.TraceFile, start.Length - start.Tail.Length, start.Tail.Length);
-                if (!again.AsSpan().SequenceEqual(start.Tail))
-                {
-                    findings.Add(new TelegramFinding(CheckUnavailable, ReasonRewritten, null, null, null,
-                        $"{start.TraceFile} was replaced or rewritten during the request (its bytes before the request's start changed), so what EDIABAS sent cannot be found in it."));
-                    return Finish(start, findings, 0, null, null);
-                }
-            }
-
             var added = now - readFrom;
-            if (added > MaxSegmentBytes)
+            if (added + earlier.Length > MaxSegmentBytes)
             {
                 findings.Add(new TelegramFinding(TelegramNotAllowed, ReasonTooLarge, null, null, null,
-                    $"the request added {added} bytes to {start.TraceFile}, more than the check reads ({MaxSegmentBytes})."));
+                    $"the request added {added + earlier.Length} bytes to {start.TraceFile}, more than the check reads ({MaxSegmentBytes})."));
                 return Finish(start, findings, 0, null, null);
             }
 
             var bytes = added > 0 ? _files.Read(start.TraceFile, readFrom, (int)added) : [];
             readFrom += bytes.Length;
-            text = Win1252.Encoding.GetString(bytes);
+            text = earlier + Win1252.Encoding.GetString(bytes);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -330,11 +339,11 @@ public sealed class TelegramCheck
             return Finish(start, findings, 0, null, null);
         }
 
-        var segment = IfhTrace.Parse(text, rotated ? null : start.Concept);
-        var note = rotated ? $" ({start.TraceFile} was replaced during the request, so the whole new file was read)" : "";
+        var segment = IfhTrace.Parse(text, start.Concept);
+        var note = rotated ? $" ({start.TraceFile} was started again during the request; its first part was read from {old})" : "";
         if (rotated)
         {
-            _log.Warn($"telegram check: {start.TraceFile} is shorter than before the request; reading the whole new file");
+            _log.Info($"telegram check: {start.TraceFile} was started again during the request; reading the end of {old}, then the new file");
         }
 
         if (ranJob && segment.TraceLines == 0)
