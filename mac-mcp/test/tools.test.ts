@@ -11,7 +11,7 @@ import { wrongService } from "../src/errors.js";
 import { PolicyGuard } from "../src/policy.js";
 import type { ExecFileFn } from "../src/vmAddress.js";
 import { AGENT_TOKEN, LOOPBACK_BRIDGE, healthBody, startFakeAgent, type FakeAgent } from "./fixtures.js";
-import { agentErr, jobResult, phase2Health, stubHandler, type Responder } from "./stubAgent.js";
+import { agentErr, jobResult, jobsResponder, phase2Health, stubHandler, type Responder } from "./stubAgent.js";
 
 let dir: string;
 let agent: FakeAgent;
@@ -107,7 +107,7 @@ describe("tool list", () => {
     }
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     expect(Object.keys(byName.ediabas_job!.inputSchema.properties ?? {}).sort()).toEqual(["args", "ecu", "job", "raw", "results", "timeoutSeconds"]);
-    expect(Object.keys(byName.ediabas_read_faults!.inputSchema.properties ?? {}).sort()).toEqual(["ecus", "includeInfoMemory"]);
+    expect(Object.keys(byName.ediabas_read_faults!.inputSchema.properties ?? {}).sort()).toEqual(["details", "ecus", "includeInfoMemory"]);
     expect(Object.keys(byName.ediabas_jobs!.inputSchema.properties ?? {}).sort()).toEqual(["jobs", "raw", "timeoutSeconds"]);
     expect(Object.keys(byName.ediabas_describe!.inputSchema.properties ?? {}).sort()).toEqual(["ecu", "filter", "fromFile", "job", "namesOnly", "table"]);
     expect(Object.keys(byName.vm_logs_read!.inputSchema.properties ?? {}).sort()).toEqual(["grep", "length", "offset", "path", "tailBytes"]);
@@ -1431,5 +1431,65 @@ describe("car session line", () => {
     expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).not.toMatch(/Car session/);
     // The stub's vehicle status has one voltage read from NVE_65: that is a read from the car.
     expect((await call("ediabas_vehicle_status")).text).toMatch(/Car session: 0 s/);
+  });
+});
+
+describe("ediabas_read_faults details", () => {
+  const bodies = () => toolRequests().map((r) => JSON.parse(r.body).items as Record<string, unknown>[]);
+
+  it("sends one FS_LESEN_DETAIL request for the codes found and prints each detail under its fault", async () => {
+    override("POST /ediabas/jobs", jobsResponder({ faults: { N62_TUE: [0x2ded, 0x2ef4], DME: [] } }));
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE", "DME"], details: true });
+    expect(r.isError).toBeFalsy();
+    const reqs = bodies();
+    expect(reqs).toHaveLength(2);
+    expect(reqs[1]).toEqual([
+      { ecu: "N62_TUE", job: "FS_LESEN_DETAIL", args: "11757" },
+      { ecu: "N62_TUE", job: "FS_LESEN_DETAIL", args: "12020" },
+    ]);
+    expect(r.text).toMatch(/1\. 0x2DED  Fault 11757\n(?:     [^\n]*\n)*     detail:\n(?:       [^\n]*\n)*       conditions: Verweildauer des Ruhestroms innerhalb 80-200mA = 45 min/);
+    expect(r.text).toContain("frequency: 4");
+    expect(r.text).toContain("F_CODE was sent as the decimal of the code (11757 for 0x2DED); if an SGBD wants it in hex, the detail says so as an error.");
+  });
+
+  it("sends no second request when FS_LESEN returned no faults", async () => {
+    override("POST /ediabas/jobs", jobsResponder({ faults: { DME: [] } }));
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["DME"], details: true });
+    expect(r.isError).toBeFalsy();
+    expect(bodies()).toHaveLength(1);
+    expect(r.text).not.toContain("F_CODE was sent");
+    expect(r.text).not.toContain("detail:");
+  });
+
+  it("details at most 20 codes and names the rest", async () => {
+    const codes = Array.from({ length: 21 }, (_, i) => 0x1000 + i);
+    override("POST /ediabas/jobs", jobsResponder({ faults: { N62_TUE: codes } }));
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(bodies()[1]).toHaveLength(20);
+    expect(r.text).toContain("Not detailed (over 20 in one call): 0x1014");
+  });
+
+  it("shows a detail error under its fault and keeps the summary row", async () => {
+    override("POST /ediabas/jobs", jobsResponder({ faults: { N62_TUE: [0x2ded] }, detailFails: [0x2ded] }));
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(r.text).toMatch(/1\. 0x2DED  Fault 11757\n(?:     [^\n]*\n)*     detail: error: /);
+  });
+
+  it("details a code once when FS_LESEN lists it twice", async () => {
+    override("POST /ediabas/jobs", jobsResponder({ faults: { N62_TUE: [0x2ded, 0x2ded] } }));
+    const { call } = await connect();
+    await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(bodies()[1]).toHaveLength(1);
+  });
+
+  it("without details sends today's requests and prints no detail", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["NVE_65"] });
+    expect(bodies()).toHaveLength(1);
+    expect(r.text).not.toContain("detail:");
   });
 });

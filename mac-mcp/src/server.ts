@@ -117,7 +117,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_describe: "Use filter, or job to describe one job.",
   ediabas_job: "Use results to ask for fewer result fields.",
   ediabas_jobs: "Use results on the items, or ask for fewer items.",
-  ediabas_read_faults: "Ask for fewer ECUs.",
+  ediabas_read_faults: "Ask for fewer ECUs, or without details.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
@@ -521,10 +521,12 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "Read the fault memory (FS_LESEN) of 1-20 ECUs, plus the info memory (IS_LESEN) with includeInfoMemory, and show " +
         "one fault table per ECU: code, text, present or stored, frequency, logged conditions, mileage in miles and km. " +
-        "An error for one ECU is shown in its place. Read-only: it cannot clear faults.",
+        "An error for one ECU is shown in its place. With details, it also runs FS_LESEN_DETAIL for each fault found (up to 20, one extra request) " +
+        "and shows each under its fault. Read-only: it cannot clear faults.",
       inputSchema: {
         ecus: z.array(Name).min(1).max(MAX_FAULT_ECUS).describe("ECU (SGBD or group) names, 1-20."),
         includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
+        details: z.boolean().optional().describe("Run FS_LESEN_DETAIL for each fault found (up to 20, one extra request; more reads from the car) and show it under the fault."),
       },
       annotations: { title: "Read fault memory", ...READ_ONLY },
     },
@@ -535,7 +537,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
-          return readFaults({ client, policy, onOk, beforeSend }, a.ecus, includeInfo);
+          return readFaults({ client, policy, onOk, beforeSend }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
       );

@@ -124,8 +124,36 @@ function isFaultSet(set: ResultSet): boolean {
   return findKey(set, "F_ORT_NR") !== undefined || findKey(set, "F_ORT_TEXT") !== undefined;
 }
 
+/** The F_ORT_NR of a fault set when it is a non-negative integer. */
+function faultCodeOf(set: ResultSet): number | undefined {
+  const key = findKey(set, "F_ORT_NR");
+  const v = key === undefined ? undefined : set[key];
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined;
+}
+
+/** The fault codes of an FS_LESEN item that ran with job status OKAY, in order, each once. */
+export function detailCodes(item: BatchItem | { error: string }): number[] {
+  if (!("ok" in item) || !item.ok || !item.result || item.result.jobStatus !== "OKAY") return [];
+  const codes: number[] = [];
+  for (const set of item.result.sets) {
+    const c = isFaultSet(set) ? faultCodeOf(set) : undefined;
+    if (c !== undefined && !codes.includes(c)) codes.push(c);
+  }
+  return codes;
+}
+
+/** The lines printed under a fault row for its FS_LESEN_DETAIL outcome. */
+function detailLines(outcome: BatchItem | { error: string }): string[] {
+  if (!("ok" in outcome)) return [`     detail: error: ${outcome.error}`];
+  if (!outcome.ok) return [`     detail: error: ${itemErrorText(outcome.error)}`];
+  if (!outcome.result) return ["     detail: no result returned"];
+  const set = outcome.result.sets.find(isFaultSet);
+  if (!set) return [`     detail: no fault set returned (${jobStatusText(outcome.result.jobStatus)})`];
+  return ["     detail:", ...faultRow(set, 1).slice(1).map((l) => `  ${l}`)];
+}
+
 /** One fault row. Mapped fields are consumed only when they are shown. */
-function faultRow(set: ResultSet, n: number): string[] {
+export function faultRow(set: ResultSet, n: number): string[] {
   const used = new Set<string>();
   const take = (name: string): { key: string; value: unknown } | undefined => {
     const key = findKey(set, name);
@@ -183,7 +211,7 @@ function faultRow(set: ResultSet, n: number): string[] {
 }
 
 /** The fault table for one job result (FS_LESEN or IS_LESEN). */
-export function formatFaultTable(result: JobResult, label: string): string[] {
+export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined): string[] {
   const sets = result.sets;
   const faults = sets.filter(isFaultSet);
   const status = result.jobStatus ? valueText(result.jobStatus, 60) : null;
@@ -199,6 +227,8 @@ export function formatFaultTable(result: JobResult, label: string): string[] {
   sets.forEach((set, i) => {
     if (isFaultSet(set)) {
       lines.push(...faultRow(set, ++n));
+      const code = faultCodeOf(set);
+      if (detailFor && code !== undefined) lines.push(...(detailFor(code) ?? []));
       return;
     }
     // A set without a fault location: show anything beyond its job status.
@@ -208,11 +238,18 @@ export function formatFaultTable(result: JobResult, label: string): string[] {
   return lines;
 }
 
+/** The most FS_LESEN_DETAIL items one ediabas_read_faults call sends (re-exported by faults.ts). */
+export const MAX_DETAILS = 20;
+
 export interface FaultReport {
   ecu: string;
   /** FS_LESEN item, or an error that stands in the ECU's place. */
   faults: BatchItem | { error: string };
   info?: BatchItem | { error: string } | undefined;
+  /** FS_LESEN_DETAIL outcomes by fault code (details: true). */
+  details?: { code: number; outcome: BatchItem | { error: string } }[] | undefined;
+  /** Fault codes over the detail cap. */
+  notDetailed?: number[] | undefined;
 }
 
 /** Did this item read (a job result came back)? */
@@ -224,9 +261,15 @@ function readOk(item: BatchItem | { error: string }): boolean {
  * `infoAfterFaults`: this is the info memory item, and the same ECU's fault memory read
  * succeeded (see below).
  */
-function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false): string[] {
+function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false, details?: FaultReport["details"]): string[] {
   if ("ok" in item) {
-    if (item.ok && item.result) return formatFaultTable(item.result, label);
+    if (item.ok && item.result) {
+      const detailFor = details && ((code: number) => {
+        const d = details.find((x) => x.code === code);
+        return d && detailLines(d.outcome);
+      });
+      return formatFaultTable(item.result, label, detailFor);
+    }
     // Not every module has an info memory; its SGBD then has no IS_LESEN, which EDIABAS reports as an
     // ordinary job error. The agent does not tell the two apart, so say what may be the case, but
     // only when FS_LESEN of the same ECU just read: then the ECU and cable demonstrably work and a
@@ -250,8 +293,13 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean):
     const variant = "ok" in r.faults && r.faults.result?.variant ? valueText(r.faults.result.variant, 64) : null;
     out.push("");
     out.push(`${cleanName(r.ecu)}${variant && variant !== r.ecu.toUpperCase() ? ` (variant ${variant})` : ""}`);
-    out.push(...itemSection(r.faults, "Fault memory", r.ecu));
+    out.push(...itemSection(r.faults, "Fault memory", r.ecu, false, r.details));
+    if (r.notDetailed?.length) out.push(`  Not detailed (over ${MAX_DETAILS} in one call): ${r.notDetailed.map(faultCode).join(", ")}`);
     if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults)));
+  }
+  if (reports.some((r) => r.details?.length)) {
+    const ex = reports.flatMap((r) => r.details ?? [])[0]!.code;
+    out.push("", `F_CODE was sent as the decimal of the code (${ex} for ${faultCode(ex)}); if an SGBD wants it in hex, the detail says so as an error.`);
   }
   return out.join("\n");
 }

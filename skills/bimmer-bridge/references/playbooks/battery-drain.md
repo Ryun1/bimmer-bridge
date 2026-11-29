@@ -55,8 +55,10 @@ On the E61, in this order (2026-11-23):
    is PGS by `IDENT_FUNKTIONAL`). What they mean for the drain is the user's call. Pass
    `results` to trim them.
 4. `ediabas_read_faults` on the modules the history and the functional read name.
-5. Fault detail (`FS_LESEN_DETAIL`) for a quiescent-current code such as `2DED`, once
-   `ediabas_describe` has shown it (`N62_TUE` only describes with the ignition on).
+5. Fault detail (`FS_LESEN_DETAIL`) for a quiescent-current code such as `2DED`: use
+   `ediabas_read_faults` with `details: true` on `N62_TUE`. The detail should hold the minutes the
+   closed-circuit current spent at 80-200 mA, 200-1000 mA and over 1000 mA, and the operating
+   time (values from `docs/sgbd/N62_TUE.md`, not yet run at the car; `F_CODE` is sent as 11757).
 6. If the history names PGS (0x27): `PGS_65_2` `FS_LESEN_DETAIL` for its fault, `IS_LESEN`,
    `STATUS_PGS_WUP` and `STATUS_TAGE_WUP` for each door handle. Described at the desk
    (2026-11-23), not yet run: see "Desk, 2026-11-23" in `../job-cookbook.md`.

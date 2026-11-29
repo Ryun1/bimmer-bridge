@@ -36,7 +36,7 @@ is a decision, not an obstacle. Report it.
 | `ediabas_list_ecus` | SGBD names (`prg`) and group names (`grp`) installed in the VM |
 | `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. By default the agent reads the `.prg` itself: no EDIABAS, no cable, nothing sent, same verdicts (`fromFile: false` asks EDIABAS: only at the car with the module answering, or for a group file); it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`); each job also shows what its code sends, and a `!` line means the code shows more than a read |
 | `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage |
-| `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call |
+| `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call; `details: true` also runs `FS_LESEN_DETAIL` for each fault found and prints it under the fault |
 | `ediabas_job`, `ediabas_jobs` | one allowed read-only job; or 1–20 of them in one call |
 
 Names are base names; the prefix differs between Claude Code and the desktop app. All eleven
@@ -98,7 +98,8 @@ turns it on.
    KL15 `E02E0000`; with no car connected, 2026-11-22: 0 and `00000000`; ignition off at the car
    is not recorded yet. `STAT_UBATT` and KL30 come from the cable, and only a voltage source
    shows the car's supply voltage), then the reads, batched: one `ediabas_read_faults` for all
-   the ECUs wanted (up to 20), and the status jobs in one `ediabas_jobs` call rather than one
+   the ECUs wanted (up to 20; `details: true` adds one request and up to 20 more reads from the
+   car, so use it only for the faults that matter), and the status jobs in one `ediabas_jobs` call rather than one
    `ediabas_job` each.
 6. **Report**, then say "ignition off" plainly, and remind the user to unplug the cable from
    the car's OBD port when they have finished (general knowledge: a connected interface can keep the

@@ -15,7 +15,7 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
 | `ediabas_vehicle_status` | — | `POST /ediabas/jobs` (one batch, built on the Mac) | ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any `voltageSources` configured on the Mac |
 | `ediabas_job` | `ecu`, `job`, `args?`, `results?`, `raw?`, `timeoutSeconds?` (1–60) | `POST /ediabas/job` | formatted result sets; the agent's JSON when `raw: true` |
 | `ediabas_jobs` | `jobs` (1–20 of `{ecu, job, args?, results?}`), `raw?`, `timeoutSeconds?` (1–60, for each job) | `POST /ediabas/jobs` | header "N of M ran.", then one block per job in request order; a failed job as `ECU JOB: [code] …` |
-| `ediabas_read_faults` | `ecus` (1–20 names), `includeInfoMemory?` | `POST /ediabas/jobs` | one fault table per ECU |
+| `ediabas_read_faults` | `ecus` (1–20 names), `includeInfoMemory?`, `details?` | `POST /ediabas/jobs` | one fault table per ECU; with `details`, each fault's `FS_LESEN_DETAIL` under it |
 
 ## Rules the server enforces
 - **Policy first.** `ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`
@@ -28,6 +28,10 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
   `includeInfoMemory`, 20 items per request at most (so at most two requests). Every item is
   policy-checked before anything is sent; if any ECU is refused, the whole call is refused and
   nothing is sent. `ediabas_jobs` works the same way: one refused job and nothing is sent.
+  With `details: true` it then sends one more request: `FS_LESEN_DETAIL` (`F_CODE` as the decimal
+  of `F_ORT_NR`) for each code an `FS_LESEN` that read `OKAY` returned, at most 20 in all (the rest
+  are listed as "not detailed"). The conditions, frequency and mileage print under the fault; a
+  failed detail prints its error there and the summary row stays.
 - Timeouts: 15 s; 75 s for `ediabas_*` calls.
 - EDIABAS calls (every `ediabas_*` tool) are sent to the agent one at a time, in the order they
   were made. The 75 s timeout starts when a call is sent, not while it waits. A call that waits

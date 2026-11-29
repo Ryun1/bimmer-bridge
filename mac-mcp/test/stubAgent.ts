@@ -75,6 +75,56 @@ export function faultSets(): Record<string, unknown>[] {
   ];
 }
 
+/** A FS_LESEN_DETAIL answer: one fault set for `code` with a closed-circuit-current condition. */
+export function detailSets(code: number): Record<string, unknown>[] {
+  return [
+    {
+      F_ORT_NR: code,
+      F_ORT_TEXT: `Synthetic detail ${code}`,
+      F_HFK: 4,
+      F_UW_KM: 160935,
+      F_UW1_TEXT: "Verweildauer des Ruhestroms innerhalb 80-200mA",
+      F_UW1_WERT: 45,
+      F_UW1_EINH: "min",
+      JOB_STATUS: "OKAY",
+    },
+    { JOB_STATUS: "OKAY" },
+  ];
+}
+
+/**
+ * The /ediabas/jobs responder. `faults` sets the F_ORT_NR codes FS_LESEN returns per ECU (default:
+ * the two synthetic faults); `detailFails` makes FS_LESEN_DETAIL for those codes an item error.
+ */
+export function jobsResponder(o: { faults?: Record<string, number[]>; detailFails?: number[] } = {}): Responder {
+  return (r) => {
+    const items = (r.body as { items: { ecu: string; job: string; args?: string }[] }).items;
+    return {
+      status: 200,
+      body: {
+        items: items.map((it) => {
+          const known = VEHICLE_READINGS[`${it.ecu} ${it.job}`];
+          if (known) return known;
+          const ok = (sets: Record<string, unknown>[]) => ({ ok: true, result: jobResult(it.ecu, it.job, sets), error: null });
+          if (it.job === "FS_LESEN") {
+            const codes = o.faults?.[it.ecu];
+            return ok(codes ? codes.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}`, JOB_STATUS: "OKAY" })) : faultSets());
+          }
+          if (it.job === "FS_LESEN_DETAIL") {
+            const code = Number(it.args);
+            if (o.detailFails?.includes(code)) {
+              return { ok: false, result: null, error: { code: "ediabas_error", message: "failed", details: { errorCode: 98, errorText: "SYS-0098: bad argument" } } };
+            }
+            return ok(detailSets(code));
+          }
+          return ok([{ JOB_STATUS: "OKAY" }]);
+        }),
+        durationMs: 1290,
+      },
+    };
+  };
+}
+
 export function ecuOf(body: unknown): string {
   return String((body as { ecu?: unknown }).ecu ?? "");
 }
@@ -231,23 +281,7 @@ export function defaultResponders(): Record<string, Responder> {
       const b = r.body as { ecu: string; job: string };
       return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "1234567", KM_STAND: 160935, JOB_STATUS: "OKAY" }]) };
     },
-    "POST /ediabas/jobs": (r) => {
-      const items = (r.body as { items: { ecu: string; job: string }[] }).items;
-      return {
-        status: 200,
-        body: {
-          items: items.map(
-            (it) =>
-              VEHICLE_READINGS[`${it.ecu} ${it.job}`] ?? {
-                ok: true,
-                result: jobResult(it.ecu, it.job, it.job === "FS_LESEN" ? faultSets() : [{ JOB_STATUS: "OKAY" }]),
-                error: null,
-              },
-          ),
-          durationMs: 1290,
-        },
-      };
-    },
+    "POST /ediabas/jobs": jobsResponder(),
   };
 }
 
