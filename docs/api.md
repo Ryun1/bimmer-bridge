@@ -149,7 +149,7 @@ Errors may carry structured details. `details` is `null` when there are none.
 | 409 | `window_minimized` | the window is minimised; the agent never restores it | `{ handle, title }` |
 | 502 | `cable_not_found` | EDIABAS could not initialise the interface: error 28, `IFH-0018: INITIALIZATION ERROR` | `{ errorCode: 28, errorText }` |
 | 502 | `ediabas_error` | EDIABAS reported an error for the job; or the job finished but its results could not be read (message "The job finished but its results could not be read.", with whatever EDIABAS reported in `details` and `resultsUnread: true` there) | `{ errorCode: 19, errorText: "IFH-0009: …" }`; plus `resultsUnread: true` only in the unread-results case |
-| 503 | `ediabas_unavailable` | `api32.dll` missing, an expected export missing, `apiInit` failed, or an earlier job did not stop after `apiBreak` (the agent must be restarted), or the agent's EDIABAS thread did not answer within `maxJobTimeoutSeconds` + 30 s (its watchdog restarts it if it stays stuck) | `{ reason }` |
+| 503 | `ediabas_unavailable` | `api32.dll` missing, an expected export missing, `apiInit` failed, or an earlier job did not stop after `apiBreak` (the agent must be restarted), or the agent's EDIABAS thread did not answer within `maxJobTimeoutSeconds` + 30 s (its watchdog restarts it if it stays stuck), or `requireGate` refused the request before EDIABAS was used (see "Interface" under "Telegram check (agent)"); that refusal does not latch | `{ reason }` |
 | 500 | `capture_failed` | the desktop was available but the copy failed or the screen size could not be read | `null` |
 | 503 | `desktop_unavailable` | only a locked screen, the secure desktop, or session 0 | `null` |
 | 503 | `capture_busy` | another capture is still running; nothing was captured. Try again | `null` |
@@ -184,7 +184,17 @@ caught by the conflict check before EDIABAS is called.
   and `message` says what was found.
 - `ediabas.interface`: the `ediabasInterface` the agent opens with `apiInitExt` (such as
   `"GATE:OBD"`), or `null` when it opens EDIABAS.INI's interface with `apiInit`.
-  `ediabas.requireGate`: whether EDIABAS requests are refused unless that is a `GATE:` interface.
+  `ediabas.requireGate`: whether EDIABAS requests are refused unless that is a `GATE:` interface,
+  `XGate.ini` is at enforce and the loaded `XGate32.dll` reports enforce with the agent's own
+  telegram list (see "Interface" under "Telegram check (agent)").
+  `ediabas.gate`: `null` unless `interface` is a `GATE:` one; else `{ "iniMode", "loadedMode",
+  "loadedRule", "loadedList" }`. `iniMode` is `"log"` or `"enforce"`: the mode `XGate.ini` beside
+  `api32.dll` sets now, read as the gate reads it (`enforce` when the file is missing, unreadable
+  or 4,096 bytes or more). The other three are what the loaded gate reported in the last `CHECK`
+  line the telegram check read in its log: its mode, the `version` of its telegram list (an
+  integer) and the first 12 hex digits of that list's SHA-256 (compare `telegramsSha256`); all
+  `null` until a request has gone through the gate since the agent started, or when that
+  `XGate32.dll` does not report them.
 - `capabilities`: array of strings, the endpoint groups this build has:
   `"ediabas"`, `"capture"`, `"logs"`.
 - `ediabas.loaded`: boolean, whether `api32.dll` is loaded right now (see "Idle release").
@@ -416,8 +426,9 @@ How the agent does it (`EdiabasAgent.Core/TelegramCheck.cs`, `IfhTrace.cs`, `Edi
   silently); and, for `telegram_check_unavailable`, a request that called `apiJob` but added no
   trace lines (`no_trace`), a trace that could not be read afterwards (`unreadable_trace`) or
   was rewritten (`trace_rewritten`), a job still running after `apiBreak`
-  (`job_not_stopped`: whatever it sends later is never in a checked part), or any other
-  failure of the check itself (`check_failed`). A
+  (`job_not_stopped`: whatever it sends later is never in a checked part), under `requireGate`
+  a gate that does not report enforce with the agent's telegram list (`gate_not_enforcing`, see
+  "Interface" below), or any other failure of the check itself (`check_failed`). A
   `telegram_check_unavailable` after a request latches as `telegram_not_allowed` does, because
   that request's telegrams went unchecked.
 - **The concept.** Each `SETECUCOMM` that ends `ERROR: NO ERROR` sets it from its first two
@@ -447,7 +458,20 @@ How the agent does it (`EdiabasAgent.Core/TelegramCheck.cs`, `IfhTrace.cs`, `Edi
   `apiInitExt(ifh, "", "", "")` instead of `apiInit`; it must be an interface and a unit such as
   `GATE:OBD` (`^[A-Za-z0-9_]{1,16}:[A-Za-z0-9_]{1,16}$`, else a config error). With
   `requireGate: true` every EDIABAS request except the Ecu listing is refused with
-  `ediabas_unavailable` unless the interface starts with `GATE:`.
+  `ediabas_unavailable` unless the interface starts with `GATE:`. With `requireGate` and a
+  `GATE:` interface, `XGate.ini` beside `api32.dll` is read before every request, as the gate
+  reads it; at `Mode=log` the request is refused before EDIABAS is loaded with
+  `ediabas_unavailable`: "EDIABAS is not used: requireGate is set in the agent config, but
+  XGate.ini beside api32.dll says Mode=log, so the telegram gate would forward every telegram.
+  Nothing was sent. The user sets Mode=enforce in XGate.ini; no restart is needed once EDIABAS
+  has been released." Neither refusal latches. After the request, the gate's log must also show,
+  for every `CHECK` line the gate wrote at `apiInit`, `mode=enforce`, `rule=v<n>` with the
+  agent's telegram list version and `list=` with the first 12 hex digits of its SHA-256; a
+  request the gate handled calls for with no `CHECK` line, a `CHECK` line without those fields
+  (an `XGate32.dll` from before they were added) or with other values is a
+  `telegram_check_unavailable` finding (`gate_not_enforcing`), which under `enforce` latches as
+  any other does. (An `XGate.ini` edited to `Mode=log` after EDIABAS loaded the gate is
+  caught here: the DLL reads `XGate.ini` once, on its first call after EDIABAS loads it.)
 
 ## EDIABAS endpoints
 Every one of these runs the conflict check first and returns `cable_in_use` if it fails,

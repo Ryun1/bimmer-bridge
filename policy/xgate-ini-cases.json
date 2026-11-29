@@ -1,0 +1,22 @@
+{
+ "comment": "Shared fixture: XGate.ini texts and the mode and log path the gate reads from each (gate/src/ini.zig). The agent's GateLog reads the same texts, so requireGate and the gate's log check never disagree with the gate on Mode or LogPath. text null: no file (missing, unreadable, or 4,096 bytes or more); logPath null: the gate's default, C:\\EDIABAS\\TRACE\\XGate.log.",
+ "cases": [
+  { "name": "no file", "text": null, "mode": "enforce", "logPath": null },
+  { "name": "empty file", "text": "", "mode": "enforce", "logPath": null },
+  { "name": "no Mode key", "text": "LogPath=x", "mode": "enforce", "logPath": "x" },
+  { "name": "Mode=log", "text": "Mode=log", "mode": "log", "logPath": null },
+  { "name": "byte order mark, section header, spaces and case", "text": "\ufeff[XGate]\r\n mode = LOG \r\n", "mode": "log", "logPath": null },
+  { "name": "Mode=enforce", "text": "Mode=enforce", "mode": "enforce", "logPath": null },
+  { "name": "a value that only starts with log", "text": "Mode=logging", "mode": "enforce", "logPath": null },
+  { "name": "an empty Mode", "text": "Mode=", "mode": "enforce", "logPath": null },
+  { "name": "log, then enforce", "text": "Mode=log\nMode=enforce", "mode": "enforce", "logPath": null },
+  { "name": "enforce, then log", "text": "Mode=enforce\nMode=log", "mode": "enforce", "logPath": null },
+  { "name": "a commented-out Mode", "text": ";Mode=log", "mode": "enforce", "logPath": null },
+  { "name": "a Mode line without =", "text": "Mode log", "mode": "enforce", "logPath": null },
+  { "name": "a comment after the value is part of it", "text": "Mode=log ; or enforce", "mode": "enforce", "logPath": null },
+  { "name": "sections are ignored; a line without = is skipped", "text": "[a]\nMode=log\n[b]\nMode: enforce", "mode": "log", "logPath": null },
+  { "name": "LogPath, spaces trimmed", "text": "LogPath = D:\\x\\g.log \r\n", "mode": "enforce", "logPath": "D:\\x\\g.log" },
+  { "name": "an empty LogPath is the default", "text": "LogPath=", "mode": "enforce", "logPath": null },
+  { "name": "keys in any case, CRLF", "text": "MODE=Log\r\nLogPath=D:\\g.log\r\n", "mode": "log", "logPath": "D:\\g.log" }
+ ]
+}

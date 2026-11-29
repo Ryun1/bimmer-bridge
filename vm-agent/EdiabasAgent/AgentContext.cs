@@ -46,38 +46,39 @@ internal sealed class AgentContext : IDisposable
                 ApprovalReloader,
                 telegrams: config.TelegramCheck == TelegramCheckModes.Off
                     ? null
-                    : new TelegramCheck(config.TelegramCheck, IniPath, new TraceFiles(), Telegrams, TelegramLatch, new EdiabasLogAdapter(log), new SystemRunnerClock(), GateLogPath(config)),
+                    : new TelegramCheck(config.TelegramCheck, IniPath, new TraceFiles(), Telegrams, TelegramLatch, new EdiabasLogAdapter(log), new SystemRunnerClock(), GateLog.LogPathFrom(GateIniText(config)), GateState, requireEnforcingGate: config.RequireGate),
                 ediabasInterface: config.EdiabasInterface,
-                requireGate: config.RequireGate),
+                requireGate: config.RequireGate,
+                gateIniMode: () => GateLog.ModeFrom(GateIniText(config))),
             log,
             HandlerWait(config.MaxJobTimeoutSeconds));
     }
 
-    /// <summary>XGate32.dll's log when EDIABAS is opened through the gate (a <c>GATE:</c>
-    /// interface): <c>LogPath</c> from <c>XGate.ini</c> beside api32.dll, read as the gate reads
-    /// it (the gate's default when the file or the key is missing); else null.</summary>
-    private static string? GateLogPath(AgentConfig config)
+    /// <summary><c>XGate.ini</c> beside api32.dll as the gate would read it now, when EDIABAS is
+    /// opened through the gate (a <c>GATE:</c> interface); null when it is not, or when the file is
+    /// missing, 4,096 bytes or more, or cannot be read (the gate then uses its defaults: enforce,
+    /// <see cref="GateLog.DefaultPath"/>).</summary>
+    internal static string? GateIniText(AgentConfig config)
     {
-        if (config.EdiabasInterface is not { } ifh || !ifh.StartsWith(AgentConfig.GatePrefix, StringComparison.Ordinal))
+        if (!config.UsesGate)
         {
             return null;
         }
 
-        string? text = null;
         try
         {
             var ini = GateLog.IniBesideDll(config.EdiabasDll);
             if (File.Exists(ini) && new FileInfo(ini).Length < 4096)
             {
-                text = File.ReadAllText(ini);
+                return File.ReadAllText(ini);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // The gate itself then uses its default too.
+            // The gate itself then uses its defaults too.
         }
 
-        return GateLog.LogPathFrom(text);
+        return null;
     }
 
     /// <summary>How long a handler waits for the EDIABAS runner: the longest a request can take
@@ -110,6 +111,9 @@ internal sealed class AgentContext : IDisposable
 
     /// <summary>The telegram check's latch, for /health; it outlives a restart of the runner thread.</summary>
     public TelegramLatch TelegramLatch { get; } = new();
+
+    /// <summary>What the loaded XGate32.dll last reported in its log, for /health.</summary>
+    public GateState GateState { get; } = new();
 
     /// <summary>EDIABAS.INI beside api32.dll, where the telegram check reads IfhTrace and TracePath.</summary>
     public string IniPath { get; }

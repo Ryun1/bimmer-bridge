@@ -19,8 +19,15 @@ public sealed record ConflictingProcess(string Name, int Pid);
 /// <c>Stuck</c>: a job did not stop after <c>apiBreak</c>; EDIABAS is not used again until the agent restarts.
 /// <c>HeldOpen</c>: <c>apiEnd</c> threw, so EDIABAS stays loaded and the interface in use until the agent restarts.
 /// <c>Interface</c>: the configured <c>ediabasInterface</c> opened with <c>apiInitExt</c> (such as <c>GATE:OBD</c>); null when
-/// <c>apiInit</c> opens EDIABAS.INI's interface. <c>RequireGate</c>: EDIABAS requests are refused unless <c>Interface</c> is a <c>GATE:</c> one.</summary>
-public sealed record EdiabasInfo(string DllPath, bool DllFound, bool Loaded, bool Stuck, bool HeldOpen, string? Interface = null, bool RequireGate = false);
+/// <c>apiInit</c> opens EDIABAS.INI's interface. <c>RequireGate</c>: EDIABAS requests are refused unless <c>Interface</c> is a <c>GATE:</c> one,
+/// <c>XGate.ini</c> is at enforce and the loaded gate reports enforce with the agent's telegram list. <c>Gate</c>: null unless <c>Interface</c> is a <c>GATE:</c> one.</summary>
+public sealed record EdiabasInfo(string DllPath, bool DllFound, bool Loaded, bool Stuck, bool HeldOpen, string? Interface = null, bool RequireGate = false, GateInfo? Gate = null);
+
+/// <summary>The telegram gate: <c>IniMode</c>, the mode <c>XGate.ini</c> beside api32.dll sets now (<c>log</c> or <c>enforce</c>);
+/// <c>LoadedMode</c>, <c>LoadedRule</c>, <c>LoadedList</c>: what the loaded XGate32.dll reported in the last <c>CHECK</c> line the
+/// telegram check read (its mode, telegram list version and the first 12 hex digits of the list's SHA-256), all null until a
+/// request went through the gate or when that DLL does not report them.</summary>
+public sealed record GateInfo(string IniMode, string? LoadedMode, int? LoadedRule, string? LoadedList);
 
 /// <summary>The telegram check: its <c>mode</c> (<c>enforce</c>, <c>report</c> or <c>off</c>) and its latch
 /// (null until a finding under enforce; then every EDIABAS request is refused until the agent restarts).</summary>

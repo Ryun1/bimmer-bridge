@@ -104,7 +104,7 @@ internal sealed class Endpoints
             Port: _ctx.Config.Port,
             Gateway: _selection.Gateway?.ToString(),
             ConflictingProcesses: _ctx.Conflicts.Running(),
-            Ediabas: new EdiabasInfo(dll, dllFound, _ctx.DllState.Loaded, _ctx.DllState.Stuck, _ctx.DllState.HeldOpen, _ctx.Config.EdiabasInterface, _ctx.Config.RequireGate),
+            Ediabas: new EdiabasInfo(dll, dllFound, _ctx.DllState.Loaded, _ctx.DllState.Stuck, _ctx.DllState.HeldOpen, _ctx.Config.EdiabasInterface, _ctx.Config.RequireGate, Gate()),
             LastCableUseAt: _ctx.CableUse.LastInitAt is { } t ? ApiFormat.Timestamp(t) : null,
             PolicyVersion: _ctx.Policy.Version,
             PolicySha256: _ctx.Policy.Sha256,
@@ -115,6 +115,19 @@ internal sealed class Endpoints
             TelegramCheck: new TelegramCheckInfo(_ctx.Config.TelegramCheck, _ctx.TelegramLatch.Info));
 
         return Responses.WriteJson(http, StatusCodes.Status200OK, body);
+    }
+
+    /// <summary>/health's <c>ediabas.gate</c>: XGate.ini's mode as the gate would read it now and
+    /// what the loaded gate last reported; null unless EDIABAS is opened through the gate.</summary>
+    private GateInfo? Gate()
+    {
+        if (!_ctx.Config.UsesGate)
+        {
+            return null;
+        }
+
+        var last = _ctx.GateState.Last;
+        return new GateInfo(GateLog.ModeFrom(AgentContext.GateIniText(_ctx.Config)), last?.Mode, last?.Rule, last?.List);
     }
 
     private Task Windows(HttpContext http)

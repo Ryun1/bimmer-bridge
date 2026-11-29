@@ -151,12 +151,21 @@ public class ApiModelsTests
         Assert.Equal(@"C:\EDIABAS\BIN\api32.dll", ed.GetProperty("dllPath").GetString());
         Assert.True(ed.GetProperty("dllFound").GetBoolean());
         Assert.True(ed.GetProperty("heldOpen").GetBoolean());
-        Assert.Equal(["dllPath", "dllFound", "loaded", "stuck", "heldOpen", "interface", "requireGate"], ed.EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.Equal(["dllPath", "dllFound", "loaded", "stuck", "heldOpen", "interface", "requireGate", "gate"], ed.EnumerateObject().Select(p => p.Name).ToArray());
         Assert.Equal(JsonValueKind.Null, ed.GetProperty("interface").ValueKind);
         Assert.Equal("""{"mode":"enforce","latch":null}""", root.GetProperty("telegramCheck").GetRawText());
         Assert.Equal(JsonValueKind.False, ed.GetProperty("loaded").ValueKind);
         Assert.Equal(JsonValueKind.True, ed.GetProperty("stuck").ValueKind);
         Assert.Equal("""{"pinned":2,"ignored":1,"entries":["A:B@b8ae0dd9d242","C:D@7b69322a754f"],"hash":"0123456789ab"}""", root.GetProperty("approvals").GetRawText());
+    }
+
+    [Fact]
+    public void GateInfo_Shape()
+    {
+        var info = new EdiabasInfo(@"C:\EDIABAS\BIN\api32.dll", true, false, false, false, "GATE:OBD", true, new GateInfo("enforce", "enforce", 2, "5582f713aa89"));
+        Assert.Equal(
+            """{"iniMode":"enforce","loadedMode":"enforce","loadedRule":2,"loadedList":"5582f713aa89"}""",
+            JsonDocument.Parse(ApiJson.Serialize(info)).RootElement.GetProperty("gate").GetRawText());
     }
 
     [Fact]

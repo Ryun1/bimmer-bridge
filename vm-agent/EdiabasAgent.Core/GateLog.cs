@@ -22,45 +22,81 @@ public static class GateLog
         return cut < 0 ? IniName : dllPath[..(cut + 1)] + IniName;
     }
 
-    /// <summary>The log path the gate uses for this <c>XGate.ini</c> text (null: no file), read as
-    /// the gate reads it: <c>key=value</c> lines, keys in any case, <c>;</c>, <c>#</c> and
-    /// <c>[</c> lines skipped, the last <c>LogPath</c> wins, an empty value means the default.</summary>
+    /// <summary>The log path the gate uses for this <c>XGate.ini</c> text (null: no file): the
+    /// last <c>LogPath</c> wins, an empty value means the default.</summary>
     public static string LogPathFrom(string? iniText)
     {
         string? path = null;
-        if (iniText is not null)
+        foreach (var (key, value) in IniEntries(iniText))
         {
-            var first = true;
-            foreach (var raw in iniText.Split('\n'))
+            if (AsciiEquals(key, "LogPath"))
             {
-                var line = raw.Trim(' ', '\t', '\r');
-                if (first)
-                {
-                    first = false;
-                    line = line.TrimStart('\uFEFF').Trim(' ', '\t', '\r');
-                }
-
-                if (line.Length == 0 || line[0] is ';' or '#' or '[')
-                {
-                    continue;
-                }
-
-                var eq = line.IndexOf('=');
-                if (eq < 0)
-                {
-                    continue;
-                }
-
-                if (string.Equals(line[..eq].Trim(' ', '\t'), "LogPath", StringComparison.OrdinalIgnoreCase))
-                {
-                    var value = line[(eq + 1)..].Trim(' ', '\t');
-                    path = value.Length == 0 ? null : value;
-                }
+                path = value.Length == 0 ? null : value;
             }
         }
 
         return path ?? DefaultPath;
     }
+
+    /// <summary>The mode the gate runs in for this <c>XGate.ini</c> text (null: no file):
+    /// <c>log</c> only when there is at least one <c>Mode</c> line and every one says <c>log</c>
+    /// (any case); else <c>enforce</c>.</summary>
+    public static string ModeFrom(string? iniText)
+    {
+        var sawMode = false;
+        var allLog = true;
+        foreach (var (key, value) in IniEntries(iniText))
+        {
+            if (AsciiEquals(key, "Mode"))
+            {
+                sawMode = true;
+                allLog &= AsciiEquals(value, "log");
+            }
+        }
+
+        return sawMode && allLog ? "log" : "enforce";
+    }
+
+    /// <summary>The <c>key=value</c> lines of an <c>XGate.ini</c> text, read as the gate reads
+    /// them (<c>gate/src/ini.zig</c>): a byte order mark skipped, <c>;</c>, <c>#</c> and
+    /// <c>[</c> lines and lines without <c>=</c> skipped, spaces and tabs around keys and values
+    /// trimmed.</summary>
+    private static IEnumerable<(string Key, string Value)> IniEntries(string? iniText)
+    {
+        if (iniText is null)
+        {
+            yield break;
+        }
+
+        var first = true;
+        foreach (var raw in iniText.Split('\n'))
+        {
+            var line = raw.Trim(' ', '\t', '\r');
+            if (first)
+            {
+                first = false;
+                line = line.TrimStart('\uFEFF').Trim(' ', '\t', '\r');
+            }
+
+            if (line.Length == 0 || line[0] is ';' or '#' or '[')
+            {
+                continue;
+            }
+
+            var eq = line.IndexOf('=');
+            if (eq < 0)
+            {
+                continue;
+            }
+
+            yield return (line[..eq].Trim(' ', '\t'), line[(eq + 1)..].Trim(' ', '\t'));
+        }
+    }
+
+    /// <summary>Case-insensitive in ASCII only, as the gate compares: no other letter folds to
+    /// one of these.</summary>
+    private static bool AsciiEquals(string a, string b) =>
+        a.Length == b.Length && a.All(char.IsAscii) && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A refusal line: <c>REFUSED</c> (enforce: not sent) or <c>WOULD_REFUSE</c> (log
     /// mode: forwarded all the same), the reason, the function number and the data as hex
@@ -72,20 +108,44 @@ public static class GateLog
     /// <summary>A call the gate handled (every dllCallIFH is logged as one).</summary>
     private static readonly Regex CallLine = new(@"^\S+ \S+ CALL ", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
+    /// <summary>The line the gate writes at every <c>apiInit</c>, after its compatibility check.</summary>
+    private static readonly Regex CheckLine = new(@"^\S+ \S+ CHECK ", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    /// <summary>The fields a gate that reports them puts in its <c>CHECK</c> line (all or none):
+    /// its mode, the version of its telegram list and the first 12 hex digits of the list's
+    /// SHA-256. Text may follow.</summary>
+    private static readonly Regex CheckFields = new(
+        @"^\S+ \S+ CHECK compat=\S+ fwd=\S+ rc=\S+ mode=(\S+) rule=v([0-9]{1,9}) list=([0-9a-f]{12})(?: |\r?$)",
+        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
     public sealed record Refusal(bool Sent, string Reason, int Function, string? Frame);
 
-    public sealed record Segment(IReadOnlyList<Refusal> Refusals, int Calls);
+    /// <summary>A <c>CHECK</c> line: all three null when the gate does not report them (a DLL
+    /// from before they were added).</summary>
+    public sealed record Check(string? Mode, int? Rule, string? List);
 
-    /// <summary>The refusals and the number of calls in a part of the log.</summary>
+    public sealed record Segment(IReadOnlyList<Refusal> Refusals, int Calls, IReadOnlyList<Check> Checks);
+
+    /// <summary>The refusals, the number of calls and the <c>CHECK</c> lines in a part of the log.</summary>
     public static Segment Parse(string text)
     {
         var refusals = new List<Refusal>();
+        var checks = new List<Check>();
         var calls = 0;
         foreach (var line in text.Split('\n'))
         {
             if (CallLine.IsMatch(line))
             {
                 calls++;
+                continue;
+            }
+
+            if (CheckLine.IsMatch(line))
+            {
+                var f = CheckFields.Match(line);
+                checks.Add(f.Success
+                    ? new Check(f.Groups[1].Value, int.Parse(f.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture), f.Groups[3].Value)
+                    : new Check(null, null, null));
                 continue;
             }
 
@@ -102,7 +162,7 @@ public static class GateLog
                 Frame: SpacedHex(m.Groups[4].Value)));
         }
 
-        return new Segment(refusals, calls);
+        return new Segment(refusals, calls, checks);
     }
 
     /// <summary><c>8457F1</c> → <c>84 57 F1</c>; anything else (<c>-</c>, <c>(null)</c>, a
