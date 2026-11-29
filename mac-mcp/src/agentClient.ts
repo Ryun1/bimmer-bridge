@@ -805,6 +805,11 @@ export class AgentClient {
     if (status === 403 && !(info && AGENT_403_CODES.has(info.code))) return forbidden();
     // The agent knows nothing at this path: it is an older build than this server.
     if (status === 404 && info?.code === "not_found") return agentOutdated(spec.path);
+    // An agent before 0.9.0 rejects the `code` query parameter of describe-file as unknown.
+    if (status === 400 && info?.code === "bad_request" && spec.path.startsWith("/ediabas/describe-file")) {
+      const d = info.details;
+      if (typeof d === "object" && d !== null && (d as Record<string, unknown>).parameter === "code") return agentOutdated(spec.path);
+    }
     const redact = (s: string | undefined) => (s && token ? s.split(token).join("[redacted]") : s);
     return agentError(status, redact(info?.code), redact(info?.message), info?.details, !spec.path.startsWith("/ediabas/describe"));
   }

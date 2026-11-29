@@ -64,7 +64,7 @@ turns it on.
    in them is unconfirmed until a tool shows it. Use `ediabas_list_ecus`
    (with a `filter`) and `ediabas_describe`. A job is runnable only if `ediabas_describe` shows
    it allowed and not "needs review". **`ediabas_describe` reads the file by default** (agent
-   0.8.0+; `[agent_outdated]` means the VM's agent is older): it needs neither the cable nor the
+   0.9.0+; `[agent_outdated]` means the VM's agent is older): it needs neither the cable nor the
    car, sends nothing, and works for every SGBD, a BMW tool being open included. It cannot read a
    group file (`.grp`, `[sgbd_unreadable]` "group file"): name the SGBD (from
    `IDENT_FUNKTIONAL` or `ediabas_list_ecus`), or pass `fromFile: false` at the car with the module answering. With `fromFile: false`, `ediabas_describe` goes

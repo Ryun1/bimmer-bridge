@@ -568,7 +568,7 @@ telegram is refused by the gate as `no_concept` and latches the agent (desk, 202
     "tables": [ "KONZEPT_TABELLE", "…" ], "durationMs": 40, "commentsCutOff": null }
   ```
 - With `job`: as `/ediabas/describe` with `job`, plus `file` and `source`.
-- `code=true` (default false; with the list or one job, not a table): each job also carries
+- `code=true` (agent 0.9.0; an older agent answers `bad_request`) (default false; with the list or one job, not a table): each job also carries
   `code`, the base64 of its decoded code bytes (the list: only the jobs in the answer; else
   `null`). A full list with code can be a few MB (`N62_TUE`: about 1.3 MB of code). `code` with
   `table` is `bad_request`.

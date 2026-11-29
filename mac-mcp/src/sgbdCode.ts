@@ -172,6 +172,7 @@ function readOperand(code: Buffer, pos: number, mode: number): [Operand, number]
 
 /** Opcodes 0x00-0x94 exist (EdiabasNet.OcList); anything above is not code. */
 const LAST_OPCODE = 0x94;
+const MAX_STR = 4096;
 const OP = { move: 0x00, clear: 0x01, subb: 0x03, adds: 0x04, push: 0x1e, pop: 0x1f, scat: 0x21, scut: 0x22, spaste: 0x24, serase: 0x25, xsend: 0x2a, xsendf: 0x2b, xraw: 0x75, xsendr: 0x84 } as const;
 /** Opcodes that never change their first operand: compares, jumps, results, push, sends that only read it. */
 const KEEPS_ARG0 = new Set([
@@ -248,6 +249,7 @@ export function analyseJob(code: Buffer): JobAnalysis {
   };
   const getStr = (r: number): Str => S.get(r) ?? { bytes: [], known: [] };
   const copy = (x: Str): Str => ({ bytes: [...x.bytes], known: [...x.known] });
+  const cap = (x: Str): Str => (x.bytes.length > MAX_STR ? { bytes: x.bytes.slice(0, MAX_STR), known: x.known.slice(0, MAX_STR) } : x);
   const taint = (r: number) => {
     if (isStr(r)) S.set(r, noneKnown(getStr(r).bytes));
     else setNum(r, null);
@@ -291,7 +293,8 @@ export function analyseJob(code: Buffer): JobAnalysis {
         const src = getStr(o.r);
         const sp = span(o);
         if (!sp) return noneKnown([0]);
-        const end = sp.len === null ? src.bytes.length : sp.idx + sp.len;
+        if (sp.idx > MAX_STR) return noneKnown([0]);
+        const end = sp.len === null ? src.bytes.length : sp.idx + Math.min(sp.len, MAX_STR);
         const bytes: number[] = [];
         const kn: boolean[] = [];
         for (let k = sp.idx; k < end; k++) {
@@ -312,7 +315,7 @@ export function analyseJob(code: Buffer): JobAnalysis {
   /** Writes `v` into the first operand: a whole register or bytes of an indexed string. */
   const store = (dst: Operand, v: Str) => {
     if (dst.mode === M.RegS) {
-      S.set(dst.r!, copy(v));
+      S.set(dst.r!, cap(copy(v)));
     } else if (dst.mode === M.RegAb || dst.mode === M.RegI || dst.mode === M.RegL) {
       const ok = v.bytes.length > 0 && v.known.slice(0, 4).every((k) => k);
       setNum(dst.r!, ok ? v.bytes.slice(0, 4).reduceRight((acc, b) => acc * 256 + b, 0) : null);
@@ -332,7 +335,7 @@ export function analyseJob(code: Buffer): JobAnalysis {
         t.bytes[sp.idx + k] = v.bytes[k]!;
         t.known[sp.idx + k] = v.known[k]!;
       }
-      S.set(dst.r, t);
+      S.set(dst.r, cap(t));
     }
   };
   /** spaste / serase: insert at or remove from the index of an indexed string operand. */
@@ -340,7 +343,7 @@ export function analyseJob(code: Buffer): JobAnalysis {
     if (dst.r === undefined || !isStr(dst.r)) return;
     const t = copy(getStr(dst.r));
     const sp = span(dst);
-    S.set(dst.r, sp ? f(t, Math.min(sp.idx, t.bytes.length)) : noneKnown(t.bytes));
+    S.set(dst.r, sp ? cap(f(t, Math.min(sp.idx, t.bytes.length))) : noneKnown(t.bytes));
   };
   const send = (req: Operand) => {
     const v = value(req);
@@ -376,7 +379,7 @@ export function analyseJob(code: Buffer): JobAnalysis {
     } else if (op === OP.scat && x.mode === M.RegS) {
       const t = getStr(x.r!);
       const v = value(y);
-      S.set(x.r!, { bytes: [...t.bytes, ...v.bytes], known: [...t.known, ...v.known] });
+      S.set(x.r!, cap({ bytes: [...t.bytes, ...v.bytes], known: [...t.known, ...v.known] }));
     } else if (op === OP.spaste) {
       const v = value(y);
       edit(x, (t, i) => ({ bytes: [...t.bytes.slice(0, i), ...v.bytes, ...t.bytes.slice(i)], known: [...t.known.slice(0, i), ...v.known, ...t.known.slice(i)] }));

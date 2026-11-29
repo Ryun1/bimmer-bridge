@@ -8,7 +8,12 @@ const FLAGGED: ReadonlySet<ServiceKind> = new Set(["write", "control", "define",
  */
 export function sendsText(codeBase64: string | null | undefined): { text: string; flagged: boolean } {
   if (codeBase64 === null || codeBase64 === undefined) return { text: "sends: code not returned", flagged: false };
-  const a = analyseJob(Buffer.from(codeBase64, "base64"));
+  let a;
+  try {
+    a = analyseJob(Buffer.from(codeBase64, "base64"));
+  } catch {
+    return { text: "sends: not determined from the code", flagged: false };
+  }
   const all: Telegram[] = [...a.sent, ...a.constants];
   if (all.length === 0) {
     return a.unresolved > 0
@@ -25,8 +30,9 @@ export function sendsText(codeBase64: string | null | undefined): { text: string
     .sort((x, y) => SEVERITY.indexOf(x.kind) - SEVERITY.indexOf(y.kind) || x.service - y.service)
     .map((t) => {
       const hex = t.service.toString(16).toUpperCase().padStart(2, "0");
-      return `$${hex} ${t.name} (${t.kind})${sentServices.has(t.service) ? "" : " (in the code, not seen sent)"}`;
+      return `$${hex} ${t.name} (${t.kind}${sentServices.has(t.service) ? ")" : "; in the code, not seen sent)"}`;
     });
   const worst = worstKind(all);
-  return { text: `sends ${parts.join(", ")}`, flagged: worst !== null && FLAGGED.has(worst) };
+  const more = a.unresolved > 0 ? `; ${a.unresolved} other send${a.unresolved === 1 ? "" : "s"} not determined` : "";
+  return { text: `sends ${parts.join(", ")}${more}`, flagged: worst !== null && FLAGGED.has(worst) };
 }

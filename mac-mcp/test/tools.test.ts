@@ -530,6 +530,22 @@ describe("ediabas_describe fromFile", () => {
     expect(r.text).toContain("fromFile: false");
   });
 
+  it("a 0.8.0 agent rejecting the code parameter as unknown is agent_outdated, not a malformed request", async () => {
+    override("GET /ediabas/describe-file", () => agentErr(400, "bad_request", "Unknown query parameter 'code'.", { parameter: "code" }));
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "N62_TUE" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[agent_outdated\]/);
+    expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/ediabas/describe-file"]);
+  });
+
+  it("a bad_request for another parameter stays bad_request", async () => {
+    override("GET /ediabas/describe-file", () => agentErr(400, "bad_request", "Unknown query parameter 'x'.", { parameter: "x" }));
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "N62_TUE" });
+    expect(r.text).toMatch(/^\[bad_request\]/);
+  });
+
   it("an older agent without the endpoint is agent_outdated", async () => {
     override("GET /ediabas/describe-file", () => agentErr(404, "not_found", "No such endpoint.", null));
     const { call } = await connect();
@@ -1502,5 +1518,77 @@ describe("ediabas_read_faults details", () => {
     const r = await call("ediabas_read_faults", { ecus: ["NVE_65"] });
     expect(bodies()).toHaveLength(1);
     expect(r.text).not.toContain("detail:");
+  });
+
+  const ok = jobsResponder;
+  const twoCalls = (second: Responder, first = ok({ faults: { N62_TUE: [0x2ded] } })): Responder => {
+    let n = 0;
+    return (r) => (n++ === 0 ? first(r) : second(r));
+  };
+
+  it("sends no detail request when FS_LESEN is an item error", async () => {
+    override("POST /ediabas/jobs", (r) => {
+      const items = (r.body as { items: unknown[] }).items;
+      return { status: 200, body: { items: items.map(() => ({ ok: false, result: null, error: { code: "ediabas_error", message: "failed", details: { errorCode: 98, errorText: "x" } } })), durationMs: 5 } };
+    });
+    const { call } = await connect();
+    await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(bodies()).toHaveLength(1);
+  });
+
+  it("sends no detail request when FS_LESEN has a job status other than OKAY", async () => {
+    override("POST /ediabas/jobs", (r) => {
+      const items = (r.body as { items: { ecu: string; job: string }[] }).items;
+      return { status: 200, body: { items: items.map((it) => ({ ok: true, result: jobResult(it.ecu, it.job, [{ F_ORT_NR: 0x2ded }], { jobStatus: "ERROR_ECU_INCORRECT_LEN" }), error: null })), durationMs: 5 } };
+    });
+    const { call } = await connect();
+    await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(bodies()).toHaveLength(1);
+  });
+
+  it("sends no detail request when the FS_LESEN request fails as a whole", async () => {
+    override("POST /ediabas/jobs", () => agentErr(500, "internal_error", "boom", null));
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(r.isError).toBe(true);
+    expect(bodies()).toHaveLength(1);
+  });
+
+  it("splits the 20-code cap across ECUs in report order and prints each detail under its own fault", async () => {
+    const a = Array.from({ length: 15 }, (_, i) => 0x1000 + i);
+    const b = Array.from({ length: 7 }, (_, i) => 0x2000 + i);
+    const base = ok({ faults: { N62_TUE: a, DME: b } });
+    // the detail's logged value is its own code, so each detail can be matched to its fault
+    override("POST /ediabas/jobs", (r) => {
+      const reply = base(r) as { status: number; body: { items: { result: { job: string; sets: Record<string, unknown>[] } }[] } };
+      const items = (r.body as { items: { args?: string }[] }).items;
+      reply.body.items.forEach((it, i) => {
+        if (it.result.job === "FS_LESEN_DETAIL") it.result.sets[0]!.F_UW1_WERT = Number(items[i]!.args);
+      });
+      return reply;
+    });
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE", "DME"], details: true });
+    const reqs = bodies();
+    expect(reqs).toHaveLength(2);
+    expect(reqs[1]).toEqual([
+      ...a.map((c) => ({ ecu: "N62_TUE", job: "FS_LESEN_DETAIL", args: String(c) })),
+      ...b.slice(0, 5).map((c) => ({ ecu: "DME", job: "FS_LESEN_DETAIL", args: String(c) })),
+    ]);
+    const second = r.text.slice(r.text.indexOf("DME"));
+    expect(r.text).toMatch(/0x1000  Fault 4096\n(?:     [^\n]*\n)*     detail:\n(?:       [^\n]*\n)*       conditions: [^\n]* = 4096 min/);
+    expect(second).toMatch(/0x2004  Fault 8196\n(?:     [^\n]*\n)*     detail:\n(?:       [^\n]*\n)*       conditions: [^\n]* = 8196 min/);
+    expect(second).toContain("Not detailed (over 20 in one call): 0x2005, 0x2006");
+    expect(r.text.slice(0, r.text.indexOf("DME"))).not.toContain("Not detailed");
+  });
+
+  it("shows detail: error under every fault when the detail request fails as a whole, keeping the summary rows", async () => {
+    override("POST /ediabas/jobs", twoCalls(() => agentErr(500, "internal_error", "boom", null), ok({ faults: { N62_TUE: [0x2ded, 0x2ef4] } })));
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(bodies()).toHaveLength(2);
+    expect(r.text).toContain("0x2DED  Fault 11757");
+    expect(r.text).toContain("0x2EF4  Fault 12020");
+    expect((r.text.match(/detail: error:/g) ?? []).length).toBe(2);
   });
 });

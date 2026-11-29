@@ -26,7 +26,7 @@ describe("sendsText", () => {
 
   it("marks a service only held as a constant", () => {
     const r = sendsText(b64([...moveImm(R31), ...eoj]));
-    expect(r.text).toBe("sends $31 StartRoutineByLocalIdentifier (control) (in the code, not seen sent)");
+    expect(r.text).toBe("sends $31 StartRoutineByLocalIdentifier (control; in the code, not seen sent)");
     expect(r.flagged).toBe(true);
   });
 
@@ -42,5 +42,23 @@ describe("sendsText", () => {
   it("says the code was not returned for null or missing code", () => {
     expect(sendsText(null)).toEqual({ text: "sends: code not returned", flagged: false });
     expect(sendsText(undefined).text).toBe("sends: code not returned");
+  });
+
+  it("says other sends were not determined when some resolved and some did not", () => {
+    const one = sendsText(b64([...moveImm(R22), ...xsend, ...xsend.map((b, i) => (i === 3 ? 0x1e : b)), ...eoj]));
+    expect(one).toEqual({ text: "sends $22 ReadDataByCommonIdentifier (read); 1 other send not determined", flagged: false });
+    const two = sendsText(b64([...moveImm(R22), ...xsend, ...[0x2a, 0x11, 0x21, 0x1e], ...[0x2a, 0x11, 0x21, 0x1f], ...eoj]));
+    expect(two.text).toBe("sends $22 ReadDataByCommonIdentifier (read); 2 other sends not determined");
+  });
+
+  it("finishes quickly on code that doubles a string or reads a 32-bit length", () => {
+    const scat = [0x21, 0x11, 0x1d, 0x1d];
+    const doubling = [...moveImm(R22), ...Array.from({ length: 60 }, () => scat).flat(), ...xsend, ...eoj];
+    // move L0, 0xFFFFFFFF; move S1d, S1e[0, L0]
+    const bigLen = [0x00, 0x47, 0x18, 0xff, 0xff, 0xff, 0xff, 0x00, 0x1d, 0x1d, 0x1e, 0x00, 0x00, 0x18, ...xsend, ...eoj];
+    const t0 = Date.now();
+    expect(typeof sendsText(b64(doubling)).text).toBe("string");
+    expect(typeof sendsText(b64(bigLen)).text).toBe("string");
+    expect(Date.now() - t0).toBeLessThan(2000);
   });
 });
