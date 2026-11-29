@@ -13,6 +13,12 @@ export interface StubRequest {
   body: unknown;
 }
 
+/** Base64 of a job that moves a request into S1d and sends it (`move S1d, "<bytes>"`, `xsend S21, S1d`, `eoj`). */
+export function sendingCode(bytes: number[]): string {
+  const move = [0x00, 0x18, 0x1d, bytes.length & 0xff, bytes.length >> 8, ...bytes];
+  return Buffer.from([...move, 0x2a, 0x11, 0x21, 0x1d, 0x1d, 0x00]).toString("base64");
+}
+
 export type Reply =
   | { status: number; body: unknown; headers?: Record<string, string> }
   | { status: number; raw: Buffer; headers: Record<string, string> };
@@ -198,6 +204,7 @@ export function defaultResponders(): Record<string, Responder> {
             verdict: { allowed: true, rule: "allow.global", review: "not_required" },
             arguments: [{ name: "F_CODE", type: "int", comment: "gewaehlter Fehlercode" }],
             results: [{ name: "F_UW_ANZ", type: "int", comment: "Anzahl der Umweltbedingungen" }],
+            code: sendingCode([0x83, 0x12, 0xf1, 0x22, 0xf1, 0x90]),
             durationMs: 4,
           },
         };
@@ -211,8 +218,8 @@ export function defaultResponders(): Record<string, Responder> {
           info: { ECU: "ME9.2.2 TUE fuer NG-Motoren", REVISION: "5.003", AUTHOR: "x" },
           jobCount: 2,
           jobs: [
-            { name: "STATUS_IBS_MESSWERTE", comment: "Auslesen von Temperatur, Spannung und Strom der Batterie", verdict: { allowed: true, rule: "allow.pattern", review: "passed" } },
-            { name: "STEUERN_BATTERIETAUSCH_REGISTRIEREN", comment: "KWP 2000 $31 30 00 10 00 Bit setzen Batterietausch registrieren", verdict: { allowed: false, rule: "deny.substring:STEUER", review: "not_required" } },
+            { name: "STATUS_IBS_MESSWERTE", comment: "Auslesen von Temperatur, Spannung und Strom der Batterie", verdict: { allowed: true, rule: "allow.pattern", review: "passed" }, code: sendingCode([0x83, 0x12, 0xf1, 0x22, 0xf1, 0x90]) },
+            { name: "STEUERN_BATTERIETAUSCH_REGISTRIEREN", comment: "KWP 2000 $31 30 00 10 00 Bit setzen Batterietausch registrieren", verdict: { allowed: false, rule: "deny.substring:STEUER", review: "not_required" }, code: sendingCode([0x84, 0x12, 0xf1, 0x31, 0x30, 0x00, 0x10]) },
           ],
           tables: ["FORTTEXTE", "FUMWELTTEXTE"],
           durationMs: 12,

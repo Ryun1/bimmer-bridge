@@ -1,5 +1,6 @@
 import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
 import { cleanText, describeAgentError, errorText } from "./errors.js";
+import { sendsText } from "./formatSends.js";
 import type { Verdict } from "./policy.js";
 
 /**
@@ -484,14 +485,22 @@ function fileSourceLine(file: string): string {
 
 const MAX_TABLE_NAMES = 80;
 
+const SENDS_NOTE = "(sends: from each job's code by the bridge's analyser; shown only, it decides nothing, and a clean result is not a proof)";
+
 export function formatDescribeFileList(d: DescribeFileList, filter: string | undefined, mac: (job: string) => Verdict | null): string {
   const [head, ...rest] = formatDescribeList(d, filter, mac).split("\n");
   const info = ["ECU", "REVISION", "ECUCOMMENT"]
     .map((k) => (d.info[k] ? `${k} ${cleanText(d.info[k]!, 120)}` : null))
     .filter((x) => x !== null);
-  const out = [head!, fileSourceLine(d.file)];
+  const out = [head!, fileSourceLine(d.file), SENDS_NOTE];
   if (info.length) out.push(`File: ${info.join("; ")}`);
-  out.push(...rest);
+  // The last d.jobs.length lines are the job lines, in order; each gets its sends underneath.
+  const split = rest.length - d.jobs.length;
+  out.push(...rest.slice(0, split));
+  rest.slice(split).forEach((line, i) => {
+    const s = sendsText(d.jobs[i]!.code);
+    out.push(line, `    ${s.flagged ? "! " : ""}${s.text}${s.flagged ? ": more than a read" : ""}`);
+  });
   if (!filter && d.tables.length) {
     const shown = d.tables.slice(0, MAX_TABLE_NAMES).map((t) => cleanName(t));
     const more = d.tables.length > shown.length ? ` (and ${d.tables.length - shown.length} more)` : "";
@@ -501,8 +510,11 @@ export function formatDescribeFileList(d: DescribeFileList, filter: string | und
 }
 
 export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null): string {
-  const [head, ...rest] = formatDescribeJob(d, mac).split("\n");
-  return [head!, fileSourceLine(d.file), ...rest].join("\n");
+  const [head, desc, ...rest] = formatDescribeJob(d, mac).split("\n");
+  const s = sendsText(d.code);
+  const what = s.text.replace(/^sends:? /, "");
+  const line = `Sends: ${s.flagged ? "! " : ""}${what}${s.flagged ? ": more than a read" : ""} ${SENDS_NOTE.replace("each job's", "the job's")}`;
+  return [head!, fileSourceLine(d.file), desc!, line, ...rest].join("\n");
 }
 
 const TABLE_CELL = 120;

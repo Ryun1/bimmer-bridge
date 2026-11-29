@@ -450,12 +450,16 @@ describe("ediabas_describe fromFile", () => {
     const lines = r.text.split("\n");
     expect(lines[0]).toBe("N62_TUE: 2 jobs, 1 runnable through the bridge.");
     expect(lines[1]).toBe(SOURCE);
-    expect(lines[2]).toBe("File: ECU ME9.2.2 TUE fuer NG-Motoren; REVISION 5.003");
+    expect(lines[2]).toBe("(sends: from each job's code by the bridge's analyser; shown only, it decides nothing, and a clean result is not a proof)");
+    expect(lines[3]).toBe("File: ECU ME9.2.2 TUE fuer NG-Motoren; REVISION 5.003");
+    const i = lines.findIndex((l) => l.startsWith("STATUS_IBS_MESSWERTE [runnable] — "));
+    expect(lines[i + 1]).toBe("    sends $22 ReadDataByCommonIdentifier (read)");
+    expect(lines[i + 3]).toBe("    ! sends $31 StartRoutineByLocalIdentifier (control): more than a read");
     expect(r.text).toContain("STATUS_IBS_MESSWERTE [runnable] — Auslesen von Temperatur");
     expect(r.text).toContain("STEUERN_BATTERIETAUSCH_REGISTRIEREN [not allowed (Mac policy rule deny.substring:STEUER)]");
     expect(r.text).toContain("Tables (read one with table): FORTTEXTE, FUMWELTTEXTE");
     const req = toolRequests().find((q) => q.path.startsWith("/ediabas/describe-file"))!;
-    expect(req.path).toMatch(/^\/ediabas\/describe-file\?ecu=N62_TUE$/);
+    expect(req.path).toMatch(/^\/ediabas\/describe-file\?ecu=N62_TUE&code=true$/);
     expect(toolRequests().some((q) => q.path.startsWith("/ediabas/describe?"))).toBe(false);
   });
 
@@ -465,6 +469,10 @@ describe("ediabas_describe fromFile", () => {
     expect(r.isError).toBeFalsy();
     expect(r.text.split("\n")[1]).toBe(SOURCE);
     expect(r.text).toContain("F_CODE (int) — gewaehlter Fehlercode");
+    const lines = r.text.split("\n");
+    expect(lines[2]).toMatch(/^Description: /);
+    expect(lines[3]).toMatch(/^Sends: \$22 ReadDataByCommonIdentifier \(read\) \(sends: from the job's code/);
+    expect(toolRequests().find((q) => q.path.startsWith("/ediabas/describe-file"))!.path).toContain("code=true");
   });
 
   it("reads a table, filtered", async () => {

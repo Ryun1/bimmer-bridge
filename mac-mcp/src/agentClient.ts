@@ -187,15 +187,18 @@ export type DescribeJob = z.infer<typeof DescribeJobSchema>;
 
 /** `/ediabas/describe-file`: the same answers read from the SGBD file itself (agent 0.8.0+). */
 const FileSource = { file: z.string(), source: z.literal("file") };
+/** Base64 of a job's code bytes (asked with `code=true`); null when the agent did not return it. */
+const CodeField = z.string().nullable().optional();
 
 export const DescribeFileListSchema = DescribeListSchema.extend({
   ...FileSource,
+  jobs: z.array(z.object({ name: z.string(), comment: z.string().nullable().optional(), verdict: VerdictSchema, code: CodeField })),
   info: z.record(z.string(), z.string()),
   tables: z.array(z.string()),
 });
 export type DescribeFileList = z.infer<typeof DescribeFileListSchema>;
 
-export const DescribeFileJobSchema = DescribeJobSchema.extend(FileSource);
+export const DescribeFileJobSchema = DescribeJobSchema.extend({ ...FileSource, code: CodeField });
 export type DescribeFileJob = z.infer<typeof DescribeFileJobSchema>;
 
 export const FileTableSchema = z.object({
@@ -476,11 +479,11 @@ export class AgentClient {
 
   /** The SGBD file read by the agent itself: EDIABAS is not loaded and nothing is sent. */
   describeFileJobs(q: { ecu: string; filter?: string | undefined }): Promise<DescribeFileList> {
-    return this.json({ method: "GET", path: "/ediabas/describe-file", query: q, ediabas: true }, DescribeFileListSchema);
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: { ...q, code: "true" }, ediabas: true }, DescribeFileListSchema);
   }
 
   describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {
-    return this.json({ method: "GET", path: "/ediabas/describe-file", query: q, ediabas: true }, DescribeFileJobSchema);
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: { ...q, code: "true" }, ediabas: true }, DescribeFileJobSchema);
   }
 
   describeFileTable(q: { ecu: string; table: string; filter?: string | undefined }): Promise<FileTable> {

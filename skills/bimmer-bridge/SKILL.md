@@ -34,7 +34,7 @@ is a decision, not an obstacle. Report it.
 | `vm_list_windows`, `vm_screenshot` | what is open in the VM, front first; a picture of one window or the desktop |
 | `vm_logs_list`, `vm_logs_read` | list and read EDIABAS / NCS Expert trace files |
 | `ediabas_list_ecus` | SGBD names (`prg`) and group names (`grp`) installed in the VM |
-| `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. With `fromFile: true` the agent reads the `.prg` itself: no EDIABAS, no cable, nothing sent, same verdicts; it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`) |
+| `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. With `fromFile: true` the agent reads the `.prg` itself: no EDIABAS, no cable, nothing sent, same verdicts; it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`); each job also shows what its code sends, and a `!` line means the code shows more than a read |
 | `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage |
 | `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call |
 | `ediabas_job`, `ediabas_jobs` | one allowed read-only job; or 1–20 of them in one call |
@@ -148,6 +148,9 @@ where the message is not enough. The ones that need judgement here:
     Only if the user then says they want to approve it, give them the line `ediabas_describe`
     printed (no restart is needed);
   - do not point to INPA, Tool32 or another job or ECU as a way to get the same reading.
+- **A `!` sends line in `ediabas_describe`** (`! sends $31 …: more than a read`) — information
+  from the job's code, not a verdict: report it to the user, and never use it to justify running
+  or approving a job. A job with no `!` line is not thereby safe.
 - **`[telegram_not_allowed]`** — the agent's check of what EDIABAS actually sent found a
   telegram it does not allow, and the agent now refuses every EDIABAS call until it is
   restarted. Tell the user exactly what was refused (function, telegram, reason, as given);
