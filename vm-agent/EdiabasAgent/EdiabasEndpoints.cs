@@ -95,6 +95,64 @@ internal sealed class EdiabasEndpoints
         }
     }
 
+    /// <summary><c>/ediabas/describe-file</c>: the SGBD file read by the agent itself, never by
+    /// EDIABAS (docs/api.md "Describe from the file"). On the runner thread like every
+    /// <c>/ediabas/*</c> request, but EDIABAS is not loaded for it.</summary>
+    public async Task DescribeFile(HttpContext http)
+    {
+        var audit = Audit(http);
+        var q = Query(http, "ecu", "job", "filter", "table");
+        if (!q.Ok)
+        {
+            await Fail(http, audit, q.Failure!);
+            return;
+        }
+
+        var values = q.Value!;
+        var ecu = values.Get("ecu");
+        var job = values.Get("job");
+        var table = values.Get("table");
+        var filter = values.Get("filter");
+        audit.Ecu = ecu;
+        audit.Job = job;
+        if (ecu is null)
+        {
+            await Fail(http, audit, RequestParsing.Bad("ecu", "ecu is required."));
+            return;
+        }
+
+        if (job is not null && table is not null)
+        {
+            await Fail(http, audit, RequestParsing.Bad("table", "Give job or table, not both."));
+            return;
+        }
+
+        if (table is not null && (table.Length is < 1 or > 64 || !table.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')))
+        {
+            await Fail(http, audit, RequestParsing.Bad("table", "table must be a table name: letters, digits and _, 1 to 64 characters."));
+            return;
+        }
+
+        if (RequestParsing.CheckFilter(filter) is { } bad)
+        {
+            await Fail(http, audit, bad);
+            return;
+        }
+
+        if (job is not null)
+        {
+            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeJobFromFile(ecu, job, audit), http.RequestAborted));
+        }
+        else if (table is not null)
+        {
+            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.ReadTableFromFile(ecu, table, filter, audit), http.RequestAborted));
+        }
+        else
+        {
+            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeListFromFile(ecu, filter, audit), http.RequestAborted));
+        }
+    }
+
     public async Task Job(HttpContext http)
     {
         var audit = Audit(http);

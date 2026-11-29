@@ -15,7 +15,18 @@ public interface IEcuCatalog
     /// the name is not a plain SGBD name. <paramref name="name"/> may come from EDIABAS (the
     /// variant), not only from the policy-checked request.</summary>
     string? PrgHash(string name) => null;
+
+    /// <summary>The bytes of <c>name.prg</c>, or else <c>name.grp</c>, read-only, for describing
+    /// a file without EDIABAS. Null when neither exists. Throws <see cref="SgbdFormatException"/>
+    /// for a file over <see cref="SgbdFile.MaxFileBytes"/>, and <see cref="IOException"/> or
+    /// <see cref="UnauthorizedAccessException"/> when it cannot be read. <paramref name="ecu"/>
+    /// has already passed the policy's name shape.</summary>
+    SgbdBytes? ReadSgbd(string ecu) => null;
 }
+
+/// <summary>An SGBD or group file's bytes: <paramref name="Name"/> as it is on disk (without the
+/// extension), <paramref name="Type"/> <c>prg</c> or <c>grp</c>.</summary>
+public sealed record SgbdBytes(string Name, string Type, byte[] Data);
 
 /// <summary>The configured Ecu folder on disk. Lists files; opens one only to hash it for
 /// <see cref="PrgHash"/>, read-only.</summary>
@@ -108,6 +119,37 @@ public sealed class EcuFolder : IEcuCatalog
         {
             return null;
         }
+    }
+
+    public SgbdBytes? ReadSgbd(string ecu)
+    {
+        if (!PlainName.IsMatch(ecu))
+        {
+            return null;
+        }
+
+        // A .prg wins over a .grp of the same name, as when EDIABAS loads it. One listing, so the
+        // file chosen is the file opened.
+        var found = Directory.EnumerateFiles(EcuPath, ecu + ".*")
+            .Select(p => (Path: p, File: ToEcuFile(p)))
+            .Where(x => x.File is not null && string.Equals(x.File.Name, ecu, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => x.File!.Type == "prg" ? 0 : 1)
+            .FirstOrDefault();
+        if (found.File is not { } file)
+        {
+            return null;
+        }
+
+        var path = found.Path;
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (fs.Length > SgbdFile.MaxFileBytes)
+        {
+            throw new SgbdFormatException($"the file is larger than {SgbdFile.MaxFileBytes} bytes");
+        }
+
+        var data = new byte[fs.Length];
+        fs.ReadExactly(data);
+        return new SgbdBytes(file.Name, file.Type, data);
     }
 
     private static readonly System.Text.RegularExpressions.Regex PlainName = new("^[A-Za-z0-9_]{1,64}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);

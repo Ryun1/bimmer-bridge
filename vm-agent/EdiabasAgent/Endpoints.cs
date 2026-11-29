@@ -36,6 +36,7 @@ internal sealed class Endpoints
             new Route("/logs/read", HttpMethods.Get, logs.Read),
             new Route("/ediabas/ecus", HttpMethods.Get, ediabas.Ecus),
             new Route("/ediabas/describe", HttpMethods.Get, ediabas.Describe),
+            new Route("/ediabas/describe-file", HttpMethods.Get, ediabas.DescribeFile),
             new Route("/ediabas/job", HttpMethods.Post, ediabas.Job),
             new Route("/ediabas/jobs", HttpMethods.Post, ediabas.Jobs),
         ];

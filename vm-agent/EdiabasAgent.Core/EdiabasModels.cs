@@ -83,6 +83,53 @@ public sealed record DescribeJobResponse(
     IReadOnlyList<JobParameterInfo> Results,
     long DurationMs);
 
+/// <summary><c>/ediabas/describe-file</c> without <c>job</c> or <c>table</c>: the job list read
+/// from the SGBD file itself. Verdicts as <see cref="DescribeListResponse"/> gives them, with
+/// every description read. <c>File</c> is the file's name with its extension; <c>Info</c> its own
+/// lines (<c>ECU</c>, <c>REVISION</c>, …); <c>Tables</c> its table names.</summary>
+public sealed record FileDescribeListResponse(
+    string Ecu,
+    string Variant,
+    string File,
+    string Source,
+    IReadOnlyDictionary<string, string> Info,
+    int JobCount,
+    IReadOnlyList<DescribeJobEntry> Jobs,
+    IReadOnlyList<string> Tables,
+    long DurationMs,
+    string? CommentsCutOff = null);
+
+/// <summary><c>/ediabas/describe-file</c> with <c>job</c>.</summary>
+public sealed record FileDescribeJobResponse(
+    string Ecu,
+    string Variant,
+    string File,
+    string Source,
+    string Job,
+    string? Comment,
+    string? DescriptionHash,
+    JobVerdict Verdict,
+    IReadOnlyList<JobParameterInfo> Arguments,
+    IReadOnlyList<JobParameterInfo> Results,
+    long DurationMs);
+
+/// <summary><c>/ediabas/describe-file</c> with <c>table</c>: the rows that match the filter (any
+/// cell, case-insensitive substring), at most <see cref="EdiabasService.MaxTableRows"/>.
+/// <c>RowCount</c> is every row of the table; <c>Matched</c> the rows that matched.</summary>
+public sealed record FileTableResponse(
+    string Ecu,
+    string File,
+    string Source,
+    string Table,
+    IReadOnlyList<string> Columns,
+    int RowCount,
+    int Matched,
+    IReadOnlyList<IReadOnlyList<string>> Rows,
+    bool Truncated,
+    long DurationMs);
+
+public sealed record SgbdUnreadableDetails(string Ecu, string Reason);
+
 public sealed record EcuFile(string Name, string Type);
 
 public sealed record EcusResponse(string EcuPath, int Count, bool Truncated, IReadOnlyList<EcuFile> Files);

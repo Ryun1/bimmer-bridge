@@ -1,4 +1,4 @@
-import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeJob, DescribeList, EcuList, JobResult, JobsResponse } from "./agentClient.js";
+import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
 import { cleanText, describeAgentError, errorText } from "./errors.js";
 import type { Verdict } from "./policy.js";
 
@@ -470,6 +470,49 @@ export function formatDescribeJob(d: DescribeJob, mac: Verdict | null): string {
   out.push(...paramLines(d.arguments));
   out.push(d.results.length ? "Results:" : "Results: none listed");
   out.push(...paramLines(d.results));
+  return out.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Describe from the file (agent 0.8.0+)
+// ---------------------------------------------------------------------------
+
+/** The first line of every answer read from the SGBD file: where it came from and that nothing was sent. */
+function fileSourceLine(file: string): string {
+  return `(read from the SGBD file ${cleanText(file, 80)} in the VM; EDIABAS was not used and nothing was sent to the car)`;
+}
+
+const MAX_TABLE_NAMES = 80;
+
+export function formatDescribeFileList(d: DescribeFileList, filter: string | undefined, mac: (job: string) => Verdict | null): string {
+  const [head, ...rest] = formatDescribeList(d, filter, mac).split("\n");
+  const info = ["ECU", "REVISION", "ECUCOMMENT"]
+    .map((k) => (d.info[k] ? `${k} ${cleanText(d.info[k]!, 120)}` : null))
+    .filter((x) => x !== null);
+  const out = [head!, fileSourceLine(d.file)];
+  if (info.length) out.push(`File: ${info.join("; ")}`);
+  out.push(...rest);
+  if (!filter && d.tables.length) {
+    const shown = d.tables.slice(0, MAX_TABLE_NAMES).map((t) => cleanName(t));
+    const more = d.tables.length > shown.length ? ` (and ${d.tables.length - shown.length} more)` : "";
+    out.push(`Tables (read one with table): ${shown.join(", ")}${more}`);
+  }
+  return out.join("\n");
+}
+
+export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null): string {
+  const [head, ...rest] = formatDescribeJob(d, mac).split("\n");
+  return [head!, fileSourceLine(d.file), ...rest].join("\n");
+}
+
+const TABLE_CELL = 120;
+
+export function formatFileTable(t: FileTable, filter: string | undefined): string {
+  const which = filter ? `${plural(t.matched, "row")} of ${t.rowCount} matching "${cleanText(filter, 64)}"` : plural(t.rowCount, "row");
+  const out = [`${cleanName(t.ecu)} table ${cleanName(t.table)}: ${which}.`, fileSourceLine(t.file)];
+  out.push(t.columns.map((c) => cleanText(c, 40)).join(" | "));
+  for (const r of t.rows) out.push(r.map((c) => cleanText(c, TABLE_CELL)).join(" | "));
+  if (t.truncated) out.push(`(only the first ${t.rows.length} rows shown; narrow it with filter)`);
   return out.join("\n");
 }
 

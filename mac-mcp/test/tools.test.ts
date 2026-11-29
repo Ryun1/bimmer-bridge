@@ -109,7 +109,7 @@ describe("tool list", () => {
     expect(Object.keys(byName.ediabas_job!.inputSchema.properties ?? {}).sort()).toEqual(["args", "ecu", "job", "raw", "results", "timeoutSeconds"]);
     expect(Object.keys(byName.ediabas_read_faults!.inputSchema.properties ?? {}).sort()).toEqual(["ecus", "includeInfoMemory"]);
     expect(Object.keys(byName.ediabas_jobs!.inputSchema.properties ?? {}).sort()).toEqual(["jobs", "raw", "timeoutSeconds"]);
-    expect(Object.keys(byName.ediabas_describe!.inputSchema.properties ?? {}).sort()).toEqual(["ecu", "filter", "job", "namesOnly"]);
+    expect(Object.keys(byName.ediabas_describe!.inputSchema.properties ?? {}).sort()).toEqual(["ecu", "filter", "fromFile", "job", "namesOnly", "table"]);
     expect(Object.keys(byName.vm_logs_read!.inputSchema.properties ?? {}).sort()).toEqual(["grep", "length", "offset", "path", "tailBytes"]);
     expect(Object.keys(byName.vm_screenshot!.inputSchema.properties ?? {}).sort()).toEqual(["maxEdge", "window"]);
   });
@@ -437,6 +437,72 @@ describe("ediabas_describe", () => {
     const r = await call("ediabas_describe", { ecu: "NOPE", job: code === "job_not_found" ? "NOPE" : undefined });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(msg);
+  });
+});
+
+describe("ediabas_describe fromFile", () => {
+  const SOURCE = "(read from the SGBD file N62_TUE.prg in the VM; EDIABAS was not used and nothing was sent to the car)";
+
+  it("lists jobs from the file, says where they came from, and lists the tables", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "N62_TUE", fromFile: true });
+    expect(r.isError).toBeFalsy();
+    const lines = r.text.split("\n");
+    expect(lines[0]).toBe("N62_TUE: 2 jobs, 1 runnable through the bridge.");
+    expect(lines[1]).toBe(SOURCE);
+    expect(lines[2]).toBe("File: ECU ME9.2.2 TUE fuer NG-Motoren; REVISION 5.003");
+    expect(r.text).toContain("STATUS_IBS_MESSWERTE [runnable] — Auslesen von Temperatur");
+    expect(r.text).toContain("STEUERN_BATTERIETAUSCH_REGISTRIEREN [not allowed (Mac policy rule deny.substring:STEUER)]");
+    expect(r.text).toContain("Tables (read one with table): FORTTEXTE, FUMWELTTEXTE");
+    const req = toolRequests().find((q) => q.path.startsWith("/ediabas/describe-file"))!;
+    expect(req.path).toMatch(/^\/ediabas\/describe-file\?ecu=N62_TUE$/);
+    expect(toolRequests().some((q) => q.path.startsWith("/ediabas/describe?"))).toBe(false);
+  });
+
+  it("describes one job from the file", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "N62_TUE", job: "FS_LESEN_DETAIL", fromFile: true });
+    expect(r.isError).toBeFalsy();
+    expect(r.text.split("\n")[1]).toBe(SOURCE);
+    expect(r.text).toContain("F_CODE (int) — gewaehlter Fehlercode");
+  });
+
+  it("reads a table, filtered", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "N62_TUE", fromFile: true, table: "FORTTEXTE", filter: "2DED" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toBe(
+      ["N62_TUE table FORTTEXTE: 1 row of 316 matching \"2DED\".", SOURCE, "ORT | ORTTEXT", "0x2DED | CDKPMRUHV - Powermanagement, Ruhestromüberwachung"].join("\n"),
+    );
+    expect(toolRequests().find((q) => q.path.startsWith("/ediabas/describe-file"))!.path).toContain("table=FORTTEXTE");
+  });
+
+  it.each([[{ table: "X" }], [{ table: "X", fromFile: true, job: "IDENT" }]])("refuses table without fromFile, or with job: %o", async (extra) => {
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "N62_TUE", ...extra });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[invalid_arguments\] `table` needs `fromFile: true`/);
+    expect(toolRequests()).toHaveLength(0);
+  });
+
+  it.each([
+    ["sgbd_unreadable", 422, { ecu: "D_MOTOR", reason: "group_file" }, /D_MOTOR is a group file: the car decides which SGBD it stands for.*Nothing was sent\./],
+    ["sgbd_unreadable", 422, { ecu: "X", reason: "not an EDIABAS object file" }, /could not read X's SGBD file \(not an EDIABAS object file\)\. Nothing was sent/],
+    ["table_not_found", 404, { ecu: "N62_TUE", job: "NOPE" }, /N62_TUE has no table NOPE\. ediabas_describe with fromFile lists the file's tables/],
+  ] as const)("maps %s", async (code, status, details, msg) => {
+    override("GET /ediabas/describe-file", () => agentErr(status, code, "x", details));
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "X", fromFile: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(msg);
+  });
+
+  it("an older agent without the endpoint is agent_outdated", async () => {
+    override("GET /ediabas/describe-file", () => agentErr(404, "not_found", "No such endpoint.", null));
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "N62_TUE", fromFile: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[agent_outdated\]/);
   });
 });
 

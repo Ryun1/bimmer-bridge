@@ -77,10 +77,17 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[cable_in_use]` with WinKFP or NCS Expert.** Say it must not be closed or killed mid-flash
   or mid-coding: an interrupted flash can brick an ECU. Wait for the user to say it is finished.
 - **`[ediabas_error]` 100 `SYS-0010: INITIALIZATION ERROR` from `ediabas_describe`.** Seen at the
-  desk on 2026-11-21 (on the E61's VM) for the four files listed in `ecu-map.md`, which appear
-  to need the module to answer even to list their jobs. It does not show whether the file fits
-  the car. Plan to
-  describe them at the car; do not retry at the desk.
+  desk on 2026-11-21 (on the E61's VM) for the files listed in `ecu-map.md`, which need the
+  module to answer even to list their jobs through EDIABAS. It does not show whether the file
+  fits the car. Describe them with `fromFile: true` instead (no EDIABAS, nothing sent); do not
+  retry through EDIABAS at the desk.
+- **`[telegram_not_allowed]` from `ediabas_describe` at the desk, reason `no_concept`, telegram
+  `B8 12 F1 02 1A 80`.** Seen on 2026-11-29 (`N62_TUE`, no car): describing through EDIABAS runs
+  the SGBD's start-up job, which with no module answering falls back from BMW-FAST to KWP2000\*;
+  EDIABAS's interface rejected the switch, so the gate did not know the protocol and refused the
+  next telegram (a `$1A` identification read) before it was sent. The agent is latched like any
+  other `[telegram_not_allowed]`: relay it, stop using `ediabas_*`, and tell the user that
+  nothing reached a car (none was connected). Describe such files with `fromFile: true`.
 - **After the cable is replugged: `[ediabas_error]` 16 `IFH-0006: COMMAND NOT ACCEPTED` on every
   real SGBD (with `TMODE` still answering), or `[cable_not_found]` after an agent restart.** Seen
   at the desk on 2026-11-21/22. Both cleared when the cable was ticked for the VM again in

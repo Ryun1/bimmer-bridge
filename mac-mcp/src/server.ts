@@ -9,7 +9,7 @@ import { type Config, type VoltageSource, voltageSourceErrors } from "./config.j
 import { BridgeError, errorText, policyMismatch, toBridgeError } from "./errors.js";
 import { BATCH_MAX, readFaults, runBatch, runJobBatch } from "./faults.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
-import { formatDescribeJob, formatDescribeList, formatEcus, formatJobRaw, formatJobResult, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
+import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobRaw, formatJobResult, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
 import { CarSession } from "./carSession.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
@@ -73,6 +73,9 @@ type Client = Pick<
   | "listEcus"
   | "describeJobs"
   | "describeJob"
+  | "describeFileJobs"
+  | "describeFileJob"
+  | "describeFileTable"
   | "runJob"
   | "runJobs"
 >;
@@ -342,14 +345,21 @@ export function buildServer(parts: ServerParts): McpServer {
         "Without `job`: list an ECU's (SGBD's) jobs with their descriptions and whether each is runnable through the " +
         "bridge (optionally filtered by name substring). With `job`: that job's description, arguments and results. " +
         "`filter` is ignored when `job` is given. `namesOnly` lists names without reading descriptions: faster, but " +
-        "nothing is screened, so verdicts go by name only. Use it to find job names and arguments; never guess them. Reads the SGBD " +
+        "nothing is screened, so verdicts go by name only. Use it to find job names and arguments; never guess them. By default it reads the SGBD " +
         "file through EDIABAS, so it needs the cable attached to the VM, and can take tens of seconds on a large SGBD " +
-          "(a few minutes with no module answering, when it asks the agent again to finish the descriptions); read-only.",
+        "(a few minutes with no module answering, when it asks the agent again to finish the descriptions). " +
+        "`fromFile: true` has the agent read the .prg file itself instead: no EDIABAS, no cable, no car and nothing sent, " +
+        "with the same verdicts (every description read); use it at the desk, while a BMW tool is open, and for SGBDs that will not describe " +
+        "without the module answering. It also lists the file's tables, and `table` (with `fromFile`) reads one, `filter` matching any cell: " +
+        "fault-location texts (FORTTEXTE), environment conditions with units (FUMWELTMATRIX, FUMWELTTEXTE). " +
+        "It cannot read a group file (.grp): name the SGBD. Read-only.",
       inputSchema: {
         ecu: Name.describe("SGBD or group name, e.g. from ediabas_list_ecus."),
         job: Name.optional().describe("One job to describe."),
         filter: Filter.optional().describe("Case-insensitive substring of job names (job list only)."),
         namesOnly: z.boolean().optional().describe("Job list only: names without descriptions (faster; not screened)."),
+        fromFile: z.boolean().optional().describe("Read the SGBD file itself instead of asking EDIABAS: nothing is sent, no cable needed."),
+        table: Name.optional().describe("With fromFile: one table of the file (rows filtered by `filter`, any cell)."),
       },
       annotations: { title: "Describe an SGBD's jobs", ...READ_ONLY },
     },
@@ -358,7 +368,19 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_describe",
         async (ctx) => {
           policy.checkShape(a.ecu, a.job);
+          if (a.table !== undefined && (a.fromFile !== true || a.job !== undefined)) {
+            throw new BridgeError("invalid_arguments", "`table` needs `fromFile: true` and no `job`. Nothing was sent to the VM.");
+          }
           ctx.notice = (await preflight()).notice;
+          if (a.fromFile === true) {
+            if (a.table !== undefined) return formatFileTable(await client.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter);
+            if (a.job !== undefined) {
+              const d = await client.describeFileJob({ ecu: a.ecu, job: a.job });
+              return formatDescribeFileJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
+            }
+            const d = await client.describeFileJobs({ ecu: a.ecu, filter: a.filter });
+            return formatDescribeFileList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
+          }
           if (a.job !== undefined) {
             const d = await client.describeJob({ ecu: a.ecu, job: a.job });
             return formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
@@ -379,7 +401,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const [head, ...rest] = text.split("\n");
           return [head, "(names only: not screened, verdicts by name)", ...rest].join("\n");
         },
-        { ecu: a.ecu, job: a.job ?? "(job list)" },
+        { ecu: a.ecu, job: a.table !== undefined ? `(table ${a.table})` : (a.job ?? "(job list)") },
       ),
   );
 

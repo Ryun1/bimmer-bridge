@@ -164,6 +164,62 @@ export function defaultResponders(): Record<string, Responder> {
         },
       };
     },
+    "GET /ediabas/describe-file": (r) => {
+      const ecu = (r.query.get("ecu") ?? "").toUpperCase();
+      const job = r.query.get("job");
+      const table = r.query.get("table");
+      const file = { file: `${ecu}.prg`, source: "file" };
+      if (table) {
+        return {
+          status: 200,
+          body: {
+            ecu,
+            ...file,
+            table: table.toUpperCase(),
+            columns: ["ORT", "ORTTEXT"],
+            rowCount: 316,
+            matched: 1,
+            rows: [["0x2DED", "CDKPMRUHV - Powermanagement, Ruhestrom\u00fcberwachung"]],
+            truncated: false,
+            durationMs: 3,
+          },
+        };
+      }
+      if (job) {
+        return {
+          status: 200,
+          body: {
+            ecu,
+            variant: ecu,
+            ...file,
+            job: job.toUpperCase(),
+            comment: "Fehlerspeicher lesen (ein Fehler / alle Details)",
+            descriptionHash: null,
+            verdict: { allowed: true, rule: "allow.global", review: "not_required" },
+            arguments: [{ name: "F_CODE", type: "int", comment: "gewaehlter Fehlercode" }],
+            results: [{ name: "F_UW_ANZ", type: "int", comment: "Anzahl der Umweltbedingungen" }],
+            durationMs: 4,
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          ecu,
+          variant: ecu,
+          ...file,
+          info: { ECU: "ME9.2.2 TUE fuer NG-Motoren", REVISION: "5.003", AUTHOR: "x" },
+          jobCount: 2,
+          jobs: [
+            { name: "STATUS_IBS_MESSWERTE", comment: "Auslesen von Temperatur, Spannung und Strom der Batterie", verdict: { allowed: true, rule: "allow.pattern", review: "passed" } },
+            { name: "STEUERN_BATTERIETAUSCH_REGISTRIEREN", comment: "KWP 2000 $31 30 00 10 00 Bit setzen Batterietausch registrieren", verdict: { allowed: false, rule: "deny.substring:STEUER", review: "not_required" } },
+          ],
+          tables: ["FORTTEXTE", "FUMWELTTEXTE"],
+          durationMs: 12,
+          commentsCutOff: null,
+        },
+      };
+    },
     "POST /ediabas/job": (r) => {
       const b = r.body as { ecu: string; job: string };
       return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "1234567", KM_STAND: 160935, JOB_STATUS: "OKAY" }]) };
@@ -201,7 +257,7 @@ const VEHICLE_READINGS: Record<string, unknown> = {
   },
 };
 
-const KNOWN_PATHS = ["/health", "/windows", "/screen/capture", "/logs", "/logs/read", "/ediabas/ecus", "/ediabas/describe", "/ediabas/job", "/ediabas/jobs"];
+const KNOWN_PATHS = ["/health", "/windows", "/screen/capture", "/logs", "/logs/read", "/ediabas/ecus", "/ediabas/describe", "/ediabas/describe-file", "/ediabas/job", "/ediabas/jobs"];
 
 /** Routes like the agent: GET /hello without a token, then token (401), path (404 not_found), method (405). */
 export function stubHandler(overrides: Record<string, Responder> = {}, token: string = AGENT_TOKEN): Handler {

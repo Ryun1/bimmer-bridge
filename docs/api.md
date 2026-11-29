@@ -140,6 +140,8 @@ Errors may carry structured details. `details` is `null` when there are none.
 | 403 | `job_needs_review` | a job allowed by the `STATUS_` pattern has a description that fails the screen, or has no description; or it is called with `args` and the description of its arguments fails the screen or is missing; or it has a pinned approval and its description has changed, is empty or could not be read (see "Approvals") | `{ ecu, job, description, matched: ["start"] }` (`matched` is `[]` when the description is empty or only labels, and for a pinned approval that no longer holds; see "Description screen"). For the argument screen `description` holds the argument text |
 | 403 | `path_not_allowed` | log path outside the configured roots, or an escape attempt | `{ reason }` |
 | 404 | `ecu_not_found` | no `.prg` or `.grp` of that name in the Ecu folder | `{ ecu }` |
+| 404 | `table_not_found` | `describe-file` was asked for a table the SGBD file does not have | `{ ecu, job }` (`job` holds the table name) |
+| 422 | `sgbd_unreadable` | `describe-file`: the name is a group file (reason `group_file`), or the file is not an SGBD of the known layout, too large, or cannot be read | `{ ecu, reason }` |
 | 404 | `job_not_found` | `describe` was asked for a job the SGBD does not have. A run of a job the SGBD lacks gives `ediabas_error`. Message: "{ECU} has no job {JOB}." | `{ ecu, job }` |
 | 404 | `window_not_found` | no visible window matches | `null` |
 | 404 | `file_not_found` | log file does not exist | `null` |
@@ -540,6 +542,57 @@ With `job` — one job. The job name passes shape rules only; describing a denie
 ```
 `descriptionHash` is the hash a pinned approval holds (see "Approvals"); `null` when the
 description is empty or could not be read.
+
+### `GET /ediabas/describe-file?ecu=<name>[&job=<name>|&table=<name>][&filter=<substr>]`
+Describe from the file (agent 0.8.0). The agent reads the SGBD file (`<ecu>.prg` in the Ecu
+folder) itself and answers as `/ediabas/describe` would, without EDIABAS: nothing is loaded,
+nothing is sent, and neither the cable nor the car is needed. So it has no conflict check (a
+BMW tool may hold the cable meanwhile) and no telegram check (there is nothing to check). The
+telegram check's latch still refuses it, as every `/ediabas/*` request, and the policy still
+decides: the list needs `_JOBS` allowed on that name, one job `_JOBCOMMENTS`, a table `_TABLE`.
+
+Why: describing through EDIABAS runs the SGBD's `INITIALISIERUNG` first, which sends telegrams.
+Some SGBDs (`N62_TUE`, `N62_TUE2`, `ME9N62_2`, `GS19B` on the E61) fall back from BMW-FAST to
+KWP2000\* when no module answers; `XStd32.dll` can reject that switch (`rc=4`), and the next
+telegram is refused by the gate as `no_concept` and latches the agent (desk, 2026-11-29 13:43,
+`N62_TUE`). From the file there are no telegrams.
+
+- Without `job` or `table`: the job list, every description read (`commentsCutOff` is always
+  `null`), `filter` on the job name. The verdicts are the ones a run gives, pinned approvals
+  included: on 2026-11-29 every description, argument and result in the recorded describe
+  fixtures (`NVE_65`, `KGM_60`, `TMODE`, 72 in all) read the same from the file, hashes too.
+  ```json
+  { "ecu": "N62_TUE", "variant": "N62_TUE", "file": "N62_TUE.prg", "source": "file",
+    "info": { "ECU": "ME9.2.2 TUE fuer NG-Motoren", "REVISION": "5.003", "…": "…" },
+    "jobCount": 240, "jobs": [ { "name": "…", "comment": "…", "verdict": { … } } ],
+    "tables": [ "KONZEPT_TABELLE", "…" ], "durationMs": 40, "commentsCutOff": null }
+  ```
+- With `job`: as `/ediabas/describe` with `job`, plus `file` and `source`.
+- With `table`: that table, the rows where any cell contains `filter` (case-insensitive), at most
+  500. `rowCount` counts the table's rows, `matched` those that matched, `truncated` says
+  whether more matched than were returned.
+  ```json
+  { "ecu": "N62_TUE", "file": "N62_TUE.prg", "source": "file", "table": "FORTTEXTE",
+    "columns": [ "ORT", "ORTTEXT" ], "rowCount": 316, "matched": 1,
+    "rows": [ [ "0x2DED", "CDKPMRUHV - Powermanagement, Ruhestromüberwachung" ] ],
+    "truncated": false, "durationMs": 41 }
+  ```
+- `job` and `table` together are `bad_request`. A group file (`.grp`) is `sgbd_unreadable`
+  with reason `group_file`: EDIABAS picks the SGBD a group stands for from the car. A file that
+  is not an SGBD of this layout, is larger than 32 MB or cannot be read is `sgbd_unreadable`
+  (422) with the reason; an unknown table `table_not_found` (404, details `{ ecu, job }` holding
+  the table name); an unknown job `job_not_found`; no file `ecu_not_found`.
+
+The file layout (`EdiabasAgent.Core/SgbdFile.cs`): `@EDIABAS OBJECT` at the start, a plain
+header up to `0xA0` and every later byte XOR `0xF7`. At `0x88` the offset of the job table (a
+plain int32 count, then 0x44-byte entries: the name in 0x40 bytes, the code's offset); at
+`0x90` the info section (a plain int32 length, then Windows-1252 text, one `KEY:value` a line:
+the file's own lines, then `JOBNAME:`, `JOBCOMMENT:`, `ARG:`/`ARGTYPE:`/`ARGCOMMENT:`,
+`RESULT:`/`RESULTTYPE:`/`RESULTCOMMENT:`); at `0x84` the table index (an int32 count, XORed,
+then 0x50-byte entries: name, cell offset, unused, columns, rows; the cells are NUL-terminated
+strings, column names first). Empty comment lines are dropped, as the agent drops empty values
+of `_JOBCOMMENTS`. Checked on 2026-11-29 against seven of the E61's files, a group file among
+them.
 
 ### `POST /ediabas/job`
 Body `{ "ecu": "NVE_65", "job": "FS_LESEN", "args": "", "results": "", "timeoutSeconds": 30 }`.

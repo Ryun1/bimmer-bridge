@@ -66,33 +66,25 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.7.1, job policy version 5, telegram rule version 1, eleven MCP tools. The first session
+Version 0.8.0, job policy version 5, telegram rule version 1, eleven MCP tools. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
-### What changed in 0.7.1
+### What changed in 0.8.0
 
-Write protection by the bytes sent, not the job's name, from a review after the first session
-at the car. **Deploy the Mac server and the agent together** (`./release.sh`, the Update line,
-restart Claude): the policy's hash changed.
+Describing an SGBD without EDIABAS, after `ediabas_describe` `N62_TUE` latched the agent at the
+desk (2026-11-29). **Deploy the Mac server and the agent together** (`./release.sh`, the Update
+line, restart Claude). The policy and the telegram rule are unchanged.
 
-- **Job policy version 5** (#20, #24): `deny.ecuJobs` refuses `STATUS_` jobs that send write
-  services or start routines whatever their name says (rule `deny.ecuJob`; 152 module-and-job
-  entries, group names included), found by replaying each allowed job's code
-  (`dev/sgbd-sweep.ts`). The Mac and the agent need the same version.
-- **Telegram rule and the agent's check** (#21): after each request the agent reads what
-  EDIABAS wrote to `IFH.trc` and judges every telegram against `policy/telegrams.json`. Anything
-  it refuses, or cannot check, fails the request and shuts EDIABAS off until the agent restarts
-  (`telegram_not_allowed`, `telegram_check_unavailable`). It needs `IfhTrace = 3` in
-  `EDIABAS.INI`, for good. `vm_health` shows the check and its latch.
-- **The telegram gate, `XGate32.dll`** (#21, #25, `gate/`): an EDIABAS interface in front of the
-  cable's that refuses a disallowed telegram before it is sent. Optional, recommended; with
-  `"ediabasInterface": "GATE:OBD", "requireGate": true` the agent uses nothing else. Not in the
-  release zip: built with Zig ([install step 3a](docs/install.md)).
-- **The check follows the trace across its restart:** at `TraceSize` EDIABAS renames `IFH.trc`
-  to `ifhold.trc`, possibly inside one call. Before 0.7.1 the check then read only the new file
-  and latched on a read (desk, 2026-11-29, `KGM_60` history blocks); it also missed the
-  request's part in `ifhold.trc`. It now reads both.
+- **`ediabas_describe` with `fromFile: true`** (`GET /ediabas/describe-file`): the agent reads
+  the `.prg` itself. It does not load EDIABAS, send anything or need the cable or the car, and
+  gives the same verdicts (every description, argument, result and approval hash in the
+  recorded describe fixtures matched). It works while a BMW tool holds the cable. The latch and
+  the policy still apply. It also lists the file's tables, and `table` reads one (fault texts,
+  environment conditions with units). It cannot read a group file (`sgbd_unreadable`). New
+  errors: `sgbd_unreadable`, `table_not_found`.
+- [docs/sgbd/N62_TUE.md](docs/sgbd/N62_TUE.md): the DME's battery and power-management jobs and
+  fault `2DED`'s environment conditions, read from the file.
 
 Evals run 2026-11-23 against the Phase 6 fixtures: 03 passes; 01 and 06 fail with the skill because Claude takes names from the skill's references instead of `ediabas_list_ecus`/`ediabas_describe` (rubric vs skill: owner to decide). See [docs/history/evals-2026-11-23.md](docs/history/evals-2026-11-23.md).
 

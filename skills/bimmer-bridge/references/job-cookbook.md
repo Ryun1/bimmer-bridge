@@ -99,7 +99,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Confirmed:** 2026-11-23, `dev/fixtures/nve-faults`.
 
 ### For the next session
-- `ediabas_describe` `N62_TUE` `FS_LESEN_DETAIL` with the ignition on (it does not load at the desk: "Desk, 2026-11-23" below), then run it for `2DED`.
+- `N62_TUE` `FS_LESEN_DETAIL` for `2DED`: argument `F_CODE` (int); read from the SGBD file on 2026-11-29 (`docs/sgbd/N62_TUE.md` in the repo; not run yet). Its environment conditions should be the minutes at 80–200 mA, 200–1000 mA and over 1000 mA closed-circuit current, and the operating time. Which form `F_CODE` takes (`11757` or `0x2DED`) is not recorded.
 - `KOMB60` `STATUS_KLEMMENSPANNUNG`: confirm its resolution (declared int, `_EINH` normally mV).
 - `D_SINE` `IDENT`: which variant answers (SINE, address 0x50, answers `FS_LESEN_FUNKTIONAL` only; `SINE_65` is in the VM).
 - `PGS_65_2` (0x27, Comfort Access): `FS_LESEN_DETAIL` for `A0B7`, `IS_LESEN`, `STATUS_PGS_WUP` and `STATUS_TAGE_WUP` per handle (described at the desk: "Desk, 2026-11-23" below). How `F_CODE` takes a code such as `A0B7` (decimal or `0x` hex) is not recorded yet.
@@ -535,8 +535,8 @@ has been run on the car. Descriptions are quoted as returned; arguments and resu
 SGBD declares them.
 
 **`N62_TUE` does not load without the engine module.** `ediabas_describe` `N62_TUE`
-`FS_LESEN_DETAIL` gave `SYS-0010: INITIALIZATION ERROR` at the desk. Its detail job can only be
-described at the car, with the ignition on.
+`FS_LESEN_DETAIL` gave `SYS-0010: INITIALIZATION ERROR` at the desk. Since agent 0.8.0,
+`ediabas_describe` with `fromFile` reads it from the file instead (2026-11-29).
 
 ### `PGS_65_2` — Comfort Access (address 0x27)
 
