@@ -127,16 +127,18 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       NCS Expert in the middle of a flash or coding run.
 - [ ] Ask Claude "is the BMW VM up?": `vm_health` must answer with no BMW tool running.
 - [ ] Look up names now, without the ignition: `ediabas_list_ecus` with a `filter`, then
-      `ediabas_describe`, including `E60` for the whole-car jobs on an E60/E61. Describing needs the cable in
-      the VM but, for most files, not the car (desk, 2026-11-21).
-  - Describe large SGBDs with a `filter` (a job-name substring such as `STATUS_`): on the E61
-    a full describe of `CAS` or `LM_60` hit the 60 s limit and left its last jobs unscreened.
-  - On the E61's VM, `N62_TUE2`, `ME9N62_2`, `GS19D` and `SZL_60` gave `ediabas_error` 100 `SYS-0010` at the
-    desk and appear to need the module to answer. Leave them for the ignition-on part, and
+      `ediabas_describe`, including `E60` for the whole-car jobs on an E60/E61. Describing reads the SGBD file
+      by default and needs neither the cable nor the car. `fromFile: false` (through EDIABAS) needs the
+      cable, and for some files the module answering.
+  - Describe large SGBDs with a `filter` (a job-name substring such as `STATUS_`): through EDIABAS
+    (`fromFile: false`) a full describe of `CAS` or `LM_60` hit the 60 s limit on the E61 and left its last jobs unscreened.
+  - On the E61's VM, `N62_TUE2`, `ME9N62_2`, `GS19D` and `SZL_60` gave `ediabas_error` 100 `SYS-0010` when described
+    through EDIABAS at the desk and appear to need the module to answer. The file describe covers them. Leave the
+    EDIABAS describe (`fromFile: false`) for them for the ignition-on part, and
     only if the session needs them. The engine group `D_MOTOR` gave error 13 `IFH-0003`
     (2026-11-22) for the same reason; its `IDENT` is allowed by name (`allow.global`), so
     it can be run at the car without describing it first. Eval 06 does need a recorded
-    `ediabas_describe` of the engine group, so that one happens with the ignition on: use a
+    `ediabas_describe` of the engine group (a group file, so `fromFile: false`), so that one happens with the ignition on: use a
     `filter` (e.g. `STATUS_`) and allow about a minute for it.
   - Already described at the desk on 2026-11-22, with their result names in the skill's
     `job-cookbook.md`: `E60` `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL`, `C_FA_LESEN` on
