@@ -1,5 +1,8 @@
 import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
 import { cleanText, describeAgentError, errorText } from "./errors.js";
+import { cleanName, fieldLines, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
+import { formatBatteryResult, isBatteryResult } from "./formatBattery.js";
+import { sendsText } from "./formatSends.js";
 import type { Verdict } from "./policy.js";
 
 /**
@@ -9,95 +12,10 @@ import type { Verdict } from "./policy.js";
  * key=value: a wrong assumption about a name can never hide data.
  */
 
-type ResultSet = Record<string, unknown>;
-
-const VALUE_MAX = 300;
 
 // ---------------------------------------------------------------------------
 // Values and distances
 // ---------------------------------------------------------------------------
-
-function group(n: number): string {
-  const s = String(Math.abs(Math.trunc(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return n < 0 ? `-${s}` : s;
-}
-
-/** `100,000 mi (160,935 km)`. Miles are whole miles covered, as an odometer shows them. */
-export function formatKm(km: number): string {
-  return `${group(Math.floor(km / 1.609344))} mi (${group(Math.round(km))} km)`;
-}
-
-/** A result value as text: numbers as is, strings cleaned and capped, null as `null`. */
-export function valueText(v: unknown, max = VALUE_MAX): string {
-  if (v === null || v === undefined) return "null";
-  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "null";
-  if (typeof v === "boolean") return String(v);
-  if (typeof v === "string") return cleanText(v, max);
-  return cleanText(JSON.stringify(v) ?? "null", max);
-}
-
-/** For a line of several key=value pairs: quote strings that contain spaces or are empty. */
-function inlineValue(v: unknown): string {
-  const t = valueText(v);
-  return typeof v === "string" && (t === "" || /\s|=/.test(t)) ? `"${t.replace(/"/g, "'")}"` : t;
-}
-
-function cleanName(s: string, max = 64): string {
-  return cleanText(s, max) || "?";
-}
-
-/**
- * Field names that hold a distance in km: a `KM` name token (not `KM_H`), or "kilometer".
- * Counts are not distances: an `ANZAHL` (count) token, or `KM` right after a number token
- * (`FAHRTEN_0_5_KM_1` is the count of trips of 0 to 5 km), is a count.
- */
-export function isKmName(name: string): boolean {
-  // km/h (KM_H, KM_PRO_H) and km per standard (KM_STD) are speeds or rates, not distances.
-  if (/(^|_)KM_(H|PRO|STD)(_|$)/i.test(name)) return false;
-  if (/(^|_)ANZAHL(_|$)/i.test(name) || /(^|_)\d+_KM(_|$)/i.test(name)) return false;
-  return /(^|_)KM(_|$)/i.test(name) || /KILOMETER/i.test(name);
-}
-
-/** Keys of a set whose numeric value is a distance in km: by name, or `X_WERT` with `X_EINH` = km. */
-function kmKeys(set: ResultSet): Set<string> {
-  const out = new Set<string>();
-  for (const [k, v] of Object.entries(set)) {
-    if (typeof v !== "number") continue;
-    if (isKmName(k)) out.add(k);
-    const m = /^(.*)_WERT$/i.exec(k);
-    if (m) {
-      const unitKey = Object.keys(set).find((u) => u.toUpperCase() === `${m[1]!.toUpperCase()}_EINH`);
-      const unit = unitKey ? set[unitKey] : undefined;
-      if (typeof unit === "string" && unit.trim().toLowerCase() === "km") out.add(k);
-    }
-  }
-  return out;
-}
-
-/** One key=value per field, distances miles first. */
-function fieldLines(set: ResultSet, indent: string): string[] {
-  const km = kmKeys(set);
-  return Object.entries(set).map(([k, v]) => `${indent}${cleanName(k)}=${km.has(k) && typeof v === "number" ? formatKm(v) : valueText(v)}`);
-}
-
-/** All fields on one line. */
-function fieldsInline(set: ResultSet, keys: string[] = Object.keys(set)): string {
-  const km = kmKeys(set);
-  return keys.map((k) => `${cleanName(k)}=${km.has(k) && typeof set[k] === "number" ? formatKm(set[k] as number) : inlineValue(set[k])}`).join(" ");
-}
-
-const NOT_SUPPORTED_NOTE = "the module answered that it does not support this job: a negative response from the module, not a bridge, cable or policy fault";
-
-/** `job status X` (or `not reported`); a module's "not supported" answer gets a note saying what it is. */
-export function jobStatusText(status: string | null | undefined): string {
-  if (!status) return "job status not reported";
-  const text = valueText(status, 60);
-  return /^ERROR_ECU_.*NOT_SUPPORTED/i.test(text) ? `job status ${text} (${NOT_SUPPORTED_NOTE})` : `job status ${text}`;
-}
-
-function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`;
-}
 
 /** Error text for a per-item error: the known message, else code and the agent's message. */
 export function itemErrorText(err: AgentErrorInfo | null | undefined): string {
@@ -123,8 +41,36 @@ function isFaultSet(set: ResultSet): boolean {
   return findKey(set, "F_ORT_NR") !== undefined || findKey(set, "F_ORT_TEXT") !== undefined;
 }
 
+/** The F_ORT_NR of a fault set when it is a non-negative integer. */
+function faultCodeOf(set: ResultSet): number | undefined {
+  const key = findKey(set, "F_ORT_NR");
+  const v = key === undefined ? undefined : set[key];
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined;
+}
+
+/** The fault codes of an FS_LESEN item that ran with job status OKAY, in order, each once. */
+export function detailCodes(item: BatchItem | { error: string }): number[] {
+  if (!("ok" in item) || !item.ok || !item.result || item.result.jobStatus !== "OKAY") return [];
+  const codes: number[] = [];
+  for (const set of item.result.sets) {
+    const c = isFaultSet(set) ? faultCodeOf(set) : undefined;
+    if (c !== undefined && !codes.includes(c)) codes.push(c);
+  }
+  return codes;
+}
+
+/** The lines printed under a fault row for its FS_LESEN_DETAIL outcome. */
+function detailLines(outcome: BatchItem | { error: string }): string[] {
+  if (!("ok" in outcome)) return [`     detail: error: ${outcome.error}`];
+  if (!outcome.ok) return [`     detail: error: ${itemErrorText(outcome.error)}`];
+  if (!outcome.result) return ["     detail: no result returned"];
+  const set = outcome.result.sets.find(isFaultSet);
+  if (!set) return [`     detail: no fault set returned (${jobStatusText(outcome.result.jobStatus)})`];
+  return ["     detail:", ...faultRow(set, 1).slice(1).map((l) => `  ${l}`)];
+}
+
 /** One fault row. Mapped fields are consumed only when they are shown. */
-function faultRow(set: ResultSet, n: number): string[] {
+export function faultRow(set: ResultSet, n: number): string[] {
   const used = new Set<string>();
   const take = (name: string): { key: string; value: unknown } | undefined => {
     const key = findKey(set, name);
@@ -182,7 +128,7 @@ function faultRow(set: ResultSet, n: number): string[] {
 }
 
 /** The fault table for one job result (FS_LESEN or IS_LESEN). */
-export function formatFaultTable(result: JobResult, label: string): string[] {
+export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined): string[] {
   const sets = result.sets;
   const faults = sets.filter(isFaultSet);
   const status = result.jobStatus ? valueText(result.jobStatus, 60) : null;
@@ -198,6 +144,8 @@ export function formatFaultTable(result: JobResult, label: string): string[] {
   sets.forEach((set, i) => {
     if (isFaultSet(set)) {
       lines.push(...faultRow(set, ++n));
+      const code = faultCodeOf(set);
+      if (detailFor && code !== undefined) lines.push(...(detailFor(code) ?? []));
       return;
     }
     // A set without a fault location: show anything beyond its job status.
@@ -207,11 +155,18 @@ export function formatFaultTable(result: JobResult, label: string): string[] {
   return lines;
 }
 
+/** The most FS_LESEN_DETAIL items one ediabas_read_faults call sends (re-exported by faults.ts). */
+export const MAX_DETAILS = 20;
+
 export interface FaultReport {
   ecu: string;
   /** FS_LESEN item, or an error that stands in the ECU's place. */
   faults: BatchItem | { error: string };
   info?: BatchItem | { error: string } | undefined;
+  /** FS_LESEN_DETAIL outcomes by fault code (details: true). */
+  details?: { code: number; outcome: BatchItem | { error: string } }[] | undefined;
+  /** Fault codes over the detail cap. */
+  notDetailed?: number[] | undefined;
 }
 
 /** Did this item read (a job result came back)? */
@@ -223,9 +178,15 @@ function readOk(item: BatchItem | { error: string }): boolean {
  * `infoAfterFaults`: this is the info memory item, and the same ECU's fault memory read
  * succeeded (see below).
  */
-function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false): string[] {
+function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false, details?: FaultReport["details"]): string[] {
   if ("ok" in item) {
-    if (item.ok && item.result) return formatFaultTable(item.result, label);
+    if (item.ok && item.result) {
+      const detailFor = details && ((code: number) => {
+        const d = details.find((x) => x.code === code);
+        return d && detailLines(d.outcome);
+      });
+      return formatFaultTable(item.result, label, detailFor);
+    }
     // Not every module has an info memory; its SGBD then has no IS_LESEN, which EDIABAS reports as an
     // ordinary job error. The agent does not tell the two apart, so say what may be the case, but
     // only when FS_LESEN of the same ECU just read: then the ECU and cable demonstrably work and a
@@ -249,8 +210,13 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean):
     const variant = "ok" in r.faults && r.faults.result?.variant ? valueText(r.faults.result.variant, 64) : null;
     out.push("");
     out.push(`${cleanName(r.ecu)}${variant && variant !== r.ecu.toUpperCase() ? ` (variant ${variant})` : ""}`);
-    out.push(...itemSection(r.faults, "Fault memory", r.ecu));
+    out.push(...itemSection(r.faults, "Fault memory", r.ecu, false, r.details));
+    if (r.notDetailed?.length) out.push(`  Not detailed (over ${MAX_DETAILS} in one call): ${r.notDetailed.map(faultCode).join(", ")}`);
     if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults)));
+  }
+  if (reports.some((r) => r.details?.length)) {
+    const ex = reports.flatMap((r) => r.details ?? [])[0]!.code;
+    out.push("", `F_CODE was sent as the decimal of the code (${ex} for ${faultCode(ex)}); if an SGBD wants it in hex, the detail says so as an error.`);
   }
   return out.join("\n");
 }
@@ -259,20 +225,12 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean):
 // Job results
 // ---------------------------------------------------------------------------
 
-/** First line of a job view: `ECU JOB: job status …, variant …, N ms, N result sets`. */
-function jobHeader(r: JobResult): string {
-  const facts = [
-    jobStatusText(r.jobStatus),
-    r.variant ? `variant ${valueText(r.variant, 64)}` : null,
-    typeof r.durationMs === "number" ? `${Math.round(r.durationMs)} ms` : null,
-    plural(r.sets.length, "result set"),
-  ].filter(Boolean);
-  return `${cleanName(r.ecu)} ${cleanName(r.job)}: ${facts.join(", ")}`;
-}
+export { formatKm, isKmName, jobStatusText, valueText } from "./formatCommon.js";
 
 export function formatJobResult(r: JobResult): string {
   if (r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s)) return formatFunctionalIdent(r);
   if (r.job.toUpperCase() === "FS_LESEN_FUNKTIONAL" && r.sets.some((s) => "F_ANZ" in s)) return formatFunctionalFaults(r);
+  if (isBatteryResult(r)) return formatBatteryResult(r);
   const out = [jobHeader(r)];
   if (r.systemResults && Object.keys(r.systemResults).length) out.push(`System results: ${fieldsInline(r.systemResults)}`);
   r.sets.forEach((set, i) => {
@@ -484,14 +442,22 @@ function fileSourceLine(file: string): string {
 
 const MAX_TABLE_NAMES = 80;
 
+const SENDS_NOTE = "(sends: from each job's code by the bridge's analyser; shown only, it decides nothing, and a clean result is not a proof)";
+
 export function formatDescribeFileList(d: DescribeFileList, filter: string | undefined, mac: (job: string) => Verdict | null): string {
   const [head, ...rest] = formatDescribeList(d, filter, mac).split("\n");
   const info = ["ECU", "REVISION", "ECUCOMMENT"]
     .map((k) => (d.info[k] ? `${k} ${cleanText(d.info[k]!, 120)}` : null))
     .filter((x) => x !== null);
-  const out = [head!, fileSourceLine(d.file)];
+  const out = [head!, fileSourceLine(d.file), SENDS_NOTE];
   if (info.length) out.push(`File: ${info.join("; ")}`);
-  out.push(...rest);
+  // The last d.jobs.length lines are the job lines, in order; each gets its sends underneath.
+  const split = rest.length - d.jobs.length;
+  out.push(...rest.slice(0, split));
+  rest.slice(split).forEach((line, i) => {
+    const s = sendsText(d.jobs[i]!.code);
+    out.push(line, `    ${s.flagged ? "! " : ""}${s.text}${s.flagged ? ": more than a read" : ""}`);
+  });
   if (!filter && d.tables.length) {
     const shown = d.tables.slice(0, MAX_TABLE_NAMES).map((t) => cleanName(t));
     const more = d.tables.length > shown.length ? ` (and ${d.tables.length - shown.length} more)` : "";
@@ -501,8 +467,11 @@ export function formatDescribeFileList(d: DescribeFileList, filter: string | und
 }
 
 export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null): string {
-  const [head, ...rest] = formatDescribeJob(d, mac).split("\n");
-  return [head!, fileSourceLine(d.file), ...rest].join("\n");
+  const [head, desc, ...rest] = formatDescribeJob(d, mac).split("\n");
+  const s = sendsText(d.code);
+  const what = s.text.replace(/^sends:? /, "");
+  const line = `Sends: ${s.flagged ? "! " : ""}${what}${s.flagged ? ": more than a read" : ""} ${SENDS_NOTE.replace("each job's", "the job's")}`;
+  return [head!, fileSourceLine(d.file), desc!, line, ...rest].join("\n");
 }
 
 const TABLE_CELL = 120;

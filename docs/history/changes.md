@@ -1,6 +1,22 @@
-# What changed in 0.3.0 to 0.7.1
+# What changed in 0.3.0 to 0.8.0
 
 > Historical record: the release notes of earlier versions, moved from the README. For the current state, see the [README's Status](../../README.md#status).
+
+## What changed in 0.8.0
+
+Describing an SGBD without EDIABAS, after `ediabas_describe` `N62_TUE` latched the agent at the
+desk (2026-11-29). **Deploy the Mac server and the agent together** (`./release.sh`, the Update
+line, restart Claude). The policy and the telegram rule are unchanged.
+
+- **`ediabas_describe` with `fromFile: true`** (`GET /ediabas/describe-file`) has the agent read
+  the `.prg` itself. It does not load EDIABAS, send anything or need the cable or the car, and
+  gives the same verdicts (every description, argument, result and approval hash in the
+  recorded describe fixtures matched). It works while a BMW tool holds the cable. The latch and
+  the policy still apply. It also lists the file's tables, and `table` reads one (fault texts,
+  environment conditions with units). It cannot read a group file (`sgbd_unreadable`). New
+  errors: `sgbd_unreadable`, `table_not_found`.
+- [docs/sgbd/N62_TUE.md](../sgbd/N62_TUE.md): the DME's battery and power-management jobs and
+  fault `2DED`'s environment conditions, read from the file.
 
 ## What changed in 0.7.1
 

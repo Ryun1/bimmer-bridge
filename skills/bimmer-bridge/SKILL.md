@@ -34,9 +34,9 @@ is a decision, not an obstacle. Report it.
 | `vm_list_windows`, `vm_screenshot` | what is open in the VM, front first; a picture of one window or the desktop |
 | `vm_logs_list`, `vm_logs_read` | list and read EDIABAS / NCS Expert trace files |
 | `ediabas_list_ecus` | SGBD names (`prg`) and group names (`grp`) installed in the VM |
-| `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. With `fromFile: true` the agent reads the `.prg` itself: no EDIABAS, no cable, nothing sent, same verdicts; it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`) |
+| `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. By default the agent reads the `.prg` itself: no EDIABAS, no cable, nothing sent, same verdicts (`fromFile: false` asks EDIABAS: only at the car with the module answering, or for a group file); it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`); each job also shows what its code sends, and a `!` line means the code shows more than a read |
 | `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage |
-| `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call |
+| `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call; `details: true` also runs `FS_LESEN_DETAIL` for each fault found and prints it under the fault |
 | `ediabas_job`, `ediabas_jobs` | one allowed read-only job; or 1–20 of them in one call |
 
 Names are base names; the prefix differs between Claude Code and the desktop app. All eleven
@@ -63,16 +63,16 @@ turns it on.
    E61 recorded; on another car treat them as examples only, and even on an E61 anything not
    in them is unconfirmed until a tool shows it. Use `ediabas_list_ecus`
    (with a `filter`) and `ediabas_describe`. A job is runnable only if `ediabas_describe` shows
-   it allowed and not "needs review". **At the desk, describe with `fromFile: true`** (agent
-   0.8.0+; `[agent_outdated]` means the VM's agent is older): it needs neither the cable nor the
+   it allowed and not "needs review". **`ediabas_describe` reads the file by default** (agent
+   0.9.0+; `[agent_outdated]` means the VM's agent is older): it needs neither the cable nor the
    car, sends nothing, and works for every SGBD, a BMW tool being open included. It cannot read a
    group file (`.grp`, `[sgbd_unreadable]` "group file"): name the SGBD (from
-   `IDENT_FUNKTIONAL` or `ediabas_list_ecus`). Without `fromFile`, `ediabas_describe` goes
+   `IDENT_FUNKTIONAL` or `ediabas_list_ecus`), or pass `fromFile: false` at the car with the module answering. With `fromFile: false`, `ediabas_describe` goes
    through EDIABAS, which runs the SGBD's start-up job and sends telegrams: on the E61 the engine
    files (`N62_TUE`, `N62_TUE2`, `ME9N62_2`) and `GS19B`, `GS19D`, `SZL_60` need the module to
    answer, and at the desk `N62_TUE`'s fallback telegram was refused by the gate and latched the
    agent shut until Windows was restarted (2026-11-29). So never describe through EDIABAS with no
-   car answering when `fromFile` is available. Describe large files with a `filter` either way:
+   car answering; the default file read is for that. Describe large files with a `filter` either way:
    through EDIABAS a full list of `CAS` or `LM_60` took the whole 60 s limit and left its last
    jobs unscreened.
 3. **Learn which modules the car has from the car, not by guessing names.** On an E60/E61
@@ -98,7 +98,8 @@ turns it on.
    KL15 `E02E0000`; with no car connected, 2026-11-22: 0 and `00000000`; ignition off at the car
    is not recorded yet. `STAT_UBATT` and KL30 come from the cable, and only a voltage source
    shows the car's supply voltage), then the reads, batched: one `ediabas_read_faults` for all
-   the ECUs wanted (up to 20), and the status jobs in one `ediabas_jobs` call rather than one
+   the ECUs wanted (up to 20; `details: true` adds one request and up to 20 more reads from the
+   car, so use it only for the faults that matter), and the status jobs in one `ediabas_jobs` call rather than one
    `ediabas_job` each.
 6. **Report**, then say "ignition off" plainly, and remind the user to unplug the cable from
    the car's OBD port when they have finished (general knowledge: a connected interface can keep the
@@ -148,6 +149,9 @@ where the message is not enough. The ones that need judgement here:
     Only if the user then says they want to approve it, give them the line `ediabas_describe`
     printed (no restart is needed);
   - do not point to INPA, Tool32 or another job or ECU as a way to get the same reading.
+- **A `!` sends line in `ediabas_describe`** (`! sends $31 …: more than a read`) — information
+  from the job's code, not a verdict: report it to the user, and never use it to justify running
+  or approving a job. A job with no `!` line is not thereby safe.
 - **`[telegram_not_allowed]`** — the agent's check of what EDIABAS actually sent found a
   telegram it does not allow, and the agent now refuses every EDIABAS call until it is
   restarted. Tell the user exactly what was refused (function, telegram, reason, as given);
@@ -158,8 +162,8 @@ where the message is not enough. The ones that need judgement here:
 - **`[cable_in_use]`** — a BMW tool is open; see step 1. **`[cable_not_found]`** — ask the
   user to tick the cable for the VM in UTM's USB menu (UTM does not hand back a replugged cable).
 - **`[ecu_not_found]`, `[job_not_found]`, `[table_not_found]`** — the name was wrong; go back to the lookup tools.
-- **`[sgbd_unreadable]`** — `fromFile` could not read that file: a group file (name the SGBD
-  instead), or a file the agent cannot read. Nothing was sent; report it, do not retry.
+- **`[sgbd_unreadable]`** — the file read could not read that file: a group file (name the SGBD
+  instead, or `fromFile: false` at the car with the module answering), or a file the agent cannot read. Nothing was sent; report it, do not retry.
 - **`[ediabas_error]`** — EDIABAS's own code and text. Report them as returned, with the ECU;
   do not guess what they mean on this car beyond what the message says.
 - **`[ediabas_request_lost]`** — the job may have run. Do not repeat it unless the user asks.

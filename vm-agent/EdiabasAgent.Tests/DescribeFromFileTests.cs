@@ -44,11 +44,19 @@ public class DescribeFromFileTests
             .Job("STATUS_IBS_MESSWERTE", "JOBCOMMENT:Auslesen von Temperatur, Spannung und Strom der Batterie\n")
             .Job("STATUS_KLAPPE", "JOBCOMMENT:Klappe oeffnen und Status melden\n")
             .Job("STATUS_PAIRING", "JOBCOMMENT:Gibt den Pairing-Status aus\n")
-            .Job("STATUS_LEER")
+            .Job("STATUS_LEER", code: [0xAA, 0xBB])
             .Job("STEUERN_BATTERIETAUSCH_REGISTRIEREN", "JOBCOMMENT:KWP 2000 $31 30 00 10 00 Bit setzen Batterietausch registrieren\n")
             .Table("FORTTEXTE", ["ORT", "ORTTEXT"], ["0x2DED", "CDKPMRUHV - Powermanagement, Ruhestromüberwachung"], ["0x2DEE", "anderer Fehler"], ["0xFFFF", "unbekannt"])
             .Build());
         _folder.Files["D_MOTOR"] = new SgbdBytes("D_MOTOR", "grp", new SgbdBuilder().Job("IDENTIFIKATION").Build());
+        var bad = new SgbdBuilder().Job("A").Job("B").Build();
+        var jobTable = BitConverter.ToInt32(bad, 0x88);
+        for (var i = 0; i < 4; i++)
+        {
+            bad[jobTable + 4 + 0x44 + 0x40 + i] = SgbdFile.Xor; // offset 0
+        }
+
+        _folder.Files["BADOFFSET"] = new SgbdBytes("BADOFFSET", "prg", bad);
         _folder.Files["BROKEN"] = new SgbdBytes("BROKEN", "prg", new byte[300]);
     }
 
@@ -137,6 +145,28 @@ public class DescribeFromFileTests
         Assert.Equal(new JobParameterInfo("F_CODE", "int", "gewaehlter Fehlercode"), Assert.Single(r.Arguments));
         Assert.Equal(new JobParameterInfo("F_UW_ANZ", "int", "Anzahl der Umweltbedingungen"), Assert.Single(r.Results));
         Assert.Empty(_api.Calls);
+    }
+
+    [Fact]
+    public void Code_IsBase64OfTheJobsCode_OnlyWhenAsked()
+    {
+        var expected = Convert.ToBase64String([0xAA, 0xBB]);
+
+        var plain = Service().DescribeListFromFile("N62_TUE", "LEER", _audit).Value!;
+        Assert.Null(Assert.Single(plain.Jobs).Code);
+        var withCode = Service().DescribeListFromFile("N62_TUE", "LEER", _audit, code: true).Value!;
+        Assert.Equal(expected, Assert.Single(withCode.Jobs).Code);
+        Assert.All(Service().DescribeListFromFile("N62_TUE", "STATUS_K", _audit, code: true).Value!.Jobs, j => Assert.NotNull(j.Code));
+
+        Assert.Null(Service().DescribeJobFromFile("N62_TUE", "STATUS_LEER", _audit).Value!.Code);
+        Assert.Equal(expected, Service().DescribeJobFromFile("N62_TUE", "status_leer", _audit, code: true).Value!.Code);
+    }
+
+    [Fact]
+    public void ACorruptJobOffset_IsSgbdUnreadable_WithOrWithoutCode()
+    {
+        Assert.Equal(ApiErrors.SgbdUnreadable, Service().DescribeListFromFile("BADOFFSET", null, _audit, code: true).Failure!.Error.Code);
+        Assert.Equal(ApiErrors.SgbdUnreadable, Service().DescribeJobFromFile("BADOFFSET", "A", _audit, code: true).Failure!.Error.Code);
     }
 
     [Fact]
