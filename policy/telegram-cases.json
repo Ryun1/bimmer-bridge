@@ -483,6 +483,160 @@
    "allowed": true,
    "reason": null,
    "note": "forwarded by the gate at the desk, 2026-11-25/29"
+  },
+  {
+   "concept": "010F",
+   "frame": "84 27 F1 18 02 FF FF",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "84 00 F1 18 02 FF FF",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "84 60 F1 18 02 FF FF",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "84 21 F1 18 02 FF FF",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "84 64 F1 18 02 FF FF",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 17 2E F4",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 17 2D ED",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 27 F1 17 A0 B7",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 27 F1 17 A0 C7",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 27 F1 17 A0 97",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 00 F1 17 93 CC",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 00 F1 17 93 B2",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 60 F1 17 A3 C7",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 60 F1 17 A5 59",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 60 F1 17 A5 57",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 60 F1 17 93 17",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 21 F1 17 5D 14",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 64 F1 17 9E 3A",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 22 40 22",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 22 40 23",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 22 40 2B",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the car, 2026-11-29"
+  },
+  {
+   "concept": "010F",
+   "frame": "",
+   "allowed": false,
+   "reason": "malformed",
+   "note": "an empty telegram (EDIABAS collecting the next reply to a functional request, at the car 2026-11-29): refused; the whole-car jobs that cause it are refused by the job policy since 0.9.1"
   }
  ]
 }
