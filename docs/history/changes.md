@@ -1,6 +1,30 @@
-# What changed in 0.3.0 to 0.7.0
+# What changed in 0.3.0 to 0.7.1
 
 > Historical record: the release notes of earlier versions, moved from the README. For the current state, see the [README's Status](../../README.md#status).
+
+## What changed in 0.7.1
+
+Write protection by the bytes sent, not the job's name, from a review after the first session
+at the car. **Deploy the Mac server and the agent together** (`./release.sh`, the Update line,
+restart Claude): the policy's hash changed.
+
+- **Job policy version 5** (#20, #24): `deny.ecuJobs` refuses `STATUS_` jobs that send write
+  services or start routines whatever their name says (rule `deny.ecuJob`; 152 module-and-job
+  entries, group names included), found by replaying each allowed job's code
+  (`dev/sgbd-sweep.ts`). The Mac and the agent need the same version.
+- **Telegram rule and the agent's check** (#21): after each request the agent reads what
+  EDIABAS wrote to `IFH.trc` and judges every telegram against `policy/telegrams.json`. Anything
+  it refuses, or cannot check, fails the request and shuts EDIABAS off until the agent restarts
+  (`telegram_not_allowed`, `telegram_check_unavailable`). It needs `IfhTrace = 3` in
+  `EDIABAS.INI`, for good. `vm_health` shows the check and its latch.
+- **The telegram gate, `XGate32.dll`** (#21, #25, `gate/`): an EDIABAS interface in front of the
+  cable's that refuses a disallowed telegram before it is sent. Optional, recommended; with
+  `"ediabasInterface": "GATE:OBD", "requireGate": true` the agent uses nothing else. Not in the
+  release zip: built with Zig ([install step 3a](../install.md)).
+- **The check follows the trace across its restart:** at `TraceSize` EDIABAS renames `IFH.trc`
+  to `ifhold.trc`, possibly inside one call. Before 0.7.1 the check then read only the new file
+  and latched on a read (desk, 2026-11-29, `KGM_60` history blocks); it also missed the
+  request's part in `ifhold.trc`. It now reads both.
 
 ## What changed in 0.7.0
 

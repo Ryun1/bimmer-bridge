@@ -77,6 +77,18 @@ public sealed record EdiabasIni(string? IfhTrace, string? TracePath)
         }
     }
 
+    /// <summary>What EDIABAS renames <c>IFH.trc</c> to when it starts the trace again at
+    /// <c>TraceSize</c> (VM, 2026-11-29: a 524,155-byte <c>ifhold.trc</c> beside a new 929-byte
+    /// <c>ifh.trc</c>, with <c>TraceSize = 1024</c>).</summary>
+    public const string OldTraceFileName = "ifhold.trc";
+
+    /// <summary><see cref="OldTraceFileName"/> in the folder of <paramref name="traceFile"/>.</summary>
+    public static string OldTraceFileFor(string traceFile)
+    {
+        var i = traceFile.LastIndexOf('\\');
+        return (i < 0 ? "" : traceFile[..(i + 1)]) + OldTraceFileName;
+    }
+
     /// <summary><c>EDIABAS.INI</c> beside <c>api32.dll</c> (both are in <c>C:\EDIABAS\BIN</c>).</summary>
     public static string BesideDll(string dllPath)
     {

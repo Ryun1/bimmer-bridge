@@ -392,11 +392,17 @@ How the agent does it (`EdiabasAgent.Core/TelegramCheck.cs`, `IfhTrace.cs`, `Edi
   trace's length; after `apiEnd` it reads everything the request added. Under `enforce`, an
   `EDIABAS.INI` problem refuses the request there, before `apiInit`; under `report` the request
   runs unchecked and the agent log says why. A request refused before `apiInit` (by the policy,
-  say) reads nothing. A trace that is shorter after the request than before was replaced: the
-  agent reads the whole new file and says so in the finding and in `agent.log`. Before the
-  request the agent also keeps the trace's last 256 bytes; if they differ afterwards, the file
-  was replaced or rewritten in place and the request's part cannot be found
-  (`trace_rewritten`). More than 16 MB added is a finding (`trace_too_large`).
+  say) reads nothing. Before the request the agent also keeps the trace's last 256 bytes.
+  EDIABAS starts the trace again when it reaches `TraceSize`: it renames `IFH.trc` to
+  `ifhold.trc` and opens a new `IFH.trc`, possibly between two lines of one call (VM,
+  2026-11-29, `TraceSize = 1024`: at about 512 KB, inside a `SENDECUTEL`). When the trace is
+  shorter after the request, or its bytes before the request's start changed, the agent looks
+  for those 256 bytes at the request's start in `ifhold.trc`; if they are there, it checks the
+  end of `ifhold.trc` and then the whole new file as one segment, and says so in findings and
+  in `agent.log`. If they are not (no `ifhold.trc`, or an older one), the request's first part
+  is lost: `trace_rewritten`. More than 16 MB added, across both files, is a finding
+  (`trace_too_large`). Agent 0.7.0 read only the new file, so a rename inside a call latched
+  it with `unreadable_trace`.
 - **What is a finding.** A `SENDECUTEL` the rule refuses; any function other than `OPEN`,
   `GETBATTERYVOLTAGE`, `GETIGNITIONVOLTAGE`, `GETHANDLERTYPE`, `STOPECUTELFREQUENT`,
   `SETECUCOMM`, `SETTELPARAMETER` and `SENDECUTEL` (`unknown_function`); a `SETTELPARAMETER` (the telegram preface) whose input is not all
