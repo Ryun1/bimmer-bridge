@@ -68,7 +68,10 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   });
 
   const items = ecus.flatMap((ecu) => jobs.map((job) => ({ ecu, job })));
-  checkAll(deps.policy, items);
+  // With details, a probe per ECU is checked (never sent) so a refusal of FS_LESEN_DETAIL stops
+  // the call before anything is sent, not after the faults were read.
+  const probes = details ? ecus.map((ecu) => ({ ecu, job: "FS_LESEN_DETAIL", args: "0" })) : [];
+  checkAll(deps.policy, [...items, ...probes]);
   await deps.beforeSend?.();
 
   const results: ItemOutcome[] = [];

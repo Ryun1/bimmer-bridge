@@ -1486,6 +1486,17 @@ describe("ediabas_read_faults details", () => {
     expect(bodies()[1]).toHaveLength(1);
   });
 
+  it("refuses before anything is sent when the policy refuses FS_LESEN_DETAIL", async () => {
+    const real = PolicyGuard.load();
+    const policy = Object.create(real) as PolicyGuard;
+    policy.evaluate = (item) => (item.job === "FS_LESEN_DETAIL" ? { allowed: false, rule: "test" } : real.evaluate(item)) as ReturnType<PolicyGuard["evaluate"]>;
+    const { call } = await connect({ policy });
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("[job_not_allowed]");
+    expect(toolRequests()).toHaveLength(0);
+  });
+
   it("without details sends today's requests and prints no detail", async () => {
     const { call } = await connect();
     const r = await call("ediabas_read_faults", { ecus: ["NVE_65"] });
