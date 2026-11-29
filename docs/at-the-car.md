@@ -29,6 +29,21 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
 - [ ] `./release.sh` passes and the VM runs the current agent. `vm_health` shows the Mac
       server's version and the agent's: they must agree, with no policy-version warning. If
       not, [update](install.md#updating) and restart Claude first.
+- [ ] The telegram check and the gate are on ([install.md step 3a](install.md#3a-the-telegram-check-and-the-gate)):
+      `vm_health` shows `EDIABAS interface: GATE:OBD (apiInitExt); only a GATE: interface is allowed.`
+      and `Telegram rule: … check: enforce.`, with no `TELEGRAM CHECK LATCHED`. `XGate.ini` in
+      the VM says `Mode=enforce`. A latch left from an earlier session needs Windows in the VM
+      restarted, so find it here, not at the car. `IfhTrace` in `EDIABAS.INI` stays at 3: do
+      not restore an `EDIABAS.INI` backup from before the check, during or after the session.
+- [ ] Run the session's reads at the desk first, with the cable in the VM and not in a car: the
+      same tools and ECUs, in the same calls. Every module read should give `IFH-0003`, and
+      `C:\EDIABAS\TRACE\XGate.log` should gain no `REFUSED` line. On 2026-11-29 the
+      whole-car reads, six ECUs' fault and info memory and nine status jobs passed this way
+      ([gate/README.md](../gate/README.md#desk-dry-run-with-a-whole-sessions-reads-2026-11-29-agent-070-at-a51f7d0-same-setup)).
+      A refusal there is cheap; at the car it ends the session. One kind can come from the
+      missing car itself: a `no_concept` refusal of a `B8 …` frame after a module did not
+      answer (its fallback; see the gate README). Note it, restart Windows in the VM, and
+      expect no fallback at the car from a module that answers.
 - [ ] For the session, set `"ediabasIdleReleaseSeconds": 90` in the VM's
       `C:\ProgramData\EdiabasBridge\config.json` (allowed 5 to 600, default 20), so EDIABAS is
       not unloaded and reloaded after every pause between reads. Unlike `reviewedJobs`, this
@@ -174,6 +189,12 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       is the owner's decision and never routine: `ediabas_describe` on the job prints the line to
       add to `reviewedJobs`, and the agent picks it up at the next call, no restart
       ([safety.md](safety.md#approving-one-job)). Decide away from the clock if in doubt.
+- [ ] If a call is refused with `telegram_not_allowed` (or `telegram_check_unavailable` after a
+      request), stop: every later EDIABAS call is refused anyway, and the job may have sent the
+      telegram before it was seen. Switch the ignition off at once. Note the function, telegram
+      and reason the message gives. Clearing the latch needs Windows in the VM restarted; do that
+      afterwards, not against the clock. Whether that telegram should ever be allowed is a
+      reviewed policy change ([api.md](api.md#telegram-rule)), never decided at the car.
 - [ ] **Ignition off.** Note the total ignition-on time.
 - [ ] Unplug the cable from the car's OBD port (general knowledge: a connected interface can
       keep the car's buses from going to sleep). Then take the charger off.
@@ -181,6 +202,11 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
 ## Afterwards
 
 - [ ] Set `ediabasIdleReleaseSeconds` back to 20 (or remove it) and restart Windows in the VM.
+      Leave `IfhTrace` at 3.
+- [ ] Read the session's part of `C:\EDIABAS\TRACE\XGate.log` (`vm_logs_read` with `grep`
+      `REFUSED|WOULD_|LATCHED|fkt=(30|31|34|54) `). Any line it finds is a decision for the
+      owner before the next session, and the first sessions with modules answering are also
+      what [gate/README.md "Not verified yet"](../gate/README.md#not-verified-yet) waits for.
 - [ ] Register the production MCP server again (not `dev/record-server.ts`) and restart
       Claude, so later sessions do not record.
 - [ ] Scrub the session's folder into each scenario, `dev/fixtures/nve-faults/` and
