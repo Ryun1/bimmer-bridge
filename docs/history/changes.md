@@ -1,6 +1,30 @@
-# What changed in 0.3.0 to 0.9.0
+# What changed in 0.3.0 to 0.9.1
 
 > Historical record: the release notes of earlier versions, moved from the README. For the current state, see the [README's Status](../../README.md#status).
+
+## What changed in 0.9.1
+
+Follow-ups from the 0.9.0 test at the car (2026-11-29). **Deploy the Mac server and the agent
+together** (`./release.sh`, the Update line, restart Claude): the policy's hash changed. The
+policy stays at version 5; the telegram rule and the gate are unchanged.
+
+- **`IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` are refused** (`ecu_restricted`) on every
+  chassis SGBD. After the functional request, EDIABAS sends an empty telegram to collect the next
+  reply; the gate refuses it as `malformed` and the agent latches. Claude reads each module instead.
+- **`ediabas_describe` names `$30` parameter 01** ("report current state", as `NVE_65`
+  `STATUS_BORDNETZSPANNUNG` sends). The job is still flagged `!`: the flag is about the service.
+- **Text results that hold bytes print as hex** (`(not text; hex, up to the first 00 byte) …`), such as CAS `C_FA_LESEN`
+  `FAHRZEUGAUFTRAG`.
+- **Fault details say `logged at (module odometer)`**: each module stamps its own mileage, and on
+  the E61 the DME and PGS read about 4,800 mi above the dash.
+- **Battery view: `FUENFTLETZTER` is no longer shown as a registration.** The DME keeps four; the
+  fifth field counted up between reads and went to 0 at a registration (2026-11-29).
+- **Latch messages name the task restart first** (`Stop-ScheduledTask` /
+  `Start-ScheduledTask "ediabas-bridge agent"` as administrator), then restarting Windows.
+- **`vm_health` says `Last cable use (bridge agent only; BMW tools are not counted)`**: Tool32,
+  NCS Expert and INPA bypass the agent.
+- Confirmed at the car: `details: true` with the decimal `F_CODE` on six modules, and the battery
+  view. The 0.9.0 notes are [below](#what-changed-in-090).
 
 ## What changed in 0.9.0
 

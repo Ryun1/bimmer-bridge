@@ -4,6 +4,12 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
+- **0.10.0** (deploy the gate DLL first, then agent and Mac server; policy stays version 5, the
+  telegram list's hash changes). Telegram rule version 2: KWP2000 BMW (`010C`) refused, padded
+  ambiguous frames refused, `NVE_65` `STATUS_PAIRING` (`31 FA`) off the list. The gate refuses
+  functions 30, 31, 34, 43, 46, 47, 51 and reports its mode and list; `requireGate` needs it
+  enforcing with the agent's list (`gate_not_enforcing` latches). `vm_health` warns when the
+  bridge is ungated, not enforcing, on another gate build, or `sshd` runs in the VM.
 - **0.9.1** (from the 0.9.0 test at the car, 2026-11-29; deploy Mac server and agent together,
   the policy hash changed; policy stays version 5). `E60` `IDENT_FUNKTIONAL` and
   `FS_LESEN_FUNKTIONAL` are refused (`ecu_restricted`): they latched the agent; read each module.

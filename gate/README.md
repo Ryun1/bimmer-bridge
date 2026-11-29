@@ -121,6 +121,9 @@ logged (data is capped at 256 bytes, `msgOut` data at 64).
     2026-11-24 10:00:00.030 CALL fkt=29 ifhSendTelegram wParam=0 ch=0 len=6 data=8312F114FFFF concept=010F verdict=refuse:service fwd=no rc=-1
     2026-11-24 10:00:00.040 CALL fkt=29 ifhSendTelegram wParam=0 ch=0 len=5 data=8212F11A80 concept=010F verdict=latched judged=allow fwd=no rc=-1
 
+`list=` is the first 12 hex digits of the SHA-256 of `policy/telegrams.json` as built, so the
+example's value (`5582f713aa89`, the file at version 2) changes whenever that file does.
+
 | Line | When |
 |---|---|
 | `LOAD … mode= ini= rule=v<n> list=<hash> inner=` | first call into the DLL; `inner=none: every call fails: <why>` if `XStd32.dll` did not load |
@@ -249,18 +252,37 @@ Confirmed:
   also set concept `0110` and sent `8212F11A80` under it, allowed.
 
 Still to see at the car: the functions a session uses when modules answer (any `REFUSED
-function` or unknown trace name needs a decision), and whether any fallback happens there.
+function` or unknown trace name needs a decision), and whether any fallback happens there
+(seen in the session below).
+
+## Session at the car, 2026-11-29 (agent 0.9.0, rule version 1, enforce)
+
+From the VM's `XGate.log`. 15:16 to 16:55, modules answering; 17 requests.
+
+- **Per request:** one `CHECK compat=6`, two `ifhInit` (`wParam` 1, then 2), its calls,
+  `ifhEnd`, `EXIT`. Six `LOAD` lines: the DLL is loaded again after each idle release.
+- **The functions used:** 1, 3, 4, 5, 8, 12, 13, 14, 20, 22, 23, 24, 27, 28, 29, 32, 48 and 49.
+  12 `ifhPassGetConfig` is the only one not seen at the desk. None of 30, 31, 33, 34, 43, 46,
+  47, 51 or 54.
+- **No fallback with modules answering:** all 45 calls of 27 set `010F` and returned 0, so no
+  switch to KWP2000\*. All 44 calls of 28 carried `00000000`.
+- **One refusal:** of 82 calls of 29, one had no data (`len=0`), at 15:44:35, after `E60`
+  `FS_LESEN_FUNKTIONAL`'s `C4 EF F1 18 02 FF FF`: EDIABAS collecting the next reply to a
+  functional request. It was refused (`malformed`) and latched. 0.9.1 refuses the two
+  functional jobs (`IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) in the job policy.
+- **Channels:** the channel numbers reached 16; one channel was open at a time.
 
 ## Not verified yet
 
 Everything the first version of this table listed was confirmed at the desk (2026-11-25 and
-2026-11-29, above) except:
+2026-11-29, above) except the rows below. That a session with modules answering uses no other
+function was confirmed at the car on 2026-11-29 (above), for the reads that session ran.
 
 | Assumption | How the log confirms it |
 |---|---|
 | 30, 31, 34, 43, 46, 47 and 51 are refused | a `REFUSED function` line for one of them at the car needs a decision |
-| 54 IfhSetParameterRaw is not used in a read session | no `fkt=54` lines (it is refused); none at the desk |
-| a session with modules answering uses no other function | at the car: no `REFUSED function` line; one needs a decision before the next session |
+| 54 IfhSetParameterRaw is not used in a read session | no `fkt=54` lines (it is refused); none at the desk or at the car (2026-11-29) |
+| reads the 2026-11-29 session did not run use no other function | at the car: no `REFUSED function` line; one needs a decision before the next session |
 | what `XStd32.dll` does with a concept switch after a module did not answer | the `rc=` on `fkt=27`: `rc=0` (2026-11-29) and `rc=4` (2026-11-25) have both been seen at the desk |
 
 ## Licence
