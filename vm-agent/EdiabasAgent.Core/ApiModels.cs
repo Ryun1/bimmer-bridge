@@ -57,7 +57,8 @@ public sealed record HealthResponse(
     ApprovalCounts Approvals,
     int? TelegramsVersion = null,
     string? TelegramsSha256 = null,
-    TelegramCheckInfo? TelegramCheck = null)
+    TelegramCheckInfo? TelegramCheck = null,
+    IReadOnlyList<string>? RemoteShells = null)
 {
     public const string AgentName = "ediabas-bridge-agent";
 }

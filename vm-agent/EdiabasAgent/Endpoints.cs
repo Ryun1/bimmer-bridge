@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using EdiabasAgent.Core;
+using EdiabasAgent.Proc;
 using EdiabasAgent.Windows;
 using Microsoft.AspNetCore.Http;
 
@@ -112,9 +113,25 @@ internal sealed class Endpoints
             Approvals: _ctx.Approvals.Current.Counts,
             TelegramsVersion: _ctx.Telegrams.Version,
             TelegramsSha256: _ctx.Telegrams.Sha256,
-            TelegramCheck: new TelegramCheckInfo(_ctx.Config.TelegramCheck, _ctx.TelegramLatch.Info));
+            TelegramCheck: new TelegramCheckInfo(_ctx.Config.TelegramCheck, _ctx.TelegramLatch.Info),
+            RemoteShells: RemoteShellsRunning());
 
         return Responses.WriteJson(http, StatusCodes.Status200OK, body);
+    }
+
+    /// <summary>/health's <c>remoteShells</c>. Only reports: the agent never stops, starts or
+    /// changes a service. A failed enumeration gives an empty list and a warning.</summary>
+    private IReadOnlyList<string> RemoteShellsRunning()
+    {
+        try
+        {
+            return RemoteShells.Among(RunningProcesses.Names());
+        }
+        catch (Exception ex)
+        {
+            _ctx.Log.Warn($"remoteShells: cannot list the running processes ({ex.GetType().Name}: {ex.Message}); reported as none");
+            return [];
+        }
     }
 
     /// <summary>/health's <c>ediabas.gate</c>: XGate.ini's mode as the gate would read it now and
