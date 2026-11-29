@@ -255,7 +255,8 @@ and adds the screen terms `schaltet`, `einschalt`, `ausschalt`, `umschalt`, `aus
 `trigger`, `oeffnen` and `öffnen`; a job whose description now matches becomes `job_needs_review`
 (none of the recorded describe fixtures changes verdict). Version 3:
 - makes `E60` a restricted ECU like `TMODE` and `UTILITY`: only `INFO`, `IDENT_FUNKTIONAL`,
-  `FS_LESEN_FUNKTIONAL` (whole-car ident and fault reads, KWP $1A and $18) and the `_` info jobs;
+  `FS_LESEN_FUNKTIONAL` (whole-car ident and fault reads, KWP $1A and $18; removed from every
+  chassis SGBD in 0.9.1, still version 5, see [safety.md](safety.md#the-job-policy-in-plain-words)) and the `_` info jobs;
 - allows `C_FA_LESEN` (vehicle order, KWP $22) by name on every ECU that is not restricted;
 - changes the screen term `programm` to `program` and adds `einstell`, `verstell`, `aender`,
   `änder` and `adjust`. `steuer` and `control` are deliberately not terms: they match

@@ -129,7 +129,6 @@ const ORDINALS: [string, string][] = [
   ["2nd", "ZWEITLETZTER"],
   ["3rd", "DRITTLETZTER"],
   ["4th", "VIERTLETZTER"],
-  ["5th", "FUENFTLETZTER"],
 ];
 
 function bandSuffix(key: string, prefix: string): string {
@@ -165,6 +164,11 @@ export function formatBatteryResult(r: JobResult): string {
     return e ? [`${label} ${f.text(e)}`] : [];
   });
   if (replaced.length) out.push(`Battery replacements registered at: ${replaced.join("; ")}`);
+  // The SGBD names a fifth registration, but at the car (E61, 2026-11-29) the DME kept four: this
+  // field counted up between reads (3,770 then 3,780 km) and went to 0 at a registration, while
+  // the new mileage pushed the oldest of the four out.
+  const fifth = f.find("STAT_BATTERIETAUSCH_FUENFTLETZTER");
+  if (fifth) out.push(`FUENFTLETZTER (the SGBD's "5th registration"; not a registration: it counts up and resets to 0 at one; meaning unknown): ${f.text(fifth)}`);
 
   const km = series(f, "STAT_KM_STAND");
   if (km) out.push("Mileage (now, -1 … -5 days):", `  ${km.values.map((v) => (v.unit ? `${v.value} ${v.unit}` : v.value)).join(", ")}`);

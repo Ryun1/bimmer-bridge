@@ -1,5 +1,5 @@
 import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
-import { UPDATE_HINT } from "./errors.js";
+import { RESTART_HINT, UPDATE_HINT } from "./errors.js";
 
 /** Strip control characters from text that came from the VM (window titles, process names). */
 function clean(s: string | null | undefined, fallback = "unknown"): string {
@@ -104,7 +104,7 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
       .join(", ");
     lines.push(
       `TELEGRAM CHECK LATCHED at ${clean(latch.at)} [${clean(latch.code)}] (${what}): ${truncate(clean(latch.message), 400)} ` +
-        "Every EDIABAS tool is refused until the user restarts the agent (restart Windows in the VM). Tell the user what was refused; never retry or look for another way.",
+        `Every EDIABAS tool is refused until the user restarts the agent (${RESTART_HINT}). Tell the user what was refused; never retry or look for another way.`,
     );
   }
   if (agentSha !== null && macSha256 !== null && agentSha.toLowerCase() !== macSha256) {
@@ -166,7 +166,7 @@ export function formatHealth(
   if (h.ediabas.stuck === true) {
     lines.push(
       "EDIABAS: STUCK: a job did not stop after apiBreak, so the agent no longer touches EDIABAS and every EDIABAS call fails. " +
-        "The user needs to restart the agent (restart Windows in the VM).",
+        "The user needs to restart Windows in the VM (a job stuck in the cable driver may not end with the agent's task).",
     );
   } else if (h.ediabas.heldOpen === true) {
     lines.push("EDIABAS: held open after a failed apiEnd; the interface stays in use until the agent restarts (restart Windows or the scheduled task).");
@@ -175,7 +175,7 @@ export function formatHealth(
   } else if (h.ediabas.loaded === false) {
     lines.push("EDIABAS: not loaded (released after idle); the next EDIABAS call loads it and takes about 10 s longer. That is normal, not a fault.");
   }
-  lines.push(`Last cable use: ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
+  lines.push(`Last cable use (bridge agent only; BMW tools are not counted): ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
   lines.push(...policyLines(h, macPolicyVersion, macPolicySha256));
   lines.push(...telegramLines(h, macTelegramsSha256));
   return lines.join("\n");

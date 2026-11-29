@@ -1,6 +1,29 @@
-# What changed in 0.3.0 to 0.8.0
+# What changed in 0.3.0 to 0.9.0
 
 > Historical record: the release notes of earlier versions, moved from the README. For the current state, see the [README's Status](../../README.md#status).
+
+## What changed in 0.9.0
+
+Four read-only follow-ups to 0.8.0. **Deploy the Mac server and the agent together**
+(`./release.sh`, the Update line, restart Claude): a 0.8.0 agent refuses the Mac's new `code`
+query parameter with `bad_request`, so a 0.9.0 Mac server cannot describe from the file until the
+agent is 0.9.0. The job policy, the telegram rule and the latch are unchanged.
+
+- **`ediabas_describe` shows what each job's code sends.** The agent's `/ediabas/describe-file`
+  returns each job's code (`code=true`), and the Mac lists the services it sends and their kind
+  (read, write, control, define, session, other). Write, control, define and session services
+  get a `!` flag, whatever the verdict says. It is read from the job's code, decides nothing,
+  and a clean result is not a proof.
+- **`ediabas_describe` reads the `.prg` file by default.** `fromFile: false` asks EDIABAS (at the
+  car). A group file gets `sgbd_unreadable`, which says so. `namesOnly` applies only with
+  `fromFile: false`.
+- **`ediabas_read_faults` with `details: true`** runs `FS_LESEN_DETAIL` for each fault code (up
+  to 20 per call; the rest are named as not detailed) and shows the conditions under each fault.
+  It sends `F_CODE` as the decimal of `F_ORT_NR`, which is not yet confirmed at the car.
+- **Battery view** for the N62 DME's `STATUS_SYSTEMCHECK_PM_INFO_1`, `STATUS_SYSTEMCHECK_PM_INFO_2`
+  and `STATUS_IBS_MESSWERTE`: battery, registrations, mileage history, charge balance, charge
+  and temperature bands, closed-circuit current, sensors and error counters. It is built from the
+  SGBD's declared result names and has not yet been run at the car. `raw: true` is unchanged.
 
 ## What changed in 0.8.0
 

@@ -19,7 +19,7 @@ and tried at the car on 2026-11-23. Descriptions, results and what each returned
 
 | File | Job | Result at the car |
 |---|---|---|
-| `E60` | `IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL` | answered, about 4 s each |
+| `E60` | `IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL` | answered, about 4 s each; refused by the policy since 0.9.1 (see `../../SKILL.md` step 3) |
 | `KGM_60` | `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1`, `_2`, `_3` | answered (see the cookbook) |
 | `D_MOTOR` (resolves to `N62_TUE`) | `FS_LESEN` | answered: `2EF4`, and `2DED` (quiescent-current violation, stored) |
 | `CAS` | `STATUS_WUP` | answered; stays pinned in the VM |
@@ -41,36 +41,41 @@ The engine file on this car is `N62_TUE` (reached through `D_MOTOR`; `../ecu-map
   battery is on a charger. This decides which reads matter.
 - Check the chosen jobs with `ediabas_describe` and `job`. Drop any refused or "needs review"
   job; show the user its description, but do not hold the session for it.
-- Pick a short list: the whole-car read (`E60`, on an E60/E61), the `KGM_60` history blocks and
-  the fault memory of the modules involved.
+- Pick a short list: the `KGM_60` history blocks and the fault memory of the modules involved
+  (names from `../ecu-map.md`).
 
 ## With the ignition on
 
-On the E61, in this order (2026-11-23):
+On the E61, in this order:
 
-1. `E60` `IDENT_FUNKTIONAL`: the modules that answer.
-2. `E60` `FS_LESEN_FUNKTIONAL`: the faults of all of them.
-3. `KGM_60` history blocks 1 to 3 in one `ediabas_jobs` call. Block 1 gives a `STAT_VERURSACHER`
+1. `KGM_60` history blocks 1 to 3 in one `ediabas_jobs` call. Block 1 gives a `STAT_VERURSACHER`
    address per record, block 3 `STAT_WECKER_SG_ID` addresses (2026-11-23, recording 0016; 0x27
-   is PGS by `IDENT_FUNKTIONAL`). What they mean for the drain is the user's call. Pass
-   `results` to trim them.
-4. `ediabas_read_faults` on the modules the history and the functional read name.
-5. Fault detail (`FS_LESEN_DETAIL`) for a quiescent-current code such as `2DED`: use
-   `ediabas_read_faults` with `details: true` on `N62_TUE`. The detail should hold the minutes the
+   is PGS by the addresses in `../ecu-map.md`). What they mean for the drain is the user's call.
+   Pass `results` to trim them.
+2. `ediabas_read_faults` on the modules the history names, and `D_MOTOR` (it held the
+   quiescent-current code `2DED` on 2026-11-23).
+3. Fault detail (`FS_LESEN_DETAIL`) for a quiescent-current code such as `2DED`: use
+   `ediabas_read_faults` with `details: true` on `N62_TUE`. The detail holds the minutes the
    closed-circuit current spent at 80-200 mA, 200-1000 mA and over 1000 mA, and the operating
-   time (values from `docs/sgbd/N62_TUE.md`, not yet run at the car; `F_CODE` is sent as 11757).
-6. Battery history from the engine module: `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1`,
+   time (`F_CODE` is sent as the decimal, 11757; confirmed at the car 2026-11-29). Its mileage is
+   on the DME's own odometer, about 4,800 mi above the dash on this car (`../job-cookbook.md`).
+4. Battery history from the engine module: `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1`,
    `STATUS_SYSTEMCHECK_PM_INFO_2` and `STATUS_IBS_MESSWERTE` in one `ediabas_jobs` batch. The result
    comes as sections: battery capacity, health and charge with a five-day history; the mileage of
-   the last five battery replacements; mileage history; charge balance; time in charge and
+   the last four battery registrations (and a fifth field that is not one); mileage history; charge balance; time in charge and
    temperature bands; the closed-circuit current of the last 32 sleep cycles, decoded with the
    SGBD's `STAT_RUHESTROM` table and grouped; the battery sensor's temperature, voltage and
-   current; sensor error counters. Result names are from the SGBD file (`docs/sgbd/N62_TUE.md`),
-   not yet run at the car: any field the view does not place appears on its `other:` line, and
-   `raw: true` shows everything. What the closed-circuit values mean for the drain is the user's call.
-7. If the history names PGS (0x27): `PGS_65_2` `FS_LESEN_DETAIL` for its fault, `IS_LESEN`,
+   current; sensor error counters. Confirmed at the car 2026-11-29, with `STATUS_UBATT` and
+   `STATUS_BATTERIEINTEGRATOR`: any field the view does not place appears on its `other:` line,
+   and `raw: true` shows everything (`../job-cookbook.md`, "At the car, 2026-11-29"). A battery registration resets SOH, the charge
+   counters and the band histograms, but not the 32-cycle record or the IBS counters: read before
+   registering. What the closed-circuit values mean for the drain is the user's call.
+   The car's voltage is `STATUS_IBS_MESSWERTE` / `STATUS_UBATT` (or `NVE_65`
+   `STATUS_BORDNETZSPANNUNG`), never the cable's KL30, which reads 12.000 V whatever the car does.
+5. If the history names PGS (0x27): `PGS_65_2` `FS_LESEN_DETAIL` for its fault, `IS_LESEN`,
    `STATUS_PGS_WUP` and `STATUS_TAGE_WUP` for each door handle. Described at the desk
-   (2026-11-23), not yet run: see "Desk, 2026-11-23" in `../job-cookbook.md`.
+   (2026-11-23): see "Desk, 2026-11-23" in `../job-cookbook.md`. `FS_LESEN_DETAIL` (`details:
+   true`) ran at the car on 2026-11-29, the rest not yet; PGS fault mileage is on the DME's scale.
 
 ## After
 

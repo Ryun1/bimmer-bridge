@@ -35,7 +35,7 @@ is a decision, not an obstacle. Report it.
 | `vm_logs_list`, `vm_logs_read` | list and read EDIABAS / NCS Expert trace files |
 | `ediabas_list_ecus` | SGBD names (`prg`) and group names (`grp`) installed in the VM |
 | `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. By default the agent reads the `.prg` itself: no EDIABAS, no cable, nothing sent, same verdicts (`fromFile: false` asks EDIABAS: only at the car with the module answering, or for a group file); it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`); each job also shows what its code sends, and a `!` line means the code shows more than a read |
-| `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage |
+| `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage: KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V and with no car (2026-11-29). On the E61 the car's voltage came from `NVE_65` `STATUS_BORDNETZSPANNUNG` (0.1 V steps) and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT` |
 | `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call; `details: true` also runs `FS_LESEN_DETAIL` for each fault found and prints it under the fault |
 | `ediabas_job`, `ediabas_jobs` | one allowed read-only job; or 1–20 of them in one call |
 
@@ -67,29 +67,25 @@ turns it on.
    0.9.0+; `[agent_outdated]` means the VM's agent is older): it needs neither the cable nor the
    car, sends nothing, and works for every SGBD, a BMW tool being open included. It cannot read a
    group file (`.grp`, `[sgbd_unreadable]` "group file"): name the SGBD (from
-   `IDENT_FUNKTIONAL` or `ediabas_list_ecus`), or pass `fromFile: false` at the car with the module answering. With `fromFile: false`, `ediabas_describe` goes
+   `references/ecu-map.md` or `ediabas_list_ecus`), or pass `fromFile: false` at the car with the module answering. With `fromFile: false`, `ediabas_describe` goes
    through EDIABAS, which runs the SGBD's start-up job and sends telegrams: on the E61 the engine
    files (`N62_TUE`, `N62_TUE2`, `ME9N62_2`) and `GS19B`, `GS19D`, `SZL_60` need the module to
    answer, and at the desk `N62_TUE`'s fallback telegram was refused by the gate and latched the
-   agent shut until Windows was restarted (2026-11-29). So never describe through EDIABAS with no
+   agent shut until the agent restarted (2026-11-29). So never describe through EDIABAS with no
    car answering; the default file read is for that. Describe large files with a `filter` either way:
    through EDIABAS a full list of `CAS` or `LM_60` took the whole 60 s limit and left its last
    jobs unscreened.
-3. **Learn which modules the car has from the car, not by guessing names.** On an E60/E61
-   (the `E60` group SGBD), run these first: `ediabas_job` on `E60` with `IDENT_FUNKTIONAL` lists the modules that answer, `FS_LESEN_FUNKTIONAL` reads
-   all their faults in one job, and `C_FA_LESEN` on `CAS` or `LM_60` reads the vehicle order.
-   `IDENT_FUNKTIONAL` prints one line per module (SGBD, group, name, BMW number); the SGBD is what to pass to `ediabas_read_faults`.
-   `FS_LESEN_FUNKTIONAL` prints one line per module (address, codes, present or stored inferred
-   from `F_ART`); `raw: true` shows every field.
-   Describe them beforehand to see the result names, and use what they return to pick SGBDs.
-   Run each functional job as its own `ediabas_job` with `timeoutSeconds: 60`, after an
-   earlier call has loaded EDIABAS (`ediabas_vehicle_status`): a request gets at most 60 s,
-   and on the E61 (2026-11-23) `IDENT_FUNKTIONAL` took 3,925 ms and `FS_LESEN_FUNKTIONAL` 3,964 ms (recordings 0029, 0031), about 4 s each. Then name only the modules that
-   answered in `ediabas_read_faults`: one that does not answer can use its whole timeout.
-   The job policy allows these whole-car jobs only on `E60`, `E65`, `E70`, `E89X`, `F01` and `R56`; on another
-   chassis `ediabas_describe` on its group SGBD shows them refused until the owner adds that group to
-   the policy (`policy/README.md` in the repo). Until then, find the car's modules with
-   `ediabas_list_ecus` and read them one SGBD at a time.
+3. **Learn which modules the car has without guessing names, then read each module.** The
+   whole-car jobs `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` (on `E60` and the other chassis
+   SGBDs) are refused (`ecu_restricted`) since 0.9.1: after the functional request EDIABAS
+   sends an empty telegram to collect the next reply, the gate refuses it as malformed and the
+   agent latches until the agent restarts (the task restart under `[telegram_not_allowed]` below,
+   or Windows; at the car, 2026-11-29). Do not try to get
+   round it. Instead take the module list from `references/ecu-map.md` (on the E61, recorded
+   from the car) or `ediabas_list_ecus`, and read the modules wanted with `ediabas_read_faults`
+   (`details: true` for the detail per fault); `C_FA_LESEN` on `CAS` or `LM_60` reads the
+   vehicle order. Name only modules known to be on the car: one that does not answer can use
+   its whole timeout.
 4. **State the plan:** which ECUs and jobs, in how many calls, and a rough time. Then ask the
    user to switch the ignition on and say when it is. Suggest a battery charger or support unit on
    the car for the session (general knowledge, not from this car): it takes away most of the
@@ -97,7 +93,8 @@ turns it on.
 5. **`ediabas_vehicle_status`** (on the E61, 2026-11-23, ignition on: `STAT_ZUENDUNG` 1, the cable's
    KL15 `E02E0000`; with no car connected, 2026-11-22: 0 and `00000000`; ignition off at the car
    is not recorded yet. `STAT_UBATT` and KL30 come from the cable, and only a voltage source
-   shows the car's supply voltage), then the reads, batched: one `ediabas_read_faults` for all
+   shows the car's supply voltage: KL30 read 12.000 V with the car at 11.6 to 12.5 V, 2026-11-29),
+   then the reads, batched: one `ediabas_read_faults` for all
    the ECUs wanted (up to 20; `details: true` adds one request and up to 20 more reads from the
    car, so use it only for the faults that matter), and the status jobs in one `ediabas_jobs` call rather than one
    `ediabas_job` each.
@@ -122,7 +119,8 @@ idle time (`docs/at-the-car.md` in the repo).
 **If the bridge tools disappear mid-session**, do not retry anything. Ask the user to switch the
 ignition off while the link is down. When the tools return, `vm_health` "Last cable use" shows
 whether the last job reached the car (2026-11-23: a link drop over mobile data; the agent was
-unaffected).
+unaffected). It counts only the bridge agent's own EDIABAS requests (0.9.1 prints "(bridge agent
+only)"): Tool32, NCS Expert or INPA traffic shows only in `C:\EDIABAS\TRACE\ifh.trc`.
 
 **Long results.** Pass `results` (a semicolon list of result names, from `ediabas_describe`) to
 trim history jobs such as the `KGM_60` blocks. A batch's items share one 60 s limit (the 12-item
@@ -155,7 +153,10 @@ where the message is not enough. The ones that need judgement here:
 - **`[telegram_not_allowed]`** — the agent's check of what EDIABAS actually sent found a
   telegram it does not allow, and the agent now refuses every EDIABAS call until it is
   restarted. Tell the user exactly what was refused (function, telegram, reason, as given);
-  never retry, never look for another job or route, and stop using `ediabas_*`.
+  never retry, never look for another job or route, and stop using `ediabas_*`. To clear the
+  latch, give the user this first, to run in the VM in Windows PowerShell as administrator:
+  `Stop-ScheduledTask "ediabas-bridge agent"; Start-ScheduledTask "ediabas-bridge agent"`
+  (2026-11-29); otherwise they restart Windows in the VM. Then `vm_health`.
   **`[telegram_check_unavailable]`** — the check cannot run: the user sets `IfhTrace = 3` in
   the VM's `EDIABAS.INI` (theirs to edit, not yours); if the message says so, they also
   restart the agent.
@@ -177,6 +178,9 @@ Never fill in a result that was not returned; say what could not be read and why
 - Fault tables as the tool returned them: code, text, present or stored, frequency, conditions.
   An ECU with no faults says so; an ECU that errored says why. Do not drop either.
 - Distances in miles first, km in brackets: `100,000 mi (160,935 km)`.
+- A fault detail's mileage is the module's own odometer (0.9.1 prints "logged at (module
+  odometer)"). On the E61 (2026-11-29) `N62_TUE` and `PGS_65_2` read about 4,796 mi above the
+  dash; `KGM_60`, `KOMB60`, `ACC2`, `PDC_65_2`, `KBM_60` read the dash. Say which scale it is.
 - Raw values (`raw: true`, every result field) only when the user asks for them.
 - `ediabas_vehicle_status` may show readings as `key=value` because the field names are not
   yet confirmed for this car. Report them as shown; do not infer "ignition on" or a voltage
@@ -199,7 +203,8 @@ Expert by hand from a screenshot, use the `bmw-standard-tools` skill. `vm_logs_l
 `references/errors.md` (errors that need judgement), `references/ecu-map.md` (SGBD names seen
 on the 2005 E61's install), `references/job-cookbook.md` (jobs, arguments and result names), and
 `references/playbooks/` (`full-fault-sweep.md`, `battery-drain.md`: what is specific to each;
-the routine above still applies). The files about the car hold only what a real session on
+the routine above still applies), and `references/changelog.md` (what changed in each bridge
+version, for "what changed" questions). The files about the car hold only what a real session on
 that E61 returned; another car's ECUs and jobs differ, so check them with `ediabas_list_ecus`
 and `ediabas_describe`. When a session confirms a name or result field, tell the user so it
 can be recorded (in the user's own copy or notes for another car); add nothing from memory or
