@@ -248,6 +248,17 @@ job boundary, and Ryan can run the commands directly if Claude's link drops.
       `NVE_65 IDENT` was not in the run), with `GATE:OBD`, `XGate.ini` `Mode=enforce` and the
       agent's check `enforce`, cable in the VM and no car. Nothing was refused or latched (main's
       `gate/README.md`, "Desk dry run"). `trip.sh check-ini` passes.
+- [x] Agent 0.7.1 in the VM (2026-11-29). A second desk run through `car-compare.ts --side vm`
+      latched agent 0.7.0 at session C's read 11 on a trace rename (plan amendment 10); 0.7.1
+      reads across it. Then, cable in the VM and no car, session C eight times on 0.7.1: each
+      run 4 OK (`UTILITY`, `TMODE`) and 18 IFH-0003, no `telegram_*`, about 66.7 KB of trace per
+      run. `IFH.trc` was renamed to `ifhold.trc` inside a request in run 8 (13:34:49, agent log
+      "was started again during the request"), and `XGate.log` rolled to `XGate.log.1`: no
+      finding, no gate refusal. `trip.sh check` then passed ("ready").
+- [ ] After that, 13:43:05: an `ediabas_describe` of `N62_TUE` from another Claude session, no
+      car. Loading the SGBD sent a fallback `B8 12 F1 02 1A 80` with no concept; the gate refused
+      it (not sent) and the agent latched (`no_concept`). Restart the agent before the trip, and
+      describe nothing with the car absent (`docs/at-the-car.md`).
 
 `~/m2/trip.sh <step>` runs the steps one at a time, in this order:
 `check`, `vm-b`, `trace-b`, `vm-c`, `vm-idle`, `free`, `nat-b1`, `nat-b16`, `nat-c`, then, with
@@ -262,6 +273,9 @@ to run if its output already exists. Two changes from the plan:
   `IfhTrace = 3` and is the 2026-11-24 trace-on file, because the agent's telegram check
   refuses everything below 3 (plan amendment 9). The same day `nat-b1` and `nat-c` were fixed
   to call the script's `cc` (they called `cmp`, which would have failed at the car).
+- Also 2026-11-29: `check` fails unless the agent shows a `GATE:` interface, `requireGate`, the
+  check enforcing and no latch (`~/m2/vm-state.mjs`); `trace-b` and `trace-bc` also copy
+  `ifhold.trc` (`b-ifh-old.trc`, `bc-ifh-old.trc`), since session C can cross the rename.
 
 ### Steps (Ryan's go)
 

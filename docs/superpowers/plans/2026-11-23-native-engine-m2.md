@@ -166,6 +166,8 @@ Main now has the agent's telegram check (`telegramCheck` `enforce` by default) a
     (exit 3), rather than asking the latched agent for the 11 reads after it (they were refused
     before EDIABAS, in 5 to 9 ms each, and nothing reached the cable). With no car, the trace grows
     slowly; at the car it grows faster, so a rename during session C is likely.
+    Verified the same day with agent 0.7.1 (release v0.7.1): eight session C runs at the desk, a
+    rename inside a request in run 8, no finding (`docs/native/m2-results.md`, trip BC "Before").
 11. **The policy is version 5** (#20, merged here by #22), not 4 as amendment 7 says.
 
 ## Global Constraints
