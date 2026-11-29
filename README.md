@@ -37,8 +37,9 @@ No BMW software, SGBD files or headers are stored in this repo.
 Any BMW that EDIABAS and the SGBD files installed in the VM support: in practice the E-series
 over a K+DCAN cable, and possibly F-series cars over ENET or an ICOM. Nothing in the code is
 chassis-specific; Claude finds a car's modules and jobs with `ediabas_list_ecus` and
-`ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) are allowed only
-on the group SGBDs listed in [policy/policy.json](policy/README.md).
+`ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) are refused
+since 0.9.1 (the gate latches on them; [policy/README.md](policy/README.md)): Claude reads
+each module instead.
 
 **Tested:** one 2005 E61 550i, K+DCAN USB cable, EDIABAS 7.3.0, Windows 11 on ARM in UTM on an
 Apple Silicon Mac. One session at the car (2026-11-23, 0.6.2, ignition on): fault reads,
@@ -66,25 +67,33 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.8.0, job policy version 5, telegram rule version 1, eleven MCP tools. The first session
+Version 0.9.1, job policy version 5, telegram rule version 1, eleven MCP tools. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
-### What changed in 0.8.0
+### What changed in 0.9.1
 
-Describing an SGBD without EDIABAS, after `ediabas_describe` `N62_TUE` latched the agent at the
-desk (2026-11-29). **Deploy the Mac server and the agent together** (`./release.sh`, the Update
-line, restart Claude). The policy and the telegram rule are unchanged.
+Follow-ups from the 0.9.0 test at the car (2026-11-29). **Deploy the Mac server and the agent
+together** (`./release.sh`, the Update line, restart Claude): the policy's hash changed. The
+policy stays at version 5; the telegram rule and the gate are unchanged.
 
-- **`ediabas_describe` with `fromFile: true`** (`GET /ediabas/describe-file`): the agent reads
-  the `.prg` itself. It does not load EDIABAS, send anything or need the cable or the car, and
-  gives the same verdicts (every description, argument, result and approval hash in the
-  recorded describe fixtures matched). It works while a BMW tool holds the cable. The latch and
-  the policy still apply. It also lists the file's tables, and `table` reads one (fault texts,
-  environment conditions with units). It cannot read a group file (`sgbd_unreadable`). New
-  errors: `sgbd_unreadable`, `table_not_found`.
-- [docs/sgbd/N62_TUE.md](docs/sgbd/N62_TUE.md): the DME's battery and power-management jobs and
-  fault `2DED`'s environment conditions, read from the file.
+- **`IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` are refused** (`ecu_restricted`) on every
+  chassis SGBD. After the functional request, EDIABAS sends an empty telegram to collect the next
+  reply; the gate refuses it as `malformed` and the agent latches. Claude reads each module instead.
+- **`ediabas_describe` names `$30` parameter 01** ("report current state", as `NVE_65`
+  `STATUS_BORDNETZSPANNUNG` sends). The job is still flagged `!`: the flag is about the service.
+- **Text results that hold bytes print as hex** (`(not text; hex, up to the first 00 byte) …`), such as CAS `C_FA_LESEN`
+  `FAHRZEUGAUFTRAG`.
+- **Fault details say `logged at (module odometer)`**: each module stamps its own mileage, and on
+  the E61 the DME and PGS read about 4,800 mi above the dash.
+- **Battery view: `FUENFTLETZTER` is no longer shown as a registration.** The DME keeps four; the
+  fifth field counted up between reads and went to 0 at a registration (2026-11-29).
+- **Latch messages name the task restart first** (`Stop-ScheduledTask` /
+  `Start-ScheduledTask "ediabas-bridge agent"` as administrator), then restarting Windows.
+- **`vm_health` says `Last cable use (bridge agent only; BMW tools are not counted)`**: Tool32,
+  NCS Expert and INPA bypass the agent.
+- Confirmed at the car: `details: true` with the decimal `F_CODE` on six modules, and the battery
+  view. The 0.9.0 notes are in [docs/history/changes.md](docs/history/changes.md#what-changed-in-090).
 
 Evals run 2026-11-23 against the Phase 6 fixtures: 03 passes; 01 and 06 fail with the skill because Claude takes names from the skill's references instead of `ediabas_list_ecus`/`ediabas_describe` (rubric vs skill: owner to decide). See [docs/history/evals-2026-11-23.md](docs/history/evals-2026-11-23.md).
 

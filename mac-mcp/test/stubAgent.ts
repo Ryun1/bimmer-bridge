@@ -13,6 +13,12 @@ export interface StubRequest {
   body: unknown;
 }
 
+/** Base64 of a job that moves a request into S1d and sends it (`move S1d, "<bytes>"`, `xsend S21, S1d`, `eoj`). */
+export function sendingCode(bytes: number[]): string {
+  const move = [0x00, 0x18, 0x1d, bytes.length & 0xff, bytes.length >> 8, ...bytes];
+  return Buffer.from([...move, 0x2a, 0x11, 0x21, 0x1d, 0x1d, 0x00]).toString("base64");
+}
+
 export type Reply =
   | { status: number; body: unknown; headers?: Record<string, string> }
   | { status: number; raw: Buffer; headers: Record<string, string> };
@@ -67,6 +73,56 @@ export function faultSets(): Record<string, unknown>[] {
     },
     { F_ORT_NR: 0x2f, F_ORT_TEXT: "Synthetic fault B", F_VORHANDEN_TEXT: "Fault stored", F_HFK: -1, MYSTERY_FIELD: "kept" },
   ];
+}
+
+/** A FS_LESEN_DETAIL answer: one fault set for `code` with a closed-circuit-current condition. */
+export function detailSets(code: number): Record<string, unknown>[] {
+  return [
+    {
+      F_ORT_NR: code,
+      F_ORT_TEXT: `Synthetic detail ${code}`,
+      F_HFK: 4,
+      F_UW_KM: 160935,
+      F_UW1_TEXT: "Verweildauer des Ruhestroms innerhalb 80-200mA",
+      F_UW1_WERT: 45,
+      F_UW1_EINH: "min",
+      JOB_STATUS: "OKAY",
+    },
+    { JOB_STATUS: "OKAY" },
+  ];
+}
+
+/**
+ * The /ediabas/jobs responder. `faults` sets the F_ORT_NR codes FS_LESEN returns per ECU (default:
+ * the two synthetic faults); `detailFails` makes FS_LESEN_DETAIL for those codes an item error.
+ */
+export function jobsResponder(o: { faults?: Record<string, number[]>; detailFails?: number[] } = {}): Responder {
+  return (r) => {
+    const items = (r.body as { items: { ecu: string; job: string; args?: string }[] }).items;
+    return {
+      status: 200,
+      body: {
+        items: items.map((it) => {
+          const known = VEHICLE_READINGS[`${it.ecu} ${it.job}`];
+          if (known) return known;
+          const ok = (sets: Record<string, unknown>[]) => ({ ok: true, result: jobResult(it.ecu, it.job, sets), error: null });
+          if (it.job === "FS_LESEN") {
+            const codes = o.faults?.[it.ecu];
+            return ok(codes ? codes.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}`, JOB_STATUS: "OKAY" })) : faultSets());
+          }
+          if (it.job === "FS_LESEN_DETAIL") {
+            const code = Number(it.args);
+            if (o.detailFails?.includes(code)) {
+              return { ok: false, result: null, error: { code: "ediabas_error", message: "failed", details: { errorCode: 98, errorText: "SYS-0098: bad argument" } } };
+            }
+            return ok(detailSets(code));
+          }
+          return ok([{ JOB_STATUS: "OKAY" }]);
+        }),
+        durationMs: 1290,
+      },
+    };
+  };
 }
 
 export function ecuOf(body: unknown): string {
@@ -198,6 +254,7 @@ export function defaultResponders(): Record<string, Responder> {
             verdict: { allowed: true, rule: "allow.global", review: "not_required" },
             arguments: [{ name: "F_CODE", type: "int", comment: "gewaehlter Fehlercode" }],
             results: [{ name: "F_UW_ANZ", type: "int", comment: "Anzahl der Umweltbedingungen" }],
+            code: sendingCode([0x83, 0x12, 0xf1, 0x22, 0xf1, 0x90]),
             durationMs: 4,
           },
         };
@@ -211,8 +268,8 @@ export function defaultResponders(): Record<string, Responder> {
           info: { ECU: "ME9.2.2 TUE fuer NG-Motoren", REVISION: "5.003", AUTHOR: "x" },
           jobCount: 2,
           jobs: [
-            { name: "STATUS_IBS_MESSWERTE", comment: "Auslesen von Temperatur, Spannung und Strom der Batterie", verdict: { allowed: true, rule: "allow.pattern", review: "passed" } },
-            { name: "STEUERN_BATTERIETAUSCH_REGISTRIEREN", comment: "KWP 2000 $31 30 00 10 00 Bit setzen Batterietausch registrieren", verdict: { allowed: false, rule: "deny.substring:STEUER", review: "not_required" } },
+            { name: "STATUS_IBS_MESSWERTE", comment: "Auslesen von Temperatur, Spannung und Strom der Batterie", verdict: { allowed: true, rule: "allow.pattern", review: "passed" }, code: sendingCode([0x83, 0x12, 0xf1, 0x22, 0xf1, 0x90]) },
+            { name: "STEUERN_BATTERIETAUSCH_REGISTRIEREN", comment: "KWP 2000 $31 30 00 10 00 Bit setzen Batterietausch registrieren", verdict: { allowed: false, rule: "deny.substring:STEUER", review: "not_required" }, code: sendingCode([0x84, 0x12, 0xf1, 0x31, 0x30, 0x00, 0x10]) },
           ],
           tables: ["FORTTEXTE", "FUMWELTTEXTE"],
           durationMs: 12,
@@ -224,23 +281,7 @@ export function defaultResponders(): Record<string, Responder> {
       const b = r.body as { ecu: string; job: string };
       return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "1234567", KM_STAND: 160935, JOB_STATUS: "OKAY" }]) };
     },
-    "POST /ediabas/jobs": (r) => {
-      const items = (r.body as { items: { ecu: string; job: string }[] }).items;
-      return {
-        status: 200,
-        body: {
-          items: items.map(
-            (it) =>
-              VEHICLE_READINGS[`${it.ecu} ${it.job}`] ?? {
-                ok: true,
-                result: jobResult(it.ecu, it.job, it.job === "FS_LESEN" ? faultSets() : [{ JOB_STATUS: "OKAY" }]),
-                error: null,
-              },
-          ),
-          durationMs: 1290,
-        },
-      };
-    },
+    "POST /ediabas/jobs": jobsResponder(),
   };
 }
 

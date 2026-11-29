@@ -117,7 +117,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_describe: "Use filter, or job to describe one job.",
   ediabas_job: "Use results to ask for fewer result fields.",
   ediabas_jobs: "Use results on the items, or ask for fewer items.",
-  ediabas_read_faults: "Ask for fewer ECUs.",
+  ediabas_read_faults: "Ask for fewer ECUs, or without details.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
@@ -221,7 +221,7 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "Check this Mac server's version and start time and the Windows VM's bimmer-bridge agent: agent version and uptime, Windows version, whether it runs in an " +
         "interactive session, elevation, bind address, which BMW tools (INPA, Tool32, NCS Expert, " +
-        "WinKFP, ...) are running and therefore hold the diagnostic cable, whether the EDIABAS DLL was found and is loaded now, last cable use, " +
+        "WinKFP, ...) are running and therefore hold the diagnostic cable, whether the EDIABAS DLL was found and is loaded now, last cable use (the bridge's own requests only), " +
         "which features the agent has, its job policy version against this Mac's, and its telegram check (whether it has latched shut). " +
         "Call this first in a session, and again when another tool fails. Read-only.",
       annotations: { title: "VM agent health", ...READ_ONLY },
@@ -342,24 +342,23 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "Describe an SGBD's jobs",
       description:
-        "Without `job`: list an ECU's (SGBD's) jobs with their descriptions and whether each is runnable through the " +
-        "bridge (optionally filtered by name substring). With `job`: that job's description, arguments and results. " +
-        "`filter` is ignored when `job` is given. `namesOnly` lists names without reading descriptions: faster, but " +
-        "nothing is screened, so verdicts go by name only. Use it to find job names and arguments; never guess them. By default it reads the SGBD " +
-        "file through EDIABAS, so it needs the cable attached to the VM, and can take tens of seconds on a large SGBD " +
-        "(a few minutes with no module answering, when it asks the agent again to finish the descriptions). " +
-        "`fromFile: true` has the agent read the .prg file itself instead: no EDIABAS, no cable, no car and nothing sent, " +
-        "with the same verdicts (every description read); use it at the desk, while a BMW tool is open, and for SGBDs that will not describe " +
-        "without the module answering. It also lists the file's tables, and `table` (with `fromFile`) reads one, `filter` matching any cell: " +
+        "Reads the SGBD's .prg file by default (the agent reads it: no EDIABAS, no cable, no car and nothing sent; works at the desk while a BMW tool is open). " +
+        "Without `job`: list an ECU's (SGBD's) jobs with their descriptions, what each job's code sends, and whether each is runnable through the " +
+        "bridge (optionally filtered by name substring). With `job`: that job's description, arguments, results and what it sends. " +
+        "`filter` is ignored when `job` is given. It also lists the file's tables, and `table` reads one, `filter` matching any cell: " +
         "fault-location texts (FORTTEXTE), environment conditions with units (FUMWELTMATRIX, FUMWELTTEXTE). " +
-        "It cannot read a group file (.grp): name the SGBD. Read-only.",
+        "`fromFile: false` asks EDIABAS instead: it needs the cable attached to the VM, sends the SGBD's start-up telegrams, " +
+        "and can take tens of seconds on a large SGBD (a few minutes with no module answering, when it asks the agent again to finish the descriptions); " +
+        "use it only at the car with the module answering, or for a group file (.grp), which the file read cannot do. " +
+        "`namesOnly` (only with `fromFile: false`) lists names without reading descriptions: faster, but nothing is screened, so verdicts go by name only. " +
+        "Use it to find job names and arguments; never guess them. Read-only.",
       inputSchema: {
         ecu: Name.describe("SGBD or group name, e.g. from ediabas_list_ecus."),
         job: Name.optional().describe("One job to describe."),
         filter: Filter.optional().describe("Case-insensitive substring of job names (job list only)."),
-        namesOnly: z.boolean().optional().describe("Job list only: names without descriptions (faster; not screened)."),
-        fromFile: z.boolean().optional().describe("Read the SGBD file itself instead of asking EDIABAS: nothing is sent, no cable needed."),
-        table: Name.optional().describe("With fromFile: one table of the file (rows filtered by `filter`, any cell)."),
+        namesOnly: z.boolean().optional().describe("Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise."),
+        fromFile: z.boolean().optional().describe("Default true: read the SGBD file; false asks EDIABAS (needs the cable; sends the SGBD's start-up telegrams)."),
+        table: Name.optional().describe("One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell)."),
       },
       annotations: { title: "Describe an SGBD's jobs", ...READ_ONLY },
     },
@@ -368,18 +367,21 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_describe",
         async (ctx) => {
           policy.checkShape(a.ecu, a.job);
-          if (a.table !== undefined && (a.fromFile !== true || a.job !== undefined)) {
-            throw new BridgeError("invalid_arguments", "`table` needs `fromFile: true` and no `job`. Nothing was sent to the VM.");
+          if (a.table !== undefined && (a.fromFile === false || a.job !== undefined)) {
+            throw new BridgeError("invalid_arguments", "`table` reads the SGBD file: it needs fromFile (the default) and no `job`. Nothing was sent to the VM.");
           }
           ctx.notice = (await preflight()).notice;
-          if (a.fromFile === true) {
+          if (a.fromFile !== false) {
             if (a.table !== undefined) return formatFileTable(await client.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter);
             if (a.job !== undefined) {
               const d = await client.describeFileJob({ ecu: a.ecu, job: a.job });
               return formatDescribeFileJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
             }
             const d = await client.describeFileJobs({ ecu: a.ecu, filter: a.filter });
-            return formatDescribeFileList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
+            const text = formatDescribeFileList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
+            if (a.namesOnly !== true) return text;
+            const [head, ...rest] = text.split("\n");
+            return [head, "(namesOnly applies only with fromFile: false)", ...rest].join("\n");
           }
           if (a.job !== undefined) {
             const d = await client.describeJob({ ecu: a.ecu, job: a.job });
@@ -519,10 +521,12 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "Read the fault memory (FS_LESEN) of 1-20 ECUs, plus the info memory (IS_LESEN) with includeInfoMemory, and show " +
         "one fault table per ECU: code, text, present or stored, frequency, logged conditions, mileage in miles and km. " +
-        "An error for one ECU is shown in its place. Read-only: it cannot clear faults.",
+        "An error for one ECU is shown in its place. With details, it also runs FS_LESEN_DETAIL for each fault found (up to 20, one extra request) " +
+        "and shows each under its fault. Read-only: it cannot clear faults.",
       inputSchema: {
         ecus: z.array(Name).min(1).max(MAX_FAULT_ECUS).describe("ECU (SGBD or group) names, 1-20."),
         includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
+        details: z.boolean().optional().describe("Run FS_LESEN_DETAIL for each fault found (up to 20, one extra request; more reads from the car) and show it under the fault."),
       },
       annotations: { title: "Read fault memory", ...READ_ONLY },
     },
@@ -533,7 +537,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
-          return readFaults({ client, policy, onOk, beforeSend }, a.ecus, includeInfo);
+          return readFaults({ client, policy, onOk, beforeSend }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
       );

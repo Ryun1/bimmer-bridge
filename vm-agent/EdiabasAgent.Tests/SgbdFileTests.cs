@@ -6,7 +6,7 @@ namespace EdiabasAgent.Tests;
 /// <summary>Writes a small SGBD file in the layout <see cref="SgbdFile"/> reads.</summary>
 public sealed class SgbdBuilder
 {
-    private readonly List<string> _jobs = [];
+    private readonly List<(string Name, byte[]? Code, string? Of)> _jobs = [];
     private readonly List<(string Name, string[][] Cells)> _tables = [];
     private readonly StringBuilder _info = new();
 
@@ -16,9 +16,9 @@ public sealed class SgbdBuilder
         return this;
     }
 
-    public SgbdBuilder Job(string name, string description = "")
+    public SgbdBuilder Job(string name, string description = "", byte[]? code = null)
     {
-        _jobs.Add(name);
+        _jobs.Add((name, code, null));
         _info.Append("JOBNAME:").Append(name).Append('\n').Append(description);
         return this;
     }
@@ -26,7 +26,14 @@ public sealed class SgbdBuilder
     /// <summary>A job in the job table that the info section does not describe.</summary>
     public SgbdBuilder BareJob(string name)
     {
-        _jobs.Add(name);
+        _jobs.Add((name, null, null));
+        return this;
+    }
+
+    /// <summary>A job in the job table with the same code offset as <paramref name="of"/>.</summary>
+    public SgbdBuilder Alias(string name, string of)
+    {
+        _jobs.Add((name, null, of));
         return this;
     }
 
@@ -45,9 +52,27 @@ public sealed class SgbdBuilder
         void XorName(string n) => Xor(Encoding.Latin1.GetBytes(n.PadRight(0x40, '\0')));
         int Here() => SgbdFile.PlainHeader + body.Count;
 
-        // Job code: one byte per job, enough for the offsets to point somewhere.
-        var codeAt = Here();
-        Xor(new byte[Math.Max(1, _jobs.Count)]);
+        // Job code: each job's bytes (one zero byte when none are given), then the job table, so
+        // the last job's code runs to the job table.
+        var codeOffsets = new Dictionary<string, int>();
+        foreach (var (name, code, of) in _jobs)
+        {
+            if (of is not null)
+            {
+                continue;
+            }
+
+            codeOffsets[name] = Here();
+            Xor(code ?? [0]);
+        }
+
+        var jobTableAt = Here();
+        PlainInt(_jobs.Count);
+        foreach (var (name, _, of) in _jobs)
+        {
+            XorName(name);
+            XorInt(codeOffsets[of ?? name]);
+        }
 
         // Table cells, then the table index.
         var cellOffsets = new List<int>();
@@ -69,14 +94,6 @@ public sealed class SgbdBuilder
             XorInt(0);
             XorInt(_tables[i].Cells[0].Length);
             XorInt(_tables[i].Cells.Length - 1);
-        }
-
-        var jobTableAt = Here();
-        PlainInt(_jobs.Count);
-        for (var i = 0; i < _jobs.Count; i++)
-        {
-            XorName(_jobs[i]);
-            XorInt(codeAt + i);
         }
 
         var infoAt = Here();
@@ -127,6 +144,41 @@ public class SgbdFileTests
         Assert.Equal(["Anzahl der Umweltbedingungen", "(long) F_UWi_NR"], d.Results[0].Comment);
         Assert.Empty(d.Results[1].Comment);
         Assert.Equal("Steuergerät im Klartext", f.Job("INFO")!.Results[0].Comment[0]);
+    }
+
+    [Fact]
+    public void JobCode_RunsToTheNextJobsOffset()
+    {
+        byte[] a = [1, 2, 3], b = [4, 5], c = [6, 7, 8, 9];
+        var f = SgbdFile.Parse(new SgbdBuilder()
+            .Job("A", code: a)
+            .Job("B", code: b)
+            .Alias("A2", "A")
+            .Job("C", code: c)
+            .Build());
+
+        Assert.Equal(a, f.JobCode("A"));
+        Assert.Equal(b, f.JobCode("b"));
+        Assert.Equal(a, f.JobCode("A2"));
+        Assert.Equal(c, f.JobCode("C"));
+        Assert.Empty(f.JobCode("NOPE"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    [InlineData(0x7FFFFFF0)]
+    public void AJobOffsetOutsideTheCodeRegion_IsNotAnSgbdFile(int offset)
+    {
+        var data = new SgbdBuilder().Job("A").Job("B").Build();
+        var at = BitConverter.ToInt32(data, 0x88);
+        var field = at + 4 + 0x44 + 0x40;
+        for (var i = 0; i < 4; i++)
+        {
+            data[field + i] = (byte)(BitConverter.GetBytes(offset)[i] ^ SgbdFile.Xor);
+        }
+
+        Assert.Throws<SgbdFormatException>(() => SgbdFile.Parse(data));
     }
 
     [Fact]
@@ -219,6 +271,11 @@ public class SgbdFileTests
             var f = SgbdFile.Parse(File.ReadAllBytes(p));
             Assert.NotEmpty(f.Jobs);
             Assert.NotNull(f.InfoValue("ECU"));
+            foreach (var j in f.Jobs)
+            {
+                Assert.NotEmpty(f.JobCode(j.Name));
+            }
+
             foreach (var t in f.TableNames)
             {
                 Assert.NotNull(f.Table(t));

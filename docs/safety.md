@@ -52,8 +52,11 @@ In order, the first step that decides wins:
    from the list is not proven to be a read.
 4. **Restricted ECUs.** `TMODE` and `UTILITY` contain dangerous jobs beside their reads, so
    only the jobs listed for them by name may run. The chassis SGBDs `E60`, `E65`, `E70`,
-   `E89X`, `F01` and `R56` are restricted the same way: only `INFO`, `IDENT_FUNKTIONAL`,
-   `FS_LESEN_FUNKTIONAL` (whole-car ident and fault reads) and the `_` info jobs.
+   `E89X`, `F01` and `R56` are restricted the same way: only `INFO` and the `_` info jobs.
+   Their whole-car reads `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` were allowed until
+   0.9.1: after the functional request EDIABAS sends an empty telegram to collect the next
+   reply, which the gate refuses as malformed and latches on (at the car, 2026-11-29). Each
+   module's own `FS_LESEN` and `IDENT` read the same.
 5. **Allowed by name.** A fixed list of reads (`IDENT`, `FS_LESEN`, `IS_LESEN`, the `_JOBS`
    family, ...) may run on any other ECU.
 6. **Allowed by pattern.** Any other `STATUS_...` job may run only if its description passes

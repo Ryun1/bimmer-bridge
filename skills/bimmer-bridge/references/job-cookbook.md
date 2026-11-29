@@ -47,7 +47,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Purpose:** identifies every module that answers on the diagnostic bus, in one call.
 - **Arguments:** none (`FUNKTIONALE_ADRESSE` defaults to `ALL`). The whole-car jobs can run long: pass `timeoutSeconds` 60 (as the session did).
 - **Result fields seen:** 44 sets: 43 modules, each with `ECU_ADR`, `ECU_GROBNAME`, `ECU_NAME`, `ECU_SGBD`, `ECU_GRUPPE`, `ID_SG_ADR`, `ID_BMW_NR`, `ID_HW_NR`, `ID_SW_NR_*`, `ID_DATUM*`, `ID_LIEF_*`, `SERIENNUMMER` and `JOB_STATUS`; plus one set with only `JOB_STATUS` and no module. The module list is in `ecu-map.md`. Not in the result: `MPM_60`, SINE (0x50).
-- **Policy verdict:** allowed (see the `E60` row in the tables below).
+- **Policy verdict:** refused (`ecu_restricted`) since 0.9.1, as is `FS_LESEN_FUNKTIONAL`: EDIABAS follows the request with an empty telegram, which the gate refuses as malformed and latches the agent (at the car, 2026-11-29). Read each module with `ediabas_read_faults` instead. Allowed when this entry was recorded.
 - **Typical duration:** 3925 ms.
 - **Confirmed:** 2026-11-23, recording `0029`, `dev/fixtures/battery`.
 
@@ -66,7 +66,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 
 ### `D_MOTOR` `FS_LESEN` (through `ediabas_read_faults`)
 - **Purpose:** engine fault memory.
-- **Result fields seen:** two codes: `2EF4` (`F_ORT_TEXT` `CDKTHM - Kennfeldthermostat, Mechanik`, present and stored) and `2DED` (`CDKPMRUHV - Powermanagement, Ruhestromüberwachung`, symptom `Ruhestromverletzung`, stored, not present now). The environment data for `2DED` is not read yet (see "For the next session").
+- **Result fields seen:** two codes: `2EF4` (`F_ORT_TEXT` `CDKTHM - Kennfeldthermostat, Mechanik`, present and stored) and `2DED` (`CDKPMRUHV - Powermanagement, Ruhestromüberwachung`, symptom `Ruhestromverletzung`, stored, not present now). The environment data for `2DED` was read on 2026-11-29 (`FS_LESEN_DETAIL`, below).
 - **Typical duration:** 670 ms. **Confirmed:** recording `0027`.
 
 ### `KGM_60` `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1`, `_2`, `_3`
@@ -93,16 +93,40 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Not supported on this CAS:** `STATUS_WAKEUP_HISTORY`, `STATUS_KLEMMENVERHINDERER`, `STATUS_KL15_ABSCHALTUNG` each answered `ERROR_ECU_SUBFUNCTION_NOT_SUPPORTED__INVALID_FORMAT` (a negative response from the module, not a bridge fault). Their owner approvals were removed from the VM's `reviewedJobs` on 2026-11-23, and so was the `MPM_60` approval (`MPM_60` did not answer: `IFH-0009`, both items). The three flagged jobs are refused with `job_needs_review` again; `STATUS_WUP` and `MPM_60` `STATUS_AD_WERTE_LESEN` match no screen term under version 4 and run without an approval.
 
 ### `NVE_65` `STATUS_BORDNETZSPANNUNG`, `FS_LESEN`, `IS_LESEN`
-- **`STATUS_BORDNETZSPANNUNG`:** `STAT_BORDNETZSPANNUNG_WERT` 12 with `_EINH` `Volt`: an integer, whole volts only. 581 ms (recording `0022`).
+- **`STATUS_BORDNETZSPANNUNG`:** `STAT_BORDNETZSPANNUNG_WERT` 12 with `_EINH` `Volt` on 2026-11-23, 581 ms (recording `0022`). At the car on 2026-11-29 it read 12.4: 0.1 V steps and tracked the car's voltage (see "At the car, 2026-11-29").
 - **`FS_LESEN`:** one set with `F_VERSION` 2 and no `F_ORT_NR`: fault memory empty (404 ms in `0014`, 80 ms in `0020`).
 - **`IS_LESEN`:** the same shape: info memory empty (24 ms, `0014`).
 - **Confirmed:** 2026-11-23, `dev/fixtures/nve-faults`.
 
+### At the car, 2026-11-29 (bridge 0.9.0)
+
+- **`FS_LESEN_DETAIL` / `ediabas_read_faults` `details: true`:** worked on `N62_TUE`,
+  `PGS_65_2`, `KGM_60`, `KOMB60`, `ACC2` and `PDC_65_2` (14 faults, every detail `OKAY`).
+  `F_CODE` takes the decimal of the code: `N62_TUE` `2DED` as `11757`.
+- **Fault mileage is each module's own odometer** (0.9.1 prints "logged at (module odometer)").
+  `N62_TUE` and `PGS_65_2` count on the DME's scale: 204,630 km (127,151 mi) on 2026-11-29,
+  about 4,796 mi above the dash. `KGM_60`, `KOMB60`, `ACC2`, `PDC_65_2` and `KBM_60` use the dash
+  scale (122,355 mi). Say which scale a fault's mileage is on before comparing two.
+- **Battery jobs on `N62_TUE`:** `STATUS_SYSTEMCHECK_PM_INFO_1`, `_PM_INFO_2`,
+  `STATUS_IBS_MESSWERTE`, `STATUS_UBATT` and `STATUS_BATTERIEINTEGRATOR` ran (verdict: read).
+- **After a battery registration (Tool32, 2026-11-29):** the 32-sleep-cycle record and the IBS
+  counters survive; SOH, the charge counters and the band histograms reset. `PM_INFO_1`'s five
+  `STAT_BATTERIETAUSCH_*` fields: before, raw `4E90 4E12 4E11 4C6F 0179` (201,120 / 199,860 /
+  199,850 / 195,670 / 3,770 km); 35 min later, no registration, the last read `017A` (3,780 km);
+  after registering, `4FEF 4E90 4E12 4E11 0000`: the new mileage pushed in front, 195,670
+  dropped, the fifth went to 0. So the DME keeps four registrations, and
+  `STAT_BATTERIETAUSCH_FUENFTLETZTER_WERT` is not one: it counts up and resets to 0 on
+  registration; what it counts is not known. The 0.9.1 battery view labels it so.
+- **Voltage:** `TMODE` `LESE_SPANNUNG_KL30` read `E02E0000` (12.000 V) with the car at 11.6, 12.4
+  and 12.5 V and with no car: it never tracks the car. The car's voltage came from `NVE_65`
+  `STATUS_BORDNETZSPANNUNG` (0.1 V steps) and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT`.
+- **Single `FS_LESEN`** on `AFS_90`, `DXC8_P`, `EHC_E65` and `SZL_60` answered under the gate with
+  no latch.
+
 ### For the next session
-- `N62_TUE` `FS_LESEN_DETAIL` for `2DED`: argument `F_CODE` (int); read from the SGBD file on 2026-11-29 (`docs/sgbd/N62_TUE.md` in the repo; not run yet). Its environment conditions should be the minutes at 80–200 mA, 200–1000 mA and over 1000 mA closed-circuit current, and the operating time. Which form `F_CODE` takes (`11757` or `0x2DED`) is not recorded.
 - `KOMB60` `STATUS_KLEMMENSPANNUNG`: confirm its resolution (declared int, `_EINH` normally mV).
 - `D_SINE` `IDENT`: which variant answers (SINE, address 0x50, answers `FS_LESEN_FUNKTIONAL` only; `SINE_65` is in the VM).
-- `PGS_65_2` (0x27, Comfort Access): `FS_LESEN_DETAIL` for `A0B7`, `IS_LESEN`, `STATUS_PGS_WUP` and `STATUS_TAGE_WUP` per handle (described at the desk: "Desk, 2026-11-23" below). How `F_CODE` takes a code such as `A0B7` (decimal or `0x` hex) is not recorded yet.
+- `PGS_65_2` (0x27, Comfort Access): `FS_LESEN_DETAIL` for `A0B7`, `IS_LESEN`, `STATUS_PGS_WUP` and `STATUS_TAGE_WUP` per handle (described at the desk: "Desk, 2026-11-23" below). `FS_LESEN_DETAIL` ran on 2026-11-29 (decimal `F_CODE`, above); the rest not yet.
 - Ignition-off vehicle status with the cable in the car (not recorded yet).
 
 ## Seen in `ediabas_describe` (not yet run)
@@ -235,7 +259,8 @@ values for on and off) is not declared; the values seen are below.
 **Run at the car, ignition on, 2026-11-23** (recording `0022`, `dev/fixtures/nve-faults`):
 `STAT_ZUENDUNG=1`; `TMODE` `LESE_SPANNUNG_KL15` `E02E0000`. With no car (below): 0 and `00000000`.
 **Ignition off with the cable in the car is not recorded yet.** `STAT_UBATT` (1) and the KL30
-reading (`E02E0000`) were identical with and without the car: cable-side values.
+reading (`E02E0000`) were identical with and without the car: cable-side values. On 2026-11-29
+KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V: it never tracks the car.
 
 **Run with no car connected** (rehearsal 2026-11-22, cable in the VM, not in the car; fixture
 `dev/fixtures/no-car`): `STATUS_ZUENDUNG` gave `STAT_ZUENDUNG=0`, `STATUS_UBATT` gave
@@ -250,7 +275,8 @@ real SGBD or group file (`E60`, `CAS`, `D_MOTOR`, `NVE_65` `FS_LESEN`).
 ### Whole-car and vehicle-order jobs (described 2026-11-22, not yet run)
 
 Each described on its own with `ediabas_describe` and `job`, policy version 4, cable in the VM
-and not in the car. All runnable. The result names are as the SGBD declares them.
+and not in the car. All runnable then; the two `E60` jobs are refused since 0.9.1 (see the
+`IDENT_FUNKTIONAL` entry above). The result names are as the SGBD declares them.
 
 | ECU | Job | Description (first line) | Arguments | Results declared |
 |---|---|---|---|---|
@@ -286,7 +312,7 @@ git history.
 
 | File | Jobs | Allowed | Runnable | Needs review | Not checked | Full describe (`durationMs`) |
 |---|---|---|---|---|---|---|
-| `E60` | 26 | 3 (`INFO`, `IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) | 3 | 0 | 0 | 3074 |
+| `E60` | 26 | 3 (`INFO`, `IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`; only `INFO` since 0.9.1) | 3 | 0 | 0 | 3074 |
 | `CAS` | 150 | 63 | 39 (2 of them approved) | 4 | 20 | 60226 (the limit) |
 | `MPM_60` | 57 | 21 | 19 (1 approved) | 2 | 0 | 14980 |
 | `KOMB60` | 128 | 37 | 37 | 0 | 0 | 58268 |

@@ -48,10 +48,12 @@ When the user wants help with a screen ("what do I press", "what does this show"
    values shown, and the function-key or menu labels visible.
 3. Say which key or menu does what *according to what the screen shows*, and which one gets
    them where they want to go. Then the user presses it, and you take a new screenshot to follow.
+   On a Mac keyboard that means **fn + F-key** (or a click on the on-screen button): a plain
+   F-key goes to macOS (2026-11-29).
 
 Read the labels from the screenshot rather than reciting INPA menus from memory: INPA scripts
-differ by version and by car, and `references/inpa-screens.md` holds only screens seen on the
-install it was built on (so far one: the loader menu). If a label is unreadable, ask for a larger screenshot
+differ by version and by car, and `references/inpa-screens.md` and
+`references/standard-tools-screens.md` hold only screens seen on the install it was built on. If a label is unreadable, ask for a larger screenshot
 or ask the user.
 
 Point out any key on screen that writes or actuates (clear, delete, activate, code, program,
@@ -117,5 +119,8 @@ miles first: `100,000 mi (160,935 km)`.
 
 - `references/inpa-screens.md` — INPA screens and keys seen on the install the bridge was built on
   (a 2005 E61's VM; built from real screenshots only).
+- `references/standard-tools-screens.md` — NCS Expert, Tool32 and INPA module screens seen at
+  the car on 2026-11-29: which keys read and which write, the Tool32 battery registration job,
+  Mac fn-keys.
 - `references/trace-files.md` — what `FSW_PSW.TRC` and `NETTODAT.TRC` are for, and where
   traces live on that install (standard paths; check with `vm_logs_list`).

@@ -189,6 +189,10 @@ export function agentError(
   return new BridgeError(safeCode, `The agent reported an error: ${safeCode} — ${safeMessage} (HTTP ${status}).`);
 }
 
+/** How the user restarts the agent, which clears a latch: the task first, Windows if that fails. */
+export const RESTART_HINT =
+  'in the VM, in Windows PowerShell as administrator: Stop-ScheduledTask "ediabas-bridge agent"; Start-ScheduledTask "ediabas-bridge agent" (or restart Windows in the VM)';
+
 export const UPDATE_HINT =
   "The user needs to install the current agent build in the VM: run the Update line (start `python3 dev/serve.py` in the bimmer-bridge repo on the Mac and paste the Update line it prints into Windows PowerShell run as administrator in the VM; see docs/install.md).";
 
@@ -382,7 +386,7 @@ export function describeAgentError(code: string, message: string | undefined, de
       if (reason === "group_file") {
         return (
           `${ecu ? cleanText(ecu, 80) : "That name"} is a group file: the car decides which SGBD it stands for, so it cannot be read from the file. ` +
-          "Describe the SGBD itself (ediabas_list_ecus, or the SGBD column of E60 IDENT_FUNKTIONAL). Nothing was sent."
+          "Describe the SGBD itself (find it with ediabas_list_ecus), or pass fromFile: false to describe it through EDIABAS, at the car with the module answering. Nothing was sent."
         );
       }
       return `The agent could not read ${ecu ? `${cleanText(ecu, 80)}'s` : "the"} SGBD file${reason ? ` (${cleanText(reason, 200)})` : ""}. Nothing was sent. Tell the user; do not retry.`;
@@ -438,7 +442,7 @@ export function describeAgentError(code: string, message: string | undefined, de
         .join(", ");
       return (
         `The agent's telegram check refused what EDIABAS sent${what ? ` (${what})` : ""}.${longSaid} ` +
-        "The agent now refuses every EDIABAS request until it is restarted (restart Windows in the VM). " +
+        `The agent now refuses every EDIABAS request until it is restarted (${RESTART_HINT}). ` +
         "Never retry, and do not look for another job, ECU or tool to do the same thing. Tell the user exactly what was refused; the user decides what happens next."
       );
     }

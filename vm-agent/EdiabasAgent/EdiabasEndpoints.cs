@@ -101,7 +101,7 @@ internal sealed class EdiabasEndpoints
     public async Task DescribeFile(HttpContext http)
     {
         var audit = Audit(http);
-        var q = Query(http, "ecu", "job", "filter", "table");
+        var q = Query(http, "ecu", "job", "filter", "table", "code");
         if (!q.Ok)
         {
             await Fail(http, audit, q.Failure!);
@@ -139,9 +139,22 @@ internal sealed class EdiabasEndpoints
             return;
         }
 
+        var code = RequestParsing.ParseBool(values.Get("code"), absent: false);
+        if (code is null)
+        {
+            await Fail(http, audit, RequestParsing.Bad("code", "code must be true or false."));
+            return;
+        }
+
+        if (code.Value && table is not null)
+        {
+            await Fail(http, audit, RequestParsing.Bad("code", "code applies to the job list or one job, not a table."));
+            return;
+        }
+
         if (job is not null)
         {
-            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeJobFromFile(ecu, job, audit), http.RequestAborted));
+            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeJobFromFile(ecu, job, audit, code.Value), http.RequestAborted));
         }
         else if (table is not null)
         {
@@ -149,7 +162,7 @@ internal sealed class EdiabasEndpoints
         }
         else
         {
-            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeListFromFile(ecu, filter, audit), http.RequestAborted));
+            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeListFromFile(ecu, filter, audit, code.Value), http.RequestAborted));
         }
     }
 

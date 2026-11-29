@@ -541,7 +541,7 @@ public sealed class EdiabasService
     /// check nor the telegram check applies. The latch still does: a latched agent answers
     /// nothing on <c>/ediabas/*</c>. Verdicts are those a run would give, every description read.
     /// </summary>
-    public Outcome<FileDescribeListResponse> DescribeListFromFile(string? ecu, string? filter, RequestAudit audit)
+    public Outcome<FileDescribeListResponse> DescribeListFromFile(string? ecu, string? filter, RequestAudit audit, bool code = false)
     {
         var start = _clock.ElapsedMs;
         var opened = OpenSgbd(ecu, "_JOBS", audit);
@@ -551,7 +551,7 @@ public sealed class EdiabasService
         }
 
         var (name, sgbd) = opened.Value!;
-        var entries = new List<DescribeJobEntry>();
+        var entries = new List<FileDescribeJobEntry>();
         foreach (var job in sgbd.Jobs)
         {
             if (!string.IsNullOrEmpty(filter) && !job.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
@@ -560,7 +560,11 @@ public sealed class EdiabasService
             }
 
             var comment = NullIfBlank(string.Join("\n", job.Comment));
-            entries.Add(new DescribeJobEntry(job.Name, comment, ToJobVerdict(_policy.Evaluate(name.Ecu, job.Name), DescriptionFetch.Read, comment)));
+            entries.Add(new FileDescribeJobEntry(
+                job.Name,
+                comment,
+                ToJobVerdict(_policy.Evaluate(name.Ecu, job.Name), DescriptionFetch.Read, comment),
+                code ? Convert.ToBase64String(sgbd.JobCode(job.Name)) : null));
         }
 
         return new FileDescribeListResponse(
@@ -569,7 +573,7 @@ public sealed class EdiabasService
 
     /// <summary>One job, read from the SGBD file (see <see cref="DescribeListFromFile"/>). The job
     /// name passes the shape rules only; describing a denied job is allowed.</summary>
-    public Outcome<FileDescribeJobResponse> DescribeJobFromFile(string? ecu, string? job, RequestAudit audit)
+    public Outcome<FileDescribeJobResponse> DescribeJobFromFile(string? ecu, string? job, RequestAudit audit, bool code = false)
     {
         var start = _clock.ElapsedMs;
         audit.Job = job;
@@ -607,7 +611,8 @@ public sealed class EdiabasService
             ToJobVerdict(verdict, DescriptionFetch.Read, comment),
             Info(found.Arguments),
             Info(found.Results),
-            _clock.ElapsedMs - start);
+            _clock.ElapsedMs - start,
+            code ? Convert.ToBase64String(sgbd.JobCode(found.Name)) : null);
     }
 
     /// <summary>One table of the SGBD file (fault texts, environment conditions, units): the rows
@@ -694,7 +699,7 @@ public sealed class EdiabasService
         {
             return ApiFailure.Of(
                 ApiErrors.SgbdUnreadable,
-                $"{upper} is a group file: which SGBD it stands for is chosen by the car when EDIABAS runs it. Describe the SGBD itself (ediabas_list_ecus, or the SGBD column of E60 IDENT_FUNKTIONAL).",
+                $"{upper} is a group file: which SGBD it stands for is chosen by the car when EDIABAS runs it. Describe the SGBD itself (find it with ediabas_list_ecus).",
                 new SgbdUnreadableDetails(upper, "group_file"));
         }
 

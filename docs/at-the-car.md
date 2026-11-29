@@ -20,9 +20,9 @@ ignition and a voltage in volts shown (pass); `IDENT` through `D_MOTOR` names th
 (pass, `N62_TUE`); `ediabas_read_faults` on `NVE_65` (read passed, but the A752/A751 pair was
 absent from the car); ignition-on time under 10 minutes (fail, about 18 minutes, mostly a
 Claude Desktop link drop of three minutes on mobile data); responses recorded as fixtures
-(`nve-faults`, `battery`). The whole-car read, `ediabas_jobs`, the car-session line, voltage
-sources, pinned approvals and the 90 s idle time all ran. Details:
-[history/changes.md](history/changes.md#phase-6-at-the-car-2026-11-23).
+(`nve-faults`, `battery`). The whole-car read (refused since 0.9.1, see below),
+`ediabas_jobs`, the car-session line, voltage sources, pinned approvals and the 90 s idle
+time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-car-2026-11-23).
 
 ## Before going to the car
 
@@ -39,7 +39,9 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       same tools and ECUs, in the same calls. Every module read should give `IFH-0003`, and
       `C:\EDIABAS\TRACE\XGate.log` should gain no `REFUSED` line. On 2026-11-29 the
       whole-car reads, six ECUs' fault and info memory and nine status jobs passed this way
-      ([gate/README.md](../gate/README.md#desk-dry-run-with-a-whole-sessions-reads-2026-11-29-agent-070-at-a51f7d0-same-setup)).
+      ([gate/README.md](../gate/README.md#desk-dry-run-with-a-whole-sessions-reads-2026-11-29-agent-070-at-a51f7d0-same-setup)),
+      yet the whole-car reads latched the gate at the car, where modules answer (see below):
+      a desk pass does not prove a job passes at the car.
       A refusal there is cheap; at the car it ends the session. One kind can come from the
       missing car itself: a `no_concept` refusal of a `B8 …` frame after a module did not
       answer (its fallback; see the gate README). Note it, restart Windows in the VM, and
@@ -104,7 +106,7 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       car, with the `bimmer-bridge` skill installed (the current copy from this repo), type
       the eval prompts themselves, in order, and let Claude make its calls: first
       "Read the faults on night vision" (eval 01), then "Why is my battery draining?" (eval
-      06). Do the whole-car read and any other reads as separate calls after them; they cost
+      06). Do any other reads as separate calls after them; they cost
       nothing to replay later and are not needed by the evals. `NVE_65` `FS_LESEN` declares
       no mileage result, so eval 01 reports a distance only if the car returns one.
 
@@ -127,19 +129,21 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       NCS Expert in the middle of a flash or coding run.
 - [ ] Ask Claude "is the BMW VM up?": `vm_health` must answer with no BMW tool running.
 - [ ] Look up names now, without the ignition: `ediabas_list_ecus` with a `filter`, then
-      `ediabas_describe`, including `E60` for the whole-car jobs on an E60/E61. Describing needs the cable in
-      the VM but, for most files, not the car (desk, 2026-11-21).
-  - Describe large SGBDs with a `filter` (a job-name substring such as `STATUS_`): on the E61
-    a full describe of `CAS` or `LM_60` hit the 60 s limit and left its last jobs unscreened.
-  - On the E61's VM, `N62_TUE2`, `ME9N62_2`, `GS19D` and `SZL_60` gave `ediabas_error` 100 `SYS-0010` at the
-    desk and appear to need the module to answer. Leave them for the ignition-on part, and
+      `ediabas_describe`. Describing reads the SGBD file
+      by default and needs neither the cable nor the car. `fromFile: false` (through EDIABAS) needs the
+      cable, and for some files the module answering.
+  - Describe large SGBDs with a `filter` (a job-name substring such as `STATUS_`): through EDIABAS
+    (`fromFile: false`) a full describe of `CAS` or `LM_60` hit the 60 s limit on the E61 and left its last jobs unscreened.
+  - On the E61's VM, `N62_TUE2`, `ME9N62_2`, `GS19D` and `SZL_60` gave `ediabas_error` 100 `SYS-0010` when described
+    through EDIABAS at the desk and appear to need the module to answer. The file describe covers them. Leave the
+    EDIABAS describe (`fromFile: false`) for them for the ignition-on part, and
     only if the session needs them. The engine group `D_MOTOR` gave error 13 `IFH-0003`
     (2026-11-22) for the same reason; its `IDENT` is allowed by name (`allow.global`), so
     it can be run at the car without describing it first. Eval 06 does need a recorded
-    `ediabas_describe` of the engine group, so that one happens with the ignition on: use a
+    `ediabas_describe` of the engine group (a group file, so `fromFile: false`), so that one happens with the ignition on: use a
     `filter` (e.g. `STATUS_`) and allow about a minute for it.
   - Already described at the desk on 2026-11-22, with their result names in the skill's
-    `job-cookbook.md`: `E60` `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL`, `C_FA_LESEN` on
+    `job-cookbook.md`: `C_FA_LESEN` on
     `CAS` and `LM_60`, `UTILITY` `STATUS_UBATT` and `STATUS_ZUENDUNG`, `NVE_65` `FS_LESEN`.
     Check `vm_health`'s policy version is still 5 (version 5 changed none of these
     verdicts); if so, their verdicts and result names are known. They still have to be described again in this session wherever a scenario
@@ -164,21 +168,21 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       cable in the VM and no car (rehearsal, 2026-11-22) they read `STAT_UBATT=1` and KL30
       `E02E0000` (12000 read little-endian), values from the cable's own lines. The "voltage in
       volts" for the acceptance comes from the voltage source (`NVE_65`), not from these.
-- [ ] On an E60/E61, the whole-car read: `ediabas_job` on `E60` with `IDENT_FUNKTIONAL` (which modules
-      answer) and `FS_LESEN_FUNKTIONAL` (their faults in one job), and `C_FA_LESEN` on `CAS` or
-      `LM_60` (the vehicle order).
-  - Run each functional job as its **own** `ediabas_job` with `timeoutSeconds: 60`, after
-    `ediabas_vehicle_status` has loaded EDIABAS. A request gets at most 60 s, counted from
-    when the agent receives it, so loading EDIABAS (about 10 s) would come out of it. On
-    2026-11-23 each functional job took about 4 s (`IDENT_FUNKTIONAL` 3,925 ms,
-    `FS_LESEN_FUNKTIONAL` 3,964 ms). A
-    `job_timeout` means it needed longer; do not retry it, read the modules one by one.
+- [ ] No whole-car read: `E60` `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` are refused
+      (`ecu_restricted`) since 0.9.1. After their functional request EDIABAS sends an empty
+      telegram to collect the next reply; the gate refuses it as malformed and the agent
+      latches until the agent restarts (the `ediabas-bridge agent` task, or Windows; 2026-11-29). Read each module instead (below),
+      with the module list from the skill's `ecu-map.md` or `ediabas_list_ecus`.
+      `C_FA_LESEN` on `CAS` or `LM_60` reads the vehicle order.
+  - A request gets at most 60 s, counted from when the agent receives it, so run the first
+    one after `ediabas_vehicle_status` has loaded EDIABAS (about 10 s). A `job_timeout`
+    means it needed longer; do not retry it.
   - If a job does not stop within 10 s of being timed out, the agent leaves EDIABAS alone
-    until Windows in the VM restarts (`ediabas_unavailable`; INPA may not get the cable
+    until the agent restarts (the `ediabas-bridge agent` task, or Windows in the VM; `ediabas_unavailable`; INPA may not get the cable
     either). Restart the VM before any further read.
-- [ ] The rest, batched: one `ediabas_read_faults` for the ECUs wanted and the status jobs in
+- [ ] The reads, batched: one `ediabas_read_faults` for the ECUs wanted and the status jobs in
       one `ediabas_jobs` call. For Phase 6: `IDENT` through `D_MOTOR`, and the fault memory
-      of `NVE_65`. Name only modules that `IDENT_FUNKTIONAL` showed answering: a module that
+      of `NVE_65`. Name only modules known to answer (the skill's `ecu-map.md`): a module that
       does not answer can use its whole job timeout, every item in a call shares the one 60 s
       limit, and later items then come back `not_run`. Read those in a second call.
 - [ ] Watch the line at the end of each result: "Car session: … since the first read from the

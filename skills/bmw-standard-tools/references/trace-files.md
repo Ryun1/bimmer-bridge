@@ -35,10 +35,15 @@ routine step; coding is covered in `../SKILL.md`.
 
 With tracing on, EDIABAS writes API and interface traces of every job it runs. They help
 diagnose communication failures. On this install tracing is off (see above), so expect little.
+Since the bridge's telegram check needs `IfhTrace = 3`, `C:\EDIABAS\TRACE\ifh.trc` records every
+tool's traffic: Tool32, NCS Expert and INPA show only there. `vm_health` "Last cable use" counts
+only the bridge agent's own requests (0.9.1 prints "(bridge agent only)"; 2026-11-29).
 
 ## Entries confirmed on this install
 
 - `ABLAUF.TRC`: listed and read through the bridge, 2026-11-21 (desk). Path and contents not
   recorded.
+- `C:\NCSEXPER\WORK\fa.trc`: the full FA after NCS Expert loads the car (the screen truncates
+  it); reading a module also opened `NETTODAT.TRC` in Notepad (owner's screenshots, 2026-11-29).
 
 When a real file has been read, record its path, what it contained and the date here.
