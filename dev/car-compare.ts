@@ -5,7 +5,8 @@
  *
  * `run` TALKS TO THE CAR. Run it only at the car, with Ryan there and his go for that session
  * (M2 plan, tasks 8 and 9), a charger on and the ignition-on time watched. Each job is sent
- * once, on its own, so one failure never hides the rest; nothing is ever resent. Leave the 24
+ * once, on its own, so one failure never hides the rest; nothing is ever resent. A refused
+ * telegram (or an agent check that cannot run) stops the run at once, exit 3. Leave the 24
  * gate-refused reads (m1-results section 2) out of every native job list.
  *
  *   (cd mac-mcp && npm run build)
@@ -34,7 +35,7 @@ import type * as ErrorsModule from "../mac-mcp/src/errors.ts";
 import type * as NativeModule from "../mac-mcp/src/nativeClient.ts";
 import type * as TokenModule from "../mac-mcp/src/token.ts";
 import type { ExecFileFn } from "../mac-mcp/src/vmAddress.ts";
-import { compareJobResults, countIfh0003, readJobList, type Response, type RunLine } from "./car-compare-lib.ts";
+import { compareJobResults, countIfh0003, readJobList, stopsRun, type Response, type RunLine } from "./car-compare-lib.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DEFAULT_DOTNET_ROOT = "/opt/homebrew/opt/dotnet@10/libexec";
@@ -160,6 +161,12 @@ async function run(args: RunArgs): Promise<number> {
       const line: RunLine = { ecu: j.ecu, job: j.job, response, at: new Date().toISOString() };
       appendFileSync(args.out, `${JSON.stringify(line)}\n`);
       console.log(`${j.ecu} ${j.job}: ${response.ok ? "ok" : `[${response.code}]`} (${Date.now() - t0} ms)`);
+      if (stopsRun(response)) {
+        const done = jobs.indexOf(j) + 1;
+        console.log(`STOPPED after job ${done} of ${jobs.length}: [${response.code}] ${response.message}`);
+        console.log(`${jobs.length - done} jobs not sent. Do not run them again; tell Ryan what was refused (above). Written to ${args.out}`);
+        return 3;
+      }
     }
     console.log(`${jobs.length} jobs in ${Math.round((Date.now() - started) / 1000)} s; written to ${args.out}`);
     return 0;

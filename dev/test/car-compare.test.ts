@@ -2,7 +2,7 @@
 // reaches a VM, the engine or a car.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { compareJobResults, countIfh0003, gateRefusedIn, readGateRefused, readJobList } from "../car-compare-lib.ts";
+import { compareJobResults, countIfh0003, gateRefusedIn, readGateRefused, readJobList, stopsRun } from "../car-compare-lib.ts";
 
 const ok = (sets: Record<string, unknown>[], o: Record<string, unknown> = {}) => ({
   ok: true as const,
@@ -64,6 +64,20 @@ describe("countIfh0003", () => {
       { ecu: "C", job: "J", response: err("ediabas_error", "EDIABAS reported error 19: IFH-0009") },
     ];
     expect(countIfh0003(lines)).toBe(1);
+  });
+});
+
+describe("stopsRun", () => {
+  it("stops on a refused telegram or an agent check that cannot run", () => {
+    for (const code of ["telegram_not_allowed", "telegram_check_unavailable", "frame_refused"]) {
+      expect(stopsRun({ ok: false, code, message: "m" })).toBe(true);
+    }
+  });
+
+  it("goes on after an ordinary failure or a result", () => {
+    expect(stopsRun({ ok: false, code: "ediabas_error", message: "IFH-0003" })).toBe(false);
+    expect(stopsRun({ ok: false, code: "job_not_allowed", message: "m" })).toBe(false);
+    expect(stopsRun({ ok: true, result: {} })).toBe(false);
   });
 });
 

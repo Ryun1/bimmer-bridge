@@ -109,6 +109,18 @@ export function compareJobResults(vmIn: unknown, nativeIn: unknown): Comparison 
   return { kind: differences.length ? "differ" : "match", differences };
 }
 
+/**
+ * Codes that end a run: a telegram was refused (by the agent's check, or natively by libkline's
+ * frame gate), or the agent's check could not run. The agent then refuses every later request
+ * until it restarts, and a refusal is never followed by more reads (M2 plan, amendment 10).
+ */
+export const STOP_CODES: ReadonlySet<string> = new Set(["telegram_not_allowed", "telegram_check_unavailable", "frame_refused"]);
+
+/** Whether a run stops after this response. */
+export function stopsRun(r: Response): r is Extract<Response, { ok: false }> {
+  return !r.ok && STOP_CODES.has(r.code);
+}
+
 /** How many jobs in a run failed with IFH-0003 (no valid answer on the line). */
 export function countIfh0003(lines: RunLine[]): number {
   return lines.filter((l) => !l.response.ok && /IFH[-_]0003/.test(l.response.message)).length;

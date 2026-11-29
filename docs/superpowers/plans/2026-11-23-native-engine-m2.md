@@ -155,6 +155,17 @@ Main now has the agent's telegram check (`telegramCheck` `enforce` by default) a
     no car): nothing refused or latched (main's `gate/README.md`, "Desk dry run"). Session B's
     `NVE_65 IDENT` was not in that run. A refusal at the car latches the agent until Windows in the VM restarts:
     ignition off, no retry, and the VM side of the trip ends there.
+    The second desk run, 2026-11-29 12:46 (cable in the VM, no car, `car-compare.ts --side vm`
+    into a scratch folder): session B's `IDENT` passed the gate (telegram `8257F11A80`, IFH-0003
+    with no car). Session C latched at read 11, `KGM_60 STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3`,
+    with `telegram_not_allowed` reason `unreadable_trace`: EDIABAS renamed the 512 KB `IFH.trc`
+    to `ifhold.trc` inside one `SENDECUTEL`, and agent 0.7.0 read only the new file. Nothing was
+    refused by the gate. Two fixes before the trip: main's `fix/trace-rotation` (the agent reads
+    the request's part in `ifhold.trc` too; the VM needs that agent) and here, `car-compare.ts`
+    stops at the first `telegram_not_allowed`, `telegram_check_unavailable` or `frame_refused`
+    (exit 3), rather than asking the latched agent for the 11 reads after it (they were refused
+    before EDIABAS, in 5 to 9 ms each, and nothing reached the cable). With no car, the trace grows
+    slowly; at the car it grows faster, so a rename during session C is likely.
 11. **The policy is version 5** (#20, merged here by #22), not 4 as amendment 7 says.
 
 ## Global Constraints
