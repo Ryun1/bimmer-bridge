@@ -20,7 +20,7 @@
    "frame": "12 05 0B 03 1F",
    "allowed": false,
    "reason": "ds2",
-   "note": "DS2 commands are manufacturer-specific: refused in version 1"
+   "note": "DS2 commands are manufacturer-specific: refused in version 2"
   },
   {
    "concept": "010F",
@@ -347,9 +347,9 @@
   {
    "concept": "010C",
    "frame": "82 12 F1 1A 80",
-   "allowed": true,
-   "reason": null,
-   "note": "KWP2000 BMW uses BMW-FAST framing"
+   "allowed": false,
+   "reason": "unknown_concept",
+   "note": "KWP2000 BMW: the interface sends a start-communication and a tester-present telegram from its parameter block, which no check sees; refused in version 2"
   },
   {
    "concept": "0110",
@@ -406,6 +406,83 @@
    "allowed": false,
    "reason": "ambiguous",
    "note": "$13 to BMW-FAST, but $10 00 (a session other than 81) to KWP2000*"
+  },
+  {
+   "concept": "010F",
+   "frame": "95 12 F1 12 2E 10 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5A 00",
+   "allowed": false,
+   "reason": "ambiguous",
+   "note": "BMW-FAST reads $12 (21 bytes); the first 23 bytes are a whole KWP2000* $2E write, and one pad byte must not hide it"
+  },
+  {
+   "concept": "010D",
+   "frame": "83 12 F1 14 22 FF FF 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+   "allowed": false,
+   "reason": "ambiguous",
+   "note": "KWP2000* reads $22 (20 bytes); the first 6 bytes are a whole BMW-FAST $14 clear"
+  },
+  {
+   "concept": "010F",
+   "frame": "95 12 F1 12 22 10 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5A 00",
+   "allowed": true,
+   "reason": null,
+   "note": "both readings are reads"
+  },
+  {
+   "concept": "010F",
+   "frame": "84 57 F1 18 02 FF FF",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the desk, 2026-11-25/29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 57 F1 22 20 00",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the desk, 2026-11-25/29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 00 F1 22 EF E0",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the desk, 2026-11-25/29"
+  },
+  {
+   "concept": "010F",
+   "frame": "82 60 F1 21 0D",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the desk, 2026-11-25/29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 40 F1 22 10 10",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the desk, 2026-11-25/29"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 40 F1 22 3F 00",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the desk, 2026-11-25/29"
+  },
+  {
+   "concept": "010F",
+   "frame": "82 40 F1 21 5F",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the desk, 2026-11-25/29"
+  },
+  {
+   "concept": "010D",
+   "frame": "B8 27 F1 02 1A 80",
+   "allowed": true,
+   "reason": null,
+   "note": "forwarded by the gate at the desk, 2026-11-25/29"
   }
  ]
 }

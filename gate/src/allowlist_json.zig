@@ -1,4 +1,4 @@
-//! Strict reader for policy/telegrams.json (version 1). Used at build time by
+//! Strict reader for policy/telegrams.json (version 2). Used at build time by
 //! tools/gen_allowlist.zig, which turns the file into Zig source that is compiled into the
 //! DLL, so a bad file fails the build instead of reaching the VM. Unknown keys, missing keys,
 //! duplicate keys, a wrong version, bad hex, or a service the rule forbids allowing by ID are
@@ -58,7 +58,7 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) Error!List {
         .ignore_unknown_fields = false,
         .duplicate_field_behavior = .@"error",
     });
-    if (raw.version.value != 1) return error.WrongVersion;
+    if (raw.version.value != 2) return error.WrongVersion;
 
     const reads = try arena.alloc(u8, raw.readServices.len);
     for (raw.readServices, reads, 0..) |s, *b, i| {
@@ -155,13 +155,13 @@ fn parseText(json: []const u8) Error!List {
 }
 
 const good =
-    \\{"version":1,"readServices":["12","1A"],"defaultSession":"81","adapterReads":["FA"],
+    \\{"version":2,"readServices":["12","1A"],"defaultSession":"81","adapterReads":["FA"],
     \\ "exact":[{"address":"57","data":"30 91 01 01","note":"x"}]}
 ;
 
 test "the shared policy file parses" {
     const list = try parseText(@embedFile("telegrams_json"));
-    try testing.expectEqual(@as(u32, 1), list.version);
+    try testing.expectEqual(@as(u32, 2), list.version);
     try testing.expect(list.read_services.len > 0);
 }
 
@@ -179,59 +179,62 @@ test "strictness" {
     };
     // unknown key, top level and in an entry
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[],"extra":1}
+        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[],"extra":1}
     );
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{"address":"57","data":"30","note":"x","mask":"FF"}]}
+        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{"address":"57","data":"30","note":"x","mask":"FF"}]}
     );
     // missing key
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[]}
+        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[]}
     );
     // duplicate key
     try R.bad(
-        \\{"version":1,"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":2,"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     // version
     try R.bad(
-        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
+    );
+    try R.bad(
+        \\{"version":3,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     // bad hex bytes
     try R.bad(
-        \\{"version":1,"readServices":["1"],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":2,"readServices":["1"],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     try R.bad(
-        \\{"version":1,"readServices":["0x12"],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":2,"readServices":["0x12"],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     try R.bad(
-        \\{"version":1,"readServices":["G1"],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":2,"readServices":["G1"],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"+1","adapterReads":[],"exact":[]}
+        \\{"version":2,"readServices":[],"defaultSession":"+1","adapterReads":[],"exact":[]}
     );
     // bad data
     for ([_][]const u8{ "", "30  91", "3091", "30 9", " 30", "30 ", "30-91", "30 9G" }) |data| {
         var buf: [256]u8 = undefined;
         const json = try std.fmt.bufPrint(&buf,
-            \\{{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{{"address":"57","data":"{s}","note":"x"}}]}}
+            \\{{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{{"address":"57","data":"{s}","note":"x"}}]}}
         , .{data});
         try R.bad(json);
     }
     // empty note
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{"address":"57","data":"30","note":""}]}
+        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{"address":"57","data":"30","note":""}]}
     );
     // services the rule never allows by ID
     for ([_][]const u8{ "10", "30", "31" }) |s| {
         var buf: [256]u8 = undefined;
         const json = try std.fmt.bufPrint(&buf,
-            \\{{"version":1,"readServices":["{s}"],"defaultSession":"81","adapterReads":[],"exact":[]}}
+            \\{{"version":2,"readServices":["{s}"],"defaultSession":"81","adapterReads":[],"exact":[]}}
         , .{s});
         try R.bad(json);
     }
     // wrong types
     try R.bad(
-        \\{"version":"1","readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":"2","readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     try R.bad("not json");
 }

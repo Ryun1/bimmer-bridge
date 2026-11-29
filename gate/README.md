@@ -17,12 +17,12 @@ inside the gate traps before anything is forwarded (ending the EDIABAS process u
 
 ## The rule
 
-[docs/api.md "Telegram rule"](../docs/api.md#telegram-rule), version 1, from
+[docs/api.md "Telegram rule"](../docs/api.md#telegram-rule), version 2, from
 [`policy/telegrams.json`](../policy/telegrams.json). `src/rule.zig` implements it as a pure
 function, `check(concept, frame, list) ?Refusal`, with the reasons `no_concept`,
 `unknown_concept`, `ds2`, `malformed`, `adapter`, `service`, `ambiguous`. The allow-list is compiled in:
 `tools/gen_allowlist.zig` validates `policy/telegrams.json` at build time (`src/allowlist_json.zig`:
-unknown, missing or duplicate keys, a version other than 1, anything but two-digit hex bytes,
+unknown, missing or duplicate keys, a version other than 2, anything but two-digit hex bytes,
 an empty `note`, or `10`/`30`/`31` in `readServices` fail the build) and emits Zig source.
 Nothing is read at run time, so changing the allow-list means rebuilding and reinstalling the
 DLL. `zig build test` runs every case in

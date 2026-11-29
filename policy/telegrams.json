@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "readServices": ["12", "13", "17", "18", "19", "1A", "21", "22", "23", "3E"],
   "defaultSession": "81",
   "adapterReads": ["FA", "FD", "FE"],

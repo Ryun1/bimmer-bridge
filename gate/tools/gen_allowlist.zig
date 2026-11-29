@@ -9,7 +9,7 @@ pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const list = allowlist_json.parse(arena.allocator(), @embedFile("telegrams_json")) catch |err| {
-        std.debug.print("policy/telegrams.json is not a valid version 1 telegram allow-list: {s}\n", .{@errorName(err)});
+        std.debug.print("policy/telegrams.json is not a valid version 2 telegram allow-list: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     var buf: [4096]u8 = undefined;

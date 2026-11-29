@@ -69,14 +69,14 @@ public class TelegramRuleTests
     [Fact]
     public void Fixture_HasEveryCase()
     {
-        Assert.Equal(58, Cases().Count);
+        Assert.Equal(69, Cases().Count);
     }
 
     [Fact]
     public void Embedded_Loads()
     {
         Assert.True(TelegramRule.Embedded.Loaded, TelegramRule.Embedded.LoadError);
-        Assert.Equal(1, TelegramRule.Embedded.Version);
+        Assert.Equal(2, TelegramRule.Embedded.Version);
     }
 
     [Fact]
@@ -103,7 +103,7 @@ public class TelegramRuleTests
         Assert.Null(rule.Sha256);
     }
 
-    private static string Valid(string? readServices = null, string? exact = null, string version = "1", string extra = "") =>
+    private static string Valid(string? readServices = null, string? exact = null, string version = "2", string extra = "") =>
         "{\"version\": " + version + ", \"readServices\": " + (readServices ?? "[\"1A\", \"22\"]") +
         ", \"defaultSession\": \"81\", \"adapterReads\": [\"FA\"], \"exact\": " +
         (exact ?? "[{\"address\": \"57\", \"data\": \"30 91 01 01\", \"note\": \"reviewed\"}]") + extra + "}";
@@ -113,12 +113,13 @@ public class TelegramRuleTests
         { "not JSON", "{" },
         { "an array", "[]" },
         { "unknown top key", Valid(extra: ", \"writeServices\": []") },
-        { "duplicate key", Valid(extra: ", \"version\": 1") },
-        { "missing key", "{\"version\": 1, \"readServices\": [], \"defaultSession\": \"81\", \"adapterReads\": []}" },
-        { "version 2", Valid(version: "2") },
+        { "duplicate key", Valid(extra: ", \"version\": 2") },
+        { "missing key", "{\"version\": 2, \"readServices\": [], \"defaultSession\": \"81\", \"adapterReads\": []}" },
+        { "version 1", Valid(version: "1") },
+        { "version 3", Valid(version: "3") },
         { "version 0", Valid(version: "0") },
-        { "version 1.0", Valid(version: "1.0") },
-        { "version as text", Valid(version: "\"1\"") },
+        { "version 2.0", Valid(version: "2.0") },
+        { "version as text", Valid(version: "\"2\"") },
         { "lower-case byte", Valid(readServices: "[\"1a\"]") },
         { "one hex digit", Valid(readServices: "[\"A\"]") },
         { "0x prefix", Valid(readServices: "[\"0x1A\"]") },

@@ -23,5 +23,5 @@ pub const list = rule.AllowList{
 };
 
 comptime {
-    if (g.version != 1) @compileError("XGate32 implements telegram rule version 1 only");
+    if (g.version != 2) @compileError("XGate32 implements telegram rule version 2 only");
 }

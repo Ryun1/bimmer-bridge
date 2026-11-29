@@ -333,15 +333,16 @@ problem; a later good read is picked up.
 ## Telegram rule
 
 The job policy decides by name; the telegram rule decides by the bytes. `policy/telegrams.json`
-is the single source, version 1. It is enforced in three places, all running
+is the single source, version 2. It is enforced in three places, all running
 `policy/telegram-cases.json`: the agent's check of the IFH trace after each request ("Telegram
 check"), the `XGate32.dll` interface handler in the VM (`gate/`), and the native engine's frame
 gate. A telegram is judged with the protocol (concept) last set for the interface:
 
-1. **Concept.** None set → refused (`no_concept`). BMW-FAST `0x010F`, KWP2000 BMW `0x010C` and
-   D-CAN `0x0110` use BMW-FAST framing; KWP2000\* `0x010D` its own; DS2 `0x0006` → refused
-   (`ds2`; DS2 commands are manufacturer-specific, so version 1 allows none); any other →
-   refused (`unknown_concept`).
+1. **Concept.** None set → refused (`no_concept`). BMW-FAST `0x010F` and D-CAN `0x0110` use
+   BMW-FAST framing; KWP2000\* `0x010D` its own; KWP2000 BMW `0x010C` → refused
+   (`unknown_concept`): the interface sends telegrams of its own under it; DS2 `0x0006` →
+   refused (`ds2`; DS2 commands are manufacturer-specific, so version 2 allows none); any
+   other → refused (`unknown_concept`).
 2. **Frame.** Byte 0's top two bits must be `10` (physical) or `11` (functional), byte 2 (the
    source) must be `F1` (the tester). BMW-FAST framing: the data length is byte 0's low six
    bits; if those are 0, it is byte 3; if that is 0 too, bytes 4–5 (big-endian). KWP2000\*:
@@ -358,11 +359,12 @@ gate. A telegram is judged with the protocol (concept) last set for the interfac
    mode (physical or functional, byte 0) is not part of the match.
 6. Anything else → `service`.
 7. **Both framings.** A frame allowed by steps 3–5 is read once more with the other framing
-   (BMW-FAST ↔ KWP2000\*). If that reading is well-formed too and steps 3–6 would refuse it,
-   the frame is refused (`ambiguous`). Only a crafted frame parses both ways (for example
-   `A3 12 F1 22 2E …`: `$22` to BMW-FAST, `$2E` to KWP2000\*), so this costs real reads
-   nothing, and it means a wrong idea of the concept, in the gate or the trace check, can
-   never turn an allowed read into a write.
+   (BMW-FAST ↔ KWP2000\*). If the frame is at least as long as that reading's header and data
+   (it need not end there) and steps 3–6 would refuse it, the frame is refused (`ambiguous`).
+   A real read seldom parses both ways (a crafted one does, for example `A3 12 F1 22 2E …`:
+   `$22` to BMW-FAST, `$2E` to KWP2000\*), so this costs real reads nothing, and it means a
+   wrong idea of the concept, in the gate or the trace check, can never turn an allowed read
+   into a write.
 
 `$30` and `$31` are never allowed by service: BMW SGBDs use them for both reads and
 actuation, and do not agree on where the "report current state" byte goes. Adding an `exact`
