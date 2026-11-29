@@ -196,6 +196,7 @@ public class ApprovalReloadTests
     [InlineData("{ \"reviewedJobs\": [\"NVE_65:STATUS_B\" ")]
     [InlineData("[]")]
     [InlineData("{ \"reviewedJobs\": [], \"port\": 0 }")]
+    [InlineData("{ \"reviewedJobs\": [\"NVE_65:STATUS_B@7b69322a754f\"], \"reviewedjobs\": [] }")] // a key twice: the serializer would keep the empty one
     public void BrokenFile_KeepsTheOldList_WarnsOnce_LaterFixIsPickedUp(string broken)
     {
         _file.Text = Config(PinnedB);
