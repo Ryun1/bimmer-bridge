@@ -140,6 +140,12 @@ public sealed class AgentConfig
             return ConfigLoadResult.Failure(["config: the file must contain a JSON object"]);
         }
 
+        var duplicates = DuplicateKeys(json);
+        if (duplicates.Count > 0)
+        {
+            return ConfigLoadResult.Failure(duplicates);
+        }
+
         var errors = config.Validate();
         if (errors.Count > 0)
         {
@@ -200,6 +206,46 @@ public sealed class AgentConfig
         }
 
         return warnings;
+    }
+
+    /// <summary>Top-level keys given more than once, in any case. The serializer would keep the
+    /// last one silently; "requireGate": true followed by "requiregate": false must not turn the
+    /// gate off without a word, so each repeat is an error, even with the same value.</summary>
+    private static List<string> DuplicateKeys(string json)
+    {
+        var errors = new List<string>();
+        try
+        {
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+            });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return errors;
+            }
+
+            var first = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in doc.RootElement.EnumerateObject())
+            {
+                if (first.TryGetValue(p.Name, out var earlier))
+                {
+                    errors.Add($"config: key \"{Printable(p.Name)}\" appears more than once (also as \"{Printable(earlier)}\"); the agent does not guess which one is meant");
+                }
+                else
+                {
+                    first[p.Name] = p.Name;
+                }
+            }
+        }
+        catch (JsonException ex)
+        {
+            // The serializer accepted it; a document this reader refuses is not trusted either.
+            errors.Add($"config: invalid JSON: {ex.Message}");
+        }
+
+        return errors;
     }
 
     /// <summary>A log root the path rules refuse grants nothing and is shown missing; say so at start.</summary>

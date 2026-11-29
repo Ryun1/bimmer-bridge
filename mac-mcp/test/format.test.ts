@@ -163,7 +163,7 @@ describe("formatHealth", () => {
       const t = formatHealth(tg(), null, undefined, null, sha);
       expect(t).toContain(`Telegram rule: agent version 1 (sha256 ${sha.slice(0, 12)}); check: enforce.`);
       expect(t).toContain("EDIABAS interface: from EDIABAS.INI (apiInit).");
-      expect(t).not.toMatch(/WARNING|LATCHED/);
+      expect(t).not.toMatch(/LATCHED/);
       expect(formatHealth(tg({}, { interface: "GATE:OBD", requireGate: true }))).toContain(
         "EDIABAS interface: GATE:OBD (apiInitExt); only a GATE: interface is allowed.",
       );
@@ -172,7 +172,7 @@ describe("formatHealth", () => {
     it("warns when the Mac's policy/telegrams.json is not the agent's file", () => {
       const t = formatHealth(tg(), null, undefined, null, "cd".repeat(32));
       expect(t).toMatch(/^WARNING: the agent's telegram rule \(sha256 abababababab\) is not the same file as this Mac's policy\/telegrams\.json \(cdcdcdcdcdcd\)\. The agent enforces its own copy\. /m);
-      expect(formatHealth(tg(), null, undefined, null, null)).not.toMatch(/WARNING/);
+      expect(formatHealth(tg(), null, undefined, null, null)).not.toMatch(/WARNING: the agent's telegram rule/);
     });
 
     it("shows a latch prominently, with what was refused and what to do", () => {
@@ -193,12 +193,125 @@ describe("formatHealth", () => {
 
     it("warns about off, explains report, and flags requireGate without a gate", () => {
       expect(formatHealth(tg({ telegramCheck: { mode: "off", latch: null } }))).toMatch(/^WARNING: the agent's telegram check is off/m);
-      expect(formatHealth(tg({ telegramCheck: { mode: "report", latch: null } }))).toMatch(/^The telegram check is in report mode/m);
       expect(formatHealth(tg({}, { interface: "STD:OBD", requireGate: true }))).toMatch(/^WARNING: requireGate is set but the interface is not a GATE: one/m);
     });
 
     it("says when the agent's rule did not load", () => {
       expect(formatHealth(tg({ telegramsVersion: null, telegramsSha256: null }))).toContain("Telegram rule: agent did not load one; check: enforce.");
+    });
+  });
+
+  describe("telegram gate and remote shells", () => {
+    const dll = { dllPath: "C:\\EDIABAS\\BIN\\api32.dll", dllFound: true };
+    // The first 12 digits are the `loadedList` of the right DLL.
+    const sha = "703efcbd63c0" + "ab".repeat(26);
+    const goodGate = { iniMode: "enforce", loadedMode: "enforce", loadedRule: 2, loadedList: "703efcbd63c0" };
+    const noneLoaded = { iniMode: "enforce", loadedMode: null, loadedRule: null, loadedList: null };
+    const gated = (ediabas: Record<string, unknown> = {}, o: Record<string, unknown> = {}) =>
+      formatHealth(
+        health({
+          ediabas: { ...dll, interface: "GATE:OBD", requireGate: true, gate: goodGate, ...ediabas },
+          telegramsVersion: 2,
+          telegramsSha256: sha,
+          telegramCheck: { mode: "enforce", latch: null },
+          remoteShells: [],
+          ...o,
+        }),
+        null,
+        undefined,
+        null,
+        sha,
+      );
+    const line = (s: string) => new RegExp(`^${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m");
+
+    const UNGATED =
+      "WARNING: EDIABAS is opened without the telegram gate (ediabasInterface is not a GATE: interface). Nothing stops a telegram before it is sent; do not read a car like this.";
+    const REQUIRE_OFF = "WARNING: requireGate is off, so the agent does not insist on an enforcing telegram gate.";
+    const REPORT = "WARNING: the telegram check is in report mode: what it finds is logged in the VM, and requests carry on.";
+    const INI_LOG =
+      "WARNING: XGate.ini says Mode=log: the telegram gate forwards every telegram. The user sets Mode=enforce in XGate.ini beside api32.dll before any read from a car.";
+    const SSHD =
+      "WARNING: sshd is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd).";
+    const SHELLS_UNKNOWN = "WARNING: the agent could not check for a remote shell in the VM (sshd). The user looks at agent.log in the VM.";
+    const wrongDll = (m: string, l: string) =>
+      `WARNING: the loaded XGate32.dll reports mode=${m}, list ${l}; the agent's telegram rule is 703efcbd63c0. The user installs the XGate32.dll built from this release.`;
+
+    it("an enforcing gate with the agent's list, requireGate on and no remote shell: no WARNING", () => {
+      const t = gated();
+      expect(t).toMatch(line("Telegram gate: XGate.ini Mode=enforce; last loaded: mode=enforce, rule v2, list 703efcbd63c0."));
+      expect(t).not.toMatch(/^WARNING/m);
+    });
+
+    it("an interface that is null or not GATE: is ungated", () => {
+      expect(gated({ interface: null, requireGate: false, gate: null })).toMatch(line(UNGATED));
+      expect(gated({ interface: "STD:OBD", requireGate: false, gate: null })).toMatch(line(UNGATED));
+      expect(gated()).not.toMatch(line(UNGATED));
+    });
+
+    it("a GATE: interface with requireGate off", () => {
+      expect(gated({ requireGate: false })).toMatch(line(REQUIRE_OFF));
+      expect(gated({ interface: null, requireGate: false, gate: null })).not.toMatch(line(REQUIRE_OFF));
+    });
+
+    it("the telegram check in report mode", () => {
+      expect(gated({}, { telegramCheck: { mode: "report", latch: null } })).toMatch(line(REPORT));
+    });
+
+    it("a gate not loaded since the agent started", () => {
+      const t = gated({ gate: noneLoaded });
+      expect(t).toMatch(line("Telegram gate: XGate.ini Mode=enforce; not loaded since the agent started."));
+      expect(t).not.toMatch(/^WARNING/m);
+    });
+
+    it("a loaded gate that does not report its mode (a DLL from before 0.10.0)", () => {
+      const t = gated({ gate: { iniMode: "enforce", loadedMode: "unreported", loadedRule: null, loadedList: null } });
+      expect(t).toMatch(line("Telegram gate: XGate.ini Mode=enforce; last loaded: mode=unreported, rule unknown, list unknown."));
+      expect(t).toMatch(line(wrongDll("unreported", "unknown")));
+      expect(t).not.toMatch(/not loaded since/);
+    });
+
+    it("XGate.ini at Mode=log", () => {
+      expect(gated({ gate: { ...goodGate, iniMode: "log" } })).toMatch(line(INI_LOG));
+    });
+
+    it("a loaded DLL that is not enforcing, or has another list", () => {
+      expect(gated({ gate: { ...goodGate, loadedMode: "log" } })).toMatch(line(wrongDll("log", "703efcbd63c0")));
+      expect(gated({ gate: { ...goodGate, loadedList: "111111111111" } })).toMatch(line(wrongDll("enforce", "111111111111")));
+      // Compared case-insensitively; skipped when the agent reports no telegramsSha256.
+      expect(gated({ gate: { ...goodGate, loadedList: "703EFCBD63C0" } })).not.toMatch(/XGate32\.dll/);
+      expect(gated({ gate: { ...goodGate, loadedList: "111111111111" } }, { telegramsSha256: null })).not.toMatch(/XGate32\.dll/);
+    });
+
+    it("a GATE: interface without `gate` (an agent before it): no gate line", () => {
+      const t = gated({ gate: undefined });
+      expect(t).not.toMatch(/Telegram gate|XGate/);
+      expect(gated({ gate: null })).not.toMatch(/Telegram gate|XGate/);
+    });
+
+    it("remote shells: names, could not check, none, and an older agent", () => {
+      expect(gated({}, { remoteShells: ["sshd"] })).toMatch(line(SSHD));
+      expect(gated({}, { remoteShells: null })).toMatch(line(SHELLS_UNKNOWN));
+      expect(gated({}, { remoteShells: [] })).not.toMatch(/remote shell|sshd/);
+      expect(gated({}, { remoteShells: undefined })).not.toMatch(/remote shell|sshd/);
+    });
+
+    it("an sshd-session (OpenSSH 9.8+) is named, with how to close it", () => {
+      const withSession = (names: string) =>
+        `WARNING: ${names} is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd) and closes any open session (an sshd-session that stays listed: log that session out, or restart Windows in the VM).`;
+      expect(gated({}, { remoteShells: ["sshd", "sshd-session"] })).toMatch(line(withSession("sshd, sshd-session")));
+      expect(gated({}, { remoteShells: ["sshd-session"] })).toMatch(line(withSession("sshd-session")));
+      expect(gated({}, { remoteShells: ["sshd"] })).not.toMatch(/closes any open session/);
+    });
+
+    it("an agent that reports no interface gets none of the gate lines", () => {
+      const t = formatHealth(
+        health({ ediabas: dll, telegramsVersion: 1, telegramsSha256: sha, telegramCheck: { mode: "enforce", latch: null } }),
+        null,
+        undefined,
+        null,
+        sha,
+      );
+      expect(t).not.toMatch(/WARNING|Telegram gate/);
     });
   });
 });

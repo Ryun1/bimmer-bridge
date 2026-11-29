@@ -124,7 +124,8 @@ public class ApiModelsTests
             Approvals: new ApprovalCounts(2, 1, ["A:B@b8ae0dd9d242", "C:D@7b69322a754f"], "0123456789ab"),
             TelegramsVersion: 1,
             TelegramsSha256: new string('b', 64),
-            TelegramCheck: new TelegramCheckInfo("enforce", null));
+            TelegramCheck: new TelegramCheckInfo("enforce", null),
+            RemoteShells: ["sshd"]);
 
         using var doc = JsonDocument.Parse(ApiJson.Serialize(h));
         var root = doc.RootElement;
@@ -133,7 +134,7 @@ public class ApiModelsTests
             "agent", "version", "startedAt", "uptimeSeconds", "os", "user", "elevated", "sessionId",
             "bindAddress", "port", "gateway", "conflictingProcesses", "ediabas", "lastCableUseAt",
             "policyVersion", "policySha256", "capabilities", "approvals",
-            "telegramsVersion", "telegramsSha256", "telegramCheck",
+            "telegramsVersion", "telegramsSha256", "telegramCheck", "remoteShells",
         ];
         Assert.Equal(expected, root.EnumerateObject().Select(p => p.Name).ToArray());
         Assert.Equal("ediabas-bridge-agent", root.GetProperty("agent").GetString());
@@ -151,12 +152,45 @@ public class ApiModelsTests
         Assert.Equal(@"C:\EDIABAS\BIN\api32.dll", ed.GetProperty("dllPath").GetString());
         Assert.True(ed.GetProperty("dllFound").GetBoolean());
         Assert.True(ed.GetProperty("heldOpen").GetBoolean());
-        Assert.Equal(["dllPath", "dllFound", "loaded", "stuck", "heldOpen", "interface", "requireGate"], ed.EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.Equal(["dllPath", "dllFound", "loaded", "stuck", "heldOpen", "interface", "requireGate", "gate"], ed.EnumerateObject().Select(p => p.Name).ToArray());
         Assert.Equal(JsonValueKind.Null, ed.GetProperty("interface").ValueKind);
         Assert.Equal("""{"mode":"enforce","latch":null}""", root.GetProperty("telegramCheck").GetRawText());
+        Assert.Equal("""["sshd"]""", root.GetProperty("remoteShells").GetRawText());
         Assert.Equal(JsonValueKind.False, ed.GetProperty("loaded").ValueKind);
         Assert.Equal(JsonValueKind.True, ed.GetProperty("stuck").ValueKind);
         Assert.Equal("""{"pinned":2,"ignored":1,"entries":["A:B@b8ae0dd9d242","C:D@7b69322a754f"],"hash":"0123456789ab"}""", root.GetProperty("approvals").GetRawText());
+    }
+
+    [Fact]
+    public void Health_RemoteShellsNotChecked_IsAnExplicitNull()
+    {
+        var h = new HealthResponse(
+            HealthResponse.AgentName, "0.1.0", "2026-11-21T15:04:05Z", 512, new OsInfo("Windows", "Arm64", "X86"), "user", false, 1,
+            "192.168.64.3", 8765, null, [], new EdiabasInfo(@"C:\EDIABAS\BIN\api32.dll", true, false, false, false),
+            null, 1, null, [], new ApprovalCounts(0, 0, [], ""), RemoteShells: null);
+
+        using var doc = JsonDocument.Parse(ApiJson.Serialize(h));
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("remoteShells").ValueKind);
+    }
+
+    [Fact]
+    public void GateInfo_Shape()
+    {
+        var info = new EdiabasInfo(@"C:\EDIABAS\BIN\api32.dll", true, false, false, false, "GATE:OBD", true, new GateInfo("enforce", "enforce", 2, "5582f713aa89"));
+        Assert.Equal(
+            """{"iniMode":"enforce","loadedMode":"enforce","loadedRule":2,"loadedList":"5582f713aa89"}""",
+            JsonDocument.Parse(ApiJson.Serialize(info)).RootElement.GetProperty("gate").GetRawText());
+    }
+
+    /// <summary>No request through the gate yet (all null) is not the same as a gate whose
+    /// <c>CHECK</c> line did not report its mode (a DLL from before 0.10.0): that one is
+    /// <c>unreported</c>.</summary>
+    [Fact]
+    public void GateInfo_From_TheLastCheck()
+    {
+        Assert.Equal(new GateInfo("enforce", null, null, null), GateInfo.From("enforce", null));
+        Assert.Equal(new GateInfo("enforce", "unreported", null, null), GateInfo.From("enforce", new GateLog.Check(null, null, null)));
+        Assert.Equal(new GateInfo("log", "enforce", 2, "5582f713aa89"), GateInfo.From("log", new GateLog.Check("enforce", 2, "5582f713aa89")));
     }
 
     [Fact]

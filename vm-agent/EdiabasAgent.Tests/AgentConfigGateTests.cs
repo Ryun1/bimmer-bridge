@@ -106,4 +106,35 @@ public class AgentConfigGateTests
         Assert.True(r.Ok);
         Assert.False(r.Config!.UsesGate);
     }
+
+    [Theory]
+    [InlineData("{\"requireGate\": true, \"requiregate\": false, \"ediabasInterface\": \"GATE:OBD\"}")]
+    [InlineData("{\"telegramCheck\": \"enforce\", \"TelegramCheck\": \"off\"}")]
+    [InlineData("{\"ediabasInterface\": \"GATE:OBD\", \"EDIABASINTERFACE\": null}")]
+    [InlineData("{\"requireGate\": true, \"requireGate\": false}")]
+    public void DuplicateKeys_AreAnError(string json)
+    {
+        // The serializer would take the last one; which one the user meant is not known.
+        var r = AgentConfig.Parse(json);
+        Assert.False(r.Ok);
+        Assert.Null(r.Config);
+        Assert.Contains(r.Errors, e => e.Contains("more than once", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DuplicateKey_WithTheSameValue_IsStillAnError()
+    {
+        var r = AgentConfig.Parse("{\"requireGate\": true, \"RequireGate\": true, \"ediabasInterface\": \"GATE:OBD\"}");
+        Assert.False(r.Ok);
+        var e = Assert.Single(r.Errors);
+        Assert.Equal("config: key \"RequireGate\" appears more than once (also as \"requireGate\"); the agent does not guess which one is meant", e);
+    }
+
+    [Fact]
+    public void ASingleKeyInAnotherCase_StillLoads()
+    {
+        var r = AgentConfig.Parse("{\"REQUIREGATE\": true, \"ediabasInterface\": \"GATE:OBD\"}");
+        Assert.True(r.Ok, string.Join("; ", r.Errors));
+        Assert.True(r.Config!.RequireGate);
+    }
 }

@@ -30,11 +30,23 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
       server's version and the agent's: they must agree, with no policy-version warning. If
       not, [update](install.md#updating) and restart Claude first.
 - [ ] The telegram check and the gate are on ([install.md step 3a](install.md#3a-the-telegram-check-and-the-gate)):
-      `vm_health` shows `EDIABAS interface: GATE:OBD (apiInitExt); only a GATE: interface is allowed.`
-      and `Telegram rule: … check: enforce.`, with no `TELEGRAM CHECK LATCHED`. `XGate.ini` in
-      the VM says `Mode=enforce`. A latch left from an earlier session needs Windows in the VM
+      `vm_health` shows `EDIABAS interface: GATE:OBD (apiInitExt); only a GATE: interface is allowed.`,
+      `Telegram rule: agent version 2 (sha256 …); check: enforce.` and, once a request has
+      loaded the gate (the rehearsal below does), `Telegram gate: XGate.ini Mode=enforce; last loaded: mode=enforce, rule v2, list …`,
+      with that `list` the same 12 hex digits as the `Telegram rule` line's sha256. No
+      `TELEGRAM CHECK LATCHED`, and no `WARNING` line at all. During development the `sshd`
+      warning (`WARNING: sshd is running in the VM: …`) is expected at the desk; it must be gone
+      at the car (next item). A latch left from an earlier session needs Windows in the VM
       restarted, so find it here, not at the car. `IfhTrace` in `EDIABAS.INI` stays at 3: do
       not restore an `EDIABAS.INI` backup from before the check, during or after the session.
+- [ ] No other way into the VM. A remote shell (`sshd`) goes around every check of the bridge
+      ([safety.md](safety.md#the-rules-and-what-enforces-them), rule 1). In the VM, in Windows
+      PowerShell as administrator: `Stop-Service sshd; Set-Service sshd -StartupType Disabled`.
+      `vm_health` must then show no remote-shell `WARNING`. An `sshd-session` still listed in it
+      is an open SSH session (OpenSSH 9.8 and later run each session as its own process, which
+      outlives `Stop-Service sshd`): close it by logging that session out, or by restarting
+      Windows in the VM, until `vm_health` shows no such warning. Close every other Claude Code session on this
+      repo, so only the session at the car uses the tools.
 - [ ] Run the session's reads at the desk first, with the cable in the VM and not in a car: the
       same tools and ECUs, in the same calls. Every module read should give `IFH-0003`, and
       `C:\EDIABAS\TRACE\XGate.log` should gain no `REFUSED` line. On 2026-11-29 the
@@ -46,6 +58,8 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
       missing car itself: a `no_concept` refusal of a `B8 …` frame after a module did not
       answer (its fallback; see the gate README). Note it, restart Windows in the VM, and
       expect no fallback at the car from a module that answers.
+      Deploy nothing between this rehearsal and the session (no Update, no new `XGate32.dll`, no
+      config change other than the idle time below): the session should run what was rehearsed.
 - [ ] For the session, set `"ediabasIdleReleaseSeconds": 90` in the VM's
       `C:\ProgramData\EdiabasBridge\config.json` (allowed 5 to 600, default 20), so EDIABAS is
       not unloaded and reloaded after every pause between reads. Unlike `reviewedJobs`, this
@@ -130,8 +144,11 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
 - [ ] Ask Claude "is the BMW VM up?": `vm_health` must answer with no BMW tool running.
 - [ ] Look up names now, without the ignition: `ediabas_list_ecus` with a `filter`, then
       `ediabas_describe`. Describing reads the SGBD file
-      by default and needs neither the cable nor the car. `fromFile: false` (through EDIABAS) needs the
-      cable, and for some files the module answering.
+      by default (since 0.9.0) and needs neither the cable nor the car. `fromFile: false` (through EDIABAS) needs the
+      cable, and for some files the module answering. Do not describe through EDIABAS at the
+      desk or with the ignition off: EDIABAS runs the SGBD's start-up job, a module that does
+      not answer makes it send its fallback telegram, the gate refuses it and the agent latches
+      until it restarts (`N62_TUE` at the desk, 2026-11-29).
   - Describe large SGBDs with a `filter` (a job-name substring such as `STATUS_`): through EDIABAS
     (`fromFile: false`) a full describe of `CAS` or `LM_60` hit the 60 s limit on the E61 and left its last jobs unscreened.
   - On the E61's VM, `N62_TUE2`, `ME9N62_2`, `GS19D` and `SZL_60` gave `ediabas_error` 100 `SYS-0010` when described
@@ -199,6 +216,9 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
       and reason the message gives. Clearing the latch needs Windows in the VM restarted; do that
       afterwards, not against the clock. Whether that telegram should ever be allowed is a
       reviewed policy change ([api.md](api.md#telegram-rule)), never decided at the car.
+      A `REFUSED function` line in `XGate.log` for 30, 31, 34, 43, 46, 47 or 51 (functions the
+      gate refuses because none has been seen in use) ends the session the same way; note the
+      number, for a decision afterwards ([gate/README.md](../gate/README.md#what-each-ifh-function-gets)).
 - [ ] **Ignition off.** Note the total ignition-on time.
 - [ ] Unplug the cable from the car's OBD port (general knowledge: a connected interface can
       keep the car's buses from going to sleep). Then take the charger off.
@@ -206,9 +226,10 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
 ## Afterwards
 
 - [ ] Set `ediabasIdleReleaseSeconds` back to 20 (or remove it) and restart Windows in the VM.
-      Leave `IfhTrace` at 3.
+      Leave `IfhTrace` at 3. Start `sshd` again if it is wanted, as administrator:
+      `Set-Service sshd -StartupType Automatic; Start-Service sshd`.
 - [ ] Read the session's part of `C:\EDIABAS\TRACE\XGate.log` (`vm_logs_read` with `grep`
-      `REFUSED|WOULD_|LATCHED|fkt=(30|31|34|54) `). Any line it finds is a decision for the
+      `REFUSED|WOULD_|LATCHED`). Any line it finds is a decision for the
       owner before the next session, and the first sessions with modules answering are also
       what [gate/README.md "Not verified yet"](../gate/README.md#not-verified-yet) waits for.
 - [ ] Register the production MCP server again (not `dev/record-server.ts`) and restart

@@ -47,12 +47,7 @@ internal sealed class ConflictCheck : IConflictCheck
                     continue;
                 }
 
-                string name;
-                try
-                {
-                    name = p.ProcessName;
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+                if (!RunningProcesses.TryGetName(p, out var name))
                 {
                     continue;
                 }

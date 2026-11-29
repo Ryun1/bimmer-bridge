@@ -43,7 +43,7 @@ public sealed class RequestAudit
 /// apiEnd in <c>finally</c>. Nothing touches the API when the conflict check fails or when no
 /// job survives the policy.</para>
 /// <para>Telegram check (<see cref="TelegramCheck"/>): a latched check, or <c>requireGate</c>
-/// without a <c>GATE:</c> interface, refuses the request first. Just before apiInit (the DLL
+/// without a <c>GATE:</c> interface or with <c>XGate.ini</c> at <c>Mode=log</c>, refuses the request first. Just before apiInit (the DLL
 /// loaded, the conflict check passed again) the check reads EDIABAS.INI and notes the length of IFH.trc (under enforce an
 /// IfhTrace below 3 refuses the request there, before anything is sent); after apiEnd it reads
 /// what the request added and judges every telegram. A batch is one request.</para>
@@ -81,10 +81,12 @@ public sealed class EdiabasService
     private readonly long _idleReleaseMs;
 
     // The check of what EDIABAS sent (null: no check, as with telegramCheck "off"), the interface
-    // to open (null: apiInit), and whether only a GATE: interface may be used.
+    // to open (null: apiInit), whether only a GATE: interface may be used, and the mode XGate.ini
+    // sets now (read per request: the owner may edit it while the agent runs).
     private readonly TelegramCheck? _telegrams;
     private readonly string? _interface;
     private readonly bool _requireGate;
+    private readonly Func<string>? _gateIniMode;
 
     // Idle-release state. Touched only on the runner thread.
     private bool _loaded;
@@ -114,11 +116,13 @@ public sealed class EdiabasService
         DescriptionCache? descriptions = null,
         TelegramCheck? telegrams = null,
         string? ediabasInterface = null,
-        bool requireGate = false)
+        bool requireGate = false,
+        Func<string>? gateIniMode = null)
     {
         _telegrams = telegrams;
         _interface = ediabasInterface;
         _requireGate = requireGate;
+        _gateIniMode = gateIniMode;
         _api = api;
         _conflicts = conflicts;
         _ecus = ecus;
@@ -1248,7 +1252,8 @@ public sealed class EdiabasService
     }
 
     /// <summary>Refusals before anything else in an EDIABAS request: the telegram check's latch,
-    /// and <c>requireGate</c> without a <c>GATE:</c> interface.</summary>
+    /// and <c>requireGate</c> without a <c>GATE:</c> interface or with <c>XGate.ini</c> at
+    /// <c>Mode=log</c>. Neither latches: the owner's fix applies to the next request.</summary>
     private ApiFailure? RequestRefusal()
     {
         if (_telegrams?.LatchedRefusal() is { } latched)
@@ -1262,6 +1267,15 @@ public sealed class EdiabasService
             return ApiFailure.Of(
                 ApiErrors.EdiabasUnavailable,
                 $"EDIABAS is not used: {why}. Nothing was sent. The user sets ediabasInterface (for example \"GATE:OBD\") once the telegram gate is installed, or clears requireGate.",
+                new ReasonDetails(why));
+        }
+
+        if (_requireGate && _gateIniMode?.Invoke() == "log")
+        {
+            const string why = "requireGate is set in the agent config, but XGate.ini beside api32.dll says Mode=log, so the telegram gate would forward every telegram";
+            return ApiFailure.Of(
+                ApiErrors.EdiabasUnavailable,
+                $"EDIABAS is not used: {why}. Nothing was sent. The user sets Mode=enforce in XGate.ini; no restart is needed once EDIABAS has been released.",
                 new ReasonDetails(why));
         }
 
