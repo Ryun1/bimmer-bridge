@@ -30,6 +30,17 @@ describe("sendsText", () => {
     expect(r.flagged).toBe(true);
   });
 
+  it("names parameter 01 of a $30 request as report current state, and still flags it", () => {
+    const r = sendsText(b64([...moveImm([0x84, 0x57, 0xf1, 0x30, 0x91, 0x01, 0x01]), ...xsend, ...eoj]));
+    expect(r).toEqual({ text: "sends $30 InputOutputControlByLocalIdentifier (control, parameter 01 = report current state)", flagged: true });
+  });
+
+  it("does not name the parameter when a $30 request asks for something else or does not hold it", () => {
+    const io = (p: number) => moveImm([0x84, 0x57, 0xf1, 0x30, 0x91, p, 0x01]);
+    expect(sendsText(b64([...io(0x01), ...xsend, ...io(0x07), ...xsend, ...eoj])).text).toBe("sends $30 InputOutputControlByLocalIdentifier (control)");
+    expect(sendsText(b64([...moveImm([0x82, 0x57, 0xf1, 0x30, 0x91]), ...xsend, ...eoj])).text).toBe("sends $30 InputOutputControlByLocalIdentifier (control)");
+  });
+
   it("says nothing is shown for code with no request", () => {
     expect(sendsText(b64(eoj))).toEqual({ text: "sends nothing the code shows", flagged: false });
     expect(sendsText("")).toEqual({ text: "sends nothing the code shows", flagged: false });

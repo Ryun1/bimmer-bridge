@@ -52,6 +52,10 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
   still print. An `IS_LESEN` that fails with `ediabas_error` after that ECU's `FS_LESEN` read shows "Info memory: not read (...). Many
   modules have no info memory (no IS_LESEN job); ediabas_describe <ECU> shows whether this one has it."
   Otherwise its error is shown like a fault memory error.
+- **Whole-car jobs:** the policy refuses `E60` `FS_LESEN_FUNKTIONAL` and `IDENT_FUNKTIONAL`
+  since 0.9.1 (EDIABAS follows their request with an empty telegram, which the gate refuses
+  and latches on; [safety.md](safety.md#the-job-policy-in-plain-words)). Their views below stay
+  for the recordings made before.
 - **`FS_LESEN_FUNKTIONAL` (whole-car faults):** `ediabas_job` on `E60` prints one line per module
   with faults (address, each code in hex and its state), then the modules that could not be read,
   then `Without faults: ...`. Present or stored is inferred from the `F_ART` status byte

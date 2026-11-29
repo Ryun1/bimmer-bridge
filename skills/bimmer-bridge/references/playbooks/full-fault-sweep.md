@@ -6,17 +6,19 @@
 Reading the fault memory of every module the user cares about, in as little ignition-on time as
 possible. The session routine in `../../SKILL.md` applies; this file adds only what is specific.
 
-**Status:** run on the E61 on 2026-11-23: both functional jobs, about 4 s each. The modules that
-answered are in `../ecu-map.md`.
+**Status:** on the E61 the module list in `../ecu-map.md` was recorded on 2026-11-23 with the
+whole-car jobs `E60` `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL`. Since 0.9.1 the policy refuses
+both (`ecu_restricted`): EDIABAS follows their request with an empty telegram, which the gate
+refuses as malformed and latches the agent until the agent restarts (the task restart in
+`../errors.md`, or Windows; at the car, 2026-11-29). Read each module instead.
 
 ## Before the ignition goes on
 
 - Agree the scope with the user: every module, or the systems behind a symptom. A narrower sweep is
   quicker and drains less.
-- If `../ecu-map.md` has modules confirmed from the car, use those names. Otherwise plan to start
-  with the whole-car read (below) and build the list from what it returns. Where a name has to
-  be found by hand: the VM holds well over a thousand SGBD files, most for other cars, so search
-  with a `filter`. A group name (`grp`) resolves to a variant when read and the tool reports
+- If `../ecu-map.md` has modules confirmed from the car, use those names. Otherwise find them
+  with `ediabas_list_ecus`: the VM holds well over a thousand SGBD files, most for other cars,
+  so search with a `filter`. A group name (`grp`) resolves to a variant when read and the tool reports
   which, so it helps where the exact variant is not known. If you cannot tell which name fits
   this car, ask the user rather than including guesses: every wrong name costs time.
 - Tell the user the number of calls: one `ediabas_read_faults` per 20 ECUs, and whether info memory
@@ -24,13 +26,9 @@ answered are in `../ecu-map.md`.
 
 ## With the ignition on
 
-1. On an E60/E61, `E60` `FS_LESEN_FUNKTIONAL` reads the faults of every module that answers
-   in one job, and `IDENT_FUNKTIONAL` lists those modules. If that answers the question, stop
-   there. (On another chassis the policy allows these only once its group SGBD has been added;
-   see the repo's `policy/README.md`.)
-2. Otherwise one `ediabas_read_faults` call with the modules wanted (from the list above), for
-   the detail per module. Add `includeInfoMemory` only if the user wants it.
-3. Do not go back for extra detail per fault unless the user asks.
+1. One `ediabas_read_faults` call per 20 modules wanted (from the list above). Add
+   `includeInfoMemory` only if the user wants it.
+2. Do not go back for extra detail per fault (`details: true`) unless the user asks.
 
 ## After
 

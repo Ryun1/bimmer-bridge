@@ -34,8 +34,6 @@
     "restrictedEcus": {
       "E60": [
         "INFO",
-        "IDENT_FUNKTIONAL",
-        "FS_LESEN_FUNKTIONAL",
         "_JOBS",
         "_JOBCOMMENTS",
         "_ARGUMENTS",
@@ -46,8 +44,6 @@
       ],
       "E65": [
         "INFO",
-        "IDENT_FUNKTIONAL",
-        "FS_LESEN_FUNKTIONAL",
         "_JOBS",
         "_JOBCOMMENTS",
         "_ARGUMENTS",
@@ -58,8 +54,6 @@
       ],
       "E70": [
         "INFO",
-        "IDENT_FUNKTIONAL",
-        "FS_LESEN_FUNKTIONAL",
         "_JOBS",
         "_JOBCOMMENTS",
         "_ARGUMENTS",
@@ -70,8 +64,6 @@
       ],
       "E89X": [
         "INFO",
-        "IDENT_FUNKTIONAL",
-        "FS_LESEN_FUNKTIONAL",
         "_JOBS",
         "_JOBCOMMENTS",
         "_ARGUMENTS",
@@ -82,8 +74,6 @@
       ],
       "F01": [
         "INFO",
-        "IDENT_FUNKTIONAL",
-        "FS_LESEN_FUNKTIONAL",
         "_JOBS",
         "_JOBCOMMENTS",
         "_ARGUMENTS",
@@ -94,8 +84,6 @@
       ],
       "R56": [
         "INFO",
-        "IDENT_FUNKTIONAL",
-        "FS_LESEN_FUNKTIONAL",
         "_JOBS",
         "_JOBCOMMENTS",
         "_ARGUMENTS",

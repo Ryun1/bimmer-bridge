@@ -59,14 +59,18 @@ never look for another tool, job or route (and never computer use on the VM wind
   have reached the car: the check proves what was sent, it cannot stop it. From then on every
   `ediabas_*` call is refused until the agent restarts. Tell the user what the message names
   (function, telegram, concept, reason) and which job you had asked for; do not retry, do not
-  try another job, ECU, group or tool, and do not restart anything yourself. Whether the
+  try another job, ECU, group or tool, and do not restart anything yourself. To clear it, give
+  the user the task restart first, in the VM in Windows PowerShell as administrator:
+  `Stop-ScheduledTask "ediabas-bridge agent"; Start-ScheduledTask "ediabas-bridge agent"`
+  (2026-11-29); otherwise restart Windows in the VM. Then `vm_health`. Whether the
   telegram becomes a reviewed exact entry in `policy/telegrams.json` is the owner's decision,
   made in the repo with a case, never mid-session.
 - **`[telegram_check_unavailable]`.** The check cannot run. Before anything was sent: `IfhTrace`
   in `C:\EDIABAS\BIN\EDIABAS.INI` (section `[Configuration]`) is below 3 or `TracePath` is
   not a full path; the user sets `IfhTrace = 3`. That file is theirs; never edit it or suggest
   turning the check off. After a request: EDIABAS wrote no trace for it, so its telegrams went
-  unchecked, and the agent refuses EDIABAS until it is restarted; tell the user.
+  unchecked, and the agent refuses EDIABAS until it is restarted (the task restart above, or
+  Windows); tell the user.
 
 ## EDIABAS
 
@@ -106,7 +110,10 @@ never look for another tool, job or route (and never computer use on the VM wind
   2026-11-22).
 - **`ediabas_vehicle_status` battery and KL30 are not evidence the car is awake.** With no car
   connected they read `STAT_UBATT=1` and KL30 `E02E0000` (rehearsal, 2026-11-22): they come from
-  the cable. Only a voltage source (a module's reading) shows the car answered.
+  the cable. Only a voltage source (a module's reading) shows the car answered. At the car on
+  2026-11-29 KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V: it never
+  tracks the car. The car's voltage came from `NVE_65` `STATUS_BORDNETZSPANNUNG` (0.1 V steps)
+  and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT`.
 - **A job status `ERROR_ECU_..._NOT_SUPPORTED...`** (for example
   `ERROR_ECU_SUBFUNCTION_NOT_SUPPORTED__INVALID_FORMAT`, seen on the E61's `CAS` on 2026-11-23).
   The module answered and refused the job (a negative response). It is not a bridge, cable or

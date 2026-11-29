@@ -42,10 +42,11 @@ whose request it cannot follow and that hold no request constant are listed as
 the E61's 43 modules), so a job missing from its `write` section is not proven to be a read.
 
 Other chassis: the `E60` entry in `allow.restrictedEcus` is the group SGBD of the
-E60/E61/E63/E64 (5 and 6 Series), and its functional jobs (`IDENT_FUNKTIONAL`,
-`FS_LESEN_FUNKTIONAL`) read identification and fault memory from the ECUs on those cars in one
-call. Owners of another chassis can add their own group SGBD with the same kind of functional
-read jobs, as a policy change like any other: add cases for it, raise `version`, and rebuild and
-deploy so that the Mac server and the agent both run the new version.
+E60/E61/E63/E64 (5 and 6 Series); `E65`, `E70`, `E89X`, `F01` and `R56` are the others in the
+VM. Each allows only `INFO` and the `_` info jobs. Their functional jobs (`IDENT_FUNKTIONAL`,
+`FS_LESEN_FUNKTIONAL`) are refused since 0.9.1: after the functional request EDIABAS sends an
+empty telegram to collect the next reply, which the gate refuses as malformed and latches on
+(at the car, 2026-11-29). Read each module's SGBD instead; another chassis's functional jobs
+would likely send the same way.
 
 What the rules mean, in plain words: [docs/safety.md](../docs/safety.md#the-job-policy-in-plain-words).

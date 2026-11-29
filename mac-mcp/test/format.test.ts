@@ -29,7 +29,7 @@ describe("formatHealth", () => {
     expect(t).toMatch(/cable is unavailable to the bridge/i);
     expect(t).toMatch(/EDIABAS DLL: found/);
     expect(t).toContain("C:\\EDIABAS\\BIN\\api32.dll");
-    expect(t).toMatch(/last cable use: never/i);
+    expect(t).toMatch(/last cable use \(bridge agent only; BMW tools are not counted\): never/i);
   });
 
   it("starts with the Mac server's version and start time, then the agent's", () => {

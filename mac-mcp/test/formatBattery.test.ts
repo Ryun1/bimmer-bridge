@@ -110,6 +110,11 @@ describe("PM_INFO_1", () => {
   it("shows registrations in miles then km", () => {
     expect(text).toContain("Battery replacements registered at: last 100,000 mi (160,935 km); 2nd 49,709 mi (80,000 km)");
   });
+  it("shows the fifth field apart from the registrations", () => {
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", { ...set(), STAT_BATTERIETAUSCH_FUENFTLETZTER_WERT: 3780, STAT_BATTERIETAUSCH_FUENFTLETZTER_EINH: "km" }));
+    expect(t).not.toMatch(/registered at:[^\n]*5th/);
+    expect(t).toContain('FUENFTLETZTER (the SGBD\'s "5th registration"; not a registration: it counts up and resets to 0 at one; meaning unknown): 2,348 mi (3,780 km)');
+  });
   it("shows mileage, balance and bands", () => {
     expect(text).toContain("Mileage (now, -1 … -5 days):");
     expect(text).toContain("124,274 mi (200,000 km)");

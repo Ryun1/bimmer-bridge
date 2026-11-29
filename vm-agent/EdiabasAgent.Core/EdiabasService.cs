@@ -699,7 +699,7 @@ public sealed class EdiabasService
         {
             return ApiFailure.Of(
                 ApiErrors.SgbdUnreadable,
-                $"{upper} is a group file: which SGBD it stands for is chosen by the car when EDIABAS runs it. Describe the SGBD itself (ediabas_list_ecus, or the SGBD column of E60 IDENT_FUNKTIONAL).",
+                $"{upper} is a group file: which SGBD it stands for is chosen by the car when EDIABAS runs it. Describe the SGBD itself (find it with ediabas_list_ecus).",
                 new SgbdUnreadableDetails(upper, "group_file"));
         }
 

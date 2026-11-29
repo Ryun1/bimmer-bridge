@@ -88,10 +88,12 @@ export function faultRow(set: ResultSet, n: number): string[] {
   if (present) details.push(`present/stored: ${valueText(present.value)}`);
   const freq = take("F_HFK");
   if (freq) details.push(freq.value === -1 ? "frequency: not counted" : `frequency: ${valueText(freq.value)}`);
+  // Each module stamps its own odometer, which need not match the dash: on the E61 the DME and
+  // the PGS read about 4,800 mi above it (at the car, 2026-11-29).
   const km = findKey(set, "F_UW_KM");
   if (km !== undefined && typeof set[km] === "number") {
     used.add(km);
-    details.push(`logged at: ${formatKm(set[km] as number)}`);
+    details.push(`logged at (module odometer): ${formatKm(set[km] as number)}`);
   }
 
   // Logged conditions F_UWi_TEXT / _WERT / _EINH (one SGBD spells it F_Uwi_WERT).

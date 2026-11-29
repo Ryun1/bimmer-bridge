@@ -39,12 +39,12 @@ Modules from `E60` `IDENT_FUNKTIONAL` on 2026-11-23 (the name column is the SGBD
 | Karosserie Gatewaymodul | `KGM_60` (`prg`) | `KGM_60` | group `D_ZGM`; address 0x00 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Zentrale Bedieneinheit High | `ZBEH60` (`prg`) | `ZBEH60` | group `D_EC`; address 0x67 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Aktive Lehnenbreitenverstellung Beifahrer | `ALBV60B` (`prg`) | `ALBV60B` | group `D_ALBVB`; address 0x5A | 2026-11-23, E60 IDENT_FUNKTIONAL |
-| Car Access System 2 / 3 | `CAS` (`prg`) | `CAS` | group `D_CAS`; address 0x40 | 2026-11-23, E60 IDENT_FUNKTIONAL |
-| Schaltzentrum Lenksäule | `SZL_60` (`prg`) | `SZL_60` | group `D_SZL`; address 0x02 | 2026-11-23, E60 IDENT_FUNKTIONAL |
+| Car Access System 2 / 3 | `CAS` (`prg`) | `CAS` | group `D_CAS`; address 0x40; NCS Expert names it `CAS2.C05` (2026-11-29, at the car) | 2026-11-23, E60 IDENT_FUNKTIONAL |
+| Schaltzentrum Lenksäule | `SZL_60` (`prg`) | `SZL_60` | group `D_SZL`; address 0x02 | 2026-11-23, E60 IDENT_FUNKTIONAL; 2026-11-29, `FS_LESEN` on its own answered under the gate, no latch |
 | Passive Go System | `PGS_65_2` (`prg`) | `PGS_65_2` | group `D_PGS`; address 0x27 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Airbag-Elektronik | `ACSM60` (`prg`) | `ACSM60` | group `D_SIM`; address 0x01 | 2026-11-23, E60 IDENT_FUNKTIONAL |
-| Motorelektronik ME 9  8 Zylinder N62 TUE | `N62_TUE` (`prg`) | `N62_TUE` | group `D_MOTOR`; address 0x12 | 2026-11-23, E60 IDENT_FUNKTIONAL |
-| Luftfeder | `EHC_E65` (`prg`) | `EHC_E65` | group `D_EHC`; address 0x38 | 2026-11-23, E60 IDENT_FUNKTIONAL |
+| Motorelektronik ME 9  8 Zylinder N62 TUE | `N62_TUE` (`prg`) | `N62_TUE` | group `D_MOTOR`; address 0x12; NCS Expert names the DME `8BMOT` (2026-11-29, at the car) | 2026-11-23, E60 IDENT_FUNKTIONAL |
+| Luftfeder | `EHC_E65` (`prg`) | `EHC_E65` | group `D_EHC`; address 0x38 | 2026-11-23, E60 IDENT_FUNKTIONAL; 2026-11-29, `FS_LESEN` on its own answered under the gate, no latch |
 | Multi Drive Schiebehebedach | `SD_KWP` (`prg`) | `SD_KWP` | group `D_SHD`; address 0x44 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Regen- Lichtsensor | `RLS_E65` (`prg`) | `RLS_E65` | group `D_RLS`; address 0x45 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Getriebesteuergerät GS19 B | `GS19B` (`prg`) | `GS19B` | group `D_EGS`; address 0x18 | 2026-11-23, E60 IDENT_FUNKTIONAL |
@@ -54,18 +54,18 @@ Modules from `E60` `IDENT_FUNKTIONAL` on 2026-11-23 (the name column is the SGBD
 | Adaptive Cruise Control 2.Generation | `ACC2` (`prg`) | `ACC2` | group `D_ACC`; address 0x21 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Schaltzentrum Mittelkonsole | `SZM_60` (`prg`) | `SZM_60` | group `D_BZM`; address 0x65 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Heckklappenlift | `HKL_65_2` (`prg`) | `HKL_65_2` | group `D_HKL`; address 0x6B | 2026-11-23, E60 IDENT_FUNKTIONAL |
-| Dynamische Stabilitätskontrolle Plus mit AFS | `DXC8_P` (`prg`) | `DXC8_P` | group `D_DSC`; address 0x29 | 2026-11-23, E60 IDENT_FUNKTIONAL |
+| Dynamische Stabilitätskontrolle Plus mit AFS | `DXC8_P` (`prg`) | `DXC8_P` | group `D_DSC`; address 0x29 | 2026-11-23, E60 IDENT_FUNKTIONAL; 2026-11-29, `FS_LESEN` on its own answered under the gate, no latch |
 | Sitzmodul Fahrer | `FAS_PLX` (`prg`) | `FAS_PLX` | group `D_FAS`; address 0x6D | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | MOST/CAN-Gateway (im CCC) | `CCCG60` (`prg`) | `CCCG60` | group `D_MOSTGW`; address 0x62 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Sitzmodul Beifahrer | `BFS_PLX` (`prg`) | `BFS_PLX` | group `D_BFS`; address 0x6E | 2026-11-23, E60 IDENT_FUNKTIONAL |
-| Lichtmodul mit Adaptiver Lichtsteuerung | `LM_AHL` (`prg`) | `LM_AHL` | group `D_LM`; address 0x70 | 2026-11-23, E60 IDENT_FUNKTIONAL |
+| Lichtmodul mit Adaptiver Lichtsteuerung | `LM_AHL` (`prg`) | `LM_AHL` | group `D_LM`; address 0x70; NCS Expert names it `LM_AHL.C20` (2026-11-29, at the car) | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Anhängermodul | `AHM_E65` (`prg`) | `AHM_E65` | group `D_AHM`; address 0x71 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Karosserie Basis Modul | `KBM_60` (`prg`) | `KBM_60` | group `D_KBM`; address 0x72 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Diebstahlwarnanlage | `DWA_E65` (`prg`) | `DWA_E65` | group `D_DWA`; address 0x41 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Zentrales Info Display | `CID_60` (`prg`) | `CID_60` | group `D_CID`; address 0x73 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Klimabedienteil | `IHKA60` (`prg`) | `IHKA60` | group `D_KLIMA`; address 0x78 | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Intrumentenkombi | `KOMB60` (`prg`) | `KOMB60` | group `D_KOMBI`; address 0x60 | 2026-11-23, E60 IDENT_FUNKTIONAL |
-| Aktiv Front Steering | `AFS_90` (`prg`) | `AFS_90` | group `D_AFS`; address 0x16 | 2026-11-23, E60 IDENT_FUNKTIONAL |
+| Aktiv Front Steering | `AFS_90` (`prg`) | `AFS_90` | group `D_AFS`; address 0x16 | 2026-11-23, E60 IDENT_FUNKTIONAL; 2026-11-29, `FS_LESEN` on its own answered under the gate, no latch |
 | Head-Up-Display | `HUD_60` (`prg`) | `HUD_60` | group `D_HUD`; address 0x3D | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Audio CD-Changer | `CDC_E65` (`prg`) | `CDC_E65` | group `D_CDC`; address 0x3C | 2026-11-23, E60 IDENT_FUNKTIONAL |
 | Telematic Control Unit | `TELE60_2` (`prg`) | `TELE60_2` | group `D_TEL`; address 0x36 | 2026-11-23, E60 IDENT_FUNKTIONAL |
@@ -102,9 +102,9 @@ Modules from `E60` `IDENT_FUNKTIONAL` on 2026-11-23 (the name column is the SGBD
 `KBM_60`, `LM_60`, `sgm_60_2` (variant `SGM_60_2`), `IHKA60`, `CCC_60`, `MASK60`, `DSC_60` and
 `EKPM60_2`, with the cable in the VM and **not in the car**. That shows only that the files are
 in the VM, not that any of them is fitted to this car. Their job counts and verdicts, recorded
-again under policy version 4 on 2026-11-22, are in `job-cookbook.md`. `E60` allows the whole-car
-jobs `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` (since version 3); none of this has been read
-from the car.
+again under policy version 4 on 2026-11-22, are in `job-cookbook.md`. `E60` allowed the whole-car
+jobs `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` from version 3 until 0.9.1, which refuses them
+(see `../SKILL.md` step 3); none of this has been read from the car.
 
 ## Could not be described at the desk
 

@@ -17,11 +17,40 @@ export function formatKm(km: number): string {
   return `${group(Math.floor(km / 1.609344))} mi (${group(Math.round(km))} km)`;
 }
 
-/** A result value as text: numbers as is, strings cleaned and capped, null as `null`. */
+/**
+ * A text result that holds bytes rather than text (CAS `C_FA_LESEN` `FAHRZEUGAUFTRAG`): at least
+ * two control characters (tab and line breaks aside), and at least a tenth of it. A single stray
+ * escape is cleaned as before; umlauts and `°C` are text.
+ */
+export function looksBinary(s: string): boolean {
+  const chars = [...s];
+  // eslint-disable-next-line no-control-regex
+  const odd = chars.filter((c) => /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f�]/.test(c)).length;
+  return odd >= 2 && odd / chars.length >= 0.1;
+}
+
+/** Windows-1252's characters for bytes 0x80-0x9F (the agent decodes text results as 1252). */
+const CP1252_HIGH = "€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ";
+
+/** The Windows-1252 bytes of a text result, as hex; a character 1252 has no byte for is `??`. */
+export function charHex(s: string): string {
+  return [...s]
+    .map((c) => {
+      const n = c.codePointAt(0)!;
+      const i = CP1252_HIGH.indexOf(c);
+      const b = i >= 0 ? 0x80 + i : n <= 0xff ? n : -1;
+      return b < 0 ? "??" : b.toString(16).toUpperCase().padStart(2, "0");
+    })
+    .join(" ");
+}
+
+/** A result value as text: numbers as is, strings cleaned and capped (bytes as hex), null as `null`. */
 export function valueText(v: unknown, max = VALUE_MAX): string {
   if (v === null || v === undefined) return "null";
   if (typeof v === "number") return Number.isFinite(v) ? String(v) : "null";
   if (typeof v === "boolean") return String(v);
+  // The agent's text ends at the first zero byte, so this may be only the start of the value.
+  if (typeof v === "string" && looksBinary(v)) return cleanText(`(not text; hex, up to the first 00 byte) ${charHex(v)}`, max);
   if (typeof v === "string") return cleanText(v, max);
   return cleanText(JSON.stringify(v) ?? "null", max);
 }
