@@ -164,6 +164,23 @@ public class SgbdFileTests
         Assert.Empty(f.JobCode("NOPE"));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    [InlineData(0x7FFFFFF0)]
+    public void AJobOffsetOutsideTheCodeRegion_IsNotAnSgbdFile(int offset)
+    {
+        var data = new SgbdBuilder().Job("A").Job("B").Build();
+        var at = BitConverter.ToInt32(data, 0x88);
+        var field = at + 4 + 0x44 + 0x40;
+        for (var i = 0; i < 4; i++)
+        {
+            data[field + i] = (byte)(BitConverter.GetBytes(offset)[i] ^ SgbdFile.Xor);
+        }
+
+        Assert.Throws<SgbdFormatException>(() => SgbdFile.Parse(data));
+    }
+
     [Fact]
     public void AJobWithoutADescriptionHasNone()
     {

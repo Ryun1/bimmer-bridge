@@ -49,6 +49,14 @@ public class DescribeFromFileTests
             .Table("FORTTEXTE", ["ORT", "ORTTEXT"], ["0x2DED", "CDKPMRUHV - Powermanagement, Ruhestromüberwachung"], ["0x2DEE", "anderer Fehler"], ["0xFFFF", "unbekannt"])
             .Build());
         _folder.Files["D_MOTOR"] = new SgbdBytes("D_MOTOR", "grp", new SgbdBuilder().Job("IDENTIFIKATION").Build());
+        var bad = new SgbdBuilder().Job("A").Job("B").Build();
+        var jobTable = BitConverter.ToInt32(bad, 0x88);
+        for (var i = 0; i < 4; i++)
+        {
+            bad[jobTable + 4 + 0x44 + 0x40 + i] = SgbdFile.Xor; // offset 0
+        }
+
+        _folder.Files["BADOFFSET"] = new SgbdBytes("BADOFFSET", "prg", bad);
         _folder.Files["BROKEN"] = new SgbdBytes("BROKEN", "prg", new byte[300]);
     }
 
@@ -152,6 +160,13 @@ public class DescribeFromFileTests
 
         Assert.Null(Service().DescribeJobFromFile("N62_TUE", "STATUS_LEER", _audit).Value!.Code);
         Assert.Equal(expected, Service().DescribeJobFromFile("N62_TUE", "status_leer", _audit, code: true).Value!.Code);
+    }
+
+    [Fact]
+    public void ACorruptJobOffset_IsSgbdUnreadable_WithOrWithoutCode()
+    {
+        Assert.Equal(ApiErrors.SgbdUnreadable, Service().DescribeListFromFile("BADOFFSET", null, _audit, code: true).Failure!.Error.Code);
+        Assert.Equal(ApiErrors.SgbdUnreadable, Service().DescribeJobFromFile("BADOFFSET", "A", _audit, code: true).Failure!.Error.Code);
     }
 
     [Fact]

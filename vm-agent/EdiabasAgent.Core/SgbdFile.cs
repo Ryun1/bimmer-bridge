@@ -58,14 +58,12 @@ public sealed class SgbdFile
     private readonly byte[] _data;
     private readonly Dictionary<string, (int Offset, int Columns, int Rows)> _tableIndex;
 
-    private readonly IReadOnlyList<int> _codeOffsets;
-    private readonly int _jobTableAt;
+    private readonly IReadOnlyList<(int Start, int End)> _codeRanges;
 
-    private SgbdFile(byte[] data, IReadOnlyList<KeyValuePair<string, string>> info, IReadOnlyList<SgbdJob> jobs, IReadOnlyList<int> codeOffsets, int jobTableAt, Dictionary<string, (int, int, int)> tables, IReadOnlyList<string> tableNames)
+    private SgbdFile(byte[] data, IReadOnlyList<KeyValuePair<string, string>> info, IReadOnlyList<SgbdJob> jobs, IReadOnlyList<(int Start, int End)> codeRanges, Dictionary<string, (int, int, int)> tables, IReadOnlyList<string> tableNames)
     {
         _data = data;
-        _codeOffsets = codeOffsets;
-        _jobTableAt = jobTableAt;
+        _codeRanges = codeRanges;
         Info = info;
         Jobs = jobs;
         _tableIndex = tables;
@@ -93,8 +91,8 @@ public sealed class SgbdFile
     /// <summary>
     /// The code of a job, decoded: the bytes from the job's code offset to the next greater
     /// distinct offset among all jobs, else to the job table. Jobs that share an offset share the
-    /// bytes. Empty for an unknown name. Throws <see cref="SgbdFormatException"/> when the range
-    /// does not fit the file. Only reads bytes; nothing is run.
+    /// bytes. Empty for an unknown name. Every offset was checked by <see cref="Parse"/>, so the
+    /// range fits the file. Only reads bytes; nothing is run.
     /// </summary>
     public byte[] JobCode(string name)
     {
@@ -113,16 +111,7 @@ public sealed class SgbdFile
             return [];
         }
 
-        var start = _codeOffsets[i];
-        var end = _jobTableAt;
-        foreach (var o in _codeOffsets)
-        {
-            if (o > start && o < end)
-            {
-                end = o;
-            }
-        }
-
+        var (start, end) = _codeRanges[i];
         return end <= start ? [] : new Reader(_data).Bytes(start, end - start);
     }
 
@@ -194,6 +183,15 @@ public sealed class SgbdFile
 
         var file = new Reader(data);
         var (jobNames, codeOffsets, jobTableAt) = ReadJobNames(file);
+        // A job's code runs to the next greater distinct offset, else to the job table.
+        var sorted = codeOffsets.Distinct().Order().ToList();
+        var ranges = codeOffsets
+            .Select(o =>
+            {
+                var next = sorted.BinarySearch(o) + 1;
+                return (Start: o, End: next < sorted.Count ? sorted[next] : jobTableAt);
+            })
+            .ToList();
         var info = ReadInfo(file, out var described);
         var (tables, tableNames) = ReadTableIndex(file);
 
@@ -202,7 +200,7 @@ public sealed class SgbdFile
         var jobs = jobNames
             .Select(n => described.TryGetValue(n, out var d) ? d with { Name = n } : new SgbdJob(n, [], [], []))
             .ToList();
-        return new SgbdFile(data, info, jobs, codeOffsets, jobTableAt, tables, tableNames);
+        return new SgbdFile(data, info, jobs, ranges, tables, tableNames);
     }
 
     private static (List<string> Names, List<int> CodeOffsets, int JobTableAt) ReadJobNames(Reader file)
@@ -225,7 +223,13 @@ public sealed class SgbdFile
             }
 
             names.Add(name);
-            offsets.Add(file.XorInt(at + 4 + i * JobEntry + NameField, "job code offset"));
+            var offset = file.XorInt(at + 4 + i * JobEntry + NameField, "job code offset");
+            if (offset < PlainHeader || offset >= at)
+            {
+                throw new SgbdFormatException($"job table entry {i} is not a job");
+            }
+
+            offsets.Add(offset);
         }
 
         return (names, offsets, at);
