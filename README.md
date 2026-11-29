@@ -10,7 +10,7 @@ Expert, WinKFP) and EDIABAS talk to the car over a K+DCAN cable. A small agent i
 > [!WARNING]
 > **Disclaimer: use at your own risk.** This is a personal project, provided as is, with no
 > warranty of any kind. It talks to a real car's control units through software and a cable
-> that are not made for it, and it has been tested on one car, at the desk only. Its
+> that are not made for it, and it has been tested on one car, in one session at the car. Its
 > read-only limits reduce the risk but cannot remove it: a fault in the code, the cable,
 > EDIABAS, an SGBD file or the car could still leave a module, the battery or the car in a bad
 > state. You are responsible for your car, for what you run on it and for checking any result
@@ -41,8 +41,10 @@ chassis-specific; Claude finds a car's modules and jobs with `ediabas_list_ecus`
 on the group SGBDs listed in [policy/policy.json](policy/README.md).
 
 **Tested:** one 2005 E61 550i, K+DCAN USB cable, EDIABAS 7.3.0, Windows 11 on ARM in UTM on an
-Apple Silicon Mac, with the cable in the VM but not in the car. No job has been run against a car
-yet. ENET, ICOM and F-series cars are untested.
+Apple Silicon Mac. One session at the car (2026-11-23, 0.6.2, ignition on): fault reads,
+identification, vehicle status and the `E60` whole-car reads
+([results](docs/history/changes.md#phase-6-at-the-car-2026-11-23)). ENET, ICOM and F-series cars
+are untested.
 
 ## Quick start
 
@@ -64,25 +66,33 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.7.0, job policy version 4, eleven MCP tools. The first session at the car was on
-2026-11-23 with 0.6.2: the acceptance results are in
+Version 0.7.1, job policy version 5, telegram rule version 1, eleven MCP tools. The first session
+at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
-### What changed in 0.7.0
+### What changed in 0.7.1
 
-Formatter fixes and whole-car views, from the first session at the car (Phase 6).
+Write protection by the bytes sent, not the job's name, from a review after the first session
+at the car. **Deploy the Mac server and the agent together** (`./release.sh`, the Update line,
+restart Claude): the policy's hash changed.
 
-- **Trip counts are not distances** (A1): `STAT_ANZAHL_FAHRTEN_*` and similar counts in the
-  `KGM_60` history blocks are shown as counts, not as kilometres or miles.
-- **Vehicle status labels** (A2, A3): the battery and KL30 values are labelled as cable
-  readings, and the ignition values are shown as seen at the car.
-- **"Not supported" answers** (C1): when a module answers that it does not support a job (for
-  example `CAS` `STATUS_WAKEUP_HISTORY`), the result says it is a negative response from the
-  module, not a bridge, cable or policy fault.
-- **Whole-car views** (B1): `ediabas_job` on `E60` `FS_LESEN_FUNKTIONAL` gives one line per module
-  with faults (name, address, code, present now or stored, inferred from `F_ART`) and a summary count;
-  `IDENT_FUNKTIONAL` lists the modules that answered, with their SGBD and group. Both fit the
-  text budget. A replay test over the real recordings (`dev/fixtures/battery`) checks the counts.
+- **Job policy version 5** (#20, #24): `deny.ecuJobs` refuses `STATUS_` jobs that send write
+  services or start routines whatever their name says (rule `deny.ecuJob`; 152 module-and-job
+  entries, group names included), found by replaying each allowed job's code
+  (`dev/sgbd-sweep.ts`). The Mac and the agent need the same version.
+- **Telegram rule and the agent's check** (#21): after each request the agent reads what
+  EDIABAS wrote to `IFH.trc` and judges every telegram against `policy/telegrams.json`. Anything
+  it refuses, or cannot check, fails the request and shuts EDIABAS off until the agent restarts
+  (`telegram_not_allowed`, `telegram_check_unavailable`). It needs `IfhTrace = 3` in
+  `EDIABAS.INI`, for good. `vm_health` shows the check and its latch.
+- **The telegram gate, `XGate32.dll`** (#21, #25, `gate/`): an EDIABAS interface in front of the
+  cable's that refuses a disallowed telegram before it is sent. Optional, recommended; with
+  `"ediabasInterface": "GATE:OBD", "requireGate": true` the agent uses nothing else. Not in the
+  release zip: built with Zig ([install step 3a](docs/install.md)).
+- **The check follows the trace across its restart:** at `TraceSize` EDIABAS renames `IFH.trc`
+  to `ifhold.trc`, possibly inside one call. Before 0.7.1 the check then read only the new file
+  and latched on a read (desk, 2026-11-29, `KGM_60` history blocks); it also missed the
+  request's part in `ifhold.trc`. It now reads both.
 
 Evals run 2026-11-23 against the Phase 6 fixtures: 03 passes; 01 and 06 fail with the skill because Claude takes names from the skill's references instead of `ediabas_list_ecus`/`ediabas_describe` (rubric vs skill: owner to decide). See [docs/history/evals-2026-11-23.md](docs/history/evals-2026-11-23.md).
 
@@ -109,6 +119,6 @@ Personal settings stay out of the repo: the VM's name or MAC go in the git-ignor
 ## License
 
 [GPL-3.0](LICENSE) (GPL-3.0-only). It covers this repo's code and docs only, not BMW's software
-or SGBD files. Versions up to 0.6.2 were released under MIT, and those releases stay MIT. The
+or SGBD files. Versions up to 0.7.1, released from main, are under MIT, and those releases stay MIT. The
 repo moved to GPL-3.0 because the native engine (`engine/`) links
 [EdiabasLib](https://github.com/uholeschak/ediabaslib), which is GPL-3.0.

@@ -73,9 +73,12 @@ returns failure without reaching `XStd32.dll`, except 3 ifhGetIfhStatus, 4 ifhGe
 so that EDIABAS can read its status and close cleanly. (With 49 refused, EDIABAS 7.3.0
 skipped `ifhEnd` and `dllExitIFH` altogether: desk run, 2026-11-25.)
 
-A refused call returns `-1` and, when the layout is known, sets `msgOut->len` to 0. Which
-EDIABAS error that produces is not known yet (see below); the agent detects refusals from the
-log, not from EDIABAS's error.
+A refused call returns `-1` and, when the layout is known, sets `msgOut->len` to 0. EDIABAS
+reports it as error 2, `ERRORCODE OUT OF RANGE` (desk run, 2026-11-25), which says nothing
+about the refusal; the agent detects refusals from the log, not from EDIABAS's error.
+
+A latch lasts until EDIABAS shuts the interface down. The agent latches its own telegram check
+on the same refusal, and that one lasts until the agent restarts (restart Windows in the VM).
 
 ## Modes: `XGate.ini`
 
@@ -157,12 +160,18 @@ EDIABAS does not look up. The DLL imports only `KERNEL32.dll`.
 1. Copy `zig-out/bin/XGate32.dll` and `XGate.ini.example` (renamed `XGate.ini`) into
    `C:\EDIABAS\BIN`. Nothing there is replaced or renamed; `XStd32.dll` stays as it is.
 2. For the first install set `Mode=log` and verify the points below with a read session.
-3. Set `Mode=enforce` (or delete the `Mode` line). The setting is read when EDIABAS first
-   calls the DLL, so restart the agent (EDIABAS) after changing it.
+3. Set `Mode=enforce` (or delete the `Mode` line). The setting is read when the DLL is loaded.
+   The agent unloads EDIABAS, and with it `XGate32.dll`, after `ediabasIdleReleaseSeconds`
+   (20 s by default) without a request, so once `vm_health` says EDIABAS is not loaded, the next
+   request loads the DLL and reads `XGate.ini` again: no restart is needed. The same holds for a
+   new `XGate32.dll`, copied in while EDIABAS is not loaded (desk, 2026-11-29: the agent's one
+   process logged a `LOAD` line at 10:55 and again at 11:07, and `LOAD` is written only by a
+   freshly loaded DLL, `src/dll.zig`). A latched agent still needs Windows restarted.
 
 Uninstall: delete `XGate32.dll`, `XGate.ini` and `XGate.log*` from `C:\EDIABAS\BIN` /
 `C:\EDIABAS\TRACE`, and switch the agent back to `STD:OBD`. With the DLL gone, `GATE:OBD`
-should fail to open, so the agent does not silently run ungated (check this once too).
+fails to open (`IFH-0027: IFH NOT FOUND`), so the agent does not silently run ungated
+(confirmed at the desk, below).
 
 ## Desk run, 2026-11-25 (EDIABAS 7.3.0, K+DCAN cable in the VM, no car)
 
@@ -170,7 +179,8 @@ Confirmed, first in log mode and then in enforce mode:
 
 - `apiInitExt("GATE:OBD", …)` loads `XGate32.dll` in the agent's process. EDIABAS passes the name
   in lower case (`gate:obd`), and it is forwarded as `STD:obd` with `rc=0`.
-- `dllCheckIFH` comes before any call, with compatibility 6, and the `MESSAGE` layout is as
+- `dllCheckIFH` comes after `dllStartupIFH` and before any `dllCallIFH`, with compatibility 6,
+  and the `MESSAGE` layout is as
   assumed: `fkt=`, `ch=`, `len=` and `data=` are sensible throughout.
 - 27 carries the concept as UINT16 LE (`0F01…` → `010F`, the same as `SETECUCOMM` in `IFH.trc`) and
   returns `rc=0` on success. 28 is the trace's `SETTELPARAMETER`, always `00000000`. 29 carries
@@ -192,26 +202,64 @@ Confirmed, first in log mode and then in enforce mode:
 - EDIABAS sometimes sends the same telegram again at once, after a `rc=4` from 29. Each send is
   judged, and only the forwarded ones appear in `IFH.trc`.
 
-Still to see at the car: the functions a session with modules answering uses (any
-`WOULD_REFUSE function` or unknown trace name needs a decision).
+### Desk checks after the merge, 2026-11-25 (agent 0.7.0 at `ed952e6`, same setup)
 
-## Not verified yet (confirm in log mode before enforcing)
+- **Both checks enforcing:** with `Mode=enforce` here and the agent's `telegramCheck` at
+  `enforce`, `ediabas_vehicle_status` ran its adapter reads normally (`UTILITY`, `TMODE`). The
+  gate allowed the three sends of `NVE_65 STATUS_BORDNETZSPANNUNG`'s `8457F130910101` (an exact
+  entry in `policy/telegrams.json`; no module answered, so `IFH-0003`). Nothing was refused or
+  latched, and the agent's check stayed open.
+- **No DLL, no EDIABAS:** with `XGate32.dll` renamed (EDIABAS unloaded first), the agent's
+  `apiInitExt("GATE:OBD")` failed with error 37, `IFH-0027: IFH NOT FOUND`, and no job ran. With
+  the DLL back (same SHA-256) the next request went through the gate as before.
+
+### Desk dry run with a whole session's reads, 2026-11-29 (agent 0.7.0 at `a51f7d0`, same setup)
+
+`Mode=enforce`, the agent's `telegramCheck` `enforce` and `requireGate` on; the cable in the VM
+and not in a car (`STAT_ZUENDUNG` 0, the cable's KL15 `00000000`). The reads planned for the
+next session at the car, through the bridge's tools:
+
+- `ediabas_vehicle_status` (`UTILITY`, `TMODE`, and `NVE_65 STATUS_BORDNETZSPANNUNG` as a
+  voltage source);
+- `E60` `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL`, each on its own;
+- `ediabas_read_faults` with the info memory on `NVE_65`, `D_MOTOR`, `D_PGS`, `CAS`, `KGM_60`
+  and `D_KBM`;
+- one `ediabas_jobs` batch: `D_MOTOR IDENT`, `KGM_60 STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1`
+  to `_3`, `CAS STATUS_WUP` and `STATUS_PA_WUP`, `KOMB60 STATUS_KL30_H_ZAEHLER` and
+  `STATUS_KLEMMENSPANNUNG`, `CAS C_FA_LESEN`.
+
+Confirmed:
+
+- **Nothing refused.** All 645 `CALL` lines are `verdict=allow`; there is no `REFUSED`,
+  `WOULD_REFUSE`, `LATCHED` or `PANIC` line, and `vm_health` showed the agent's check still
+  open afterwards. The adapter reads ran; every module read was `IFH-0003` (no car).
+- **The functions such a session uses:** 1, 3, 4, 5, 8, 13, 14, 20, 22, 23, 24, 27, 28, 29, 32,
+  48 and 49. No 30, 31, 34 or 54.
+- **One `LOAD` and `STARTUP` for the five requests,** then `CHECK compat=6` before each request's
+  first call and `EXIT` after its `ifhEnd`.
+- **Functional addressing passes:** `E60`'s `C2EFF11A80` and `C4EFF11802FFFF` under `010F`.
+- **The fallback went the other way this time.** `D_MOTOR`, `D_PGS` and `D_KBM` (group files)
+  fell back after no answer under `010F`: 27 to `010D` returned `rc=0`, and their `B8 … 02 1A 80`
+  frames were judged under `010D` and allowed. On 2026-11-25 (`ME9N62_2`, `N62_TUE2`, `GS19B`
+  by SGBD name) `XStd32.dll` rejected the same switch with `rc=4`, and once the gate recorded a
+  concept only on `rc=0`, `ME9N62_2`'s `B812F1021A80` was refused (`no_concept`). So with no answer from a module, whether the fallback latches depends on
+  `XStd32.dll`; at the car, a module that answers under `010F` takes no fallback. `D_MOTOR`
+  also set concept `0110` and sent `8212F11A80` under it, allowed.
+
+Still to see at the car: the functions a session uses when modules answer (any `REFUSED
+function` or unknown trace name needs a decision), and whether any fallback happens there.
+
+## Not verified yet
+
+Everything the first version of this table listed was confirmed at the desk (2026-11-25 and
+2026-11-29, above) except:
 
 | Assumption | How the log confirms it |
 |---|---|
-| `apiInitExt("GATE:OBD", …)` makes EDIABAS 7.3.0 load `XGate32.dll` | a `LOAD` line appears at all, from the agent's process (`pid=`); `STARTUP ifh=` shows what EDIABAS passes (`GATE:OBD`, `OBD`, …) and `rc=0`-style success from `XStd32.dll` with `as=STD:OBD` |
-| `dllCheckIFH` is called before any `dllCallIFH`, with compatibility 5 or 6 | `CHECK compat=` comes before the first `CALL` (if it does not, or the number is outside 5–6, enforce refuses everything with `compat`) |
-| the `MESSAGE` layout (`fktNo, wParam, reserved, channel, len, data`, pack 4) | `CALL` lines show sensible `fkt=`, `len=` and `data=` (no crashes, no huge lengths) |
-| 27 ifhSetParameter: data starts with the concept, UINT16 LE | `CALL fkt=27 … data=0F01…` and `newConcept=010F`, matching `SETECUCOMM` in EDIABAS's `IFH.trc` |
-| 29/30 ifhSendTelegram(Freq): data is exactly the telegram | `data=` equals the `SENDECUTEL` input in `IFH.trc`, and reads come out `verdict=allow` |
-| 31 and 34 carry either nothing or a telegram | their `len=` and `data=` |
-| 28 ifhSetTelPreface is the trace's `SETTELPARAMETER`, always `00 00 00 00` | `CALL fkt=28 … data=00000000 verdict=allow`; any `WOULD_REFUSE function fkt=28` needs a decision |
-| 54 IfhSetParameterRaw is not used in a read session | no `fkt=54` lines (it is refused) |
-| 27's return code on success, and what `XStd32.dll` does on a rejected concept | the `rc=` on `fkt=27` lines |
-| the channel field: one channel per session, set before the telegrams on it | `ch=` on the 27 lines matches `ch=` on the 29 lines (else telegrams show `concept=none` and `judged=refuse:no_concept`) |
-| a refused call's return (`-1`, `msgOut->len = 0`) gives a clean EDIABAS error, not a hang | in enforce mode, run a job the policy denies with the gate's help: note the EDIABAS error the agent reports, and that `ifhEnd`/`ifhDisconnect` still go through after `LATCHED` |
-| `dllExitIFH`'s signature (taken as no arguments; the return register is passed through) | `EXIT eax=` is logged and EDIABAS unloads without an error |
-| which function numbers a real read session uses | the `fkt=` values in a log-mode session: any `WOULD_REFUSE function` there needs a decision before enforcing |
+| 30 ifhSendTelegramFreq, 31 and 34 carry either nothing or a telegram | their `len=` and `data=`; none has appeared yet |
+| 54 IfhSetParameterRaw is not used in a read session | no `fkt=54` lines (it is refused); none at the desk |
+| a session with modules answering uses no other function | at the car: no `REFUSED function` line; one needs a decision before the next session |
+| what `XStd32.dll` does with a concept switch after a module did not answer | the `rc=` on `fkt=27`: `rc=0` (2026-11-29) and `rc=4` (2026-11-25) have both been seen at the desk |
 
 ## Licence
 

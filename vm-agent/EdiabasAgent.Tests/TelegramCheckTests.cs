@@ -305,27 +305,167 @@ public class TelegramCheckTests
         Assert.NotNull(_latch.Info);
     }
 
-    [Fact]
-    public void RotatedTrace_IsReadWhole_AndSaysSo()
+    private const string OldTrace = @"C:\EDIABAS\TRACE\ifhold.trc";
+
+    /// <summary>What EDIABAS did at TraceSize on 2026-11-29: IFH.trc renamed to ifhold.trc and a
+    /// new IFH.trc started with a header line.</summary>
+    private void RotateTrace()
     {
-        // The file is replaced by a shorter one during the request.
+        _files.Files[OldTrace] = _files.Files[Trace];
+        _files.Files[Trace] = [];
+        _files.Append(Trace, "\t\t\t\t\t\t\t\t#'Sun Nov 29 12:46:40 2026;!6B0C1EB0h;V7.3.0;#\r\n");
+    }
+
+    [Fact]
+    public void RotatedTrace_SplitInsideOneCall_IsReadAcrossBothFiles_AndPasses()
+    {
+        // The desk case of 2026-11-29: the rename fell between the SENDECUTEL's first exchange
+        // with the interface and its second, so the new file starts with an I -> D line.
+        _api.DuringJob = () =>
+        {
+            _files.Append(Trace, Call("SETECUCOMM", "0F 01 00 00 00 C2 01 00 20 03 00 00 14 00 00 00 0A 00 00 00"));
+            _files.Append(Trace, Lines(
+                "_STD     [       969] SENDECUTEL",
+                "_STD     [       969]  INPUT: 82 12 F1 1A 80 ",
+                "_STD     [       969]   I -> D: 14 06 00 00 00 00 ",
+                "_STD     [       969]   D -> I: 01 03 00 "));
+            RotateTrace();
+            _files.Append(Trace, Lines(
+                "_STD     [       969]   I -> D: 06 09 00 82 12 F1 1A 80 ",
+                "_STD     [      1000]   D -> I: 71 03 00 ",
+                "_STD     [      1000]  ERROR: IFH_0003",
+                "_STD     [      1000]  OUTPUT: --"));
+        };
+        var audit = new RequestAudit();
+
+        var r = Run(Service(), audit);
+
+        Assert.True(r.Ok, r.Failure?.Error.Message);
+        Assert.Empty(audit.TelegramFindings);
+        Assert.Equal(1, audit.TelegramsChecked);
+        Assert.Null(_latch.Info);
+        Assert.Contains(_log.Lines, l => l.Contains("was started again during the request", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RotatedTrace_SplitBetweenALineAndItsContinuation_Passes()
+    {
+        // A long INPUT wraps onto a second record (VM trace, SETECUCOMM); the rename can fall
+        // between the two, putting the new file's header line in between.
+        _api.DuringJob = () =>
+        {
+            _files.Append(Trace, Lines(
+                "_STD     [         0] SETECUCOMM",
+                "_STD     [         0]  INPUT: 0F 01 00 00 00 C2 01 00 20 03 00 00 14 00 00 00 0A 00 00 00 "));
+            RotateTrace();
+            _files.Append(Trace, Lines(
+                "_STD                          02 00 00 00 88 13 00 00 ",
+                "_STD     [        15]  ERROR: NO ERROR",
+                "_STD     [        15]  OUTPUT: --"));
+            _files.Append(Trace, Call("SENDECUTEL", "82 12 F1 1A 80"));
+        };
+        var audit = new RequestAudit();
+
+        var r = Run(Service(), audit);
+
+        Assert.True(r.Ok, r.Failure?.Error.Message);
+        Assert.Equal(1, audit.TelegramsChecked);
+        Assert.Null(_latch.Info);
+    }
+
+    [Fact]
+    public void RotatedTrace_WithoutAFingerprint_IsUnavailable()
+    {
+        // The trace's end could not be read before the request (no fingerprint), so ifhold.trc
+        // cannot be told from an older one.
         _files.Write(Trace, IfhTraceTests.Fixture());
-        _api.DuringInit = () => _files.Write(Trace, Call("OPEN /x", "--"));
+        var start = new TraceStart(Trace, _files.Files[Trace].Count, null);
+        RotateTrace();
+        _files.Append(Trace, Call("OPEN /x", "--"));
+        var check = new TelegramCheck(TelegramCheckModes.Enforce, Ini, _files, TelegramRule.Embedded, _latch, _log, _clock);
+
+        var r = check.End(start, ranJob: true);
+
+        Assert.Equal(ApiErrors.TelegramCheckUnavailable, r.Failure!.Error.Code);
+        Assert.Equal("trace_rewritten", ((ReasonDetails)r.Failure.Error.Details!).Reason);
+    }
+
+    [Fact]
+    public void RotatedTrace_RefusedTelegramBeforeTheRename_IsFound()
+    {
+        _api.DuringJob = () =>
+        {
+            _files.Append(Trace, Call("SETECUCOMM", "0F 01 00 00 00 C2 01 00 B0 04 00 00 14 00 00 00 0A 00 00 00"));
+            _files.Append(Trace, Call("SENDECUTEL", "83 12 F1 14 FF FF"));
+            RotateTrace();
+            _files.Append(Trace, Call("SENDECUTEL", "82 12 F1 1A 80"));
+        };
+
+        var r = Run(Service());
+
+        Assert.Equal(ApiErrors.TelegramNotAllowed, r.Failure!.Error.Code);
+        Assert.Equal("83 12 F1 14 FF FF", ((TelegramRefusalDetails)r.Failure.Error.Details!).Frame);
+        Assert.Contains("its first part was read from", r.Failure.Error.Message);
+    }
+
+    [Fact]
+    public void RotatedTrace_RefusedTelegramAfterTheRename_IsFound()
+    {
+        _files.Write(Trace, IfhTraceTests.Fixture());
+        _api.DuringInit = () =>
+        {
+            RotateTrace();
+            _files.Append(Trace, Call("OPEN /x", "--"));
+        };
         Sends = [("010F", "83 12 F1 14 FF FF")];
 
         var r = Run(Service());
 
         Assert.Equal(ApiErrors.TelegramNotAllowed, r.Failure!.Error.Code);
-        Assert.Contains("was replaced during the request", r.Failure.Error.Message);
-        Assert.Contains(_log.Lines, l => l.Contains("shorter than before the request", StringComparison.Ordinal));
+        Assert.Equal("83 12 F1 14 FF FF", ((TelegramRefusalDetails)r.Failure.Error.Details!).Frame);
     }
 
     [Fact]
-    public void RotatedTrace_CleanNewFile_Passes()
+    public void RotatedTrace_CleanAcrossBothFiles_Passes()
     {
         _files.Write(Trace, IfhTraceTests.Fixture());
-        _api.DuringInit = () => _files.Write(Trace, Call("OPEN /x", "--"));
+        _api.DuringInit = () =>
+        {
+            RotateTrace();
+            _files.Append(Trace, Call("OPEN /x", "--"));
+        };
+
         Assert.True(Run(Service()).Ok);
+        Assert.Null(_latch.Info);
+    }
+
+    [Fact]
+    public void RotatedTrace_WithoutTheOldFile_IsUnavailable_AndLatches()
+    {
+        // A shorter IFH.trc and no ifhold.trc holding the request's first part: that part is lost.
+        _files.Write(Trace, IfhTraceTests.Fixture());
+        _api.DuringInit = () => _files.Write(Trace, Call("OPEN /x", "--"));
+
+        var r = Run(Service());
+
+        Assert.Equal(ApiErrors.TelegramCheckUnavailable, r.Failure!.Error.Code);
+        Assert.Equal("trace_rewritten", ((ReasonDetails)r.Failure.Error.Details!).Reason);
+        Assert.NotNull(_latch.Info);
+    }
+
+    [Fact]
+    public void RotatedTrace_OldFileNotEndingWhereTheRequestStarted_IsUnavailable()
+    {
+        // An ifhold.trc from an earlier rename: its bytes at the request's start are not the ones
+        // IFH.trc ended with before the request.
+        _files.Write(Trace, IfhTraceTests.Fixture());
+        _files.Write(OldTrace, new string('x', _files.Files[Trace].Count + 100));
+        _api.DuringInit = () => _files.Write(Trace, Call("OPEN /x", "--"));
+
+        var r = Run(Service());
+
+        Assert.Equal(ApiErrors.TelegramCheckUnavailable, r.Failure!.Error.Code);
+        Assert.Equal("trace_rewritten", ((ReasonDetails)r.Failure.Error.Details!).Reason);
     }
 
     [Fact]
