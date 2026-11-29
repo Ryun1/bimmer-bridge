@@ -160,8 +160,13 @@ EDIABAS does not look up. The DLL imports only `KERNEL32.dll`.
 1. Copy `zig-out/bin/XGate32.dll` and `XGate.ini.example` (renamed `XGate.ini`) into
    `C:\EDIABAS\BIN`. Nothing there is replaced or renamed; `XStd32.dll` stays as it is.
 2. For the first install set `Mode=log` and verify the points below with a read session.
-3. Set `Mode=enforce` (or delete the `Mode` line). The setting is read when EDIABAS first
-   calls the DLL, so restart the agent (EDIABAS) after changing it.
+3. Set `Mode=enforce` (or delete the `Mode` line). The setting is read when the DLL is loaded.
+   The agent unloads EDIABAS, and with it `XGate32.dll`, after `ediabasIdleReleaseSeconds`
+   (20 s by default) without a request, so once `vm_health` says EDIABAS is not loaded, the next
+   request loads the DLL and reads `XGate.ini` again: no restart is needed. The same holds for a
+   new `XGate32.dll`, copied in while EDIABAS is not loaded (desk, 2026-11-29: the agent's one
+   process logged a `LOAD` line at 10:55 and again at 11:07, and `LOAD` is written only by a
+   freshly loaded DLL, `src/dll.zig`). A latched agent still needs Windows restarted.
 
 Uninstall: delete `XGate32.dll`, `XGate.ini` and `XGate.log*` from `C:\EDIABAS\BIN` /
 `C:\EDIABAS\TRACE`, and switch the agent back to `STD:OBD`. With the DLL gone, `GATE:OBD`

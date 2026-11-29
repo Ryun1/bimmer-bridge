@@ -296,8 +296,10 @@ After a code change, or to install a newer build:
 
 A change to the gate (`gate/` or `policy/telegrams.json`, which is compiled into it) is not
 part of Update: rebuild `XGate32.dll` and copy it over the old one by hand while `vm_health`
-says EDIABAS is not loaded, then restart Windows in the VM. Until then, the agent's
-telegram rule (`vm_health`) and the gate's can differ.
+says EDIABAS is not loaded (the agent unloads it, and the gate with it, after 20 s idle).
+The next request loads the new DLL; no restart is needed. Check that `XGate.log` gains a new
+`LOAD` line. Until the gate is rebuilt, the agent's telegram rule (`vm_health`) and the
+gate's can differ.
 
 ## Upgrading to 0.6.0
 
