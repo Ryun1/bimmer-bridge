@@ -162,6 +162,18 @@ public class ApiModelsTests
     }
 
     [Fact]
+    public void Health_RemoteShellsNotChecked_IsAnExplicitNull()
+    {
+        var h = new HealthResponse(
+            HealthResponse.AgentName, "0.1.0", "2026-11-21T15:04:05Z", 512, new OsInfo("Windows", "Arm64", "X86"), "user", false, 1,
+            "192.168.64.3", 8765, null, [], new EdiabasInfo(@"C:\EDIABAS\BIN\api32.dll", true, false, false, false),
+            null, 1, null, [], new ApprovalCounts(0, 0, [], ""), RemoteShells: null);
+
+        using var doc = JsonDocument.Parse(ApiJson.Serialize(h));
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("remoteShells").ValueKind);
+    }
+
+    [Fact]
     public void GateInfo_Shape()
     {
         var info = new EdiabasInfo(@"C:\EDIABAS\BIN\api32.dll", true, false, false, false, "GATE:OBD", true, new GateInfo("enforce", "enforce", 2, "5582f713aa89"));

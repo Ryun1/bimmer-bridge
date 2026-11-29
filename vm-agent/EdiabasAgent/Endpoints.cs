@@ -120,8 +120,8 @@ internal sealed class Endpoints
     }
 
     /// <summary>/health's <c>remoteShells</c>. Only reports: the agent never stops, starts or
-    /// changes a service. A failed enumeration gives an empty list and a warning.</summary>
-    private IReadOnlyList<string> RemoteShellsRunning()
+    /// changes a service. A failed enumeration gives null (not known) and a warning.</summary>
+    private IReadOnlyList<string>? RemoteShellsRunning()
     {
         try
         {
@@ -129,8 +129,8 @@ internal sealed class Endpoints
         }
         catch (Exception ex)
         {
-            _ctx.Log.Warn($"remoteShells: cannot list the running processes ({ex.GetType().Name}: {ex.Message}); reported as none");
-            return [];
+            _ctx.Log.Warn($"remoteShells: cannot list the running processes ({ex.GetType().Name}: {ex.Message}); reported as null (not checked)");
+            return null;
         }
     }
 
