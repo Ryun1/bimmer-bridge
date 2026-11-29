@@ -6,9 +6,18 @@ namespace EdiabasAgent.Tests;
 public class RemoteShellsTests
 {
     [Fact]
-    public void ProcessNames_AreSshd()
+    public void ProcessNames_AreSshdAndItsSessions()
     {
-        Assert.Equal(["sshd"], RemoteShells.ProcessNames);
+        Assert.Equal(["sshd", "sshd-session"], RemoteShells.ProcessNames);
+    }
+
+    /// <summary>OpenSSH 9.8 and later run each session as <c>sshd-session.exe</c>, which can
+    /// outlive <c>Stop-Service sshd</c>.</summary>
+    [Fact]
+    public void Among_FindsASessionLeftAfterSshdStopped()
+    {
+        Assert.Equal(["sshd-session"], RemoteShells.Among(["explorer", "sshd-session.exe"]));
+        Assert.Equal(["sshd", "sshd-session"], RemoteShells.Among(["SSHD-SESSION", "sshd.exe"]));
     }
 
     [Fact]
@@ -25,7 +34,7 @@ public class RemoteShellsTests
     }
 
     [Theory]
-    [InlineData("sshd-session")]
+    [InlineData("sshd-sessions")]
     [InlineData("xsshd")]
     [InlineData("sshd.exe.exe")]
     [InlineData("ssh")]

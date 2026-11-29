@@ -7,8 +7,9 @@ namespace EdiabasAgent.Core;
 /// </summary>
 public static class RemoteShells
 {
-    /// <summary>Process names of remote shells, without <c>.exe</c>.</summary>
-    public static readonly IReadOnlyList<string> ProcessNames = ["sshd"];
+    /// <summary>Process names of remote shells, without <c>.exe</c>: OpenSSH's service and, from
+    /// OpenSSH 9.8, its per-session process (which can outlive <c>Stop-Service sshd</c>).</summary>
+    public static readonly IReadOnlyList<string> ProcessNames = ["sshd", "sshd-session"];
 
     /// <summary>The <see cref="ProcessNames"/> among <paramref name="runningProcessNames"/>:
     /// compared ignoring case and one trailing <c>.exe</c>, each named once, in

@@ -182,8 +182,9 @@ caught by the conflict check before EDIABAS is called.
   under `enforce` and stays until the agent restarts: `at` is the UTC time, `code`
   `telegram_not_allowed` or `telegram_check_unavailable`, the rest as in that error's details,
   and `message` says what was found.
-- `remoteShells`: array of strings, the remote shells running in the VM now, from `["sshd"]`
-  (process names, without `.exe`); `[]` when none runs; `null` when the agent could not list the
+- `remoteShells`: array of strings, the remote shells running in the VM now, from
+  `["sshd", "sshd-session"]` (process names, without `.exe`; OpenSSH 9.8 and later run each
+  session as `sshd-session`, which can outlive `Stop-Service sshd`); `[]` when none runs; `null` when the agent could not list the
   processes (it logs a warning in `agent.log`). A shell into the VM goes around every layer of
   the bridge. The agent only reports it: it never stops, starts or changes a service. An agent
   before this field omits it.

@@ -42,7 +42,10 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
 - [ ] No other way into the VM. A remote shell (`sshd`) goes around every check of the bridge
       ([safety.md](safety.md#the-rules-and-what-enforces-them), rule 1). In the VM, in Windows
       PowerShell as administrator: `Stop-Service sshd; Set-Service sshd -StartupType Disabled`.
-      `vm_health` then shows no `sshd` warning. Close every other Claude Code session on this
+      `vm_health` must then show no remote-shell `WARNING`. An `sshd-session` still listed in it
+      is an open SSH session (OpenSSH 9.8 and later run each session as its own process, which
+      outlives `Stop-Service sshd`): close it by logging that session out, or by restarting
+      Windows in the VM, until `vm_health` shows no such warning. Close every other Claude Code session on this
       repo, so only the session at the car uses the tools.
 - [ ] Run the session's reads at the desk first, with the cable in the VM and not in a car: the
       same tools and ECUs, in the same calls. Every module read should give `IFH-0003`, and
