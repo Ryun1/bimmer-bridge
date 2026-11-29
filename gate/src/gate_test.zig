@@ -595,6 +595,10 @@ test "fuzz: random messages never crash and never forward a refused telegram" {
     var h: Harness = .{};
     h.init(.enforce);
     h.concept(0x010F);
+    // first data bytes of the plausible telegrams: reads the rule allows and services it refuses
+    const services = [_]u8{ 0x1A, 0x18, 0x21, 0x22, 0x10, 0x14, 0x2E, 0x30, 0x31, 0x3B };
+    var forwarded29: usize = 0;
+    var refused_plausible: usize = 0;
     var i: usize = 0;
     while (i < 50_000) : (i += 1) {
         if (h.g.latched) {
@@ -602,20 +606,48 @@ test "fuzz: random messages never crash and never forward a refused telegram" {
             h.concept(0x010F);
         }
         var data: [300]u8 = undefined;
-        const n = if (r.boolean()) r.uintLessThan(usize, 8) else r.uintLessThan(usize, data.len);
-        r.bytes(data[0..n]);
-        const fkt: i16 = if (r.boolean()) r.intRangeAtMost(i16, 0, 60) else r.int(i16);
+        var n: usize = undefined;
+        var fkt: i16 = undefined;
+        const plausible = r.uintLessThan(u8, 4) == 0;
+        if (plausible) {
+            // a well-formed BMW-FAST short frame on 29: 0x80|len, target, F1, len data bytes
+            var len = r.intRangeAtMost(usize, 1, 8);
+            const sid = services[r.uintLessThan(usize, services.len)];
+            const session_81 = sid == 0x10 and r.boolean();
+            if (session_81) len = 2;
+            data[0] = 0x80 | @as(u8, @intCast(len));
+            data[1] = r.int(u8);
+            data[2] = 0xF1;
+            data[3] = sid;
+            r.bytes(data[4 .. 3 + len]);
+            if (session_81) data[4] = 0x81;
+            n = 3 + len;
+            fkt = 29;
+        } else {
+            n = if (r.boolean()) r.uintLessThan(usize, 8) else r.uintLessThan(usize, data.len);
+            r.bytes(data[0..n]);
+            fkt = if (r.boolean()) r.intRangeAtMost(i16, 0, 60) else r.int(i16);
+        }
+        // the concept the gate judges this telegram by (Harness.send uses channel 0)
+        const concept_before = h.g.concepts.forTelegram(0);
         const before = h.fake.n;
         const rc = h.send(fkt, data[0..n]);
         if (h.fake.n > before) {
             // forwarded: must have been allowed
             try testing.expect(rc == 0);
             if (gate.classify(fkt) == .telegram) try testing.expect(n >= 4 and data[2] == 0xF1);
-            if (fkt == 29) try testing.expectEqual(@as(?rule.Refusal, null), rule.check(0x010F, h.fake.last29[0..h.fake.last29_len], &policy.list));
+            if (fkt == 29) {
+                forwarded29 += 1;
+                try testing.expectEqual(@as(?rule.Refusal, null), rule.check(concept_before, h.fake.last29[0..h.fake.last29_len], &policy.list));
+            }
         } else {
             try testing.expectEqual(gate.refused_rc, rc);
+            if (plausible) refused_plausible += 1;
         }
         if (h.fake.n > 60) h.fake.n = 0;
         if (h.lines.n > 100) h.lines.n = 0;
     }
+    // neither side of the oracle may go quiet
+    try testing.expect(forwarded29 > 100);
+    try testing.expect(refused_plausible > 100);
 }

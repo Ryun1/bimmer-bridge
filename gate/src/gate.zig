@@ -36,9 +36,10 @@ pub const Class = enum {
     /// msgIn data sets the concept (27 ifhSetParameter): forwarded only for a concept the
     /// telegram rule reads, else refused with the rule's reason.
     concept,
-    /// allowed only when every data byte is zero (28 ifhSetTelPreface: EDIABAS sets an
-    /// empty preface before every job; a real preface would change the bytes on the wire
-    /// after the gate judged them).
+    /// allowed only when every data byte is zero (28 ifhSetTelPreface: the answer-length
+    /// setter, SETTELPARAMETER in IFH.trc, which EDIABAS sets to zero before every job; only
+    /// an empty or all-zero value passes, anything else is refused because it has never
+    /// been seen).
     zero_data,
     /// allowed without inspection.
     allow,
