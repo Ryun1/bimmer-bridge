@@ -37,7 +37,7 @@ DLL. `zig build test` runs every case in
 | 29 ifhSendTelegram | `msgIn` data judged as a telegram, under the channel's concept |
 | 27 ifhSetParameter | forwarded only when its concept is `010F`, `010D` or `0110`, else refused with the rule's reason (`unknown_concept`, `ds2`, or `no_concept` for fewer than two data bytes) |
 | 28 ifhSetTelPreface | the answer-length setter (`SETTELPARAMETER` in `IFH.trc`, EdiabasLib's `CommAnswerLen`): allowed only when `msgIn` is empty or all zero bytes (EDIABAS sets `00 00 00 00` before every job); anything else is refused (`function`) |
-| 1–5, 8, 11–14, 20–24, 32, 33, 35, 37, 40, 48, 49 | allowed without inspection, logged |
+| 1–5, 8, 11–14, 20–24, 32, 33, 35, 37, 40, 48, 49 | allowed without inspection, logged: the functions seen in use at the desk or at the car, plus 2 ifhGetVersion, 11 ifhPassSetConfig, 21 ifhDisconnect, 33 ifhRequestKeyBytes, 35 ifhRequestState, 37 ifhGetPort and 40 ifhVersion (version, configuration, state and port queries and disconnect), which have not been seen; 33 is safe to leave because 27 lets only `010F`, `010D` and `0110` through |
 | 25, 26, 30, 31, 34, 36, 38, 39, 41–47, 50, 51, 54, and every other number | refused (`function`); 30, 31, 34, 43, 46, 47 and 51 because none has been seen in use; 54 IfhSetParameterRaw because it could set the protocol without the gate seeing the concept |
 
 The concept is taken from each forwarded `ifhSetParameter` (27): its first two data bytes,
@@ -281,6 +281,7 @@ function was confirmed at the car on 2026-11-29 (above), for the reads that sess
 | Assumption | How the log confirms it |
 |---|---|
 | 30, 31, 34, 43, 46, 47 and 51 are refused | a `REFUSED function` line for one of them at the car needs a decision |
+| 2, 11, 21, 33, 35, 37 and 40 are allowed without having been seen | none appears in the desk or the car logs; a `CALL` line for one of them is the first sight of it |
 | 54 IfhSetParameterRaw is not used in a read session | no `fkt=54` lines (it is refused); none at the desk or at the car (2026-11-29) |
 | reads the 2026-11-29 session did not run use no other function | at the car: no `REFUSED function` line; one needs a decision before the next session |
 | what `XStd32.dll` does with a concept switch after a module did not answer | the `rc=` on `fkt=27`: `rc=0` (2026-11-29) and `rc=4` (2026-11-25) have both been seen at the desk |

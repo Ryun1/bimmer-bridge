@@ -52,8 +52,12 @@ pub fn classify(fkt: i16) Class {
         29 => .telegram,
         27 => .concept,
         28 => .zero_data,
-        // Only the functions seen in use. 30, 31, 34, 43, 46, 47 and 51 have never appeared
-        // in a read session, so they are refused until one does and is reviewed. 54
+        // The functions seen in use at the desk or at the car, plus version, configuration,
+        // state and port queries and disconnect that have not been seen: 2 ifhGetVersion,
+        // 11 ifhPassSetConfig, 21 ifhDisconnect, 33 ifhRequestKeyBytes, 35 ifhRequestState,
+        // 37 ifhGetPort and 40 ifhVersion. 33 is safe to leave because 27 lets only the
+        // concepts 010F, 010D and 0110 through. 30, 31, 34, 43, 46, 47 and 51 have never
+        // appeared in a read session, so they are refused until one does and is reviewed. 54
         // ifhSetParameterRaw is refused: it could set the protocol without the gate seeing
         // the concept.
         1, 2, 3, 4, 5, 8, 11, 12, 13, 14, 20, 21, 22, 23, 24, 32, 33, 35, 37, 40, 48, 49 => .allow,
