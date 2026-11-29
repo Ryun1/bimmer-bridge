@@ -143,8 +143,7 @@ internal sealed class Endpoints
             return null;
         }
 
-        var last = _ctx.GateState.Last;
-        return new GateInfo(GateLog.ModeFrom(AgentContext.GateIniText(_ctx.Config)), last?.Mode, last?.Rule, last?.List);
+        return GateInfo.From(GateLog.ModeFrom(AgentContext.GateIniText(_ctx.Config)), _ctx.GateState.Last);
     }
 
     private Task Windows(HttpContext http)

@@ -198,8 +198,9 @@ caught by the conflict check before EDIABAS is called.
   or 4,096 bytes or more). The other three are what the loaded gate reported in the last `CHECK`
   line the telegram check read in its log: its mode, the `version` of its telegram list (an
   integer) and the first 12 hex digits of that list's SHA-256 (compare `telegramsSha256`); all
-  `null` until a request has gone through the gate since the agent started, or when that
-  `XGate32.dll` does not report them.
+  `null` until a request has gone through the gate since the agent started. When that
+  `XGate32.dll` does not report them (one from before 0.10.0), `loadedMode` is `"unreported"`
+  and the other two `null`.
 - `capabilities`: array of strings, the endpoint groups this build has:
   `"ediabas"`, `"capture"`, `"logs"`.
 - `ediabas.loaded`: boolean, whether `api32.dll` is loaded right now (see "Idle release").

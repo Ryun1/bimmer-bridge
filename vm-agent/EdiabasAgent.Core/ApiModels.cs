@@ -26,8 +26,18 @@ public sealed record EdiabasInfo(string DllPath, bool DllFound, bool Loaded, boo
 /// <summary>The telegram gate: <c>IniMode</c>, the mode <c>XGate.ini</c> beside api32.dll sets now (<c>log</c> or <c>enforce</c>);
 /// <c>LoadedMode</c>, <c>LoadedRule</c>, <c>LoadedList</c>: what the loaded XGate32.dll reported in the last <c>CHECK</c> line the
 /// telegram check read (its mode, telegram list version and the first 12 hex digits of the list's SHA-256), all null until a
-/// request went through the gate or when that DLL does not report them.</summary>
-public sealed record GateInfo(string IniMode, string? LoadedMode, int? LoadedRule, string? LoadedList);
+/// request went through the gate; when that DLL does not report them, <c>LoadedMode</c> is <see cref="Unreported"/> and the
+/// other two null.</summary>
+public sealed record GateInfo(string IniMode, string? LoadedMode, int? LoadedRule, string? LoadedList)
+{
+    /// <summary><c>LoadedMode</c> when the last <c>CHECK</c> line did not report a mode (a DLL from before 0.10.0).</summary>
+    public const string Unreported = "unreported";
+
+    /// <summary>/health's <c>gate</c> from <c>XGate.ini</c>'s mode and the last <c>CHECK</c> line read (null: no request
+    /// went through the gate since the agent started).</summary>
+    public static GateInfo From(string iniMode, GateLog.Check? last) =>
+        last is null ? new(iniMode, null, null, null) : new(iniMode, last.Mode ?? Unreported, last.Rule, last.List);
+}
 
 /// <summary>The telegram check: its <c>mode</c> (<c>enforce</c>, <c>report</c> or <c>off</c>) and its latch
 /// (null until a finding under enforce; then every EDIABAS request is refused until the agent restarts).</summary>

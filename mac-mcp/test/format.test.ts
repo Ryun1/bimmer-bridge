@@ -263,6 +263,13 @@ describe("formatHealth", () => {
       expect(t).not.toMatch(/^WARNING/m);
     });
 
+    it("a loaded gate that does not report its mode (a DLL from before 0.10.0)", () => {
+      const t = gated({ gate: { iniMode: "enforce", loadedMode: "unreported", loadedRule: null, loadedList: null } });
+      expect(t).toMatch(line("Telegram gate: XGate.ini Mode=enforce; last loaded: mode=unreported, rule unknown, list unknown."));
+      expect(t).toMatch(line(wrongDll("unreported", "unknown")));
+      expect(t).not.toMatch(/not loaded since/);
+    });
+
     it("XGate.ini at Mode=log", () => {
       expect(gated({ gate: { ...goodGate, iniMode: "log" } })).toMatch(line(INI_LOG));
     });

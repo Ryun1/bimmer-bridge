@@ -182,6 +182,17 @@ public class ApiModelsTests
             JsonDocument.Parse(ApiJson.Serialize(info)).RootElement.GetProperty("gate").GetRawText());
     }
 
+    /// <summary>No request through the gate yet (all null) is not the same as a gate whose
+    /// <c>CHECK</c> line did not report its mode (a DLL from before 0.10.0): that one is
+    /// <c>unreported</c>.</summary>
+    [Fact]
+    public void GateInfo_From_TheLastCheck()
+    {
+        Assert.Equal(new GateInfo("enforce", null, null, null), GateInfo.From("enforce", null));
+        Assert.Equal(new GateInfo("enforce", "unreported", null, null), GateInfo.From("enforce", new GateLog.Check(null, null, null)));
+        Assert.Equal(new GateInfo("log", "enforce", 2, "5582f713aa89"), GateInfo.From("log", new GateLog.Check("enforce", 2, "5582f713aa89")));
+    }
+
     [Fact]
     public void Windows_Shape()
     {
