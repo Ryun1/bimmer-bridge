@@ -8,12 +8,13 @@ const allowlist_json = @import("allowlist_json");
 pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
-    const list = allowlist_json.parse(arena.allocator(), @embedFile("telegrams_json")) catch |err| {
+    const json = @embedFile("telegrams_json");
+    const list = allowlist_json.parse(arena.allocator(), json) catch |err| {
         std.debug.print("policy/telegrams.json is not a valid version 2 telegram allow-list: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     var buf: [4096]u8 = undefined;
     var fw = std.Io.File.stdout().writer(init.io, &buf);
-    try allowlist_json.writeZig(&fw.interface, list);
+    try allowlist_json.writeZig(&fw.interface, list, json);
     try fw.interface.flush();
 }

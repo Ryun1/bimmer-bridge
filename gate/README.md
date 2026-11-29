@@ -111,8 +111,8 @@ expect the file to shrink, and read `.1` for the rest. Hex is uppercase without 
 no bytes, `(null)` a null pointer with a non-zero length, `+<n>` means `n` more bytes were not
 logged (data is capped at 256 bytes, `msgOut` data at 64).
 
-    2026-11-24 10:00:00.000 LOAD XGate32 pid=1234 mode=enforce ini=read rule=v1 inner=XStd32.dll
-    2026-11-24 10:00:00.001 CHECK compat=6 fwd=yes rc=1
+    2026-11-24 10:00:00.000 LOAD XGate32 pid=1234 mode=enforce ini=read rule=v2 list=5582f713aa89 inner=XStd32.dll
+    2026-11-24 10:00:00.001 CHECK compat=6 fwd=yes rc=1 mode=enforce rule=v2 list=5582f713aa89
     2026-11-24 10:00:00.002 STARTUP ini=C:\EDIABAS\BIN\EDIABAS.INI ifh=GATE:OBD as=STD:OBD fwd=yes rc=0
     2026-11-24 10:00:00.010 CALL fkt=27 ifhSetParameter wParam=0 ch=0 len=12 data=0F01… concept=none verdict=allow fwd=yes rc=0 newConcept=010F outLen=0 out=-
     2026-11-24 10:00:00.020 CALL fkt=29 ifhSendTelegram wParam=0 ch=0 len=5 data=8212F11A80 concept=010F verdict=allow fwd=yes rc=0 outLen=3 out=C2F112
@@ -123,8 +123,8 @@ logged (data is capped at 256 bytes, `msgOut` data at 64).
 
 | Line | When |
 |---|---|
-| `LOAD … mode= ini= rule=v1 inner=` | first call into the DLL; `inner=none: every call fails: <why>` if `XStd32.dll` did not load |
-| `CHECK compat=<n> fwd= rc=` | `dllCheckIFH`; `layout=unsupported` outside 5–6 |
+| `LOAD … mode= ini= rule=v<n> list=<hash> inner=` | first call into the DLL; `inner=none: every call fails: <why>` if `XStd32.dll` did not load |
+| `CHECK compat=<n> fwd=<yes\|no> rc=<n> mode=<enforce\|log> rule=v<n> list=<hash>` | `dllCheckIFH`, before every request; then `(XStd32.dll not loaded)` with `fwd=no`, and `layout=unsupported …` outside 5–6. `list=` is the first 12 lower-case hex digits of the SHA-256 of the `policy/telegrams.json` the DLL was built from (as `shasum -a 256` prints it) |
 | `STARTUP ini= ifh= as= fwd= rc=` | `dllStartupIFH`, with the name forwarded (`as=`) |
 | `CALL fkt=<n> <name> wParam= ch= len= data= concept= verdict= [judged=] fwd= rc= [newConcept=] [outLen= out=]` | every `dllCallIFH`, after it returns; `layout=unknown` replaces `ch`…`concept` when the layout is not known |
 | `REFUSED <reason> fkt=<n> frame=<hex>` then `LATCHED` | a refusal in enforce mode (written before that call's `CALL` line) |
@@ -138,11 +138,11 @@ Zig 0.16.0.
 
     cd gate
     zig build test        # the tests, natively (macOS is fine)
-    zig build             # zig-out/bin/XGate32.dll (x86-windows-gnu, ReleaseSafe), then checks its exports
+    zig build             # the tests, then zig-out/bin/XGate32.dll (x86-windows-gnu, ReleaseSafe), then checks its exports
 
-`zig build` (and `zig build check-exports` alone) parses the built DLL's PE export table and
-fails unless it is an i386 DLL exporting all seven entry points under both names, each pair at
-the same address: `_dllCallIFH@8`/`dllCallIFH`, `_dllCheckIFH@4`/`dllCheckIFH`,
+`zig build` installs no DLL unless the tests pass. It (and `zig build check-exports` alone)
+parses the built DLL's PE export table and fails unless it is an i386 DLL exporting all seven
+entry points under both names, each pair at the same address: `_dllCallIFH@8`/`dllCallIFH`, `_dllCheckIFH@4`/`dllCheckIFH`,
 `_dllExitIFH@0`/`dllExitIFH`, `_dllLockIFH@0`/`dllLockIFH`, `_dllShutdownIFH@0`/`dllShutdownIFH`,
 `_dllStartupIFH@8`/`dllStartupIFH`, `_dllUnlockIFH@0`/`dllUnlockIFH` (all `__stdcall`). The
 table also lists Zig's own `_DllMainCRTStartup@12` and TLS symbols (`_tls_index`, …), which

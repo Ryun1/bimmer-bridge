@@ -199,6 +199,23 @@ test "startup forwards the rewritten name and logs both arguments" {
     try testing.expect(h.lines.has("STARTUP ini=(null) ifh=(null) as=(null) fwd=yes"));
 }
 
+test "CHECK reports mode, rule and list" {
+    var want: [128]u8 = undefined;
+    inline for (.{ gate.Mode.enforce, gate.Mode.log }) |mode| {
+        var h: Harness = .{};
+        h.init(mode);
+        try testing.expect(h.lines.has(try std.fmt.bufPrint(&want, " mode={s} rule=v2 list=", .{@tagName(mode)})));
+        try testing.expect(h.lines.has(try std.fmt.bufPrint(&want, "CHECK compat=6 fwd=yes rc=1 mode={s} rule=v2 list={s}", .{ @tagName(mode), policy.sha256_12 })));
+    }
+    // Without XStd32.dll, and with a layout outside 5-6: the same fields, then the suffixes.
+    var lines: Lines = .{};
+    var g = Gate.init(.enforce, null, lines.log());
+    _ = g.checkIfh(7);
+    try testing.expect(lines.has(try std.fmt.bufPrint(&want, "CHECK compat=7 fwd=no rc=-1 mode=enforce rule=v2 list={s} (XStd32.dll not loaded) layout=unsupported", .{policy.sha256_12})));
+    try testing.expectEqual(@as(usize, 12), policy.sha256_12.len);
+    for (policy.sha256_12) |c| try testing.expect(std.ascii.isDigit(c) or (c >= 'a' and c <= 'f'));
+}
+
 test "a read telegram is forwarded; a write is refused and latches" {
     var h: Harness = .{};
     h.init(.enforce);

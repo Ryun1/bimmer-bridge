@@ -345,10 +345,21 @@ pub const Gate = struct {
         if (self.inner) |inner| {
             rc = inner.vtable.check(inner.ctx, compat);
             w.print(" fwd=yes rc={d}", .{rc}) catch {};
-        } else w.print(" fwd=no rc={d} (XStd32.dll not loaded)", .{rc}) catch {};
+            self.writeIdentity(w);
+        } else {
+            w.print(" fwd=no rc={d}", .{rc}) catch {};
+            self.writeIdentity(w);
+            w.writeAll(" (XStd32.dll not loaded)") catch {};
+        }
         if (compat < min_compat or compat > max_compat) w.writeAll(" layout=unsupported (every call will be refused)") catch {};
         self.log.line(lb.text());
         return rc;
+    }
+
+    /// What this DLL is, on every CHECK line: its mode, its rule version and the hash of its
+    /// compiled-in allow-list (the agent compares them with its own).
+    fn writeIdentity(self: *const Gate, w: *std.Io.Writer) void {
+        w.print(" mode={s} rule=v{d} list={s}", .{ @tagName(self.mode), policy.version, policy.sha256_12 }) catch {};
     }
 
     pub fn call(self: *Gate, in: ?*Message, out: ?*Message) i16 {

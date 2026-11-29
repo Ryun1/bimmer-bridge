@@ -1,4 +1,4 @@
-//! zig build             XGate32.dll (x86-windows-gnu) in zig-out/bin, then check its exports
+//! zig build             the tests, XGate32.dll (x86-windows-gnu) in zig-out/bin, then check its exports
 //! zig build test        the tests, natively (rule cases, gate, ini, allow-list parser)
 //! zig build check-exports   only the export-table check
 //!
@@ -77,6 +77,8 @@ pub fn build(b: *std.Build) void {
     tests.has_side_effects = true;
     const test_step = b.step("test", "Run the tests natively");
     test_step.dependOn(&tests.step);
+    // No DLL is installed whose tests (and so its telegram cases) fail.
+    install_dll.step.dependOn(&tests.step);
 
     // The DLL must also compile with the tests (it is not run).
     test_step.dependOn(&dll.step);

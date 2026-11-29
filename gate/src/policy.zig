@@ -7,6 +7,8 @@ pub const rule = @import("rule.zig");
 const g = @import("allowlist");
 
 pub const version = g.version;
+/// The first 12 lower-case hex digits of the SHA-256 of policy/telegrams.json as built in.
+pub const sha256_12: []const u8 = g.sha256_12;
 
 const exact = blk: {
     var out: [g.exact.len]rule.Exact = undefined;
