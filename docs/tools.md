@@ -58,6 +58,7 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
   (KWP2000), so the view says so; `raw: true` shows every field. A result with no `F_ANZ` field
   prints the generic view.
 - **`IDENT_FUNKTIONAL` (whole-car module list):** `ediabas_job` on `E60` prints `N modules answered, M did not.` and one line per module (address, SGBD, group, name, BMW number, date); `raw: true` shows every field.
+- **Battery jobs (`STATUS_SYSTEMCHECK_PM_INFO_1`, `STATUS_SYSTEMCHECK_PM_INFO_2`, `STATUS_IBS_MESSWERTE` on `N62_TUE`):** `ediabas_job` and `ediabas_jobs` print sections: `Battery:`, the five-day history, battery replacements (miles first), mileage history, charge balance, hours in charge bands, minutes in temperature bands, the closed-circuit current over the last 32 cycles (decoded with the SGBD's `STAT_RUHESTROM` table, earlier cycles grouped, the raw sequence shown), `Battery sensor:` and `Sensor error counters:` (non-zero ones by name, the zero ones counted). Every other field goes on an `other:` line. The names come from the SGBD file; no car result has been seen yet. A job status other than `OKAY` prints the generic view; `raw: true` shows every field.
 - A job status matching `ERROR_ECU_*NOT_SUPPORTED*` is followed by a note that the module refused the job (a negative response; not a bridge, cable or policy fault).
 - **Distances are miles first**, km in brackets: `100,000 mi (160,935 km)`. Miles are rounded down.
 - <a id="ediabas_vehicle_status"></a>`ediabas_vehicle_status` sends one `/ediabas/jobs` batch, in this

@@ -59,7 +59,16 @@ On the E61, in this order (2026-11-23):
    `ediabas_read_faults` with `details: true` on `N62_TUE`. The detail should hold the minutes the
    closed-circuit current spent at 80-200 mA, 200-1000 mA and over 1000 mA, and the operating
    time (values from `docs/sgbd/N62_TUE.md`, not yet run at the car; `F_CODE` is sent as 11757).
-6. If the history names PGS (0x27): `PGS_65_2` `FS_LESEN_DETAIL` for its fault, `IS_LESEN`,
+6. Battery history from the engine module: `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1`,
+   `STATUS_SYSTEMCHECK_PM_INFO_2` and `STATUS_IBS_MESSWERTE` in one `ediabas_jobs` batch. The result
+   comes as sections: battery capacity, health and charge with a five-day history; the mileage of
+   the last five battery replacements; mileage history; charge balance; time in charge and
+   temperature bands; the closed-circuit current of the last 32 sleep cycles, decoded with the
+   SGBD's `STAT_RUHESTROM` table and grouped; the battery sensor's temperature, voltage and
+   current; sensor error counters. Result names are from the SGBD file (`docs/sgbd/N62_TUE.md`),
+   not yet run at the car: any field the view does not place appears on its `other:` line, and
+   `raw: true` shows everything. What the closed-circuit values mean for the drain is the user's call.
+7. If the history names PGS (0x27): `PGS_65_2` `FS_LESEN_DETAIL` for its fault, `IS_LESEN`,
    `STATUS_PGS_WUP` and `STATUS_TAGE_WUP` for each door handle. Described at the desk
    (2026-11-23), not yet run: see "Desk, 2026-11-23" in `../job-cookbook.md`.
 
