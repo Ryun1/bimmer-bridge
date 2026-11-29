@@ -370,6 +370,23 @@ export function describeAgentError(code: string, message: string | undefined, de
       const what = ecu && job ? `${cleanText(ecu, 80)} has no job ${cleanText(job, 80)}.` : "The SGBD has no such job.";
       return `${what} Use ediabas_describe on that ECU to see its jobs; never guess names.`;
     }
+    case "table_not_found": {
+      const ecu = detailString(details, "ecu");
+      const table = detailString(details, "job");
+      const what = ecu && table ? `${cleanText(ecu, 80)} has no table ${cleanText(table, 80)}.` : "The SGBD has no such table.";
+      return `${what} ediabas_describe with fromFile lists the file's tables; never guess names.`;
+    }
+    case "sgbd_unreadable": {
+      const ecu = detailString(details, "ecu");
+      const reason = detailString(details, "reason");
+      if (reason === "group_file") {
+        return (
+          `${ecu ? cleanText(ecu, 80) : "That name"} is a group file: the car decides which SGBD it stands for, so it cannot be read from the file. ` +
+          "Describe the SGBD itself (ediabas_list_ecus, or the SGBD column of E60 IDENT_FUNKTIONAL). Nothing was sent."
+        );
+      }
+      return `The agent could not read ${ecu ? `${cleanText(ecu, 80)}'s` : "the"} SGBD file${reason ? ` (${cleanText(reason, 200)})` : ""}. Nothing was sent. Tell the user; do not retry.`;
+    }
     case "ediabas_error": {
       const n = detailNumber(details, "errorCode");
       const text = detailString(details, "errorText");

@@ -185,6 +185,32 @@ export const DescribeJobSchema = z.object({
 });
 export type DescribeJob = z.infer<typeof DescribeJobSchema>;
 
+/** `/ediabas/describe-file`: the same answers read from the SGBD file itself (agent 0.8.0+). */
+const FileSource = { file: z.string(), source: z.literal("file") };
+
+export const DescribeFileListSchema = DescribeListSchema.extend({
+  ...FileSource,
+  info: z.record(z.string(), z.string()),
+  tables: z.array(z.string()),
+});
+export type DescribeFileList = z.infer<typeof DescribeFileListSchema>;
+
+export const DescribeFileJobSchema = DescribeJobSchema.extend(FileSource);
+export type DescribeFileJob = z.infer<typeof DescribeFileJobSchema>;
+
+export const FileTableSchema = z.object({
+  ecu: z.string(),
+  ...FileSource,
+  table: z.string(),
+  columns: z.array(z.string()),
+  rowCount: z.number().int(),
+  matched: z.number().int(),
+  rows: z.array(z.array(z.string())),
+  truncated: z.boolean(),
+  durationMs: z.number().nullable().optional(),
+});
+export type FileTable = z.infer<typeof FileTableSchema>;
+
 export const LogListSchema = z.object({
   roots: z.array(z.object({ index: z.number().int(), path: z.string(), exists: z.boolean() })),
   files: z.array(
@@ -446,6 +472,19 @@ export class AgentClient {
 
   describeJob(q: { ecu: string; job: string }): Promise<DescribeJob> {
     return this.json({ method: "GET", path: "/ediabas/describe", query: q, ediabas: true, runsJob: true }, DescribeJobSchema);
+  }
+
+  /** The SGBD file read by the agent itself: EDIABAS is not loaded and nothing is sent. */
+  describeFileJobs(q: { ecu: string; filter?: string | undefined }): Promise<DescribeFileList> {
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: q, ediabas: true }, DescribeFileListSchema);
+  }
+
+  describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: q, ediabas: true }, DescribeFileJobSchema);
+  }
+
+  describeFileTable(q: { ecu: string; table: string; filter?: string | undefined }): Promise<FileTable> {
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: q, ediabas: true }, FileTableSchema);
   }
 
   runJob(body: {
@@ -764,6 +803,6 @@ export class AgentClient {
     // The agent knows nothing at this path: it is an older build than this server.
     if (status === 404 && info?.code === "not_found") return agentOutdated(spec.path);
     const redact = (s: string | undefined) => (s && token ? s.split(token).join("[redacted]") : s);
-    return agentError(status, redact(info?.code), redact(info?.message), info?.details, spec.path !== "/ediabas/describe");
+    return agentError(status, redact(info?.code), redact(info?.message), info?.details, !spec.path.startsWith("/ediabas/describe"));
   }
 }

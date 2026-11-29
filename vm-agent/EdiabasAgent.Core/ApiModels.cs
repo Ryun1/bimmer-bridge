@@ -78,6 +78,8 @@ public static class ApiErrors
     public const string JobNeedsReview = "job_needs_review";
     public const string EcuNotFound = "ecu_not_found";
     public const string JobNotFound = "job_not_found";
+    public const string TableNotFound = "table_not_found";
+    public const string SgbdUnreadable = "sgbd_unreadable";
     public const string CableInUse = "cable_in_use";
     public const string EdiabasError = "ediabas_error";
     public const string CableNotFound = "cable_not_found";
@@ -104,7 +106,8 @@ public static class ApiErrors
         BadRequest => 400,
         Unauthorized => 401,
         Forbidden or JobNotAllowed or JobNeedsReview or PathNotAllowed or TelegramNotAllowed => 403,
-        NotFound or EcuNotFound or JobNotFound or FileNotFound or WindowNotFound => 404,
+        NotFound or EcuNotFound or JobNotFound or TableNotFound or FileNotFound or WindowNotFound => 404,
+        SgbdUnreadable => 422,
         MethodNotAllowed => 405,
         CableInUse or WindowMinimized => 409,
         EdiabasError or CableNotFound => 502,
