@@ -243,16 +243,25 @@ job boundary, and Ryan can run the commands directly if Claude's link drops.
 - [x] `mac-mcp` built; `ediabasd` Release built. `trip.sh` runs each step under `caffeinate -i`;
       the Mac stays on power.
 - [x] `~/m2/trip.sh` written; its `check` step passes. Ryan still has to read it through.
+- [x] The VM side through the gate (plan amendment 10): session C's 22 reads ran at the desk
+      on 2026-11-29, through the bridge's MCP tools (not `car-compare.ts`; session B's
+      `NVE_65 IDENT` was not in the run), with `GATE:OBD`, `XGate.ini` `Mode=enforce` and the
+      agent's check `enforce`, cable in the VM and no car. Nothing was refused or latched (main's
+      `gate/README.md`, "Desk dry run"). `trip.sh check-ini` passes.
 
 `~/m2/trip.sh <step>` runs the steps one at a time, in this order:
 `check`, `vm-b`, `trace-b`, `vm-c`, `vm-idle`, `free`, `nat-b1`, `nat-b16`, `nat-c`, then, with
-the ignition off, `trace-bc` and `restore-ini`. Each step appends to `~/m2/trip.log` and refuses
+the ignition off, `trace-bc` and `check-ini`. Each step appends to `~/m2/trip.log` and refuses
 to run if its output already exists. Two changes from the plan:
 - `trace-b` copies `IFH.trc` to `~/m2/b-ifh.trc` straight after the VM's B. `TraceSize` is 1024
   and loading `NVE_65` alone traced 47 KB in M0, so C's functional jobs could wrap the trace
   and lose B's telegrams before the copy after the trip.
 - `vm-idle` (`~/m2/vm-idle.mjs`) polls the agent's `/health` until EDIABAS is released, so
   amendment 5's wait does not depend on Claude's link.
+- `check-ini` (2026-11-29) replaces `restore-ini`: it only checks that `EDIABAS.INI` still has
+  `IfhTrace = 3` and is the 2026-11-24 trace-on file, because the agent's telegram check
+  refuses everything below 3 (plan amendment 9). The same day `nat-b1` and `nat-c` were fixed
+  to call the script's `cc` (they called `cmp`, which would have failed at the car).
 
 ### Steps (Ryan's go)
 
@@ -275,7 +284,8 @@ to run if its output already exists. Two changes from the plan:
 ### Afterwards (ignition off)
 
 - [ ] Copy `C:\EDIABAS\TRACE\ifh.trc` to `~/m2/bc-ifh.trc` over the dev shell.
-- [ ] Restore `EDIABAS.INI` from the backup and check its SHA-256 against the backup's.
+- [ ] `~/m2/trip.sh check-ini`: `IfhTrace` still 3, `EDIABAS.INI` unchanged. Do not restore the
+      backup: the VM bridge refuses every request with `IfhTrace` below 3 (plan amendment 9).
 - [ ] Unplug the cable from the car, then take the charger off.
 
 ### Compare (desk)
@@ -298,7 +308,8 @@ to run if its output already exists. Two changes from the plan:
 |---|---|
 | Date, charger voltage, ignition-on time | |
 | Completed: all, or the last job on each side | |
-| `EDIABAS.INI` restored, SHA-256 matches | |
+| `EDIABAS.INI` checked (`check-ini`): `IfhTrace` 3, SHA-256 unchanged | |
+| `XGate.log` for the trip: any `REFUSED`, `LATCHED` or new `fkt=` | |
 
 ### Results: session B
 

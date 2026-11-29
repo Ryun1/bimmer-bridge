@@ -138,6 +138,25 @@ about 18 minutes), and main has since released 0.7.0. Sources: main's
    **Task 7b found (2026-11-24):** 264 refusals on the 43 modules (m2-results section 2), so
    the gate's cost is larger than M1 showed, not smaller.
 
+## Amendments after the telegram gate (2026-11-29)
+
+Main now has the agent's telegram check (`telegramCheck` `enforce` by default) and
+`XGate32.dll` (#21), and this branch has them through #22. What changes for trip BC:
+
+9. **`IfhTrace = 3` stays.** The agent's check reads `IFH.trc` and refuses every EDIABAS
+   request while `IfhTrace` is below 3 (main's `docs/install.md` step 3a). Restoring the
+   2026-11-24 backup (`EDIABAS.INI.m2backup`, `IfhTrace = 0`) after the trip would shut the VM
+   bridge. Task 8 step 5 now checks the INI instead (`~/m2/trip.sh check-ini`, read-only:
+   `IfhTrace` at least 3, and SHA-256 `1F41E552…535E84E3`, the trace-on file). The backup stays
+   in the VM, unused.
+10. **The VM side runs through the gate.** The VM agent opens `GATE:OBD` with `requireGate`, and
+    `XGate.ini` is `Mode=enforce`. Session C's 22 reads ran that way at the desk on
+    2026-11-29, through the bridge's MCP tools rather than `car-compare.ts` (cable in the VM,
+    no car): nothing refused or latched (main's `gate/README.md`, "Desk dry run"). Session B's
+    `NVE_65 IDENT` was not in that run. A refusal at the car latches the agent until Windows in the VM restarts:
+    ignition off, no retry, and the VM side of the trip ends there.
+11. **The policy is version 5** (#20, merged here by #22), not 4 as amendment 7 says.
+
 ## Global Constraints
 
 - GPL-3.0-only. Our own engine; OpenDS2 and bimmerscope are references only. Read-only, always.
@@ -503,7 +522,9 @@ Amendment 3. Desk only, empty replay, nothing opened.
 
 - [ ] **Step 1: Before the trip.** Tasks 5b, 6 and 7b done. In the VM, with Ryan's OK for this
   change: back up `C:\EDIABAS\Bin\EDIABAS.INI`, note the backup's SHA-256, and set `IfhTrace = 3`
-  (as M0 section 4). Three `ediabasd` configs: `~/m2/ediabasd-1.json` and `~/m2/ediabasd-16.json`
+  (as M0 section 4; done 2026-11-24, and permanent since the telegram check, amendment 9).
+  `~/m2/trip.sh check` and `check-ini` pass; `vm_health` shows `GATE:OBD`, check `enforce`, no
+  latch (amendment 10). Three `ediabasd` configs: `~/m2/ediabasd-1.json` and `~/m2/ediabasd-16.json`
   (`ecuPath`, `recordDir` `~/m2/b/`, `latencyMs` 1 and 16), and `~/m2/ediabasd-c.json`
   (`recordDir` `~/m2/c/`, latency 1). `mac-mcp` and the Release `ediabasd` built; the Mac on
   power with `caffeinate -i`; a charger on the car and its voltage noted.
@@ -519,8 +540,9 @@ Amendment 3. Desk only, empty replay, nothing opened.
   `node dev/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs dev/m2/session-c.json --out ~/m2/c-native.jsonl`.
   **Ignition off.** Note the total ignition-on time.
 - [ ] **Step 5: Afterwards** (ignition off): copy `C:\EDIABAS\TRACE\ifh.trc` to `~/m2/bc-ifh.trc`
-  over the dev shell. Restore `EDIABAS.INI` from the backup and check its SHA-256 against the
-  backup's. Unplug the cable from the car, then take the charger off.
+  over the dev shell. Check `EDIABAS.INI` with `~/m2/trip.sh check-ini` and leave `IfhTrace`
+  at 3; do not restore the backup (amendment 9). Unplug the cable from the car, then take the
+  charger off.
 - [ ] **Step 6:** If the 10 minutes ran out, note the last job each side completed. Run the rest
   on another trip with the same steps. No commit (the outputs stay in `~/m2/`).
 
