@@ -93,7 +93,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Not supported on this CAS:** `STATUS_WAKEUP_HISTORY`, `STATUS_KLEMMENVERHINDERER`, `STATUS_KL15_ABSCHALTUNG` each answered `ERROR_ECU_SUBFUNCTION_NOT_SUPPORTED__INVALID_FORMAT` (a negative response from the module, not a bridge fault). Their owner approvals were removed from the VM's `reviewedJobs` on 2026-11-23, and so was the `MPM_60` approval (`MPM_60` did not answer: `IFH-0009`, both items). The three flagged jobs are refused with `job_needs_review` again; `STATUS_WUP` and `MPM_60` `STATUS_AD_WERTE_LESEN` match no screen term under version 4 and run without an approval.
 
 ### `NVE_65` `STATUS_BORDNETZSPANNUNG`, `FS_LESEN`, `IS_LESEN`
-- **`STATUS_BORDNETZSPANNUNG`:** `STAT_BORDNETZSPANNUNG_WERT` 12 with `_EINH` `Volt`: an integer, whole volts only. 581 ms (recording `0022`). At the car on 2026-11-29 it read in 0.1 V steps and tracked the car's voltage (see "At the car, 2026-11-29").
+- **`STATUS_BORDNETZSPANNUNG`:** `STAT_BORDNETZSPANNUNG_WERT` 12 with `_EINH` `Volt` on 2026-11-23, 581 ms (recording `0022`). At the car on 2026-11-29 it read 12.4: 0.1 V steps and tracked the car's voltage (see "At the car, 2026-11-29").
 - **`FS_LESEN`:** one set with `F_VERSION` 2 and no `F_ORT_NR`: fault memory empty (404 ms in `0014`, 80 ms in `0020`).
 - **`IS_LESEN`:** the same shape: info memory empty (24 ms, `0014`).
 - **Confirmed:** 2026-11-23, `dev/fixtures/nve-faults`.

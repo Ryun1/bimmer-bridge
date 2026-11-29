@@ -107,11 +107,12 @@ What the runnable ones return, by result name (types and comments as declared):
 - **`STATUS_SYSTEMCHECK_PM_INFO_1`: last registrations, mileage, charge balance and the
   closed-circuit current history.** `STAT_BATTERIETAUSCH_LETZTER_WERT` (the mileage at the
   last battery replacement, 0–655350 km), and `_ZWEITLETZTER`, `_DRITTLETZTER`, `_VIERTLETZTER`,
-  `_FUENFTLETZTER` (the four before). Not every slot behaves like a stored registration: at
-  the car on 2026-11-29, `_FUENFTLETZTER` read 3,770 km (raw `0179`) at 15:17 and 3,780 km
-  (`017A`) at 15:52, with the engine run in between and no registration. The bridge prints the
-  SGBD's names as they are; treat that slot as unexplained until a second reading says what it
-  counts. `STAT_KM_STAND_AKTUELL_WERT` and `_VOR_1_TAG` …
+  `_FUENFTLETZTER` (named as the four before, but not a registration). At the car on
+  2026-11-29 the five read raw `4E90 4E12 4E11 4C6F 0179` (×10 km); the last went to `017A` 35 min
+  later with no registration, and after a registration the five read `4FEF 4E90 4E12 4E11 0000`:
+  the new mileage pushed in front, `4C6F` dropped, the fifth went to 0. So the DME keeps four
+  registrations, and the fifth counts up and resets at one (what it counts is not known); the
+  battery view shows it apart (0.9.1). `STAT_KM_STAND_AKTUELL_WERT` and `_VOR_1_TAG` …
   `_VOR_5_TAG` (mileage now and on each of the last five days).
   `STAT_BATTERIELADUNG_BILANZ_WERT` (charge minus discharge, Ah), `_GESAMT` (total charge),
   `STAT_BATTERIEENTLADUNG_GESAMT_WERT` (total discharge), and

@@ -383,7 +383,7 @@ or wherever the exe is installed). Expected: PASS, including "link to a device i
    them now.
 5. `vm_screenshot` of INPA while it loads a script. Expected: a readable image.
 6. `ediabas_describe` on `E60` shows `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` as allowed
-   (refused since 0.9.1).
+   (before 0.9.1; since 0.9.1 both show as refused).
 7. Re-record the skill references' job verdicts under policy version 4
    (`dev/record-server.ts`, see [docs/development.md](development.md)).
 
