@@ -54,11 +54,12 @@ internal sealed class AgentContext : IDisposable
             HandlerWait(config.MaxJobTimeoutSeconds));
     }
 
-    /// <summary><c>XGate.ini</c> beside api32.dll as the gate would read it now, when EDIABAS is
-    /// opened through the gate (a <c>GATE:</c> interface); null when it is not, or when the file is
-    /// missing, 4,096 bytes or more, or cannot be read (the gate then uses its defaults: enforce,
+    /// <summary>The bytes of <c>XGate.ini</c> beside api32.dll as the gate would read them now, when
+    /// EDIABAS is opened through the gate (a <c>GATE:</c> interface): undecoded, as the gate reads
+    /// them (<see cref="GateLog.ModeFrom"/>). Null when it is not, or when the file is missing,
+    /// 4,096 bytes or more, or cannot be read (the gate then uses its defaults: enforce,
     /// <see cref="GateLog.DefaultPath"/>).</summary>
-    internal static string? GateIniText(AgentConfig config)
+    internal static byte[]? GateIniText(AgentConfig config)
     {
         if (!config.UsesGate)
         {
@@ -70,7 +71,7 @@ internal sealed class AgentContext : IDisposable
             var ini = GateLog.IniBesideDll(config.EdiabasDll);
             if (File.Exists(ini) && new FileInfo(ini).Length < 4096)
             {
-                return File.ReadAllText(ini);
+                return File.ReadAllBytes(ini);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

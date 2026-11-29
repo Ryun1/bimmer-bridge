@@ -22,12 +22,13 @@ public static class GateLog
         return cut < 0 ? IniName : dllPath[..(cut + 1)] + IniName;
     }
 
-    /// <summary>The log path the gate uses for this <c>XGate.ini</c> text (null: no file): the
-    /// last <c>LogPath</c> wins, an empty value means the default.</summary>
-    public static string LogPathFrom(string? iniText)
+    /// <summary>The log path the gate uses for this <c>XGate.ini</c> (its bytes; null: no file):
+    /// the last <c>LogPath</c> wins, an empty value means the default. A path is returned one
+    /// char per byte, as the gate has it.</summary>
+    public static string LogPathFrom(byte[]? ini)
     {
         string? path = null;
-        foreach (var (key, value) in IniEntries(iniText))
+        foreach (var (key, value) in IniEntries(ini))
         {
             if (AsciiEquals(key, "LogPath"))
             {
@@ -41,16 +42,16 @@ public static class GateLog
     /// <summary>The gate log the telegram check reads: null when EDIABAS is not opened through
     /// the gate (<paramref name="usesGate"/> false: there is no gate log to check, and a path
     /// would make every job a <c>gate_not_seen</c> finding), else <see cref="LogPathFrom"/>'s.</summary>
-    public static string? LogPathFor(bool usesGate, string? iniText) => usesGate ? LogPathFrom(iniText) : null;
+    public static string? LogPathFor(bool usesGate, byte[]? ini) => usesGate ? LogPathFrom(ini) : null;
 
-    /// <summary>The mode the gate runs in for this <c>XGate.ini</c> text (null: no file):
+    /// <summary>The mode the gate runs in for this <c>XGate.ini</c> (its bytes; null: no file):
     /// <c>log</c> only when there is at least one <c>Mode</c> line and every one says <c>log</c>
     /// (any case); else <c>enforce</c>.</summary>
-    public static string ModeFrom(string? iniText)
+    public static string ModeFrom(byte[]? ini)
     {
         var sawMode = false;
         var allLog = true;
-        foreach (var (key, value) in IniEntries(iniText))
+        foreach (var (key, value) in IniEntries(ini))
         {
             if (AsciiEquals(key, "Mode"))
             {
@@ -62,25 +63,33 @@ public static class GateLog
         return sawMode && allLog ? "log" : "enforce";
     }
 
-    /// <summary>The <c>key=value</c> lines of an <c>XGate.ini</c> text, read as the gate reads
-    /// them (<c>gate/src/ini.zig</c>): a byte order mark skipped, <c>;</c>, <c>#</c> and
-    /// <c>[</c> lines and lines without <c>=</c> skipped, spaces and tabs around keys and values
+    /// <summary>The UTF-8 byte order mark, one char per byte.</summary>
+    private const string Utf8Bom = "\u00EF\u00BB\u00BF";
+
+    /// <summary>The <c>key=value</c> lines of an <c>XGate.ini</c>, read from its bytes exactly as
+    /// the gate reads them (<c>gate/src/ini.zig</c>): no decoding (one char per byte), lines split
+    /// on <c>\n</c> only, space, tab and <c>\r</c> trimmed, on the first line one UTF-8 byte order
+    /// mark (<c>EF BB BF</c>) removed and the line trimmed again; <c>;</c>, <c>#</c> and <c>[</c>
+    /// lines and lines without <c>=</c> skipped, spaces and tabs around keys and values
     /// trimmed.</summary>
-    private static IEnumerable<(string Key, string Value)> IniEntries(string? iniText)
+    private static IEnumerable<(string Key, string Value)> IniEntries(byte[]? ini)
     {
-        if (iniText is null)
+        if (ini is null)
         {
             yield break;
         }
 
         var first = true;
-        foreach (var raw in iniText.Split('\n'))
+        foreach (var raw in System.Text.Encoding.Latin1.GetString(ini).Split('\n'))
         {
             var line = raw.Trim(' ', '\t', '\r');
             if (first)
             {
                 first = false;
-                line = line.TrimStart('\uFEFF').Trim(' ', '\t', '\r');
+                if (line.StartsWith(Utf8Bom, StringComparison.Ordinal))
+                {
+                    line = line[Utf8Bom.Length..].Trim(' ', '\t', '\r');
+                }
             }
 
             if (line.Length == 0 || line[0] is ';' or '#' or '[')

@@ -622,7 +622,7 @@ public class TelegramCheckTests
     public void WithoutTheGate_AJobPasses_AndDoesNotLatch()
     {
         _files.Write(GateLogFile, "");
-        var r = Run(Service(ediabasInterface: null, gateLog: GateLog.LogPathFor(usesGate: false, "Mode=enforce\r\n")));
+        var r = Run(Service(ediabasInterface: null, gateLog: GateLog.LogPathFor(usesGate: false, "Mode=enforce\r\n"u8.ToArray())));
         Assert.True(r.Ok, r.Failure?.Error.Message);
         Assert.Null(_latch.Info);
     }

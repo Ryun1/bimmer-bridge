@@ -1,5 +1,5 @@
 {
- "comment": "Shared fixture: XGate.ini texts and the mode and log path the gate reads from each (gate/src/ini.zig). The agent's GateLog reads the same texts, so requireGate and the gate's log check never disagree with the gate on Mode or LogPath. text null: no file (missing, unreadable, or 4,096 bytes or more); logPath null: the gate's default, C:\\EDIABAS\\TRACE\\XGate.log.",
+ "comment": "Shared fixture: XGate.ini files and the mode and log path the gate reads from each (gate/src/ini.zig). The agent's GateLog reads the same bytes, so requireGate and the gate's log check never disagree with the gate on Mode or LogPath. A case gives its bytes as text (its UTF-8 bytes) or hex (space-separated bytes). text null: no file (missing, unreadable, or 4,096 bytes or more); logPath null: the gate's default, C:\\EDIABAS\\TRACE\\XGate.log.",
  "cases": [
   { "name": "no file", "text": null, "mode": "enforce", "logPath": null },
   { "name": "empty file", "text": "", "mode": "enforce", "logPath": null },
@@ -17,6 +17,14 @@
   { "name": "sections are ignored; a line without = is skipped", "text": "[a]\nMode=log\n[b]\nMode: enforce", "mode": "log", "logPath": null },
   { "name": "LogPath, spaces trimmed", "text": "LogPath = D:\\x\\g.log \r\n", "mode": "enforce", "logPath": "D:\\x\\g.log" },
   { "name": "an empty LogPath is the default", "text": "LogPath=", "mode": "enforce", "logPath": null },
-  { "name": "keys in any case, CRLF", "text": "MODE=Log\r\nLogPath=D:\\g.log\r\n", "mode": "log", "logPath": "D:\\g.log" }
+  { "name": "keys in any case, CRLF", "text": "MODE=Log\r\nLogPath=D:\\g.log\r\n", "mode": "log", "logPath": "D:\\g.log" },
+  { "name": "a UTF-16 byte order mark is not one to the gate: its line is skipped", "hex": "FF FE 0A 4D 6F 64 65 3D 4C 6F 67 0D 0A", "mode": "log", "logPath": null },
+  { "name": "a UTF-16 byte order mark, then Mode and LogPath", "hex": "FF FE 0A 4D 6F 64 65 3D 6C 6F 67 0A 4C 6F 67 50 61 74 68 3D 44 3A 5C 6F 74 68 65 72 2E 6C 6F 67 0A", "mode": "log", "logPath": "D:\\other.log" },
+  { "name": "only one UTF-8 byte order mark is removed: the first key is not Mode", "hex": "EF BB BF EF BB BF 4D 4F 44 45 3D 4C 4F 47 C2 A0 0A 20 4D 6F 64 65 3D 20 20 6C 6F 67 20 0D 0A", "mode": "log", "logPath": null },
+  { "name": "two UTF-8 byte order marks before Mode=log", "hex": "EF BB BF EF BB BF 4D 6F 64 65 3D 6C 6F 67 0D 0A", "mode": "enforce", "logPath": null },
+  { "name": "a vertical tab is not trimmed", "hex": "0B 4D 6F 64 65 3D 6C 6F 67", "mode": "enforce", "logPath": null },
+  { "name": "a no-break space after log is part of the value", "hex": "4D 6F 64 65 3D 6C 6F 67 C2 A0", "mode": "enforce", "logPath": null },
+  { "name": "U+0085 (C2 85) is not a line break", "hex": "4D 6F 64 65 3D 6C 6F 67 C2 85 4D 6F 64 65 3D 6C 6F 67", "mode": "enforce", "logPath": null },
+  { "name": "U+2028 (E2 80 A8) is not a line break", "hex": "4D 6F 64 65 3D 6C 6F 67 E2 80 A8 4D 6F 64 65 3D 6C 6F 67", "mode": "enforce", "logPath": null }
  ]
 }
