@@ -34,22 +34,24 @@ DLL. `zig build test` runs every case in
 
 | Functions | Decision |
 |---|---|
-| 29 ifhSendTelegram, 30 ifhSendTelegramFreq | `msgIn` data judged as a telegram, under the channel's concept |
-| 31 ifhRequTelegramFreq, 34 ifhRepeatLastMsg | allowed when `msgIn` len is 0, else judged as a telegram |
-| 28 ifhSetTelPreface | allowed only when `msgIn` is empty or all zero bytes (EDIABAS sets `00 00 00 00` before every job, `SETTELPARAMETER` in `IFH.trc`); a real preface would change the bytes on the wire after they were judged, so it is refused (`function`) |
-| 1–5, 8, 11–14, 20–24, 27, 32, 33, 35, 37, 40, 43, 46–49, 51 | allowed without inspection, logged |
-| 25, 26, 36, 38, 39, 41, 42, 44, 45, 50, 54, and every other number | refused (`function`); 54 IfhSetParameterRaw because it could set the protocol without the gate seeing the concept |
+| 29 ifhSendTelegram | `msgIn` data judged as a telegram, under the channel's concept |
+| 27 ifhSetParameter | forwarded only when its concept is `010F`, `010D` or `0110`, else refused with the rule's reason (`unknown_concept`, `ds2`, or `no_concept` for fewer than two data bytes) |
+| 28 ifhSetTelPreface | the answer-length setter (`SETTELPARAMETER` in `IFH.trc`, EdiabasLib's `CommAnswerLen`): allowed only when `msgIn` is empty or all zero bytes (EDIABAS sets `00 00 00 00` before every job); anything else is refused (`function`) |
+| 1–5, 8, 11–14, 20–24, 32, 33, 35, 37, 40, 48, 49 | allowed without inspection, logged |
+| 25, 26, 30, 31, 34, 36, 38, 39, 41–47, 50, 51, 54, and every other number | refused (`function`); 30, 31, 34, 43, 46, 47 and 51 because none has been seen in use; 54 IfhSetParameterRaw because it could set the protocol without the gate seeing the concept |
 
 The concept is taken from each forwarded `ifhSetParameter` (27): its first two data bytes,
-little-endian (fewer than two bytes → none). The channel's concept is cleared before the call is
-forwarded and set after it returns, so a call that never returns leaves none. It is kept **per
-`MESSAGE` channel** (a telegram on a channel whose concept was never set is `no_concept`; at
-most 16 channels are tracked, a 17th stays at none), but a telegram is judged by it only when
+little-endian, read before the call is forwarded (whatever the IFH leaves in the message). The
+channel's concept is cleared before the call is forwarded and set after it returns 0, so a call
+that never returns, or fails, leaves none. It is kept **per `MESSAGE` channel** (a telegram on a
+channel whose concept was never set is `no_concept`; at most 16 channels are tracked, and once a
+17th is used no channel has a concept until they are cleared), but a telegram is judged by it only when
 every channel with a concept has the same one; otherwise it is judged with none
 (`no_concept`), because whether `XStd32.dll` keeps one concept per channel or one in all is not
 known. Concepts are cleared by `ifhInit` (1), `ifhEnd` (8), `ifhConnect` (20), `ifhDisconnect`
-(21), `dllStartupIFH` and `dllShutdownIFH`; EDIABAS sets the concept before every job
-(`SETECUCOMM` in the desk trace), so this costs nothing.
+(21), `ifhOpenChannel` (48), `ifhCloseChannel` (49), `dllStartupIFH` and `dllShutdownIFH`;
+EDIABAS sets the concept before every job (`SETECUCOMM` in the desk trace; the desk logs show
+`1, 1, 20, 48, 27…29…, 49, 8` per job, one channel open at a time), so this costs nothing.
 
 Whether `XStd32.dll` keeps its old protocol when it rejects a new one is not known either (the
 return code is logged). The rule's step 7 makes a wrong guess between BMW-FAST and KWP2000\*
@@ -256,7 +258,7 @@ Everything the first version of this table listed was confirmed at the desk (202
 
 | Assumption | How the log confirms it |
 |---|---|
-| 30 ifhSendTelegramFreq, 31 and 34 carry either nothing or a telegram | their `len=` and `data=`; none has appeared yet |
+| 30, 31, 34, 43, 46, 47 and 51 are refused | a `REFUSED function` line for one of them at the car needs a decision |
 | 54 IfhSetParameterRaw is not used in a read session | no `fkt=54` lines (it is refused); none at the desk |
 | a session with modules answering uses no other function | at the car: no `REFUSED function` line; one needs a decision before the next session |
 | what `XStd32.dll` does with a concept switch after a module did not answer | the `rc=` on `fkt=27`: `rc=0` (2026-11-29) and `rc=4` (2026-11-25) have both been seen at the desk |
