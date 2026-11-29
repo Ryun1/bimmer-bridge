@@ -1,4 +1,4 @@
-# Safety Review Fixes (0.9.0) Implementation Plan
+# Safety Review Fixes (0.10.0) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -17,8 +17,9 @@
 - `gate/` stays MIT: write from the facts in the spec (function numbers, the `MESSAGE` layout, concept numbers). Copy no EdiabasLib code (GPL-3.0).
 - A policy or rule change without a case change is a bug: every rule change below lands with cases in `policy/telegram-cases.json`, which both the Zig and the C# suite run in full.
 - Fail closed: every new check refuses when it cannot decide (file unreadable, line missing, value unknown).
-- Version `0.9.0` in all five places `release.sh` compares: `VERSION`, `vm-agent/Directory.Build.props` `<Version>`, `mac-mcp/package.json`, and both version fields of `mac-mcp/package-lock.json`.
+- Version `0.10.0` in all five places `release.sh` compares: `VERSION`, `vm-agent/Directory.Build.props` `<Version>`, `mac-mcp/package.json`, and both version fields of `mac-mcp/package-lock.json`.
 - Work on a branch `fix/safety-review` in its own git worktree (another session may be using the main checkout).
+- The branch was cut from 0.8.0 and merged `main` at 0.9.1 on 2026-11-29 (after tasks 1–3). Line numbers in tasks 4–9 predate that merge: find each place by its content, and where 0.9.0 or 0.9.1 already made a change a task asks for (describe from the file in `at-the-car.md`, for one), check it and leave it.
 - Test commands: `cd gate && zig build test`; `dotnet test vm-agent/EdiabasAgent.Tests`; `npm --prefix mac-mcp test`; `npm --prefix mac-mcp run test:dev`; `npm --prefix mac-mcp run typecheck`.
 
 ## Review Focus
@@ -70,6 +71,8 @@ Change the existing `010C` case (`82 12 F1 1A 80`, "KWP2000 BMW uses BMW-FAST fr
 
 Then the desk corpus: for each of these, add an `"allowed": true` case if the file has none with the same concept and frame (note: `forwarded by the gate at the desk, 2026-11-25/29`). Under `010F`: `82 12 F1 1A 80`, `84 57 F1 18 02 FF FF`, `83 57 F1 22 20 00`, `83 00 F1 22 EF E0`, `82 60 F1 21 0D`, `83 40 F1 22 10 10`, `83 40 F1 22 3F 00`, `82 40 F1 21 5F`, `C2 EF F1 1A 80`, `C4 EF F1 18 02 FF FF`, `84 57 F1 30 91 01 01`. Under `010D`: `B8 12 F1 02 1A 80`, `B8 27 F1 02 1A 80`. Under `0110`: `82 12 F1 1A 80`.
 
+Then the car corpus (note: `forwarded by the gate at the car, 2026-11-29`; all `010F`): `84 12 F1 18 02 FF FF`, `84 27 F1 18 02 FF FF`, `84 00 F1 18 02 FF FF`, `84 60 F1 18 02 FF FF`, `84 21 F1 18 02 FF FF`, `84 64 F1 18 02 FF FF`; `83 12 F1 17 2E F4`, `83 12 F1 17 2D ED`, `83 27 F1 17 A0 B7`, `83 27 F1 17 A0 C7`, `83 27 F1 17 A0 97`, `83 00 F1 17 93 CC`, `83 00 F1 17 93 B2`, `83 60 F1 17 A3 C7`, `83 60 F1 17 A5 59`, `83 60 F1 17 A5 57`, `83 60 F1 17 93 17`, `83 21 F1 17 5D 14`, `83 64 F1 17 9E 3A`; `83 12 F1 22 40 22`, `83 12 F1 22 40 23`, `83 12 F1 22 40 2B`. (`82 12 F1 1A 80` and `84 57 F1 30 91 01 01` are already in the desk list.) The functional `C2 EF …` / `C4 EF …` cases stay, but since 0.9.1 the policy refuses `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL`: after `C4 EF F1 18 02 FF FF`, EDIABAS sends an empty telegram (len=0) to collect the next reply, and rule v1 refuses that as `malformed` (at the car, 2026-11-29 15:44:35). Rule v2 keeps refusing it; re-allowing those jobs is a separate decision.
+
 - [ ] **Step 2: Move the parse cases to version 2**
 
 In `policy/telegrams-parse-cases.json`: every valid text gets `"version": 2`; the case named "version 2" becomes "version 1" with `"version": 1` and stays `"valid": false`; add "version 3", `"valid": false`.
@@ -115,7 +118,7 @@ git commit -m "Telegram rule v2: KWP2000 BMW (010C) refused; step 7 reads the ot
 - [ ] **Step 1:** Change the `82 57 F1 31 FA` case to `"allowed": false, "reason": "service"`, note: `NVE_65 STATUS_PAIRING: a start-routine; off the list until the routine is known to only report (review 2026-11-29)`.
 - [ ] **Step 2:** Run `cd gate && zig build test` — Expected: FAIL on that case.
 - [ ] **Step 3:** Remove the entry from `policy/telegrams.json`; update the parse-case text to match the file.
-- [ ] **Step 4:** In the cookbook, say at each of the three places that the job is not runnable since 0.9.0: its telegram `31 FA` is not on the telegram list, and the pin is removed from `reviewedJobs` (task 10).
+- [ ] **Step 4:** In the cookbook, say at each of the three places that the job is not runnable since 0.10.0: its telegram `31 FA` is not on the telegram list, and the pin is removed from `reviewedJobs` (task 10).
 - [ ] **Step 5:** Run `cd gate && zig build test` and `dotnet test vm-agent/EdiabasAgent.Tests` — Expected: PASS.
 - [ ] **Step 6:** Commit: `git commit -am "Telegram list: 57 / 31 FA (NVE_65 STATUS_PAIRING) removed until the routine is known to only report"`
 
@@ -360,9 +363,9 @@ git commit -m "Agent: requireGate needs XGate.ini at enforce and a DLL that repo
   - "Afterwards": start `sshd` again if wanted; the `XGate.log` grep becomes `REFUSED|WOULD_|LATCHED`.
 - [ ] **Step 3: `docs/install.md`** — step 3a: a first install in `Mode=log` needs `requireGate` false and `telegramCheck` `report` for that trial, then all three back; a new agent needs the new `XGate32.dll` first (old DLL → `gate_not_enforcing`). `:503`: the first `ediabas_*` result after a change is flagged; `vm_health` always lists the approvals.
 - [ ] **Step 4:** `trace-files.md:16`: `IfhTrace` is 3 while the telegram check is on (`docs/install.md` step 3a); if you link it, check that the relative link resolves from that file.
-- [ ] **Step 5:** Set `0.9.0` in the five places; run `npm --prefix mac-mcp install --package-lock-only` if the lock file is edited by hand and differs.
-- [ ] **Step 6:** Run `./release.sh` — Expected: every suite passes (`dev/test/doc-links.test.ts` and `mac-mcp/test/errorCodesDoc.test.ts` included) and it prints `Release 0.9.0`.
-- [ ] **Step 7:** Commit: `git commit -am "0.9.0: docs for rule v2, the enforcing-gate check and the session checklist"`
+- [ ] **Step 5:** Set `0.10.0` in the five places; run `npm --prefix mac-mcp install --package-lock-only` if the lock file is edited by hand and differs.
+- [ ] **Step 6:** Run `./release.sh` — Expected: every suite passes (`dev/test/doc-links.test.ts` and `mac-mcp/test/errorCodesDoc.test.ts` included) and it prints `Release 0.10.0`.
+- [ ] **Step 7:** Commit: `git commit -am "0.10.0: docs for rule v2, the enforcing-gate check and the session checklist"`
 
 ---
 
@@ -371,11 +374,11 @@ git commit -m "Agent: requireGate needs XGate.ini at enforce and a DLL that repo
 - [ ] **Step 1:** `cd gate && zig build`; note `shasum -a 256 zig-out/bin/XGate32.dll`.
 - [ ] **Step 2:** With `vm_health` showing `EDIABAS: not loaded`, copy `XGate32.dll` into `C:\EDIABAS\BIN` (keep the old one as `XGate32.dll.v1`); confirm its SHA-256 in the VM. `XGate.ini` stays `Mode=enforce`.
 - [ ] **Step 3:** If task 2 was done, remove `"NVE_65:STATUS_PAIRING@f62e5f225aaf"` from `reviewedJobs` in `C:\ProgramData\EdiabasBridge\config.json`.
-- [ ] **Step 4:** Update the agent with the Update line (`docs/install.md` "Updating"), restart Claude Desktop, and call `vm_health`. Expected: both sides 0.9.0, `Telegram rule: agent version 2 (sha256 <h>)`, `Telegram gate: XGate.ini Mode=enforce; not loaded since the agent started.`, and one WARNING only: the `sshd` line.
+- [ ] **Step 4:** Update the agent with the Update line (`docs/install.md` "Updating"), restart Claude Desktop, and call `vm_health`. Expected: both sides 0.10.0, `Telegram rule: agent version 2 (sha256 <h>)`, `Telegram gate: XGate.ini Mode=enforce; not loaded since the agent started.`, and one WARNING only: the `sshd` line.
 - [ ] **Step 5:** `ediabas_vehicle_status`, then `vm_health` again. Expected: `last loaded: mode=enforce, rule v2, list <h>`, the same 12 digits as the rule line.
 - [ ] **Step 6: The negative test.** Set `Mode=log` in `XGate.ini`, wait for `EDIABAS: not loaded`, call `ediabas_vehicle_status`. Expected: `[ediabas_unavailable]` naming `Mode=log`, `vm_health` shows the `XGate.ini says Mode=log` WARNING and no latch, and `XGate.log` has no new `LOAD` line. Set `Mode=enforce` again; the next call works.
 - [ ] **Step 7:** Run the session's planned reads (the list in `gate/README.md`, "Desk dry run", without `STATUS_PAIRING`). Expected: every module read `IFH-0003`; `XGate.log` gains no `REFUSED` line except a `no_concept` `B8 …` fallback; no `fkt=27` line with a concept other than `010F`, `010D`, `0110`.
-- [ ] **Step 8:** Add a "Desk run, 0.9.0" section to `gate/README.md` with what steps 4–7 showed, and commit it.
+- [ ] **Step 8:** Add a "Desk run, 0.10.0" section to `gate/README.md` with what steps 4–7 showed, and commit it.
 - [ ] **Step 9:** Before the car: `Stop-Service sshd; Set-Service sshd -StartupType Disabled`; `vm_health` then shows no WARNING at all.
 
 ---
