@@ -38,6 +38,11 @@ public static class GateLog
         return path ?? DefaultPath;
     }
 
+    /// <summary>The gate log the telegram check reads: null when EDIABAS is not opened through
+    /// the gate (<paramref name="usesGate"/> false: there is no gate log to check, and a path
+    /// would make every job a <c>gate_not_seen</c> finding), else <see cref="LogPathFrom"/>'s.</summary>
+    public static string? LogPathFor(bool usesGate, string? iniText) => usesGate ? LogPathFrom(iniText) : null;
+
     /// <summary>The mode the gate runs in for this <c>XGate.ini</c> text (null: no file):
     /// <c>log</c> only when there is at least one <c>Mode</c> line and every one says <c>log</c>
     /// (any case); else <c>enforce</c>.</summary>

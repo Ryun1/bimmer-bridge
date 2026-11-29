@@ -615,6 +615,18 @@ public class TelegramCheckTests
         Assert.Equal("gate_not_seen", ((ReasonDetails)r.Failure.Error.Details!).Reason);
     }
 
+    /// <summary>EDIABAS opened without the gate (<c>ediabasInterface</c> null): the path the agent
+    /// gives the check is <see cref="GateLog.LogPathFor"/>'s, so a gate log with no <c>CALL</c>
+    /// for this job (an old one, from a session through the gate) is not read.</summary>
+    [Fact]
+    public void WithoutTheGate_AJobPasses_AndDoesNotLatch()
+    {
+        _files.Write(GateLogFile, "");
+        var r = Run(Service(ediabasInterface: null, gateLog: GateLog.LogPathFor(usesGate: false, "Mode=enforce\r\n")));
+        Assert.True(r.Ok, r.Failure?.Error.Message);
+        Assert.Null(_latch.Info);
+    }
+
     [Fact]
     public void Gate_LogUnreadable_IsUnavailable()
     {

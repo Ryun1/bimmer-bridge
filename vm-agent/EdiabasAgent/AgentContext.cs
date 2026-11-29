@@ -46,7 +46,7 @@ internal sealed class AgentContext : IDisposable
                 ApprovalReloader,
                 telegrams: config.TelegramCheck == TelegramCheckModes.Off
                     ? null
-                    : new TelegramCheck(config.TelegramCheck, IniPath, new TraceFiles(), Telegrams, TelegramLatch, new EdiabasLogAdapter(log), new SystemRunnerClock(), GateLog.LogPathFrom(GateIniText(config)), GateState, requireEnforcingGate: config.RequireGate),
+                    : new TelegramCheck(config.TelegramCheck, IniPath, new TraceFiles(), Telegrams, TelegramLatch, new EdiabasLogAdapter(log), new SystemRunnerClock(), GateLog.LogPathFor(config.UsesGate, GateIniText(config)), GateState, requireEnforcingGate: config.RequireGate),
                 ediabasInterface: config.EdiabasInterface,
                 requireGate: config.RequireGate,
                 gateIniMode: () => GateLog.ModeFrom(GateIniText(config))),

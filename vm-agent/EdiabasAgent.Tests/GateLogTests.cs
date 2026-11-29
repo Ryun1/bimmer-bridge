@@ -17,6 +17,17 @@ public class GateLogTests
     public void LogPath_AsTheGateReadsIt(string? ini, string expected) =>
         Assert.Equal(expected, GateLog.LogPathFrom(ini));
 
+    /// <summary>Without a <c>GATE:</c> interface there is no gate log to check, whatever
+    /// <c>XGate.ini</c> says: a path here would make every job a <c>gate_not_seen</c> finding.</summary>
+    [Fact]
+    public void LogPathFor_WithoutTheGate_IsNull()
+    {
+        Assert.Null(GateLog.LogPathFor(false, null));
+        Assert.Null(GateLog.LogPathFor(false, "LogPath=D:\\x\\g.log\r\n"));
+        Assert.Equal(GateLog.DefaultPath, GateLog.LogPathFor(true, null));
+        Assert.Equal("D:\\x\\g.log", GateLog.LogPathFor(true, "LogPath=D:\\x\\g.log\r\n"));
+    }
+
     public static TheoryData<int, string> IniCases()
     {
         var data = new TheoryData<int, string>();
