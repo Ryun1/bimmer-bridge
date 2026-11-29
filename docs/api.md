@@ -555,7 +555,7 @@ Why: describing through EDIABAS runs the SGBD's `INITIALISIERUNG` first, which s
 Some SGBDs (`N62_TUE`, `N62_TUE2`, `ME9N62_2`, `GS19B` on the E61) fall back from BMW-FAST to
 KWP2000\* when no module answers; `XStd32.dll` can reject that switch (`rc=4`), and the next
 telegram is refused by the gate as `no_concept` and latches the agent (desk, 2026-11-29 13:43,
-`N62_TUE`). From the file there are no telegrams.
+`N62_TUE`). From the file there are no telegrams. The Mac's `ediabas_describe` uses this endpoint by default since 0.9.0; `fromFile: false` asks `/ediabas/describe`.
 
 - Without `job` or `table`: the job list, every description read (`commentsCutOff` is always
   `null`), `filter` on the job name. The verdicts are the ones a run gives, pinned approvals

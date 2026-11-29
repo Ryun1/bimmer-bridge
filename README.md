@@ -76,7 +76,7 @@ Describing an SGBD without EDIABAS, after `ediabas_describe` `N62_TUE` latched t
 desk (2026-11-29). **Deploy the Mac server and the agent together** (`./release.sh`, the Update
 line, restart Claude). The policy and the telegram rule are unchanged.
 
-- **`ediabas_describe` with `fromFile: true`** (`GET /ediabas/describe-file`): the agent reads
+- **`ediabas_describe` reads the file by default** (`GET /ediabas/describe-file`; `fromFile: false` asks EDIABAS): the agent reads
   the `.prg` itself. It does not load EDIABAS, send anything or need the cable or the car, and
   gives the same verdicts (every description, argument, result and approval hash in the
   recorded describe fixtures matched). It works while a BMW tool holds the cable. The latch and

@@ -336,7 +336,7 @@ describe("text budget", () => {
       },
     }));
     const { call } = await connect();
-    const r = await call("ediabas_describe", { ecu: "BIG" });
+    const r = await call("ediabas_describe", { ecu: "BIG", fromFile: false });
     expect(r.isError).toBeFalsy();
     expect(r.text.length).toBeLessThanOrEqual(BUDGET);
     expect(r.text.split("\n").at(-1)).toMatch(/^… cut at \d+ of \d+ characters\. .*filter.*job/);
@@ -385,7 +385,7 @@ describe("ediabas_list_ecus", () => {
 describe("ediabas_describe", () => {
   it("lists jobs with whether each is runnable, combining the agent's and the Mac's verdicts", async () => {
     const { call } = await connect();
-    const r = await call("ediabas_describe", { ecu: "NVE_65" });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", fromFile: false });
     expect(r.isError).toBeFalsy();
     expect(r.text).toMatch(/^NVE_65: 4 jobs, 2 runnable through the bridge\./);
     expect(r.text).toContain("FS_LESEN [runnable] — Fehlerspeicher lesen");
@@ -396,7 +396,7 @@ describe("ediabas_describe", () => {
 
   it("describes one job, even a denied one (shape only)", async () => {
     const { call } = await connect();
-    const r = await call("ediabas_describe", { ecu: "NVE_65", job: "FS_LOESCHEN" });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", job: "FS_LOESCHEN", fromFile: false });
     expect(r.isError).toBeFalsy();
     expect(r.text).toMatch(/^NVE_65 FS_LOESCHEN: not allowed \(Mac policy rule deny.substring:LOESCH\)/);
     expect(r.text).toContain("Arguments: none");
@@ -434,7 +434,7 @@ describe("ediabas_describe", () => {
   ] as const)("maps %s", async (code, status, details, msg) => {
     override("GET /ediabas/describe", () => agentErr(status, code, "x", details));
     const { call } = await connect();
-    const r = await call("ediabas_describe", { ecu: "NOPE", job: code === "job_not_found" ? "NOPE" : undefined });
+    const r = await call("ediabas_describe", { ecu: "NOPE", job: code === "job_not_found" ? "NOPE" : undefined, fromFile: false });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(msg);
   });
@@ -485,11 +485,11 @@ describe("ediabas_describe fromFile", () => {
     expect(toolRequests().find((q) => q.path.startsWith("/ediabas/describe-file"))!.path).toContain("table=FORTTEXTE");
   });
 
-  it.each([[{ table: "X" }], [{ table: "X", fromFile: true, job: "IDENT" }]])("refuses table without fromFile, or with job: %o", async (extra) => {
+  it.each([[{ table: "X", fromFile: false }], [{ table: "X", job: "IDENT" }]])("refuses table with fromFile: false, or with job: %o", async (extra) => {
     const { call } = await connect();
     const r = await call("ediabas_describe", { ecu: "N62_TUE", ...extra });
     expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/^\[invalid_arguments\] `table` needs `fromFile: true`/);
+    expect(r.text).toMatch(/^\[invalid_arguments\] `table` reads the SGBD file: it needs fromFile \(the default\) and no `job`\. Nothing was sent to the VM\./);
     expect(toolRequests()).toHaveLength(0);
   });
 
@@ -503,6 +503,31 @@ describe("ediabas_describe fromFile", () => {
     const r = await call("ediabas_describe", { ecu: "X", fromFile: true });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(msg);
+  });
+
+  it("is the default: no fromFile reads the file, fromFile: false asks EDIABAS", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "N62_TUE" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text.split("\n")[1]).toBe(SOURCE);
+    expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/ediabas/describe-file"]);
+    await call("ediabas_describe", { ecu: "NVE_65", fromFile: false });
+    expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/ediabas/describe-file", "/ediabas/describe"]);
+  });
+
+  it("namesOnly without fromFile: false reads the file and says namesOnly was ignored", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "NVE_65", namesOnly: true });
+    const lines = r.text.split("\n");
+    expect(lines[1]).toBe("(namesOnly applies only with fromFile: false)");
+    expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/ediabas/describe-file"]);
+  });
+
+  it("a group file's error says fromFile: false describes it through EDIABAS", async () => {
+    override("GET /ediabas/describe-file", () => agentErr(422, "sgbd_unreadable", "x", { ecu: "D_MOTOR", reason: "group_file" }));
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "D_MOTOR" });
+    expect(r.text).toContain("fromFile: false");
   });
 
   it("an older agent without the endpoint is agent_outdated", async () => {
@@ -586,7 +611,7 @@ describe("the job-name hint on ediabas_error", () => {
   it("is not added to an ediabas_describe error", async () => {
     override("GET /ediabas/describe", () => agentErr(502, "ediabas_error", "x", details));
     const { call } = await connect();
-    const r = await call("ediabas_describe", { ecu: "NVE_65" });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", fromFile: false });
     expect(r.text).toMatch(/^\[ediabas_error\]/);
     expect(r.text).not.toContain(hint);
   });
@@ -1048,7 +1073,7 @@ describe("timeoutSeconds and namesOnly", () => {
     it("is asked again, and the complete answer has no cut-off note", async () => {
       answers([1, 4]);
       const { call } = await connect();
-      const r = await call("ediabas_describe", { ecu: "BIG" });
+      const r = await call("ediabas_describe", { ecu: "BIG", fromFile: false });
       expect(toolRequests()).toHaveLength(2);
       expect(r.text).toMatch(/^BIG: 4 jobs, 4 runnable/);
       expect(r.text).not.toContain("time limit");
@@ -1057,7 +1082,7 @@ describe("timeoutSeconds and namesOnly", () => {
     it("stops after two more requests, and says what is left", async () => {
       answers([1, 2, 3, 3]);
       const { call } = await connect();
-      const r = await call("ediabas_describe", { ecu: "BIG" });
+      const r = await call("ediabas_describe", { ecu: "BIG", fromFile: false });
       expect(toolRequests()).toHaveLength(3);
       expect(r.text.split("\n")[1]).toMatch(/^\(1 job not screened: the agent's time limit ran out\. .*Asking again goes on/);
     });
@@ -1065,7 +1090,7 @@ describe("timeoutSeconds and namesOnly", () => {
     it("stops as soon as a repeat reads nothing new", async () => {
       answers([2, 2]);
       const { call } = await connect();
-      await call("ediabas_describe", { ecu: "BIG" });
+      await call("ediabas_describe", { ecu: "BIG", fromFile: false });
       expect(toolRequests()).toHaveLength(2);
     });
 
@@ -1075,7 +1100,7 @@ describe("timeoutSeconds and namesOnly", () => {
         body: { ecu: "BIG", variant: "BIG", jobCount: 1, jobs: [job(0, false)], durationMs: 5, commentsCutOff: "tool_started" },
       }));
       const { call } = await connect();
-      const r = await call("ediabas_describe", { ecu: "BIG" });
+      const r = await call("ediabas_describe", { ecu: "BIG", fromFile: false });
       expect(toolRequests()).toHaveLength(1);
       expect(r.text).toContain("(1 job not screened: a BMW tool started in the VM during the request.)");
     });
@@ -1083,10 +1108,10 @@ describe("timeoutSeconds and namesOnly", () => {
 
   it("ediabas_describe with namesOnly asks for no comments and says what that means", async () => {
     const { call } = await connect();
-    const r = await call("ediabas_describe", { ecu: "NVE_65", namesOnly: true });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", namesOnly: true, fromFile: false });
     expect(new URL(toolRequests()[0]!.path, "http://x").searchParams.get("comments")).toBe("false");
     expect(r.text.split("\n")[1]).toBe("(names only: not screened, verdicts by name)");
-    await call("ediabas_describe", { ecu: "NVE_65" });
+    await call("ediabas_describe", { ecu: "NVE_65", fromFile: false });
     expect(new URL(toolRequests()[1]!.path, "http://x").searchParams.has("comments")).toBe(false);
   });
 });

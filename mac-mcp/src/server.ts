@@ -342,24 +342,23 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "Describe an SGBD's jobs",
       description:
-        "Without `job`: list an ECU's (SGBD's) jobs with their descriptions and whether each is runnable through the " +
-        "bridge (optionally filtered by name substring). With `job`: that job's description, arguments and results. " +
-        "`filter` is ignored when `job` is given. `namesOnly` lists names without reading descriptions: faster, but " +
-        "nothing is screened, so verdicts go by name only. Use it to find job names and arguments; never guess them. By default it reads the SGBD " +
-        "file through EDIABAS, so it needs the cable attached to the VM, and can take tens of seconds on a large SGBD " +
-        "(a few minutes with no module answering, when it asks the agent again to finish the descriptions). " +
-        "`fromFile: true` has the agent read the .prg file itself instead: no EDIABAS, no cable, no car and nothing sent, " +
-        "with the same verdicts (every description read); use it at the desk, while a BMW tool is open, and for SGBDs that will not describe " +
-        "without the module answering. It also lists the file's tables, and `table` (with `fromFile`) reads one, `filter` matching any cell: " +
+        "Reads the SGBD's .prg file by default (the agent reads it: no EDIABAS, no cable, no car and nothing sent; works at the desk while a BMW tool is open). " +
+        "Without `job`: list an ECU's (SGBD's) jobs with their descriptions, what each job's code sends, and whether each is runnable through the " +
+        "bridge (optionally filtered by name substring). With `job`: that job's description, arguments, results and what it sends. " +
+        "`filter` is ignored when `job` is given. It also lists the file's tables, and `table` reads one, `filter` matching any cell: " +
         "fault-location texts (FORTTEXTE), environment conditions with units (FUMWELTMATRIX, FUMWELTTEXTE). " +
-        "It cannot read a group file (.grp): name the SGBD. Read-only.",
+        "`fromFile: false` asks EDIABAS instead: it needs the cable attached to the VM, sends the SGBD's start-up telegrams, " +
+        "and can take tens of seconds on a large SGBD (a few minutes with no module answering, when it asks the agent again to finish the descriptions); " +
+        "use it only at the car with the module answering, or for a group file (.grp), which the file read cannot do. " +
+        "`namesOnly` (only with `fromFile: false`) lists names without reading descriptions: faster, but nothing is screened, so verdicts go by name only. " +
+        "Use it to find job names and arguments; never guess them. Read-only.",
       inputSchema: {
         ecu: Name.describe("SGBD or group name, e.g. from ediabas_list_ecus."),
         job: Name.optional().describe("One job to describe."),
         filter: Filter.optional().describe("Case-insensitive substring of job names (job list only)."),
-        namesOnly: z.boolean().optional().describe("Job list only: names without descriptions (faster; not screened)."),
-        fromFile: z.boolean().optional().describe("Read the SGBD file itself instead of asking EDIABAS: nothing is sent, no cable needed."),
-        table: Name.optional().describe("With fromFile: one table of the file (rows filtered by `filter`, any cell)."),
+        namesOnly: z.boolean().optional().describe("Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise."),
+        fromFile: z.boolean().optional().describe("Default true: read the SGBD file; false asks EDIABAS (needs the cable; sends the SGBD's start-up telegrams)."),
+        table: Name.optional().describe("One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell)."),
       },
       annotations: { title: "Describe an SGBD's jobs", ...READ_ONLY },
     },
@@ -368,18 +367,21 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_describe",
         async (ctx) => {
           policy.checkShape(a.ecu, a.job);
-          if (a.table !== undefined && (a.fromFile !== true || a.job !== undefined)) {
-            throw new BridgeError("invalid_arguments", "`table` needs `fromFile: true` and no `job`. Nothing was sent to the VM.");
+          if (a.table !== undefined && (a.fromFile === false || a.job !== undefined)) {
+            throw new BridgeError("invalid_arguments", "`table` reads the SGBD file: it needs fromFile (the default) and no `job`. Nothing was sent to the VM.");
           }
           ctx.notice = (await preflight()).notice;
-          if (a.fromFile === true) {
+          if (a.fromFile !== false) {
             if (a.table !== undefined) return formatFileTable(await client.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter);
             if (a.job !== undefined) {
               const d = await client.describeFileJob({ ecu: a.ecu, job: a.job });
               return formatDescribeFileJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
             }
             const d = await client.describeFileJobs({ ecu: a.ecu, filter: a.filter });
-            return formatDescribeFileList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
+            const text = formatDescribeFileList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
+            if (a.namesOnly !== true) return text;
+            const [head, ...rest] = text.split("\n");
+            return [head, "(namesOnly applies only with fromFile: false)", ...rest].join("\n");
           }
           if (a.job !== undefined) {
             const d = await client.describeJob({ ecu: a.ecu, job: a.job });

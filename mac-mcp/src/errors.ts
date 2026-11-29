@@ -382,7 +382,7 @@ export function describeAgentError(code: string, message: string | undefined, de
       if (reason === "group_file") {
         return (
           `${ecu ? cleanText(ecu, 80) : "That name"} is a group file: the car decides which SGBD it stands for, so it cannot be read from the file. ` +
-          "Describe the SGBD itself (ediabas_list_ecus, or the SGBD column of E60 IDENT_FUNKTIONAL). Nothing was sent."
+          "Describe the SGBD itself (ediabas_list_ecus, or the SGBD column of E60 IDENT_FUNKTIONAL), or pass fromFile: false to describe it through EDIABAS, at the car with the module answering. Nothing was sent."
         );
       }
       return `The agent could not read ${ecu ? `${cleanText(ecu, 80)}'s` : "the"} SGBD file${reason ? ` (${cleanText(reason, 200)})` : ""}. Nothing was sent. Tell the user; do not retry.`;

@@ -79,7 +79,8 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[ediabas_error]` 100 `SYS-0010: INITIALIZATION ERROR` from `ediabas_describe`.** Seen at the
   desk on 2026-11-21 (on the E61's VM) for the files listed in `ecu-map.md`, which need the
   module to answer even to list their jobs through EDIABAS. It does not show whether the file
-  fits the car. Describe them with `fromFile: true` instead (no EDIABAS, nothing sent); do not
+  fits the car. `ediabas_describe` now reads the file by default, so nothing is sent and this does not
+  happen unless `fromFile: false` was passed; describe without it (no EDIABAS), and do not
   retry through EDIABAS at the desk.
 - **`[telegram_not_allowed]` from `ediabas_describe` at the desk, reason `no_concept`, telegram
   `B8 12 F1 02 1A 80`.** Seen on 2026-11-29 (`N62_TUE`, no car): describing through EDIABAS runs
@@ -87,7 +88,7 @@ never look for another tool, job or route (and never computer use on the VM wind
   EDIABAS's interface rejected the switch, so the gate did not know the protocol and refused the
   next telegram (a `$1A` identification read) before it was sent. The agent is latched like any
   other `[telegram_not_allowed]`: relay it, stop using `ediabas_*`, and tell the user that
-  nothing reached a car (none was connected). Describe such files with `fromFile: true`.
+  nothing reached a car (none was connected). By default `ediabas_describe` reads the file and sends nothing, so this only happens with `fromFile: false`; leave it out.
 - **After the cable is replugged: `[ediabas_error]` 16 `IFH-0006: COMMAND NOT ACCEPTED` on every
   real SGBD (with `TMODE` still answering), or `[cable_not_found]` after an agent restart.** Seen
   at the desk on 2026-11-21/22. Both cleared when the cable was ticked for the VM again in
