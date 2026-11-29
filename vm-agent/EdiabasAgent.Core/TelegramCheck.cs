@@ -302,7 +302,9 @@ public sealed class TelegramCheck
                 // request's first part is then at the end of ifhold.trc, after the same bytes
                 // IFH.trc ended with before the request. If it is not there, that part is lost.
                 var oldLength = _files.Length(old);
-                if (oldLength is not { } ol || ol < start.Length || ol - start.Length > MaxSegmentBytes || !SameBytes(old, start.Length, start.Tail))
+                // Without the fingerprint (unreadable before the request) any ifhold.trc would
+                // match, so the request's first part cannot be told from an older file's.
+                if (start.Tail.Length == 0 || oldLength is not { } ol || ol < start.Length || ol - start.Length > MaxSegmentBytes || !SameBytes(old, start.Length, start.Tail))
                 {
                     findings.Add(new TelegramFinding(CheckUnavailable, ReasonRewritten, null, null, null,
                         $"{start.TraceFile} was replaced or rewritten during the request and its earlier part is not at the end of {old}, so what EDIABAS sent cannot all be found."));

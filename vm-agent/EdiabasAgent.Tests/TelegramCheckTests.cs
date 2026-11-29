@@ -348,6 +348,49 @@ public class TelegramCheckTests
     }
 
     [Fact]
+    public void RotatedTrace_SplitBetweenALineAndItsContinuation_Passes()
+    {
+        // A long INPUT wraps onto a second record (VM trace, SETECUCOMM); the rename can fall
+        // between the two, putting the new file's header line in between.
+        _api.DuringJob = () =>
+        {
+            _files.Append(Trace, Lines(
+                "_STD     [         0] SETECUCOMM",
+                "_STD     [         0]  INPUT: 0F 01 00 00 00 C2 01 00 20 03 00 00 14 00 00 00 0A 00 00 00 "));
+            RotateTrace();
+            _files.Append(Trace, Lines(
+                "_STD                          02 00 00 00 88 13 00 00 ",
+                "_STD     [        15]  ERROR: NO ERROR",
+                "_STD     [        15]  OUTPUT: --"));
+            _files.Append(Trace, Call("SENDECUTEL", "82 12 F1 1A 80"));
+        };
+        var audit = new RequestAudit();
+
+        var r = Run(Service(), audit);
+
+        Assert.True(r.Ok, r.Failure?.Error.Message);
+        Assert.Equal(1, audit.TelegramsChecked);
+        Assert.Null(_latch.Info);
+    }
+
+    [Fact]
+    public void RotatedTrace_WithoutAFingerprint_IsUnavailable()
+    {
+        // The trace's end could not be read before the request (no fingerprint), so ifhold.trc
+        // cannot be told from an older one.
+        _files.Write(Trace, IfhTraceTests.Fixture());
+        var start = new TraceStart(Trace, _files.Files[Trace].Count, null);
+        RotateTrace();
+        _files.Append(Trace, Call("OPEN /x", "--"));
+        var check = new TelegramCheck(TelegramCheckModes.Enforce, Ini, _files, TelegramRule.Embedded, _latch, _log, _clock);
+
+        var r = check.End(start, ranJob: true);
+
+        Assert.Equal(ApiErrors.TelegramCheckUnavailable, r.Failure!.Error.Code);
+        Assert.Equal("trace_rewritten", ((ReasonDetails)r.Failure.Error.Details!).Reason);
+    }
+
+    [Fact]
     public void RotatedTrace_RefusedTelegramBeforeTheRename_IsFound()
     {
         _api.DuringJob = () =>
