@@ -166,8 +166,12 @@ function remoteShellLines(h: Health): string[] {
     return ["WARNING: the agent could not check for a remote shell in the VM (sshd). The user looks at agent.log in the VM."];
   }
   if (shells.length === 0) return [];
+  // OpenSSH 9.8+ runs each session as sshd-session, which can outlive Stop-Service sshd.
+  const close = shells.includes("sshd-session")
+    ? " and closes any open session (an sshd-session that stays listed: log that session out, or restart Windows in the VM)"
+    : "";
   return [
-    `WARNING: ${shells.map((s) => clean(s)).join(", ")} is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd).`,
+    `WARNING: ${shells.map((s) => clean(s)).join(", ")} is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd)${close}.`,
   ];
 }
 

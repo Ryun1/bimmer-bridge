@@ -295,6 +295,14 @@ describe("formatHealth", () => {
       expect(gated({}, { remoteShells: undefined })).not.toMatch(/remote shell|sshd/);
     });
 
+    it("an sshd-session (OpenSSH 9.8+) is named, with how to close it", () => {
+      const withSession = (names: string) =>
+        `WARNING: ${names} is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd) and closes any open session (an sshd-session that stays listed: log that session out, or restart Windows in the VM).`;
+      expect(gated({}, { remoteShells: ["sshd", "sshd-session"] })).toMatch(line(withSession("sshd, sshd-session")));
+      expect(gated({}, { remoteShells: ["sshd-session"] })).toMatch(line(withSession("sshd-session")));
+      expect(gated({}, { remoteShells: ["sshd"] })).not.toMatch(/closes any open session/);
+    });
+
     it("an agent that reports no interface gets none of the gate lines", () => {
       const t = formatHealth(
         health({ ediabas: dll, telegramsVersion: 1, telegramsSha256: sha, telegramCheck: { mode: "enforce", latch: null } }),
