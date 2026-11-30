@@ -147,8 +147,8 @@ namespace EdiabasLib.Native
             iface.InterfaceDisconnectFunc = Disconnect;
             iface.InterfaceTransmitCancelFunc = TransmitCancel;
             iface.InterfaceSetConfigFunc = SetConfig;
-            // Once latched, nothing that moves a line reaches libkline: a reconnect opens a fresh
-            // handle that has not latched. Releasing a break still passes.
+            // Once latched, nothing that moves a line reaches libkline, even with no port open
+            // (Connect then opens none). Releasing a break still passes.
             iface.InterfaceSetDtrFunc = on => _latched ? Check((int)KlineReason.GateRefused) : Check(KlineNative.kline_set_dtr(_handle, on ? 1 : 0));
             iface.InterfaceSetRtsFunc = on => _latched ? Check((int)KlineReason.GateRefused) : Check(KlineNative.kline_set_rts(_handle, on ? 1 : 0));
             iface.InterfaceGetDsrFunc = GetDsr;
@@ -166,12 +166,14 @@ namespace EdiabasLib.Native
 
         /// Opens the port, or keeps it open: every SGBD's INIT runs xconnect, and upstream's own
         /// transports stay connected when already open (EdInterfaceObd.cs:1572). A gate refusal
-        /// stays latched for the life of this transport (one request), across reconnects. port
+        /// stays latched for the life of this transport (one request): once latched, a connect
+        /// opens nothing and fails, since an open sets the line and may raise DTR and RTS. port
         /// (EdInterfaceObd's ComPort) is ignored: the transport opens the path it was made with.
         /// A concept declared before the port opened is judged here, and a refusal fails the
         /// connect and closes the port.
         bool Connect(string port, object parameter)
         {
+            if (_latched) return Check((int)KlineReason.GateRefused);
             if (_handle != IntPtr.Zero)
             {
                 return true;

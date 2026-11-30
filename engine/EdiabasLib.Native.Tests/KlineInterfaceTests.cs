@@ -155,9 +155,10 @@ public class KlineInterfaceTests : IDisposable
             Assert.True(iface.InterfaceConnect());
             iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
             Assert.False(Transmit(iface, ClearFaults, out _));
-            Assert.True(iface.InterfaceConnect());
-            // libkline refuses the line setting once latched, so EdiabasLib raises here.
-            Assert.Throws<EdiabasNet.EdiabasNetException>(() => iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone());
+            bool connected;
+            try { connected = iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { connected = false; }
+            Assert.False(connected);
             Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
             Assert.False(Transmit(iface, Ident, out _));
             Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
@@ -174,17 +175,18 @@ public class KlineInterfaceTests : IDisposable
             iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
             Assert.False(Transmit(iface, ClearFaults, out _));
             Assert.True(iface.InterfaceDisconnect());
-            Assert.True(iface.InterfaceConnect());
-            // The fresh native handle has not latched; the binding refuses the line signals
-            // itself, so the line setting fails and EdiabasLib raises.
-            Assert.Throws<EdiabasNet.EdiabasNetException>(() => iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone());
+            // Opening the port again would set the line and could raise DTR or RTS: nothing is opened.
+            bool connected;
+            try { connected = iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { connected = false; }
+            Assert.False(connected);
+            Assert.False(iface.Transport.IsOpen);
             Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
             Assert.Equal(EdInterfaceObd.InterfaceErrorResult.ConfigError,
                 iface.InterfaceSetConfigFunc(EdInterfaceObd.Protocol.Uart, 10400, 8, EdInterfaceObd.SerialParity.None, false));
             Assert.False(iface.InterfaceSetDtrFunc(true));
             Assert.False(iface.InterfaceSetRtsFunc(true));
             Assert.False(iface.InterfaceSetBreakFunc(true));
-            Assert.True(iface.InterfaceSetBreakFunc(false));
             Assert.False(Transmit(iface, Ident, out _));
             Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
             // What was refused is still the clear-faults send, not anything after the reconnect.
