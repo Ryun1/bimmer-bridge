@@ -3,7 +3,7 @@
 //! by service ID, anything else only as an exact reviewed telegram to its address, from
 //! policy/telegrams.json. It is the same rule and the same embedded list as the VM's
 //! XGate32.dll (gate/), so both backends enforce one rule. It fails closed: no concept, an
-//! unknown concept, DS2 (version 1 allows none), or a malformed frame refuses.
+//! unknown concept, DS2 or KWP2000 BMW (0x010C), or a malformed frame refuses.
 
 const std = @import("std");
 const telegram = @import("telegram_policy");

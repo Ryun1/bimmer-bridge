@@ -91,11 +91,11 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
 
 - **Frame gate** (`src/gate.zig`). Every send is checked, with the concept the SGBD declared
   with `kline_set_concept`, against the shared telegram rule ([docs/api.md "Telegram
-  rule"](../docs/api.md#telegram-rule)): read services by service ID, anything else only as an
-  exact reviewed telegram to its address from `policy/telegrams.json`, and `F1→F1` adapter
-  commands only as the FA/FD/FE reads. It is the same rule and embedded list as the VM's
+  rule"](../docs/api.md#telegram-rule), version 2): read services by service ID, anything else
+  only as an exact reviewed telegram to its address from `policy/telegrams.json`, and `F1→F1`
+  adapter commands only as the FA/FD/FE reads. It is the same rule and embedded list as the VM's
   `XGate32.dll` (`gate/`, built in from `gate/src/policy.zig` by `build.zig`). It fails closed:
-  no concept, an unknown one, DS2 (version 1 allows none) or a malformed frame refuses. The
+  no concept, an unknown one, DS2 or KWP2000 BMW (0x010C) or a malformed frame refuses. The
   first refusal **latches**: every later send fails until `kline_close`.
 - **Inter-byte time.** With `kline_set_interbyte(ms)` the bytes of one send are paced as
   EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
