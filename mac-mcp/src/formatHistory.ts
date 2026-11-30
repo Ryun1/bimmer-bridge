@@ -19,8 +19,14 @@ const JOBS: Record<string, Block> = {
 };
 const KEY_PREFIXES = ["STAT_WECKER_CAN_ID", "STAT_VERURSACHER", "STAT_ANZAHL_FAHRTEN_WECKER"];
 
+/**
+ * A KGM_60 history block: the job name, status OKAY (or none) and one of the key names. When the
+ * agent reports the variant that answered, it must be KGM_60 (another SGBD's job of the same name
+ * is not this layout); a result without a variant qualifies by the job name.
+ */
 export function isHistoryResult(r: JobResult): boolean {
   if (!JOBS[r.job.toUpperCase()]) return false;
+  if (r.variant && r.variant.toUpperCase() !== "KGM_60") return false;
   if (r.jobStatus && r.jobStatus.toUpperCase() !== "OKAY") return false;
   return r.sets.some((s) => Object.keys(s).some((k) => KEY_PREFIXES.some((p) => k.toUpperCase().startsWith(p))));
 }

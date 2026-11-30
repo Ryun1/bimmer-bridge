@@ -121,6 +121,15 @@ describe("isHistoryResult", () => {
     expect(t.split("\n")[1]).toBe("System results: OBJECT=kgm_60 SAETZE=1");
     expect(t).toMatch(/^other: (?!.*OBJECT).*_TEL_AUFTRAG=8300F122EFE0/m);
   });
+  it("is false when the variant that answered is not KGM_60; no variant qualifies by job name", () => {
+    expect(isHistoryResult({ ...block1([0x27]), variant: "KOMB60" })).toBe(false);
+    expect(isHistoryResult({ ...block1([0x27]), ecu: "D_KOMBI", variant: "kgm_60" })).toBe(true);
+    expect(isHistoryResult({ ...block1([0x27]), ecu: "D_KOMBI", variant: null })).toBe(true);
+    expect(isHistoryResult({ ...block1([0x27]), variant: undefined })).toBe(true);
+    const b3 = block3(block3Records());
+    expect(addressNames([{ ...b3, variant: "OTHER_SGBD" }]).size).toBe(0);
+    expect(addressNames([{ ...b3, variant: null }]).get(0x27)).toBe("PGS");
+  });
   it("is false for another job, a failed job, or none of the key names", () => {
     expect(isHistoryResult({ ...block1([0x27]), job: "STATUS_UBATT" })).toBe(false);
     expect(isHistoryResult({ ...block1([0x27]), jobStatus: "ERROR_ECU_REQUEST_OUT_OF_RANGE" })).toBe(false);
