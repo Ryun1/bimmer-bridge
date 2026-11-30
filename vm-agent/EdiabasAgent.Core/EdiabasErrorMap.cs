@@ -15,6 +15,7 @@ public static class NativeErrorCodes
     public const int GateRefused = 9005;
     public const int NeedsCar = 9006;
     public const int EchoMismatch = 9007;
+    public const int VariantChanged = 9008;
 }
 
 public static class EdiabasErrorMap
@@ -41,6 +42,8 @@ public static class EdiabasErrorMap
                 "This is a group file: which variant it means is found only by asking the car. Run a job on it first, then describe it."),
         [NativeErrorCodes.EchoMismatch] = (ApiErrors.EdiabasError,
                 "No valid answer on the K-line (IFH-0003). Check the cable switch is on K-line and the ignition is on."),
+        [NativeErrorCodes.VariantChanged] = (ApiErrors.VariantChanged,
+                "The group file resolved to another variant than the one its job was checked against; the job was not run."),
     };
 
     /// <summary>The failure for an EDIABAS error code and text, mapped through the table.</summary>

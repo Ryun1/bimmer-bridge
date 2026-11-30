@@ -2,7 +2,7 @@ using EdiabasAgent.Core;
 
 namespace EdiabasAgent.Tests;
 
-/// The native engine (ediabasd) reports libkline's reasons as reserved codes 9001-9007.
+/// The native engine (ediabasd) reports libkline's reasons as reserved codes 9001-9008.
 public class NativeErrorMapTests
 {
     [Theory]
@@ -13,6 +13,7 @@ public class NativeErrorMapTests
     [InlineData(NativeErrorCodes.GateRefused, ApiErrors.FrameRefused, 403)]
     [InlineData(NativeErrorCodes.NeedsCar, ApiErrors.NeedsCar, 409)]
     [InlineData(NativeErrorCodes.EchoMismatch, ApiErrors.EdiabasError, 502)]
+    [InlineData(NativeErrorCodes.VariantChanged, ApiErrors.VariantChanged, 409)]
     public void NativeCode_MapsToBridgeError(int code, string expected, int status)
     {
         var f = EdiabasErrorMap.Failure(code, "x");
@@ -32,12 +33,20 @@ public class NativeErrorMapTests
         Assert.Equal(9005, NativeErrorCodes.GateRefused);
         Assert.Equal(9006, NativeErrorCodes.NeedsCar);
         Assert.Equal(9007, NativeErrorCodes.EchoMismatch);
+        Assert.Equal(9008, NativeErrorCodes.VariantChanged);
     }
 
     [Fact]
     public void EchoMismatch_TellsTheUserToCheckTheSwitch()
     {
         Assert.Contains("K-line", EdiabasErrorMap.Failure(NativeErrorCodes.EchoMismatch, "IFH-0003").Error.Message);
+    }
+
+    [Fact]
+    public void VariantChanged_CarriesTheEnginesText()
+    {
+        var text = "CMD_IDENT is cmd_test1 on this car, but its job was checked against CMD_TEST2 (remembered from an earlier session). The job was not run. cmd_test1 is remembered now: run the same call once more.";
+        Assert.Contains(text, EdiabasErrorMap.Failure(NativeErrorCodes.VariantChanged, text).Error.Message);
     }
 
     [Fact]

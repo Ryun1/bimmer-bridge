@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using EdiabasAgent.Core;
+using EdiabasLib.Native;
 using EdiabasLib.Native.Tests;
 
 namespace Ediabasd.Tests;
@@ -129,6 +130,88 @@ public sealed class VariantCacheTests : IDisposable
         api.Job("cmd_ident", "TEST_MATH", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
         Assert.Equal("cmd_test1", cache.Lookup("CMD_IDENT", GrpHash()));
+    }
+
+    // The cache says CMD_IDENT is cmd_test2, but the group resolves to cmd_test1 (the replay).
+    VariantCache StaleCache()
+    {
+        var cache = new VariantCache(CachePath);
+        cache.Store("CMD_IDENT", GrpHash(), "CMD_TEST2");
+        return cache;
+    }
+
+    [Fact]
+    public void LiveJob_AfterAScreenOnAStaleVariant_IsVariantChanged_AndDoesNotRun()
+    {
+        var cache = StaleCache();
+        var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Equal(0, cables.Calls); // the screen ran offline, on the cached variant
+
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal(NativeErrorCodes.VariantChanged, api.ErrorCode());
+        Assert.Equal(
+            "CMD_IDENT is cmd_test1 on this car, but its job was checked against CMD_TEST2 (remembered from an earlier session). The job was not run. cmd_test1 is remembered now: run the same call once more.",
+            api.ErrorText());
+        // The group was resolved on the cable (its recording is empty: any job telegram would
+        // have failed the replay), and the job gave no results.
+        Assert.Equal(1, cables.Calls);
+        Assert.Equal(KlineReason.Ok, cables.Last!.Reason);
+        Assert.False(api.ResultSets(out _));
+        Assert.Equal("cmd_test1", cache.Lookup("CMD_IDENT", GrpHash()));
+    }
+
+    [Fact]
+    public void TheSameCallAgain_Runs()
+    {
+        var cache = StaleCache();
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        api.End();
+
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.True(api.ResultSets(out _));
+        api.End();
+    }
+
+    [Fact]
+    public void LiveJob_WithNoScreenInThisRequest_RunsAsBefore()
+    {
+        var cache = StaleCache();
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.True(api.ResultSets(out _));
+        Assert.Equal("cmd_test1", cache.Lookup("CMD_IDENT", GrpHash()));
+    }
+
+    [Fact]
+    public void AScreenInAnEarlierRequest_IsForgottenAtInit()
+    {
+        var cache = StaleCache();
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.End();
+
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
     }
 
     [Fact]

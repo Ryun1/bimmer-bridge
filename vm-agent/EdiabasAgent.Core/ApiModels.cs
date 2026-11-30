@@ -112,6 +112,7 @@ public static class ApiErrors
     public const string CablePermission = "cable_permission";
     public const string FrameRefused = "frame_refused";
     public const string NeedsCar = "needs_car";
+    public const string VariantChanged = "variant_changed";
 
     public const string PathNotAllowed = "path_not_allowed";
     public const string FileNotFound = "file_not_found";
@@ -133,7 +134,7 @@ public static class ApiErrors
         NotFound or EcuNotFound or JobNotFound or TableNotFound or FileNotFound or WindowNotFound => 404,
         SgbdUnreadable => 422,
         MethodNotAllowed => 405,
-        CableInUse or WindowMinimized or NeedsCar => 409,
+        CableInUse or WindowMinimized or NeedsCar or VariantChanged => 409,
         EdiabasError or CableNotFound or CableUnsupported or CablePermission => 502,
         EdiabasUnavailable or NotRun or DesktopUnavailable or CaptureBusy or TelegramCheckUnavailable => 503,
         CaptureFailed => 500,

@@ -49,6 +49,10 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     string? _liveEcu;
     string? _liveJob;
 
+    // Per request: the variant each group's offline jobs (the screen) ran on, so that a live
+    // job on that group never runs on another. Cleared by Init.
+    readonly Dictionary<string, string> _screened = new(StringComparer.OrdinalIgnoreCase);
+
     // Job state, written by the worker and read by the caller's thread.
     volatile int _state = ApiState.Ready;
     volatile bool _abort;
@@ -106,6 +110,7 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         if (interfaceName is not null) return false;
         EnsureIdle();
         DisposeLive();
+        _screened.Clear();
         return true;
     }
 
@@ -239,6 +244,11 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
                     _state = ApiState.Error;
                     return;
                 }
+
+                if (variant != null)
+                {
+                    _screened[ecu] = variant;
+                }
             }
         }
 
@@ -270,9 +280,10 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 
         var ed = offline ? Offline() : live!;
         var cable = live != null ? _cable : null;
+        var screened = group != null && !offline ? _screened.GetValueOrDefault(ecu) : null;
 
         _state = ApiState.Busy;
-        _worker = new Thread(() => Run(ed, live, cable, ecu, variant, groupHash, job, parameters, results))
+        _worker = new Thread(() => Run(ed, live, cable, ecu, variant, groupHash, screened, job, parameters, results))
         {
             IsBackground = true,
             Name = "ediabasd job",
@@ -300,7 +311,9 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     static string Sha256(string file) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant();
 
-    void Run(EdiabasNet ed, EdiabasNet? live, ILiveCable? cable, string ecu, string? variant, string? groupHash, string job, string parameters, string results)
+    /// screened is the variant this request's offline jobs on the group ran on, for a live job:
+    /// when the car names another, the job is not run (the new variant is stored).
+    void Run(EdiabasNet ed, EdiabasNet? live, ILiveCable? cable, string ecu, string? variant, string? groupHash, string? screened, string job, string parameters, string results)
     {
         var state = ApiState.Ready;
         var current = ed;
@@ -314,6 +327,7 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
                 EdiabasFactory.Activate(live);
                 live.ResolveSgbdFile(ecu);
                 sgbd = StoreVariant(ecu, groupHash, live);
+                _screened[ecu] = sgbd;
                 current = ed;
             }
 
@@ -322,19 +336,30 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
             ed.ArgBinaryStd = null;
             ed.ResultsRequests = results ?? "";
             ed.ResolveSgbdFile(sgbd);
+            string? resolved = null;
             if (groupHash != null && ReferenceEquals(ed, live))
             {
-                StoreVariant(ecu, groupHash, ed);
+                resolved = StoreVariant(ecu, groupHash, ed);
             }
 
-            if (job.StartsWith('_'))
+            if (screened != null && resolved != null && !string.Equals(screened, resolved, StringComparison.OrdinalIgnoreCase))
             {
-                // _JOBCOMMENTS, _ARGUMENTS, _RESULTS: find descriptions written in any case.
-                JobDescriptions.IgnoreCase(ed);
+                // The job's description was checked against another variant: it is not run.
+                state = ApiState.Error;
+                SetError(NativeErrorCodes.VariantChanged,
+                    $"{ecu} is {resolved} on this car, but its job was checked against {screened} (remembered from an earlier session). The job was not run. {resolved} is remembered now: run the same call once more.");
             }
+            else
+            {
+                if (job.StartsWith('_'))
+                {
+                    // _JOBCOMMENTS, _ARGUMENTS, _RESULTS: find descriptions written in any case.
+                    JobDescriptions.IgnoreCase(ed);
+                }
 
-            ed.ExecuteJob(job);
-            _results = ed.ResultSets;
+                ed.ExecuteJob(job);
+                _results = ed.ResultSets;
+            }
         }
         catch (Exception ex)
         {
