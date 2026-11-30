@@ -112,13 +112,18 @@ must not stop the day's batch.
   (`../job-cookbook.md`, "Drain-test read, 2026-11-30").
 - **A module the user has unpowered** (F36 out, `PGS_65_2`) answers `IFH-0009`: report it as
   expected and do not ask for a retry.
-- **Clock resets.** The owner's reference for them is BMW SI B 62 02 10. It is attributed to that
-  document here and not restated as fact; the user's `bmw-e61` skill and their copy of it are the
-  place for what it says. The bridge reads no clock: "Rel. time" in the KGM tables is the
+- **Clock resets (the owner's reference, BMW SI B 62 02 10, as summarised in the 2026-11-30
+  session notes; not confirmed by the bridge).** A lost clock together with KOMBI fault `A559`
+  (Klemme30g_f_Abschaltung) means the KGM switched terminal 30g-f off. The SI names as triggers: the
+  car not asleep 60 min after terminal R off, more than 30 wake-ups, the battery at its start
+  limit. `KGM_60` info memory 9448 and 9449 (MPM AUS CTR_CBR, MPM AUS KLR) are the 30g-f switch-off
+  records, 9445 and 9446 the corresponding RES records (same notes). `KOMB60` `A559` shows
+  "frequency: not counted" and keeps its old stamp (the KOMB does not count repeats), so its stamp
+  does not date the latest cut. The bridge reads no clock: "Rel. time" in the KGM tables is the
   instrument cluster's seconds counter, and the SGBD does not say what it counts from.
-- **The fuse-pull pattern**, seen on this car 2026-11-29/30: the user pulled a fuse (F36, the PGS)
-  for the drain test, and `PGS_65_2` stopped answering. What a fuse pull does to the other modules'
-  histories is not recorded beyond the sleep-cycle record above.
+- **The fuse-pull pattern seen on this car (2026-11-29/30, F36 = PGS out):** `PM_INFO_1`'s newest
+  sleep cycles read 0, `2DED` did not come back, PGS no longer appears among block 3's wakers, and
+  `PGS_65_2` answers `IFH-0009` (expected).
 
 ## After
 
