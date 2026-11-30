@@ -12,6 +12,7 @@ import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, forma
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobRaw, formatJobResult, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
 import { CarSession } from "./carSession.js";
+import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { TokenProvider } from "./token.js";
 import type { DiscoverySources } from "./vmAddress.js";
@@ -93,6 +94,8 @@ export interface ServerParts {
   voltageSources?: VoltageSource[] | undefined;
   /** SHA-256 of this Mac's policy/telegrams.json, compared with the agent's in vm_health; null when unreadable. */
   telegramsSha256?: string | null | undefined;
+  /** Held awake while a car session is open; default none. */
+  keepAwake?: KeepAwake | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -143,7 +146,11 @@ export function buildServer(parts: ServerParts): McpServer {
   const voltageSources = parts.voltageSources ?? [];
   const car = new CarSession(parts.now);
   const mac = { version: SERVER_VERSION, startedAt: new Date((parts.now ?? Date.now)()) };
-  const onOk = (ecu: string) => car.record(ecu);
+  const onOk = (ecu: string) => {
+    car.record(ecu);
+    // An interface read (TMODE/UTILITY) does not open or extend a session.
+    if (car.isCarEcu(ecu)) parts.keepAwake?.touch();
+  };
   const watch = new ApprovalWatch();
 
   const noticeOf = (h: Health): string | null => {
@@ -559,6 +566,8 @@ export interface AppDeps extends DiscoverySources {
   policy?: PolicyGuard;
   /** The clock (ms since the epoch); default Date.now. */
   now?: () => number;
+  /** Keeps the Mac awake during a car session; default none. */
+  keepAwake?: KeepAwake;
 }
 
 /** Wires config + system access into a ready server. */
@@ -588,5 +597,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256 });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256, keepAwake: deps.keepAwake });
 }

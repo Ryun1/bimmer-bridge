@@ -44,3 +44,22 @@ describe("CarSession", () => {
     expect(s.line()).toMatch(/^Car session: 0 s /);
   });
 });
+
+describe("CarSession.startedAt", () => {
+  it("is null before a read, the first read's time during the session, and null after the 5 min gap", () => {
+    const c = clock();
+    const s = new CarSession(c.now);
+    expect(s.startedAt()).toBeNull();
+    s.record("TMODE");
+    expect(s.startedAt()).toBeNull();
+    s.record("NVE_65");
+    const first = c.t;
+    c.advance(60_000);
+    s.record("d_motor");
+    expect(s.startedAt()).toBe(first);
+    c.advance(5 * 60_000);
+    expect(s.startedAt()).toBe(first);
+    c.advance(1);
+    expect(s.startedAt()).toBeNull();
+  });
+});
