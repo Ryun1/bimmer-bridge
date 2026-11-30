@@ -21,7 +21,7 @@ const KEY_PREFIXES = ["STAT_WECKER_CAN_ID", "STAT_VERURSACHER", "STAT_ANZAHL_FAH
 
 export function isHistoryResult(r: JobResult): boolean {
   if (!JOBS[r.job.toUpperCase()]) return false;
-  if ((r.jobStatus ?? "").toUpperCase() !== "OKAY") return false;
+  if (r.jobStatus && r.jobStatus.toUpperCase() !== "OKAY") return false;
   return r.sets.some((s) => Object.keys(s).some((k) => KEY_PREFIXES.some((p) => k.toUpperCase().startsWith(p))));
 }
 
@@ -80,7 +80,7 @@ const COMPILED: Record<Block, { spec: Spec; re: RegExp }[]> = {
 interface Entry {
   key: string;
   value: unknown;
-  /** A result set index, or -1 for the job's system results. */
+  /** The result set index. */
   from: number;
   used: boolean;
 }
@@ -107,7 +107,6 @@ interface Parsed {
 
 function parse(r: JobResult, block: Block): Parsed {
   const entries: Entry[] = [];
-  if (r.systemResults) for (const [key, value] of Object.entries(r.systemResults)) entries.push({ key, value, from: -1, used: false });
   const recs = new Map<string, Rec>();
   r.sets.forEach((set, from) => {
     const matches: { e: Entry; spec: Spec; nums: number[] }[] = [];
@@ -256,16 +255,30 @@ function markAll(rec: Rec): void {
   for (const s of rec.senders.values()) for (const e of s.values()) e.used = true;
 }
 
+const COUNTS = ["id", "t0", "t5", "t20", "t100"];
+
 /**
- * The ruling: a record whose CAN id / address, km and rel. time are all 0 is an unused slot. Block 2
- * has no id: km and rel. time 0 (at the car such a slot held 255 in every count).
+ * Why a record is an unused slot, or undefined when it is data. The ruling: CAN id / address, km and
+ * rel. time all 0. Block 2 has no id: km and rel. time 0 and every count 0, or every count 255 (the
+ * car's slot 3, 2026-11-23); any other mix is printed.
  */
-function isEmpty(rec: Rec, block: Block): boolean {
+function emptyReason(rec: Rec, block: Block): string | undefined {
   const f = rec.f;
-  const roles = block === 2 ? ["km", "rel"] : ["id", "idHex", "km", "rel"];
-  if (!roles.some((r) => f.has(r))) return false;
-  return roles.every((r) => zeroish(f.get(r), r === "idHex"));
+  if (block !== 2) {
+    const roles = ["id", "idHex", "km", "rel"];
+    if (!roles.some((r) => f.has(r))) return undefined;
+    return roles.every((r) => zeroish(f.get(r), r === "idHex")) ? EMPTY_FIELDS[block] : undefined;
+  }
+  if (!f.has("km") && !f.has("rel")) return undefined;
+  if (!zeroish(f.get("km")) || !zeroish(f.get("rel"))) return undefined;
+  const counts = COUNTS.flatMap((r) => (f.has(r) ? [num(f.get(r)!.value)] : []));
+  if (!counts.length) return undefined;
+  if (counts.every((n) => n === 0)) return "km and rel. time 0, counts all 0";
+  if (counts.every((n) => n === 255)) return "km and rel. time 0, counts all 255";
+  return undefined;
 }
+
+const isEmpty = (rec: Rec, block: Block): boolean => emptyReason(rec, block) !== undefined;
 
 /** The comparison tuple (rel. time, CAN id / address / wake-ups, km). */
 function rowKey(rec: Rec): string {
@@ -319,9 +332,8 @@ const HEADERS: Record<Block, string[]> = {
   2: ["#", "Wake-ups", "Total km", "Trips 0–5 km", "5–20 km", "20–100 km", "over 100 km", "Rel. time at start (s)"],
   3: ["#", "Module(s)", "Diag id", "CAN id", "km (dash, 8 km steps)", "Rel. time (s)"],
 };
-const EMPTY_FIELDS: Record<Block, string> = {
+const EMPTY_FIELDS: Record<1 | 3, string> = {
   1: "address, km and rel. time all 0",
-  2: "km and rel. time 0",
   3: "CAN id, km and rel. time all 0",
 };
 const REL_TIME_NOTE = "Rel. time: the instrument cluster's seconds counter; the SGBD does not say what it counts from.";
@@ -332,6 +344,8 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   const block = JOBS[r.job.toUpperCase()] ?? 3;
   const { entries, recs } = parse(r, block);
   const out = [jobHeader(r)];
+  // As in the generic view; set fields the view does not place (_TEL_*) go on other:.
+  if (r.systemResults && Object.keys(r.systemResults).length) out.push(`System results: ${fieldsInline(r.systemResults)}`);
   // The header already says OKAY, so a JOB_STATUS=OKAY field is shown there.
   for (const e of entries) if (e.key.toUpperCase() === "JOB_STATUS" && typeof e.value === "string" && e.value.toUpperCase() === "OKAY") e.used = true;
 
@@ -340,15 +354,17 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
 
   const rows: string[] = [];
   const byModule = new Map<string, number>();
-  let empty = 0;
-  let emptyTemplate = false;
+  /** Unused slots not shown, by reason. */
+  const empty = new Map<string, number>();
+  let emptyTemplate: string | undefined;
   let unusedSlots = 0;
   let newRows = 0;
   for (const rec of recs) {
-    if (isEmpty(rec, block)) {
+    const reason = emptyReason(rec, block);
+    if (reason !== undefined) {
       markAll(rec);
-      if (rec.unnumbered) emptyTemplate = true;
-      else empty++;
+      if (rec.unnumbered) emptyTemplate = reason;
+      else empty.set(reason, (empty.get(reason) ?? 0) + 1);
       continue;
     }
     const isNew = before !== undefined && !before.has(rowKey(rec));
@@ -392,8 +408,8 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
     const counts = [...byModule.entries()].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${m} ${n}`);
     out.push(`Wake-ups by module: ${counts.join(", ")}`);
   }
-  if (empty) out.push(`${plural(empty, "empty record")} not shown (${EMPTY_FIELDS[block]}).`);
-  if (emptyTemplate) out.push(`The unnumbered fields (${EMPTY_FIELDS[block]}: the SGBD's template) are not shown.`);
+  for (const [reason, n] of empty) out.push(`${plural(n, block === 2 ? "unused record" : "empty record")} not shown (${reason}).`);
+  if (emptyTemplate) out.push(`The unnumbered fields (${emptyTemplate}: the SGBD's template) are not shown.`);
   if (unusedSlots) out.push(`${plural(unusedSlots, "unused module slot")} not shown (diag id 0).`);
   out.push(REL_TIME_NOTE);
   if (ctx.previous) out.push(newRows ? `* not in the read of ${ctx.previous.at}` : `No row new since the read of ${ctx.previous.at}.`);

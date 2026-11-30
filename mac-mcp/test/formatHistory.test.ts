@@ -110,6 +110,17 @@ describe("isHistoryResult", () => {
     expect(isHistoryResult(block1([0x27]))).toBe(true);
     expect(isHistoryResult(block2())).toBe(true);
   });
+  it("accepts a missing job status, as the battery view does", () => {
+    expect(isHistoryResult({ ...block1([0x27]), jobStatus: null })).toBe(true);
+    expect(isHistoryResult({ ...block1([0x27]), jobStatus: "" })).toBe(true);
+  });
+  it("prints system results on their own line, not on other:", () => {
+    const r = { ...block1([0x27]), systemResults: { OBJECT: "kgm_60", SAETZE: 1 } };
+    r.sets[0]!._TEL_AUFTRAG = "8300F122EFE0";
+    const t = formatHistoryResult(r);
+    expect(t.split("\n")[1]).toBe("System results: OBJECT=kgm_60 SAETZE=1");
+    expect(t).toMatch(/^other: (?!.*OBJECT).*_TEL_AUFTRAG=8300F122EFE0/m);
+  });
   it("is false for another job, a failed job, or none of the key names", () => {
     expect(isHistoryResult({ ...block1([0x27]), job: "STATUS_UBATT" })).toBe(false);
     expect(isHistoryResult({ ...block1([0x27]), jobStatus: "ERROR_ECU_REQUEST_OUT_OF_RANGE" })).toBe(false);
@@ -221,22 +232,38 @@ describe("the layout in the car recording (dev/fixtures/battery, 2026-11-23)", (
     expect(t).not.toContain("STAT_VERURSACHER_HEX_1");
   });
 
-  it("block 2: a slot of 255 counts with km and rel. time 0 is an unused record", () => {
+  const slot = (n: number, counts: number[]): Record<string, unknown> => ({
+    [`STAT_ANZAHL_FAHRTEN_WECKER_${n}`]: counts[0],
+    [`STAT_GESAMTE_KM_WERT_${n}`]: 0,
+    [`STAT_GESAMTE_KM_EINH_${n}`]: "KM",
+    [`STAT_ANZAHL_FAHRTEN_0_5_KM_${n}`]: counts[1],
+    [`STAT_ANZAHL_FAHRTEN_5_20_KM_${n}`]: counts[2],
+    [`STAT_ANZAHL_FAHRTEN_20_100_KM_${n}`]: counts[3],
+    [`STAT_ANZAHL_FAHRTEN_UEBER_100_KM_${n}`]: counts[4],
+    [`STAT_RELATIVZEIT_BEGINN_WERT_${n}`]: 0,
+    [`STAT_RELATIVZEIT_BEGINN_EINH_${n}`]: "SEKUNDEN",
+  });
+
+  it("block 2: the car's slot 3 (km and rel. time 0, every count 255) is an unused record", () => {
     const o: Record<string, unknown> = {
-      STAT_ANZAHL_FAHRTEN_WECKER_3: 255,
-      STAT_GESAMTE_KM_WERT_3: 0,
-      STAT_GESAMTE_KM_EINH_3: "KM",
-      STAT_ANZAHL_FAHRTEN_0_5_KM_3: 255,
-      STAT_RELATIVZEIT_BEGINN_WERT_3: 0,
-      STAT_RELATIVZEIT_BEGINN_EINH_3: "SEKUNDEN",
+      ...slot(3, [255, 255, 255, 255, 255]),
+      ...slot(4, [0, 0, 0, 0, 0]),
       STAT_ANZAHL_FAHRTEN_WECKER_1: 13,
       STAT_GESAMTE_KM_WERT_1: 343,
       STAT_RELATIVZEIT_BEGINN_WERT_1: 522102990,
     };
     const t = formatHistoryResult(result(B2, [o]));
     expect(t).toContain("| 1 | 13 | 213 mi (343 km) | – | – | – | – | 522102990 |");
-    expect(t).not.toMatch(/^\| 3 /m);
-    expect(t).toContain("1 empty record not shown (km and rel. time 0).");
+    expect(t).not.toMatch(/^\| [34] /m);
+    expect(t).toContain("1 unused record not shown (km and rel. time 0, counts all 255).");
+    expect(t).toContain("1 unused record not shown (km and rel. time 0, counts all 0).");
+    expect(t).not.toContain("other:");
+  });
+
+  it("block 2: km and rel. time 0 with mixed counts is printed", () => {
+    const t = formatHistoryResult(result(B2, [slot(2, [3, 255, 0, 0, 0])]));
+    expect(t).toContain("| 2 | 3 | 0 mi (0 km) | 255 | 0 | 0 | 0 | 0 |");
+    expect(t).not.toContain("not shown");
   });
 });
 
