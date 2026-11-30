@@ -205,6 +205,7 @@ export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {
   });
   if (fiveDays.length) out.push("Last 5 days (now, -1 … -5 days):", ...fiveDays);
   if (now2) out.push(now2);
+  else if (!ctx?.previous && ctx?.notCompared && r.job.toUpperCase().endsWith("PM_INFO_2")) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
 
   const replaced = ORDINALS.flatMap(([label, name]) => {
     const e = f.find(`STAT_BATTERIETAUSCH_${name}`);
