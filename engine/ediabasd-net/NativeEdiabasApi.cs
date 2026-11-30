@@ -355,6 +355,9 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
             if (screened != null && resolved != null && !string.Equals(screened, resolved, StringComparison.OrdinalIgnoreCase))
             {
                 // The job's description was checked against another variant: it is not run.
+                // The group is now the car's variant for the rest of this request too, so a later
+                // live job on it is not refused against the stale one.
+                _screened[ecu] = resolved;
                 state = ApiState.Error;
                 SetError(NativeErrorCodes.VariantChanged,
                     $"{ecu} is {resolved} on this car, but its job was checked against {screened} (remembered from an earlier session). The job was not run. {resolved} is remembered now: run the same call once more.");

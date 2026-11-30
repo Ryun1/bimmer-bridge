@@ -188,6 +188,25 @@ public sealed class VariantCacheTests : IDisposable
     }
 
     [Fact]
+    public void AfterAVariantChanged_AnotherLiveJobOnTheGroup_InTheSameRequest_Runs()
+    {
+        // As a batch: a screened job fails variant_changed, then an unscreened one on the same group.
+        var cache = StaleCache();
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal(NativeErrorCodes.VariantChanged, api.ErrorCode());
+
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.True(api.ResultSets(out _));
+        api.End();
+    }
+
+    [Fact]
     public void LiveJob_WithNoScreenInThisRequest_RunsAsBefore()
     {
         var cache = StaleCache();
