@@ -60,8 +60,10 @@ public sealed class EdiabasdHost : IDisposable
 
     public ApprovalState Approvals { get; }
 
-    // The problem last warned about; cleared by a good read.
-    string? _approvalsProblem;
+    /// Why the last re-read of the config failed (the file's path and what was wrong), while
+    /// the previous list stays in force; null after a good re-read, and for a config built in
+    /// code, which is never re-read. Shown in health.
+    public string? ApprovalsProblem { get; private set; }
 
     /// Re-reads <c>reviewedJobs</c>, and nothing else, from the config file at the start of every
     /// request, so an approval the owner adds or removes applies without a restart. A file that
@@ -80,11 +82,11 @@ public sealed class EdiabasdHost : IDisposable
             var (loaded, errors) = NativeConfig.Load(Config.ConfigPath, NativeConfig.ProcessEnv());
             if (loaded is null)
             {
-                ApprovalsProblem($"{Config.ConfigPath} cannot be re-read ({string.Join("; ", errors)}); reviewedJobs keeps its previous list");
+                KeepApprovals(string.Join("; ", errors));
                 return;
             }
 
-            _approvalsProblem = null;
+            ApprovalsProblem = null;
             var next = new ApprovalList(loaded.ReviewedJobs);
             if (next.SameAs(Approvals.Current))
             {
@@ -96,16 +98,18 @@ public sealed class EdiabasdHost : IDisposable
         }
         catch (Exception ex)
         {
-            ApprovalsProblem($"{Config.ConfigPath} cannot be re-read ({ex.GetType().Name}: {ex.Message}); reviewedJobs keeps its previous list");
+            KeepApprovals($"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
-    void ApprovalsProblem(string message)
+    /// Records a failed re-read; warns once per distinct problem.
+    void KeepApprovals(string detail)
     {
-        if (message != _approvalsProblem)
+        var problem = $"{Config.ConfigPath}: {detail}";
+        if (problem != ApprovalsProblem)
         {
-            _approvalsProblem = message;
-            Log.Warn(message);
+            ApprovalsProblem = problem;
+            Log.Warn($"{Config.ConfigPath} cannot be re-read ({detail}); reviewedJobs keeps its previous list");
         }
     }
 

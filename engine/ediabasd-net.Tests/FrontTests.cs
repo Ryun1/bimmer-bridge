@@ -361,6 +361,54 @@ public sealed class FrontTests : IDisposable
     }
 
     [Fact]
+    public void Health_ReportsAFailedReRead_AndClearsItAfterAGoodOne()
+    {
+        var path = Path.Combine(_state, "config.json");
+        var good = "{\"ecuPath\": " + JsonSerializer.Serialize(EdiabasLib.Native.Tests.TestPaths.UpstreamTestEcu) + ", \"reviewedJobs\": [\"X:Y@111111111111\"]}";
+        File.WriteAllText(path, good);
+        var c = HostTests.Config(_state);
+        c.ConfigPath = path;
+        using var host = TestHost.Create(c);
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit2.log")));
+        Assert.Null(Assert.IsType<NativeHealth>(front.Handle("health", null).Result).ApprovalsProblem);
+
+        File.WriteAllText(path, "{");
+        var r = front.Handle("health", null);
+        var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.StartsWith(path + ": ", health.ApprovalsProblem);
+        Assert.Equal(1, health.Approvals.Pinned);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        Assert.Equal(health.ApprovalsProblem, doc.RootElement.GetProperty("approvalsProblem").GetString());
+
+        File.WriteAllText(path, good);
+        Assert.Null(Assert.IsType<NativeHealth>(front.Handle("health", null).Result).ApprovalsProblem);
+    }
+
+    [Fact]
+    public void Health_ApprovalsProblem_IsNull_ForAConfigBuiltInCode()
+    {
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(Call("health").Result, ApiJson.Options));
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("approvalsProblem").ValueKind);
+    }
+
+    [Fact]
+    public void Health_ReportsTheLatchFilesPath()
+    {
+        var r = Call("health");
+        Assert.Equal(Path.Combine(_state, "latch.json"), Assert.IsType<NativeHealth>(r.Result).LatchPath);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        Assert.Equal(Path.Combine(_state, "latch.json"), doc.RootElement.GetProperty("latchPath").GetString());
+    }
+
+    [Fact]
+    public void Health_LatchPath_IsNull_ForALatchInMemory()
+    {
+        using var host = TestHost.Create(HostTests.Config(_state), latch: new MemoryLatch());
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit2.log")));
+        Assert.Null(Assert.IsType<NativeHealth>(front.Handle("health", null).Result).LatchPath);
+    }
+
+    [Fact]
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public void TheAuditLog_IsMode0600()
     {

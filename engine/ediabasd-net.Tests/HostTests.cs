@@ -242,6 +242,27 @@ public sealed class HostTests : IDisposable
     }
 
     [Fact]
+    public void ApprovalsProblem_NamesTheFailedReRead_UntilAGoodOne()
+    {
+        var path = ConfigFile(ConfigJson("[\"" + Pin + "\"]"));
+        using var host = TestHost.Create(FileConfig(path));
+        Assert.Null(host.ApprovalsProblem);
+        host.RefreshApprovals();
+        Assert.Null(host.ApprovalsProblem);
+
+        File.WriteAllText(path, "{");
+        host.RefreshApprovals();
+        Assert.NotNull(host.ApprovalsProblem);
+        Assert.StartsWith(path + ": ", host.ApprovalsProblem);
+        Assert.Equal(1, host.Approvals.Current.PinnedCount);
+
+        File.WriteAllText(path, ConfigJson("[]"));
+        host.RefreshApprovals();
+        Assert.Null(host.ApprovalsProblem);
+        Assert.Equal(0, host.Approvals.Current.PinnedCount);
+    }
+
+    [Fact]
     public void RefreshApprovals_DoesNotChangeEcuPathOrPort()
     {
         var path = ConfigFile(ConfigJson("[]", ", \"port\": \"/dev/other\", \"jobTimeoutSeconds\": 5"));
@@ -262,5 +283,6 @@ public sealed class HostTests : IDisposable
         using var host = TestHost.Create(c);
         host.RefreshApprovals();
         Assert.Equal(1, host.Approvals.Current.PinnedCount);
+        Assert.Null(host.ApprovalsProblem);
     }
 }

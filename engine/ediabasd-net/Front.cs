@@ -28,7 +28,10 @@ public sealed record GateHealth(int? RuleVersion, string? List, bool Matches);
 
 /// Latch: the frame-gate refusal that stops every job until the owner runs <c>ediabasd unlatch</c>; null when clear.
 /// Approvals: the <c>reviewedJobs</c> list in force, as the last request read it.
-public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch, GateHealth Gate, ApprovalCounts Approvals);
+/// ApprovalsProblem: why the config could not be re-read (Approvals is then the last good
+/// list); null when the last re-read was good or the config is never re-read.
+/// LatchPath: the latch file this process reads and writes; null for a latch kept in memory.
+public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch, GateHealth Gate, ApprovalCounts Approvals, string? ApprovalsProblem, string? LatchPath);
 
 /// <summary>
 /// Dispatches the stdio and CLI methods to EdiabasService: <c>ecus</c>, <c>describe</c>,
@@ -171,7 +174,8 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
 
         var (ruleVersion, list) = host.GateIdentity;
         var gate = new GateHealth((int?)ruleVersion, list, host.GateProblem == null);
-        return new NativeHealth("ediabasd-net", Version, kline, host.Config.EcuPath, cable, host.Policy.Version, host.Policy.Sha256, host.Latch.Current, gate, host.Approvals.Current.Counts);
+        return new NativeHealth("ediabasd-net", Version, kline, host.Config.EcuPath, cable, host.Policy.Version, host.Policy.Sha256, host.Latch.Current, gate, host.Approvals.Current.Counts,
+            host.ApprovalsProblem, (host.Latch as RefusalLatch)?.FilePath);
     }
 
     bool _holdersWarned;
