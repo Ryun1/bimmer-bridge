@@ -96,7 +96,13 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   adapter commands only as the FA/FD/FE reads. It is the same rule and embedded list as the VM's
   `XGate32.dll` (`gate/`, built in from `gate/src/policy.zig` by `build.zig`). It fails closed:
   no concept, an unknown one, DS2 or KWP2000 BMW (0x010C) or a malformed frame refuses. The
-  first refusal **latches**: every later send fails until `kline_close`.
+  concept is judged when it is set: `kline_set_concept` with one the rule refuses returns
+  `KLINE_GATE_REFUSED`, before any line signal. Setting a break with no accepted concept is
+  refused too. The first refusal **latches** until `kline_close`: every later send, concept,
+  break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches nothing. Releasing a
+  break, reading DSR, purge, receive and cancel still work, and clearing the concept (count 0)
+  never clears the latch. `kline_refusal` says what was refused first: `what` (`send`,
+  `concept` or `break`), the rule's `reason`, the concept, and for a send the frame.
 - **Inter-byte time.** With `kline_set_interbyte(ms)` the bytes of one send are paced as
   EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
   sees whole telegrams.

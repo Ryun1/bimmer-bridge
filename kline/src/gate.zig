@@ -3,7 +3,8 @@
 //! by service ID, anything else only as an exact reviewed telegram to its address, from
 //! policy/telegrams.json. It is the same rule and the same embedded list as the VM's
 //! XGate32.dll (gate/), so both backends enforce one rule. It fails closed: no concept, an
-//! unknown concept, DS2 or KWP2000 BMW (0x010C), or a malformed frame refuses.
+//! unknown concept, DS2 or KWP2000 BMW (0x010C), or a malformed frame refuses. The concept is
+//! also judged on its own (conceptRefusal) when the session sets it.
 
 const std = @import("std");
 const telegram = @import("telegram_policy");
@@ -16,6 +17,14 @@ pub fn check(concept: ?u32, frame: []const u8) ?Refusal {
     const c = concept orelse return .no_concept;
     if (c > 0xFFFF) return .unknown_concept;
     return telegram.rule.check(@intCast(c), frame, &telegram.list);
+}
+
+/// Null when the concept alone is one the rule accepts (BMW-FAST, KWP2000*, D-CAN). The session
+/// judges it here when it is set, so a refused concept latches before any line signal.
+pub fn conceptRefusal(concept: ?u32) ?Refusal {
+    const c = concept orelse return .no_concept;
+    if (c > 0xFFFF) return .unknown_concept;
+    return telegram.rule.conceptRefusal(@intCast(c));
 }
 
 const expectEqual = std.testing.expectEqual;
@@ -50,6 +59,16 @@ test "what the old deny-list let through is now refused" {
     try expectEqual(@as(?Refusal, .service), check(0x010F, &.{ 0x86, 0x22, 0xF1, 0xA6, 0x00, 0x03, 0x30, 0x40, 0x01 }));
     try expectEqual(@as(?Refusal, .service), check(0x010F, &.{ 0xC1, 0x33, 0xF1, 0x04 }));
     try expectEqual(@as(?Refusal, .ds2), check(0x0006, &.{ 0x12, 0x05, 0x0B, 0x03, 0x1F }));
+}
+
+test "conceptRefusal judges the concept alone" {
+    try expectEqual(@as(?Refusal, .no_concept), conceptRefusal(null));
+    try expectEqual(@as(?Refusal, .unknown_concept), conceptRefusal(0x1_010F));
+    try expectEqual(@as(?Refusal, null), conceptRefusal(0x010F));
+    try expectEqual(@as(?Refusal, null), conceptRefusal(0x010D));
+    try expectEqual(@as(?Refusal, null), conceptRefusal(0x0110));
+    try expectEqual(@as(?Refusal, .unknown_concept), conceptRefusal(0x010C));
+    try expectEqual(@as(?Refusal, .ds2), conceptRefusal(0x0006));
 }
 
 test "the voltage source (NVE_65 STATUS_BORDNETZSPANNUNG) passes as its exact telegram only" {

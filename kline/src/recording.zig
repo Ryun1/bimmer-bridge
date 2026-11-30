@@ -4,8 +4,9 @@
 //!
 //! Ops and their fields: open {path, latency?}, line {baud, bits, parity}, dtr {on},
 //! rts {on}, break {on}, concept {params}, interbyte {ms}, send {hex}, recv {hex, reason?}, purge,
-//! refused {hex, reason}, close. A recv with a reason is a receive that failed after those bytes
-//! arrived (a short read, or a drain ending in a timeout).
+//! refused {hex, what, reason, concept?}, close. A recv with a reason is a receive that failed
+//! after those bytes arrived (a short read, or a drain ending in a timeout). A refused event's
+//! what is send, concept or break; only a send's has bytes.
 
 const std = @import("std");
 const libc = @import("sys/libc.zig");

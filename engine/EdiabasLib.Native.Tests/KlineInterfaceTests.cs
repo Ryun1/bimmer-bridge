@@ -156,7 +156,8 @@ public class KlineInterfaceTests : IDisposable
             iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
             Assert.False(Transmit(iface, ClearFaults, out _));
             Assert.True(iface.InterfaceConnect());
-            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            // libkline refuses the line setting once latched, so EdiabasLib raises here.
+            Assert.Throws<EdiabasNet.EdiabasNetException>(() => iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone());
             Assert.False(Transmit(iface, Ident, out _));
             Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
         }
