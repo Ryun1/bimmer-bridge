@@ -330,6 +330,16 @@ public class KlineInterfaceTests : IDisposable
     }
 
     [Fact]
+    public void CableHolders_NamesAChildHoldingTheFile_AndNobodyOnceItHasExited()
+    {
+        if (OperatingSystem.IsWindows()) return; // libkline runs on macOS and Linux
+        using var held = new HeldFile();
+        Assert.Equal([held.Pid], held.WaitForHolders(TimeSpan.FromSeconds(5)));
+        held.Exit();
+        Assert.Empty(KlineLibrary.CableHolders(held.Path));
+    }
+
+    [Fact]
     public void Connect_WhenOpen_KeepsTheSession()
     {
         // Reconnecting must not restart the port (or the replay at its first event).

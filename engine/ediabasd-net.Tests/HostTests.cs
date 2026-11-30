@@ -137,6 +137,19 @@ public sealed class HostTests : IDisposable
     }
 
     [Fact]
+    public void CableBusy_WithTheDefaultLookup_NamesAProcessHoldingThePort()
+    {
+        // No cableHolders injected: the host asks the real libkline, through P/Invoke.
+        if (OperatingSystem.IsWindows()) return; // ediabasd runs on macOS and Linux
+        using var held = new HeldFile();
+        var c = Config(_state);
+        c.Port = held.Path;
+        using var host = new EdiabasdHost(c, gateIdentity: TestHost.OwnGate);
+        Assert.Equal([held.Pid], held.WaitForHolders(TimeSpan.FromSeconds(5)));
+        Assert.Equal($"tail (pid {held.Pid}) has the cable open; close it first.", host.CableBusy());
+    }
+
+    [Fact]
     public void AFailedHolderLookup_RefusesTheLiveJob_WithoutOpeningTheCable()
     {
         var cables = new CableFactory(() => new FakeCable(new FakeInterface()));
