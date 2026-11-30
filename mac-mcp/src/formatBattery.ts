@@ -271,6 +271,9 @@ export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {
     out.push("  (decoded with the SGBD's STAT_RUHESTROM table)");
     if (ctx?.previous) out.push(cycleLine(ctx.previous, raw));
     else if (ctx?.notCompared) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
+  } else if (r.job.toUpperCase().endsWith("PM_INFO_1")) {
+    if (ctx?.previous) out.push("Not compared with an earlier read: this read has no closed-circuit cycle values");
+    else if (ctx?.notCompared) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
   }
 
   const sensor = joinLabelled(f, [["TBATT", "STAT_TBATT_IBS"], ["UBATT", "STAT_UBATT_IBS"], ["IBATT", "STAT_IBATT_IBS"]]);

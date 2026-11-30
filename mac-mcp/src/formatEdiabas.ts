@@ -275,6 +275,9 @@ export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
     const lines = fieldLines(set, "  ");
     out.push(...(lines.length ? lines : ["  (empty)"]));
   });
+  // A history job that fell to this view (an error status, no sets, a trimmed read, fields the views do not know) still says it was not compared.
+  if (ctx?.previous) out.push("Not compared with an earlier read: the result does not have the fields the view compares");
+  else if (ctx?.notCompared) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
   return out.join("\n");
 }
 

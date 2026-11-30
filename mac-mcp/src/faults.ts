@@ -1,7 +1,7 @@
 import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, type FaultReport } from "./formatEdiabas.js";
-import { historyKey, NOT_COMPARED_FIRST, NOT_COMPARED_TRIMMED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
+import { historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
 import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 
 /**
@@ -52,12 +52,14 @@ export function historyView(
   let previous: StoredRead | undefined;
   if (history && key && session !== null) {
     if (results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;
-    else if (r.jobStatus === "OKAY" && r.sets.length) {
+    else if (r.jobStatus !== "OKAY") ctx.notCompared = NOT_COMPARED_STATUS;
+    else if (!r.sets.length) ctx.notCompared = NOT_COMPARED_EMPTY;
+    else {
       // Looked up before recording: the comparison point is from an earlier session either way.
       if (!raw) previous = history.store.baseline(key, session);
-      history.store.record(key, session, r.sets);
+      const stored = history.store.record(key, session, r.sets);
       if (previous) ctx.previous = previous;
-      else ctx.notCompared = NOT_COMPARED_FIRST;
+      else ctx.notCompared = stored ? NOT_COMPARED_FIRST : NOT_COMPARED_UNSTORED;
     }
   }
   if (raw) return { text: formatJobRaw(r) };

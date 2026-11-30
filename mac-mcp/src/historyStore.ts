@@ -35,7 +35,10 @@ export interface ViewContext {
 }
 
 export const NOT_COMPARED_TRIMMED = "trimmed with results";
-export const NOT_COMPARED_FIRST = "first read stored; nothing to compare with yet";
+export const NOT_COMPARED_FIRST = "no read from an earlier car session stored";
+export const NOT_COMPARED_UNSTORED = "the read could not be stored (see the server log)";
+export const NOT_COMPARED_STATUS = "job status not reported as OKAY";
+export const NOT_COMPARED_EMPTY = "no result sets returned";
 
 /** The jobs whose reads are stored, by SGBD. */
 const HISTORY_JOBS: Record<string, readonly string[]> = {
@@ -81,10 +84,15 @@ export class HistoryStore {
     return pick && pick.session < sessionStart ? { at: pick.at, sets: pick.sets } : undefined;
   }
 
-  /** Stores a full read. A read from a new car session moves `current` to `previous` first. */
-  record(key: string, sessionStart: number, sets: ResultSet[]): void {
+  /**
+   * Stores a full read; true when it was written. A read from a new car session moves `current`
+   * to `previous` first. A file that exists but cannot be read (EACCES, EIO…) is never
+   * overwritten: that would drop every other key in it.
+   */
+  record(key: string, sessionStart: number, sets: ResultSet[]): boolean {
     // Re-read so that another server process's keys survive.
-    const file = this.load();
+    const { file, readable } = this.read();
+    if (!readable) return false;
     const slot = file[key] ?? {};
     const previous = slot.current && slot.current.session !== sessionStart ? slot.current : slot.previous;
     file[key] = {
@@ -97,30 +105,41 @@ export class HistoryStore {
       const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
       writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", "utf8");
       renameSync(tmp, this.path);
+      return true;
     } catch (e) {
       this.log(`warning: could not save the last read to ${this.path} (${(e as Error).message}); the read is shown without being stored.`);
+      return false;
     }
   }
 
   /** The whole file; empty when missing, unreadable or not the expected shape (logged once). */
   private load(): FileShape {
+    return this.read().file;
+  }
+
+  /**
+   * The whole file, and whether it may be rewritten: a missing file, invalid JSON or the wrong
+   * shape reads as empty and may be replaced; any other read error (EACCES, EIO…) may not.
+   */
+  private read(): { file: FileShape; readable: boolean } {
     let text: string;
     try {
       text = readFileSync(this.path, "utf8");
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") this.warnOnce(`could not read ${this.path} (${(e as Error).message})`);
-      return {};
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { file: {}, readable: true };
+      this.warnOnce(`could not read ${this.path} (${(e as Error).message}); it is not written until it can be read`);
+      return { file: {}, readable: false };
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch {
       this.warnOnce(`${this.path} is not valid JSON`);
-      return {};
+      return { file: {}, readable: true };
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       this.warnOnce(`${this.path} is not a JSON object`);
-      return {};
+      return { file: {}, readable: true };
     }
     const out: FileShape = {};
     for (const [key, v] of Object.entries(parsed as Record<string, unknown>)) {
@@ -131,7 +150,7 @@ export class HistoryStore {
         ...(isEntry(slot.current) ? { current: slot.current } : {}),
       };
     }
-    return out;
+    return { file: out, readable: true };
   }
 
   private warnOnce(why: string): void {

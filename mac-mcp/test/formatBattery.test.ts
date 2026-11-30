@@ -219,6 +219,15 @@ describe("against the previous car read", () => {
     expect(run(["0x00", "0x01"], distinct)).toContain(`Sleep cycles: not compared: the earlier read (${atLocal}) had 2 cycle values, this one 32.`);
     expect(run([], distinct)).toContain("had 0 cycle values, this one 32.");
   });
+  it("PM_INFO_1 without cycle values still says it did not compare", () => {
+    const set = { STAT_BATTERIE_KAPAZITAET_WERT: 90 };
+    expect(formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", set), { previous: { at, sets: [{}, cyc(distinct)] } })).toContain(
+      "Not compared with an earlier read: this read has no closed-circuit cycle values",
+    );
+    expect(formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", set), { notCompared: "no read from an earlier car session stored" })).toContain(
+      "Not compared with an earlier read: no read from an earlier car session stored",
+    );
+  });
   it("PM_INFO_2 with no comparable fields in the previous read", () => {
     const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_2", info2()), { previous: { at, sets: [{}] }, notCompared: "x" });
     expect(t).toContain(`Previous car read (${atLocal}): no comparable fields.`);

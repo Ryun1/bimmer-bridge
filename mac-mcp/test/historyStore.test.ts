@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -89,11 +89,44 @@ describe("HistoryStore", () => {
     expect(readdirSync(dirname(path))).toEqual(["last-reads.json"]);
   });
 
-  it("a failed write is logged, not thrown", () => {
+  it("a failed write is logged, not thrown, and record says it did not write", () => {
     const log = vi.fn();
     const store = new HistoryStore("/dev/null/x/last-reads.json", Date.now, log);
     expect(() => store.record(KEY, 1, [{ A: 1 }])).not.toThrow();
+    expect(store.record(KEY, 1, [{ A: 1 }])).toBe(false);
     expect(log).toHaveBeenCalled();
+  });
+
+  it("record says it wrote", () => {
+    expect(new HistoryStore(path).record(KEY, 1, [{ A: 1 }])).toBe(true);
+  });
+
+  it("a corrupt file is replaced by the next record", () => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "{not json");
+    expect(new HistoryStore(path).record(KEY, 1, [{ A: 1 }])).toBe(true);
+    expect(Object.keys(JSON.parse(readFileSync(path, "utf8")))).toEqual([KEY]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a file that cannot be read (EACCES) is not overwritten, and the error is logged once", () => {
+    mkdirSync(dirname(path), { recursive: true });
+    const other = JSON.stringify({ "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1": { current: { at: "2026-11-29T10:00:00.000Z", session: 1, sets: [{ B: 1 }] } } });
+    writeFileSync(path, other);
+    chmodSync(path, 0o000);
+    const before = statSync(path).mtimeMs;
+    const log = vi.fn();
+    const store = new HistoryStore(path, Date.now, log);
+    try {
+      expect(store.record(KEY, 1, [{ A: 1 }])).toBe(false);
+      expect(store.record(KEY, 2, [{ A: 2 }])).toBe(false);
+      expect(statSync(path).mtimeMs).toBe(before);
+      expect(readdirSync(dirname(path))).toEqual(["last-reads.json"]);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls[0]![0]).toMatch(/could not read/);
+    } finally {
+      chmodSync(path, 0o600);
+    }
+    expect(readFileSync(path, "utf8")).toBe(other);
   });
 
   it("two records to different keys both survive", () => {
@@ -156,13 +189,56 @@ describe("runJobBatch with the history store", () => {
     expect(JSON.parse(readFileSync(path, "utf8"))[KEY].current.sets).toEqual(ROWS);
   });
 
-  it("says there is nothing to compare with on the first read", async () => {
+  it("says there is no read from an earlier car session on the first read", async () => {
     const store = new HistoryStore(path);
     const spy = vi.spyOn(formatEdiabas, "formatJobResult");
     const out = await runJobBatch(deps([block3()], store), [req()]);
     expect(out.baselines[0]).toBeUndefined();
-    expect(spy.mock.calls[0]![1]).toMatchObject({ notCompared: "first read stored; nothing to compare with yet" });
+    expect(spy.mock.calls[0]![1]).toMatchObject({ notCompared: "no read from an earlier car session stored" });
     expect(spy.mock.calls[0]![1]?.previous).toBeUndefined();
+  });
+
+  it("says the read could not be stored when the write failed and there is no earlier read", async () => {
+    const store = new HistoryStore("/dev/null/x/last-reads.json", Date.now, () => {});
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    const out = await runJobBatch(deps([block3()], store), [req()]);
+    expect(spy.mock.calls[0]![1]).toMatchObject({ notCompared: "the read could not be stored (see the server log)" });
+    expect(out.text).toContain("Not compared with an earlier read: the read could not be stored (see the server log)");
+  });
+
+  it("still compares when the write failed but there is an earlier read", async () => {
+    const store = new HistoryStore(path, () => 5);
+    store.record(KEY, 1, [{ ROW: 1 }]);
+    vi.spyOn(store, "record").mockReturnValue(false);
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    const out = await runJobBatch(deps([block3()], store), [req()]);
+    expect(out.baselines[0]?.sets).toEqual([{ ROW: 1 }]);
+    expect(spy.mock.calls[0]![1]?.notCompared).toBeUndefined();
+  });
+
+  it.each([
+    ["ERROR_ECU_NACK", "job status not reported as OKAY"],
+    [null, "job status not reported as OKAY"],
+  ])("a history read with job status %s says it was not compared", async (jobStatus, why) => {
+    const store = new HistoryStore(path);
+    store.record(KEY, 1, [{ ROW: 1 }]);
+    const out = await runJobBatch(deps([block3({ jobStatus })], store), [req()]);
+    expect(out.baselines[0]).toBeUndefined();
+    expect(out.text).toContain(`Not compared with an earlier read: ${why}`);
+  });
+
+  it("a stored read whose result the history view does not recognise says it was not compared", async () => {
+    const store = new HistoryStore(path);
+    store.record(KEY, 1, [{ ROW: 1 }]);
+    const out = await runJobBatch(deps([block3()], store), [req()]);
+    expect(out.text).toContain("Not compared with an earlier read: the result does not have the fields the view compares");
+  });
+
+  it("an OKAY history read with no result sets says it was not compared", async () => {
+    const store = new HistoryStore(path);
+    store.record(KEY, 1, [{ ROW: 1 }]);
+    const out = await runJobBatch(deps([block3({ sets: [] })], store), [req()]);
+    expect(out.text).toContain("Not compared with an earlier read: no result sets returned");
   });
 
   it("runJobBatch does not record or compare a read with results set", async () => {

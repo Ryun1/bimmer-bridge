@@ -98,8 +98,9 @@ must not stop the day's batch.
 - **Compare with yesterday from the views, not by hand.** The `KGM_60` blocks mark rows `*` that
   were not in the read from the last earlier car session; the battery view says how many sleep
   cycles are new, and prints `PM_INFO_2` beside the previous read. A trimmed (`results`) read is
-  not compared. A dev shell or a second Mac server starts its own car session and can shift the
-  stored earlier read. KGM block 2 record 0 is the open period: its counts grow during the day, so
+  not compared, and each view says when and why it did not compare ("Not compared with an earlier
+  read: …"). A dev or replay server (`EDIABAS_AGENT_URL`) does not use the store; a second Mac
+  server on the store starts its own car session and can shift the stored earlier read. KGM block 2 record 0 is the open period: its counts grow during the day, so
   it shows as new on most reads.
 - **`PM_INFO_2`'s day history did not shift between 29/11 and 30/11** (only "now" changed). Seen on
   this car; the cause is not known. Do not explain it.

@@ -321,8 +321,8 @@ describe("new since the previous car read", () => {
   });
 
   it("with notCompared the legend line is that text", () => {
-    const t = formatHistoryResult(block1([0x27]), { notCompared: "first read stored; nothing to compare with yet" });
-    expect(t).toContain("Not compared with an earlier read: first read stored; nothing to compare with yet");
+    const t = formatHistoryResult(block1([0x27]), { notCompared: "no read from an earlier car session stored" });
+    expect(t).toContain("Not compared with an earlier read: no read from an earlier car session stored");
     expect(t).not.toContain("*");
   });
 
