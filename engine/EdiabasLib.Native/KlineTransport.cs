@@ -6,11 +6,17 @@ using System.Threading;
 
 namespace EdiabasLib.Native
 {
+    /// What libkline's gate refused first: what ("send", "concept" or "break"), the rule's
+    /// reason, the concept declared then (null if none), and for a send the frame as upper-case
+    /// hex pairs separated by spaces (its first 64 bytes) with its whole length.
+    public sealed record KlineRefusal(string What, string Reason, uint? Concept, string FrameHex, int FrameLength);
+
     /// The cable (or a replayed recording) behind one EdInterfaceObd. EdiabasLib opens it on
     /// the SGBD's xconnect and closes it on disconnect. Every failure keeps libkline's reason,
     /// because EdiabasLib reduces them all to IFH-0018 (connect) and IFH-0003 (send).
     public sealed unsafe class KlineTransport : IDisposable
     {
+        readonly string _path;
         readonly string _recordDir;
         readonly string _replayPath;
         readonly int _latencyMs;
@@ -19,21 +25,25 @@ namespace EdiabasLib.Native
         IntPtr _handle;
         uint[] _concept;
         KlineReason _first = KlineReason.Ok;
-        bool _latched;
+        volatile bool _latched;
+        volatile KlineRefusal _refusal;
+        static volatile string _lastOpenPath;
 
-        KlineTransport(string recordDir, string replayPath, int latencyMs)
+        KlineTransport(string path, string recordDir, string replayPath, int latencyMs)
         {
+            _path = path;
             _recordDir = recordDir;
             _replayPath = replayPath;
             _latencyMs = latencyMs;
         }
 
-        /// The cable at EdInterfaceObd's ComPort (ObdComPort), recorded to recordDir if set, with
-        /// the FTDI latency timer at latencyMs (1 or 16; libkline refuses anything else).
-        public static KlineTransport Device(string recordDir, int latencyMs = 1) => new KlineTransport(recordDir, null, latencyMs);
+        /// The cable at path, recorded to recordDir if set, with the FTDI latency timer at
+        /// latencyMs (1 or 16; libkline refuses anything else). EdInterfaceObd's ComPort is
+        /// ignored: the transport opens only the path it was made with.
+        public static KlineTransport Device(string path, string recordDir, int latencyMs = 1) => new KlineTransport(path, recordDir, null, latencyMs);
 
         /// A recording in place of the cable; the port name is ignored.
-        public static KlineTransport Replay(string recordingPath) => new KlineTransport(null, recordingPath, 1);
+        public static KlineTransport Replay(string recordingPath) => new KlineTransport(null, null, recordingPath, 1);
 
         /// The latency label ("1ms", "16ms", "unsupported") of the most recent device open in
         /// this process; null before any.
@@ -42,11 +52,18 @@ namespace EdiabasLib.Native
         /// For tests: forget the last open's latency.
         internal static void ResetLastOpenLatency() => _lastOpenLatency = null;
 
+        /// For tests: the path of the most recent device open attempted in this process.
+        internal static string LastOpenPath => _lastOpenPath;
+
         public bool IsOpen => _handle != IntPtr.Zero;
 
         /// The first failure since this transport was made (receive timeouts aside, which are
         /// routine), and GateRefused from the first refusal on, whatever followed.
         public KlineReason LastReason => _latched ? KlineReason.GateRefused : _first;
+
+        /// What the gate refused first; null until this transport has latched. Kept after the
+        /// port closes.
+        public KlineRefusal Refusal => _refusal;
 
         /// Makes a blocked send or receive return now. EdiabasNet clears it through
         /// TransmitCancel(false) when the next job starts.
@@ -66,12 +83,12 @@ namespace EdiabasLib.Native
             if (_handle != IntPtr.Zero) Declare();
         }
 
-        void Declare()
+        bool Declare()
         {
             var p = _concept ?? Array.Empty<uint>();
             fixed (uint* ptr = p)
             {
-                Check(KlineNative.kline_set_concept(_handle, ptr, (UIntPtr)p.Length));
+                return Check(KlineNative.kline_set_concept(_handle, ptr, (UIntPtr)p.Length));
             }
         }
 
@@ -79,9 +96,32 @@ namespace EdiabasLib.Native
         {
             var reason = (KlineReason)rc;
             if (reason == KlineReason.Ok) return true;
-            if (reason == KlineReason.GateRefused) _latched = true;
+            if (reason == KlineReason.GateRefused)
+            {
+                _latched = true;
+                if (_refusal == null) _refusal = ReadRefusal();
+            }
             if (reason != KlineReason.Timeout && _first == KlineReason.Ok) _first = reason;
             return false;
+        }
+
+        /// libkline's record of the refusal, read while the handle that latched is still open.
+        KlineRefusal ReadRefusal()
+        {
+            if (_handle == IntPtr.Zero || KlineNative.kline_refusal(_handle, out var r) != 1) return null;
+            var len = (int)r.FrameLen;
+            var kept = Math.Min(len, 64);
+            var hex = new string[kept];
+            for (var i = 0; i < kept; i++) hex[i] = r.Frame[i].ToString("X2");
+            return new KlineRefusal(CString(r.What, 8), CString(r.Reason, 24),
+                r.HasConcept != 0 ? r.Concept : null, string.Join(" ", hex), len);
+        }
+
+        static string CString(byte* p, int size)
+        {
+            var n = 0;
+            while (n < size && p[n] != 0) n++;
+            return System.Text.Encoding.ASCII.GetString(p, n);
         }
 
         public void Bind(EdInterfaceObd iface)
@@ -90,22 +130,29 @@ namespace EdiabasLib.Native
             iface.InterfaceDisconnectFunc = Disconnect;
             iface.InterfaceTransmitCancelFunc = TransmitCancel;
             iface.InterfaceSetConfigFunc = SetConfig;
-            iface.InterfaceSetDtrFunc = on => Check(KlineNative.kline_set_dtr(_handle, on ? 1 : 0));
-            iface.InterfaceSetRtsFunc = on => Check(KlineNative.kline_set_rts(_handle, on ? 1 : 0));
+            // Once latched, nothing that moves a line reaches libkline: a reconnect opens a fresh
+            // handle that has not latched. Releasing a break still passes.
+            iface.InterfaceSetDtrFunc = on => _latched ? Check((int)KlineReason.GateRefused) : Check(KlineNative.kline_set_dtr(_handle, on ? 1 : 0));
+            iface.InterfaceSetRtsFunc = on => _latched ? Check((int)KlineReason.GateRefused) : Check(KlineNative.kline_set_rts(_handle, on ? 1 : 0));
             iface.InterfaceGetDsrFunc = GetDsr;
-            iface.InterfaceSetBreakFunc = on => Check(KlineNative.kline_set_break(_handle, on ? 1 : 0));
+            iface.InterfaceSetBreakFunc = on => _latched && on ? Check((int)KlineReason.GateRefused) : Check(KlineNative.kline_set_break(_handle, on ? 1 : 0));
             iface.InterfaceSetInterByteTimeFunc = ms => Check(KlineNative.kline_set_interbyte(_handle, (uint)Math.Max(0, ms)));
             iface.InterfacePurgeInBufferFunc = () => Check(KlineNative.kline_purge(_handle));
             iface.InterfaceAdapterEchoFunc = () => true;
             iface.InterfaceSendDataFunc = SendData;
             iface.InterfaceReceiveDataFunc = ReceiveData;
-            // Left unset on purpose: no send-pulse (5-baud init), and no ignition query (it
-            // would send an F1 F1 FA frame; ignition is read from DSR instead).
+            // Left unset on purpose: no ignition query (it would send an F1 F1 FA frame). With
+            // send-pulse unset EdiabasLib times wake-ups with break itself; libkline refuses a
+            // break without an accepted concept, and EdiabasLib refuses concepts 0 to 3 while
+            // AdapterEcho is true.
         }
 
         /// Opens the port, or keeps it open: every SGBD's INIT runs xconnect, and upstream's own
         /// transports stay connected when already open (EdInterfaceObd.cs:1572). A gate refusal
-        /// stays latched for the life of this transport (one request), across reconnects.
+        /// stays latched for the life of this transport (one request), across reconnects. port
+        /// (EdInterfaceObd's ComPort) is ignored: the transport opens the path it was made with.
+        /// A concept declared before the port opened is judged here, and a refusal fails the
+        /// connect and closes the port.
         bool Connect(string port, object parameter)
         {
             if (_handle != IntPtr.Zero)
@@ -114,13 +161,18 @@ namespace EdiabasLib.Native
             }
 
             IntPtr h;
+            if (_replayPath == null) _lastOpenPath = _path;
             var rc = _replayPath != null
                 ? KlineNative.kline_open_replay(_replayPath, out h)
-                : KlineNative.kline_open_ex(port ?? "", _recordDir, _latencyMs < 0 ? 0u : (uint)_latencyMs, out h);
+                : KlineNative.kline_open_ex(_path ?? "", _recordDir, _latencyMs < 0 ? 0u : (uint)_latencyMs, out h);
             if (!Check(rc)) return false;
             if (_replayPath == null) _lastOpenLatency = Marshal.PtrToStringUTF8(KlineNative.kline_latency(h));
             lock (_handleLock) _handle = h;
-            if (_concept != null) Declare();
+            if (_concept != null && !Declare())
+            {
+                Disconnect();
+                return false;
+            }
             return true;
         }
 
@@ -145,6 +197,11 @@ namespace EdiabasLib.Native
 
         EdInterfaceObd.InterfaceErrorResult SetConfig(EdInterfaceObd.Protocol protocol, int baudRate, int dataBits, EdInterfaceObd.SerialParity parity, bool allowBitBang)
         {
+            if (_latched)
+            {
+                Check((int)KlineReason.GateRefused);
+                return EdInterfaceObd.InterfaceErrorResult.ConfigError;
+            }
             if (protocol != EdInterfaceObd.Protocol.Uart || baudRate <= 0 || dataBits < 5 || dataBits > 8)
                 return EdInterfaceObd.InterfaceErrorResult.ConfigError;
             byte par;

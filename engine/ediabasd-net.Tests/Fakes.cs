@@ -60,6 +60,7 @@ public sealed class FakeCable : ILiveCable
     public FakeCable(EdInterfaceBase iface) => Interface = iface;
     public EdInterfaceBase Interface { get; }
     public KlineReason Reason { get; set; }
+    public KlineRefusal? Refusal { get; set; }
     public int CancelCount { get; private set; }
     public bool Disposed { get; private set; }
 

@@ -92,7 +92,7 @@ public class KlineInterfaceTests : IDisposable
     {
         KlineTransport.ResetLastOpenLatency();
         Assert.Null(KlineTransport.LastOpenLatency);
-        var (ed, iface) = Create(KlineTransport.Device(null, 16), "/dev/does-not-exist");
+        var (ed, iface) = Create(KlineTransport.Device("/dev/does-not-exist", null, 16), "/dev/does-not-exist");
         using (ed)
         {
             try { iface.InterfaceConnect(); }
@@ -104,7 +104,7 @@ public class KlineInterfaceTests : IDisposable
     [Fact]
     public void Connect_LatencyOtherThan1Or16_ReasonUnsupported()
     {
-        var (ed, iface) = Create(KlineTransport.Device(null, 5), "/dev/does-not-exist");
+        var (ed, iface) = Create(KlineTransport.Device("/dev/does-not-exist", null, 5), "/dev/does-not-exist");
         using (ed)
         {
             bool connected;
@@ -118,7 +118,7 @@ public class KlineInterfaceTests : IDisposable
     [Fact]
     public void Connect_MissingDevice_ReasonNoDevice()
     {
-        var (ed, iface) = Create(KlineTransport.Device(null), "/dev/does-not-exist");
+        var (ed, iface) = Create(KlineTransport.Device("/dev/does-not-exist", null), "/dev/does-not-exist");
         using (ed)
         {
             bool connected;
@@ -158,6 +158,7 @@ public class KlineInterfaceTests : IDisposable
             Assert.True(iface.InterfaceConnect());
             // libkline refuses the line setting once latched, so EdiabasLib raises here.
             Assert.Throws<EdiabasNet.EdiabasNetException>(() => iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone());
+            Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
             Assert.False(Transmit(iface, Ident, out _));
             Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
         }
@@ -174,10 +175,119 @@ public class KlineInterfaceTests : IDisposable
             Assert.False(Transmit(iface, ClearFaults, out _));
             Assert.True(iface.InterfaceDisconnect());
             Assert.True(iface.InterfaceConnect());
-            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            // The fresh native handle has not latched; the binding refuses the line signals
+            // itself, so the line setting fails and EdiabasLib raises.
+            Assert.Throws<EdiabasNet.EdiabasNetException>(() => iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone());
+            Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
+            Assert.Equal(EdInterfaceObd.InterfaceErrorResult.ConfigError,
+                iface.InterfaceSetConfigFunc(EdInterfaceObd.Protocol.Uart, 10400, 8, EdInterfaceObd.SerialParity.None, false));
+            Assert.False(iface.InterfaceSetDtrFunc(true));
+            Assert.False(iface.InterfaceSetRtsFunc(true));
+            Assert.False(iface.InterfaceSetBreakFunc(true));
+            Assert.True(iface.InterfaceSetBreakFunc(false));
             Assert.False(Transmit(iface, Ident, out _));
             Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
+            // What was refused is still the clear-faults send, not anything after the reconnect.
+            Assert.Equal("send", iface.Transport.Refusal.What);
         }
+    }
+
+    [Fact]
+    public void Ds2Concept_IsRefusedWhenSet_AndNothingIsSent()
+    {
+        // The recording expects nothing: a send or a line change would be a replay mismatch.
+        var (ed, iface) = Create(KlineTransport.Replay(_rec.Empty()));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            Assert.Null(iface.Transport.Refusal);
+            // The concept reaches libkline first, so EdiabasLib's line setting is refused.
+            Assert.Throws<EdiabasNet.EdiabasNetException>(() => iface.CommParameter = [0x0006, 9600, 0, 0, 0, 0, 0, 0]);
+            Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
+            Assert.Equal(new KlineRefusal("concept", "ds2", 0x0006u, "", 0), iface.Transport.Refusal);
+        }
+    }
+
+    [Fact]
+    public void ConceptDeclaredBeforeConnect_IsJudgedAtConnect_AndARefusalFailsTheConnect()
+    {
+        var transport = KlineTransport.Replay(_rec.Empty());
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            transport.SetConcept([0x010C]);
+            Assert.Equal(KlineReason.Ok, transport.LastReason);
+            Assert.Null(transport.Refusal);
+            bool connected;
+            try { connected = iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { connected = false; }
+            Assert.False(connected);
+            Assert.False(transport.IsOpen);
+            Assert.Equal(KlineReason.GateRefused, transport.LastReason);
+            Assert.Equal(new KlineRefusal("concept", "unknown_concept", 0x010Cu, "", 0), transport.Refusal);
+        }
+    }
+
+    [Fact]
+    public void RefusedSend_KeepsTheFrame_AfterDisconnect()
+    {
+        var (ed, iface) = Create(KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse)));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.False(Transmit(iface, ClearFaults, out _));
+            Assert.True(iface.InterfaceDisconnect());
+            Assert.False(iface.Transport.IsOpen);
+            // The frame as it reached libkline: the telegram and the checksum EdiabasLib appended.
+            Assert.Equal(new KlineRefusal("send", "service", 0x010Fu, "83 12 F1 14 FF FF 98", 7), iface.Transport.Refusal);
+        }
+    }
+
+    [Fact]
+    public void TheTransportOpensItsOwnPath_NotTheInterfacesComPort()
+    {
+        var (ed, iface) = Create(KlineTransport.Device("/dev/does-not-exist-a", null), "/dev/does-not-exist-b");
+        using (ed)
+        {
+            bool connected;
+            try { connected = iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { connected = false; }
+            Assert.False(connected);
+            Assert.Equal(KlineReason.NoDevice, iface.Transport.LastReason);
+            Assert.Equal("/dev/does-not-exist-a", KlineTransport.LastOpenPath);
+        }
+    }
+
+    [Fact]
+    public void TheLibraryPath_IsBesideTheAssembly_WhateverKlineLibSays()
+    {
+        var before = Environment.GetEnvironmentVariable("KLINE_LIB");
+        Environment.SetEnvironmentVariable("KLINE_LIB", "/nonexistent/libkline.dylib");
+        try
+        {
+            var file = OperatingSystem.IsMacOS() ? "libkline.dylib" : "libkline.so";
+            Assert.Equal(Path.Combine(AppContext.BaseDirectory, file), KlineNative.LibraryPath());
+            Assert.NotEmpty(KlineLibrary.Version());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("KLINE_LIB", before);
+        }
+    }
+
+    [Fact]
+    public void Library_ReportsTheGateItCarries()
+    {
+        Assert.Equal(2u, KlineLibrary.RuleVersion());
+        Assert.Matches("^[0-9a-f]{12}$", KlineLibrary.ListSha256_12());
+    }
+
+    [Fact]
+    public void CableHolders_MissingPathIsNobody_NullPathThrows()
+    {
+        Assert.Empty(KlineLibrary.CableHolders("/dev/does-not-exist"));
+        Assert.Throws<InvalidOperationException>(() => KlineLibrary.CableHolders(null));
     }
 
     [Fact]
