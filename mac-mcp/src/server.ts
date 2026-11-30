@@ -521,12 +521,12 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "Read the fault memory (FS_LESEN) of 1-20 ECUs, plus the info memory (IS_LESEN) with includeInfoMemory, and show " +
         "one fault table per ECU: code, text, present or stored, frequency, logged conditions, mileage in miles and km. " +
-        "An error for one ECU is shown in its place. With details, it also runs FS_LESEN_DETAIL for each fault found (up to 20, one extra request) " +
-        "and shows each under its fault. Read-only: it cannot clear faults.",
+        "An error for one ECU is shown in its place. With details, it also runs FS_LESEN_DETAIL for each fault found, and IS_LESEN_DETAIL for each info code with includeInfoMemory " +
+        "(up to 20 in all, faults first, one extra request), and shows each under its row. Read-only: it cannot clear faults.",
       inputSchema: {
         ecus: z.array(Name).min(1).max(MAX_FAULT_ECUS).describe("ECU (SGBD or group) names, 1-20."),
         includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
-        details: z.boolean().optional().describe("Run FS_LESEN_DETAIL for each fault found (up to 20, one extra request; more reads from the car) and show it under the fault."),
+        details: z.boolean().optional().describe("Run FS_LESEN_DETAIL for each fault found, and IS_LESEN_DETAIL for each info code with includeInfoMemory (up to 20 in all, one extra request; more reads from the car) and show it under its row."),
       },
       annotations: { title: "Read fault memory", ...READ_ONLY },
     },

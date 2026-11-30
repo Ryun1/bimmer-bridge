@@ -193,6 +193,10 @@ export interface FaultReport {
   details?: { code: number; outcome: BatchItem | { error: string } }[] | undefined;
   /** Fault codes over the detail cap. */
   notDetailed?: number[] | undefined;
+  /** IS_LESEN_DETAIL outcomes by info code (details: true with info memory). */
+  infoDetails?: { code: number; outcome: BatchItem | { error: string } }[] | undefined;
+  /** Info codes over the detail cap. */
+  infoNotDetailed?: number[] | undefined;
 }
 
 /** Did this item read (a job result came back)? */
@@ -240,10 +244,11 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean):
     out.push(`${cleanName(r.ecu)}${variant && variant !== r.ecu.toUpperCase() ? ` (variant ${variant})` : ""}`);
     out.push(...itemSection(r.faults, "Fault memory", r.ecu, false, r.details));
     if (r.notDetailed?.length) out.push(`  Not detailed (over ${MAX_DETAILS} in one call): ${r.notDetailed.map(faultCode).join(", ")}`);
-    if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults)));
+    if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults), r.infoDetails));
+    if (r.infoNotDetailed?.length) out.push(`  Info not detailed (over ${MAX_DETAILS} in one call): ${r.infoNotDetailed.map(faultCode).join(", ")}`);
   }
-  if (reports.some((r) => r.details?.length)) {
-    const ex = reports.flatMap((r) => r.details ?? [])[0]!.code;
+  if (reports.some((r) => r.details?.length || r.infoDetails?.length)) {
+    const ex = reports.flatMap((r) => [...(r.details ?? []), ...(r.infoDetails ?? [])])[0]!.code;
     out.push("", `F_CODE was sent as the decimal of the code (${ex} for ${faultCode(ex)}); if an SGBD wants it in hex, the detail says so as an error.`);
   }
   return out.join("\n");

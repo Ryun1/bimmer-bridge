@@ -1513,6 +1513,51 @@ describe("ediabas_read_faults details", () => {
     expect(toolRequests()).toHaveLength(0);
   });
 
+  it("details with info memory runs IS_LESEN_DETAIL per info code", async () => {
+    override("POST /ediabas/jobs", jobsResponder({ faults: { KGM_60: [] }, info: { KGM_60: [0x9448, 0x9449] } }));
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["KGM_60"], includeInfoMemory: true, details: true });
+    expect(r.isError).toBeFalsy();
+    const reqs = bodies();
+    expect(reqs).toHaveLength(2);
+    expect(reqs[1]).toEqual([
+      { ecu: "KGM_60", job: "IS_LESEN_DETAIL", args: "37960" },
+      { ecu: "KGM_60", job: "IS_LESEN_DETAIL", args: "37961" },
+    ]);
+    expect(r.text).toMatch(/Info memory: 2 entries\n  1\. 0x9448[^\n]*\n(?:     [^\n]*\n)*     detail:\n(?:       [^\n]*\n)*  2\. 0x9449[^\n]*\n(?:     [^\n]*\n)*     detail:\n/);
+  });
+
+  it("info details count against the same cap after fault details", async () => {
+    const faults = Array.from({ length: 19 }, (_, i) => 0x1000 + i);
+    override("POST /ediabas/jobs", jobsResponder({ faults: { KGM_60: faults }, info: { KGM_60: [0x9448, 0x9449, 0x944a] } }));
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["KGM_60"], includeInfoMemory: true, details: true });
+    const second = bodies()[1]!;
+    expect(second).toHaveLength(20);
+    expect(second.filter((x) => x.job === "FS_LESEN_DETAIL")).toHaveLength(19);
+    expect(second.filter((x) => x.job === "IS_LESEN_DETAIL")).toHaveLength(1);
+    expect(r.text).toContain("Info not detailed (over 20 in one call): 0x9449, 0x944A");
+  });
+
+  it("a refused IS_LESEN_DETAIL stops the call before anything is sent", async () => {
+    const real = PolicyGuard.load();
+    const policy = Object.create(real) as PolicyGuard;
+    policy.evaluate = (item) => (item.job === "IS_LESEN_DETAIL" ? { allowed: false, rule: "test" } : real.evaluate(item)) as ReturnType<PolicyGuard["evaluate"]>;
+    const { call } = await connect({ policy });
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE"], includeInfoMemory: true, details: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("[job_not_allowed]");
+    expect(toolRequests()).toHaveLength(0);
+  });
+
+  it("no info details without includeInfoMemory", async () => {
+    override("POST /ediabas/jobs", jobsResponder({ faults: { KGM_60: [0x1000] }, info: { KGM_60: [0x9448] } }));
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["KGM_60"], details: true });
+    expect(bodies()[1]!.map((x) => x.job)).toEqual(["FS_LESEN_DETAIL"]);
+    expect(r.text).not.toContain("IS_LESEN");
+  });
+
   it("without details sends today's requests and prints no detail", async () => {
     const { call } = await connect();
     const r = await call("ediabas_read_faults", { ecus: ["NVE_65"] });

@@ -68,9 +68,9 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   });
 
   const items = ecus.flatMap((ecu) => jobs.map((job) => ({ ecu, job })));
-  // With details, a probe per ECU is checked (never sent) so a refusal of FS_LESEN_DETAIL stops
+  // With details, a probe per ECU is checked (never sent) so a refusal of FS_LESEN_DETAIL or IS_LESEN_DETAIL stops
   // the call before anything is sent, not after the faults were read.
-  const probes = details ? ecus.map((ecu) => ({ ecu, job: "FS_LESEN_DETAIL", args: "0" })) : [];
+  const probes = details ? ecus.flatMap((ecu) => (includeInfo ? ["FS_LESEN_DETAIL", "IS_LESEN_DETAIL"] : ["FS_LESEN_DETAIL"]).map((job) => ({ ecu, job, args: "0" }))) : [];
   checkAll(deps.policy, [...items, ...probes]);
   await deps.beforeSend?.();
 
@@ -98,17 +98,27 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   });
 
   if (details) {
-    // The codes of every FS_LESEN that read OKAY, each once per ECU, in report order, capped.
-    const wanted = reports.map((r) => detailCodes(r.faults));
+    // The codes of every FS_LESEN (then IS_LESEN) that read OKAY, each once per ECU, in report order:
+    // all fault details first, then the info details, under one cap.
+    const kinds = [
+      { job: "FS_LESEN_DETAIL", codes: reports.map((r) => detailCodes(r.faults)) },
+      ...(includeInfo ? [{ job: "IS_LESEN_DETAIL", codes: reports.map((r) => (r.info ? detailCodes(r.info) : [])) }] : []),
+    ];
     const items: JobRequest[] = [];
-    reports.forEach((r, i) => {
-      for (const code of wanted[i]!) if (items.length < MAX_DETAILS) items.push({ ecu: r.ecu, job: "FS_LESEN_DETAIL", args: String(code) });
-    });
-    reports.forEach((r, i) => {
-      const n = items.filter((it) => it.ecu === r.ecu).length;
-      const rest = wanted[i]!.slice(n);
-      if (rest.length) r.notDetailed = rest;
-    });
+    for (const k of kinds) {
+      reports.forEach((r, i) => {
+        for (const code of k.codes[i]!) if (items.length < MAX_DETAILS) items.push({ ecu: r.ecu, job: k.job, args: String(code) });
+      });
+    }
+    for (const k of kinds) {
+      reports.forEach((r, i) => {
+        const n = items.filter((it) => it.ecu === r.ecu && it.job === k.job).length;
+        const rest = k.codes[i]!.slice(n);
+        if (!rest.length) return;
+        if (k.job === "FS_LESEN_DETAIL") r.notDetailed = rest;
+        else r.infoNotDetailed = rest;
+      });
+    }
     if (items.length) {
       checkAll(deps.policy, items);
       let outcomes: ItemOutcome[];
@@ -118,11 +128,13 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
         const err = toBridgeError(e);
         outcomes = items.map(() => ({ error: errorText(err.code, err.message) }));
       }
-      let at = 0;
+      const outcomeOf = new Map<JobRequest, ItemOutcome>(items.map((it, i) => [it, outcomes[i]!]));
       for (const r of reports) {
-        const mine = items.filter((it) => it.ecu === r.ecu);
-        if (!mine.length) continue;
-        r.details = mine.map((it) => ({ code: Number(it.args), outcome: outcomes[at++]! }));
+        const pick = (job: string) => items.filter((it) => it.ecu === r.ecu && it.job === job).map((it) => ({ code: Number(it.args), outcome: outcomeOf.get(it)! }));
+        const mine = pick("FS_LESEN_DETAIL");
+        if (mine.length) r.details = mine;
+        const info = pick("IS_LESEN_DETAIL");
+        if (info.length) r.infoDetails = info;
       }
     }
   }
