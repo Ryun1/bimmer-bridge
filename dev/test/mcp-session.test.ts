@@ -157,7 +157,12 @@ describe("real MCP server against the replay agent", () => {
     expect(items).toHaveLength(12);
     const batch = await tool(client, "ediabas_jobs", { jobs: items });
     expect(batch.isError).toBe(false);
-    expect(batch.text).toContain("STAT_ANZAHL_FAHRTEN_0_5_KM_1=4");
+    // The KGM_60 history blocks print as the wake-up view (formatHistory.ts); block 1 names its
+    // address from block 3 in the same call.
+    expect(batch.text).toContain("| 1 | 0x27 PGS (name from block 3) | 122,185 mi (196,638 km) | 22548 |");
+    expect(batch.text).toContain("| 1 | 13 | 213 mi (343 km) | 4 | 7 | 4 | 0 | 522102990 |");
+    expect(batch.text).toContain("| 2 | PGS | 0x27 | 0x258 | 122,350 mi (196,904 km) | 454758 |");
+    expect(batch.text).not.toContain("Sendername");
     expect(batch.text).toContain("CAS STATUS_WAKEUP_HISTORY: job status ERROR_ECU_SUBFUNCTION_NOT_SUPPORTED__INVALID_FORMAT (the module answered that it does not support this job");
   });
 

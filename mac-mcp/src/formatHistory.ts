@@ -1,0 +1,411 @@
+import type { JobResult } from "./agentClient.js";
+import { cleanName, fieldsInline, formatKm, jobHeader, plural, valueText, type ResultSet } from "./formatCommon.js";
+import type { ViewContext } from "./historyStore.js";
+
+/**
+ * The wake-up view for KGM_60's history blocks (STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1/2/3;
+ * docs/history/specs/2026-11-30-drain-read-feedback.md, A2). The result names were decoded from
+ * KGM_60.prg; no raw car result has been seen, so the parser takes a record number from the name's
+ * suffix (padded or not), or one set per record when the record's main field has no suffix, and
+ * every field it cannot place goes on an `other:` line: nothing is dropped.
+ */
+
+type Block = 1 | 2 | 3;
+
+const JOBS: Record<string, Block> = {
+  STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1: 1,
+  STATUS_HISTORIENSPEICHER_LESEN_BLOCK_2: 2,
+  STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3: 3,
+};
+const KEY_PREFIXES = ["STAT_WECKER_CAN_ID", "STAT_VERURSACHER", "STAT_ANZAHL_FAHRTEN_WECKER"];
+
+export function isHistoryResult(r: JobResult): boolean {
+  if (!JOBS[r.job.toUpperCase()]) return false;
+  if ((r.jobStatus ?? "").toUpperCase() !== "OKAY") return false;
+  return r.sets.some((s) => Object.keys(s).some((k) => KEY_PREFIXES.some((p) => k.toUpperCase().startsWith(p))));
+}
+
+// ---------------------------------------------------------------------------
+// Parsing: result names → records
+// ---------------------------------------------------------------------------
+
+/** `re` is the name after `STAT_` and before the record suffix; `sender`: block 3's per-module fields (`_xx_i`). */
+interface Spec {
+  role: string;
+  re: string;
+  sender?: boolean;
+}
+
+const SPECS: Record<Block, Spec[]> = {
+  1: [
+    { role: "id", re: "VERURSACHER" },
+    { role: "idHex", re: "VERURSACHER_HEX" },
+    { role: "rel", re: "RELATIVZEIT(?:_WERT)?" },
+    { role: "relUnit", re: "RELATIVZEIT_EINH" },
+    { role: "km", re: "KM_STAND(?:_WERT)?" },
+    { role: "kmUnit", re: "KM_STAND_EINH" },
+  ],
+  2: [
+    { role: "id", re: "ANZAHL_FAHRTEN_WECKER" },
+    { role: "km", re: "GESAMTE_KM(?:_WERT)?" },
+    { role: "kmUnit", re: "GESAMTE_KM_EINH" },
+    { role: "t0", re: "ANZAHL_FAHRTEN_0_5_KM" },
+    { role: "t5", re: "ANZAHL_FAHRTEN_5_20_KM" },
+    { role: "t20", re: "ANZAHL_FAHRTEN_20_100_KM" },
+    { role: "t100", re: "ANZAHL_FAHRTEN_UEBER_100_KM" },
+    { role: "rel", re: "RELATIVZEIT_BEGINN(?:_WERT)?" },
+    { role: "relUnit", re: "RELATIVZEIT(?:_BEGINN)?_EINH" },
+  ],
+  3: [
+    { role: "id", re: "WECKER_CAN_ID" },
+    { role: "idHex", re: "WECKER_CAN_ID_HEX" },
+    { role: "count", re: "WECKER_SG_ANZAHL" },
+    { role: "sgId", re: "WECKER_SG_ID", sender: true },
+    { role: "sgHex", re: "WECKER_SG_ID_HEX", sender: true },
+    { role: "sgName", re: "WECKER_SG_NAME", sender: true },
+    { role: "rel", re: "RELATIVZEIT_BEGINN(?:_WERT)?" },
+    // The car's block 3 has one unnumbered STAT_RELATIVZEIT_EINH for all records.
+    { role: "relUnit", re: "RELATIVZEIT(?:_BEGINN)?_EINH" },
+    { role: "km", re: "KM_STAND(?:_WERT)?" },
+    { role: "kmUnit", re: "KM_STAND_EINH" },
+  ],
+};
+
+const COMPILED: Record<Block, { spec: Spec; re: RegExp }[]> = {
+  1: SPECS[1].map((spec) => ({ spec, re: new RegExp(`^STAT_(?:${spec.re})((?:_\\d+){0,2})$`) })),
+  2: SPECS[2].map((spec) => ({ spec, re: new RegExp(`^STAT_(?:${spec.re})((?:_\\d+){0,2})$`) })),
+  3: SPECS[3].map((spec) => ({ spec, re: new RegExp(`^STAT_(?:${spec.re})((?:_\\d+){0,2})$`) })),
+};
+
+interface Entry {
+  key: string;
+  value: unknown;
+  /** A result set index, or -1 for the job's system results. */
+  from: number;
+  used: boolean;
+}
+
+type Fields = Map<string, Entry>;
+
+interface Rec {
+  /** Sort order: suffix records by number, then one-set records by set index, then unnumbered fields. */
+  order: [number, number];
+  /** The record number as the SGBD names it, the running number of a one-set record, or `–`. */
+  label: string;
+  /** The unnumbered fields beside numbered records in one set (at the car: an all-0 template). */
+  unnumbered: boolean;
+  f: Fields;
+  senders: Map<number, Fields>;
+  /** Unnumbered units in the set of numbered records, shared by them (STAT_RELATIVZEIT_EINH at the car). */
+  units: Fields;
+}
+
+interface Parsed {
+  entries: Entry[];
+  recs: Rec[];
+}
+
+function parse(r: JobResult, block: Block): Parsed {
+  const entries: Entry[] = [];
+  if (r.systemResults) for (const [key, value] of Object.entries(r.systemResults)) entries.push({ key, value, from: -1, used: false });
+  const recs = new Map<string, Rec>();
+  r.sets.forEach((set, from) => {
+    const matches: { e: Entry; spec: Spec; nums: number[] }[] = [];
+    for (const [key, value] of Object.entries(set)) {
+      const e: Entry = { key, value, from, used: false };
+      entries.push(e);
+      const up = key.toUpperCase();
+      for (const { spec, re } of COMPILED[block]) {
+        const m = re.exec(up);
+        if (m) {
+          matches.push({ e, spec, nums: m[1]!.split("_").filter(Boolean).map(Number) });
+          break;
+        }
+      }
+    }
+    // One set per record when the record's main field (or its hex twin) has no suffix and none
+    // has one; at the car, numbered fields sit beside an unnumbered all-0 copy in one set.
+    const isId = (m: { spec: Spec }): boolean => m.spec.role === "id" || m.spec.role === "idHex";
+    const setMode = matches.some((m) => isId(m) && m.nums.length === 0) && !matches.some((m) => isId(m) && m.nums.length > 0);
+    const units: Fields = new Map();
+    for (const { e, spec, nums } of matches) {
+      let recNo: number | undefined;
+      let sender = 0;
+      let unnumbered = false;
+      if (setMode) {
+        if (nums.length === 0) sender = 0;
+        else if (spec.sender && nums.length === 1) sender = nums[0]!;
+        else continue;
+      } else if (nums.length === 0) {
+        if (spec.role.endsWith("Unit")) {
+          if (!units.has(spec.role)) units.set(spec.role, e);
+          continue;
+        }
+        unnumbered = true;
+      } else {
+        if (!spec.sender && nums.length > 1) continue;
+        recNo = nums[0]!;
+        sender = nums[1] ?? 0;
+      }
+      const id = unnumbered ? `u${from}` : recNo === undefined ? `s${from}` : `n${recNo}`;
+      let rec = recs.get(id);
+      if (!rec) {
+        const order: [number, number] = unnumbered ? [2, from] : recNo === undefined ? [1, from] : [0, recNo];
+        rec = { order, label: unnumbered ? "–" : "", unnumbered, f: new Map(), senders: new Map(), units };
+        recs.set(id, rec);
+      }
+      let fields = rec.f;
+      if (spec.sender) {
+        fields = rec.senders.get(sender) ?? new Map();
+        rec.senders.set(sender, fields);
+      }
+      // A second field for the same slot is not placed (other:).
+      if (!fields.has(spec.role)) fields.set(spec.role, e);
+    }
+  });
+  const sorted = [...recs.values()].sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]);
+  let running = 0;
+  for (const rec of sorted) if (!rec.unnumbered) rec.label = rec.order[0] === 0 ? String(rec.order[1]) : String(++running);
+  return { entries, recs: sorted };
+}
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+
+/** A whole number from a number, a decimal string, or (`hex`, or a `0x` prefix) a hex string. */
+function num(v: unknown, hex = false): number | undefined {
+  if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+  if (typeof v !== "string") return undefined;
+  const t = v.trim();
+  if (/^0x[0-9a-f]+$/i.test(t)) return parseInt(t.slice(2), 16);
+  if (hex && /^[0-9a-f]+h?$/i.test(t)) return parseInt(t.replace(/h$/i, ""), 16);
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  return undefined;
+}
+
+function zeroish(e: Entry | undefined, hex = false): boolean {
+  if (!e) return true;
+  if (typeof e.value === "string" && e.value.trim() === "") return true;
+  return num(e.value, hex) === 0;
+}
+
+function hexText(n: number, width: number): string {
+  return `0x${n.toString(16).toUpperCase().padStart(width, "0")}`;
+}
+
+/** The number of an id and its hex twin: the number field, else the hex text. */
+function idNumber(f: Fields, intRole: string, hexRole: string): number | undefined {
+  return num(f.get(intRole)?.value) ?? num(f.get(hexRole)?.value, true);
+}
+
+/** An id as `0x..`, marking the fields shown; a hex twin that disagrees is left for other:. */
+function idCell(f: Fields, intRole: string, hexRole: string, width: number): string {
+  const n = f.get(intRole);
+  const h = f.get(hexRole);
+  if (n) {
+    n.used = true;
+    const v = num(n.value);
+    if (h && v !== undefined && num(h.value, true) === v) h.used = true;
+    return v !== undefined && Number.isInteger(v) && v >= 0 ? hexText(v, width) : valueText(n.value, 40);
+  }
+  if (h) {
+    h.used = true;
+    const v = num(h.value, true);
+    return v !== undefined ? hexText(v, width) : valueText(h.value, 40);
+  }
+  return "–";
+}
+
+const SECONDS = new Set(["s", "sec", "sek", "sekunden", "seconds"]);
+
+/** The record's own unit, else the one its set shares. */
+function unitText(rec: Rec, role: string): string {
+  const u = rec.f.get(role) ?? rec.units.get(role);
+  if (!u) return "";
+  u.used = true;
+  return valueText(u.value, 20).trim();
+}
+
+function kmCell(rec: Rec): string {
+  const e = rec.f.get("km");
+  const unit = unitText(rec, "kmUnit");
+  if (!e) return "–";
+  e.used = true;
+  if (typeof e.value === "number" && Number.isFinite(e.value) && (unit === "" || unit.toLowerCase() === "km")) return formatKm(e.value);
+  return unit ? `${valueText(e.value, 40)} ${unit}` : valueText(e.value, 40);
+}
+
+function relCell(rec: Rec): string {
+  const e = rec.f.get("rel");
+  const unit = unitText(rec, "relUnit");
+  if (!e) return "–";
+  e.used = true;
+  return unit && !SECONDS.has(unit.toLowerCase()) ? `${valueText(e.value, 40)} ${unit}` : valueText(e.value, 40);
+}
+
+function plainCell(f: Fields, role: string): string {
+  const e = f.get(role);
+  if (!e) return "–";
+  e.used = true;
+  return valueText(e.value, 40);
+}
+
+function markAll(rec: Rec): void {
+  for (const e of rec.f.values()) e.used = true;
+  for (const s of rec.senders.values()) for (const e of s.values()) e.used = true;
+}
+
+/**
+ * The ruling: a record whose CAN id / address, km and rel. time are all 0 is an unused slot. Block 2
+ * has no id: km and rel. time 0 (at the car such a slot held 255 in every count).
+ */
+function isEmpty(rec: Rec, block: Block): boolean {
+  const f = rec.f;
+  const roles = block === 2 ? ["km", "rel"] : ["id", "idHex", "km", "rel"];
+  if (!roles.some((r) => f.has(r))) return false;
+  return roles.every((r) => zeroish(f.get(r), r === "idHex"));
+}
+
+/** The comparison tuple (rel. time, CAN id / address / wake-ups, km). */
+function rowKey(rec: Rec): string {
+  const raw = (role: string): string => {
+    const e = rec.f.get(role);
+    return e ? JSON.stringify(num(e.value) ?? e.value) : "";
+  };
+  const id = idNumber(rec.f, "id", "idHex");
+  return `${raw("rel")}|${id ?? raw("id")}|${raw("km")}`;
+}
+
+/** Block 3's senders of a record: shown ones, and the unused slots (id 0 and no name, or past SG_ANZAHL with id 0). */
+function senderSlots(rec: Rec): { shown: Fields[]; unused: Fields[] } {
+  const count = num(rec.f.get("count")?.value);
+  const slots = [...rec.senders.entries()].sort((a, b) => a[0] - b[0]).map(([, s]) => s);
+  const shown: Fields[] = [];
+  const unused: Fields[] = [];
+  slots.forEach((s, i) => {
+    const idZero = zeroish(s.get("sgId")) && zeroish(s.get("sgHex"), true);
+    const noName = zeroish(s.get("sgName"));
+    if (idZero && (noName || (count !== undefined && i >= count))) unused.push(s);
+    else shown.push(s);
+  });
+  return { shown, unused };
+}
+
+/** Diagnostic address → module name, from block 3's SG_ID / SG_NAME pairs in a batch. */
+export function addressNames(batch: JobResult[]): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const r of batch) {
+    if (JOBS[r.job.toUpperCase()] !== 3 || !isHistoryResult(r)) continue;
+    for (const rec of parse(r, 3).recs) {
+      if (isEmpty(rec, 3)) continue;
+      for (const s of senderSlots(rec).shown) {
+        const id = idNumber(s, "sgId", "sgHex");
+        const name = s.get("sgName");
+        const text = name ? valueText(name.value, 40).trim() : "";
+        if (id !== undefined && text && !out.has(id)) out.set(id, text);
+      }
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// The view
+// ---------------------------------------------------------------------------
+
+const HEADERS: Record<Block, string[]> = {
+  1: ["#", "Caused by (address)", "km", "Rel. time (s)"],
+  2: ["#", "Wake-ups", "Total km", "Trips 0–5 km", "5–20 km", "20–100 km", "over 100 km", "Rel. time at start (s)"],
+  3: ["#", "Module(s)", "Diag id", "CAN id", "km (dash, 8 km steps)", "Rel. time (s)"],
+};
+const EMPTY_FIELDS: Record<Block, string> = {
+  1: "address, km and rel. time all 0",
+  2: "km and rel. time 0",
+  3: "CAN id, km and rel. time all 0",
+};
+const REL_TIME_NOTE = "Rel. time: the instrument cluster's seconds counter; the SGBD does not say what it counts from.";
+
+const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
+
+export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string {
+  const block = JOBS[r.job.toUpperCase()] ?? 3;
+  const { entries, recs } = parse(r, block);
+  const out = [jobHeader(r)];
+  // The header already says OKAY, so a JOB_STATUS=OKAY field is shown there.
+  for (const e of entries) if (e.key.toUpperCase() === "JOB_STATUS" && typeof e.value === "string" && e.value.toUpperCase() === "OKAY") e.used = true;
+
+  const before = ctx.previous ? new Set(parse({ ...r, systemResults: null, sets: ctx.previous.sets }, block).recs.filter((x) => !isEmpty(x, block)).map(rowKey)) : undefined;
+  const names = block === 1 ? addressNames(ctx.batch ?? []) : new Map<number, string>();
+
+  const rows: string[] = [];
+  const byModule = new Map<string, number>();
+  let empty = 0;
+  let emptyTemplate = false;
+  let unusedSlots = 0;
+  let newRows = 0;
+  for (const rec of recs) {
+    if (isEmpty(rec, block)) {
+      markAll(rec);
+      if (rec.unnumbered) emptyTemplate = true;
+      else empty++;
+      continue;
+    }
+    const isNew = before !== undefined && !before.has(rowKey(rec));
+    if (isNew) newRows++;
+    const no = `${rec.label}${isNew ? "*" : ""}`;
+    const f = rec.f;
+    if (block === 1) {
+      const id = idNumber(f, "id", "idHex");
+      const name = id !== undefined ? names.get(id) : undefined;
+      const addr = idCell(f, "id", "idHex", 2);
+      rows.push(tableRow([no, name ? `${addr} ${cleanName(name)} (name from block 3)` : addr, kmCell(rec), relCell(rec)]));
+    } else if (block === 2) {
+      rows.push(tableRow([no, plainCell(f, "id"), kmCell(rec), plainCell(f, "t0"), plainCell(f, "t5"), plainCell(f, "t20"), plainCell(f, "t100"), relCell(rec)]));
+    } else {
+      const { shown, unused } = senderSlots(rec);
+      for (const s of unused) for (const e of s.values()) e.used = true;
+      unusedSlots += unused.length;
+      const modNames = shown.map((s) => {
+        const n = s.get("sgName");
+        if (!n) return "?";
+        n.used = true;
+        return cleanName(valueText(n.value, 40).trim());
+      });
+      let modules = modNames.length ? modNames.join(" / ") : "(no module named)";
+      const count = f.get("count");
+      if (count) {
+        count.used = true;
+        if (num(count.value) !== shown.length) modules += ` (SG_ANZAHL ${valueText(count.value, 20)})`;
+      }
+      const diag = shown.length ? shown.map((s) => idCell(s, "sgId", "sgHex", 2)).join(" / ") : "–";
+      const group = modNames.length ? modNames.join(" / ") : "(no module named)";
+      byModule.set(group, (byModule.get(group) ?? 0) + 1);
+      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmCell(rec), relCell(rec)]));
+    }
+  }
+
+  if (rows.length) {
+    out.push(tableRow(HEADERS[block]), tableRow(HEADERS[block].map(() => "---")), ...rows);
+  } else out.push(recs.length ? "No record holds data." : "No record could be read from the result names (the fields are on the other: line).");
+  if (byModule.size) {
+    const counts = [...byModule.entries()].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${m} ${n}`);
+    out.push(`Wake-ups by module: ${counts.join(", ")}`);
+  }
+  if (empty) out.push(`${plural(empty, "empty record")} not shown (${EMPTY_FIELDS[block]}).`);
+  if (emptyTemplate) out.push(`The unnumbered fields (${EMPTY_FIELDS[block]}: the SGBD's template) are not shown.`);
+  if (unusedSlots) out.push(`${plural(unusedSlots, "unused module slot")} not shown (diag id 0).`);
+  out.push(REL_TIME_NOTE);
+  if (ctx.previous) out.push(newRows ? `* not in the read of ${ctx.previous.at}` : `No row new since the read of ${ctx.previous.at}.`);
+  else if (ctx.notCompared) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
+
+  // Everything not placed above, with the generic view's distances.
+  const left: string[] = [];
+  for (const from of new Set(entries.filter((e) => !e.used).map((e) => e.from))) {
+    const subset: ResultSet = {};
+    for (const e of entries) if (!e.used && e.from === from) subset[e.key] = e.value;
+    left.push(fieldsInline(subset));
+  }
+  if (left.length) out.push(`other: ${left.join(" ")}`);
+  return out.join("\n");
+}

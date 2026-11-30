@@ -3,6 +3,7 @@ import { cleanText, describeAgentError, errorText } from "./errors.js";
 import type { ViewContext } from "./historyStore.js";
 import { cleanName, fieldLines, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
 import { formatBatteryResult, isBatteryResult } from "./formatBattery.js";
+import { formatHistoryResult, isHistoryResult } from "./formatHistory.js";
 import { sendsText } from "./formatSends.js";
 import type { Verdict } from "./policy.js";
 
@@ -266,6 +267,7 @@ export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
   if (r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s)) return formatFunctionalIdent(r);
   if (r.job.toUpperCase() === "FS_LESEN_FUNKTIONAL" && r.sets.some((s) => "F_ANZ" in s)) return formatFunctionalFaults(r);
   if (isBatteryResult(r)) return formatBatteryResult(r);
+  if (isHistoryResult(r)) return formatHistoryResult(r, ctx);
   const out = [jobHeader(r)];
   if (r.systemResults && Object.keys(r.systemResults).length) out.push(`System results: ${fieldsInline(r.systemResults)}`);
   r.sets.forEach((set, i) => {
