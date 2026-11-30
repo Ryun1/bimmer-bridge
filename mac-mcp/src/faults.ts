@@ -12,7 +12,7 @@ import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 /** The most items one /ediabas/jobs request may carry (docs/api.md). */
 export const BATCH_MAX = 20;
 
-/** The most FS_LESEN_DETAIL items one ediabas_read_faults call sends. */
+/** The most FS_LESEN_DETAIL and IS_LESEN_DETAIL items together one ediabas_read_faults call sends. */
 export { MAX_DETAILS };
 
 export interface BatchDeps {

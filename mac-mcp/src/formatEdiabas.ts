@@ -181,7 +181,7 @@ export function formatFaultTable(result: JobResult, label: string, detailFor?: (
   return lines;
 }
 
-/** The most FS_LESEN_DETAIL items one ediabas_read_faults call sends (re-exported by faults.ts). */
+/** The most FS_LESEN_DETAIL and IS_LESEN_DETAIL items together one ediabas_read_faults call sends (re-exported by faults.ts). */
 export const MAX_DETAILS = 20;
 
 export interface FaultReport {

@@ -1550,6 +1550,26 @@ describe("ediabas_read_faults details", () => {
     expect(toolRequests()).toHaveLength(0);
   });
 
+  it("two ECUs: each detail prints under its own ECU and row, and an ECU whose IS_LESEN errored gets no IS_LESEN_DETAIL", async () => {
+    const base = jobsResponder({ faults: { KGM_60: [0x1000], N62_TUE: [0x2000] }, info: { KGM_60: [0x9448] } });
+    override("POST /ediabas/jobs", (r) => {
+      const reply = base(r) as { status: number; body: { items: Record<string, unknown>[] } };
+      const items = (r.body as { items: { ecu: string; job: string }[] }).items;
+      reply.body.items = reply.body.items.map((o, i) =>
+        items[i]!.ecu === "N62_TUE" && items[i]!.job === "IS_LESEN"
+          ? { ok: false, result: null, error: { code: "ediabas_error", message: "x", details: { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" } } }
+          : o,
+      );
+      return reply;
+    });
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["KGM_60", "N62_TUE"], includeInfoMemory: true, details: true });
+    expect(bodies()[1]!.map((x) => `${x.ecu} ${x.job} ${x.args}`)).toEqual(["KGM_60 FS_LESEN_DETAIL 4096", "N62_TUE FS_LESEN_DETAIL 8192", "KGM_60 IS_LESEN_DETAIL 37960"]);
+    const [kgm, n62] = r.text.split("\nN62_TUE\n");
+    expect(kgm).toMatch(/Fault memory: 1 entry\n  1\. 0x1000[^\n]*\n(?:     [^\n]*\n)*     detail:\n(?:       [^\n]*\n)*  Info memory: 1 entry\n  1\. 0x9448[^\n]*\n(?:     [^\n]*\n)*     detail:/);
+    expect(n62).toMatch(/Fault memory: 1 entry\n  1\. 0x2000[^\n]*\n(?:     [^\n]*\n)*     detail:\n(?:       [^\n]*\n)*  Info memory: not read/);
+  });
+
   it("no info details without includeInfoMemory", async () => {
     override("POST /ediabas/jobs", jobsResponder({ faults: { KGM_60: [0x1000] }, info: { KGM_60: [0x9448] } }));
     const { call } = await connect();
