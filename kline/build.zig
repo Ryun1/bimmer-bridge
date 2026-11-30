@@ -23,7 +23,8 @@ pub fn build(b: *std.Build) void {
         .linkage = .static,
         .root_module = mod,
     });
-    b.installArtifact(lib);
+    const install_lib = b.addInstallArtifact(lib, .{});
+    b.getInstallStep().dependOn(&install_lib.step);
 
     // The C ABI (include/kline.h) as a shared library, for ediabasd's P/Invoke.
     const capi_mod = b.createModule(.{
@@ -38,7 +39,8 @@ pub fn build(b: *std.Build) void {
         .linkage = .dynamic,
         .root_module = capi_mod,
     });
-    b.installArtifact(shared);
+    const install_shared = b.addInstallArtifact(shared, .{});
+    b.getInstallStep().dependOn(&install_shared.step);
 
     const exe = b.addExecutable(.{
         .name = "kline",
@@ -50,7 +52,8 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "kline", .module = mod }},
         }),
     });
-    b.installArtifact(exe);
+    const install_exe = b.addInstallArtifact(exe, .{});
+    b.getInstallStep().dependOn(&install_exe.step);
 
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);
@@ -66,8 +69,11 @@ pub fn build(b: *std.Build) void {
     capi_mod.addAnonymousImport("telegrams_json", .{ .root_source_file = b.path("../policy/telegrams.json") });
     const capi_tests = b.addTest(.{ .root_module = capi_mod });
     test_step.dependOn(&b.addRunArtifact(capi_tests).step);
-    // No libkline is installed whose tests (and so its telegram cases) fail.
-    b.getInstallStep().dependOn(test_step);
+    // No libkline is installed whose tests (and so its telegram cases) fail: every artifact's
+    // own install step waits for the tests, so a failing test leaves zig-out untouched.
+    for ([_]*std.Build.Step{ &install_lib.step, &install_shared.step, &install_exe.step }) |install| {
+        install.dependOn(test_step);
+    }
 
     // Compiles (does not run) the tests for Linux. The constant tests check every hand-declared
     // value at compile time against the kernel headers Zig ships, so this verifies the Linux
