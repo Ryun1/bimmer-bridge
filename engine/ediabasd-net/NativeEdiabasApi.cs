@@ -25,6 +25,7 @@ public enum RequestMode
 /// One job at a time, on its own worker thread; <see cref="EdiabasFactory.Activate"/> binds
 /// EdiabasNet's static register table to the instance about to run.
 /// libkline's reasons replace EDIABAS's error codes with <see cref="NativeErrorCodes"/>.
+/// A frame-gate refusal sets the refusal latch; while it is set no live instance is created.
 /// </summary>
 public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 {
@@ -34,10 +35,15 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     readonly Func<ILiveCable> _liveCable;
     readonly IVariantCache _variants;
     readonly string? _traceDir;
+    readonly IRefusalLatch _latch;
 
     EdiabasNet? _offline;
     EdiabasNet? _live;
     ILiveCable? _cable;
+
+    // The request's ECU and job that last used the live instance, for the latch.
+    string? _liveEcu;
+    string? _liveJob;
 
     // Job state, written by the worker and read by the caller's thread.
     volatile int _state = ApiState.Ready;
@@ -47,12 +53,13 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     int _errorCode;
     string _errorText = "";
 
-    public NativeEdiabasApi(string ecuPath, Func<ILiveCable> liveCable, IVariantCache variants, string? traceDir)
+    public NativeEdiabasApi(string ecuPath, Func<ILiveCable> liveCable, IVariantCache variants, string? traceDir, IRefusalLatch latch)
     {
         _ecuPath = ecuPath;
         _liveCable = liveCable;
         _variants = variants;
         _traceDir = traceDir;
+        _latch = latch;
     }
 
     /// Set by the front for each request; see <see cref="RequestMode"/>.
@@ -97,7 +104,8 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         return true;
     }
 
-    /// Ends a request: the live instance and its port are closed.
+    /// Ends a request: the live instance and its port are closed (a refusal while the SGBD's
+    /// ENDE ran is latched).
     public void End()
     {
         EnsureIdle();
@@ -117,12 +125,36 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         _offline = null;
     }
 
+    /// Disposing the live instance runs the SGBD's ENDE job, which may send: the cable's reason
+    /// is read after that and before the cable is closed.
     void DisposeLive()
     {
         _live?.Dispose();
         _live = null;
-        _cable?.Dispose();
-        _cable = null;
+        if (_cable != null)
+        {
+            LatchIfRefused(_cable, _liveEcu, "ENDE");
+            _cable.Dispose();
+            _cable = null;
+        }
+    }
+
+    /// Sets the latch from the live cable when its gate refused a frame. For a job that never
+    /// ended (the host exits stuck), which therefore never set it itself.
+    public void LatchIfRefused()
+    {
+        if (_cable is { } cable)
+        {
+            LatchIfRefused(cable, _liveEcu, _liveJob);
+        }
+    }
+
+    void LatchIfRefused(ILiveCable cable, string? ecu, string? job)
+    {
+        if (cable.Reason == KlineReason.GateRefused)
+        {
+            _latch.Set(LatchInfo.From(cable.Refusal, ecu, job));
+        }
     }
 
     void EnsureIdle()
@@ -195,7 +227,21 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         // A live resolution of the group (live job, or offline job in a live request with no
         // cached variant) needs the live instance; everything else on the offline one.
         var resolveLive = group != null && (!offline || variant == null);
+        if ((!offline || resolveLive) && _latch.Current is { } latched)
+        {
+            // An earlier refusal is latched: the cable is not used again until the owner clears it.
+            SetError(NativeErrorCodes.GateRefused, latched.Failure().Error.Message);
+            _state = ApiState.Error;
+            return;
+        }
+
         var live = !offline || resolveLive ? Live() : null;
+        if (live != null)
+        {
+            _liveEcu = ecu;
+            _liveJob = job;
+        }
+
         var ed = offline ? Offline() : live!;
         var cable = live != null ? _cable : null;
 
@@ -282,6 +328,8 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 
         if (cable != null)
         {
+            // A refusal latches whatever became of the job (even one the caller gave up on).
+            LatchIfRefused(cable, ecu, job);
             state = ApplyCableReason(state, cable.Reason);
         }
 

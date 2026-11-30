@@ -821,6 +821,13 @@ public sealed class EdiabasService
 
         if (verdict.Screen && ScreenJob(session, verdict.Ecu!, verdict.Job!, request.Args, timeout, ct) is { } screenFailure)
         {
+            if (screenFailure.Error.Code == ApiErrors.FrameRefused)
+            {
+                // Native engine: the screen's own read (a group resolved at the car) sent a
+                // telegram the cable layer refused. As for the job itself, the whole request fails.
+                return new ItemRun(new BatchItem(false, null, screenFailure.Error), ecu, job, null, screenFailure);
+            }
+
             return Fail(screenFailure, screenFailure.Error.Code == ApiErrors.JobNeedsReview ? RequestAudit.ScreenRule : null);
         }
 

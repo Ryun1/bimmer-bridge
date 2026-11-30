@@ -7,16 +7,20 @@ namespace Ediabasd;
 /// AgentContext does over api32.dll. No process conflict check: the cable lock does that job.
 public sealed class EdiabasdHost : IDisposable
 {
-    public EdiabasdHost(NativeConfig config, Func<ILiveCable>? liveCable = null)
+    /// With no state directory (a config built in code) the latch is kept in memory, so it
+    /// never lands in the working directory.
+    public EdiabasdHost(NativeConfig config, Func<ILiveCable>? liveCable = null, IRefusalLatch? latch = null)
     {
         Config = config;
+        Latch = latch ?? (string.IsNullOrEmpty(config.StateDir) ? new MemoryLatch() : new RefusalLatch(config.LatchPath));
         Policy = JobPolicy.Embedded;
         Approvals = new ApprovalState(new ApprovalList(config.ReviewedJobs));
         Api = new NativeEdiabasApi(
             config.EcuPath,
             liveCable ?? (() => LiveCable.Device(ResolvePort() ?? "", config.RecordDir, config.LatencyMs)),
             new VariantCache(config.VariantsPath),
-            config.TraceDir);
+            config.TraceDir,
+            Latch);
         Service = new EdiabasService(
             Api,
             new NoConflicts(),
@@ -39,6 +43,9 @@ public sealed class EdiabasdHost : IDisposable
     public ApprovalState Approvals { get; }
 
     public NativeEdiabasApi Api { get; }
+
+    /// Set by a frame-gate refusal; every job is refused while it is.
+    public IRefusalLatch Latch { get; }
 
     public EdiabasService Service { get; }
 

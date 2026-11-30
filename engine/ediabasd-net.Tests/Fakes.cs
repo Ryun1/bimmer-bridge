@@ -10,7 +10,18 @@ public sealed class FakeInterface : EdInterfaceBase
 {
     public ManualResetEventSlim Cancelled { get; } = new(false);
     public bool BlockOnTransmit { get; set; }
+
+    /// Runs when the interface is disposed (its EdiabasNet closing, after the SGBD's ENDE).
+    public Action? Disposing { get; set; }
+
     bool _connected;
+
+    protected override void Dispose(bool disposing)
+    {
+        Disposing?.Invoke();
+        Disposing = null;
+        base.Dispose(disposing);
+    }
 
     public override bool IsValidInterfaceName(string name) => name == "FAKE";
     public override bool InterfaceConnect() { _connected = true; return true; }

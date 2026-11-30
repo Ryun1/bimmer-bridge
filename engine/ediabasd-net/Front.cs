@@ -20,13 +20,15 @@ public sealed record FrontResponse(bool Ok, object? Result, ErrorDetail? Error)
 /// session's open applied ("1ms", "16ms", "unsupported"), null before any in this process.
 public sealed record CableHealth(string State, string? Port, string? Latency);
 
-public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256);
+/// Latch: the frame-gate refusal that stops every job until the owner runs <c>ediabasd unlatch</c>; null when clear.
+public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch);
 
 /// <summary>
 /// Dispatches the stdio and CLI methods to EdiabasService: <c>ecus</c>, <c>describe</c>,
 /// <c>job</c>, <c>jobs</c>, <c>health</c>. Sets the API's request mode first:
-/// only job and jobs may reach the car. One audit line per request (and one per
-/// batch item).
+/// only job and jobs may reach the car, and both are refused while a frame-gate refusal is
+/// latched. One audit line per request (and one per batch item). <c>unlatch</c> is a CLI
+/// command only, never a method here.
 /// </summary>
 public sealed class Front(EdiabasdHost host, AuditLog audit)
 {
@@ -101,6 +103,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
 
             case "job":
             {
+                if (Latched() is { } latchedJob) return latchedJob;
                 host.Api.Mode = RequestMode.Live;
                 var parsed = RequestParsing.ParseJob(Body(p));
                 if (!parsed.Ok) return FrontResponse.Failure(parsed.Failure!);
@@ -111,6 +114,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
 
             case "jobs":
             {
+                if (Latched() is { } latchedJobs) return latchedJobs;
                 host.Api.Mode = RequestMode.Live;
                 var parsed = RequestParsing.ParseJobs(Body(p));
                 if (!parsed.Ok) return FrontResponse.Failure(parsed.Failure!);
@@ -154,8 +158,12 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
             cable = new CableHealth("unknown", host.Config.Port, latency);
         }
 
-        return new NativeHealth("ediabasd-net", Version, kline, host.Config.EcuPath, cable, host.Policy.Version, host.Policy.Sha256);
+        return new NativeHealth("ediabasd-net", Version, kline, host.Config.EcuPath, cable, host.Policy.Version, host.Policy.Sha256, host.Latch.Current);
     }
+
+    /// The answer to every job while a refusal is latched, else null.
+    FrontResponse? Latched() =>
+        host.Latch.Current is { } latch ? FrontResponse.Failure(latch.Failure()) : null;
 
     static FrontResponse Answer<T>(Outcome<T> o)
         where T : class =>

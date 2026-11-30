@@ -74,4 +74,64 @@ public sealed class CliTests : IDisposable
         Assert.Equal(0, exit);
         Assert.Equal("ediabasd-net", JsonDocument.Parse(output).RootElement.GetProperty("engine").GetString());
     }
+
+    string LatchPath => Path.Combine(_dir, "state", NativeConfig.AppDir, "latch.json");
+
+    [Fact]
+    public void Unlatch_PrintsWhatWasRefused_ClearsIt_AndExits0()
+    {
+        new RefusalLatch(LatchPath).Set(RefusalLatchTests.Info());
+        var (exit, output, err) = Run("unlatch", "--config", Config());
+        Assert.True(exit == 0, err);
+        var printed = JsonDocument.Parse(output).RootElement;
+        Assert.Equal("service", printed.GetProperty("reason").GetString());
+        Assert.Equal("83 12 F1 14 FF FF 98", printed.GetProperty("frame").GetString());
+        Assert.Equal("NVE_65", printed.GetProperty("ecu").GetString());
+        Assert.Contains("\n  \"", output); // indented, as the other commands print
+        Assert.False(File.Exists(LatchPath));
+
+        // The next job is judged by the policy again, not refused by the latch.
+        var (_, job, _) = Run("job", "cmd_test2", "TEST_IFACE_FLAGS", "--config", Config());
+        Assert.Equal("job_not_allowed", JsonDocument.Parse(job).RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public void Unlatch_WhenNotLatched_SaysSo_AndExits0()
+    {
+        var (exit, output, err) = Run("unlatch", "--config", Config());
+        Assert.True(exit == 0, err);
+        Assert.Contains("not latched", output);
+    }
+
+    [Fact]
+    public void Unlatch_ClearsAnUnreadableLatchFile()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(LatchPath)!);
+        File.WriteAllText(LatchPath, "{");
+        var (exit, output, _) = Run("unlatch", "--config", Config());
+        Assert.Equal(0, exit);
+        Assert.Equal("latch_file_unreadable", JsonDocument.Parse(output).RootElement.GetProperty("reason").GetString());
+        Assert.False(File.Exists(LatchPath));
+    }
+
+    [Fact]
+    public void Unlatch_TakesNoArguments()
+    {
+        Assert.Equal(2, Run("unlatch", "now", "--config", Config()).Exit);
+    }
+
+    [Fact]
+    public void Unlatch_WithABadConfig_Is78()
+    {
+        Assert.Equal(78, Run("unlatch", "--config", Config(", \"maxJobTimeoutSeconds\": 99")).Exit);
+    }
+
+    [Fact]
+    public void Job_WhenLatched_IsFrameRefused_AndExits1()
+    {
+        new RefusalLatch(LatchPath).Set(RefusalLatchTests.Info());
+        var (exit, output, _) = Run("job", "cmd_test2", "TEST_IFACE_FLAGS", "--config", Config());
+        Assert.Equal(1, exit);
+        Assert.Equal("frame_refused", JsonDocument.Parse(output).RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
 }

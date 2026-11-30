@@ -158,4 +158,92 @@ public sealed class FrontTests : IDisposable
         Assert.Equal(2, lines.Length);
         Assert.Contains("job_not_allowed", lines[1]);
     }
+
+    // ---- the refusal latch ----
+
+    [Fact]
+    public void TheHostsLatch_IsTheFileInTheStateDirectory()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        Assert.True(File.Exists(Path.Combine(_state, "latch.json")));
+        Assert.Equal(Path.Combine(_state, "latch.json"), _host.Config.LatchPath);
+    }
+
+    [Fact]
+    public void Job_WhenLatched_IsFrameRefused_WithLatchedDetails_AndCreatesNoCable()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        var r = Call("job", "{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\"}");
+        Assert.False(r.Ok);
+        Assert.Equal(ApiErrors.FrameRefused, r.Error!.Code);
+        Assert.Equal(403, ApiErrors.Status(r.Error.Code));
+        Assert.Equal(
+            "The bridge stopped using the cable at 2026-11-30T21:05:09Z: the frame gate refused a send (service) during NVE_65 FS_LESEN. " +
+            "Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+            r.Error.Message);
+        Assert.Equal(new FrameRefusalDetails("send", "service", "010F", "83 12 F1 14 FF FF 98", Latched: true), r.Error.Details);
+        var json = JsonSerializer.Serialize(new ErrorBody(r.Error), ApiJson.Options);
+        Assert.Contains("\"details\":{\"what\":\"send\",\"reason\":\"service\",\"concept\":\"010F\",\"frame\":\"83 12 F1 14 FF FF 98\",\"latched\":true}", json);
+        Assert.Equal(0, _cables);
+    }
+
+    [Fact]
+    public void Job_WhenLatched_IsRefusedBeforeTheBodyIsRead()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        Assert.Equal(ApiErrors.FrameRefused, Call("job", "{\"nonsense\":1}").Error!.Code);
+    }
+
+    [Fact]
+    public void Jobs_WhenLatched_IsFrameRefused()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        var r = Call("jobs", "{\"items\":[{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\"}]}");
+        Assert.False(r.Ok);
+        Assert.Equal(ApiErrors.FrameRefused, r.Error!.Code);
+        Assert.True(Assert.IsType<FrameRefusalDetails>(r.Error.Details).Latched);
+        Assert.Equal(0, _cables);
+    }
+
+    [Fact]
+    public void Job_AfterUnlatch_IsJudgedAsBefore()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        Assert.True(_host.Latch.Clear());
+        var r = Call("job", "{\"ecu\":\"cmd_test2\",\"job\":\"TEST_IFACE_FLAGS\"}");
+        Assert.Equal(ApiErrors.JobNotAllowed, r.Error!.Code);
+    }
+
+    [Fact]
+    public void Describe_AndEcus_WhenLatched_StillAnswer()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        Assert.True(Call("describe", "{\"ecu\":\"cmd_test2\"}").Ok);
+        Assert.True(Call("describe", "{\"ecu\":\"cmd_test2\",\"job\":\"TEST_IFACE_FLAGS\"}").Ok);
+        Assert.True(Call("ecus", "{\"filter\":\"cmd_test\"}").Ok);
+        Assert.True(Call("health").Ok);
+    }
+
+    [Fact]
+    public void Health_ShowsTheLatch()
+    {
+        Assert.Null(Assert.IsType<NativeHealth>(Call("health").Result).Latch);
+        _host.Latch.Set(RefusalLatchTests.Info());
+        var r = Call("health");
+        var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.Equal("service", health.Latch!.Reason);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        var latch = doc.RootElement.GetProperty("latch");
+        Assert.Equal("2026-11-30T21:05:09Z", latch.GetProperty("at").GetString());
+        Assert.Equal(7, latch.GetProperty("frameLength").GetInt32());
+    }
+
+    [Fact]
+    public void Unlatch_IsNotAStdioMethod()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        var r = Call("unlatch");
+        Assert.Equal(ApiErrors.BadRequest, r.Error!.Code);
+        Assert.NotNull(_host.Latch.Current);
+    }
 }

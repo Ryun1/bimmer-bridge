@@ -5,7 +5,7 @@ namespace Ediabasd;
 
 /// <summary>
 /// ediabasd's config: <c>$XDG_CONFIG_HOME/bimmer-bridge/config.json</c> (default
-/// <c>~/.config/…</c>). State (audit log, variant cache) goes to
+/// <c>~/.config/…</c>). State (audit log, variant cache, refusal latch) goes to
 /// <c>$XDG_STATE_HOME/bimmer-bridge/</c> (default <c>~/.local/state/…</c>).
 /// Unknown keys are errors: a typo must not leave a setting at its default silently.
 /// </summary>
@@ -42,6 +42,9 @@ public sealed class NativeConfig
     public string AuditPath => Path.Combine(StateDir, "audit.log");
 
     public string VariantsPath => Path.Combine(StateDir, "variants.json");
+
+    /// A frame-gate refusal, kept until the owner runs <c>ediabasd unlatch</c>.
+    public string LatchPath => Path.Combine(StateDir, "latch.json");
 
     static readonly string[] Keys =
     [

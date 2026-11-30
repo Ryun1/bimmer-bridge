@@ -11,10 +11,12 @@ namespace Ediabasd;
 /// ediabasd describe ECU [JOB] [--filter X] [--no-comments]
 /// ediabasd job ECU JOB [--args A] [--results R] [--timeout N]
 /// ediabasd health
+/// ediabasd unlatch                                 clears a frame-gate refusal (the owner, in a terminal)
 ///   --config PATH on any command (default $XDG_CONFIG_HOME/bimmer-bridge/config.json)
 /// </code>
 /// Prints the response JSON indented. Exit 0 ok, 1 error response, 2 usage, 3 a job did not
 /// stop (stuck), 78 config error. Every command goes through the same service and policy.
+/// <c>unlatch</c> is a command here only, never a stdio method: only the owner clears the latch.
 /// </summary>
 public static class Cli
 {
@@ -25,7 +27,7 @@ public static class Cli
 
     const string UsageText =
         "usage: ediabasd serve | ecus [FILTER] | describe ECU [JOB] [--filter X] [--no-comments] |\n" +
-        "       job ECU JOB [--args A] [--results R] [--timeout N] | health   [--config PATH]";
+        "       job ECU JOB [--args A] [--results R] [--timeout N] | health | unlatch   [--config PATH]";
 
     static readonly JsonSerializerOptions Pretty = new(ApiJson.Options) { WriteIndented = true };
 
@@ -102,6 +104,7 @@ public static class Cli
 
                 break;
             case "health":
+            case "unlatch":
                 if (rest.Count != 0) return UsageError(error, $"{command} takes no arguments");
                 method = command;
                 break;
@@ -120,6 +123,11 @@ public static class Cli
             return ConfigError;
         }
 
+        if (method == "unlatch")
+        {
+            return Unlatch(new RefusalLatch(config.LatchPath), output);
+        }
+
         using var host = new EdiabasdHost(config);
         if (method == "serve")
         {
@@ -136,10 +144,29 @@ public static class Cli
         output.Flush();
         if (host.Stuck)
         {
+            host.Api.LatchIfRefused();
             return StdioServer.StuckExitCode;
         }
 
         return r.Ok ? Ok : ErrorResponse;
+    }
+
+    /// Prints what the gate refused and clears it; needs neither the cable nor libkline.
+    static int Unlatch(RefusalLatch latch, TextWriter output)
+    {
+        var info = latch.Current;
+        if (info is null)
+        {
+            output.WriteLine("ediabasd: not latched; nothing to clear");
+        }
+        else
+        {
+            output.WriteLine(JsonSerializer.Serialize(info, Pretty));
+            latch.Clear();
+        }
+
+        output.Flush();
+        return Ok;
     }
 
     static int UsageError(TextWriter error, string message)

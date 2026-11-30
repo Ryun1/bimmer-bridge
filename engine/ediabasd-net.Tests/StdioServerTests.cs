@@ -74,4 +74,46 @@ public sealed class StdioServerTests : IDisposable
     {
         Assert.Equal(0, Serve("").Exit);
     }
+
+    [Fact]
+    public void AStuckJobWhoseFrameWasRefused_LeavesTheLatchSet_BeforeTheProcessExits()
+    {
+        var latch = new MemoryLatch();
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface { BlockOnTransmit = true }));
+        using var host = new EdiabasdHost(HostTests.Config(_state), cables.Make, latch);
+        Assert.True(host.Api.Init());
+        host.Api.Job("CMD_TEST2", "TEST_IFACE_FLAGS", "", "");
+        var until = Environment.TickCount64 + 5000;
+        while (cables.Last == null || host.Api.State() != EdiabasAgent.Core.ApiState.Busy)
+        {
+            Assert.True(Environment.TickCount64 < until, "the job never started");
+            Thread.Sleep(5);
+        }
+
+        // The worker is blocked on the cable and has not ended, so it has latched nothing.
+        var cable = (FakeCable)cables.Last;
+        cable.Reason = EdiabasLib.Native.KlineReason.GateRefused;
+        host.Dll.Stuck = true;
+        var server = new StdioServer(new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))), host);
+        var exit = server.Run(new StringReader("{\"id\":1,\"method\":\"health\"}\n"), new StringWriter());
+
+        Assert.Equal(StdioServer.StuckExitCode, exit);
+        Assert.NotNull(latch.Current);
+        Assert.Equal(("CMD_TEST2", "TEST_IFACE_FLAGS", "unknown"), (latch.Current.Ecu, latch.Current.Job, latch.Current.Reason));
+
+        cable.Cancel();
+        until = Environment.TickCount64 + 5000;
+        while (host.Api.State() == EdiabasAgent.Core.ApiState.Busy && Environment.TickCount64 < until) Thread.Sleep(5);
+    }
+
+    [Fact]
+    public void AStuckJobWithNoRefusal_LeavesTheLatchClear()
+    {
+        var latch = new MemoryLatch();
+        using var host = new EdiabasdHost(HostTests.Config(_state), () => throw new InvalidOperationException("no cable"), latch);
+        host.Dll.Stuck = true;
+        var server = new StdioServer(new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))), host);
+        Assert.Equal(StdioServer.StuckExitCode, server.Run(new StringReader("{\"id\":1,\"method\":\"health\"}\n"), new StringWriter()));
+        Assert.Null(latch.Current);
+    }
 }
