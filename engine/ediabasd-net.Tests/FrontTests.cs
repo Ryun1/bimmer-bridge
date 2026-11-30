@@ -12,7 +12,7 @@ public sealed class FrontTests : IDisposable
 
     public FrontTests()
     {
-        _host = new EdiabasdHost(HostTests.Config(_state), () =>
+        _host = TestHost.Create(HostTests.Config(_state), () =>
         {
             _cables++;
             throw new InvalidOperationException("no live cable in these tests");
@@ -248,7 +248,7 @@ public sealed class FrontTests : IDisposable
         {
             cables++;
             throw new InvalidOperationException("no live cable in these tests");
-        }, gateIdentity: () => (1, TelegramRule.Embedded.Sha256![..12]));
+        }, gateIdentity: () => (1, TelegramRule.Embedded.Sha256![..12]), cableHolders: TestHost.NoHolders);
         var front = new Front(host, new AuditLog(Path.Combine(_state, "audit.log")));
         var expected = $"The engine's frame gate is not this engine's own ({host.GateProblem}), so nothing is sent. Rebuild ediabasd from one checkout.";
 
@@ -278,7 +278,7 @@ public sealed class FrontTests : IDisposable
     public void Job_WhenLatched_AndWithAGateProblem_IsFrameRefused()
     {
         using var host = new EdiabasdHost(HostTests.Config(_state), () => throw new InvalidOperationException("no cable"),
-            gateIdentity: () => (1, "000000000000"));
+            gateIdentity: () => (1, "000000000000"), cableHolders: TestHost.NoHolders);
         host.Latch.Set(RefusalLatchTests.Info());
         var front = new Front(host, new AuditLog(Path.Combine(_state, "audit.log")));
         Assert.Equal(ApiErrors.FrameRefused, front.Handle("job", JsonDocument.Parse("{}").RootElement).Error!.Code);
@@ -305,7 +305,7 @@ public sealed class FrontTests : IDisposable
         c.Port = "/dev/does-not-exist-ediabasd";
         string? asked = null;
         using var host = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"),
-            cableHolders: p => { asked = p; return [new CableHolder(4242, "screen")]; });
+            gateIdentity: TestHost.OwnGate, cableHolders: p => { asked = p; return [new CableHolder(4242, "screen")]; });
         var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
         var health = Assert.IsType<NativeHealth>(r.Result);
         Assert.Equal(new CableHolder(4242, "screen"), Assert.Single(health.Cable.Holders));
@@ -322,7 +322,7 @@ public sealed class FrontTests : IDisposable
         var c = HostTests.Config(_state);
         c.Port = "/dev/does-not-exist-ediabasd";
         using var host = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"),
-            cableHolders: _ => throw new InvalidOperationException("kline_cable_holders failed"));
+            gateIdentity: TestHost.OwnGate, cableHolders: _ => throw new InvalidOperationException("kline_cable_holders failed"));
         var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
         Assert.True(r.Ok);
         Assert.Empty(Assert.IsType<NativeHealth>(r.Result).Cable.Holders);

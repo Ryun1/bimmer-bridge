@@ -1,3 +1,4 @@
+using EdiabasAgent.Core;
 using EdiabasLib;
 using EdiabasLib.Native;
 using Ediabasd;
@@ -82,6 +83,22 @@ public sealed class FakeCable : ILiveCable
     }
 
     public void Dispose() => Disposed = true;
+}
+
+/// Hosts for tests that never depend on what is plugged into the machine: no other process
+/// holds the cable, and libkline's gate is taken to be this engine's own (one HostTests test
+/// asks the real library). HostTests.Config names a port that does not exist.
+public static class TestHost
+{
+    public const string NoPort = "/dev/does-not-exist-ediabasd";
+
+    public static (uint Version, string List) OwnGate() =>
+        ((uint)TelegramRule.Embedded.Version!.Value, TelegramRule.Embedded.Sha256![..12]);
+
+    public static IReadOnlyList<CableHolder> NoHolders(string port) => [];
+
+    public static EdiabasdHost Create(NativeConfig config, Func<ILiveCable>? liveCable = null, IRefusalLatch? latch = null) =>
+        new(config, liveCable, latch, OwnGate, NoHolders);
 }
 
 /// Counts how often the live cable is created, so tests can show describe never creates it.
