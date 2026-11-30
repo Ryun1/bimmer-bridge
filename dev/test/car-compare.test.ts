@@ -2,6 +2,7 @@
 // reaches a VM, the engine or a car.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { PolicyGuard } from "../../mac-mcp/src/policy.ts";
 import { compareJobResults, countIfh0003, gateRefusedIn, readGateRefused, readJobList, stopsRun } from "../car-compare-lib.ts";
 
 const ok = (sets: Record<string, unknown>[], o: Record<string, unknown> = {}) => ({
@@ -95,6 +96,13 @@ describe("job lists", () => {
   it.each(files.map((f) => [f.pathname.split("/").pop()!, f] as const))("%s has no read the gate screen refused (gate-refused.json)", (_name, file) => {
     const refused = readGateRefused(readFileSync(new URL("../m2/gate-refused.json", import.meta.url), "utf8"));
     expect(gateRefusedIn(readJobList(readFileSync(file, "utf8")), refused)).toEqual([]);
+  });
+
+  it.each(files.map((f) => [f.pathname.split("/").pop()!, f] as const))("%s holds only jobs the policy allows", (_name, file) => {
+    const policy = PolicyGuard.load(new URL("../../policy/policy.json", import.meta.url).pathname);
+    for (const j of readJobList(readFileSync(file, "utf8"))) {
+      expect(policy.evaluate({ ecu: j.ecu, job: j.job }).allowed, `${j.ecu} ${j.job}`).toBe(true);
+    }
   });
 
   it("session B is NVE_65 IDENT alone", () => {
