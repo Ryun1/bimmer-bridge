@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/agentClient.js";
-import { formatBatteryResult, isBatteryResult } from "../src/formatBattery.js";
+import { cyclesShift, formatBatteryResult, isBatteryResult } from "../src/formatBattery.js";
 import { formatJobResult } from "../src/formatEdiabas.js";
 
 const result = (job: string, set: Record<string, unknown>, jobStatus: string | null = "OKAY"): JobResult => ({
@@ -164,5 +164,45 @@ describe("IBS_MESSWERTE", () => {
       }),
     );
     expect(t).toContain("Battery sensor: TBATT 14 °C, UBATT 12.4 V, IBATT -0.3 A");
+  });
+});
+
+describe("against the previous car read", () => {
+  const cyc = (vals: string[]): Record<string, unknown> =>
+    Object.fromEntries(vals.map((v, i) => [i === 0 ? "STAT_RUHESTROM_AKTUELL" : i === 1 ? "STAT_RUHESTROM_VOR_1_ZYKLUS" : `STAT_RUHESTROM_VOR_${i}_ZYKLEN`, v]));
+  const distinct = Array.from({ length: 32 }, (_, i) => `0x${(i % 16).toString(16)}`.replace(/^0x(\d|[a-f])$/, "0x0$1"));
+  const at = "2026-11-29T20:00:00Z";
+  const run = (prev: string[], cur: string[]): string =>
+    formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", cyc(cur)), { previous: { at, sets: [{}, cyc(prev)] } });
+
+  it("counts two new cycles", () => {
+    const prev = ["0x01", "0x02", "0x03", "0x04", ...Array(28).fill("0x00")];
+    const cur = ["0x05", "0x09", ...prev.slice(0, 30)];
+    expect(run(prev, cur)).toContain(`Sleep cycles since the read of ${at}: 2 new (newest first: 80–200 mA, lights; 80–200 mA, auxiliary heater)`);
+  });
+  it("a repeating sequence gives the smallest shift and says it may be more", () => {
+    const z = Array(32).fill("0x00");
+    expect(run(z, z)).toContain("0 or more new cycles (the record repeats, so the count cannot be told)");
+  });
+  it("says so when nothing fits", () => {
+    const prev = distinct.map((_, i) => `0x0${i % 7}`);
+    const cur = Array.from({ length: 32 }, (_, i) => (i % 2 ? "0x0f" : "0x0e"));
+    expect(run(prev, cur)).toContain("more than 31 new cycles, or the record was reset");
+  });
+  it("prints the not-compared reason, and still the other: line", () => {
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", { ...cyc(distinct), STAT_NEU_WERT: 5 }), { notCompared: "no earlier read" });
+    expect(t).toContain("Not compared with an earlier read: no earlier read");
+    expect(t).toContain("other: STAT_NEU_WERT=5");
+  });
+  it("PM_INFO_2 shows the previous now values beside today's and no mark", () => {
+    const old = { ...info2(), STAT_SOH_WERT: 80, STAT_Q_SOC_AKTUELL_WERT: 50 };
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_2", info2()), { previous: { at, sets: [{}, old] } });
+    expect(t).toContain(`Previous car read (${at}): capacity 90 Ah, SOH 80 %`);
+    expect(t).toContain("Q_SOC 50 Ah");
+    expect(t).not.toMatch(/\bnew\b/);
+  });
+  it("cyclesShift", () => {
+    expect(cyclesShift(["a", "b"], ["x", "a"])).toEqual({ shift: 1, ambiguous: false });
+    expect(cyclesShift(["a", "b"], ["x", "y"])).toBeNull();
   });
 });

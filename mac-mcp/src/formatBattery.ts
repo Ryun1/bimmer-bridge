@@ -1,4 +1,5 @@
 import type { JobResult } from "./agentClient.js";
+import type { StoredRead, ViewContext } from "./historyStore.js";
 import { cleanName, fieldsInline, formatKm, jobHeader, plural, valueText, type ResultSet } from "./formatCommon.js";
 
 /**
@@ -8,6 +9,8 @@ import { cleanName, fieldsInline, formatKm, jobHeader, plural, valueText, type R
  */
 
 const JOBS = new Set(["STATUS_SYSTEMCHECK_PM_INFO_1", "STATUS_SYSTEMCHECK_PM_INFO_2", "STATUS_IBS_MESSWERTE"]);
+const BATTERY_ITEMS: [string, string][] = [["capacity", "STAT_BATTERIE_KAPAZITAET"], ["SOH", "STAT_SOH"], ["SOC_FIT", "STAT_SOC_FIT"], ["TEMP_SAISON", "STAT_TEMP_SAISON"], ["KALIBRIER_EVENT_CNT", "STAT_KALIBRIER_EVENT_CNT"]];
+const SERIES: [string, string][] = [["Q_SOC", "STAT_Q_SOC"], ["LADUNGSZUSTAND", "STAT_LADUNGSZUSTAND"], ["STARTFAEHIGKEITSGRENZE", "STAT_STARTFAEHIGKEITSGRENZE"]];
 const KEY_FIELDS = ["STAT_BATTERIE_KAPAZITAET_WERT", "STAT_BATTERIETAUSCH_LETZTER_WERT", "STAT_UBATT_IBS_WERT"];
 
 export function isBatteryResult(r: JobResult): boolean {
@@ -140,24 +143,68 @@ function isZero(v: unknown): boolean {
   return v === 0 || (typeof v === "string" && /^(0x)?0+$/i.test(v.trim()));
 }
 
-export function formatBatteryResult(r: JobResult): string {
+/**
+ * How many cycles the record moved between two reads (both newest first): the smallest k with
+ * prev[0..n-k) == cur[k..n). `ambiguous` when another k also fits (a repeating record); null when none does.
+ */
+export function cyclesShift(prev: string[], cur: string[]): { shift: number; ambiguous: boolean } | null {
+  if (prev.length !== cur.length || prev.length === 0) return null;
+  const n = cur.length;
+  const fits: number[] = [];
+  for (let k = 0; k < n; k++) {
+    let ok = true;
+    for (let i = 0; i < n - k && ok; i++) ok = prev[i] === cur[k + i];
+    if (ok) fits.push(k);
+  }
+  return fits.length ? { shift: fits[0]!, ambiguous: fits.length > 1 } : null;
+}
+
+const CYCLE_KEY = /^STAT_RUHESTROM_(AKTUELL|VOR_\d+_ZYKL(US|EN))(_WERT)?$/;
+const cycleNo = (k: string): number => (/AKTUELL/.test(k) ? 0 : Number(/VOR_(\d+)_/.exec(k)![1]));
+
+/** The closed-circuit values of a result's sets, newest first, as given. */
+function cycleValues(sets: ResultSet[]): unknown[] {
+  const found: [number, unknown][] = [];
+  for (const set of sets) for (const [k, v] of Object.entries(set)) if (CYCLE_KEY.test(k.toUpperCase())) found.push([cycleNo(k.toUpperCase()), v]);
+  return found.sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+}
+
+function cycleLine(prev: StoredRead, cur: Entry[]): string {
+  const head = `Sleep cycles since the read of ${prev.at}:`;
+  const shift = cyclesShift(cycleValues(prev.sets).map((v) => valueText(v)), cur.map((e) => valueText(e.value)));
+  if (!shift) return `${head} more than 31 new cycles, or the record was reset`;
+  if (shift.ambiguous) return `${head} ${shift.shift} or more new cycles (the record repeats, so the count cannot be told)`;
+  if (shift.shift === 0) return `${head} 0 new`;
+  return `${head} ${shift.shift} new (newest first: ${cur.slice(0, shift.shift).map((e) => ruhestromText(e.value)).join("; ")})`;
+}
+
+/** The "now" fields of an earlier PM_INFO_2 read: the battery line and the AKTUELL of each series. */
+function previousNow(r: JobResult, prev: StoredRead): string | undefined {
+  const f = new Fields({ ...r, systemResults: null, sets: prev.sets });
+  const parts = joinLabelled(f, BATTERY_ITEMS);
+  for (const [label, base] of SERIES) {
+    const e = f.find(`${base}_AKTUELL`);
+    if (e) parts.push(`${label} ${f.text(e)}`);
+  }
+  return parts.length ? `Previous car read (${prev.at}): ${parts.join(", ")}` : undefined;
+}
+
+export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {
   const f = new Fields(r);
   const out = [jobHeader(r)];
   // The header already says the job status is OKAY (isBatteryResult), so a JOB_STATUS=OKAY field is shown there.
   for (const e of f.entries) if (e.key.toUpperCase() === "JOB_STATUS" && typeof e.value === "string" && e.value.toUpperCase() === "OKAY") e.used = true;
 
-  const battery = [
-    ...joinLabelled(f, [["capacity", "STAT_BATTERIE_KAPAZITAET"], ["SOH", "STAT_SOH"], ["SOC_FIT", "STAT_SOC_FIT"], ["TEMP_SAISON", "STAT_TEMP_SAISON"], ["KALIBRIER_EVENT_CNT", "STAT_KALIBRIER_EVENT_CNT"]]),
-  ];
+  const battery = joinLabelled(f, BATTERY_ITEMS);
   if (battery.length) out.push(`Battery: ${battery.join(", ")}`);
 
-  const fiveDays = (
-    [["Q_SOC", "STAT_Q_SOC"], ["LADUNGSZUSTAND", "STAT_LADUNGSZUSTAND"], ["STARTFAEHIGKEITSGRENZE", "STAT_STARTFAEHIGKEITSGRENZE"]] as const
-  ).flatMap(([label, base]) => {
+  const now2 = r.job.toUpperCase().endsWith("PM_INFO_2") && ctx?.previous ? previousNow(r, ctx.previous) : undefined;
+  const fiveDays = SERIES.flatMap(([label, base]) => {
     const s = series(f, base);
     return s ? [seriesLine(label, s)] : [];
   });
   if (fiveDays.length) out.push("Last 5 days (now, -1 … -5 days):", ...fiveDays);
+  if (now2) out.push(now2);
 
   const replaced = ORDINALS.flatMap(([label, name]) => {
     const e = f.find(`STAT_BATTERIETAUSCH_${name}`);
@@ -188,8 +235,7 @@ export function formatBatteryResult(r: JobResult): string {
   if (minutes.length) out.push(`Minutes in temperature bands: ${minutes.join(", ")}`);
 
   // Closed-circuit current: AKTUELL, VOR_1_ZYKLUS, VOR_2..31_ZYKLEN.
-  const rest = f.matching(/^STAT_RUHESTROM_(AKTUELL|VOR_\d+_ZYKL(US|EN))(_WERT)?$/);
-  const cycleNo = (k: string): number => (/AKTUELL/.test(k) ? 0 : Number(/VOR_(\d+)_/.exec(k)![1]));
+  const rest = f.matching(CYCLE_KEY);
   const cycles = rest.sort((a, b) => cycleNo(a.key.toUpperCase()) - cycleNo(b.key.toUpperCase()));
   if (cycles.length) {
     const modeEntry = f.find("STAT_RUHESTROMANALYSE_MODE");
@@ -213,6 +259,8 @@ export function formatBatteryResult(r: JobResult): string {
     }
     out.push(`  sequence (now first): ${raw.map((e) => valueText(e.value)).join(" ")}`);
     out.push("  (decoded with the SGBD's STAT_RUHESTROM table)");
+    if (ctx?.previous) out.push(cycleLine(ctx.previous, raw));
+    else if (ctx?.notCompared) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
   }
 
   const sensor = joinLabelled(f, [["TBATT", "STAT_TBATT_IBS"], ["UBATT", "STAT_UBATT_IBS"], ["IBATT", "STAT_IBATT_IBS"]]);

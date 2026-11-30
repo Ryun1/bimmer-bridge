@@ -266,7 +266,7 @@ export { formatKm, isKmName, jobStatusText, valueText } from "./formatCommon.js"
 export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
   if (r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s)) return formatFunctionalIdent(r);
   if (r.job.toUpperCase() === "FS_LESEN_FUNKTIONAL" && r.sets.some((s) => "F_ANZ" in s)) return formatFunctionalFaults(r);
-  if (isBatteryResult(r)) return formatBatteryResult(r);
+  if (isBatteryResult(r)) return formatBatteryResult(r, ctx);
   if (isHistoryResult(r)) return formatHistoryResult(r, ctx);
   const out = [jobHeader(r)];
   if (r.systemResults && Object.keys(r.systemResults).length) out.push(`System results: ${fieldsInline(r.systemResults)}`);
