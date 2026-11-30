@@ -77,6 +77,49 @@ On the E61, in this order:
    (2026-11-23): see "Desk, 2026-11-23" in `../job-cookbook.md`. `FS_LESEN_DETAIL` (`details:
    true`) ran at the car on 2026-11-29, the rest not yet; PGS fault mileage is on the DME's scale.
 
+## The daily read (drain test, from 2026-11-30)
+
+When the user reads the car once a day to see whether the drain, the wake-ups and the clock
+resets stop, after `ediabas_vehicle_status` run two calls **in parallel** (Claude Desktop ran them
+in 12 s on 2026-11-30; the whole read was five calls in about 37 s, no latch), then a third:
+
+1. `ediabas_read_faults` with `details: true` for the modules the user names (five on 2026-11-30).
+2. One `ediabas_jobs` with `KGM_60` `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1` and `_BLOCK_3` (block 3
+   names the modules; block 1 takes its names from it), `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1`
+   and `_PM_INFO_2`, and `STATUS_IBS_MESSWERTE`. Add block 2 when the user wants the per-period
+   counts.
+3. `ediabas_read_faults` for `KGM_60` alone with `includeInfoMemory: true` and `details: true`, in
+   its own call (as at 18:23:12 on 2026-11-30), so its info details never compete with five
+   modules' fault details for the 20-detail cap.
+
+Do not add `STATUS_GWSZ_ANZEIGE` or any job not yet shown allowed (`../job-cookbook.md`): a refusal
+must not stop the day's batch.
+
+- **Compare with yesterday from the views, not by hand.** The `KGM_60` blocks mark rows `*` that
+  were not in the read from the last earlier car session; the battery view says how many sleep
+  cycles are new, and prints `PM_INFO_2` beside the previous read. A trimmed (`results`) read is
+  not compared. A dev shell or a second Mac server starts its own car session and can shift the
+  stored earlier read. KGM block 2 record 0 is the open period: its counts grow during the day, so
+  it shows as new on most reads.
+- **`PM_INFO_2`'s day history did not shift between 29/11 and 30/11** (only "now" changed). Seen on
+  this car; the cause is not known. Do not explain it.
+- **A sleep-cycle count needs 8 overlapping cycles.** After the fuse pull on 2026-11-29/30 the
+  record could repeat, and the view then says "N or more"; a different-length read is not
+  compared. Report it as printed.
+- **The info memory read** (`KGM_60`, with details) prints a frequency and two timers per code, not
+  necessarily a mileage. Location texts 9445 to 944C are known; 944D, 944E and 9450 print
+  `(no text in KGM_60.prg)`: the SGBD has no row for them, so that is not a decoding error
+  (`../job-cookbook.md`, "Drain-test read, 2026-11-30").
+- **A module the user has unpowered** (F36 out, `PGS_65_2`) answers `IFH-0009`: report it as
+  expected and do not ask for a retry.
+- **Clock resets.** The owner's reference for them is BMW SI B 62 02 10. It is attributed to that
+  document here and not restated as fact; the user's `bmw-e61` skill and their copy of it are the
+  place for what it says. The bridge reads no clock: "Rel. time" in the KGM tables is the
+  instrument cluster's seconds counter, and the SGBD does not say what it counts from.
+- **The fuse-pull pattern**, seen on this car 2026-11-29/30: the user pulled a fuse (F36, the PGS)
+  for the drain test, and `PGS_65_2` stopped answering. What a fuse pull does to the other modules'
+  histories is not recorded beyond the sleep-cycle record above.
+
 ## After
 
 - Report readings and faults as returned, and what could not be read and why. Do not claim a

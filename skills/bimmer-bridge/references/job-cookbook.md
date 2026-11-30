@@ -123,6 +123,77 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Single `FS_LESEN`** on `AFS_90`, `DXC8_P`, `EHC_E65` and `SZL_60` answered under the gate with
   no latch.
 
+### Drain-test read, 2026-11-30 (bridge 0.9.1; the files decoded at the desk afterwards)
+
+What the day-1 read on the E61 showed (five calls in about 37 s, no latch: `vehicle_status`;
+`read_faults` on five modules with details; one `ediabas_jobs` with the `KGM_60` blocks 1 and 3,
+`PM_INFO_1/2` and `STATUS_IBS_MESSWERTE`; `read_faults` `KGM_60` and `KOMB60` with info memory),
+and what the SGBD files say about it. The files are local copies of the VM's `C:\EDIABAS\ECU`,
+decoded offline: no VM, no cable. Where a line says "inferred", no car result shows it.
+
+**`KGM_60` info memory** (`IS_LESEN`, `$22 20 00`; `IS_LESEN_DETAIL` with `F_CODE` or `F_POS`, which
+sends `$22 20 00` then `$22 20 <pos>`: plain reads). `ediabas_read_faults` with `details: true` and
+`includeInfoMemory` runs `IS_LESEN_DETAIL` for each info code (decimal `F_CODE`, as for faults).
+- Results come as `FS_LESEN_DETAIL`: `F_HFK`, `F_UW_KM`, `F_UWi_*`. The info records carry a
+  frequency and two timers ("Zeit 1", "Zeit 2"), not necessarily a usable mileage.
+- Conditions for 9445 to 9449: "Zeit 2" (s, x65536) and "Zeit 1" (s, x524288); for 944B and 944C:
+  speed and "Zeit 2".
+- Fault location texts (table `IORTTEXTE`, 17 rows): 9445 MPM RES SVA, 9446 MPM RES KLR, 9447 MPM RES
+  WECK, 9448 MPM AUS CTR_CBR, 9449 MPM AUS KLR, 944A MPM AUS WECK, 944B undervoltage under 8 V at
+  KL30A/B, 944C undervoltage under 7 V at KL30A/B. **944D, 944E and 9450 have no row**: the lookup
+  falls to the default "unbekannter Fehlerort" (code `0xFFFF`), and the bridge prints
+  `(no text in KGM_60.prg)` after it. That is the file's gap, not a decoding error.
+- `KOMB60` has no `IS_*` job (128 jobs), so its info memory cannot be read.
+
+**`KGM_60` history blocks** (`STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1/_2/_3`: one `$22` read each, `EF E0`,
+`EF E1`, `EF E2`, no arguments). From the SGBD's code:
+- Block 1: 5 records. `STAT_VERURSACHER_n` is the byte and 0x7F, with **no table lookup**: an address,
+  not a name. km in 1 km steps; relative time in seconds.
+- Block 2: 6 records (0 to 5): wake-up count, km, trip counts, relative time at the start. Record 0 is
+  the open period: its counts grow during the day, so it shows as new on most reads.
+- Block 3: 26 records. A CAN id maps through `ZUORDNUNG_CAN_ID_SG` (`DIAG_ID`, `SG_NAME`); several rows
+  can share a CAN id (`STAT_WECKER_SG_ANZAHL`). km in **8 km steps**; relative time in seconds.
+- "Relativzeit" is the instrument cluster's seconds counter ("Kombi Relativzeit"). The SGBD does not
+  say what it counts from, and no `KOMB60` job reads its current value.
+- The bridge's views (`ediabas_job` and `ediabas_jobs`) print these as tables and mark rows not in the
+  read from the last earlier car session; block 1 takes names from block 3 when both are in the call.
+  Addresses still in `ecu-map.md` (0x27 PGS, 0x72 KBM).
+
+**`N62_TUE` fault details** (`FS_LESEN_DETAIL`, `$17`): `F_UW_KM` is a 16-bit value x 8 km (8 km steps). The
+job returns 1, 2 or 3 environment sets by `F_HFK` (1 gives 1, 2 gives 2, else 3), each with its own
+`F_UW_KM` and conditions. Before 0.11.0 the bridge printed only the first set; it now prints each ("set i
+of n"). `FS_LESEN_LANG` (`$21 0A`, argument `FEHLERNR`) labels them "Ersterkennung", "zweite Erkennung"
+and "aktuelle Erkennung" and has `F_KM_FIRST`, `F_KM_NEXT`, `F_KM_LAST`. **Not yet described through the
+policy**: describe it before relying on it. That set 1 is the first occurrence is **inferred** from
+those labels; the bridge does not say so.
+- The DME's stamp matches today's mileage within resolution, not stale: 204,624 km (8 km step) covers
+  204,624 to 204,631, and `PM_INFO_1` at 204,630 (10 km step) covers 204,630 to 204,639. They overlap.
+  Both are on the DME's own scale (about 4,800 mi above the dash, above).
+- Current mileage per module: `KOMB60` `STATUS_GWSZ_ANZEIGE` (`21 0B`, `21 17`; dash scale),
+  `N62_TUE` `PM_INFO_1` `STAT_KM_STAND_AKTUELL` (x10 km, DME scale), `CAS` `STATUS_FZG_ZUSTAND`
+  `MILE_KM` (`22 10 15`). `KGM_60` has none.
+- `KOMB60` `STATUS_GWSZ_ANZEIGE` is a **candidate** for the dash mileage: never described through the
+  bridge, so `ediabas_describe` it from the file first and add it to a batch only once it shows
+  allowed (a refusal must not stop the day's batch). `STATUS_ABSOLUTER_GWSZ` sends `$23`, not what its
+  comment says.
+- `PM_INFO_2`'s day history did not shift between 29/11 and 30/11: only "now" changed. Recorded as
+  an observation; the cause is not known.
+
+**`CAS` remote reception** (SGBD `CAS.PRG` covers CAS1, CAS2, CAS2(PL2), CAS3; rev 17.014). Plain `$21`
+reads **matched by name, not from INPA's script; describe at the car before use**:
+`STATUS_FBD_FELDSTAERKE` (`21 5E`: source of the last key telegram, key id, field strength of the
+last telegram, min/max), `STATUS_FBD_TELEGRAMM` (`21 0C`: last FBD telegram, 20 bytes),
+`STATUS_ZVFH_RINGBUFFER` (`21 0B`: last 32 user actions), `STATUS_FBD_UBAT` (`21 5C`), `STATUS_HS_UBAT`
+(`21 5D`), `STATUS_SCHLUESSEL_BATTERIEZUSTAND` (`21 22`). None has been run. See `playbooks/remote-locking.md`.
+- `STATUS_WUP` (`21 5F`, pinned) returns 3 raw bytes `WUP`, the "Wake-Up-Pattern" that `STEUERN_WUP` writes
+  with `$3B 5F`: a **stored setting**, not a wake-up record. `STATUS_WAKEUP_HISTORY` is `$31 2A` (a routine) and
+  was unsupported by this car's CAS (2026-11-23).
+- **Refused since policy version 6: `STATUS_FBD_DATEN` (`$21 50` to `59`) and `STATUS_HS_DATEN` (`$21 5A`,
+  `5B`).** They are plain reads that return `SECRET_KEY_HIGH/LOW` and `RANDOM_FBD`: key secrets, no
+  diagnostic use through the bridge. The deny list covers `CAS`, `CAS_RR` and the groups `D_CAS`,
+  `D_0040`, `D_CAN`, `D_CAN2`, `D_EXX`, `D_RLS`, `D_0032`, `D_FDM` and `D_MOST` (`job_not_allowed`). Do not
+  look for another way.
+
 ### For the next session
 - `KOMB60` `STATUS_KLEMMENSPANNUNG`: confirm its resolution (declared int, `_EINH` normally mV).
 - `D_SINE` `IDENT`: which variant answers (SINE, address 0x50, answers `FS_LESEN_FUNKTIONAL` only; `SINE_65` is in the VM).
