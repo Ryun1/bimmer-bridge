@@ -241,7 +241,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run("vm_health", async (ctx) => {
         const h = await client.health();
         ctx.notice = noticeOf(h);
-        return formatHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null);
+        return formatHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, policy.revision);
       }),
   );
 

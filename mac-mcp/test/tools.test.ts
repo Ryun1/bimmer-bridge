@@ -156,8 +156,9 @@ describe("vm_health", () => {
     const r = await call("vm_health");
     expect(r.isError).toBeFalsy();
     expect(r.text).toContain("Agent features: ediabas, capture, logs");
-    expect(r.text).toMatch(/Job policy: agent version 5; Mac version 5 \(sha256 [0-9a-f]{12}\)\./);
+    expect(r.text).toMatch(/Job policy: agent version 6; Mac version 6 \(sha256 [0-9a-f]{12}\)\./);
     expect(r.text).not.toMatch(/WARNING: the agent's job policy/);
+    expect(r.text).toMatch(/Job policy: .*\nPolicy revision: 2026-11-30 \(0\.11\.0\): /);
   });
 
   it("starts with this server's version from package.json and its start time", async () => {
@@ -173,7 +174,7 @@ describe("vm_health", () => {
     override("GET /health", () => ({ status: 200, body: healthBody({ policyVersion: 2, capabilities: ["ediabas"] }) }));
     const { call } = await connect();
     const r = await call("vm_health");
-    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 2\) differs from this Mac's \(version 5\)/);
+    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 2\) differs from this Mac's \(version 6\)/);
     expect(r.text).toMatch(/Update line/);
   });
 
@@ -181,7 +182,7 @@ describe("vm_health", () => {
     override("GET /health", () => ({ status: 200, body: healthBody({ policyVersion: 1, capabilities: ["ediabas"] }) }));
     const { call } = await connect();
     const r = await call("vm_health");
-    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 1\) differs from this Mac's \(version 5\)/);
+    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 1\) differs from this Mac's \(version 6\)/);
     expect(r.text).toMatch(/Update line/);
   });
 

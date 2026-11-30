@@ -116,11 +116,12 @@ describe("policy loading", () => {
     expect(DEFAULT_POLICY_PATH).toBe(REPO_POLICY);
     const g = PolicyGuard.load();
     expect(g.error).toBeNull();
-    expect(g.version).toBe(5);
+    expect(g.version).toBe(6);
+    expect(g.revision).toMatch(/^2026-11-30 \(0\.11\.0\): /);
   });
 
   it("reads descriptionScreen.ignore (the agent runs the screen; the Mac only validates it)", () => {
-    expect(policy.version).toBe(5);
+    expect(policy.version).toBe(6);
     expect(policy.screenIgnore).toEqual(["beschreibung", "umsetzer"]);
   });
 

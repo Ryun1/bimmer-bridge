@@ -229,7 +229,7 @@ a file with no `deny.ecuJobs` object, or where an allow name, a deny substring o
 restricted ECU key or one of its job names, or a `deny.ecuJobs` key or one of its job names, is
 not upper-case; an `allow.patterns` entry has a backslash or a non-ASCII character;
 `version` or `maxArgLength` is not written as a plain integer (`3.0` and `3e0` are refused); or
-any text has a lone surrogate. Deny entries are compared as written. The agent then refuses every job
+any text has a lone surrogate. An optional `revision` (version 6) is a string of 1 to 300 characters that says what the last changes to the file were; it never affects a verdict. The Mac prints it in `vm_health` after the `Job policy:` line as `Policy revision: …`, from its own copy of the file (the hashes on that line show the agent's copy is the same file). Deny entries are compared as written. The agent then refuses every job
 (`job_not_allowed`, rule `policy_unavailable`) and the Mac every `ediabas_*` tool. Both run
 `policy/policy-parse-cases.json`, which lists policy texts each side must accept or refuse.
 
