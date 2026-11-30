@@ -58,8 +58,10 @@ public interface IRefusalLatch
 /// <summary>
 /// The latch as a file (<c>&lt;StateDir&gt;/latch.json</c>), read on every check so an unlatch
 /// from another process takes effect at once. Written through a temp file and a rename, mode
-/// 0600. A file that exists but cannot be read or parsed is a latch: the bridge must not take a
-/// damaged file for permission to use the cable again.
+/// 0600. A file that exists but cannot be read or parsed (or cannot be reached) is a latch: the
+/// bridge must not take a damaged file for permission to use the cable again.
+/// A write that fails is reported on stderr and the refusal is kept in memory instead, so this
+/// process stays latched; that latch lasts only as long as this process.
 /// </summary>
 public sealed class RefusalLatch(string path) : IRefusalLatch
 {
@@ -67,13 +69,19 @@ public sealed class RefusalLatch(string path) : IRefusalLatch
 
     readonly object _lock = new();
 
+    // The refusal this process could not write to the file.
+    LatchInfo? _unwritten;
+
+    /// The latch file's path.
+    public string FilePath => path;
+
     public LatchInfo? Current
     {
         get
         {
             lock (_lock)
             {
-                return Read();
+                return Read() ?? _unwritten;
             }
         }
     }
@@ -82,33 +90,47 @@ public sealed class RefusalLatch(string path) : IRefusalLatch
     {
         lock (_lock)
         {
-            if (Read() != null)
+            if ((Read() ?? _unwritten) != null)
             {
                 return;
             }
 
-            var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
-            Directory.CreateDirectory(dir);
-            var temp = Path.Combine(dir, $".latch-{Guid.NewGuid():N}.tmp");
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-            if (!OperatingSystem.IsWindows())
-            {
-                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            }
-
             try
             {
-                using (var f = new FileStream(temp, options))
-                {
-                    JsonSerializer.Serialize(f, info, Json);
-                }
-
-                File.Move(temp, path, overwrite: true);
+                Write(info);
             }
-            finally
+            catch (Exception ex)
             {
-                File.Delete(temp);
+                // Never thrown on: Set runs on the job's worker thread and before the cable is closed.
+                _unwritten = info;
+                Console.Error.WriteLine($"ediabasd: warning: cannot write the refusal latch {path} ({ex.GetType().Name}: {ex.Message}); this process stays latched until it exits");
             }
+        }
+    }
+
+    void Write(LatchInfo info)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        Directory.CreateDirectory(dir);
+        var temp = Path.Combine(dir, $".latch-{Guid.NewGuid():N}.tmp");
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        try
+        {
+            using (var f = new FileStream(temp, options))
+            {
+                JsonSerializer.Serialize(f, info, Json);
+            }
+
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temp);
         }
     }
 
@@ -116,27 +138,32 @@ public sealed class RefusalLatch(string path) : IRefusalLatch
     {
         lock (_lock)
         {
-            if (!File.Exists(path))
+            var had = (Read() ?? _unwritten) != null;
+            _unwritten = null;
+            try
             {
-                return false;
+                File.Delete(path);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // No state directory: there is no file to remove.
             }
 
-            File.Delete(path);
-            return true;
+            return had;
         }
     }
 
+    /// Null only when the file is not there; any other failure to read it is a latch.
     LatchInfo? Read()
     {
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
         try
         {
             var info = JsonSerializer.Deserialize<LatchInfo>(File.ReadAllText(path), ApiJson.Options);
             return info is { At: not null, What: not null, Reason: not null, Frame: not null } ? info : LatchInfo.Unreadable;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {

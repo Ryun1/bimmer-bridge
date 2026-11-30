@@ -157,12 +157,13 @@ public static class Cli
         var info = latch.Current;
         if (info is null)
         {
-            output.WriteLine("ediabasd: not latched; nothing to clear");
+            output.WriteLine($"ediabasd: not latched ({latch.FilePath})");
         }
         else
         {
             output.WriteLine(JsonSerializer.Serialize(info, Pretty));
             latch.Clear();
+            output.WriteLine($"ediabasd: removed {latch.FilePath}");
         }
 
         output.Flush();

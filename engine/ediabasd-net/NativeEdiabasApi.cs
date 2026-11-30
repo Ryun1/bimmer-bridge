@@ -127,15 +127,28 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 
     /// Disposing the live instance runs the SGBD's ENDE job, which may send: the cable's reason
     /// is read after that and before the cable is closed.
+    /// If disposing the instance throws, the refusal is still latched and the cable still closed.
     void DisposeLive()
     {
-        _live?.Dispose();
-        _live = null;
-        if (_cable != null)
+        try
         {
-            LatchIfRefused(_cable, _liveEcu, "ENDE");
-            _cable.Dispose();
-            _cable = null;
+            _live?.Dispose();
+        }
+        finally
+        {
+            _live = null;
+            if (_cable != null)
+            {
+                try
+                {
+                    LatchIfRefused(_cable, _liveEcu, "ENDE");
+                }
+                finally
+                {
+                    _cable.Dispose();
+                    _cable = null;
+                }
+            }
         }
     }
 

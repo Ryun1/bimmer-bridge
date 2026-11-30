@@ -85,6 +85,40 @@ public sealed class RefusalLatchTests : IDisposable
     }
 
     [Fact]
+    public void AFailedWrite_KeepsThisProcessLatched_AndThrowsNothing()
+    {
+        // A regular file where the state directory should be: the latch cannot be written.
+        var blocker = Path.Combine(_dir, "state");
+        File.WriteAllText(blocker, "");
+        var latch = new RefusalLatch(LatchPath);
+        latch.Set(Info("FS_LESEN"));
+        Assert.Equal(Info("FS_LESEN"), latch.Current);
+        latch.Set(Info("ENDE"));
+        Assert.Equal("FS_LESEN", latch.Current!.Job);
+        Assert.True(latch.Clear());
+        Assert.Null(latch.Current);
+    }
+
+    [Fact]
+    public void AFileThatCannotBeReached_IsALatch()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return; // root searches any directory
+        var latch = new RefusalLatch(LatchPath);
+        latch.Set(Info());
+        var stateDir = Path.GetDirectoryName(LatchPath)!;
+        var mode = File.GetUnixFileMode(stateDir);
+        File.SetUnixFileMode(stateDir, UnixFileMode.None);
+        try
+        {
+            Assert.Equal("latch_file_unreadable", new RefusalLatch(LatchPath).Current?.Reason);
+        }
+        finally
+        {
+            File.SetUnixFileMode(stateDir, mode);
+        }
+    }
+
+    [Fact]
     public void MemoryLatch_KeepsTheFirst_AndClears()
     {
         var latch = new MemoryLatch();

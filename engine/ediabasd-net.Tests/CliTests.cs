@@ -83,11 +83,12 @@ public sealed class CliTests : IDisposable
         new RefusalLatch(LatchPath).Set(RefusalLatchTests.Info());
         var (exit, output, err) = Run("unlatch", "--config", Config());
         Assert.True(exit == 0, err);
-        var printed = JsonDocument.Parse(output).RootElement;
+        var printed = JsonDocument.Parse(output[..(output.LastIndexOf('}') + 1)]).RootElement;
         Assert.Equal("service", printed.GetProperty("reason").GetString());
         Assert.Equal("83 12 F1 14 FF FF 98", printed.GetProperty("frame").GetString());
         Assert.Equal("NVE_65", printed.GetProperty("ecu").GetString());
         Assert.Contains("\n  \"", output); // indented, as the other commands print
+        Assert.Contains("removed " + LatchPath, output);
         Assert.False(File.Exists(LatchPath));
 
         // The next job is judged by the policy again, not refused by the latch.
@@ -100,7 +101,7 @@ public sealed class CliTests : IDisposable
     {
         var (exit, output, err) = Run("unlatch", "--config", Config());
         Assert.True(exit == 0, err);
-        Assert.Contains("not latched", output);
+        Assert.Contains($"not latched ({LatchPath})", output);
     }
 
     [Fact]
@@ -110,7 +111,7 @@ public sealed class CliTests : IDisposable
         File.WriteAllText(LatchPath, "{");
         var (exit, output, _) = Run("unlatch", "--config", Config());
         Assert.Equal(0, exit);
-        Assert.Equal("latch_file_unreadable", JsonDocument.Parse(output).RootElement.GetProperty("reason").GetString());
+        Assert.Equal("latch_file_unreadable", JsonDocument.Parse(output[..(output.LastIndexOf('}') + 1)]).RootElement.GetProperty("reason").GetString());
         Assert.False(File.Exists(LatchPath));
     }
 

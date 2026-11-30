@@ -336,6 +336,31 @@ public sealed class NativeEdiabasApiTests : IDisposable
     }
 
     [Fact]
+    public void ARefusalDuringEnde_IsLatched_AndTheCableClosed_EvenWhenClosingTheInstanceThrows()
+    {
+        var latch = new MemoryLatch();
+        var cables = new CableFactory(() =>
+        {
+            var iface = new FakeInterface();
+            var cable = new FakeCable(iface);
+            iface.Disposing = () =>
+            {
+                cable.Reason = KlineReason.GateRefused;
+                cable.Refusal = ClearFaultsRefused;
+                throw new IOException("the transport failed to close");
+            };
+            return cable;
+        });
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Throws<IOException>(api.End);
+        Assert.Equal("ENDE", latch.Current?.Job);
+        Assert.True(((FakeCable)cables.Last!).Disposed);
+    }
+
+    [Fact]
     public void ARefusalWhenInitClosesTheLastInstance_SetsTheLatch()
     {
         var latch = new MemoryLatch();
