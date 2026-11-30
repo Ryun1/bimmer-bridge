@@ -143,20 +143,26 @@ function isZero(v: unknown): boolean {
   return v === 0 || (typeof v === "string" && /^(0x)?0+$/i.test(v.trim()));
 }
 
+/** The fewest overlapping cycles that make a shift a fit; fewer could match by chance. */
+const MIN_OVERLAP = 8;
+
 /**
  * How many cycles the record moved between two reads (both newest first): the smallest k with
- * prev[0..n-k) == cur[k..n). `ambiguous` when another k also fits (a repeating record); null when none does.
+ * prev[0..n-k) == cur[k..n), the overlap n-k being at least MIN_OVERLAP. `ambiguous` when another k also
+ * fits or the overlap is all one value (a repeating record); null when none fits.
  */
 export function cyclesShift(prev: string[], cur: string[]): { shift: number; ambiguous: boolean } | null {
   if (prev.length !== cur.length || prev.length === 0) return null;
   const n = cur.length;
   const fits: number[] = [];
-  for (let k = 0; k < n; k++) {
+  for (let k = 0; k <= n - MIN_OVERLAP; k++) {
     let ok = true;
     for (let i = 0; i < n - k && ok; i++) ok = prev[i] === cur[k + i];
     if (ok) fits.push(k);
   }
-  return fits.length ? { shift: fits[0]!, ambiguous: fits.length > 1 } : null;
+  if (!fits.length) return null;
+  const k = fits[0]!;
+  return { shift: k, ambiguous: fits.length > 1 || cur.slice(k).every((v) => v === cur[k]) };
 }
 
 const CYCLE_KEY = /^STAT_RUHESTROM_(AKTUELL|VOR_\d+_ZYKL(US|EN))(_WERT)?$/;
@@ -171,8 +177,10 @@ function cycleValues(sets: ResultSet[]): unknown[] {
 
 function cycleLine(prev: StoredRead, cur: Entry[]): string {
   const head = `Sleep cycles since the read of ${prev.at}:`;
-  const shift = cyclesShift(cycleValues(prev.sets).map((v) => valueText(v)), cur.map((e) => valueText(e.value)));
-  if (!shift) return `${head} more than 31 new cycles, or the record was reset`;
+  const before = cycleValues(prev.sets).map((v) => valueText(v));
+  if (before.length !== cur.length) return `Sleep cycles: not compared: the earlier read (${prev.at}) had ${before.length} cycle values, this one ${cur.length}.`;
+  const shift = cyclesShift(before, cur.map((e) => valueText(e.value)));
+  if (!shift) return `${head} more than 24 new cycles, or the record was reset`;
   if (shift.ambiguous) return `${head} ${shift.shift} or more new cycles (the record repeats, so the count cannot be told)`;
   if (shift.shift === 0) return `${head} 0 new`;
   return `${head} ${shift.shift} new (newest first: ${cur.slice(0, shift.shift).map((e) => ruhestromText(e.value)).join("; ")})`;
@@ -186,7 +194,7 @@ function previousNow(r: JobResult, prev: StoredRead): string | undefined {
     const e = f.find(`${base}_AKTUELL`);
     if (e) parts.push(`${label} ${f.text(e)}`);
   }
-  return parts.length ? `Previous car read (${prev.at}): ${parts.join(", ")}` : undefined;
+  return `Previous car read (${prev.at}): ${parts.length ? parts.join(", ") : "no comparable fields."}`;
 }
 
 export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {

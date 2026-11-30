@@ -187,7 +187,7 @@ describe("against the previous car read", () => {
   it("says so when nothing fits", () => {
     const prev = distinct.map((_, i) => `0x0${i % 7}`);
     const cur = Array.from({ length: 32 }, (_, i) => (i % 2 ? "0x0f" : "0x0e"));
-    expect(run(prev, cur)).toContain("more than 31 new cycles, or the record was reset");
+    expect(run(prev, cur)).toContain("more than 24 new cycles, or the record was reset");
   });
   it("prints the not-compared reason, and still the other: line", () => {
     const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", { ...cyc(distinct), STAT_NEU_WERT: 5 }), { notCompared: "no earlier read" });
@@ -201,8 +201,30 @@ describe("against the previous car read", () => {
     expect(t).toContain("Q_SOC 50 Ah");
     expect(t).not.toMatch(/\bnew\b/);
   });
+  it("a weak overlap is not a count (fuse pull: all zero now, one zero before)", () => {
+    const prev = ["0x00", "0x05", ...Array(30).fill("0x01")];
+    const t = run(prev, Array(32).fill("0x00"));
+    expect(t).toContain("more than 24 new cycles, or the record was reset");
+    expect(t).not.toContain("31 new");
+  });
+  it("an overlap of one value is ambiguous; a clean two-new case still counts", () => {
+    const z = Array(32).fill("0x00");
+    expect(run(z, ["0x07", ...Array(31).fill("0x00")])).toContain("1 or more new cycles (the record repeats, so the count cannot be told)");
+    const prev2 = [...Array(10).fill("0x03"), ...Array(22).fill("0x00")];
+    expect(run(prev2, ["0x05", "0x06", ...prev2.slice(0, 30)])).toContain("2 new");
+  });
+  it("reads with different numbers of cycle values are not compared", () => {
+    expect(run(["0x00", "0x01"], distinct)).toContain(`Sleep cycles: not compared: the earlier read (${at}) had 2 cycle values, this one 32.`);
+    expect(run([], distinct)).toContain("had 0 cycle values, this one 32.");
+  });
+  it("PM_INFO_2 with no comparable fields in the previous read", () => {
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_2", info2()), { previous: { at, sets: [{}] }, notCompared: "x" });
+    expect(t).toContain(`Previous car read (${at}): no comparable fields.`);
+    expect(t).not.toContain("Not compared");
+  });
   it("cyclesShift", () => {
-    expect(cyclesShift(["a", "b"], ["x", "a"])).toEqual({ shift: 1, ambiguous: false });
-    expect(cyclesShift(["a", "b"], ["x", "y"])).toBeNull();
+    const a = Array.from({ length: 32 }, (_, i) => `v${i}`);
+    expect(cyclesShift(a, ["x", ...a.slice(0, 31)])).toEqual({ shift: 1, ambiguous: false });
+    expect(cyclesShift(a, a.map((_, i) => `y${i}`))).toBeNull();
   });
 });
