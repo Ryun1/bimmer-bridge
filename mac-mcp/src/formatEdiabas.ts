@@ -62,11 +62,6 @@ export function detailCodes(item: BatchItem | { error: string }): number[] {
 /** SGBDs whose module odometer counts in 8 km steps (seen on the E61 DME and KGM). */
 export const KM_STEP_8: ReadonlySet<string> = new Set(["N62_TUE", "KGM_60"]);
 
-/** Does a set carry an environment record: F_UW_KM or any F_UWi_* key? */
-function hasEnvironment(set: ResultSet): boolean {
-  return Object.keys(set).some((k) => /^F_UW_KM$|^F_UW\d+_/i.test(k));
-}
-
 /**
  * The lines printed under a fault row for its FS_LESEN_DETAIL outcome. An SGBD may return
  * several environment sets, each with its own mileage: every one from the first fault set
@@ -80,8 +75,10 @@ function detailLines(outcome: BatchItem | { error: string }, ecu?: string): stri
   const start = sets.findIndex(isFaultSet);
   const first = start < 0 ? undefined : sets[start];
   if (!first) return [`     detail: no fault set returned (${jobStatusText(outcome.result.jobStatus)})`];
-  const envs = sets.slice(start).filter(hasEnvironment);
-  if (envs.length <= 1) return ["     detail:", ...faultRow(envs[0] ?? first, 1, ecu).slice(1).map((l) => `  ${l}`)];
+  // The first fault set always prints; a later set prints when it carries
+  // any field beyond its job status, so no field is dropped.
+  const envs = sets.slice(start).filter((set, i) => i === 0 || Object.keys(set).some((k) => k.toUpperCase() !== "JOB_STATUS"));
+  if (envs.length <= 1) return ["     detail:", ...faultRow(first, 1, ecu).slice(1).map((l) => `  ${l}`)];
   const out = ["     detail:"];
   envs.forEach((set, i) => {
     out.push(`       set ${i + 1} of ${envs.length}:`);

@@ -207,6 +207,14 @@ describe("fault detail texts", () => {
     expect(t).not.toMatch(/first|last/i);
   });
 
+  it("the first fault set always prints and no later set is dropped", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3 }, { F_UW_KM: 204632 }, { X: 1 }, { JOB_STATUS: "OKAY" }]);
+    expect(t).toContain("set 1 of 3:");
+    expect(t).toContain("frequency: 3");
+    expect(t).toMatch(/set 2 of 3:\n[^\n]*204,632 km/);
+    expect(t).toMatch(/set 3 of 3:\n[^\n]*X=1/);
+  });
+
   it("single-set detail keeps today's layout", () => {
     const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3, ...uw(204624) }, { JOB_STATUS: "OKAY" }]);
     expect(t).not.toContain("set 1 of 1");
