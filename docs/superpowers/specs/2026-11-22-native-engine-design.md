@@ -480,16 +480,16 @@ Where this spec says otherwise above, these hold:
   read refuses and latches before any line signal, and once latched, line settings, DTR, RTS
   and setting a break are refused too; a break with no accepted concept is refused and latches.
   "send-pulse = unsupported" does not by itself prevent a wake-up: a wake-up needs no
-  send-pulse when a break or the line signals can make one, which is why those signals are
-  judged against the concept.
+  send-pulse when a break or the line signals can make one, which is why a break needs an
+  accepted concept, and every line signal is refused once the handle has latched.
 - **`variant_changed` in place of "resolve first".** The description screen runs on the variant
   cached from an earlier session; a group is resolved at the car first only when no variant is
   cached. If the car then resolves the group to another variant, the job is not run (native
   code 9008, `variant_changed`); the cache is corrected, and the same call then works. The
   reserved codes are 9001–9008.
 - **Methods.** `ediabasd`'s stdio methods are `ecus`, `describe`, `job`, `jobs` and `health`
-  (no `vehicle`, as amended above). The command line has these and `serve`, plus `unlatch`,
-  which is never a stdio method.
+  (no `vehicle`, as amended above). The command line has `ecus`, `describe`, `job`, `health` and
+  `serve`, plus `unlatch`, which is never a stdio method.
 - **Smaller changes.** The break grace is Core's 10 s (`EdiabasService.BreakGraceMs`), not 2 s.
   Before a request opens the cable, `ediabasd` refuses it when another of this user's processes
   holds it (`kline_cable_holders`). `reviewedJobs` is re-read before every request. The config

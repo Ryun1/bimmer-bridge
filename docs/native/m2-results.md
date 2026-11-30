@@ -86,12 +86,13 @@ Notes:
   parses the JSON and shows `K+DCAN`. Cosmetic only.
 - `describe` counts `NVE_65`'s gate-refused `STATUS_` reads as runnable (policy by name). Natively
   they fail as `frame_refused`, and they are in no native job list.
-- `NVE_65 STATUS_BORDNETZSPANNUNG` is the only `voltageSources` entry in the worktree's
-  `config.local.json`. It is not gate-refused: its telegram (`57` / `30 91 01 01`) is an exact
-  entry on `policy/telegrams.json`, so the frame gate allows it (`kline/src/gate.zig`, the test
-  of the voltage source), and a native `ediabas_vehicle_status` through the MCP server reads it.
-  (Corrected 2026-11-30; this note called it gate-refused.) Trip BC's `car-compare` runs read
-  `dev/m2/session-c.json`, not `voltageSources`, so the trip is unaffected.
+- The gate-refused `NVE_65 STATUS_BORDNETZSPANNUNG` is the only `voltageSources` entry in the
+  worktree's `config.local.json`. A native `ediabas_vehicle_status` through the MCP server would
+  try it and get a gate refusal. Trip BC's `car-compare` runs read `dev/m2/session-c.json`, not
+  `voltageSources`, so the trip is unaffected.
+  - Note (2026-11-30): gate-refused when written. `57` / `30 91 01 01` and `78` / `30 45 01` are
+    on the allow-list (`policy/telegrams.json`) since 2026-11-24 (`25548a9`), so `NVE_65
+    STATUS_BORDNETZSPANNUNG` and `IHKA60 STATUS_VERBRAUCHERREDUZIERUNG` pass the gate now.
 
 ---
 
@@ -126,6 +127,10 @@ Phase 6 used: vehicle status's four fixed readings, the two functional jobs (60 
 `STATUS_KLEMMENSPANNUNG`, and `CAS` `C_FA_LESEN` (not run in Phase 6; its reply holds the VIN).
 Left out: `NVE_65` `STATUS_BORDNETZSPANNUNG` and `IHKA60` `STATUS_VERBRAUCHERREDUZIERUNG`
 (gate-refused natively), and the modules that did not answer.
+
+Note (2026-11-30): gate-refused when written. `57` / `30 91 01 01` and `78` / `30 45 01` are on
+the allow-list since 2026-11-24 (`25548a9`), so both pass the gate now. Session C's list was not
+changed.
 
 ### Gate screen of the answering modules (plan task 7b, 2026-11-24, no device)
 
@@ -209,6 +214,10 @@ ran them, and a refusal at the car would fail them safely (`[frame_refused]`).
 the native backend can use, unlike `NVE_65` `STATUS_BORDNETZSPANNUNG`; it is added to session C
 to compare it against the VM.
 
+Note (2026-11-30): refused when written. `57` / `30 91 01 01` and `78` / `30 45 01` are on the
+allow-list since 2026-11-24 (`25548a9`), so `IHKA60` `STATUS_VERBRAUCHERREDUZIERUNG` and `NVE_65`
+`STATUS_BORDNETZSPANNUNG` pass the gate now. Session C's list was not changed.
+
 **Found for the VM backend (no frame gate there):** two `STATUS_` jobs that policy version 4
 allows and the description screen passes send **write** services. `ACSM60` (airbag)
 `STATUS_ROC`, described "KWP2000: $22 ReadDataByCommonIdentifier", sends
@@ -288,10 +297,12 @@ on the Mac and not in the car:
       `$EDIABASD health --config <file>` exits 0 and its `approvals` shows the list.
 - [ ] After any `frame_refused` (`[frame_refused]` through the MCP server), the session ends: the
       ignition goes off, and no further step runs. The latch stays until the recording has been
-      read at the desk. Only then the owner runs `ediabasd unlatch`, with the same `--config` and
-      environment (`XDG_STATE_HOME`) as the run that latched, or it looks at another state
-      directory; `bridge_health` prints the exact command ("Every job is refused until the owner
-      runs "…" in a terminal.").
+      read at the desk. Only then the owner runs `ediabasd unlatch`, with `XDG_STATE_HOME` and
+      `HOME` as the run that latched had them (they choose the state directory; `--config` does
+      not). `bridge_health` prints the command with the server's `ediabasd` and `--config`, not
+      its environment ("Every job is refused until the owner runs "…" in a terminal."). If unlatch
+      prints `not latched (<path>)`, it looked at another directory and the latch stays: compare
+      the path.
 
 `~/m2/trip.sh <step>` runs the steps one at a time, in this order:
 `check`, `vm-b`, `trace-b`, `vm-c`, `vm-idle`, `free`, `nat-b1`, `nat-b16`, `nat-c`, then, with

@@ -834,10 +834,10 @@ refusal of one cannot fail the fixed readings).
 |---|---|
 | `cable_unsupported` | the serial device is not an FTDI FT232R (USB `0403:6001`) |
 | `cable_permission` | the device cannot be opened for lack of permission (on Linux, the udev rule) |
-| `frame_refused` (403) | the cable layer's frame gate refused a telegram the telegram rule does not allow (see "Telegram rule"), a concept it does not read, or a break with no accepted concept. The whole request fails, whatever the SGBD made of the send error, and nothing more reaches the cable. The refusal is then **latched** (below). `details` is `{ errorCode: 9005, errorText }`. While latched, every `job` and `jobs` request gets `frame_refused` before anything else, with `details` `{ what, reason, concept, frame, latched: true }` (`FrameRefusalDetails`; the fields as in `health`'s `latch`) and a message saying since when and that the owner must run `ediabasd unlatch` |
+| `frame_refused` (403) | the cable layer's frame gate refused a telegram the telegram rule does not allow (see "Telegram rule"), a concept it does not read, or a break with no accepted concept. The whole request fails, whatever the SGBD made of the send error. Nothing more is sent, and no line is changed except to release a break. The refusal is then **latched** (below). `details` is `{ errorCode: 9005, errorText }`. While latched, every `job` and `jobs` request gets `frame_refused` before anything else, with `details` `{ what, reason, concept, frame, latched: true }` (`FrameRefusalDetails`; the fields as in `health`'s `latch`) and a message saying since when and that the owner must run `ediabasd unlatch` |
 | `needs_car` (409) | a describe on a group file whose variant is not cached yet |
 | `variant_changed` (409) | a job on a group file was screened against the variant cached from an earlier session, and at the car the group resolves to another. The job is not run, nor the new variant's `INITIALISIERUNG`; the cache now holds the new variant, so the same call then works. `details` is `{ errorCode: 9008, errorText }`; the text names the group, the new and the old variant. In `jobs` it is that item's error. The guard relies on the screen and the job running in one request, which the service always does |
-| `telegram_check_unavailable` (503), `details.reason` `gate_mismatch` | libkline's frame gate is not this engine's own: its rule version or allow-list hash differs from the engine's embedded `policy/telegrams.json`, or it could not be asked (checked once, at start). Every `job` and `jobs` request is refused; `ecus`, `describe` and `health` still answer, and `health`'s `gate.matches` is false. The Mac server refuses every `ediabas_*` tool itself with its own `gate_mismatch` when `gate.list` is not its own list ([tools.md](tools.md)) |
+| `telegram_check_unavailable` (503), `details.reason` `gate_mismatch` | libkline's frame gate is not this engine's own: its rule version or allow-list hash differs from the engine's embedded `policy/telegrams.json`, or it could not be asked (checked once, at start). Every `job` and `jobs` request is refused; `ecus`, `describe` and `health` still answer, and `health`'s `gate.matches` is false. The Mac server refuses every `ediabas_*` tool itself with its own `gate_mismatch` when `health` reports no `gate`, no `gate.list`, or `gate.matches` false, or when `gate.list` is not the first 12 hex digits of the SHA-256 of the Mac's own `policy/telegrams.json` (or the Mac cannot read that file) ([tools.md](tools.md)) |
 
 **The latch.** A frame-gate refusal is written to `latch.json` in the state directory
 (`$XDG_STATE_HOME/bimmer-bridge`, mode 0600): after a job whose cable reports a refusal,
@@ -880,6 +880,10 @@ The same methods run from a shell: `ediabasd ecus [FILTER]`, `ediabasd describe 
 
 `ediabasd unlatch [--config PATH]` is a command line only, for the owner. It prints the latch as
 JSON and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`, and exits 0. It needs
-neither the cable nor libkline, but it reads the config, and the state directory comes from
-the environment: run it with the same `--config` and `XDG_STATE_HOME` as the server's child, or
-it looks at another latch file. The Mac's `bridge_health` prints the exact command.
+neither the cable nor libkline. The config only has to load (a config error exits 78); it does
+not choose the latch file. The state directory comes from `XDG_STATE_HOME` (an absolute path),
+else `HOME` (`~/.local/state/bimmer-bridge`), so it must be run with those as the server's child
+has them (the Mac server passes its own `XDG_STATE_HOME` and `HOME` to the child). The Mac's
+`bridge_health` prints the command with the server's `ediabasd` and `--config`, not its
+environment. A run that looks at another directory prints `not latched (<path>)` and the latch
+stays: compare the path it prints with the server's state directory.

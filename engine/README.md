@@ -40,9 +40,12 @@ $DOTNET run --project engine/ediabasd-net -- unlatch [--config PATH]
 ```
 
 It prints what was refused and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`.
-Run it with the same `--config` and environment (`XDG_STATE_HOME`) as the server's child, or it
-looks at another state directory; on the native backend `bridge_health` prints the exact
-command. It needs neither the cable nor libkline, but the config must be valid.
+It needs neither the cable nor libkline; the config must load, but it does not choose the latch
+file. The state directory comes from `XDG_STATE_HOME` (an absolute path), else `HOME`, so run it
+with those as the server's child has them (the Mac server passes its own `XDG_STATE_HOME` and
+`HOME` to the child). On the native backend `bridge_health` prints the command with the
+server's `ediabasd` and `--config`, not its environment. A run that looks at another directory
+prints `not latched (<path>)` and the latch stays, so compare the path it prints.
 
 The state directory also holds `audit.log` and `variants.json`. A new state directory is
 created 0700 and its files 0600. A state directory or `audit.log` from an older build keeps its

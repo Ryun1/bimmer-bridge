@@ -94,9 +94,11 @@ the Mac (unticked in UTM's USB menu):
    the defaults. Or register a second MCP server with `EDIABAS_BACKEND=native` in its environment.
 4. Restart Claude. `bridge_health` replaces `vm_health`; there are no `vm_*` tools.
 
-A frame-gate refusal latches until the owner runs `ediabasd unlatch` in a terminal, with the
-same `--config` and environment as the server's child; `bridge_health` shows the latch and
-prints the exact command ([engine/README.md](../engine/README.md#the-latch-and-the-state-files)).
+A frame-gate refusal latches until the owner runs `ediabasd unlatch` in a terminal, with
+`XDG_STATE_HOME` and `HOME` as the server's child has them (they choose the state directory;
+`--config` does not). `bridge_health` shows the latch and prints the command with the server's
+`ediabasd` and `--config`, not its environment; a run that prints `not latched (<path>)` looked
+at another directory ([engine/README.md](../engine/README.md#the-latch-and-the-state-files)).
 
 The frame gate enforces the shared telegram rule ([api.md "Telegram rule"](api.md#telegram-rule)):
 a `$30`/`$31` read runs natively only once its exact telegram is on `policy/telegrams.json`
