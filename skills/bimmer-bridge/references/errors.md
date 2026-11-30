@@ -37,10 +37,21 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[gate_mismatch]`**: the engine's frame gate (libkline) is not built from this Mac's
   `policy/telegrams.json`, or does not report its allow-list. Nothing was sent. Tell the user to
   rebuild `ediabasd` from this checkout and restart Claude; `bridge_health` shows both lists. Do
-  not retry.
-- **`[frame_refused]`**: the cable layer refused a telegram that could write. It is a refusal:
-  say so and stop. In `ediabas_vehicle_status` it shows against one voltage source only; the
-  other readings are good.
+  not retry. **`[telegram_check_unavailable]`** on native is the engine's own version of this: it
+  found its libkline is not its own. Tell the user to rebuild `ediabasd`; nothing can be read
+  until then.
+- **`[frame_refused]`**: the cable layer refused a telegram that could write. It is a refusal,
+  and it ends the session: the bridge is latched from then on, and every job is refused until the
+  owner runs `ediabasd unlatch` in a terminal (`bridge_health` shows the latch and the exact
+  command). Earlier jobs in the same request may already have run. Say so and stop; do not look
+  for another job, ECU or tool. In `ediabas_vehicle_status` it shows against one voltage source
+  only; the other readings are good.
+- **`[frame_refused]` saying "The bridge stopped using the cable at ..."**: the bridge was already
+  latched before this call. Do not retry; tell the user, and that only they can clear it with the
+  command the message names. Never run it or suggest a way round it.
+- **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
+  screened (the message names the group and both variants), so the job was not run. Run the same
+  call once more; if it comes back again, tell the user rather than looping.
 
 ## Refusals
 

@@ -260,9 +260,13 @@ export function formatHealth(
 }
 
 /** The cable's line in bridge_health, with what to do when it is not free. */
+/** Each engine field printed before the gate and latch warnings is cut to this, so they always fit. */
+const ENGINE_FIELD_MAX = 200;
+
 function cableLine(c: NativeHealth["cable"]): string {
-  const port = c.port ? clean(c.port) : null;
-  const latency = c.latency ? `latency ${clean(c.latency)}` : "latency not applied yet (no session since the engine started)";
+  const field = (x: string) => truncate(clean(x), ENGINE_FIELD_MAX);
+  const port = c.port ? field(c.port) : null;
+  const latency = c.latency ? `latency ${field(c.latency)}` : "latency not applied yet (no session since the engine started)";
   switch (c.state) {
     case "free":
       return `cable: free (${port ?? "port unknown"}, ${latency})`;
@@ -278,7 +282,7 @@ function cableLine(c: NativeHealth["cable"]): string {
     case "unsupported":
       return `cable: unsupported (${port ?? "port unknown"}): not an FTDI FT232R K+DCAN cable (USB 0403:6001).`;
     default:
-      return `cable: ${clean(c.state)}${port ? ` (${port})` : ""}: its state could not be read.`;
+      return `cable: ${field(c.state)}${port ? ` (${port})` : ""}: its state could not be read.`;
   }
 }
 
@@ -347,8 +351,8 @@ export function formatBridgeHealth(
 ): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
-    `Engine: ${clean(h.engine)} ${clean(h.version)}, libkline ${clean(h.kline)}`,
-    `Ecu folder: ${clean(h.ecuPath)}`,
+    `Engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, libkline ${truncate(clean(h.kline), ENGINE_FIELD_MAX)}`,
+    `Ecu folder: ${truncate(clean(h.ecuPath), ENGINE_FIELD_MAX)}`,
     cableLine(h.cable),
   ];
   // The gate and latch warnings first: nothing a third process controls comes before them.

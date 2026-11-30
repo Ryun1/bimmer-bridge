@@ -55,6 +55,7 @@ export const LOCAL_ERROR_CODES = [
   "policy_unavailable",
   "policy_mismatch",
   "gate_mismatch",
+  "variant_changed",
   "job_not_allowed",
   "internal_error",
 ] as const;
@@ -169,9 +170,30 @@ function describeEngineError(code: string, message: string | undefined, details:
       );
     case "cable_in_use":
       return `Another program on this Mac holds the cable (another ediabasd or kline session).${said} Ask the user to close it, then ask again once. Do not retry in a loop.`;
+    case "frame_refused":
+      // latched: the bridge was latched before this call, and the engine's message says since when and how to clear it.
+      if (detailsObject(details)?.latched === true) {
+        return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it.`;
+      }
+      return (
+        "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
+        'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
+        "Do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows."
+      );
+    case "variant_changed":
+      return `${engineSaid(message, "The group's variant changed since it was screened, so the job was not run.")} This is not a refusal: run the same call once more.`;
+    case "telegram_check_unavailable":
+      // On native the engine's own libkline is not the one it was built with (reason gate_mismatch).
+      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to rebuild ediabasd; nothing can be read until then.`;
     default:
       return null;
   }
+}
+
+/** The engine's own message, cleaned and cut, or `fallback` when it sent none. */
+function engineSaid(message: string | undefined, fallback: string): string {
+  const said = message ? cleanText(message, 500) : "";
+  return said || fallback;
 }
 
 export function ediabasBusy(): BridgeError {

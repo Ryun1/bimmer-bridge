@@ -47,6 +47,7 @@ export const INSTRUCTIONS = [
 export const NATIVE_INSTRUCTIONS = [
   "bimmer-bridge reads BMW diagnostics through its own EDIABAS engine (ediabasd) on this Mac, over the K+DCAN cable to the user's car.",
   "Call bridge_health first and on its own; read its answer before any other tool: it says whether the engine runs and whether the cable is on this Mac and free.",
+  "Call bridge_health first and read it before any other tool. Any WARNING line in it means no read until the user has dealt with it. [frame_refused] ends the session: the bridge is latched until the user clears it.",
   "ediabas_list_ecus and ediabas_describe find ECU and job names: use them, never guess names.",
   "ediabas_read_faults reads fault memory, ediabas_job runs one allowed read job and ediabas_jobs several, ediabas_vehicle_status reads ignition and voltages; battery/KL30 are cable readings.",
   "Everything is read-only: you cannot clear faults, code or flash anything in the car.",
@@ -431,9 +432,26 @@ export function buildServer(parts: ServerParts): McpServer {
         ecu: Name.describe("SGBD or group name, e.g. from ediabas_list_ecus."),
         job: Name.optional().describe("One job to describe."),
         filter: Filter.optional().describe("Case-insensitive substring of job names (job list only)."),
-        namesOnly: z.boolean().optional().describe("Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise."),
-        fromFile: z.boolean().optional().describe("Default true: read the SGBD file; false asks EDIABAS (needs the cable; sends the SGBD's start-up telegrams)."),
-        table: Name.optional().describe("One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell)."),
+        // On native the engine reads the file offline whatever fromFile says, and has no tables.
+        namesOnly: z
+          .boolean()
+          .optional()
+          .describe(
+            native
+              ? "Job list only: names without descriptions (faster; not screened)."
+              : "Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise.",
+          ),
+        fromFile: z
+          .boolean()
+          .optional()
+          .describe(
+            native
+              ? "Ignored on the native backend: the engine always reads the SGBD file offline."
+              : "Default true: read the SGBD file; false asks EDIABAS (needs the cable; sends the SGBD's start-up telegrams).",
+          ),
+        table: Name.optional().describe(
+          native ? "Not available on the native backend (VM backend only)." : "One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell).",
+        ),
       },
       annotations: { title: "Describe an SGBD's jobs", ...READ_ONLY },
     },
@@ -465,7 +483,7 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           if (a.job !== undefined) {
             const d = await ediabas.describeJob({ ecu: a.ecu, job: a.job });
-            return formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
+            return formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }), { native });
           }
           const namesOnly = a.namesOnly === true;
           const ask = () => ediabas.describeJobs({ ecu: a.ecu, filter: a.filter, comments: namesOnly ? false : undefined });
@@ -687,8 +705,12 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     // latch file survives the kill.
     const before = mcp.server.onclose;
     mcp.server.onclose = () => {
-      before?.();
-      engine.close();
+      // A throwing earlier callback must not leave the engine running.
+      try {
+        before?.();
+      } finally {
+        engine.close();
+      }
     };
     return mcp;
   }

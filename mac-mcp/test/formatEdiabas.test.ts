@@ -274,6 +274,19 @@ describe("describe / ecus", () => {
       expect(lines[at + 2]).toBe(approve);
     });
 
+    it("the approval line on native names ediabasd's config, not the VM's", () => {
+      const lines = formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac, { native: true }).split("\n");
+      const at = lines.indexOf("Description: Liest Status");
+      expect(lines[at + 1]).toBe("Description hash: 0123456789ab");
+      expect(lines[at + 2]).toBe(
+        'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
+          "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.",
+      );
+      expect(lines.join("\n")).not.toContain("ProgramData");
+      // Without the option, or with native false, the VM line as before.
+      expect(formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac, { native: false }).split("\n")[at + 2]).toBe(approve);
+    });
+
     it("reviewed: only the hash", () => {
       const t = formatDescribeJob(DescribeJobSchema.parse(body("reviewed", "0123456789ab")), mac);
       expect(t).toContain("\nDescription hash: 0123456789ab\n");
