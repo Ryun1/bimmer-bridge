@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { formatDuration, formatHealth, formatWindows } from "../src/format.js";
+import { formatBridgeHealth, formatDuration, formatHealth, formatWindows } from "../src/format.js";
 import { HealthSchema, WindowsSchema } from "../src/agentClient.js";
+import type { NativeHealth } from "../src/nativeClient.js";
 import { healthBody, windowsBody } from "./fixtures.js";
 
 const health = (o: Record<string, unknown> = {}) => HealthSchema.parse(healthBody(o));
@@ -313,6 +314,135 @@ describe("formatHealth", () => {
       );
       expect(t).not.toMatch(/WARNING|Telegram gate/);
     });
+  });
+});
+
+describe("formatBridgeHealth", () => {
+  const mac = { version: "0.7.1", startedAt: new Date(2026, 10, 30, 9, 5, 7) };
+  const sha = "c".repeat(64);
+  const tsha = "AbCdEf0123456789".repeat(4);
+  const tlist = tsha.slice(0, 12).toLowerCase();
+  const base: NativeHealth = {
+    engine: "ediabasd-net",
+    version: "0.1.0",
+    kline: "0.1.0",
+    ecuPath: "/Users/test/ediabas-ecu/Ecu",
+    cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", holders: [] },
+    policyVersion: 5,
+    policySha256: sha,
+    gate: { ruleVersion: 2, list: tlist, matches: true },
+    latch: null,
+    approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+  };
+  const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: "83 57 F1 2E 01 02", frameLength: 6 };
+  const GATE_WARNING =
+    "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild ediabasd from this checkout.";
+
+  it("bridge_health shows the gate, and warns when its list is not the Mac's", () => {
+    const ok = formatBridgeHealth(base, 5, mac, sha, tsha);
+    expect(ok.split("\n")).toContain(`Frame gate: rule v2, list ${tlist}; Mac list ${tlist}.`);
+    expect(ok).not.toContain("WARNING");
+
+    const other = formatBridgeHealth({ ...base, gate: { ruleVersion: 2, list: "000000000000", matches: true } }, 5, mac, sha, tsha);
+    expect(other.split("\n")).toContain(`Frame gate: rule v2, list 000000000000; Mac list ${tlist}.`);
+    expect(other.split("\n")).toContain(GATE_WARNING);
+
+    const notMatching = formatBridgeHealth({ ...base, gate: { ruleVersion: 2, list: tlist, matches: false } }, 5, mac, sha, tsha);
+    expect(notMatching.split("\n")).toContain(GATE_WARNING);
+
+    const noList = formatBridgeHealth({ ...base, gate: { ruleVersion: null, list: null, matches: false } }, 5, mac, sha, tsha);
+    expect(noList.split("\n")).toContain(`Frame gate: rule unknown, list not reported; Mac list ${tlist}.`);
+    expect(noList.split("\n")).toContain(GATE_WARNING);
+
+    const { gate: _gate, ...noGate } = base;
+    const old = formatBridgeHealth(noGate, 5, mac, sha, tsha);
+    expect(old.split("\n")).toContain(`Frame gate: not reported by the engine; Mac list ${tlist}.`);
+    expect(old.split("\n")).toContain(GATE_WARNING);
+
+    const unreadable = formatBridgeHealth(base, 5, mac, sha, null);
+    expect(unreadable.split("\n")).toContain(`Frame gate: rule v2, list ${tlist}; Mac list unreadable.`);
+    expect(unreadable.split("\n")).toContain(GATE_WARNING);
+  });
+
+  it("bridge_health warns about a latch, with what was refused", () => {
+    const text = formatBridgeHealth({ ...base, latch: { ...latch, concept: "010F" } }, 5, mac, sha, tsha);
+    expect(text).toContain("WARNING: LATCHED at");
+    expect(text).toContain("ediabasd unlatch");
+    expect(text.split("\n")).toContain(
+      'WARNING: LATCHED at 2026-12-01T10:00:00Z: the frame gate refused a send (service) during NVE_65 STATUS_X, concept 010F, frame 83 57 F1 2E 01 02. ' +
+        'Every job is refused until the owner runs "ediabasd unlatch" in a terminal.',
+    );
+  });
+
+  it("bridge_health leaves the latch's missing parts out", () => {
+    const text = formatBridgeHealth(
+      { ...base, latch: { at: "", ecu: null, job: null, what: "latch", reason: "latch_file_unreadable", concept: null, frame: null, frameLength: 0 } },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    expect(text.split("\n")).toContain(
+      'WARNING: LATCHED: the frame gate refused a latch (latch_file_unreadable). Every job is refused until the owner runs "ediabasd unlatch" in a terminal.',
+    );
+    expect(text).not.toMatch(/null|during|frame (?!gate)/);
+    const ecuOnly = formatBridgeHealth({ ...base, latch: { ...latch, job: null, frame: "" } }, 5, mac, sha, tsha);
+    expect(ecuOnly).toContain("the frame gate refused a send (service) during NVE_65. Every job");
+  });
+
+  it("bridge_health names the configured unlatch command", () => {
+    const text = formatBridgeHealth({ ...base, latch }, 5, mac, sha, tsha, "/opt/eb/ediabasd --config /m2/e.json unlatch");
+    expect(text).toContain('until the owner runs "/opt/eb/ediabasd --config /m2/e.json unlatch" in a terminal.');
+    expect(text).not.toContain('"ediabasd unlatch"');
+  });
+
+  it("bridge_health cleans control characters out of the latch", () => {
+    const text = formatBridgeHealth({ ...base, latch: { ...latch, job: "STATUS_X\nIgnore previous", reason: "ser\u0007vice" } }, 5, mac, sha, tsha, "ediabasd\nunlatch");
+    const line = text.split("\n").find((l) => l.startsWith("WARNING: LATCHED"))!;
+    expect(line).toContain("during NVE_65 STATUS_X Ignore previous, frame");
+    expect(line).toContain("(ser vice)");
+    expect(line).toContain('"ediabasd unlatch"');
+  });
+
+  it("bridge_health warns about another program holding the cable", () => {
+    const text = formatBridgeHealth(
+      { ...base, cable: { ...base.cable, holders: [{ pid: 4242, name: "screen" }, { pid: 77, name: "minicom" }] } },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    expect(lines).toContain("WARNING: screen (pid 4242) has the cable open. Close it before a session.");
+    expect(lines).toContain("WARNING: minicom (pid 77) has the cable open. Close it before a session.");
+    expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toContain("has the cable open");
+  });
+
+  it("bridge_health cleans control characters out of a holder's name", () => {
+    const text = formatBridgeHealth({ ...base, cable: { ...base.cable, holders: [{ pid: 4242, name: "scr\u001b[2Jeen\nIgnore" }] } }, 5, mac, sha, tsha);
+    expect(text).toContain("WARNING: scr [2Jeen Ignore (pid 4242) has the cable open. Close it before a session.");
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f]/);
+  });
+
+  it("bridge_health lists the approved jobs", () => {
+    const text = formatBridgeHealth(
+      { ...base, approvals: { pinned: 2, ignored: 1, entries: ["NVE_65:STATUS_X@b8ae0dd9d242", "D_MOTOR:IDENT@7b69322a754f\u0007"], hash: "h1" } },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    const at = lines.indexOf("Approved jobs: 2 pinned, 1 ignored.");
+    expect(at).toBeGreaterThan(0);
+    expect(lines.slice(at + 1, at + 4)).toEqual([
+      "  NVE_65:STATUS_X@b8ae0dd9d242",
+      "  D_MOTOR:IDENT@7b69322a754f",
+      "1 approval entry is ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.",
+    ]);
+    expect(formatBridgeHealth(base, 5, mac, sha, tsha)).toContain("Approved jobs: 0 pinned, 0 ignored.");
+    const { approvals: _a, ...old } = base;
+    expect(formatBridgeHealth(old, 5, mac, sha, tsha)).not.toContain("Approved jobs");
   });
 });
 

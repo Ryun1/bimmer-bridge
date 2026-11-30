@@ -1,6 +1,6 @@
 import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
 import { RESTART_HINT, UPDATE_HINT } from "./errors.js";
-import type { NativeHealth } from "./nativeClient.js";
+import { gateMatches, type NativeHealth } from "./nativeClient.js";
 
 /** Strip control characters from text that came from the VM (window titles, process names). */
 function clean(s: string | null | undefined, fallback = "unknown"): string {
@@ -42,12 +42,7 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
   lines.push(`Job policy: agent ${agentV === null ? "does not report one" : `version ${agentV}`}${sha(agentSha)}; Mac ${mac}${macPolicyVersion === null ? "" : sha(macSha256)}.`);
   const a = h.approvals;
   if (a && "ignored" in a) {
-    lines.push(`Approved jobs: ${a.pinned} pinned, ${a.ignored} ignored.`);
-    for (const e of a.entries ?? []) lines.push(`  ${clean(e)}`);
-    if (a.ignored > 0) {
-      const n = a.ignored === 1 ? "1 approval entry is" : `${a.ignored} approval entries are`;
-      lines.push(`${n} ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.`);
-    }
+    lines.push(...approvedJobLines(a));
   } else if (a) {
     // An agent before 0.5.0, which still approves unpinned entries by name.
     lines.push(`Approved jobs: ${a.pinned} pinned, ${a.unpinned} unpinned.`);
@@ -66,6 +61,17 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
     lines.push(
       `WARNING: the agent's policy file (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's (${macSha256.slice(0, 12)}), so every ediabas_* tool refuses with [policy_mismatch]. ${UPDATE_HINT}`,
     );
+  }
+  return lines;
+}
+
+/** `Approved jobs: N pinned, M ignored.`, each entry, and what an ignored entry means (VM agent and engine alike). */
+function approvedJobLines(a: { pinned: number; ignored: number; entries?: string[] | undefined }): string[] {
+  const lines = [`Approved jobs: ${a.pinned} pinned, ${a.ignored} ignored.`];
+  for (const e of a.entries ?? []) lines.push(`  ${clean(e)}`);
+  if (a.ignored > 0) {
+    const n = a.ignored === 1 ? "1 approval entry is" : `${a.ignored} approval entries are`;
+    lines.push(`${n} ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.`);
   }
   return lines;
 }
@@ -266,14 +272,57 @@ function cableLine(c: NativeHealth["cable"]): string {
   }
 }
 
-/** bridge_health: the Mac server, the native engine, the cable and the job policy. */
-export function formatBridgeHealth(h: NativeHealth, macPolicyVersion: number | null, mac: MacServerInfo, macPolicySha256: string | null): string {
+/** The engine's frame gate against this Mac's policy/telegrams.json; anything but a match is a warning (the preflight refuses). */
+function frameGateLines(gate: NativeHealth["gate"], macTelegramsSha256: string | null): string[] {
+  const macList = macTelegramsSha256 ? macTelegramsSha256.slice(0, 12).toLowerCase() : "unreadable";
+  const lines = [
+    gate
+      ? `Frame gate: rule ${gate.ruleVersion === null ? "unknown" : `v${gate.ruleVersion}`}, list ${gate.list ? clean(gate.list) : "not reported"}; Mac list ${macList}.`
+      : `Frame gate: not reported by the engine; Mac list ${macList}.`,
+  ];
+  if (!gateMatches(gate, macTelegramsSha256)) {
+    lines.push(
+      "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild ediabasd from this checkout.",
+    );
+  }
+  return lines;
+}
+
+/** What the frame gate refused when it latched, leaving out the parts the engine does not know. */
+function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string): string {
+  const at = l.at ? ` at ${clean(l.at)}` : "";
+  const target = [l.ecu, l.job].filter((x): x is string => !!x).map((x) => clean(x));
+  const during = target.length ? ` during ${target.join(" ")}` : "";
+  const concept = l.concept ? `, concept ${clean(l.concept)}` : "";
+  const frame = l.frame ? `, frame ${clean(l.frame)}` : "";
+  return (
+    `WARNING: LATCHED${at}: the frame gate refused a ${clean(l.what)} (${clean(l.reason)})${during}${concept}${frame}. ` +
+    `Every job is refused until the owner runs "${clean(unlatchCommand)}" in a terminal.`
+  );
+}
+
+/**
+ * bridge_health: the Mac server, the native engine, the cable and who else holds it, the frame
+ * gate and any latch, the job policy and the approved jobs. `unlatchCommand` is the server's own
+ * ediabasd and config, so that the owner clears the latch in the state directory the engine reads.
+ */
+export function formatBridgeHealth(
+  h: NativeHealth,
+  macPolicyVersion: number | null,
+  mac: MacServerInfo,
+  macPolicySha256: string | null,
+  macTelegramsSha256: string | null,
+  unlatchCommand = "ediabasd unlatch",
+): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
     `Engine: ${clean(h.engine)} ${clean(h.version)}, libkline ${clean(h.kline)}`,
     `Ecu folder: ${clean(h.ecuPath)}`,
     cableLine(h.cable),
   ];
+  for (const p of h.cable.holders ?? []) lines.push(`WARNING: ${clean(p.name)} (pid ${p.pid}) has the cable open. Close it before a session.`);
+  lines.push(...frameGateLines(h.gate, macTelegramsSha256));
+  if (h.latch) lines.push(latchLine(h.latch, unlatchCommand));
   const engineV = h.policyVersion ?? null;
   const engineSha = h.policySha256 ? clean(h.policySha256) : null;
   const sha = (x: string | null) => (x ? ` (sha256 ${x.slice(0, 12)})` : "");
@@ -284,6 +333,7 @@ export function formatBridgeHealth(h: NativeHealth, macPolicyVersion: number | n
       `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild ediabasd from this checkout, or restart Claude.`,
     );
   }
+  if (h.approvals) lines.push(...approvedJobLines(h.approvals));
   return lines.join("\n");
 }
 

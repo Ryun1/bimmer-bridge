@@ -1,4 +1,4 @@
-/** Strips control characters from entries that came from the VM. */
+/** Strips control characters from entries that came from the VM or the engine. */
 function clean(s: string): string {
   // eslint-disable-next-line no-control-regex
   return s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
@@ -27,8 +27,14 @@ function entry(s: string): string {
  */
 export class ApprovalWatch {
   private hash: string | undefined;
+  /** Where reviewedJobs lives, as the notice says it: "in the VM", or ediabasd's config on native. */
+  private readonly where: string;
 
-  /** The agent's /health `approvals.hash` and `entries`, or undefined from an older agent. */
+  constructor(where = "in the VM") {
+    this.where = where;
+  }
+
+  /** The agent's (or engine's) health `approvals.hash` and `entries`, or undefined from an older one. */
   observe(a: { hash: string; entries: string[] } | undefined): string | null {
     if (a === undefined) return null;
     const previous = this.hash;
@@ -37,6 +43,6 @@ export class ApprovalWatch {
     const shown = a.entries.slice(0, NOTICE_ENTRIES_MAX).map(entry).join(", ");
     const more = a.entries.length - NOTICE_ENTRIES_MAX;
     const now = a.entries.length ? `${shown}${more > 0 ? ` ... and ${more} more` : ""}` : "none";
-    return `[approvals changed] reviewedJobs in the VM changed since this server started: now ${now}. Only the owner should change it.`;
+    return `[approvals changed] reviewedJobs ${this.where} changed since this server started: now ${now}. Only the owner should change it.`;
   }
 }

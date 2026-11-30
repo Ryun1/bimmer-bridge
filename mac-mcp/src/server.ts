@@ -7,10 +7,10 @@ import type { EdiabasBackend } from "./backend.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
-import { BridgeError, configError, errorText, policyMismatch, toBridgeError } from "./errors.js";
+import { BridgeError, configError, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
 import { BATCH_MAX, readFaults, runBatch, runJobBatch, runVehicleSplit } from "./faults.js";
 import { formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
-import { NativeClient, type NativeHealth, type SpawnFn } from "./nativeClient.js";
+import { NativeClient, gateMatches, type NativeHealth, type SpawnFn } from "./nativeClient.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobRaw, formatJobResult, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
 import { CarSession } from "./carSession.js";
@@ -112,8 +112,13 @@ export interface ServerParts {
   now?: (() => number) | undefined;
   /** Extra voltage readings for ediabas_vehicle_status (config.local.json); default none. */
   voltageSources?: VoltageSource[] | undefined;
-  /** SHA-256 of this Mac's policy/telegrams.json, compared with the agent's in vm_health; null when unreadable. */
+  /**
+   * SHA-256 of this Mac's policy/telegrams.json, compared with the agent's in vm_health, and on
+   * native with the engine's frame gate before every ediabas_* tool; null when unreadable.
+   */
   telegramsSha256?: string | null | undefined;
+  /** Native: the command that clears the engine's latch, with the server's own ediabasd and config; default "ediabasd unlatch". */
+  unlatchCommand?: string | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -166,7 +171,7 @@ export function buildServer(parts: ServerParts): McpServer {
   const car = new CarSession(parts.now);
   const mac = { version: SERVER_VERSION, startedAt: new Date((parts.now ?? Date.now)()) };
   const onOk = (ecu: string) => car.record(ecu);
-  const watch = new ApprovalWatch();
+  const watch = new ApprovalWatch(native ? "in ediabasd's config on this Mac" : undefined);
 
   const noticeOf = (h: Health): string | null => {
     const a = h.approvals;
@@ -176,7 +181,8 @@ export function buildServer(parts: ServerParts): McpServer {
   /**
    * Called by the ediabas_* handlers before their own request: one /health round trip (it never
    * loads the DLL) that feeds the approvals watch. A /health failure throws, as the tool's own
-   * request would have: the VM is unreachable either way.
+   * request would have: the VM is unreachable either way. On native the engine's frame gate must
+   * also be built from this Mac's policy/telegrams.json, or nothing is sent.
    */
   async function preflight(): Promise<{ notice: string | null }> {
     if (parts.backendError !== undefined) throw configError(parts.backendError);
@@ -186,9 +192,12 @@ export function buildServer(parts: ServerParts): McpServer {
       if (sha && macSha && sha.toLowerCase() !== macSha) throw policyMismatch(sha.toLowerCase(), macSha);
     };
     if (parts.nativeHealth) {
-      // ediabasd reads reviewedJobs once at start, so there is no approvals watch on native.
-      check((await parts.nativeHealth()).policySha256);
-      return { notice: null };
+      const h = await parts.nativeHealth();
+      check(h.policySha256);
+      const macTelegrams = parts.telegramsSha256 ?? null;
+      if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
+      // ediabasd re-reads reviewedJobs for every request, so a change is announced as on the VM.
+      return { notice: watch.observe(h.approvals) };
     }
     if (!client) throw new BridgeError("internal_error", "Internal error: no backend to check before sending.");
     const h = await client.health();
@@ -361,10 +370,14 @@ export function buildServer(parts: ServerParts): McpServer {
         description:
           "Check this Mac server's version and start time and the native EDIABAS engine (ediabasd): its version, libkline's, the Ecu folder it reads, " +
           "the cable (absent, free, or locked by another session; and the latency the last session applied, without opening the cable) " +
-          "and its job policy version against this Mac's. Call this first in a session, and again when another tool fails. Read-only.",
+          "and any other program that has it open, the frame gate's list against this Mac's and whether it has latched, " +
+          "its job policy version against this Mac's, and the approved jobs. Call this first in a session, and again when another tool fails. Read-only.",
         annotations: { title: "Native engine health", ...READ_ONLY },
       },
-      async () => run("bridge_health", async () => formatBridgeHealth(await nativeHealth(), policy.version, mac, policy.sha256)),
+      async () =>
+        run("bridge_health", async () =>
+          formatBridgeHealth(await nativeHealth(), policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand),
+        ),
     );
   }
 
@@ -657,7 +670,9 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       log,
     });
     log(`backend: native (ediabasd at ${config.ediabasdPath})`);
-    return buildServer({ ...common, ediabas: engine, nativeHealth: () => engine.health() });
+    // The same binary and config as the child, or unlatch would clear another state directory's latch.
+    const unlatchCommand = config.ediabasdConfig ? `${config.ediabasdPath} --config ${config.ediabasdConfig} unlatch` : `${config.ediabasdPath} unlatch`;
+    return buildServer({ ...common, ediabas: engine, nativeHealth: () => engine.health(), unlatchCommand });
   }
 
   const client = new AgentClient({

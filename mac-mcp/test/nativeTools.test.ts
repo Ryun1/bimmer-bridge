@@ -13,11 +13,13 @@ import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { BridgeError } from "../src/errors.js";
 import { loadConfig } from "../src/config.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
-import { PolicyGuard } from "../src/policy.js";
+import { PolicyGuard, fileSha256 } from "../src/policy.js";
 import { NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
 import { jobResult, phase2Health } from "./stubAgent.js";
 
 const policy = PolicyGuard.load();
+/** This checkout's policy/telegrams.json, as createAppServer reads it. */
+const TELEGRAMS_SHA = fileSha256()!;
 
 function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth["cable"]> = {}): NativeHealth {
   return {
@@ -25,9 +27,12 @@ function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth
     version: "0.1.0",
     kline: "0.1.0",
     ecuPath: "/Users/test/ediabas-ecu/Ecu",
-    cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", ...cable },
+    cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", holders: [], ...cable },
     policyVersion: policy.version,
     policySha256: policy.sha256,
+    gate: { ruleVersion: 2, list: TELEGRAMS_SHA.slice(0, 12), matches: true },
+    latch: null,
+    approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
     ...o,
   };
 }
@@ -41,11 +46,13 @@ class StubBackend implements EdiabasBackend {
   readonly batches: JobRequest[][] = [];
   readonly jobs: string[] = [];
   readonly describes: { ecu: string; job?: string }[] = [];
+  ecuLists = 0;
   answer: (items: JobRequest[], call: number) => JobsResponse = (items) => ({
     items: items.map((i) => ({ ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 12.4 }]) as JobResult })),
   });
 
   async listEcus() {
+    this.ecuLists++;
     return { ecuPath: "/ecu", count: 1, truncated: false, files: [{ name: "NVE_65", type: "prg" }] };
   }
   async describeJobs(q: { ecu: string }) {
@@ -67,7 +74,7 @@ class StubBackend implements EdiabasBackend {
 }
 
 async function connect(parts: Partial<ServerParts> & Pick<ServerParts, "ediabas">) {
-  const server = buildServer({ policy, audit: { record: async () => {} }, redact: (t) => t, log: () => {}, ...parts });
+  const server = buildServer({ policy, audit: { record: async () => {} }, redact: (t) => t, log: () => {}, telegramsSha256: TELEGRAMS_SHA, ...parts });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
   await server.connect(serverT);
@@ -144,6 +151,110 @@ describe("native preflight", () => {
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.text).toMatch(/^\[policy_mismatch\]/);
     expect(backend.jobs).toEqual([]);
+  });
+
+  /** One call of each ediabas_* tool, with arguments that pass the policy. */
+  const EVERY_TOOL: [string, Record<string, unknown>][] = [
+    ["ediabas_list_ecus", {}],
+    ["ediabas_describe", { ecu: "NVE_65" }],
+    ["ediabas_job", { ecu: "NVE_65", job: "IDENT" }],
+    ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
+    ["ediabas_read_faults", { ecus: ["NVE_65"] }],
+    ["ediabas_vehicle_status", {}],
+  ];
+
+  /** Every ediabas_* tool refuses with gate_mismatch, and the backend is asked nothing. */
+  async function expectGateMismatchEverywhere(parts: Partial<ServerParts>) {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, ...parts });
+    for (const [tool, args] of EVERY_TOOL) {
+      const r = await call(tool, args);
+      expect(r.text, tool).toMatch(/\[gate_mismatch\] The engine's frame gate \(list /);
+      expect(r.text, tool).toContain("Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.");
+    }
+    expect(backend.ecuLists).toBe(0);
+    expect(backend.describes).toEqual([]);
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
+    return call;
+  }
+
+  it("a gate list that is not the Mac's refuses every ediabas_* tool with gate_mismatch and sends nothing", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: "000000000000", matches: true } }) });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[gate_mismatch\]/);
+    expect(r.text).toContain(
+      `The engine's frame gate (list 000000000000) is not built from this Mac's policy/telegrams.json (list ${TELEGRAMS_SHA.slice(0, 12)}). ` +
+        "Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.",
+    );
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
+    await expectGateMismatchEverywhere({ nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: "000000000000", matches: true } }) });
+  });
+
+  it("an engine that reports no gate is a gate_mismatch", async () => {
+    const { gate: _gate, ...old } = nativeHealth();
+    const call = await expectGateMismatchEverywhere({ nativeHealth: async () => old });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toContain("(list not reported)");
+    await expectGateMismatchEverywhere({ nativeHealth: async () => nativeHealth({ gate: { ruleVersion: null, list: null, matches: false } }) });
+  });
+
+  it("a gate whose own check fails is a gate_mismatch, even with the Mac's list", async () => {
+    await expectGateMismatchEverywhere({ nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: TELEGRAMS_SHA.slice(0, 12), matches: false } }) });
+  });
+
+  it("a Mac that cannot read its own policy/telegrams.json is a gate_mismatch", async () => {
+    const call = await expectGateMismatchEverywhere({ telegramsSha256: null, nativeHealth: async () => nativeHealth() });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toContain("(list unreadable)");
+  });
+
+  it("the gate's list is compared without regard to case", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({
+      ediabas: backend,
+      telegramsSha256: TELEGRAMS_SHA.toUpperCase(),
+      nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: TELEGRAMS_SHA.slice(0, 12).toUpperCase(), matches: true } }),
+    });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBeFalsy();
+    expect(backend.jobs).toEqual(["NVE_65 IDENT"]);
+  });
+
+  it("a policy mismatch is reported before a gate mismatch", async () => {
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () => nativeHealth({ policySha256: "0".repeat(64), gate: { ruleVersion: 2, list: "000000000000", matches: true } }),
+    });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toMatch(/^\[policy_mismatch\]/);
+  });
+
+  it("bridge_health still answers when the gate is not this checkout's", async () => {
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: "000000000000", matches: true } }) });
+    const r = await call("bridge_health");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain(`Frame gate: rule v2, list 000000000000; Mac list ${TELEGRAMS_SHA.slice(0, 12)}.`);
+    expect(r.text).toContain("every ediabas_* tool refuses with [gate_mismatch]");
+  });
+
+  it("a change to reviewedJobs between two calls is announced once", async () => {
+    const backend = new StubBackend();
+    const hashes = ["h0", "h1", "h1"];
+    let n = 0;
+    const { call } = await connect({
+      ediabas: backend,
+      nativeHealth: async () => nativeHealth({ approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:IDENT@b8ae0dd9d242"], hash: hashes[n++]! } }),
+    });
+    const first = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const second = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const third = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(first.text).not.toContain("[approvals changed]");
+    expect(second.text).toContain(
+      "[approvals changed] reviewedJobs in ediabasd's config on this Mac changed since this server started: now NVE_65:IDENT@b8ae0dd9d242. Only the owner should change it.",
+    );
+    expect(third.text).not.toContain("[approvals changed]");
+    expect(backend.jobs).toHaveLength(3);
   });
 
   it("a matching policy runs the job", async () => {
@@ -313,6 +424,26 @@ describe("createAppServer", () => {
       expect(a.log()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: "/opt/dotnet10" });
     } finally {
       a.close();
+    }
+  });
+
+  it("bridge_health names the unlatch command for the server's own ediabasd and config", async () => {
+    const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: "83 57 F1 2E 01 02 2D", frameLength: 7 };
+    const withConfig = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd", ediabasdConfig: "/m2/e.json" }, [
+      { answer: { ok: true, result: nativeHealth({ latch }) } },
+    ]);
+    try {
+      const r = await withConfig.call("bridge_health");
+      expect(r.text).toContain('Every job is refused until the owner runs "/opt/eb/ediabasd --config /m2/e.json unlatch" in a terminal.');
+    } finally {
+      withConfig.close();
+    }
+    const without = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd" }, [{ answer: { ok: true, result: nativeHealth({ latch }) } }]);
+    try {
+      const r = await without.call("bridge_health");
+      expect(r.text).toContain('Every job is refused until the owner runs "/opt/eb/ediabasd unlatch" in a terminal.');
+    } finally {
+      without.close();
     }
   });
 

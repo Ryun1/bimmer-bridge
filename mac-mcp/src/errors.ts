@@ -54,6 +54,7 @@ export const LOCAL_ERROR_CODES = [
   "agent_outdated",
   "policy_unavailable",
   "policy_mismatch",
+  "gate_mismatch",
   "job_not_allowed",
   "internal_error",
 ] as const;
@@ -87,6 +88,18 @@ export function policyMismatch(agentSha256: string, macSha256: string): BridgeEr
     "policy_mismatch",
     `The agent's job policy (sha256 ${cleanText(agentSha256.slice(0, 12), 40)}) differs from this Mac's (${macSha256.slice(0, 12)}). ` +
       "Update the agent or the Mac server so both carry the same policy/policy.json.",
+  );
+}
+
+/**
+ * Native: the engine's frame gate (libkline) is not built from this Mac's policy/telegrams.json,
+ * or does not report its list (null), or the Mac could not read its own file (null). Nothing is sent.
+ */
+export function gateMismatch(engineList: string | null, macList: string | null): BridgeError {
+  return new BridgeError(
+    "gate_mismatch",
+    `The engine's frame gate (list ${engineList ? cleanText(engineList, 40) : "not reported"}) is not built from this Mac's policy/telegrams.json ` +
+      `(list ${macList ?? "unreadable"}). Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.`,
   );
 }
 

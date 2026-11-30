@@ -22,6 +22,8 @@ import {
 import type { EdiabasBackend, JobRequest } from "./backend.js";
 import { engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
 
+// gate, latch, approvals and cable.holders are absent from an engine before them: a missing
+// gate is a mismatch (gateMatches), the others say nothing.
 export const NativeHealthSchema = z.object({
   engine: z.string(),
   version: z.string(),
@@ -31,11 +33,41 @@ export const NativeHealthSchema = z.object({
     state: z.string(),
     port: z.string().nullable().optional(),
     latency: z.string().nullable().optional(),
+    /** The current user's other processes that have the cable open. */
+    holders: z.array(z.object({ pid: z.number().int(), name: z.string() })).optional(),
   }),
   policyVersion: z.number().int().nullable().optional(),
   policySha256: z.string().nullable().optional(),
+  /** libkline's frame gate: its rule version, the first 12 hex digits of its built-in telegrams.json, and whether both are its own. */
+  gate: z.object({ ruleVersion: z.number().int().nullable(), list: z.string().nullable(), matches: z.boolean() }).optional(),
+  /** What the frame gate refused, once it has latched; null when it has not. */
+  latch: z
+    .object({
+      at: z.string(),
+      ecu: z.string().nullable().optional(),
+      job: z.string().nullable().optional(),
+      what: z.string(),
+      reason: z.string(),
+      concept: z.string().nullable().optional(),
+      frame: z.string().nullable().optional(),
+      frameLength: z.number().int().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  /** reviewedJobs in ediabasd's config, as the engine read it for this answer. */
+  approvals: z.object({ pinned: z.number().int(), ignored: z.number().int(), entries: z.array(z.string()), hash: z.string() }).optional(),
 });
 export type NativeHealth = z.infer<typeof NativeHealthSchema>;
+
+/**
+ * Whether the engine's frame gate is built from this Mac's policy/telegrams.json: its list is the
+ * first 12 hex digits of the Mac's SHA-256 and its own check holds. Fails closed: a gate not
+ * reported, a list not reported, or a Mac that could not read its own file is a mismatch.
+ */
+export function gateMatches(gate: NativeHealth["gate"], macTelegramsSha256: string | null | undefined): boolean {
+  if (!gate || !gate.matches || !gate.list || !macTelegramsSha256) return false;
+  return gate.list.toLowerCase() === macTelegramsSha256.slice(0, 12).toLowerCase();
+}
 
 export type SpawnFn = (command: string, args: string[], options: SpawnOptions & { env: NodeJS.ProcessEnv }) => ChildProcess;
 

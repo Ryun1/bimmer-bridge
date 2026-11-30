@@ -34,6 +34,10 @@ never look for another tool, job or route (and never computer use on the VM wind
   (it names the path); the user checks the build and `dotnetRoot` in `config.local.json`.
 - **`[cable_not_found]`** on native: the cable is not on the Mac. Most often UTM still passes it
   to the VM: ask the user to untick it in UTM's USB menu, then call `bridge_health` once.
+- **`[gate_mismatch]`**: the engine's frame gate (libkline) is not built from this Mac's
+  `policy/telegrams.json`, or does not report its allow-list. Nothing was sent. Tell the user to
+  rebuild `ediabasd` from this checkout and restart Claude; `bridge_health` shows both lists. Do
+  not retry.
 - **`[frame_refused]`**: the cable layer refused a telegram that could write. It is a refusal:
   say so and stop. In `ediabas_vehicle_status` it shows against one voltage source only; the
   other readings are good.
