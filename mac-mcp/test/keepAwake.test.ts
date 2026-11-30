@@ -20,14 +20,50 @@ describe("KeepAwake", () => {
     expect(f.spawned[0]).toMatchObject({ cmd: "/usr/bin/caffeinate", args: ["-i", "-t", "300"] });
   });
 
-  it("a second touch kills the first and spawns again", () => {
+  it("a touch 30 s or more after the last spawn starts a new caffeinate, then kills the old one", () => {
     const f = fake();
-    const k = new KeepAwake(f.spawn, f.log);
+    const order: string[] = [];
+    let t = 0;
+    const k = new KeepAwake(
+      (cmd, args, onError) => {
+        order.push(`spawn ${f.spawned.length}`);
+        const c = f.spawn(cmd, args, onError);
+        const i = f.spawned.length - 1;
+        return { kill: () => (order.push(`kill ${i}`), c.kill()) };
+      },
+      f.log,
+      () => t,
+    );
     k.touch();
+    t = 30_000;
     k.touch();
     expect(f.spawned).toHaveLength(2);
+    expect(order).toEqual(["spawn 0", "spawn 1", "kill 0"]);
     expect(f.spawned[0]!.killed).toBe(1);
     expect(f.spawned[1]!.killed).toBe(0);
+  });
+
+  it("a touch within 30 s of the last spawn keeps the current caffeinate", () => {
+    const f = fake();
+    let t = 0;
+    const k = new KeepAwake(f.spawn, f.log, () => t);
+    k.touch();
+    t = 29_999;
+    k.touch();
+    expect(f.spawned).toHaveLength(1);
+    expect(f.spawned[0]!.killed).toBe(0);
+    t = 60_000;
+    k.touch();
+    expect(f.spawned).toHaveLength(2);
+  });
+
+  it("a touch after stop spawns again at once", () => {
+    const f = fake();
+    const k = new KeepAwake(f.spawn, f.log, () => 0);
+    k.touch();
+    k.stop();
+    k.touch();
+    expect(f.spawned).toHaveLength(2);
   });
 
   it("stop kills it, once", () => {

@@ -114,7 +114,8 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
   from a module other than `TMODE` or `UTILITY`, and ends after 5 minutes without one. It
   measures time since that first read, not since the ignition was switched on. No line is
   printed when no session is running. While a session is open the Mac server holds `caffeinate -i`
-  (no idle sleep; it cannot stop the lid closing), renewed by each read and ending with the session
+  (no idle sleep; it cannot stop the lid closing), renewed by a read at most every 30 s (the new
+  `caffeinate` starts before the old one is stopped) and ending with the session, up to 30 s early
   (a missing `caffeinate` is logged once). The Mac also needs to be on power and the Claude app open: see [at-the-car.md](at-the-car.md#at-the-car-ignition-still-off).
 
 ## Errors
