@@ -81,6 +81,11 @@ typedef enum {
     KLINE_CABLE_IO = 4
 } kline_cable_state_t;
 int  kline_cable_state(const char *path);
+/* The pids, other than the caller's, that have the device at path open (path resolved as
+ * realpath does). The first cap are written to pids; the result is the whole count, which may
+ * exceed cap, or -1 on an error (a NULL path, or a NULL pids with cap > 0). A missing path is
+ * 0. Opens nothing. */
+int  kline_cable_holders(const char *path, int32_t *pids, size_t cap);
 const char *kline_version(void);
 /* The telegram rule version the frame gate enforces (2). */
 uint32_t kline_rule_version(void);

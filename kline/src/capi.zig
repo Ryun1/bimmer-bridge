@@ -196,6 +196,17 @@ export fn kline_cable_state(path: ?[*:0]const u8) c_int {
     return @intFromEnum(kline.cable_state.cableState(std.mem.span(p), null));
 }
 
+/// The pids, other than the caller's, that have the device at path open (kline_cable_holders in
+/// kline.h): the first cap go to pids, the result is the whole count, or -1 on an error. A
+/// missing path is 0. Opens nothing.
+export fn kline_cable_holders(path: ?[*:0]const u8, pids: ?[*]i32, cap: usize) c_int {
+    const p = path orelse return -1;
+    var none: [0]i32 = .{};
+    const out: []i32 = if (cap == 0) &none else (pids orelse return -1)[0..cap];
+    const n = kline.holders.list(std.mem.span(p), out) catch return -1;
+    return std.math.cast(c_int, n) orelse -1;
+}
+
 export fn kline_version() [*:0]const u8 {
     return "0.1.0";
 }
@@ -318,6 +329,14 @@ test "bad parity value is unsupported" {
 test "kline_cable_state of a missing path is absent, of null is io" {
     try std.testing.expectEqual(@as(c_int, 0), kline_cable_state("/dev/does-not-exist"));
     try std.testing.expectEqual(@as(c_int, 4), kline_cable_state(null));
+}
+
+test "kline_cable_holders of a missing path is 0; a null path, or a null buffer with room, is -1" {
+    var pids: [4]i32 = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), kline_cable_holders("/dev/does-not-exist", &pids, pids.len));
+    try std.testing.expectEqual(@as(c_int, 0), kline_cable_holders("/dev/does-not-exist", null, 0));
+    try std.testing.expectEqual(@as(c_int, -1), kline_cable_holders(null, &pids, pids.len));
+    try std.testing.expectEqual(@as(c_int, -1), kline_cable_holders("/dev/does-not-exist", null, 1));
 }
 
 test "the C ABI reports the built-in rule version and the allow-list's hash" {

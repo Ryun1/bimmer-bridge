@@ -88,6 +88,14 @@ pub extern "c" fn CFStringGetTypeID() usize;
 pub extern "c" fn CFNumberGetTypeID() usize;
 pub extern "c" fn CFRelease(cf: CFTypeRef) void;
 
+// libproc, for listing the processes that have the cable open. libproc.h (:85) does not
+// @cImport in Zig 0.16 (it pulls in mach/message.h), so the function is declared by hand from
+// it; PROC_ALL_PIDS is checked against <sys/proc_info.h> below.
+pub const PROC_ALL_PIDS: u32 = 1;
+/// The pids (int each) of processes with an open reference to path, written to buffer; the
+/// result is the bytes written, or -1. A null buffer gives the size needed for every process.
+pub extern "c" fn proc_listpidspath(type: u32, typeinfo: u32, path: [*:0]const u8, pathflags: u32, buffer: ?*anyopaque, buffersize: c_int) c_int;
+
 test "darwin ioctl constants match the SDK headers" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const c = @cImport({
@@ -178,4 +186,10 @@ test "darwin termios and IOKit definitions match the SDK headers" {
         std.debug.assert(c.kCFStringEncodingUTF8 == kCFStringEncodingUTF8);
         std.debug.assert(c.kCFNumberSInt32Type == kCFNumberSInt32Type);
     }
+}
+
+test "darwin libproc constants match the SDK headers" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const c = @cImport(@cInclude("sys/proc_info.h"));
+    comptime std.debug.assert(c.PROC_ALL_PIDS == PROC_ALL_PIDS);
 }
