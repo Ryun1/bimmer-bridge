@@ -9,8 +9,12 @@ and policy as the VM agent (`vm-agent/EdiabasAgent.Core`).
 | `EdiabasLib.Native` | EdiabasLib's interpreter and `EdInterfaceObd`, with `KlineInterface` binding its transport to `libkline`; `OfflineInterface` and `CaptureInterface` open nothing |
 | `ediabasd-net` | `ediabasd`: the native `IEdiabasApi`, its config, the JSON-lines stdio front and the CLI (docs/api.md, "`ediabasd` stdio") |
 
-Building runs `zig build` in `kline/` and copies `libkline` beside the assembly (Zig 0.16;
-`/opt/homebrew/bin/zig` if present, else `zig` on the PATH; override with `-p:ZigExe=…`).
+Building runs `zig build` in `kline/` (which runs libkline's tests first and installs nothing
+if one fails) and copies `libkline` beside the assembly (Zig 0.16; `/opt/homebrew/bin/zig` if
+present, else `zig` on the PATH; override with `-p:ZigExe=…`). `libkline` is loaded only from
+beside the assembly: there is no `KLINE_LIB` override. At start `ediabasd` compares libkline's
+telegram rule version and allow-list hash with its own copy of `policy/telegrams.json`, and
+refuses every job when they differ (`gate_mismatch`), so build both from one checkout.
 
 ```sh
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec
@@ -24,3 +28,27 @@ Tests use upstream's test SGBDs in place (`cmd_test1`, `cmd_test2`, `base1`, `ba
 `cmd_ident` only) and never open a real cable: they use replay recordings, fakes, or a device
 path that does not exist. Never run `ediabasd job` or `jobs` with the cable in a car
 unless you mean to read that car.
+
+## The latch and the state files
+
+A frame-gate refusal latches: `ediabasd` writes it to `latch.json` in its state directory
+(`$XDG_STATE_HOME/bimmer-bridge`, default `~/.local/state/bimmer-bridge`), and every `job` and
+`jobs` is refused until the owner clears it in a terminal:
+
+```sh
+$DOTNET run --project engine/ediabasd-net -- unlatch [--config PATH]
+```
+
+It prints what was refused and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`.
+Run it with the same `--config` and environment (`XDG_STATE_HOME`) as the server's child, or it
+looks at another state directory; on the native backend `bridge_health` prints the exact
+command. It needs neither the cable nor libkline, but the config must be valid.
+
+The state directory also holds `audit.log` and `variants.json`. A new state directory is
+created 0700 and its files 0600. A state directory or `audit.log` from an older build keeps its
+mode (`variants.json` and `latch.json` are replaced whole, 0600, at each write); the owner can
+tighten them with `chmod 700` on the directory and `chmod 600` on the files.
+
+`reviewedJobs` is re-read from the config before every request. A change, a removal included,
+applies at the next request only if the whole config file is valid; otherwise the previous list
+stays in force and a warning goes to stderr. docs/api.md, "`ediabasd` stdio", has the rest.

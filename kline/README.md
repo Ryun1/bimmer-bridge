@@ -90,8 +90,8 @@ anything but a regular file with exactly one link (a hard link to someone else's
 
 ## C ABI (`include/kline.h`)
 
-One handle per open cable, or per replayed recording. Every call returns a reason
-(`KLINE_OK`, `KLINE_NO_DEVICE`, … `KLINE_UNSUPPORTED`); `kline_last_error` gives the last
+One handle per open cable, or per replayed recording. Every call on a handle that returns an
+`int` returns a reason (`KLINE_OK`, `KLINE_NO_DEVICE`, … `KLINE_UNSUPPORTED`); `kline_last_error` gives the last
 failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`,
 `cable_in_use`, `cable_unsupported`, `cable_permission`, `frame_refused`).
 
@@ -108,7 +108,12 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches nothing. Releasing a
   break, reading DSR, purge, receive and cancel still work, and clearing the concept (count 0)
   never clears the latch. `kline_refusal` says what was refused first: `what` (`send`,
-  `concept` or `break`), the rule's `reason`, the concept, and for a send the frame.
+  `concept` or `break`), the rule's `reason`, the concept, and for a send the frame's whole
+  length and its first 64 bytes, as it was sent, checksum byte included.
+- **Gate identity.** `kline_rule_version()` is the telegram rule version the gate enforces (2),
+  and `kline_list_sha256_12()` the first 12 lower-case hex digits of the SHA-256 of the
+  `policy/telegrams.json` built in. `ediabasd` compares both with its own copy at start and
+  refuses every job when they differ; `kline_version()` is the library's version only.
 - **Inter-byte time.** With `kline_set_interbyte(ms)` the bytes of one send are paced as
   EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
   sees whole telegrams.

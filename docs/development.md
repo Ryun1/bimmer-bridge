@@ -25,7 +25,24 @@ to the VM: [install.md](install.md#updating).
 | MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub agent, policy (every shared case), VM lookup, token, formatting (km to miles), audit |
 | deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
 | dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | replay agent, scrubber, and a session of the real MCP server answering tool calls from the replay agent, all on synthetic recordings in temporary folders; and a check that every committed fixture needs no scrubbing |
-| everything | `./release.sh --no-build` | the four above plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and, when `pwsh` is installed, a parse check of the `vm-setup/*.ps1` scripts |
+| cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
+| telegram gate | `(cd gate && zig build test --summary all)` | `XGate32.dll`'s rule and handler, every case in `policy/telegram-cases.json` |
+| native engine | `$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings |
+| everything | `./release.sh --no-build` | the four VM-side suites above (agent, MCP server, deploy server, dev tools) plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and, when `pwsh` is installed, a parse check of the `vm-setup/*.ps1` scripts |
+
+The native suites need Zig 0.16 (`/opt/homebrew/bin/zig`) and the .NET 10 SDK; `release.sh`
+does not run them. For `dotnet` by hand:
+
+```sh
+export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
+(cd kline && zig build test --summary all)
+(cd gate && zig build test --summary all)
+$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests
+(cd mac-mcp && npx vitest run && npm run test:dev)
+```
+
+`zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
+building `engine/` runs it, so a failing kline test fails the engine build too.
 
 The agent tests cover only `EdiabasAgent.Core`, which has no Windows dependencies. The Windows
 host (`vm-agent/EdiabasAgent/`: Kestrel, P/Invoke into `api32.dll`, window capture, file
@@ -77,10 +94,14 @@ the Mac (unticked in UTM's USB menu):
    the defaults. Or register a second MCP server with `EDIABAS_BACKEND=native` in its environment.
 4. Restart Claude. `bridge_health` replaces `vm_health`; there are no `vm_*` tools.
 
+A frame-gate refusal latches until the owner runs `ediabasd unlatch` in a terminal, with the
+same `--config` and environment as the server's child; `bridge_health` shows the latch and
+prints the exact command ([engine/README.md](../engine/README.md#the-latch-and-the-state-files)).
+
 The frame gate enforces the shared telegram rule ([api.md "Telegram rule"](api.md#telegram-rule)):
 a `$30`/`$31` read runs natively only once its exact telegram is on `policy/telegrams.json`
-(`NVE_65 STATUS_BORDNETZSPANNUNG`, `IHKA60 STATUS_VERBRAUCHERREDUZIERUNG` and `NVE_65
-STATUS_PAIRING` are, since 2026-11-24). The others stay on the VM backend; `dev/m2/gate-refused.json`
+(`NVE_65 STATUS_BORDNETZSPANNUNG` and `IHKA60 STATUS_VERBRAUCHERREDUZIERUNG` are; `NVE_65
+STATUS_PAIRING` was from 2026-11-24 and was taken off on 2026-11-29). The others stay on the VM backend; `dev/m2/gate-refused.json`
 lists the refused first telegrams (regenerated with policy version 5 and the new rule:
 253 pairs). The M1 results ([m1-results.md](native/m1-results.md), section 2) record the
 earlier deny-list gate.
