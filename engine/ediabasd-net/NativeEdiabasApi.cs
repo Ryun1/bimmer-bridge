@@ -26,6 +26,9 @@ public enum RequestMode
 /// EdiabasNet's static register table to the instance about to run.
 /// libkline's reasons replace EDIABAS's error codes with <see cref="NativeErrorCodes"/>.
 /// A frame-gate refusal sets the refusal latch; while it is set no live instance is created.
+/// Before a request creates its live instance, cableBusy says whether another of this user's
+/// processes has the cable open (or that it could not be checked); then the job fails and
+/// nothing is opened.
 /// </summary>
 public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 {
@@ -36,6 +39,7 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     readonly IVariantCache _variants;
     readonly string? _traceDir;
     readonly IRefusalLatch _latch;
+    readonly Func<string?> _cableBusy;
 
     EdiabasNet? _offline;
     EdiabasNet? _live;
@@ -53,13 +57,14 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     int _errorCode;
     string _errorText = "";
 
-    public NativeEdiabasApi(string ecuPath, Func<ILiveCable> liveCable, IVariantCache variants, string? traceDir, IRefusalLatch latch)
+    public NativeEdiabasApi(string ecuPath, Func<ILiveCable> liveCable, IVariantCache variants, string? traceDir, IRefusalLatch latch, Func<string?> cableBusy)
     {
         _ecuPath = ecuPath;
         _liveCable = liveCable;
         _variants = variants;
         _traceDir = traceDir;
         _latch = latch;
+        _cableBusy = cableBusy;
     }
 
     /// Set by the front for each request; see <see cref="RequestMode"/>.
@@ -244,6 +249,14 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         {
             // An earlier refusal is latched: the cable is not used again until the owner clears it.
             SetError(NativeErrorCodes.GateRefused, latched.Failure().Error.Message);
+            _state = ApiState.Error;
+            return;
+        }
+
+        if ((!offline || resolveLive) && _live == null && _cableBusy() is { } busy)
+        {
+            // Another of this user's processes has the cable open, or that could not be checked.
+            SetError(NativeErrorCodes.Locked, busy);
             _state = ApiState.Error;
             return;
         }

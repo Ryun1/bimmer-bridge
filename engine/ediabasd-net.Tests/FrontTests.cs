@@ -238,6 +238,96 @@ public sealed class FrontTests : IDisposable
         Assert.Equal(7, latch.GetProperty("frameLength").GetInt32());
     }
 
+    // ---- libkline's gate and who has the cable open ----
+
+    [Fact]
+    public void Job_WithAGateProblem_IsTelegramCheckUnavailable_AndCreatesNoCable()
+    {
+        var cables = 0;
+        using var host = new EdiabasdHost(HostTests.Config(_state), () =>
+        {
+            cables++;
+            throw new InvalidOperationException("no live cable in these tests");
+        }, gateIdentity: () => (1, TelegramRule.Embedded.Sha256![..12]));
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit.log")));
+        var expected = $"The engine's frame gate is not this engine's own ({host.GateProblem}), so nothing is sent. Rebuild ediabasd from one checkout.";
+
+        foreach (var (method, body) in new[]
+        {
+            ("job", "{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\"}"),
+            ("jobs", "{\"items\":[{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\"}]}"),
+            ("job", "{\"nonsense\":1}"),
+        })
+        {
+            var r = front.Handle(method, JsonDocument.Parse(body).RootElement);
+            Assert.False(r.Ok);
+            Assert.Equal(ApiErrors.TelegramCheckUnavailable, r.Error!.Code);
+            Assert.Equal(expected, r.Error.Message);
+            Assert.Contains("rule v1", r.Error.Message);
+            Assert.Equal(new ReasonDetails("gate_mismatch"), r.Error.Details);
+        }
+
+        Assert.Equal(0, cables);
+        Assert.True(front.Handle("describe", JsonDocument.Parse("{\"ecu\":\"cmd_test2\"}").RootElement).Ok);
+        var health = Assert.IsType<NativeHealth>(front.Handle("health", null).Result);
+        Assert.False(health.Gate.Matches);
+        Assert.Equal(1, health.Gate.RuleVersion);
+    }
+
+    [Fact]
+    public void Job_WhenLatched_AndWithAGateProblem_IsFrameRefused()
+    {
+        using var host = new EdiabasdHost(HostTests.Config(_state), () => throw new InvalidOperationException("no cable"),
+            gateIdentity: () => (1, "000000000000"));
+        host.Latch.Set(RefusalLatchTests.Info());
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit.log")));
+        Assert.Equal(ApiErrors.FrameRefused, front.Handle("job", JsonDocument.Parse("{}").RootElement).Error!.Code);
+    }
+
+    [Fact]
+    public void Health_ReportsTheGate()
+    {
+        var r = Call("health");
+        var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.Equal(2, health.Gate.RuleVersion);
+        Assert.Equal(TelegramRule.Embedded.Sha256![..12], health.Gate.List);
+        Assert.True(health.Gate.Matches);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        var gate = doc.RootElement.GetProperty("gate");
+        Assert.Equal(2, gate.GetProperty("ruleVersion").GetInt32());
+        Assert.True(gate.GetProperty("matches").GetBoolean());
+    }
+
+    [Fact]
+    public void Health_ListsCableHolders()
+    {
+        var c = HostTests.Config(_state);
+        c.Port = "/dev/does-not-exist-ediabasd";
+        string? asked = null;
+        using var host = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"),
+            cableHolders: p => { asked = p; return [new CableHolder(4242, "screen")]; });
+        var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
+        var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.Equal(new CableHolder(4242, "screen"), Assert.Single(health.Cable.Holders));
+        Assert.Equal("/dev/does-not-exist-ediabasd", asked);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        var holder = doc.RootElement.GetProperty("cable").GetProperty("holders")[0];
+        Assert.Equal(4242, holder.GetProperty("pid").GetInt32());
+        Assert.Equal("screen", holder.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public void Health_WhenTheHolderLookupFails_ListsNoHolders()
+    {
+        var c = HostTests.Config(_state);
+        c.Port = "/dev/does-not-exist-ediabasd";
+        using var host = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"),
+            cableHolders: _ => throw new InvalidOperationException("kline_cable_holders failed"));
+        var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
+        Assert.True(r.Ok);
+        Assert.Empty(Assert.IsType<NativeHealth>(r.Result).Cable.Holders);
+    }
+
     [Fact]
     public void Unlatch_IsNotAStdioMethod()
     {

@@ -18,17 +18,23 @@ public sealed record FrontResponse(bool Ok, object? Result, ErrorDetail? Error)
 
 /// State: absent, free, locked, several, unsupported or unknown. Latency: what the last live
 /// session's open applied ("1ms", "16ms", "unsupported"), null before any in this process.
-public sealed record CableHealth(string State, string? Port, string? Latency);
+/// Holders: this user's other processes that have the port open (libkline sees no other
+/// user's); empty when there are none, no single port, or the lookup failed.
+public sealed record CableHealth(string State, string? Port, string? Latency, IReadOnlyList<CableHolder> Holders);
+
+/// The rule version and allow-list hash (first 12 hex digits) libkline's frame gate enforces,
+/// null when it could not be asked; Matches when both are this engine's own.
+public sealed record GateHealth(int? RuleVersion, string? List, bool Matches);
 
 /// Latch: the frame-gate refusal that stops every job until the owner runs <c>ediabasd unlatch</c>; null when clear.
-public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch);
+public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch, GateHealth Gate);
 
 /// <summary>
 /// Dispatches the stdio and CLI methods to EdiabasService: <c>ecus</c>, <c>describe</c>,
 /// <c>job</c>, <c>jobs</c>, <c>health</c>. Sets the API's request mode first:
 /// only job and jobs may reach the car, and both are refused while a frame-gate refusal is
-/// latched. One audit line per request (and one per batch item). <c>unlatch</c> is a CLI
-/// command only, never a method here.
+/// latched or while libkline's gate is not this engine's own. One audit line per request (and
+/// one per batch item). <c>unlatch</c> is a CLI command only, never a method here.
 /// </summary>
 public sealed class Front(EdiabasdHost host, AuditLog audit)
 {
@@ -104,6 +110,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
             case "job":
             {
                 if (Latched() is { } latchedJob) return latchedJob;
+                if (GateMismatch() is { } mismatchJob) return mismatchJob;
                 host.Api.Mode = RequestMode.Live;
                 var parsed = RequestParsing.ParseJob(Body(p));
                 if (!parsed.Ok) return FrontResponse.Failure(parsed.Failure!);
@@ -115,6 +122,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
             case "jobs":
             {
                 if (Latched() is { } latchedJobs) return latchedJobs;
+                if (GateMismatch() is { } mismatchJobs) return mismatchJobs;
                 host.Api.Mode = RequestMode.Live;
                 var parsed = RequestParsing.ParseJobs(Body(p));
                 if (!parsed.Ok) return FrontResponse.Failure(parsed.Failure!);
@@ -132,7 +140,8 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
         }
     }
 
-    /// Never opens the cable: its USB identity and a try-lock of its lock file only.
+    /// Never opens the cable: its USB identity, a try-lock of its lock file and which
+    /// processes have its device open only.
     NativeHealth Health()
     {
         string kline;
@@ -143,27 +152,65 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
             kline = KlineLibrary.Version();
             if (!string.IsNullOrEmpty(host.Config.Port))
             {
-                cable = new CableHealth(KlineLibrary.CableState(host.Config.Port), host.Config.Port, latency);
+                cable = new CableHealth(KlineLibrary.CableState(host.Config.Port), host.Config.Port, latency, Holders(host.Config.Port));
             }
             else
             {
                 var found = KlineLibrary.FindCable(out var count);
                 var state = count switch { 0 => "absent", 1 => KlineLibrary.CableState(found), _ => "several" };
-                cable = new CableHealth(state, found, latency);
+                cable = new CableHealth(state, found, latency, count == 1 ? Holders(found) : []);
             }
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
             kline = "unavailable: " + ex.Message;
-            cable = new CableHealth("unknown", host.Config.Port, latency);
+            cable = new CableHealth("unknown", host.Config.Port, latency, []);
         }
 
-        return new NativeHealth("ediabasd-net", Version, kline, host.Config.EcuPath, cable, host.Policy.Version, host.Policy.Sha256, host.Latch.Current);
+        var (ruleVersion, list) = host.GateIdentity;
+        var gate = new GateHealth((int?)ruleVersion, list, host.GateProblem == null);
+        return new NativeHealth("ediabasd-net", Version, kline, host.Config.EcuPath, cable, host.Policy.Version, host.Policy.Sha256, host.Latch.Current, gate);
+    }
+
+    bool _holdersWarned;
+
+    /// Which of this user's other processes have port open; empty when the lookup fails,
+    /// which is logged the first time only (health is polled).
+    IReadOnlyList<CableHolder> Holders(string? port)
+    {
+        if (string.IsNullOrEmpty(port))
+        {
+            return [];
+        }
+
+        try
+        {
+            return host.CableHolders(port);
+        }
+        catch (Exception ex)
+        {
+            if (!_holdersWarned)
+            {
+                _holdersWarned = true;
+                host.Log.Warn($"could not check which processes have {port} open: {ex.Message}");
+            }
+
+            return [];
+        }
     }
 
     /// The answer to every job while a refusal is latched, else null.
     FrontResponse? Latched() =>
         host.Latch.Current is { } latch ? FrontResponse.Failure(latch.Failure()) : null;
+
+    /// The answer to every job while libkline's frame gate is not this engine's own, else null.
+    FrontResponse? GateMismatch() =>
+        host.GateProblem is { } problem
+            ? FrontResponse.Failure(ApiFailure.Of(
+                ApiErrors.TelegramCheckUnavailable,
+                $"The engine's frame gate is not this engine's own ({problem}), so nothing is sent. Rebuild ediabasd from one checkout.",
+                new ReasonDetails("gate_mismatch")))
+            : null;
 
     static FrontResponse Answer<T>(Outcome<T> o)
         where T : class =>

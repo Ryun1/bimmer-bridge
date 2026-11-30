@@ -46,6 +46,123 @@ public sealed class HostTests : IDisposable
         Assert.Equal("/dev/cu.usbserial-TEST", host.ResolvePort());
     }
 
+    // ---- libkline's gate and who has the cable open ----
+
+    static string OwnList => TelegramRule.Embedded.Sha256![..12];
+
+    static int OwnVersion => TelegramRule.Embedded.Version!.Value;
+
+    [Fact]
+    public void GateProblem_IsNull_WhenVersionAndListMatch()
+    {
+        using var host = new EdiabasdHost(Config(_state), gateIdentity: () => ((uint)OwnVersion, OwnList));
+        Assert.Null(host.GateProblem);
+        Assert.Equal(((uint?)OwnVersion, OwnList), host.GateIdentity);
+    }
+
+    [Fact]
+    public void GateProblem_IsNull_ForTheLibraryThisCheckoutBuilt()
+    {
+        using var host = new EdiabasdHost(Config(_state));
+        Assert.Null(host.GateProblem);
+    }
+
+    [Fact]
+    public void GateProblem_NamesAnOlderRule()
+    {
+        using var host = new EdiabasdHost(Config(_state), gateIdentity: () => (1, OwnList));
+        Assert.NotNull(host.GateProblem);
+        Assert.Contains("rule v1", host.GateProblem);
+        Assert.Contains($"rule v{OwnVersion}", host.GateProblem);
+        Assert.DoesNotContain("list", host.GateProblem);
+    }
+
+    [Fact]
+    public void GateProblem_NamesAnotherList()
+    {
+        using var host = new EdiabasdHost(Config(_state), gateIdentity: () => ((uint)OwnVersion, "000000000000"));
+        Assert.NotNull(host.GateProblem);
+        Assert.Contains("list 000000000000", host.GateProblem);
+        Assert.Contains($"list {OwnList}", host.GateProblem);
+        Assert.DoesNotContain("rule v", host.GateProblem);
+    }
+
+    [Fact]
+    public void GateProblem_WhenTheLibraryHasNoSuchExport()
+    {
+        using var host = new EdiabasdHost(Config(_state), gateIdentity: () => throw new EntryPointNotFoundException("kline_rule_version"));
+        Assert.NotNull(host.GateProblem);
+        Assert.Contains("could not be asked", host.GateProblem);
+        Assert.Contains("kline_rule_version", host.GateProblem);
+        Assert.Equal((null, null), host.GateIdentity);
+    }
+
+    [Fact]
+    public void GateProblem_WhenTheLibraryIsMissing()
+    {
+        using var host = new EdiabasdHost(Config(_state), gateIdentity: () => throw new DllNotFoundException("libkline"));
+        Assert.Contains("could not be asked", host.GateProblem);
+    }
+
+    NativeConfig PortConfig()
+    {
+        var c = Config(_state);
+        c.Port = "/dev/does-not-exist-ediabasd";
+        return c;
+    }
+
+    [Fact]
+    public void CableBusy_NamesTheHolder()
+    {
+        string? asked = null;
+        using var host = new EdiabasdHost(PortConfig(), cableHolders: p => { asked = p; return [new CableHolder(4242, "screen")]; });
+        Assert.Equal("screen (pid 4242) has the cable open; close it first.", host.CableBusy());
+        Assert.Equal("/dev/does-not-exist-ediabasd", asked);
+    }
+
+    [Fact]
+    public void CableBusy_NamesEveryHolder()
+    {
+        using var host = new EdiabasdHost(PortConfig(), cableHolders: _ => [new CableHolder(4242, "screen"), new CableHolder(77, "python3")]);
+        Assert.Equal("screen (pid 4242), python3 (pid 77) have the cable open; close them first.", host.CableBusy());
+    }
+
+    [Fact]
+    public void CableBusy_IsNull_WithNoOtherHolder()
+    {
+        using var host = new EdiabasdHost(PortConfig(), cableHolders: _ => []);
+        Assert.Null(host.CableBusy());
+    }
+
+    [Fact]
+    public void AFailedHolderLookup_RefusesTheLiveJob_WithoutOpeningTheCable()
+    {
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()));
+        using var host = new EdiabasdHost(PortConfig(), cables.Make,
+            cableHolders: p => throw new InvalidOperationException("kline_cable_holders failed for " + p));
+        Assert.True(host.Api.Init());
+        host.Api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, host.Api.State());
+        Assert.Equal(NativeErrorCodes.Locked, host.Api.ErrorCode());
+        Assert.Equal(
+            "Could not check which processes have the cable open (kline_cable_holders failed for /dev/does-not-exist-ediabasd); nothing was opened.",
+            host.Api.ErrorText());
+        Assert.Equal(0, cables.Calls);
+        host.Api.End();
+    }
+
+    [Fact]
+    public void AHeldCable_RefusesTheHostsLiveJob()
+    {
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()));
+        using var host = new EdiabasdHost(PortConfig(), cables.Make, cableHolders: _ => [new CableHolder(4242, "screen")]);
+        Assert.True(host.Api.Init());
+        host.Api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(NativeErrorCodes.Locked, host.Api.ErrorCode());
+        Assert.Equal("screen (pid 4242) has the cable open; close it first.", host.Api.ErrorText());
+        Assert.Equal(0, cables.Calls);
+    }
+
     [Fact]
     public void AuditLog_AppendsOneLinePerRequest()
     {

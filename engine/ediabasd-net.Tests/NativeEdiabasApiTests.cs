@@ -23,8 +23,10 @@ public sealed class NativeEdiabasApiTests : IDisposable
         return s;
     }
 
-    NativeEdiabasApi Api(CableFactory cables, IRefusalLatch? latch = null) =>
-        new(TestPaths.UpstreamTestEcu, cables.Make, new NoVariantCache(), traceDir: null, latch ?? new MemoryLatch());
+    NativeEdiabasApi Api(CableFactory cables, IRefusalLatch? latch = null, Func<string?>? cableBusy = null) =>
+        new(TestPaths.UpstreamTestEcu, cables.Make, new NoVariantCache(), traceDir: null, latch ?? new MemoryLatch(), cableBusy ?? NotBusy);
+
+    static string? NotBusy() => null;
 
     static readonly KlineRefusal ClearFaultsRefused = new("send", "service", 0x010Fu, "83 12 F1 14 FF FF 98", 7);
 
@@ -184,7 +186,7 @@ public sealed class NativeEdiabasApiTests : IDisposable
     public void JobComments_ForAJobDescribedInLowerCase_AreFound()
     {
         using var ecu = new MixedCaseSgbd();
-        using var api = new NativeEdiabasApi(ecu.EcuPath, EmptyReplay().Make, new NoVariantCache(), traceDir: null, new MemoryLatch());
+        using var api = new NativeEdiabasApi(ecu.EcuPath, EmptyReplay().Make, new NoVariantCache(), traceDir: null, new MemoryLatch(), NotBusy);
         Assert.True(api.Init());
         api.Job("cmd_test2", "_JOBCOMMENTS", "INITIALISIERUNG", "");
         Assert.Equal(ApiState.Ready, Wait(api));
@@ -224,7 +226,7 @@ public sealed class NativeEdiabasApiTests : IDisposable
     [Fact]
     public void Init_RefusesANamedInterface_TheNativeEngineHasNone()
     {
-        using var api = new NativeEdiabasApi(Path.GetTempPath(), () => throw new InvalidOperationException("no cable in this test"), new VariantCache(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json")), null, new MemoryLatch());
+        using var api = new NativeEdiabasApi(Path.GetTempPath(), () => throw new InvalidOperationException("no cable in this test"), new VariantCache(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json")), null, new MemoryLatch(), NotBusy);
         Assert.False(api.Init("GATE:OBD"));
         Assert.True(api.Init(null));
     }
@@ -403,5 +405,81 @@ public sealed class NativeEdiabasApiTests : IDisposable
         Assert.Equal(("CMD_TEST2", "TEST_IFACE_FLAGS"), (latch.Current?.Ecu, latch.Current?.Job));
         api.Break();
         Wait(api, 2000);
+    }
+
+    // ---- another process has the cable open ----
+
+    const string ScreenHolds = "screen (pid 4242) has the cable open; close it first.";
+
+    [Fact]
+    public void AHeldCable_FailsTheLiveJob_AsCableInUse_WithoutOpeningIt()
+    {
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()));
+        var asked = 0;
+        using var api = Api(cables, cableBusy: () => { asked++; return ScreenHolds; });
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, api.State());
+        Assert.Equal(NativeErrorCodes.Locked, api.ErrorCode());
+        Assert.Contains("screen (pid 4242)", api.ErrorText());
+        Assert.Equal(ScreenHolds, api.ErrorText());
+        Assert.Equal(0, cables.Calls);
+        Assert.Equal(1, asked);
+        Assert.False(api.ResultSets(out _));
+
+        var failure = EdiabasErrorMap.Failure(api.ErrorCode(), api.ErrorText());
+        Assert.Equal(ApiErrors.CableInUse, failure.Error.Code);
+        Assert.Contains(ScreenHolds, failure.Error.Message);
+        api.End();
+    }
+
+    [Fact]
+    public void AHeldCable_DoesNotStopAnOfflineJob()
+    {
+        var cables = EmptyReplay();
+        var asked = 0;
+        using var api = Api(cables, cableBusy: () => { asked++; return ScreenHolds; });
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "_JOBS", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Contains("TEST_IFACE_FLAGS", JobNames(api));
+        Assert.Equal(0, asked);
+        Assert.Equal(0, cables.Calls);
+    }
+
+    [Fact]
+    public void TheHolders_AreAskedOnlyBeforeTheRequestCreatesTheCable()
+    {
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()));
+        var asked = 0;
+        using var api = Api(cables, cableBusy: () => { asked++; return asked == 1 ? null : ScreenHolds; });
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Equal(1, asked);
+        Assert.Equal(1, cables.Calls);
+
+        // A new request asks again before it creates its own cable.
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(NativeErrorCodes.Locked, api.ErrorCode());
+        Assert.Equal(2, asked);
+        Assert.Equal(1, cables.Calls);
+        api.End();
+    }
+
+    [Fact]
+    public void WhenLatched_TheHoldersAreNotAsked()
+    {
+        var latch = new MemoryLatch();
+        latch.Set(RefusalLatchTests.Info());
+        var asked = 0;
+        using var api = Api(EmptyReplay(), latch, () => { asked++; return ScreenHolds; });
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(NativeErrorCodes.GateRefused, api.ErrorCode());
+        Assert.Equal(0, asked);
     }
 }

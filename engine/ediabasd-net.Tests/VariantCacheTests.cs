@@ -70,7 +70,7 @@ public sealed class VariantCacheTests : IDisposable
     public void GroupDescribe_NoEntry_NeedsCar_NoCable()
     {
         var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, new VariantCache(CachePath), null, new MemoryLatch()) { Mode = RequestMode.Offline };
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, new VariantCache(CachePath), null, new MemoryLatch(), () => null) { Mode = RequestMode.Offline };
         Assert.True(api.Init());
         api.Job("cmd_ident", "_JOBS", "", "");
         Assert.Equal(ApiState.Error, Wait(api));
@@ -85,7 +85,7 @@ public sealed class VariantCacheTests : IDisposable
         // Deliberately not what the group really resolves to (cmd_test1), to show the cache decides.
         cache.Store("CMD_IDENT", GrpHash(), "cmd_test2");
         var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null, new MemoryLatch()) { Mode = RequestMode.Offline };
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Offline };
         Assert.True(api.Init());
         api.Job("cmd_ident", "_JOBS", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
@@ -100,7 +100,7 @@ public sealed class VariantCacheTests : IDisposable
     {
         var cache = new VariantCache(CachePath);
         cache.Store("CMD_IDENT", "0000", "cmd_test2");
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch());
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null);
         Assert.True(api.Init());
         api.Job("cmd_ident", "_JOBS", "", "");
         Assert.Equal(ApiState.Error, Wait(api));
@@ -112,7 +112,7 @@ public sealed class VariantCacheTests : IDisposable
     {
         var cache = new VariantCache(CachePath);
         var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null, new MemoryLatch()) { Mode = RequestMode.Live };
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
         Assert.True(api.Init());
         api.Job("cmd_ident", "_JOBS", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
@@ -124,7 +124,7 @@ public sealed class VariantCacheTests : IDisposable
     public void LiveJobOnGroup_StoresVariant()
     {
         var cache = new VariantCache(CachePath);
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch()) { Mode = RequestMode.Live };
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
         Assert.True(api.Init());
         api.Job("cmd_ident", "TEST_MATH", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
@@ -134,7 +134,7 @@ public sealed class VariantCacheTests : IDisposable
     [Fact]
     public void PrgName_IsNotAGroup()
     {
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), new VariantCache(CachePath), null, new MemoryLatch());
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), new VariantCache(CachePath), null, new MemoryLatch(), () => null);
         Assert.True(api.Init());
         api.Job("CMD_TEST2", "_JOBS", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
