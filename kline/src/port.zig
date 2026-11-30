@@ -67,16 +67,8 @@ pub const Port = struct {
         //    left behind by a crashed run never blocks.
         var lock_buf: [std.fs.max_path_bytes]u8 = undefined;
         const lock_path = lockPath(&lock_buf, opts.lock_dir orelse default_lock_dir, path_z) catch return error.Io;
-        const lock_fd = std.c.open(lock_path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true }, @as(std.c.mode_t, 0o666));
-        if (lock_fd < 0) return switch (libc.errno()) {
-            .ACCES, .PERM => error.Permission,
-            else => error.Io,
-        };
+        const lock_fd = try openLockFile(lock_path);
         errdefer _ = std.c.close(lock_fd);
-        // Readable and lockable by every user, whoever created it (umask applies at create),
-        // so a lock file made under sudo never shuts the user out. Fails harmlessly when
-        // someone else owns it.
-        _ = fchmod(lock_fd, 0o666);
         if (std.c.flock(lock_fd, std.c.LOCK.EX | std.c.LOCK.NB) != 0) return switch (libc.errno()) {
             .AGAIN => error.Locked,
             else => error.Io,
@@ -106,6 +98,9 @@ pub const Port = struct {
     /// (a pty's master does), and would refuse the next open with EBUSY.
     pub fn close(self: *Port) void {
         if (self.fd >= 0) {
+            // A break left held would keep the K-line low after we have gone. A pty has no
+            // break, so the result is ignored.
+            _ = sys.ioctl(self.fd, sys.TIOCCBRK);
             _ = sys.ioctl(self.fd, sys.TIOCNXCL);
             _ = std.c.close(self.fd);
         }
@@ -378,6 +373,57 @@ fn isStandard(baud: u32) bool {
 pub const default_lock_dir = "/tmp";
 
 extern "c" fn fchmod(fd: c_int, mode: std.c.mode_t) c_int;
+
+const FileInfo = struct { mode: u32, nlink: u64 };
+const S_IFMT: u32 = 0o170000;
+const S_IFREG: u32 = 0o100000;
+
+/// Opens the lock file at path, creating it when absent. /tmp is shared, so whatever is
+/// already at the path is not trusted: a symlink is refused by O_NOFOLLOW, and anything but a
+/// regular file with one link (a hard link to someone's file) is Io. Only a file this call
+/// created is made 0666, so the mode of a file that was there is never changed.
+fn openLockFile(path: [:0]const u8) OpenError!c_int {
+    // Created and then gone again before the second open: one more try, not a loop.
+    var tries: u8 = 0;
+    const fd: c_int = while (true) : (tries += 1) {
+        const created = std.c.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .CLOEXEC = true, .NOFOLLOW = true }, @as(std.c.mode_t, 0o666));
+        if (created >= 0) {
+            // Readable and lockable by every user, whoever created it (umask applies at
+            // create), so a lock file made under sudo never shuts the user out.
+            _ = fchmod(created, 0o666);
+            break created;
+        }
+        switch (libc.errno()) {
+            .EXIST => {},
+            .ACCES, .PERM => return error.Permission,
+            else => return error.Io,
+        }
+        const existing = std.c.open(path, .{ .ACCMODE = .RDWR, .CLOEXEC = true, .NOFOLLOW = true });
+        if (existing >= 0) break existing;
+        switch (libc.errno()) {
+            .NOENT => if (tries == 0) continue else return error.Io,
+            .ACCES, .PERM => return error.Permission,
+            else => return error.Io,
+        }
+    };
+    errdefer _ = std.c.close(fd);
+    const info = fileInfo(fd) orelse return error.Io;
+    if (info.mode & S_IFMT != S_IFREG or info.nlink != 1) return error.Io;
+    return fd;
+}
+
+/// fstat's mode and link count. Zig's std has no fstat on Linux libc, so statx there.
+fn fileInfo(fd: c_int) ?FileInfo {
+    if (is_darwin) {
+        var st: std.c.Stat = undefined;
+        if (std.c.fstat(fd, &st) != 0) return null;
+        return .{ .mode = st.mode, .nlink = st.nlink };
+    } else {
+        var stx: std.os.linux.Statx = undefined;
+        if (std.c.statx(fd, "", std.os.linux.AT.EMPTY_PATH, .{ .TYPE = true, .MODE = true, .NLINK = true }, &stx) != 0) return null;
+        return .{ .mode = stx.mode, .nlink = stx.nlink };
+    }
+}
 
 /// <dir>/kline-<name>.lock, where name is the device's basename without macOS's "cu." or
 /// "tty." prefix, so /dev/cu.X and /dev/tty.X (the same device) share one lock.
@@ -652,6 +698,71 @@ test "the default lock does not depend on the environment" { // review finding 3
     _ = setenv("XDG_RUNTIME_DIR", other.path, 1);
     defer _ = unsetenv("XDG_RUNTIME_DIR");
     try std.testing.expectError(error.Locked, Port.open(pty.slave_path, .{ .require_ftdi = false }));
+}
+
+const hardLink = struct {
+    extern "c" fn link(existing: [*:0]const u8, new: [*:0]const u8) c_int;
+}.link;
+
+/// Test helper: the lock path Port.open derives for device, resolved as it resolves it.
+fn resolvedLockPath(buf: []u8, dir: []const u8, device: [:0]const u8) ![:0]const u8 {
+    var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const real = std.c.realpath(device, &real_buf) orelse return error.NoRealPath;
+    return lockPath(buf, dir, std.mem.span(real));
+}
+
+/// Test helper: the permission bits of the file at path.
+fn modeOf(path: [:0]const u8) !u32 {
+    const fd = std.c.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    if (fd < 0) return error.OpenFailed;
+    defer _ = std.c.close(fd);
+    const info = fileInfo(fd) orelse return error.StatFailed;
+    return info.mode & 0o777;
+}
+
+test "a lock path that is a hard link to another file is refused, and that file is left alone" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    var pty = try Pty.open();
+    defer pty.close();
+    var victim_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const victim = try std.fmt.bufPrintZ(&victim_buf, "{s}/victim", .{dir.path});
+    const vfd = std.c.open(victim, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+    try std.testing.expect(vfd >= 0);
+    try std.testing.expectEqual(@as(c_int, 0), fchmod(vfd, 0o600));
+    _ = std.c.close(vfd);
+    var lock_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const lp = try resolvedLockPath(&lock_buf, dir.path, pty.slave_path);
+    try std.testing.expectEqual(@as(c_int, 0), hardLink(victim, lp));
+    try std.testing.expectError(error.Io, Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path }));
+    try std.testing.expectEqual(@as(u32, 0o600), try modeOf(victim));
+}
+
+test "an existing lock file keeps its mode" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const lp = try resolvedLockPath(&lock_buf, dir.path, pty.slave_path);
+    const fd = std.c.open(lp, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+    try std.testing.expect(fd >= 0);
+    try std.testing.expectEqual(@as(c_int, 0), fchmod(fd, 0o600));
+    _ = std.c.close(fd);
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path });
+    p.close();
+    try std.testing.expectEqual(@as(u32, 0o600), try modeOf(lp));
+}
+
+test "a lock file the port creates is readable and lockable by everyone" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    var pty = try Pty.open();
+    defer pty.close();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path });
+    p.close();
+    var lock_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expectEqual(@as(u32, 0o666), try modeOf(try resolvedLockPath(&lock_buf, dir.path, pty.slave_path)));
 }
 
 test "a symlink to the device takes the same lock" { // review finding 4

@@ -82,6 +82,12 @@ lock. It is an `flock`, released by the kernel when its holder exits, so a lock 
 crashed run never blocks the next open. Root bypasses the device's own exclusive-access flag
 (`TIOCEXCL`) on both macOS and Linux; the lock file still applies.
 
+`/tmp` is shared, so what is already at the lock path is not trusted. The lock file is created
+exclusively, and only a file the open created is made readable and lockable by everyone (0666);
+an existing one is opened as it is and its mode never changed. A symlink at the path, or
+anything but a regular file with exactly one link (a hard link to someone else's file), is
+`Io`. Closing the port releases a held break before it lets the device go.
+
 ## C ABI (`include/kline.h`)
 
 One handle per open cable, or per replayed recording. Every call returns a reason
@@ -107,7 +113,8 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
   sees whole telegrams.
 - **Cancel.** `kline_cancel(k, 1)` makes a blocked send or receive return `KLINE_CANCELLED`
-  within about 10 ms; `kline_cancel(k, 0)` clears it.
+  within about 10 ms, also while a paced send waits out a long inter-byte time;
+  `kline_cancel(k, 0)` clears it.
 - **Latency.** `kline_open` sets the FTDI latency timer to 1 ms; `kline_open_ex` takes 1 or
   16 (anything else is `KLINE_UNSUPPORTED` before anything opens), for M2's echo measurement.
   `kline_latency` returns what the open applied (`"1ms"`, `"16ms"`, or `"unsupported"` when

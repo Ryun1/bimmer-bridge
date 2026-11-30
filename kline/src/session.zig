@@ -306,10 +306,14 @@ pub const Session = struct {
         const step_ns = byte_ns + @as(u64, self.interbyte_ms) * std.time.ns_per_ms;
         const start = libc.monotonicNs();
         for (bytes, 0..) |b, i| {
-            if (self.cancelled.load(.acquire)) return .cancelled;
             const due = start + step_ns * i;
-            const now = libc.monotonicNs();
-            if (due > now) libc.sleepNs(due - now);
+            // Waits in slices of at most 10 ms, so a cancel ends a long inter-byte time promptly.
+            while (true) {
+                if (self.cancelled.load(.acquire)) return .cancelled;
+                const now = libc.monotonicNs();
+                if (now >= due) break;
+                libc.sleepNs(@min(due - now, 10 * std.time.ns_per_ms));
+            }
             p.write(&.{b}) catch |e| return reasonOf(e);
         }
         return .ok;
@@ -612,6 +616,28 @@ test "cancel interrupts a blocked receive" {
     // Cleared by the caller; then the port works again.
     s.cancel(false);
     try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
+}
+
+test "cancel interrupts a paced send during a long inter-byte time" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setInterByte(5000));
+    const t = try std.Thread.spawn(.{}, cancelAfter, .{ s, 50 });
+    const t0 = libc.monotonicNs();
+    const r = s.send(&ident);
+    const elapsed = libc.monotonicNs() - t0;
+    t.join();
+    try testing.expectEqual(Reason.cancelled, r);
+    try testing.expect(elapsed < 500 * std.time.ns_per_ms);
+    // The first byte goes at once; the cancel lands while waiting for the second.
+    var buf: [16]u8 = undefined;
+    try testing.expect(readMaster(pty.master, &buf, 50) <= 1);
+    s.cancel(false);
 }
 
 test "recorder writes every event" {
