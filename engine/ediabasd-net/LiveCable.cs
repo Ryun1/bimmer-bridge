@@ -14,6 +14,10 @@ public interface ILiveCable : IDisposable
     /// What libkline's gate refused first; null until the cable latches.
     KlineRefusal? Refusal { get; }
 
+    /// Called once, at the first refusal, on the thread that met it (the job's worker or
+    /// EdiabasLib's comm thread). An exception from it is swallowed; the cable stays latched.
+    Action<KlineRefusal?>? OnRefused { get; set; }
+
     /// Makes a send or receive blocked on the cable return now.
     void Cancel();
 }
@@ -37,6 +41,12 @@ public sealed class LiveCable : ILiveCable
     public KlineReason Reason => _iface.Transport.LastReason;
 
     public KlineRefusal? Refusal => _iface.Transport.Refusal;
+
+    public Action<KlineRefusal?>? OnRefused
+    {
+        get => _iface.Transport.OnRefused;
+        set => _iface.Transport.OnRefused = value;
+    }
 
     public void Cancel() => _iface.Transport.Cancel();
 

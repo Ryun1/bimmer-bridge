@@ -12,6 +12,9 @@ public sealed class FakeInterface : EdInterfaceBase
     public ManualResetEventSlim Cancelled { get; } = new(false);
     public bool BlockOnTransmit { get; set; }
 
+    /// Runs on the job's worker thread as TransmitData starts, before it blocks.
+    public Action? Transmitting { get; set; }
+
     /// Runs when the interface is disposed (its EdiabasNet closing, after the SGBD's ENDE).
     public Action? Disposing { get; set; }
 
@@ -36,6 +39,7 @@ public sealed class FakeInterface : EdInterfaceBase
     public override bool TransmitData(byte[] sendData, out byte[] receiveData)
     {
         receiveData = Array.Empty<byte>();
+        Transmitting?.Invoke();
         if (BlockOnTransmit) Cancelled.Wait(TimeSpan.FromSeconds(30));
         Ediabas.SetError(EdiabasNet.ErrorCodes.EDIABAS_IFH_0003);
         return false;
@@ -73,8 +77,17 @@ public sealed class FakeCable : ILiveCable
     public EdInterfaceBase Interface { get; }
     public KlineReason Reason { get; set; }
     public KlineRefusal? Refusal { get; set; }
+    public Action<KlineRefusal?>? OnRefused { get; set; }
     public int CancelCount { get; private set; }
     public bool Disposed { get; private set; }
+
+    /// What KlineTransport does at its first refusal: latch, then call OnRefused.
+    public void Refuse(KlineRefusal? refusal)
+    {
+        Reason = KlineReason.GateRefused;
+        Refusal = refusal;
+        OnRefused?.Invoke(refusal);
+    }
 
     public void Cancel()
     {

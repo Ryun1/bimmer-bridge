@@ -407,6 +407,55 @@ public sealed class NativeEdiabasApiTests : IDisposable
         Wait(api, 2000);
     }
 
+    [Fact]
+    public void ARefusal_SetsTheLatch_WhileTheJobIsStillRunning()
+    {
+        // A kill before the job ends (the Mac's 75 s drop) must still leave the latch.
+        var latch = new MemoryLatch();
+        var cables = new CableFactory(() =>
+        {
+            var iface = new FakeInterface { BlockOnTransmit = true };
+            var cable = new FakeCable(iface);
+            iface.Transmitting = () => cable.Refuse(ClearFaultsRefused);
+            return cable;
+        });
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST2", "TEST_IFACE_FLAGS", "", "");
+        var until = Environment.TickCount64 + 5000;
+        while (latch.Current == null && Environment.TickCount64 < until) Thread.Sleep(5);
+        Assert.Equal(ApiState.Busy, api.State());
+        Assert.Equal(("CMD_TEST2", "TEST_IFACE_FLAGS", "send", "service"), (latch.Current?.Ecu, latch.Current?.Job, latch.Current?.What, latch.Current?.Reason));
+        Assert.Equal("83 12 F1 14 FF FF 98", latch.Current?.Frame);
+        api.Break();
+        Assert.Equal(ApiState.Error, Wait(api, 2000));
+        Assert.Equal(NativeErrorCodes.GateRefused, api.ErrorCode());
+    }
+
+    [Fact]
+    public void ARefusalDuringEnde_SetsTheLatch_BeforeTheInstanceHasClosed()
+    {
+        var latch = new MemoryLatch();
+        LatchInfo? whileClosing = null;
+        var cables = new CableFactory(() =>
+        {
+            var iface = new FakeInterface();
+            var cable = new FakeCable(iface);
+            iface.Disposing = () =>
+            {
+                cable.Refuse(ClearFaultsRefused);
+                whileClosing = latch.Current;
+            };
+            return cable;
+        });
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.End();
+        Assert.Equal(("CMD_TEST1", "ENDE"), (whileClosing?.Ecu, whileClosing?.Job));
+    }
+
     // ---- another process has the cable open ----
 
     const string ScreenHolds = "screen (pid 4242) has the cable open; close it first.";

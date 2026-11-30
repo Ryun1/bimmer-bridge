@@ -27,6 +27,7 @@ namespace EdiabasLib.Native
         KlineReason _first = KlineReason.Ok;
         volatile bool _latched;
         volatile KlineRefusal _refusal;
+        int _notified;
         static volatile string _lastOpenPath;
 
         KlineTransport(string path, string recordDir, string replayPath, int latencyMs)
@@ -65,6 +66,11 @@ namespace EdiabasLib.Native
         /// port closes.
         public KlineRefusal Refusal => _refusal;
 
+        /// Called once, the first time the gate refuses, with what it refused (null if libkline
+        /// could not say), on whichever thread met the refusal: the job's worker or EdiabasLib's
+        /// comm thread. An exception from it is swallowed; the transport stays latched.
+        public Action<KlineRefusal> OnRefused { get; set; }
+
         /// Makes a blocked send or receive return now. EdiabasNet clears it through
         /// TransmitCancel(false) when the next job starts.
         public void Cancel()
@@ -100,6 +106,17 @@ namespace EdiabasLib.Native
             {
                 _latched = true;
                 if (_refusal == null) _refusal = ReadRefusal();
+                if (Interlocked.Exchange(ref _notified, 1) == 0)
+                {
+                    try
+                    {
+                        OnRefused?.Invoke(_refusal);
+                    }
+                    catch (Exception)
+                    {
+                        // The latch above holds whatever the callback did.
+                    }
+                }
             }
             if (reason != KlineReason.Timeout && _first == KlineReason.Ok) _first = reason;
             return false;

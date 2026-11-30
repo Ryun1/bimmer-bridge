@@ -701,8 +701,9 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
       : `${shellQuote(config.ediabasdPath)} unlatch`;
     const mcp = buildServer({ ...common, ediabas: engine, nativeHealth: () => engine.health(), unlatchCommand });
-    // The child would otherwise outlive the server and hold the cable until its own timeout; its
-    // latch file survives the kill.
+    // The child would otherwise outlive the server and hold the cable until its own timeout. A
+    // refusal is written to its latch file when the gate refuses, so the file survives the kill;
+    // if that write failed, the latch lived only in the killed process.
     const before = mcp.server.onclose;
     mcp.server.onclose = () => {
       // A throwing earlier callback must not leave the engine running.

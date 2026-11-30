@@ -25,7 +25,9 @@ public enum RequestMode
 /// One job at a time, on its own worker thread; <see cref="EdiabasFactory.Activate"/> binds
 /// EdiabasNet's static register table to the instance about to run.
 /// libkline's reasons replace EDIABAS's error codes with <see cref="NativeErrorCodes"/>.
-/// A frame-gate refusal sets the refusal latch; while it is set no live instance is created.
+/// A frame-gate refusal sets the refusal latch at the moment the cable meets it (and again,
+/// as a backstop, after the job, after ENDE and at a stuck exit; the first one is kept); while
+/// it is set no live instance is created.
 /// Before a request creates its live instance, cableBusy says whether another of this user's
 /// processes has the cable open (or that it could not be checked); then the job fails and
 /// nothing is opened.
@@ -45,9 +47,10 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     EdiabasNet? _live;
     ILiveCable? _cable;
 
-    // The request's ECU and job that last used the live instance, for the latch.
-    string? _liveEcu;
-    string? _liveJob;
+    // The request's ECU and job that last used the live instance (ENDE while it closes), for
+    // the latch. Read by the cable's refusal callback on the worker or comm thread.
+    volatile string? _liveEcu;
+    volatile string? _liveJob;
 
     // Per request: the variant each group's offline jobs (the screen) ran on, so that a live
     // job on that group never runs on another. Cleared by Init.
@@ -142,6 +145,11 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     {
         try
         {
+            if (_live != null)
+            {
+                _liveJob = "ENDE";
+            }
+
             _live?.Dispose();
         }
         finally
@@ -204,6 +212,8 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         if (_live == null)
         {
             _cable = _liveCable();
+            // Latch at the refusal itself, so a kill before the job ends still leaves the file.
+            _cable.OnRefused = r => _latch.Set(LatchInfo.From(r, _liveEcu, _liveJob));
             _live = EdiabasFactory.Create(_ecuPath, _cable.Interface, noInitForVJobs: false);
             _live.AbortJobFunc = () => _abort;
             if (_traceDir != null)

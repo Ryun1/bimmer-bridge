@@ -193,6 +193,43 @@ public class KlineInterfaceTests : IDisposable
     }
 
     [Fact]
+    public void OnRefused_IsCalledOnce_AtTheFirstRefusal_WithItsDetails()
+    {
+        var (ed, iface) = Create(KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse)));
+        using (ed)
+        {
+            var seen = new List<KlineRefusal>();
+            iface.Transport.OnRefused = r => seen.Add(r);
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.Empty(seen);
+            Assert.False(Transmit(iface, ClearFaults, out _));
+            Assert.Equal([new KlineRefusal("send", "service", 0x010Fu, "83 12 F1 14 FF FF 98", 7)], seen);
+            // Later refusals (another send, a line signal) do not call it again.
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.False(iface.InterfaceSetDtrFunc(true));
+            Assert.Single(seen);
+        }
+    }
+
+    [Fact]
+    public void OnRefused_ThatThrows_LeavesTheTransportLatched()
+    {
+        var (ed, iface) = Create(KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse)));
+        using (ed)
+        {
+            iface.Transport.OnRefused = _ => throw new IOException("the latch file could not be written");
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.False(Transmit(iface, ClearFaults, out _));
+            Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
+            Assert.Equal("send", iface.Transport.Refusal.What);
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
+        }
+    }
+
+    [Fact]
     public void Ds2Concept_IsRefusedWhenSet_AndNothingIsSent()
     {
         // The recording expects nothing: a send or a line change would be a replay mismatch.
