@@ -200,6 +200,22 @@ export fn kline_version() [*:0]const u8 {
     return "0.1.0";
 }
 
+/// The telegram rule version the frame gate enforces.
+export fn kline_rule_version() u32 {
+    return kline.gate.rule_version;
+}
+
+const list_hash_z: [kline.gate.list_sha256_12.len:0]u8 = blk: {
+    var z: [kline.gate.list_sha256_12.len:0]u8 = undefined;
+    @memcpy(z[0..], kline.gate.list_sha256_12);
+    break :blk z;
+};
+
+/// The first 12 hex digits of the SHA-256 of the policy/telegrams.json built in.
+export fn kline_list_sha256_12() [*:0]const u8 {
+    return &list_hash_z;
+}
+
 test "replay round trip through the C ABI" {
     var tmp = try kline.testing.TmpDir.create();
     defer tmp.cleanup();
@@ -302,6 +318,14 @@ test "bad parity value is unsupported" {
 test "kline_cable_state of a missing path is absent, of null is io" {
     try std.testing.expectEqual(@as(c_int, 0), kline_cable_state("/dev/does-not-exist"));
     try std.testing.expectEqual(@as(c_int, 4), kline_cable_state(null));
+}
+
+test "the C ABI reports the built-in rule version and the allow-list's hash" {
+    try std.testing.expectEqual(@as(u32, 2), kline_rule_version());
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(@embedFile("telegrams_json"), &digest, .{});
+    const want = std.fmt.bytesToHex(digest, .lower);
+    try std.testing.expectEqualStrings(want[0..12], std.mem.span(kline_list_sha256_12()));
 }
 
 test "version" {

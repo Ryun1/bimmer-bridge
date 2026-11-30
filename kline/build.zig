@@ -63,8 +63,11 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(&run_exe_tests.step);
+    capi_mod.addAnonymousImport("telegrams_json", .{ .root_source_file = b.path("../policy/telegrams.json") });
     const capi_tests = b.addTest(.{ .root_module = capi_mod });
     test_step.dependOn(&b.addRunArtifact(capi_tests).step);
+    // No libkline is installed whose tests (and so its telegram cases) fail.
+    b.getInstallStep().dependOn(test_step);
 
     // Compiles (does not run) the tests for Linux. The constant tests check every hand-declared
     // value at compile time against the kernel headers Zig ships, so this verifies the Linux

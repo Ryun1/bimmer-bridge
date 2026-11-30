@@ -82,6 +82,10 @@ typedef enum {
 } kline_cable_state_t;
 int  kline_cable_state(const char *path);
 const char *kline_version(void);
+/* The telegram rule version the frame gate enforces (2). */
+uint32_t kline_rule_version(void);
+/* The first 12 lower-case hex digits of the SHA-256 of the policy/telegrams.json built in. */
+const char *kline_list_sha256_12(void);
 
 #ifdef __cplusplus
 }

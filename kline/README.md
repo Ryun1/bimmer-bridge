@@ -17,7 +17,7 @@ cd kline
 zig build test          # unit tests (pty-based; nothing touches a real device)
 zig build check-linux   # from a Mac: type-check the Linux tests, verifying every
                         # hand-declared Linux constant against the kernel headers
-zig build               # zig-out/bin/kline, zig-out/lib/libkline.a and libkline.dylib (.so on Linux)
+zig build               # runs the tests first, installs only if they pass: zig-out/bin/kline, zig-out/lib/libkline.a and libkline.dylib (.so on Linux)
 ```
 
 ## Commands

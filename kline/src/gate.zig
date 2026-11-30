@@ -11,6 +11,10 @@ const telegram = @import("telegram_policy");
 
 pub const Refusal = telegram.rule.Refusal;
 
+/// The telegram rule version and the start of the SHA-256 of the allow-list this library was built with.
+pub const rule_version: u32 = telegram.version;
+pub const list_sha256_12 = telegram.sha256_12;
+
 /// Null when the frame may be sent under the declared concept. The concept is the SGBD's
 /// CommParameter[0]; concepts are 16-bit, so a larger value is an unknown concept.
 pub fn check(concept: ?u32, frame: []const u8) ?Refusal {
