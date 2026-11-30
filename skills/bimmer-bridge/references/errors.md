@@ -46,9 +46,10 @@ never look for another tool, job or route (and never computer use on the VM wind
   command). Earlier jobs in the same request may already have run. Say so and stop; do not look
   for another job, ECU or tool. In `ediabas_vehicle_status` it shows against one voltage source
   only; the other readings are good.
-- **`[frame_refused]` saying "The bridge stopped using the cable at ..."**: the bridge was already
-  latched before this call. Do not retry; tell the user, and that only they can clear it with the
-  command the message names. Never run it or suggest a way round it.
+- **`[frame_refused]` when the bridge was already latched** (the message starts "The bridge
+  stopped using the cable"): an earlier refusal latched it, and this call was refused for that.
+  Do not retry; tell the user that only they can clear it, with the exact command
+  `bridge_health` shows. Never run it or suggest a way round it.
 - **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
   screened (the message names the group and both variants), so the job was not run. Run the same
   call once more; if it comes back again, tell the user rather than looping.

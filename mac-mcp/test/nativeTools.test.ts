@@ -110,9 +110,11 @@ describe("tool set by backend", () => {
   it("the native instructions say a WARNING in bridge_health means no read", async () => {
     const { instructions } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     expect(instructions).toContain(
-      "Call bridge_health first and read it before any other tool. Any WARNING line in it means no read until the user has dealt with it. " +
+      "Call bridge_health first and on its own; read its answer before any other tool: it says whether the engine runs and whether the cable is on this Mac and free. " +
+        "Any WARNING line in it means no read until the user has dealt with it. " +
         "[frame_refused] ends the session: the bridge is latched until the user clears it.",
     );
+    expect(instructions?.match(/Call bridge_health first/g)).toHaveLength(1);
     // What was there stays.
     expect(instructions).toContain("Never retry a refusal ([job_not_allowed], [job_needs_review], [frame_refused])");
   });
@@ -387,16 +389,53 @@ describe("what the model is told on native", () => {
     const said =
       'The bridge stopped using the cable at 2026-12-01T10:00:00Z: the frame gate refused a send during NVE_65 STATUS_X. Every job is refused until the owner runs "ediabasd unlatch" in a terminal.';
     const details = { what: "send", reason: "service", concept: null, frame: null, latched: true };
-    expect(await jobError("frame_refused", said, details)).toBe(`[frame_refused] ${said} Do not retry. Tell the user; only they can clear it.`);
+    expect(await jobError("frame_refused", said, details)).toBe(
+      `[frame_refused] ${said} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command.`,
+    );
     // The engine's text is cleaned and cut like any other.
     const t = await jobError("frame_refused", `bad\u0007\ntext ${"z".repeat(5000)}`, details);
-    expect(t).toMatch(/^\[frame_refused\] bad text z+… Do not retry\. Tell the user; only they can clear it\.$/);
+    expect(t).toMatch(/^\[frame_refused\] bad text z+… Do not retry\. Tell the user; only they can clear it\. bridge_health shows the exact command\.$/);
     expect(t.length).toBeLessThan(700);
   });
 
   it("variant_changed says to run the same call once more", async () => {
     const said = "The group D_MOTOR is now variant N62_TUE2, not N62_TUE; the job was not run. Run the same call once more.";
     expect(await jobError("variant_changed", said, { group: "D_MOTOR" })).toBe(`[variant_changed] ${said} This is not a refusal: run the same call once more.`);
+  });
+
+  // The engine sends variant_changed per item (error number 9008), not as a whole-request failure.
+  const LONG_VARIANT =
+    `The group D_MOTOR is now variant N62_TUE2, not N62_TUE ${"(detail) ".repeat(80)}; the job was not run. Run the same call once more.`;
+  const variantItem = { ok: false, result: null, error: { code: "variant_changed", message: LONG_VARIANT, details: { errorCode: 9008 } } };
+  const VARIANT_END = "This is not a refusal: run the same call once more.";
+
+  it("a variant_changed item in ediabas_jobs gets the whole sentence, and the other items still show", async () => {
+    const backend = new StubBackend();
+    backend.answer = (items) => ({
+      items: items.map((i) => (i.ecu === "D_MOTOR" ? variantItem : { ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 12.4 }]) as JobResult })),
+    });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "D_MOTOR", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }] });
+    const line = r.text.split("\n").find((l) => l.includes("[variant_changed]"))!;
+    expect(line).toBeDefined();
+    expect(line).toContain("The group D_MOTOR is now variant N62_TUE2");
+    expect(line.endsWith(`… ${VARIANT_END}`)).toBe(true);
+    expect(r.text).toMatch(/NVE_65 IDENT[\s\S]*STAT_WERT/);
+    expect(r.text).toMatch(/CAS IDENT[\s\S]*STAT_WERT/);
+  });
+
+  it("a variant_changed item in ediabas_read_faults gets the whole sentence, and the other ECUs still show", async () => {
+    const backend = new StubBackend();
+    backend.answer = (items) => ({
+      items: items.map((i) => (i.ecu === "D_MOTOR" ? variantItem : { ok: true, result: jobResult(i.ecu, i.job, []) as JobResult })),
+    });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_read_faults", { ecus: ["NVE_65", "D_MOTOR"] });
+    const line = r.text.split("\n").find((l) => l.includes("[variant_changed]"))!;
+    expect(line).toBeDefined();
+    expect(line.endsWith(`… ${VARIANT_END}`)).toBe(true);
+    expect(r.text).toContain("NVE_65");
+    expect(backend.batches.flat().map((i) => i.ecu)).toEqual(expect.arrayContaining(["NVE_65", "D_MOTOR"]));
   });
 
   it("telegram_check_unavailable on native says to rebuild ediabasd", async () => {

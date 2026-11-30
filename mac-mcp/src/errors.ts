@@ -173,7 +173,7 @@ function describeEngineError(code: string, message: string | undefined, details:
     case "frame_refused":
       // latched: the bridge was latched before this call, and the engine's message says since when and how to clear it.
       if (detailsObject(details)?.latched === true) {
-        return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it.`;
+        return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command.`;
       }
       return (
         "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
@@ -435,6 +435,10 @@ export function describeAgentError(code: string, message: string | undefined, de
   // The telegram check's own account (what was refused, when) is longer than most.
   const longSaid = message ? ` The agent said: "${cleanText(message, 500)}".` : "";
   switch (code) {
+    // Only the native engine sends this, per item in a batch too (error number 9008, outside the
+    // range above): the same text as for a whole request, the fixed sentence never cut.
+    case "variant_changed":
+      return describeEngineError(code, message, details);
     case "job_not_allowed": {
       const rule = detailString(details, "rule");
       return (

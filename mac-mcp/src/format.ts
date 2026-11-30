@@ -259,10 +259,10 @@ export function formatHealth(
   return lines.join("\n");
 }
 
-/** The cable's line in bridge_health, with what to do when it is not free. */
 /** Each engine field printed before the gate and latch warnings is cut to this, so they always fit. */
 const ENGINE_FIELD_MAX = 200;
 
+/** The cable's line in bridge_health, with what to do when it is not free. */
 function cableLine(c: NativeHealth["cable"]): string {
   const field = (x: string) => truncate(clean(x), ENGINE_FIELD_MAX);
   const port = c.port ? field(c.port) : null;
