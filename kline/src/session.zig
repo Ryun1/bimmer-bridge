@@ -514,6 +514,10 @@ test "a refused send records the frame, and line settings are refused after it" 
     try testing.expect(r.what == .send and r.reason == .service and r.frame_len == clear_faults.len);
     try testing.expectEqualSlices(u8, &clear_faults, r.frame[0..r.frame_len]);
     try testing.expectEqual(Reason.gate_refused, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+    // An allowed frame, under the accepted concept still declared, is refused by the latch alone.
+    try testing.expectEqual(Reason.gate_refused, s.send(&ident));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqual(@as(usize, 0), readMaster(pty.master, &buf, 50));
 }
 
 test "clearing the concept after a latch does not clear the latch" {
