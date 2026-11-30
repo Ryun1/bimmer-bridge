@@ -171,7 +171,7 @@ those labels; the bridge does not say so.
   Both are on the DME's own scale (about 4,800 mi above the dash, above).
 - Current mileage per module: `KOMB60` `STATUS_GWSZ_ANZEIGE` (`21 0B`, `21 17`; dash scale),
   `N62_TUE` `PM_INFO_1` `STAT_KM_STAND_AKTUELL` (x10 km, DME scale), `CAS` `STATUS_FZG_ZUSTAND`
-  `MILE_KM` (`22 10 15`). `KGM_60` has none.
+  `MILE_KM` (`22 10 15`; describe first, not run through the bridge). `KGM_60` has none.
 - `KOMB60` `STATUS_GWSZ_ANZEIGE` is a **candidate** for the dash mileage: never described through the
   bridge, so `ediabas_describe` it from the file first and add it to a batch only once it shows
   allowed (a refusal must not stop the day's batch). `STATUS_ABSOLUTER_GWSZ` sends `$23`, not what its

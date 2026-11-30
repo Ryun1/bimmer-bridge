@@ -103,8 +103,8 @@ must not stop the day's batch.
   it shows as new on most reads.
 - **`PM_INFO_2`'s day history did not shift between 29/11 and 30/11** (only "now" changed). Seen on
   this car; the cause is not known. Do not explain it.
-- **A sleep-cycle count needs 8 overlapping cycles.** After the fuse pull on 2026-11-29/30 the
-  record could repeat, and the view then says "N or more"; a different-length read is not
+- **A sleep-cycle count needs 8 overlapping cycles.** The
+  record can repeat (for example all 0); the view then says "N or more"; a different-length read is not
   compared. Report it as printed.
 - **The info memory read** (`KGM_60`, with details) prints a frequency and two timers per code, not
   necessarily a mileage. Location texts 9445 to 944C are known; 944D, 944E and 9450 print
@@ -119,10 +119,11 @@ must not stop the day's batch.
   limit. `KGM_60` info memory 9448 and 9449 (MPM AUS CTR_CBR, MPM AUS KLR) are the 30g-f switch-off
   records, 9445 and 9446 the corresponding RES records (same notes). `KOMB60` `A559` shows
   "frequency: not counted" and keeps its old stamp (the KOMB does not count repeats), so its stamp
-  does not date the latest cut. The bridge reads no clock: "Rel. time" in the KGM tables is the
+  does not date the latest cut (same notes). The bridge reads no clock: "Rel. time" in the KGM tables is the
   instrument cluster's seconds counter, and the SGBD does not say what it counts from.
-- **The fuse-pull pattern seen on this car (2026-11-29/30, F36 = PGS out):** `PM_INFO_1`'s newest
-  sleep cycles read 0, `2DED` did not come back, PGS no longer appears among block 3's wakers, and
+- **The fuse-pull pattern.** Per the owner's 2026-11-30 session notes (read through the bridge on
+  29/11 and 30/11; the raw reads are not in this repo), with F36 = PGS out: `PM_INFO_1`'s newest
+  sleep cycles read 0, `2DED` (the DME's quiescent-current fault, CDKPMRUHV; see the cookbook) did not come back, PGS no longer appears among block 3's wakers, and
   `PGS_65_2` answers `IFH-0009` (expected).
 
 ## After
