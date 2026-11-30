@@ -116,9 +116,13 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   holds it), not FTDI or I/O error from the USB identity and a try-lock of the lock file,
   released at once. It never opens the tty and never creates the lock file.
 - **Cable holders.** `kline_cable_holders(path, pids, cap)` lists the other processes that
-  have the device open (`proc_listpidspath` on macOS, `/proc/<pid>/fd` on Linux, where another
-  user's processes cannot be seen), so the engine can refuse a cable something else is holding.
-  It returns the whole count, writes the first `cap` pids, and opens nothing.
+  have the device open (`proc_listpidspath` on macOS, `/proc/<pid>/fd` on Linux), so the engine
+  can refuse a cable something else is holding. It returns the whole count, writes the first
+  `cap` pids, and opens nothing. On macOS a serial device has two nodes, `/dev/cu.X` and
+  `/dev/tty.X`; the holders of both are listed, each pid once. On both systems only processes
+  the caller may inspect are seen (its own user's, unless it is root), so an empty list means
+  none of this user's other processes, not nobody; the lock file and the exclusive open remain
+  the guard against the rest.
 - **Recorder.** With a record directory, every line setting, modem-line and break edge,
   concept, byte sent or received, purge and refusal goes to a JSON-lines file
   (`src/recording.zig` lists the events). Recordings can hold a VIN and other identifiers;

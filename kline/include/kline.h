@@ -82,9 +82,12 @@ typedef enum {
 } kline_cable_state_t;
 int  kline_cable_state(const char *path);
 /* The pids, other than the caller's, that have the device at path open (path resolved as
- * realpath does). The first cap are written to pids; the result is the whole count, which may
- * exceed cap, or -1 on an error (a NULL path, or a NULL pids with cap > 0). A missing path is
- * 0. Opens nothing. */
+ * realpath does; on macOS the holders of its cu./tty. sibling node too). The first cap are
+ * written to pids; the result is the whole count, which may exceed cap, or -1 on an error (a
+ * NULL path, or a NULL pids with cap > 0). A missing path is 0. Opens nothing.
+ * Only processes the caller may inspect are listed (its own user's, unless it is root), on
+ * macOS and Linux: 0 means none of this user's other processes, not nobody. The lock file and
+ * the exclusive open remain the guard against the rest. */
 int  kline_cable_holders(const char *path, int32_t *pids, size_t cap);
 const char *kline_version(void);
 /* The telegram rule version the frame gate enforces (2). */
