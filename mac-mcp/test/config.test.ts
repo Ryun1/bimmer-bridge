@@ -47,6 +47,13 @@ describe("loadConfig", () => {
     expect(config.historyPath).toBe("/Users/test/x/last-reads.json");
   });
 
+  it("stores no previous reads for an agent URL from EDIABAS_AGENT_URL (dev/replay), unless EDIABAS_HISTORY_FILE is set", () => {
+    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" }, "/Users/test").config.historyPath).toBeUndefined();
+    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_HISTORY_FILE: "/tmp/x.json" }, "/Users/test").config.historyPath).toBe("/tmp/x.json");
+    // Production (discovery, no EDIABAS_AGENT_URL) keeps the default store.
+    expect(loadConfig({ EDIABAS_AGENT_URL: "  " }, "/Users/test").config.historyPath).toBe("/Users/test/Library/Application Support/ediabas-bridge/last-reads.json");
+  });
+
   it("treats empty strings as unset", () => {
     const { config } = loadConfig(
       { EDIABAS_AGENT_URL: "", EDIABAS_AGENT_TOKEN: "   ", EDIABAS_VM_NAME: "" },

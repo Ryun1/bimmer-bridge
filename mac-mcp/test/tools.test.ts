@@ -1158,12 +1158,24 @@ describe("timeoutSeconds and namesOnly", () => {
 });
 
 describe("the previous-read store", () => {
-  const historyFile = () => join(dir, "Library", "Application Support", "ediabas-bridge", "last-reads.json");
+  const defaultFile = () => join(dir, "Library", "Application Support", "ediabas-bridge", "last-reads.json");
+  const historyFile = () => join(dir, "history", "last-reads.json");
+  // connect() sets EDIABAS_AGENT_URL, which turns the store off unless EDIABAS_HISTORY_FILE is set.
+  const withFile = () => ({ EDIABAS_HISTORY_FILE: historyFile() });
   const KEY = "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1";
+
+  it("stores nothing with EDIABAS_AGENT_URL (a dev or replay server) and no EDIABAS_HISTORY_FILE", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ X: 1 }]) }));
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1" });
+    expect(r.isError).toBeFalsy();
+    await expect(readFile(defaultFile(), "utf8")).rejects.toThrow();
+    expect(r.text).not.toContain("Not compared");
+  });
 
   it("ediabas_job records a full read of a history job, keyed by the variant", async () => {
     override("POST /ediabas/job", () => ({ status: 200, body: jobResult("D_MOTOR", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ X: 1 }], { variant: "N62_TUE" }) }));
-    const { call } = await connect({ now: () => 1_000 });
+    const { call } = await connect({ now: () => 1_000, env: withFile() });
     const r = await call("ediabas_job", { ecu: "D_MOTOR", job: "STATUS_SYSTEMCHECK_PM_INFO_1" });
     expect(r.isError).toBeFalsy();
     const file = JSON.parse(await readFile(historyFile(), "utf8"));
@@ -1172,7 +1184,7 @@ describe("the previous-read store", () => {
 
   it("ediabas_job does not record a read trimmed with results", async () => {
     override("POST /ediabas/job", () => ({ status: 200, body: jobResult("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ X: 1 }]) }));
-    const { call } = await connect();
+    const { call } = await connect({ env: withFile() });
     await call("ediabas_job", { ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1", results: "X" });
     await expect(readFile(historyFile(), "utf8")).rejects.toThrow();
   });
