@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NOTICE_ENTRIES_MAX } from "../src/approvalWatch.js";
+import { KeepAwake } from "../src/keepAwake.js";
 import { createAppServer } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
 import { wrongService } from "../src/errors.js";
@@ -32,6 +33,7 @@ interface Setup {
   ediabasTimeoutMs?: number;
   now?: () => number;
   voltageSources?: { ecu: string; job: string }[];
+  keepAwake?: KeepAwake;
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -55,6 +57,7 @@ async function connect(s: Setup = {}) {
     fetch: s.fetch,
     ediabasTimeoutMs: s.ediabasTimeoutMs,
     now: s.now,
+    keepAwake: s.keepAwake,
   });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
@@ -640,6 +643,27 @@ describe("ediabas_describe text", () => {
     expect(d).toMatch(/needs the cable attached to the VM/);
     expect(d).toMatch(/tens of seconds/);
     expect(d).toMatch(/`filter` is ignored when `job` is given/);
+  });
+});
+
+describe("keep awake", () => {
+  const touches = () => {
+    const spawned: string[] = [];
+    return { spawned, keepAwake: new KeepAwake((cmd) => (spawned.push(cmd), { kill() {} }), () => {}) };
+  };
+
+  it("a read from a car ECU touches it", async () => {
+    const t = touches();
+    const { call } = await connect({ voltageSources: NVE_VOLTAGE, keepAwake: t.keepAwake });
+    await call("ediabas_vehicle_status");
+    expect(t.spawned.length).toBeGreaterThan(0);
+  });
+
+  it("reads from TMODE and UTILITY alone do not", async () => {
+    const t = touches();
+    const { call } = await connect({ keepAwake: t.keepAwake });
+    await call("ediabas_vehicle_status");
+    expect(t.spawned).toEqual([]);
   });
 });
 

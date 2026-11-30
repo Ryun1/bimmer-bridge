@@ -25,9 +25,9 @@ export function defaultDeps(): AppDeps {
   // No keep-awake off macOS: there is no caffeinate to run.
   const keepAwake =
     process.platform === "darwin"
-      ? new KeepAwake((cmd, args) => {
+      ? new KeepAwake((cmd, args, onError) => {
           const child = spawn(cmd, args, { stdio: "ignore" });
-          child.on("error", () => {}); // a missing binary must not crash the server
+          child.on("error", onError); // a missing binary arrives here, not as a throw
           child.unref();
           return child;
         }, stderrLog)

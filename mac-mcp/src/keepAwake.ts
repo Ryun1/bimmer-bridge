@@ -5,7 +5,8 @@ export interface Killable {
   kill(): void;
 }
 
-export type SpawnFn = (cmd: string, args: string[]) => Killable;
+/** `onError` reports an error that arrives after spawn returned (a missing binary). */
+export type SpawnFn = (cmd: string, args: string[], onError: (e: Error) => void) => Killable;
 
 const CAFFEINATE = "/usr/bin/caffeinate";
 
@@ -27,13 +28,21 @@ export class KeepAwake {
   }
 
   touch(): void {
+    if (this.failed) return;
     this.stop();
     try {
-      this.child = this.spawn(CAFFEINATE, ["-i", "-t", String(Math.round(CAR_SESSION_GAP_MS / 1000))]);
+      this.child = this.spawn(CAFFEINATE, ["-i", "-t", String(Math.round(CAR_SESSION_GAP_MS / 1000))], (e) => this.fail(e));
     } catch (e) {
-      if (!this.failed) this.log(`warning: could not run caffeinate; the Mac may sleep during a car session (${e instanceof Error ? e.message : String(e)})`);
-      this.failed = true;
+      this.fail(e);
     }
+  }
+
+  /** Logs once; after a failure touch() does nothing. */
+  private fail(e: unknown): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.child = null;
+    this.log(`warning: could not run caffeinate; the Mac may sleep during a car session (${e instanceof Error ? e.message : String(e)})`);
   }
 
   stop(): void {

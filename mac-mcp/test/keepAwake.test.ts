@@ -4,7 +4,7 @@ import { KeepAwake } from "../src/keepAwake.js";
 function fake() {
   const spawned: { cmd: string; args: string[]; killed: number }[] = [];
   const logs: string[] = [];
-  const spawn = (cmd: string, args: string[]) => {
+  const spawn = (cmd: string, args: string[], _onError?: (e: Error) => void) => {
     const rec = { cmd, args, killed: 0 };
     spawned.push(rec);
     return { kill: () => void rec.killed++ };
@@ -45,5 +45,21 @@ describe("KeepAwake", () => {
     expect(() => { k.touch(); k.touch(); k.stop(); }).not.toThrow();
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain("ENOENT");
+  });
+});
+
+describe("KeepAwake async spawn error", () => {
+  it("logs once and later touches neither throw nor log nor spawn", () => {
+    const logs: string[] = [];
+    let onError: ((e: Error) => void) | undefined;
+    let spawns = 0;
+    const k = new KeepAwake((_c, _a, cb) => { spawns++; onError = cb; return { kill() {} }; }, (m) => void logs.push(m));
+    k.touch();
+    onError!(new Error("spawn ENOENT"));
+    onError!(new Error("again"));
+    expect(() => { k.touch(); k.touch(); k.stop(); }).not.toThrow();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("ENOENT");
+    expect(spawns).toBe(1);
   });
 });
