@@ -215,6 +215,13 @@ describe("fault detail texts", () => {
     expect(t).toMatch(/set 3 of 3:\n[^\n]*X=1/);
   });
 
+  it("a set with only telegram fields is not a set", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3, ...uw(204624) }, { JOB_STATUS: "OKAY", _TEL_ANTWORT: "AABB", _tel_auftrag: "CC" }]);
+    expect(t).not.toContain("set 1 of");
+    expect(t).not.toContain("of 2");
+    expect(t).toContain("     detail:\n       frequency: 3 | logged at");
+  });
+
   it("single-set detail keeps today's layout", () => {
     const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3, ...uw(204624) }, { JOB_STATUS: "OKAY" }]);
     expect(t).not.toContain("set 1 of 1");

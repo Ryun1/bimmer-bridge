@@ -77,7 +77,7 @@ function detailLines(outcome: BatchItem | { error: string }, ecu?: string): stri
   if (!first) return [`     detail: no fault set returned (${jobStatusText(outcome.result.jobStatus)})`];
   // The first fault set always prints; a later set prints when it carries
   // any field beyond its job status, so no field is dropped.
-  const envs = sets.slice(start).filter((set, i) => i === 0 || Object.keys(set).some((k) => k.toUpperCase() !== "JOB_STATUS"));
+  const envs = sets.slice(start).filter((set, i) => i === 0 || Object.keys(set).some((k) => k.toUpperCase() !== "JOB_STATUS" && !k.toUpperCase().startsWith("_TEL_")));
   if (envs.length <= 1) return ["     detail:", ...faultRow(first, 1, ecu).slice(1).map((l) => `  ${l}`)];
   const out = ["     detail:"];
   envs.forEach((set, i) => {
