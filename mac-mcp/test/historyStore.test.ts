@@ -1,6 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BatchItem, JobResult } from "../src/agentClient.js";
 import { runJobBatch } from "../src/faults.js";
@@ -72,6 +72,21 @@ describe("HistoryStore", () => {
     expect(store.baseline(KEY, 5)).toBeUndefined();
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0]![0]).toMatch(/last-read|bad\.json/);
+  });
+
+  it("a stored read whose sets are not all objects gives no baseline", () => {
+    const bad = (sets: unknown) => ({ at: "2026-11-29T10:00:00.000Z", session: 1, sets });
+    writeFileSync(path.replace("/sub/", "/"), JSON.stringify({ [KEY]: { current: bad([null, 3]) }, "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1": { current: bad([[1], { A: 1 }]) } }));
+    const store = new HistoryStore(path.replace("/sub/", "/"));
+    expect(store.baseline(KEY, 5)).toBeUndefined();
+    expect(store.baseline("N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1", 5)).toBeUndefined();
+  });
+
+  it("writes through a per-write temp file and leaves none behind", () => {
+    const store = new HistoryStore(path);
+    store.record(KEY, 1, [{ A: 1 }]);
+    store.record(KEY, 2, [{ A: 2 }]);
+    expect(readdirSync(dirname(path))).toEqual(["last-reads.json"]);
   });
 
   it("a failed write is logged, not thrown", () => {

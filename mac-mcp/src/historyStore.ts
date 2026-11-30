@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import type { JobResult } from "./agentClient.js";
 import type { ResultSet } from "./formatCommon.js";
@@ -52,7 +53,12 @@ export function historyKey(r: JobResult, requestedEcu: string): string | null {
 function isEntry(v: unknown): v is Entry {
   if (typeof v !== "object" || v === null) return false;
   const e = v as Record<string, unknown>;
-  return typeof e.at === "string" && typeof e.session === "number" && Array.isArray(e.sets);
+  return (
+    typeof e.at === "string" &&
+    typeof e.session === "number" &&
+    Array.isArray(e.sets) &&
+    e.sets.every((s) => typeof s === "object" && s !== null && !Array.isArray(s))
+  );
 }
 
 export class HistoryStore {
@@ -87,7 +93,8 @@ export class HistoryStore {
     };
     try {
       mkdirSync(dirname(this.path), { recursive: true });
-      const tmp = `${this.path}.tmp`;
+      // Per write, so two server processes never rename each other's half-written file.
+      const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
       writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", "utf8");
       renameSync(tmp, this.path);
     } catch (e) {
