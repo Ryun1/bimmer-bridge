@@ -39,6 +39,8 @@ export interface Config {
   envToken: string | undefined;
   /** Absolute path of the Mac-side audit log. */
   auditLogPath: string;
+  /** Absolute path of the previous-read store (the last car read of each history job). */
+  historyPath: string;
   /** Keychain generic-password item. */
   keychainService: string;
   keychainAccount: string;
@@ -212,6 +214,11 @@ export function loadConfig(
     home,
   );
 
+  const historyPath = expandHome(
+    nonEmpty(env.EDIABAS_HISTORY_FILE) ?? join(home, "Library", "Application Support", "ediabas-bridge", "last-reads.json"),
+    home,
+  );
+
   const vmName = nonEmpty(env.EDIABAS_VM_NAME) ?? local.vmName ?? DEFAULTS.vmName;
 
   return {
@@ -223,6 +230,7 @@ export function loadConfig(
       utmConfigPath: utmConfigPath(home, vmName),
       envToken: nonEmpty(env.EDIABAS_AGENT_TOKEN),
       auditLogPath,
+      historyPath,
       keychainService: DEFAULTS.keychainService,
       keychainAccount: DEFAULTS.keychainAccount,
       voltageSources: local.voltageSources ?? [],

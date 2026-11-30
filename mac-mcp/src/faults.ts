@@ -1,6 +1,7 @@
-import type { AgentClient, BatchItem, JobsResponse } from "./agentClient.js";
+import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, type FaultReport } from "./formatEdiabas.js";
+import { historyKey, NOT_COMPARED_FIRST, NOT_COMPARED_TRIMMED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
 import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 
 /**
@@ -22,6 +23,46 @@ export interface BatchDeps {
   onOk?: ((ecu: string) => void) | undefined;
   /** Awaited once the policy has passed every item, before the first request. */
   beforeSend?: (() => Promise<void>) | undefined;
+  /** The previous-read store and the current car session's start (null when none). */
+  history?: History | undefined;
+}
+
+export interface History {
+  store: HistoryStore;
+  sessionStart: () => number | null;
+}
+
+/**
+ * The text for one job result (ediabas_job, and each item of ediabas_jobs), with the history jobs
+ * (historyStore.ts) recorded and compared. A read trimmed with `results` is neither recorded nor
+ * compared; a raw read is recorded but printed raw; only job status OKAY with result sets is
+ * recorded. `previous` is the stored read the view was given.
+ */
+export function historyView(
+  history: History | undefined,
+  requestedEcu: string,
+  results: string | undefined,
+  r: JobResult,
+  raw: boolean | undefined,
+  batch?: JobResult[],
+): { text: string; previous?: StoredRead } {
+  const key = history ? historyKey(r, requestedEcu) : null;
+  const session = history?.sessionStart() ?? null;
+  const ctx: ViewContext = batch ? { batch } : {};
+  let previous: StoredRead | undefined;
+  if (history && key && session !== null) {
+    if (results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;
+    else if (r.jobStatus === "OKAY" && r.sets.length) {
+      // Looked up before recording: the comparison point is from an earlier session either way.
+      if (!raw) previous = history.store.baseline(key, session);
+      history.store.record(key, session, r.sets);
+      if (previous) ctx.previous = previous;
+      else ctx.notCompared = NOT_COMPARED_FIRST;
+    }
+  }
+  if (raw) return { text: formatJobRaw(r) };
+  const text = formatJobResult(r, ctx);
+  return previous ? { text, previous } : { text };
 }
 
 /** An item's outcome, or a whole-request error that stands in for it. */
@@ -153,13 +194,19 @@ export async function runJobBatch(
   deps: BatchDeps,
   items: JobRequest[],
   opts: { raw?: boolean | undefined; timeoutSeconds?: number | undefined } = {},
-): Promise<{ text: string; items: BatchItem[] }> {
+): Promise<{ text: string; items: BatchItem[]; baselines: (StoredRead | undefined)[] }> {
   const r = await runBatch(deps, items, opts.timeoutSeconds);
   const ran = r.items.filter((it) => it.ok && it.result).length;
+  const batch = r.items.flatMap((it) => (it.ok && it.result ? [it.result] : []));
+  const baselines: (StoredRead | undefined)[] = r.items.map(() => undefined);
   const blocks = r.items.map((it, i) => {
-    if (it.ok && it.result) return opts.raw ? formatJobRaw(it.result) : formatJobResult(it.result);
+    if (it.ok && it.result) {
+      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch);
+      baselines[i] = v.previous;
+      return v.text;
+    }
     const name = `${cleanText(items[i]!.ecu, 80)} ${cleanText(items[i]!.job, 80)}`;
     return `${name}: ${it.ok ? "no result returned" : itemErrorText(it.error)}`;
   });
-  return { text: [`${ran} of ${items.length} ran.`, ...blocks].join("\n\n"), items: r.items };
+  return { text: [`${ran} of ${items.length} ran.`, ...blocks].join("\n\n"), items: r.items, baselines };
 }

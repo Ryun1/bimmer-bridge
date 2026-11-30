@@ -1,0 +1,198 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BatchItem, JobResult } from "../src/agentClient.js";
+import { runJobBatch } from "../src/faults.js";
+import * as formatEdiabas from "../src/formatEdiabas.js";
+import { HistoryStore, historyKey } from "../src/historyStore.js";
+import { PolicyGuard } from "../src/policy.js";
+
+let dir: string;
+let path: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "ediabas-history-"));
+  path = join(dir, "sub", "last-reads.json");
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const KEY = "KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
+const DAY = 86_400_000;
+
+function result(ecu: string, job: string, sets: Record<string, unknown>[], o: Partial<JobResult> = {}): JobResult {
+  return { ecu, job, variant: ecu, jobStatus: "OKAY", systemResults: null, sets, durationMs: 10, ...o };
+}
+
+describe("HistoryStore", () => {
+  it("baseline is the current read when it came from an earlier session", () => {
+    const store = new HistoryStore(path, () => 1_000);
+    store.record(KEY, 1, [{ A: 1 }]);
+    expect(store.baseline(KEY, 1 + DAY)).toEqual({ at: new Date(1_000).toISOString(), sets: [{ A: 1 }] });
+  });
+
+  it("baseline is the previous read when current is from this session", () => {
+    let t = 1_000;
+    const store = new HistoryStore(path, () => t);
+    store.record(KEY, 1, [{ A: 1 }]);
+    t = 2_000 + DAY;
+    store.record(KEY, DAY, [{ A: 2 }]);
+    t = 3_000 + DAY;
+    store.record(KEY, DAY, [{ A: 3 }]);
+    expect(store.baseline(KEY, DAY)).toEqual({ at: new Date(1_000).toISOString(), sets: [{ A: 1 }] });
+  });
+
+  it("a new session moves current to previous", () => {
+    let t = 1_000;
+    const store = new HistoryStore(path, () => t);
+    store.record(KEY, 1, [{ A: 1 }]);
+    t = 2_000;
+    store.record(KEY, 2, [{ A: 2 }]);
+    const file = JSON.parse(readFileSync(path, "utf8"));
+    expect(file[KEY].previous).toEqual({ at: new Date(1_000).toISOString(), session: 1, sets: [{ A: 1 }] });
+    expect(file[KEY].current).toEqual({ at: new Date(2_000).toISOString(), session: 2, sets: [{ A: 2 }] });
+    expect(store.baseline(KEY, 2)?.sets).toEqual([{ A: 1 }]);
+    expect(store.baseline(KEY, 3)?.sets).toEqual([{ A: 2 }]);
+  });
+
+  it("has no baseline for a key never read, or only read in this session", () => {
+    const store = new HistoryStore(path);
+    expect(store.baseline(KEY, 5)).toBeUndefined();
+    store.record(KEY, 5, [{ A: 1 }]);
+    expect(store.baseline(KEY, 5)).toBeUndefined();
+  });
+
+  it("a corrupt file reads as empty (and logs once)", () => {
+    writeFileSync(join(dir, "bad.json"), "{not json");
+    const log = vi.fn();
+    const store = new HistoryStore(join(dir, "bad.json"), Date.now, log);
+    expect(store.baseline(KEY, 5)).toBeUndefined();
+    expect(store.baseline(KEY, 5)).toBeUndefined();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]![0]).toMatch(/last-read|bad\.json/);
+  });
+
+  it("a failed write is logged, not thrown", () => {
+    const log = vi.fn();
+    const store = new HistoryStore("/dev/null/x/last-reads.json", Date.now, log);
+    expect(() => store.record(KEY, 1, [{ A: 1 }])).not.toThrow();
+    expect(log).toHaveBeenCalled();
+  });
+
+  it("two records to different keys both survive", () => {
+    const a = new HistoryStore(path);
+    const b = new HistoryStore(path);
+    a.record(KEY, 1, [{ A: 1 }]);
+    b.record("N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1", 1, [{ B: 1 }]);
+    a.record("N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_2", 1, [{ C: 1 }]);
+    const file = JSON.parse(readFileSync(path, "utf8"));
+    expect(Object.keys(file).sort()).toEqual([KEY, "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1", "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_2"]);
+    expect(a.baseline("N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1", 2)?.sets).toEqual([{ B: 1 }]);
+  });
+});
+
+describe("historyKey", () => {
+  it("key uses the variant over the requested name", () => {
+    expect(historyKey(result("D_MOTOR", "status_systemcheck_pm_info_1", [], { variant: "N62_TUE" }), "D_MOTOR")).toBe("N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1");
+  });
+
+  it("falls back to the requested name without a variant", () => {
+    expect(historyKey(result("x", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", [], { variant: null }), "kgm_60")).toBe("KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1");
+  });
+
+  it.each([
+    ["KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1"],
+    ["KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_2"],
+    ["KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3"],
+    ["N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1"],
+    ["N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_2"],
+  ])("%s %s has a key", (ecu, job) => {
+    expect(historyKey(result(ecu, job, []), ecu)).toBe(`${ecu}:${job}`);
+  });
+
+  it("other jobs have no key", () => {
+    expect(historyKey(result("KGM_60", "IDENT", []), "KGM_60")).toBeNull();
+    expect(historyKey(result("N62_TUE", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", []), "N62_TUE")).toBeNull();
+    expect(historyKey(result("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_4", []), "KGM_60")).toBeNull();
+  });
+});
+
+describe("runJobBatch with the history store", () => {
+  const policy = PolicyGuard.load();
+  const ROWS = [{ ROW: 1 }, { ROW: 2 }];
+
+  function deps(results: (JobResult | null)[], store: HistoryStore, sessionStart: number | null = DAY) {
+    const items: BatchItem[] = results.map((r) => (r ? { ok: true, result: r, error: null } : { ok: false, result: null, error: { code: "ediabas_error", message: "x" } }));
+    return { client: { runJobs: async () => ({ items }) }, policy, history: { store, sessionStart: () => sessionStart } };
+  }
+  const block3 = (o: Partial<JobResult> = {}) => result("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3", ROWS, o);
+  const req = (results?: string) => ({ ecu: "KGM_60", job: "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3", results });
+
+  it("records a full read and hands the formatter the earlier session's read", async () => {
+    const store = new HistoryStore(path, () => 5);
+    store.record(KEY, 1, [{ ROW: 1 }]);
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    const out = await runJobBatch(deps([block3()], store), [req()]);
+    expect(out.baselines[0]).toEqual({ at: new Date(5).toISOString(), sets: [{ ROW: 1 }] });
+    expect(spy.mock.calls[0]![1]).toMatchObject({ previous: { sets: [{ ROW: 1 }] } });
+    expect(spy.mock.calls[0]![1]?.notCompared).toBeUndefined();
+    expect(JSON.parse(readFileSync(path, "utf8"))[KEY].current.sets).toEqual(ROWS);
+  });
+
+  it("says there is nothing to compare with on the first read", async () => {
+    const store = new HistoryStore(path);
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    const out = await runJobBatch(deps([block3()], store), [req()]);
+    expect(out.baselines[0]).toBeUndefined();
+    expect(spy.mock.calls[0]![1]).toMatchObject({ notCompared: "first read stored; nothing to compare with yet" });
+    expect(spy.mock.calls[0]![1]?.previous).toBeUndefined();
+  });
+
+  it("runJobBatch does not record or compare a read with results set", async () => {
+    const store = new HistoryStore(path);
+    store.record(KEY, 1, [{ ROW: 1 }]);
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    const out = await runJobBatch(deps([block3()], store), [req("ROW")]);
+    expect(out.baselines[0]).toBeUndefined();
+    expect(spy.mock.calls[0]![1]).toMatchObject({ notCompared: "trimmed with results" });
+    expect(spy.mock.calls[0]![1]?.previous).toBeUndefined();
+    expect(JSON.parse(readFileSync(path, "utf8"))[KEY].current.sets).toEqual([{ ROW: 1 }]);
+  });
+
+  it("does not record a job status other than OKAY or no sets", async () => {
+    const store = new HistoryStore(path);
+    await runJobBatch(deps([block3({ jobStatus: "ERROR_ECU_NACK" }), block3({ sets: [] }), null], store), [req(), req(), req()]);
+    expect(() => readFileSync(path, "utf8")).toThrow();
+  });
+
+  it("raw records but formats raw", async () => {
+    const store = new HistoryStore(path);
+    store.record(KEY, 1, [{ ROW: 1 }]);
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    const out = await runJobBatch(deps([block3()], store), [req()], { raw: true });
+    expect(spy).not.toHaveBeenCalled();
+    expect(out.text).toContain('"ROW": 2');
+    expect(out.text).not.toMatch(/compare/);
+    expect(JSON.parse(readFileSync(path, "utf8"))[KEY].current.sets).toEqual(ROWS);
+  });
+
+  it("does nothing for jobs that are not history jobs", async () => {
+    const store = new HistoryStore(path);
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    await runJobBatch(deps([result("KGM_60", "IDENT", ROWS)], store), [{ ecu: "KGM_60", job: "IDENT" }]);
+    expect(spy.mock.calls[0]![1]?.previous).toBeUndefined();
+    expect(spy.mock.calls[0]![1]?.notCompared).toBeUndefined();
+    expect(() => readFileSync(path, "utf8")).toThrow();
+  });
+
+  it("a failed write does not fail the call", async () => {
+    const log = vi.fn();
+    const store = new HistoryStore("/dev/null/x/last-reads.json", Date.now, log);
+    const out = await runJobBatch(deps([block3()], store), [req()]);
+    expect(out.text).toContain("1 of 1 ran.");
+    expect(out.text).toContain("ROW=2");
+    expect(log).toHaveBeenCalled();
+  });
+});

@@ -7,9 +7,10 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { BridgeError, errorText, policyMismatch, toBridgeError } from "./errors.js";
-import { BATCH_MAX, readFaults, runBatch, runJobBatch } from "./faults.js";
+import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
+import { HistoryStore } from "./historyStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
-import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobRaw, formatJobResult, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
+import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
@@ -96,6 +97,8 @@ export interface ServerParts {
   telegramsSha256?: string | null | undefined;
   /** Held awake while a car session is open; default none. */
   keepAwake?: KeepAwake | undefined;
+  /** The previous-read store for the history jobs; default none (nothing stored or compared). */
+  history?: HistoryStore | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -151,6 +154,7 @@ export function buildServer(parts: ServerParts): McpServer {
     // An interface read (TMODE/UTILITY) does not open or extend a session.
     if (car.isCarEcu(ecu)) parts.keepAwake?.touch();
   };
+  const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
   const watch = new ApprovalWatch();
 
   const noticeOf = (h: Health): string | null => {
@@ -476,7 +480,7 @@ export function buildServer(parts: ServerParts): McpServer {
           ctx.notice = (await preflight()).notice;
           const r = await client.runJob({ ...req, timeoutSeconds: a.timeoutSeconds });
           onOk(a.ecu);
-          return a.raw ? formatJobRaw(r) : formatJobResult(r);
+          return historyView(history, a.ecu, a.results, r, a.raw).text;
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -515,7 +519,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client, policy, onOk, beforeSend }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          return (await runJobBatch({ client, policy, onOk, beforeSend, history }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -597,5 +601,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256, keepAwake: deps.keepAwake });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256, keepAwake: deps.keepAwake, history: new HistoryStore(config.historyPath, deps.now, log) });
 }

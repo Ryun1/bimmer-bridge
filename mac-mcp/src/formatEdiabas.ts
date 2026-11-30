@@ -1,5 +1,6 @@
 import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
 import { cleanText, describeAgentError, errorText } from "./errors.js";
+import type { ViewContext } from "./historyStore.js";
 import { cleanName, fieldLines, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
 import { formatBatteryResult, isBatteryResult } from "./formatBattery.js";
 import { sendsText } from "./formatSends.js";
@@ -260,7 +261,8 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean):
 
 export { formatKm, isKmName, jobStatusText, valueText } from "./formatCommon.js";
 
-export function formatJobResult(r: JobResult): string {
+/** `ctx`: the stored read to compare with and the rest of the batch, for the history views (historyStore.ts). */
+export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
   if (r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s)) return formatFunctionalIdent(r);
   if (r.job.toUpperCase() === "FS_LESEN_FUNKTIONAL" && r.sets.some((s) => "F_ANZ" in s)) return formatFunctionalFaults(r);
   if (isBatteryResult(r)) return formatBatteryResult(r);

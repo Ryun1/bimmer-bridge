@@ -1156,6 +1156,36 @@ describe("timeoutSeconds and namesOnly", () => {
   });
 });
 
+describe("the previous-read store", () => {
+  const historyFile = () => join(dir, "Library", "Application Support", "ediabas-bridge", "last-reads.json");
+  const KEY = "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1";
+
+  it("ediabas_job records a full read of a history job, keyed by the variant", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("D_MOTOR", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ X: 1 }], { variant: "N62_TUE" }) }));
+    const { call } = await connect({ now: () => 1_000 });
+    const r = await call("ediabas_job", { ecu: "D_MOTOR", job: "STATUS_SYSTEMCHECK_PM_INFO_1" });
+    expect(r.isError).toBeFalsy();
+    const file = JSON.parse(await readFile(historyFile(), "utf8"));
+    expect(file[KEY].current).toEqual({ at: new Date(1_000).toISOString(), session: 1_000, sets: [{ X: 1 }] });
+  });
+
+  it("ediabas_job does not record a read trimmed with results", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ X: 1 }]) }));
+    const { call } = await connect();
+    await call("ediabas_job", { ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1", results: "X" });
+    await expect(readFile(historyFile(), "utf8")).rejects.toThrow();
+  });
+
+  it("ediabas_jobs records with EDIABAS_HISTORY_FILE, and an unwritable file only logs", async () => {
+    override("POST /ediabas/jobs", jobsResponder());
+    const { call, logs } = await connect({ env: { EDIABAS_HISTORY_FILE: "/dev/null/x/last-reads.json" } });
+    const r = await call("ediabas_jobs", { jobs: [{ ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1" }] });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("1 of 1 ran.");
+    expect(logs.some((l) => l.includes("/dev/null/x/last-reads.json"))).toBe(true);
+  });
+});
+
 describe("ediabas_jobs", () => {
   const items = (r: { body: string }) => JSON.parse(r.body).items;
 

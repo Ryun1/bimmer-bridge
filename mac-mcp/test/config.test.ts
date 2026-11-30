@@ -16,6 +16,7 @@ describe("loadConfig", () => {
       utmConfigPath: "/Users/test/Library/Containers/com.utmapp.UTM/Data/Documents/Windows.utm/config.plist",
       envToken: undefined,
       auditLogPath: "/Users/test/Library/Logs/ediabas-bridge/audit.log",
+      historyPath: "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
       keychainService: "ediabas-bridge",
       keychainAccount: "agent",
       voltageSources: [],
@@ -32,6 +33,7 @@ describe("loadConfig", () => {
         EDIABAS_VM_NAME: "Win11",
         EDIABAS_AGENT_TOKEN: "  tok  ",
         EDIABAS_AUDIT_LOG: "~/x/audit.log",
+        EDIABAS_HISTORY_FILE: "~/x/last-reads.json",
       },
       "/Users/test",
     );
@@ -42,6 +44,7 @@ describe("loadConfig", () => {
     expect(config.utmConfigPath).toBe("/Users/test/Library/Containers/com.utmapp.UTM/Data/Documents/Win11.utm/config.plist");
     expect(config.envToken).toBe("tok");
     expect(config.auditLogPath).toBe("/Users/test/x/audit.log");
+    expect(config.historyPath).toBe("/Users/test/x/last-reads.json");
   });
 
   it("treats empty strings as unset", () => {
