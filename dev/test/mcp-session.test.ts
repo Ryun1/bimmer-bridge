@@ -134,8 +134,11 @@ describe("real MCP server against the replay agent", () => {
     // Recorded under policy version 4, so its /health carries that file's hash and a server
     // holding today's file would refuse with policy_mismatch. This test is about formatting the
     // car's answers: the current policy is given without a file hash, which skips that check.
-    const current = PolicyGuard.fromPolicy(parsePolicy(readFileSync(DEFAULT_POLICY_PATH, "utf8")));
-    const client = await session("battery", fixtures, current);
+    // It refuses the whole-car jobs since 0.9.1 (the gate latches on them); the formatter stays
+    // for these recordings, so they are allowed back on E60 here only.
+    const policy = parsePolicy(readFileSync(DEFAULT_POLICY_PATH, "utf8"));
+    policy.restrictedEcus.get("E60")!.add("IDENT_FUNKTIONAL").add("FS_LESEN_FUNKTIONAL");
+    const client = await session("battery", fixtures, PolicyGuard.fromPolicy(policy));
 
     const ident = await tool(client, "ediabas_job", { ecu: "E60", job: "IDENT_FUNKTIONAL", timeoutSeconds: 60 });
     expect(ident.isError).toBe(false);

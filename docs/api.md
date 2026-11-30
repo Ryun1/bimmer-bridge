@@ -140,6 +140,8 @@ Errors may carry structured details. `details` is `null` when there are none.
 | 403 | `job_needs_review` | a job allowed by the `STATUS_` pattern has a description that fails the screen, or has no description; or it is called with `args` and the description of its arguments fails the screen or is missing; or it has a pinned approval and its description has changed, is empty or could not be read (see "Approvals") | `{ ecu, job, description, matched: ["start"] }` (`matched` is `[]` when the description is empty or only labels, and for a pinned approval that no longer holds; see "Description screen"). For the argument screen `description` holds the argument text |
 | 403 | `path_not_allowed` | log path outside the configured roots, or an escape attempt | `{ reason }` |
 | 404 | `ecu_not_found` | no `.prg` or `.grp` of that name in the Ecu folder | `{ ecu }` |
+| 404 | `table_not_found` | `describe-file` was asked for a table the SGBD file does not have | `{ ecu, job }` (`job` holds the table name) |
+| 422 | `sgbd_unreadable` | `describe-file`: the name is a group file (reason `group_file`), or the file is not an SGBD of the known layout, too large, or cannot be read | `{ ecu, reason }` |
 | 404 | `job_not_found` | `describe` was asked for a job the SGBD does not have. A run of a job the SGBD lacks gives `ediabas_error`. Message: "{ECU} has no job {JOB}." | `{ ecu, job }` |
 | 404 | `window_not_found` | no visible window matches | `null` |
 | 404 | `file_not_found` | log file does not exist | `null` |
@@ -147,7 +149,7 @@ Errors may carry structured details. `details` is `null` when there are none.
 | 409 | `window_minimized` | the window is minimised; the agent never restores it | `{ handle, title }` |
 | 502 | `cable_not_found` | EDIABAS could not initialise the interface: error 28, `IFH-0018: INITIALIZATION ERROR` | `{ errorCode: 28, errorText }` |
 | 502 | `ediabas_error` | EDIABAS reported an error for the job; or the job finished but its results could not be read (message "The job finished but its results could not be read.", with whatever EDIABAS reported in `details` and `resultsUnread: true` there) | `{ errorCode: 19, errorText: "IFH-0009: …" }`; plus `resultsUnread: true` only in the unread-results case |
-| 503 | `ediabas_unavailable` | `api32.dll` missing, an expected export missing, `apiInit` failed, or an earlier job did not stop after `apiBreak` (the agent must be restarted), or the agent's EDIABAS thread did not answer within `maxJobTimeoutSeconds` + 30 s (its watchdog restarts it if it stays stuck) | `{ reason }` |
+| 503 | `ediabas_unavailable` | `api32.dll` missing, an expected export missing, `apiInit` failed, or an earlier job did not stop after `apiBreak` (the agent must be restarted), or the agent's EDIABAS thread did not answer within `maxJobTimeoutSeconds` + 30 s (its watchdog restarts it if it stays stuck), or `requireGate` refused the request before EDIABAS was used (see "Interface" under "Telegram check (agent)"); that refusal does not latch | `{ reason }` |
 | 500 | `capture_failed` | the desktop was available but the copy failed or the screen size could not be read | `null` |
 | 503 | `desktop_unavailable` | only a locked screen, the secure desktop, or session 0 | `null` |
 | 503 | `capture_busy` | another capture is still running; nothing was captured. Try again | `null` |
@@ -180,9 +182,26 @@ caught by the conflict check before EDIABAS is called.
   under `enforce` and stays until the agent restarts: `at` is the UTC time, `code`
   `telegram_not_allowed` or `telegram_check_unavailable`, the rest as in that error's details,
   and `message` says what was found.
+- `remoteShells`: array of strings, the remote shells running in the VM now, from
+  `["sshd", "sshd-session"]` (process names, without `.exe`; OpenSSH 9.8 and later run each
+  session as `sshd-session`, which can outlive `Stop-Service sshd`); `[]` when none runs; `null` when the agent could not list the
+  processes (it logs a warning in `agent.log`). A shell into the VM goes around every layer of
+  the bridge. The agent only reports it: it never stops, starts or changes a service. An agent
+  before this field omits it.
 - `ediabas.interface`: the `ediabasInterface` the agent opens with `apiInitExt` (such as
   `"GATE:OBD"`), or `null` when it opens EDIABAS.INI's interface with `apiInit`.
-  `ediabas.requireGate`: whether EDIABAS requests are refused unless that is a `GATE:` interface.
+  `ediabas.requireGate`: whether EDIABAS requests are refused unless that is a `GATE:` interface,
+  `XGate.ini` is at enforce and the loaded `XGate32.dll` reports enforce with the agent's own
+  telegram list (see "Interface" under "Telegram check (agent)").
+  `ediabas.gate`: `null` unless `interface` is a `GATE:` one; else `{ "iniMode", "loadedMode",
+  "loadedRule", "loadedList" }`. `iniMode` is `"log"` or `"enforce"`: the mode `XGate.ini` beside
+  `api32.dll` sets now, read as the gate reads it (`enforce` when the file is missing, unreadable
+  or 4,096 bytes or more). The other three are what the loaded gate reported in the last `CHECK`
+  line the telegram check read in its log: its mode, the `version` of its telegram list (an
+  integer) and the first 12 hex digits of that list's SHA-256 (compare `telegramsSha256`); all
+  `null` until a request has gone through the gate since the agent started. When that
+  `XGate32.dll` does not report them (one from before 0.10.0), `loadedMode` is `"unreported"`
+  and the other two `null`.
 - `capabilities`: array of strings, the endpoint groups this build has:
   `"ediabas"`, `"capture"`, `"logs"`.
 - `ediabas.loaded`: boolean, whether `api32.dll` is loaded right now (see "Idle release").
@@ -253,7 +272,8 @@ and adds the screen terms `schaltet`, `einschalt`, `ausschalt`, `umschalt`, `aus
 `trigger`, `oeffnen` and `öffnen`; a job whose description now matches becomes `job_needs_review`
 (none of the recorded describe fixtures changes verdict). Version 3:
 - makes `E60` a restricted ECU like `TMODE` and `UTILITY`: only `INFO`, `IDENT_FUNKTIONAL`,
-  `FS_LESEN_FUNKTIONAL` (whole-car ident and fault reads, KWP $1A and $18) and the `_` info jobs;
+  `FS_LESEN_FUNKTIONAL` (whole-car ident and fault reads, KWP $1A and $18; removed from every
+  chassis SGBD in 0.9.1, still version 5, see [safety.md](safety.md#the-job-policy-in-plain-words)) and the `_` info jobs;
 - allows `C_FA_LESEN` (vehicle order, KWP $22) by name on every ECU that is not restricted;
 - changes the screen term `programm` to `program` and adds `einstell`, `verstell`, `aender`,
   `änder` and `adjust`. `steuer` and `control` are deliberately not terms: they match
@@ -331,15 +351,16 @@ problem; a later good read is picked up.
 ## Telegram rule
 
 The job policy decides by name; the telegram rule decides by the bytes. `policy/telegrams.json`
-is the single source, version 1. It is enforced in three places, all running
+is the single source, version 2. It is enforced in three places, all running
 `policy/telegram-cases.json`: the agent's check of the IFH trace after each request ("Telegram
 check"), the `XGate32.dll` interface handler in the VM (`gate/`), and the native engine's frame
 gate. A telegram is judged with the protocol (concept) last set for the interface:
 
-1. **Concept.** None set → refused (`no_concept`). BMW-FAST `0x010F`, KWP2000 BMW `0x010C` and
-   D-CAN `0x0110` use BMW-FAST framing; KWP2000\* `0x010D` its own; DS2 `0x0006` → refused
-   (`ds2`; DS2 commands are manufacturer-specific, so version 1 allows none); any other →
-   refused (`unknown_concept`).
+1. **Concept.** None set → refused (`no_concept`). BMW-FAST `0x010F` and D-CAN `0x0110` use
+   BMW-FAST framing; KWP2000\* `0x010D` its own; KWP2000 BMW `0x010C` → refused
+   (`unknown_concept`): the interface sends telegrams of its own under it; DS2 `0x0006` →
+   refused (`ds2`; DS2 commands are manufacturer-specific, so version 2 allows none); any
+   other → refused (`unknown_concept`).
 2. **Frame.** Byte 0's top two bits must be `10` (physical) or `11` (functional), byte 2 (the
    source) must be `F1` (the tester). BMW-FAST framing: the data length is byte 0's low six
    bits; if those are 0, it is byte 3; if that is 0 too, bytes 4–5 (big-endian). KWP2000\*:
@@ -356,11 +377,12 @@ gate. A telegram is judged with the protocol (concept) last set for the interfac
    mode (physical or functional, byte 0) is not part of the match.
 6. Anything else → `service`.
 7. **Both framings.** A frame allowed by steps 3–5 is read once more with the other framing
-   (BMW-FAST ↔ KWP2000\*). If that reading is well-formed too and steps 3–6 would refuse it,
-   the frame is refused (`ambiguous`). Only a crafted frame parses both ways (for example
-   `A3 12 F1 22 2E …`: `$22` to BMW-FAST, `$2E` to KWP2000\*), so this costs real reads
-   nothing, and it means a wrong idea of the concept, in the gate or the trace check, can
-   never turn an allowed read into a write.
+   (BMW-FAST ↔ KWP2000\*). If the frame is at least as long as that reading's header and data
+   (it need not end there) and steps 3–6 would refuse it, the frame is refused (`ambiguous`).
+   A real read seldom parses both ways (a crafted one does, for example `A3 12 F1 22 2E …`:
+   `$22` to BMW-FAST, `$2E` to KWP2000\*), so this costs real reads nothing, and it means a
+   wrong idea of the concept, in the gate or the trace check, can never turn an allowed read
+   into a write.
 
 `$30` and `$31` are never allowed by service: BMW SGBDs use them for both reads and
 actuation, and do not agree on where the "report current state" byte goes. Adding an `exact`
@@ -411,8 +433,9 @@ How the agent does it (`EdiabasAgent.Core/TelegramCheck.cs`, `IfhTrace.cs`, `Edi
   silently); and, for `telegram_check_unavailable`, a request that called `apiJob` but added no
   trace lines (`no_trace`), a trace that could not be read afterwards (`unreadable_trace`) or
   was rewritten (`trace_rewritten`), a job still running after `apiBreak`
-  (`job_not_stopped`: whatever it sends later is never in a checked part), or any other
-  failure of the check itself (`check_failed`). A
+  (`job_not_stopped`: whatever it sends later is never in a checked part), under `requireGate`
+  a gate that does not report enforce with the agent's telegram list (`gate_not_enforcing`, see
+  "Interface" below), or any other failure of the check itself (`check_failed`). A
   `telegram_check_unavailable` after a request latches as `telegram_not_allowed` does, because
   that request's telegrams went unchecked.
 - **The concept.** Each `SETECUCOMM` that ends `ERROR: NO ERROR` sets it from its first two
@@ -442,7 +465,20 @@ How the agent does it (`EdiabasAgent.Core/TelegramCheck.cs`, `IfhTrace.cs`, `Edi
   `apiInitExt(ifh, "", "", "")` instead of `apiInit`; it must be an interface and a unit such as
   `GATE:OBD` (`^[A-Za-z0-9_]{1,16}:[A-Za-z0-9_]{1,16}$`, else a config error). With
   `requireGate: true` every EDIABAS request except the Ecu listing is refused with
-  `ediabas_unavailable` unless the interface starts with `GATE:`.
+  `ediabas_unavailable` unless the interface starts with `GATE:`. With `requireGate` and a
+  `GATE:` interface, `XGate.ini` beside `api32.dll` is read before every request, as the gate
+  reads it; at `Mode=log` the request is refused before EDIABAS is loaded with
+  `ediabas_unavailable`: "EDIABAS is not used: requireGate is set in the agent config, but
+  XGate.ini beside api32.dll says Mode=log, so the telegram gate would forward every telegram.
+  Nothing was sent. The user sets Mode=enforce in XGate.ini; no restart is needed once EDIABAS
+  has been released." Neither refusal latches. After the request, the gate's log must also show,
+  for every `CHECK` line the gate wrote at `apiInit`, `mode=enforce`, `rule=v<n>` with the
+  agent's telegram list version and `list=` with the first 12 hex digits of its SHA-256; a
+  request the gate handled calls for with no `CHECK` line, a `CHECK` line without those fields
+  (an `XGate32.dll` from before they were added) or with other values is a
+  `telegram_check_unavailable` finding (`gate_not_enforcing`), which under `enforce` latches as
+  any other does. (An `XGate.ini` edited to `Mode=log` after EDIABAS loaded the gate is
+  caught here: the DLL reads `XGate.ini` once, on its first call after EDIABAS loads it.)
 
 ## EDIABAS endpoints
 Every one of these runs the conflict check first and returns `cable_in_use` if it fails,
@@ -540,6 +576,61 @@ With `job` — one job. The job name passes shape rules only; describing a denie
 ```
 `descriptionHash` is the hash a pinned approval holds (see "Approvals"); `null` when the
 description is empty or could not be read.
+
+### `GET /ediabas/describe-file?ecu=<name>[&job=<name>|&table=<name>][&filter=<substr>][&code=true]`
+Describe from the file (agent 0.8.0). The agent reads the SGBD file (`<ecu>.prg` in the Ecu
+folder) itself and answers as `/ediabas/describe` would, without EDIABAS: nothing is loaded,
+nothing is sent, and neither the cable nor the car is needed. So it has no conflict check (a
+BMW tool may hold the cable meanwhile) and no telegram check (there is nothing to check). The
+telegram check's latch still refuses it, as every `/ediabas/*` request, and the policy still
+decides: the list needs `_JOBS` allowed on that name, one job `_JOBCOMMENTS`, a table `_TABLE`.
+
+Why: describing through EDIABAS runs the SGBD's `INITIALISIERUNG` first, which sends telegrams.
+Some SGBDs (`N62_TUE`, `N62_TUE2`, `ME9N62_2`, `GS19B` on the E61) fall back from BMW-FAST to
+KWP2000\* when no module answers; `XStd32.dll` can reject that switch (`rc=4`), and the next
+telegram is refused by the gate as `no_concept` and latches the agent (desk, 2026-11-29 13:43,
+`N62_TUE`). From the file there are no telegrams. The Mac's `ediabas_describe` uses this endpoint by default since 0.9.0; `fromFile: false` asks `/ediabas/describe`.
+
+- Without `job` or `table`: the job list, every description read (`commentsCutOff` is always
+  `null`), `filter` on the job name. The verdicts are the ones a run gives, pinned approvals
+  included: on 2026-11-29 every description, argument and result in the recorded describe
+  fixtures (`NVE_65`, `KGM_60`, `TMODE`, 72 in all) read the same from the file, hashes too.
+  ```json
+  { "ecu": "N62_TUE", "variant": "N62_TUE", "file": "N62_TUE.prg", "source": "file",
+    "info": { "ECU": "ME9.2.2 TUE fuer NG-Motoren", "REVISION": "5.003", "…": "…" },
+    "jobCount": 240, "jobs": [ { "name": "…", "comment": "…", "verdict": { … } } ],
+    "tables": [ "KONZEPT_TABELLE", "…" ], "durationMs": 40, "commentsCutOff": null }
+  ```
+- With `job`: as `/ediabas/describe` with `job`, plus `file` and `source`.
+- `code=true` (agent 0.9.0; an older agent answers `bad_request`) (default false; with the list or one job, not a table): each job also carries
+  `code`, the base64 of its decoded code bytes (the list: only the jobs in the answer; else
+  `null`). A full list with code can be a few MB (`N62_TUE`: about 1.3 MB of code). `code` with
+  `table` is `bad_request`.
+- With `table`: that table, the rows where any cell contains `filter` (case-insensitive), at most
+  500. `rowCount` counts the table's rows, `matched` those that matched, `truncated` says
+  whether more matched than were returned.
+  ```json
+  { "ecu": "N62_TUE", "file": "N62_TUE.prg", "source": "file", "table": "FORTTEXTE",
+    "columns": [ "ORT", "ORTTEXT" ], "rowCount": 316, "matched": 1,
+    "rows": [ [ "0x2DED", "CDKPMRUHV - Powermanagement, Ruhestromüberwachung" ] ],
+    "truncated": false, "durationMs": 41 }
+  ```
+- `job` and `table` together are `bad_request`. A group file (`.grp`) is `sgbd_unreadable`
+  with reason `group_file`: EDIABAS picks the SGBD a group stands for from the car. A file that
+  is not an SGBD of this layout, is larger than 32 MB or cannot be read is `sgbd_unreadable`
+  (422) with the reason; an unknown table `table_not_found` (404, details `{ ecu, job }` holding
+  the table name); an unknown job `job_not_found`; no file `ecu_not_found`.
+
+The file layout (`EdiabasAgent.Core/SgbdFile.cs`): `@EDIABAS OBJECT` at the start, a plain
+header up to `0xA0` and every later byte XOR `0xF7`. At `0x88` the offset of the job table (a
+plain int32 count, then 0x44-byte entries: the name in 0x40 bytes, the code's offset); at
+`0x90` the info section (a plain int32 length, then Windows-1252 text, one `KEY:value` a line:
+the file's own lines, then `JOBNAME:`, `JOBCOMMENT:`, `ARG:`/`ARGTYPE:`/`ARGCOMMENT:`,
+`RESULT:`/`RESULTTYPE:`/`RESULTCOMMENT:`); at `0x84` the table index (an int32 count, XORed,
+then 0x50-byte entries: name, cell offset, unused, columns, rows; the cells are NUL-terminated
+strings, column names first). Empty comment lines are dropped, as the agent drops empty values
+of `_JOBCOMMENTS`. Checked on 2026-11-29 against seven of the E61's files, a group file among
+them.
 
 ### `POST /ediabas/job`
 Body `{ "ecu": "NVE_65", "job": "FS_LESEN", "args": "", "results": "", "timeoutSeconds": 30 }`.

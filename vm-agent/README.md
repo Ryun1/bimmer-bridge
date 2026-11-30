@@ -38,7 +38,9 @@ re-reads it, and nothing else, at every EDIABAS request, so a new approval needs
 restart. Missing keys take the defaults; comments and
 trailing commas are allowed. An unknown top-level key is ignored with a warning in `agent.log`
 (`config: unknown key "reviewJobs" is ignored (a typo?)`), and so is a `logRoots` entry the
-path rules refuse (logged as not used, with the reason). An invalid config does not make the
+path rules refuse (logged as not used, with the reason). Keys are matched in any case, so a
+top-level key given twice (`requireGate` and `requiregate`) makes the config invalid, even with
+the same value. An invalid config does not make the
 agent exit: it logs why in `agent.log` and re-reads the file every 30 s.
 
 | Key | Default | Meaning |

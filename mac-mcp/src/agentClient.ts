@@ -58,6 +58,18 @@ export const HealthSchema = z.object({
     // Both absent from an agent before the telegram check.
     interface: z.string().nullable().optional(),
     requireGate: z.boolean().nullable().optional(),
+    // null unless `interface` is a GATE: one: XGate.ini's mode now, and what the loaded gate last
+    // reported (all three null until a request went through it, or from an older gate DLL).
+    // Absent from an agent before it.
+    gate: z
+      .object({
+        iniMode: z.string(),
+        loadedMode: z.string().nullable(),
+        loadedRule: z.number().int().nullable(),
+        loadedList: z.string().nullable(),
+      })
+      .nullable()
+      .optional(),
   }),
   lastCableUseAt: z.string().nullable(),
   // Phase 2 additions; an older agent omits them.
@@ -104,6 +116,9 @@ export const HealthSchema = z.object({
     })
     .nullable()
     .optional(),
+  // The remote shells running in the VM (["sshd"]); null when the agent could not list the
+  // processes; absent from an agent before it.
+  remoteShells: z.array(z.string()).nullable().optional(),
 });
 export type Health = z.infer<typeof HealthSchema>;
 
@@ -185,6 +200,35 @@ export const DescribeJobSchema = z.object({
   durationMs: z.number().nullable().optional(),
 });
 export type DescribeJob = z.infer<typeof DescribeJobSchema>;
+
+/** `/ediabas/describe-file`: the same answers read from the SGBD file itself (agent 0.8.0+). */
+const FileSource = { file: z.string(), source: z.literal("file") };
+/** Base64 of a job's code bytes (asked with `code=true`); null when the agent did not return it. */
+const CodeField = z.string().nullable().optional();
+
+export const DescribeFileListSchema = DescribeListSchema.extend({
+  ...FileSource,
+  jobs: z.array(z.object({ name: z.string(), comment: z.string().nullable().optional(), verdict: VerdictSchema, code: CodeField })),
+  info: z.record(z.string(), z.string()),
+  tables: z.array(z.string()),
+});
+export type DescribeFileList = z.infer<typeof DescribeFileListSchema>;
+
+export const DescribeFileJobSchema = DescribeJobSchema.extend({ ...FileSource, code: CodeField });
+export type DescribeFileJob = z.infer<typeof DescribeFileJobSchema>;
+
+export const FileTableSchema = z.object({
+  ecu: z.string(),
+  ...FileSource,
+  table: z.string(),
+  columns: z.array(z.string()),
+  rowCount: z.number().int(),
+  matched: z.number().int(),
+  rows: z.array(z.array(z.string())),
+  truncated: z.boolean(),
+  durationMs: z.number().nullable().optional(),
+});
+export type FileTable = z.infer<typeof FileTableSchema>;
 
 export const LogListSchema = z.object({
   roots: z.array(z.object({ index: z.number().int(), path: z.string(), exists: z.boolean() })),
@@ -448,6 +492,19 @@ export class AgentClient implements EdiabasBackend {
 
   describeJob(q: { ecu: string; job: string }): Promise<DescribeJob> {
     return this.json({ method: "GET", path: "/ediabas/describe", query: q, ediabas: true, runsJob: true }, DescribeJobSchema);
+  }
+
+  /** The SGBD file read by the agent itself: EDIABAS is not loaded and nothing is sent. */
+  describeFileJobs(q: { ecu: string; filter?: string | undefined }): Promise<DescribeFileList> {
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: { ...q, code: "true" }, ediabas: true }, DescribeFileListSchema);
+  }
+
+  describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: { ...q, code: "true" }, ediabas: true }, DescribeFileJobSchema);
+  }
+
+  describeFileTable(q: { ecu: string; table: string; filter?: string | undefined }): Promise<FileTable> {
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: q, ediabas: true }, FileTableSchema);
   }
 
   runJob(body: {
@@ -765,7 +822,12 @@ export class AgentClient implements EdiabasBackend {
     if (status === 403 && !(info && AGENT_403_CODES.has(info.code))) return forbidden();
     // The agent knows nothing at this path: it is an older build than this server.
     if (status === 404 && info?.code === "not_found") return agentOutdated(spec.path);
+    // An agent before 0.9.0 rejects the `code` query parameter of describe-file as unknown.
+    if (status === 400 && info?.code === "bad_request" && spec.path.startsWith("/ediabas/describe-file")) {
+      const d = info.details;
+      if (typeof d === "object" && d !== null && (d as Record<string, unknown>).parameter === "code") return agentOutdated(spec.path);
+    }
     const redact = (s: string | undefined) => (s && token ? s.split(token).join("[redacted]") : s);
-    return agentError(status, redact(info?.code), redact(info?.message), info?.details, spec.path !== "/ediabas/describe");
+    return agentError(status, redact(info?.code), redact(info?.message), info?.details, !spec.path.startsWith("/ediabas/describe"));
   }
 }

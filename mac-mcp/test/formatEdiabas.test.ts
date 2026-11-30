@@ -10,6 +10,7 @@ import {
   formatJobRaw,
   formatJobResult,
   formatKm,
+  valueText,
   formatVehicle,
   isKmName,
   itemErrorText,
@@ -50,12 +51,27 @@ describe("formatKm", () => {
   });
 });
 
+describe("valueText of text that holds bytes", () => {
+  it("shows hex when the text holds several control characters", () => {
+    expect(valueText("E061\u0001\u0002#")).toBe("(not text; hex, up to the first 00 byte) 45 30 36 31 01 02 23");
+    expect(valueText("\u0001\u20acÿ\u0002A")).toBe("(not text; hex, up to the first 00 byte) 01 80 FF 02 41");
+  });
+
+  it("leaves ordinary text, units, a stray escape and the empty string alone", () => {
+    expect(valueText("Fehler in Entprellphase")).toBe("Fehler in Entprellphase");
+    expect(valueText("°C")).toBe("°C");
+    expect(valueText("Bad \u001b[2J text")).toBe("Bad  [2J text");
+    expect(valueText("Klemme 30g Abschaltung für Kühlung")).toBe("Klemme 30g Abschaltung für Kühlung");
+    expect(valueText("")).toBe("");
+  });
+});
+
 describe("fault tables", () => {
   it("maps known fields, converts km, and passes every other field through", () => {
     const t = formatFaultTable(result(faultSets()), "Fault memory").join("\n");
     expect(t).toContain("  Fault memory: 2 entries");
     expect(t).toContain("  1. 0xA752  Synthetic fault A");
-    expect(t).toContain("present/stored: Fault currently present | frequency: 3 | logged at: 100,000 mi (160,935 km)");
+    expect(t).toContain("present/stored: Fault currently present | frequency: 3 | logged at (module odometer): 100,000 mi (160,935 km)");
     // F_Uw2_WERT: one SGBD spells it that way
     expect(t).toContain("conditions: Engine speed = 820 1/min; Coolant temperature = 90 degC");
     expect(t).toContain('other: F_VERSION=2 F_SYMPTOM_NR=2 F_SYMPTOM_TEXT="Signal too low" F_VORHANDEN_NR=1 F_UW_ANZ=2 F_UW1_NR=1 JOB_STATUS=OKAY');

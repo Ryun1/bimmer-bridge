@@ -248,6 +248,10 @@ export function agentError(
   return new BridgeError(safeCode, `The agent reported an error: ${safeCode} — ${safeMessage} (HTTP ${status}).`);
 }
 
+/** How the user restarts the agent, which clears a latch: the task first, Windows if that fails. */
+export const RESTART_HINT =
+  'in the VM, in Windows PowerShell as administrator: Stop-ScheduledTask "ediabas-bridge agent"; Start-ScheduledTask "ediabas-bridge agent" (or restart Windows in the VM)';
+
 export const UPDATE_HINT =
   "The user needs to install the current agent build in the VM: run the Update line (start `python3 dev/serve.py` in the bimmer-bridge repo on the Mac and paste the Update line it prints into Windows PowerShell run as administrator in the VM; see docs/install.md).";
 
@@ -435,6 +439,23 @@ export function describeAgentError(code: string, message: string | undefined, de
       const what = ecu && job ? `${cleanText(ecu, 80)} has no job ${cleanText(job, 80)}.` : "The SGBD has no such job.";
       return `${what} Use ediabas_describe on that ECU to see its jobs; never guess names.`;
     }
+    case "table_not_found": {
+      const ecu = detailString(details, "ecu");
+      const table = detailString(details, "job");
+      const what = ecu && table ? `${cleanText(ecu, 80)} has no table ${cleanText(table, 80)}.` : "The SGBD has no such table.";
+      return `${what} ediabas_describe with fromFile lists the file's tables; never guess names.`;
+    }
+    case "sgbd_unreadable": {
+      const ecu = detailString(details, "ecu");
+      const reason = detailString(details, "reason");
+      if (reason === "group_file") {
+        return (
+          `${ecu ? cleanText(ecu, 80) : "That name"} is a group file: the car decides which SGBD it stands for, so it cannot be read from the file. ` +
+          "Describe the SGBD itself (find it with ediabas_list_ecus), or pass fromFile: false to describe it through EDIABAS, at the car with the module answering. Nothing was sent."
+        );
+      }
+      return `The agent could not read ${ecu ? `${cleanText(ecu, 80)}'s` : "the"} SGBD file${reason ? ` (${cleanText(reason, 200)})` : ""}. Nothing was sent. Tell the user; do not retry.`;
+    }
     case "ediabas_error": {
       const n = detailNumber(details, "errorCode");
       const text = detailString(details, "errorText");
@@ -497,7 +518,7 @@ export function describeAgentError(code: string, message: string | undefined, de
         .join(", ");
       return (
         `The agent's telegram check refused what EDIABAS sent${what ? ` (${what})` : ""}.${longSaid} ` +
-        "The agent now refuses every EDIABAS request until it is restarted (restart Windows in the VM). " +
+        `The agent now refuses every EDIABAS request until it is restarted (${RESTART_HINT}). ` +
         "Never retry, and do not look for another job, ECU or tool to do the same thing. Tell the user exactly what was refused; the user decides what happens next."
       );
     }

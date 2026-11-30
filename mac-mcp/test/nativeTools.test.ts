@@ -32,7 +32,7 @@ function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth
   };
 }
 
-/** A backend that answers every item OKAY, or as `answer` says, and records each runJobs call. */
+/** A backend that answers every item OKAY, or as `answer` says, and records each runJobs call and each describe. */
 class StubBackend implements EdiabasBackend {
   readonly kind: "vm" | "native";
   constructor(kind: "vm" | "native" = "native") {
@@ -40,6 +40,7 @@ class StubBackend implements EdiabasBackend {
   }
   readonly batches: JobRequest[][] = [];
   readonly jobs: string[] = [];
+  readonly describes: { ecu: string; job?: string }[] = [];
   answer: (items: JobRequest[], call: number) => JobsResponse = (items) => ({
     items: items.map((i) => ({ ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 12.4 }]) as JobResult })),
   });
@@ -48,9 +49,11 @@ class StubBackend implements EdiabasBackend {
     return { ecuPath: "/ecu", count: 1, truncated: false, files: [{ name: "NVE_65", type: "prg" }] };
   }
   async describeJobs(q: { ecu: string }) {
+    this.describes.push({ ecu: q.ecu });
     return { ecu: q.ecu, variant: q.ecu, jobCount: 0, jobs: [] };
   }
   async describeJob(q: { ecu: string; job: string }) {
+    this.describes.push({ ecu: q.ecu, job: q.job });
     return { ecu: q.ecu, job: q.job, verdict: { allowed: true, rule: "read", review: "none" }, arguments: [], results: [] };
   }
   async runJob(body: { ecu: string; job: string }) {
@@ -96,9 +99,9 @@ describe("tool set by backend", () => {
     expect(names).toEqual([...EDIABAS_TOOLS, "vm_health", "vm_list_windows", "vm_logs_list", "vm_logs_read", "vm_screenshot"].sort());
   });
 
-  it("no tool description on native says the VM", async () => {
+  it("no tool description on native says the VM, but for naming the VM backend", async () => {
     const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
-    for (const t of (await client.listTools()).tools) expect(t.description ?? "").not.toMatch(/\bVM\b/);
+    for (const t of (await client.listTools()).tools) expect(t.description ?? "").not.toMatch(/\bVM\b(?! backend)/);
   });
 });
 
@@ -149,6 +152,27 @@ describe("native preflight", () => {
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.isError).toBeFalsy();
     expect(backend.jobs).toEqual(["NVE_65 IDENT"]);
+  });
+});
+
+describe("ediabas_describe on native", () => {
+  it("ediabas_describe on native reads through the engine whatever fromFile says", async () => {
+    for (const fromFile of [undefined, true, false]) {
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+      const r = await call("ediabas_describe", { ecu: "NVE_65", ...(fromFile === undefined ? {} : { fromFile }) });
+      expect(r.isError).toBeFalsy();
+      expect(backend.describes).toEqual([{ ecu: "NVE_65" }]);
+    }
+  });
+
+  it("ediabas_describe table on native is refused before anything is asked", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", table: "FORTTEXTE" });
+    expect(r.text).toMatch(/^\[invalid_arguments\]/);
+    expect(r.text).toContain("VM backend");
+    expect(backend.describes).toEqual([]);
   });
 });
 
@@ -214,6 +238,15 @@ function stubVmClient() {
     listLogs: async () => ({ roots: [], files: [] }) as never,
     readLog: async () => {
       throw new Error("no logs in this test");
+    },
+    describeFileJobs: async () => {
+      throw new Error("no file describe in this test");
+    },
+    describeFileJob: async () => {
+      throw new Error("no file describe in this test");
+    },
+    describeFileTable: async () => {
+      throw new Error("no file describe in this test");
     },
   };
 }

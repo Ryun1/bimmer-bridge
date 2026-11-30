@@ -37,8 +37,9 @@ No BMW software, SGBD files or headers are stored in this repo.
 Any BMW that EDIABAS and the SGBD files installed in the VM support: in practice the E-series
 over a K+DCAN cable, and possibly F-series cars over ENET or an ICOM. Nothing in the code is
 chassis-specific; Claude finds a car's modules and jobs with `ediabas_list_ecus` and
-`ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) are allowed only
-on the group SGBDs listed in [policy/policy.json](policy/README.md).
+`ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) are refused
+since 0.9.1 (the gate latches on them; [policy/README.md](policy/README.md)): Claude reads
+each module instead.
 
 **Tested:** one 2005 E61 550i, K+DCAN USB cable, EDIABAS 7.3.0, Windows 11 on ARM in UTM on an
 Apple Silicon Mac. One session at the car (2026-11-23, 0.6.2, ignition on): fault reads,
@@ -66,33 +67,33 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.7.1, job policy version 5, telegram rule version 1, eleven MCP tools. The first session
+Version 0.10.0, job policy version 5, telegram rule version 2, eleven MCP tools. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
-### What changed in 0.7.1
+### What changed in 0.10.0
 
-Write protection by the bytes sent, not the job's name, from a review after the first session
-at the car. **Deploy the Mac server and the agent together** (`./release.sh`, the Update line,
-restart Claude): the policy's hash changed.
+Hardens the "never writes to the car" guarantee. **Deploy the gate, the agent and the Mac server
+together**, the gate first: copy the new `XGate32.dll` in while EDIABAS is not loaded, then the
+Update line, then restart Claude ([install.md "Updating"](docs/install.md#updating)). The job
+policy stays at version 5; the telegram list's hash changes.
 
-- **Job policy version 5** (#20, #24): `deny.ecuJobs` refuses `STATUS_` jobs that send write
-  services or start routines whatever their name says (rule `deny.ecuJob`; 152 module-and-job
-  entries, group names included), found by replaying each allowed job's code
-  (`dev/sgbd-sweep.ts`). The Mac and the agent need the same version.
-- **Telegram rule and the agent's check** (#21): after each request the agent reads what
-  EDIABAS wrote to `IFH.trc` and judges every telegram against `policy/telegrams.json`. Anything
-  it refuses, or cannot check, fails the request and shuts EDIABAS off until the agent restarts
-  (`telegram_not_allowed`, `telegram_check_unavailable`). It needs `IfhTrace = 3` in
-  `EDIABAS.INI`, for good. `vm_health` shows the check and its latch.
-- **The telegram gate, `XGate32.dll`** (#21, #25, `gate/`): an EDIABAS interface in front of the
-  cable's that refuses a disallowed telegram before it is sent. Optional, recommended; with
-  `"ediabasInterface": "GATE:OBD", "requireGate": true` the agent uses nothing else. Not in the
-  release zip: built with Zig ([install step 3a](docs/install.md)).
-- **The check follows the trace across its restart:** at `TraceSize` EDIABAS renames `IFH.trc`
-  to `ifhold.trc`, possibly inside one call. Before 0.7.1 the check then read only the new file
-  and latched on a read (desk, 2026-11-29, `KGM_60` history blocks); it also missed the
-  request's part in `ifhold.trc`. It now reads both.
+- **Telegram rule version 2.** KWP2000 BMW (concept `010C`) is refused; a frame that the other
+  framing reads as something refused is refused even when padded; `57` / `31 FA` (`NVE_65`
+  `STATUS_PAIRING`) is off the allow-list.
+- **`XGate32.dll`:** function 27 is forwarded only for `010F`, `010D` and `0110`; 30, 31, 34,
+  43, 46, 47 and 51 are refused. `CHECK` and `LOAD` lines report the mode, rule version and
+  the list's hash ([gate/README.md](gate/README.md#the-log)). A new agent needs this DLL
+  installed first.
+- **Agent:** `requireGate` needs `XGate.ini` at enforce (else refused before EDIABAS opens) and a
+  loaded gate that reports enforce with the agent's own list (else `gate_not_enforcing`, which
+  latches). A config key given twice, in any case, is an error. `/health` has `ediabas.gate`
+  and `remoteShells` ([api.md](docs/api.md#get-health-additions)).
+- **`vm_health` warns** when EDIABAS is opened without the gate, `requireGate` is off, the
+  telegram check only reports, `XGate.ini` says `Mode=log`, the loaded `XGate32.dll` is another
+  build, or `sshd` runs in the VM. The checklist stops `sshd` for a session at the car
+  ([docs/at-the-car.md](docs/at-the-car.md#before-going-to-the-car)).
+- The 0.9.1 notes are in [docs/history/changes.md](docs/history/changes.md#what-changed-in-091).
 
 Evals run 2026-11-23 against the Phase 6 fixtures: 03 passes; 01 and 06 fail with the skill because Claude takes names from the skill's references instead of `ediabas_list_ecus`/`ediabas_describe` (rubric vs skill: owner to decide). See [docs/history/evals-2026-11-23.md](docs/history/evals-2026-11-23.md).
 

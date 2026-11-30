@@ -1,5 +1,5 @@
 import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
-import { UPDATE_HINT } from "./errors.js";
+import { RESTART_HINT, UPDATE_HINT } from "./errors.js";
 import type { NativeHealth } from "./nativeClient.js";
 
 /** Strip control characters from text that came from the VM (window titles, process names). */
@@ -80,8 +80,19 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
   const iface = h.ediabas.interface;
   if (iface !== undefined) {
     lines.push(`EDIABAS interface: ${iface === null ? "from EDIABAS.INI (apiInit)" : `${clean(iface)} (apiInitExt)`}${h.ediabas.requireGate ? "; only a GATE: interface is allowed" : ""}.`);
-    if (h.ediabas.requireGate && (iface === null || !iface.startsWith("GATE:"))) {
+    const gated = iface !== null && iface.startsWith("GATE:");
+    if (h.ediabas.requireGate && !gated) {
       lines.push("WARNING: requireGate is set but the interface is not a GATE: one, so every EDIABAS tool is refused. The user sets ediabasInterface in the agent config.");
+    }
+    if (!gated) {
+      lines.push(
+        "WARNING: EDIABAS is opened without the telegram gate (ediabasInterface is not a GATE: interface). Nothing stops a telegram before it is sent; do not read a car like this.",
+      );
+    } else {
+      if (h.ediabas.requireGate !== true) {
+        lines.push("WARNING: requireGate is off, so the agent does not insist on an enforcing telegram gate.");
+      }
+      lines.push(...gateLines(h));
     }
   }
   if (h.telegramsVersion === undefined && check === null) return lines;
@@ -95,7 +106,7 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
   if (check?.mode === "off") {
     lines.push("WARNING: the agent's telegram check is off (telegramCheck in the agent config): nothing checks the bytes EDIABAS sends.");
   } else if (check?.mode === "report") {
-    lines.push("The telegram check is in report mode: what it finds is logged in the VM, and requests carry on.");
+    lines.push("WARNING: the telegram check is in report mode: what it finds is logged in the VM, and requests carry on.");
   }
   const latch = check?.latch ?? null;
   if (latch) {
@@ -105,7 +116,7 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
       .join(", ");
     lines.push(
       `TELEGRAM CHECK LATCHED at ${clean(latch.at)} [${clean(latch.code)}] (${what}): ${truncate(clean(latch.message), 400)} ` +
-        "Every EDIABAS tool is refused until the user restarts the agent (restart Windows in the VM). Tell the user what was refused; never retry or look for another way.",
+        `Every EDIABAS tool is refused until the user restarts the agent (${RESTART_HINT}). Tell the user what was refused; never retry or look for another way.`,
     );
   }
   if (agentSha !== null && macSha256 !== null && agentSha.toLowerCase() !== macSha256) {
@@ -114,6 +125,55 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
     );
   }
   return lines;
+}
+
+/**
+ * XGate.ini's mode and what the loaded gate last reported (an agent before `gate` reports none:
+ * nothing is said). Anything short of an enforcing gate with the agent's own list is a warning.
+ */
+function gateLines(h: Health): string[] {
+  const g = h.ediabas.gate ?? null;
+  if (g === null) return [];
+  const lines: string[] = [];
+  const ini = clean(g.iniMode);
+  if (g.loadedMode === null && g.loadedRule === null && g.loadedList === null) {
+    lines.push(`Telegram gate: XGate.ini Mode=${ini}; not loaded since the agent started.`);
+  } else {
+    const rule = g.loadedRule === null ? "unknown" : `v${g.loadedRule}`;
+    lines.push(`Telegram gate: XGate.ini Mode=${ini}; last loaded: mode=${clean(g.loadedMode)}, rule ${rule}, list ${clean(g.loadedList)}.`);
+  }
+  if (g.iniMode !== "enforce") {
+    lines.push(
+      `WARNING: XGate.ini says Mode=${ini}: the telegram gate forwards every telegram. The user sets Mode=enforce in XGate.ini beside api32.dll before any read from a car.`,
+    );
+  }
+  if (g.loadedMode !== null || g.loadedRule !== null || g.loadedList !== null) {
+    const agentList = h.telegramsSha256 ? clean(h.telegramsSha256).slice(0, 12) : null;
+    const otherList = agentList !== null && (g.loadedList ?? "").toLowerCase() !== agentList.toLowerCase();
+    if (g.loadedMode !== "enforce" || otherList) {
+      lines.push(
+        `WARNING: the loaded XGate32.dll reports mode=${clean(g.loadedMode)}, list ${clean(g.loadedList)}; the agent's telegram rule is ${agentList ?? "unknown"}. The user installs the XGate32.dll built from this release.`,
+      );
+    }
+  }
+  return lines;
+}
+
+/** The remote shells running in the VM (an agent before the field reports none: nothing is said). */
+function remoteShellLines(h: Health): string[] {
+  const shells = h.remoteShells;
+  if (shells === undefined) return [];
+  if (shells === null) {
+    return ["WARNING: the agent could not check for a remote shell in the VM (sshd). The user looks at agent.log in the VM."];
+  }
+  if (shells.length === 0) return [];
+  // OpenSSH 9.8+ runs each session as sshd-session, which can outlive Stop-Service sshd.
+  const close = shells.includes("sshd-session")
+    ? " and closes any open session (an sshd-session that stays listed: log that session out, or restart Windows in the VM)"
+    : "";
+  return [
+    `WARNING: ${shells.map((s) => clean(s)).join(", ")} is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd)${close}.`,
+  ];
 }
 
 /** `2026-11-22 09:05:07` in this Mac's time zone. */
@@ -167,7 +227,7 @@ export function formatHealth(
   if (h.ediabas.stuck === true) {
     lines.push(
       "EDIABAS: STUCK: a job did not stop after apiBreak, so the agent no longer touches EDIABAS and every EDIABAS call fails. " +
-        "The user needs to restart the agent (restart Windows in the VM).",
+        "The user needs to restart Windows in the VM (a job stuck in the cable driver may not end with the agent's task).",
     );
   } else if (h.ediabas.heldOpen === true) {
     lines.push("EDIABAS: held open after a failed apiEnd; the interface stays in use until the agent restarts (restart Windows or the scheduled task).");
@@ -176,9 +236,10 @@ export function formatHealth(
   } else if (h.ediabas.loaded === false) {
     lines.push("EDIABAS: not loaded (released after idle); the next EDIABAS call loads it and takes about 10 s longer. That is normal, not a fault.");
   }
-  lines.push(`Last cable use: ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
+  lines.push(`Last cable use (bridge agent only; BMW tools are not counted): ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
   lines.push(...policyLines(h, macPolicyVersion, macPolicySha256));
   lines.push(...telegramLines(h, macTelegramsSha256));
+  lines.push(...remoteShellLines(h));
   return lines.join("\n");
 }
 

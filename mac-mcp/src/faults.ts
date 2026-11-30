@@ -1,7 +1,7 @@
 import type { BatchItem, JobsResponse } from "./agentClient.js";
 import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
-import { formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, type FaultReport } from "./formatEdiabas.js";
+import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, type FaultReport } from "./formatEdiabas.js";
 import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 
 /**
@@ -12,6 +12,9 @@ import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 
 /** The most items one /ediabas/jobs request may carry (docs/api.md). */
 export const BATCH_MAX = 20;
+
+/** The most FS_LESEN_DETAIL items one ediabas_read_faults call sends. */
+export { MAX_DETAILS };
 
 export interface BatchDeps {
   client: Pick<EdiabasBackend, "runJobs">;
@@ -54,7 +57,7 @@ async function runChunk(deps: BatchDeps, chunk: JobRequest[], timeoutSeconds?: n
   return r;
 }
 
-export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo: boolean): Promise<string> {
+export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo: boolean, details = false): Promise<string> {
   const jobs = includeInfo ? ["FS_LESEN", "IS_LESEN"] : ["FS_LESEN"];
   // The same ECU twice (any case) is read once.
   const seen = new Set<string>();
@@ -66,7 +69,10 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   });
 
   const items = ecus.flatMap((ecu) => jobs.map((job) => ({ ecu, job })));
-  checkAll(deps.policy, items);
+  // With details, a probe per ECU is checked (never sent) so a refusal of FS_LESEN_DETAIL stops
+  // the call before anything is sent, not after the faults were read.
+  const probes = details ? ecus.map((ecu) => ({ ecu, job: "FS_LESEN_DETAIL", args: "0" })) : [];
+  checkAll(deps.policy, [...items, ...probes]);
   await deps.beforeSend?.();
 
   const results: ItemOutcome[] = [];
@@ -91,6 +97,36 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
     const at = i * jobs.length;
     return { ecu, faults: results[at]!, info: includeInfo ? results[at + 1] : undefined };
   });
+
+  if (details) {
+    // The codes of every FS_LESEN that read OKAY, each once per ECU, in report order, capped.
+    const wanted = reports.map((r) => detailCodes(r.faults));
+    const items: JobRequest[] = [];
+    reports.forEach((r, i) => {
+      for (const code of wanted[i]!) if (items.length < MAX_DETAILS) items.push({ ecu: r.ecu, job: "FS_LESEN_DETAIL", args: String(code) });
+    });
+    reports.forEach((r, i) => {
+      const n = items.filter((it) => it.ecu === r.ecu).length;
+      const rest = wanted[i]!.slice(n);
+      if (rest.length) r.notDetailed = rest;
+    });
+    if (items.length) {
+      checkAll(deps.policy, items);
+      let outcomes: ItemOutcome[];
+      try {
+        outcomes = (await runChunk(deps, items)).items;
+      } catch (e) {
+        const err = toBridgeError(e);
+        outcomes = items.map(() => ({ error: errorText(err.code, err.message) }));
+      }
+      let at = 0;
+      for (const r of reports) {
+        const mine = items.filter((it) => it.ecu === r.ecu);
+        if (!mine.length) continue;
+        r.details = mine.map((it) => ({ code: Number(it.args), outcome: outcomes[at++]! }));
+      }
+    }
+  }
   return formatFaultReport(reports, includeInfo);
 }
 

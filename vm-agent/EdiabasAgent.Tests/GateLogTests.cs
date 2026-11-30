@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using EdiabasAgent.Core;
 
 namespace EdiabasAgent.Tests;
@@ -14,7 +16,64 @@ public class GateLogTests
     [InlineData("LogPath=D:\\a.log\nLogPath=", GateLog.DefaultPath)]
     [InlineData("; LogPath=D:\\a.log\n# LogPath=D:\\b.log", GateLog.DefaultPath)]
     public void LogPath_AsTheGateReadsIt(string? ini, string expected) =>
-        Assert.Equal(expected, GateLog.LogPathFrom(ini));
+        Assert.Equal(expected, GateLog.LogPathFrom(Utf8(ini)));
+
+    /// <summary>A text's UTF-8 bytes, the bytes the gate's tests feed it; null: no file.</summary>
+    private static byte[]? Utf8(string? text) => text is null ? null : Encoding.UTF8.GetBytes(text);
+
+    /// <summary>Without a <c>GATE:</c> interface there is no gate log to check, whatever
+    /// <c>XGate.ini</c> says: a path here would make every job a <c>gate_not_seen</c> finding.</summary>
+    [Fact]
+    public void LogPathFor_WithoutTheGate_IsNull()
+    {
+        Assert.Null(GateLog.LogPathFor(false, null));
+        Assert.Null(GateLog.LogPathFor(false, Utf8("LogPath=D:\\x\\g.log\r\n")));
+        Assert.Equal(GateLog.DefaultPath, GateLog.LogPathFor(true, null));
+        Assert.Equal("D:\\x\\g.log", GateLog.LogPathFor(true, Utf8("LogPath=D:\\x\\g.log\r\n")));
+    }
+
+    public static TheoryData<int, string> IniCases()
+    {
+        var data = new TheoryData<int, string>();
+        var i = 0;
+        foreach (var c in IniCaseList().EnumerateArray())
+        {
+            data.Add(i++, c.GetProperty("name").GetString()!);
+        }
+
+        return data;
+    }
+
+    private static JsonElement IniCaseList()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(JobPolicyTests.PolicyDir(), "xgate-ini-cases.json")));
+        return doc.RootElement.GetProperty("cases").Clone();
+    }
+
+    /// <summary>A case's file: its <c>hex</c> bytes, else its <c>text</c> as UTF-8 (the bytes
+    /// gate/src/ini_cases_test.zig feeds the gate's parser); null text: no file.</summary>
+    private static byte[]? IniBytes(JsonElement c) =>
+        c.TryGetProperty("hex", out var hex)
+            ? Convert.FromHexString(hex.GetString()!.Replace(" ", "", StringComparison.Ordinal))
+            : Utf8(c.GetProperty("text").GetString());
+
+    /// <summary>policy/xgate-ini-cases.json: gate/src/ini_cases_test.zig runs the same bytes
+    /// through the gate's parser.</summary>
+    [Theory]
+    [MemberData(nameof(IniCases))]
+    public void Mode_AsTheGateReadsIt(int index, string name)
+    {
+        var c = IniCaseList()[index];
+        Assert.True(c.GetProperty("mode").GetString() == GateLog.ModeFrom(IniBytes(c)), name);
+    }
+
+    [Theory]
+    [MemberData(nameof(IniCases))]
+    public void LogPath_FromTheSharedCases(int index, string name)
+    {
+        var c = IniCaseList()[index];
+        Assert.True((c.GetProperty("logPath").GetString() ?? GateLog.DefaultPath) == GateLog.LogPathFrom(IniBytes(c)), name);
+    }
 
     [Fact]
     public void IniBesideDll() =>
@@ -54,5 +113,23 @@ public class GateLogTests
             ],
             s.Refusals);
         Assert.Equal(0, s.Calls);
+    }
+
+    [Fact]
+    public void Parse_CheckLines()
+    {
+        var s = GateLog.Parse(
+            "2026-11-29 10:00:00.000 CHECK compat=6 fwd=yes rc=0 mode=enforce rule=v2 list=703efcbd63c0\r\n" +
+            "2026-11-29 10:00:00.001 CALL fkt=14 ifhGetPowerState verdict=allow fwd=yes rc=0\r\n" +
+            "2026-11-29 10:00:01.000 CHECK compat=6 fwd=yes rc=0\r\n");
+        Assert.Equal([new GateLog.Check("enforce", 2, "703efcbd63c0"), new GateLog.Check(null, null, null)], s.Checks);
+        Assert.Equal(1, s.Calls);
+    }
+
+    [Fact]
+    public void Parse_CheckLine_WithTextAfterTheList()
+    {
+        var s = GateLog.Parse("2026-11-29 10:00:00.000 CHECK compat=6 fwd=yes rc=1 mode=log rule=v2 list=5582f713aa89 (XStd32.dll not loaded) layout=unsupported (every call will be refused)\n");
+        Assert.Equal(new GateLog.Check("log", 2, "5582f713aa89"), Assert.Single(s.Checks));
     }
 }

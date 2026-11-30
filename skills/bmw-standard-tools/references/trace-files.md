@@ -12,9 +12,11 @@ to confirm against a real file before relying on them. Read files with `vm_logs_
 
 ## What the VM discovery found (2026-11-21)
 
-- EDIABAS traces would go to `C:\EDIABAS\TRACE`. EDIABAS tracing is switched off in its
-  configuration (`ApiTrace = 0`, `IfhTrace = 0`), so the folder held one empty file. Turning
-  tracing on means editing `EDIABAS.INI`, which the bridge never does; that is the owner's choice.
+- EDIABAS traces would go to `C:\EDIABAS\TRACE`. On 2026-11-21 EDIABAS tracing was switched off
+  in its configuration (`ApiTrace = 0`, `IfhTrace = 0`), so the folder held one empty file.
+  Turning tracing on means editing `EDIABAS.INI`, which the bridge never does; that is the
+  owner's choice. Since the bridge's telegram check (0.7.1), `IfhTrace` is 3 while the check is
+  on (the owner's edit, the bridge's `docs/install.md` step 3a).
 - NCS Expert's working folder `C:\NCSEXPER\WORK` had no module trace yet.
 
 ## NCS Expert
@@ -34,11 +36,17 @@ routine step; coding is covered in `../SKILL.md`.
 ## EDIABAS
 
 With tracing on, EDIABAS writes API and interface traces of every job it runs. They help
-diagnose communication failures. On this install tracing is off (see above), so expect little.
+diagnose communication failures. On this install only the interface trace is known to be on
+(`IfhTrace = 3`, see above).
+Since the bridge's telegram check needs `IfhTrace = 3`, `C:\EDIABAS\TRACE\ifh.trc` records every
+tool's traffic: Tool32, NCS Expert and INPA show only there. `vm_health` "Last cable use" counts
+only the bridge agent's own requests (0.9.1 prints "(bridge agent only)"; 2026-11-29).
 
 ## Entries confirmed on this install
 
 - `ABLAUF.TRC`: listed and read through the bridge, 2026-11-21 (desk). Path and contents not
   recorded.
+- `C:\NCSEXPER\WORK\fa.trc`: the full FA after NCS Expert loads the car (the screen truncates
+  it); reading a module also opened `NETTODAT.TRC` in Notepad (owner's screenshots, 2026-11-29).
 
 When a real file has been read, record its path, what it contained and the date here.

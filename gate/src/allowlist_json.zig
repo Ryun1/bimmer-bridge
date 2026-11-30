@@ -1,4 +1,4 @@
-//! Strict reader for policy/telegrams.json (version 1). Used at build time by
+//! Strict reader for policy/telegrams.json (version 2). Used at build time by
 //! tools/gen_allowlist.zig, which turns the file into Zig source that is compiled into the
 //! DLL, so a bad file fails the build instead of reaching the VM. Unknown keys, missing keys,
 //! duplicate keys, a wrong version, bad hex, or a service the rule forbids allowing by ID are
@@ -58,7 +58,7 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) Error!List {
         .ignore_unknown_fields = false,
         .duplicate_field_behavior = .@"error",
     });
-    if (raw.version.value != 1) return error.WrongVersion;
+    if (raw.version.value != 2) return error.WrongVersion;
 
     const reads = try arena.alloc(u8, raw.readServices.len);
     for (raw.readServices, reads, 0..) |s, *b, i| {
@@ -114,9 +114,15 @@ fn hexData(arena: std.mem.Allocator, s: []const u8) Error![]const u8 {
 }
 
 /// The Zig source that tools/gen_allowlist.zig emits; src/policy.zig imports it as "allowlist".
-pub fn writeZig(w: *std.Io.Writer, list: List) std.Io.Writer.Error!void {
+/// `json` is the text `list` was parsed from: `sha256_12` is the first 12 lower-case hex digits
+/// of its SHA-256, the same as `shasum -a 256 policy/telegrams.json` prints.
+pub fn writeZig(w: *std.Io.Writer, list: List, json: []const u8) std.Io.Writer.Error!void {
     try w.writeAll("// Generated at build time from policy/telegrams.json by tools/gen_allowlist.zig. Do not edit.\n");
     try w.print("pub const version: u32 = {d};\n", .{list.version});
+    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(json, &digest, .{});
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    try w.print("pub const sha256_12 = \"{s}\";\n", .{hex[0..12]});
     try w.writeAll("pub const read_services = [_]u8{");
     try writeBytes(w, list.read_services);
     try w.writeAll("};\n");
@@ -155,13 +161,13 @@ fn parseText(json: []const u8) Error!List {
 }
 
 const good =
-    \\{"version":1,"readServices":["12","1A"],"defaultSession":"81","adapterReads":["FA"],
+    \\{"version":2,"readServices":["12","1A"],"defaultSession":"81","adapterReads":["FA"],
     \\ "exact":[{"address":"57","data":"30 91 01 01","note":"x"}]}
 ;
 
 test "the shared policy file parses" {
     const list = try parseText(@embedFile("telegrams_json"));
-    try testing.expectEqual(@as(u32, 1), list.version);
+    try testing.expectEqual(@as(u32, 2), list.version);
     try testing.expect(list.read_services.len > 0);
 }
 
@@ -179,59 +185,62 @@ test "strictness" {
     };
     // unknown key, top level and in an entry
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[],"extra":1}
+        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[],"extra":1}
     );
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{"address":"57","data":"30","note":"x","mask":"FF"}]}
+        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{"address":"57","data":"30","note":"x","mask":"FF"}]}
     );
     // missing key
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[]}
+        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[]}
     );
     // duplicate key
     try R.bad(
-        \\{"version":1,"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":2,"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     // version
     try R.bad(
-        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
+    );
+    try R.bad(
+        \\{"version":3,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     // bad hex bytes
     try R.bad(
-        \\{"version":1,"readServices":["1"],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":2,"readServices":["1"],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     try R.bad(
-        \\{"version":1,"readServices":["0x12"],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":2,"readServices":["0x12"],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     try R.bad(
-        \\{"version":1,"readServices":["G1"],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":2,"readServices":["G1"],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"+1","adapterReads":[],"exact":[]}
+        \\{"version":2,"readServices":[],"defaultSession":"+1","adapterReads":[],"exact":[]}
     );
     // bad data
     for ([_][]const u8{ "", "30  91", "3091", "30 9", " 30", "30 ", "30-91", "30 9G" }) |data| {
         var buf: [256]u8 = undefined;
         const json = try std.fmt.bufPrint(&buf,
-            \\{{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{{"address":"57","data":"{s}","note":"x"}}]}}
+            \\{{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{{"address":"57","data":"{s}","note":"x"}}]}}
         , .{data});
         try R.bad(json);
     }
     // empty note
     try R.bad(
-        \\{"version":1,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{"address":"57","data":"30","note":""}]}
+        \\{"version":2,"readServices":[],"defaultSession":"81","adapterReads":[],"exact":[{"address":"57","data":"30","note":""}]}
     );
     // services the rule never allows by ID
     for ([_][]const u8{ "10", "30", "31" }) |s| {
         var buf: [256]u8 = undefined;
         const json = try std.fmt.bufPrint(&buf,
-            \\{{"version":1,"readServices":["{s}"],"defaultSession":"81","adapterReads":[],"exact":[]}}
+            \\{{"version":2,"readServices":["{s}"],"defaultSession":"81","adapterReads":[],"exact":[]}}
         , .{s});
         try R.bad(json);
     }
     // wrong types
     try R.bad(
-        \\{"version":"1","readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
+        \\{"version":"2","readServices":[],"defaultSession":"81","adapterReads":[],"exact":[]}
     );
     try R.bad("not json");
 }
@@ -240,8 +249,21 @@ test "generated source" {
     const list = try parseText(good);
     var buf: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
-    try writeZig(&w, list);
+    try writeZig(&w, list, good);
     const out = w.buffered();
     try testing.expect(std.mem.indexOf(u8, out, "pub const read_services = [_]u8{0x12, 0x1A};") != null);
     try testing.expect(std.mem.indexOf(u8, out, ".{ .address = 0x57, .data = &[_]u8{0x30, 0x91, 0x01, 0x01} },") != null);
+}
+
+test "the generated source carries the list's hash" {
+    const list = try parseText(good);
+    var buf: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try writeZig(&w, list, good);
+    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(good, &digest, .{});
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    var want: [64]u8 = undefined;
+    const line = try std.fmt.bufPrint(&want, "pub const sha256_12 = \"{s}\";\n", .{hex[0..12]});
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), line) != null);
 }
