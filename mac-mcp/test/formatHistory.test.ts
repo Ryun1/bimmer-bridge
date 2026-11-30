@@ -306,15 +306,18 @@ describe("new since the previous car read", () => {
   it("rows not in the previous car read are marked", () => {
     const prev = block3(block3Records(1));
     const now = block3(block3Records());
-    const t = formatHistoryResult(now, { previous: { at: "2026-11-29T18:00:00.000Z", sets: prev.sets } });
+    const at = new Date(2026, 10, 29, 18, 0, 0).toISOString();
+    const t = formatHistoryResult(now, { previous: { at, sets: prev.sets } });
     // Shifted by one: record n of now equals record n-1 of prev, except record 1 (n=0) of each group…
     // the rows built with n = i are in prev only when i >= 1 within the same group.
     expect(t).toContain("| 1* | PGS | 0x27 | 0x4E0 |");
     expect(t).toContain("| 2 | PGS | 0x27 | 0x4E0 |");
-    expect(t).toContain("* not in the read of 2026-11-29T18:00:00.000Z");
-    const same = formatHistoryResult(now, { previous: { at: "2026-11-29T18:00:00.000Z", sets: now.sets } });
+    expect(t).toContain("* not in the read of 2026-11-29 18:00:00");
+    const same = formatHistoryResult(now, { previous: { at, sets: now.sets } });
     expect(same).not.toMatch(/^\| \d+\*/m);
-    expect(same).toContain("No row new since the read of 2026-11-29T18:00:00.000Z");
+    expect(same).toContain("No row new since the read of 2026-11-29 18:00:00");
+    // A stored time that does not parse is shown as stored.
+    expect(formatHistoryResult(now, { previous: { at: "yesterday", sets: now.sets } })).toContain("No row new since the read of yesterday.");
   });
 
   it("with notCompared the legend line is that text", () => {

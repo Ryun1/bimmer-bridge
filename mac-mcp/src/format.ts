@@ -1,5 +1,6 @@
 import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
 import { RESTART_HINT, UPDATE_HINT } from "./errors.js";
+import { localTime } from "./formatCommon.js";
 
 /** Strip control characters from text that came from the VM (window titles, process names). */
 function clean(s: string | null | undefined, fallback = "unknown"): string {
@@ -174,12 +175,6 @@ function remoteShellLines(h: Health): string[] {
   return [
     `WARNING: ${shells.map((s) => clean(s)).join(", ")} is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd)${close}.`,
   ];
-}
-
-/** `2026-11-22 09:05:07` in this Mac's time zone. */
-function localTime(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 export interface MacServerInfo {

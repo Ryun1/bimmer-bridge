@@ -1,5 +1,5 @@
 import type { JobResult } from "./agentClient.js";
-import { cleanName, fieldsInline, formatKm, jobHeader, plural, valueText, type ResultSet } from "./formatCommon.js";
+import { cleanName, fieldsInline, formatKm, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import type { ViewContext } from "./historyStore.js";
 
 /**
@@ -412,7 +412,10 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   if (emptyTemplate) out.push(`The unnumbered fields (${emptyTemplate}: the SGBD's template) are not shown.`);
   if (unusedSlots) out.push(`${plural(unusedSlots, "unused module slot")} not shown (diag id 0).`);
   out.push(REL_TIME_NOTE);
-  if (ctx.previous) out.push(newRows ? `* not in the read of ${ctx.previous.at}` : `No row new since the read of ${ctx.previous.at}.`);
+  if (ctx.previous) {
+    const at = storedTime(ctx.previous.at);
+    out.push(newRows ? `* not in the read of ${at}` : `No row new since the read of ${at}.`);
+  }
   else if (ctx.notCompared) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
 
   // Everything not placed above, with the generic view's distances.

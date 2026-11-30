@@ -1,6 +1,6 @@
 import type { JobResult } from "./agentClient.js";
 import type { StoredRead, ViewContext } from "./historyStore.js";
-import { cleanName, fieldsInline, formatKm, jobHeader, plural, valueText, type ResultSet } from "./formatCommon.js";
+import { cleanName, fieldsInline, formatKm, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 
 /**
  * The battery view for the N62 DME's power-management jobs (docs/tools.md "Output"). The result
@@ -176,9 +176,10 @@ function cycleValues(sets: ResultSet[]): unknown[] {
 }
 
 function cycleLine(prev: StoredRead, cur: Entry[]): string {
-  const head = `Sleep cycles since the read of ${prev.at}:`;
+  const at = storedTime(prev.at);
+  const head = `Sleep cycles since the read of ${at}:`;
   const before = cycleValues(prev.sets).map((v) => valueText(v));
-  if (before.length !== cur.length) return `Sleep cycles: not compared: the earlier read (${prev.at}) had ${before.length} cycle values, this one ${cur.length}.`;
+  if (before.length !== cur.length) return `Sleep cycles: not compared: the earlier read (${at}) had ${before.length} cycle values, this one ${cur.length}.`;
   const shift = cyclesShift(before, cur.map((e) => valueText(e.value)));
   if (!shift) return `${head} more than 24 new cycles, or the record was reset`;
   if (shift.ambiguous) return `${head} ${shift.shift} or more new cycles (the record repeats, so the count cannot be told)`;
@@ -194,7 +195,7 @@ function previousNow(r: JobResult, prev: StoredRead): string | undefined {
     const e = f.find(`${base}_AKTUELL`);
     if (e) parts.push(`${label} ${f.text(e)}`);
   }
-  return `Previous car read (${prev.at}): ${parts.length ? parts.join(", ") : "no comparable fields."}`;
+  return `Previous car read (${storedTime(prev.at)}): ${parts.length ? parts.join(", ") : "no comparable fields."}`;
 }
 
 export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {
