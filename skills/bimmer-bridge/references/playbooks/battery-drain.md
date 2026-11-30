@@ -104,7 +104,8 @@ must not stop the day's batch.
   it shows as new on most reads.
 - **`PM_INFO_2`'s day history did not shift between 29/11 and 30/11** (only "now" changed). Seen on
   this car; the cause is not known. Do not explain it.
-- **A sleep-cycle count needs 8 overlapping cycles.** The
+- **A sleep-cycle count needs 8 of the 31 completed cycles to overlap** (`AKTUELL`, the cycle in
+  progress, is not compared), so at most 23 new cycles can be counted. The
   record can repeat (for example all 0); the view then says "N or more"; a different-length read is not
   compared. Report it as printed.
 - **The info memory read** (`KGM_60`, with details) prints a frequency and two timers per code, not

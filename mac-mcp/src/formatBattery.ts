@@ -143,7 +143,10 @@ function isZero(v: unknown): boolean {
   return v === 0 || (typeof v === "string" && /^(0x)?0+$/i.test(v.trim()));
 }
 
-/** The fewest overlapping cycles that make a shift a fit; fewer could match by chance. */
+/**
+ * The fewest overlapping cycles that make a shift a fit; fewer could match by chance. With the 31
+ * completed cycles (VOR_1 … VOR_31) compared, the most that can be counted is 31 - 8 = 23.
+ */
 const MIN_OVERLAP = 8;
 
 /**
@@ -168,20 +171,31 @@ export function cyclesShift(prev: string[], cur: string[]): { shift: number; amb
 const CYCLE_KEY = /^STAT_RUHESTROM_(AKTUELL|VOR_\d+_ZYKL(US|EN))(_WERT)?$/;
 const cycleNo = (k: string): number => (/AKTUELL/.test(k) ? 0 : Number(/VOR_(\d+)_/.exec(k)![1]));
 
-/** The closed-circuit values of a result's sets, newest first, as given. */
-function cycleValues(sets: ResultSet[]): unknown[] {
+/** The completed-cycle values (VOR_1 … VOR_31; not AKTUELL) of a result's sets, newest first, as given. */
+function completedCycleValues(sets: ResultSet[]): unknown[] {
   const found: [number, unknown][] = [];
-  for (const set of sets) for (const [k, v] of Object.entries(set)) if (CYCLE_KEY.test(k.toUpperCase())) found.push([cycleNo(k.toUpperCase()), v]);
+  for (const set of sets) {
+    for (const [k, v] of Object.entries(set)) {
+      const key = k.toUpperCase();
+      if (CYCLE_KEY.test(key) && cycleNo(key) > 0) found.push([cycleNo(key), v]);
+    }
+  }
   return found.sort((a, b) => a[0] - b[0]).map((x) => x[1]);
 }
 
-function cycleLine(prev: StoredRead, cur: Entry[]): string {
+/**
+ * The sleep cycles new since `prev`, aligned on the completed cycles only: AKTUELL may be the
+ * cycle in progress and change without a cycle completing (it is printed, not compared).
+ */
+function cycleLine(prev: StoredRead, all: Entry[]): string {
   const at = storedTime(prev.at);
   const head = `Sleep cycles since the read of ${at}:`;
-  const before = cycleValues(prev.sets).map((v) => valueText(v));
-  if (before.length !== cur.length) return `Sleep cycles: not compared: the earlier read (${at}) had ${before.length} cycle values, this one ${cur.length}.`;
+  const cur = all.filter((e) => cycleNo(e.key.toUpperCase()) > 0);
+  if (!cur.length) return "Sleep cycles: not compared: this read has no completed-cycle values (VOR_1 … VOR_31).";
+  const before = completedCycleValues(prev.sets).map((v) => valueText(v));
+  if (before.length !== cur.length) return `Sleep cycles: not compared: the earlier read (${at}) had ${plural(before.length, "completed-cycle value")}, this one ${cur.length}.`;
   const shift = cyclesShift(before, cur.map((e) => valueText(e.value)));
-  if (!shift) return `${head} more than 24 new cycles, or the record was reset`;
+  if (!shift) return `${head} more than ${cur.length - MIN_OVERLAP} new cycles, or the record was reset`;
   if (shift.ambiguous) return `${head} ${shift.shift} or more new cycles (the record repeats, so the count cannot be told)`;
   if (shift.shift === 0) return `${head} 0 new`;
   return `${head} ${shift.shift} new (newest first: ${cur.slice(0, shift.shift).map((e) => ruhestromText(e.value)).join("; ")})`;

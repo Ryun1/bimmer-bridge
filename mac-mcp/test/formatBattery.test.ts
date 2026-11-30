@@ -177,10 +177,20 @@ describe("against the previous car read", () => {
   const run = (prev: string[], cur: string[]): string =>
     formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", cyc(cur)), { previous: { at, sets: [{}, cyc(prev)] } });
 
+  // Aligned on VOR_1 … VOR_31 only: AKTUELL is the cycle in progress and can change on its own.
+  const vor = ["0x01", "0x02", "0x03", "0x04", ...Array(27).fill("0x00")];
+  const unique = Array.from({ length: 31 }, (_, i) => `0x${((i * 7) % 31).toString(16).padStart(2, "0")}`);
+
   it("counts two new cycles", () => {
-    const prev = ["0x01", "0x02", "0x03", "0x04", ...Array(28).fill("0x00")];
-    const cur = ["0x05", "0x09", ...prev.slice(0, 30)];
+    const prev = ["0x0e", ...vor];
+    const cur = ["0x0f", "0x05", "0x09", ...vor.slice(0, 29)];
     expect(run(prev, cur)).toContain(`Sleep cycles since the read of ${atLocal}: 2 new (newest first: 80–200 mA, lights; 80–200 mA, auxiliary heater)`);
+  });
+  it("a change of AKTUELL alone is 0 new cycles", () => {
+    expect(run(["0x01", ...unique], ["0x05", ...unique])).toContain(`Sleep cycles since the read of ${atLocal}: 0 new`);
+  });
+  it("still prints AKTUELL", () => {
+    expect(run(["0x01", ...unique], ["0x05", ...unique])).toContain("  now: 80–200 mA, lights");
   });
   it("a repeating sequence gives the smallest shift and says it may be more", () => {
     const z = Array(32).fill("0x00");
@@ -189,7 +199,12 @@ describe("against the previous car read", () => {
   it("says so when nothing fits", () => {
     const prev = distinct.map((_, i) => `0x0${i % 7}`);
     const cur = Array.from({ length: 32 }, (_, i) => (i % 2 ? "0x0f" : "0x0e"));
-    expect(run(prev, cur)).toContain("more than 24 new cycles, or the record was reset");
+    expect(run(prev, cur)).toContain("more than 23 new cycles, or the record was reset");
+  });
+  it("23 new cycles is the most that can be counted (8 of 31 overlapping)", () => {
+    const fresh = Array.from({ length: 23 }, () => "0x0f");
+    expect(run(["0x00", ...unique], ["0x00", ...fresh, ...unique.slice(0, 8)])).toContain(": 23 new (newest first:");
+    expect(run(["0x00", ...unique], ["0x00", ...fresh, "0x0f", ...unique.slice(0, 7)])).toContain("more than 23 new cycles, or the record was reset");
   });
   it("prints the not-compared reason, and still the other: line", () => {
     const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", { ...cyc(distinct), STAT_NEU_WERT: 5 }), { notCompared: "no earlier read" });
@@ -206,18 +221,21 @@ describe("against the previous car read", () => {
   it("a weak overlap is not a count (fuse pull: all zero now, one zero before)", () => {
     const prev = ["0x00", "0x05", ...Array(30).fill("0x01")];
     const t = run(prev, Array(32).fill("0x00"));
-    expect(t).toContain("more than 24 new cycles, or the record was reset");
+    expect(t).toContain("more than 23 new cycles, or the record was reset");
     expect(t).not.toContain("31 new");
   });
   it("an overlap of one value is ambiguous; a clean two-new case still counts", () => {
     const z = Array(32).fill("0x00");
-    expect(run(z, ["0x07", ...Array(31).fill("0x00")])).toContain("1 or more new cycles (the record repeats, so the count cannot be told)");
+    expect(run(z, ["0x00", "0x07", ...Array(30).fill("0x00")])).toContain("1 or more new cycles (the record repeats, so the count cannot be told)");
     const prev2 = [...Array(10).fill("0x03"), ...Array(22).fill("0x00")];
-    expect(run(prev2, ["0x05", "0x06", ...prev2.slice(0, 30)])).toContain("2 new");
+    expect(run(prev2, ["0x05", "0x06", "0x07", ...prev2.slice(1, 30)])).toContain("2 new");
   });
-  it("reads with different numbers of cycle values are not compared", () => {
-    expect(run(["0x00", "0x01"], distinct)).toContain(`Sleep cycles: not compared: the earlier read (${atLocal}) had 2 cycle values, this one 32.`);
-    expect(run([], distinct)).toContain("had 0 cycle values, this one 32.");
+  it("reads with different numbers of completed-cycle values are not compared", () => {
+    expect(run(["0x00", "0x01"], distinct)).toContain(`Sleep cycles: not compared: the earlier read (${atLocal}) had 1 completed-cycle value, this one 31.`);
+    expect(run([], distinct)).toContain("had 0 completed-cycle values, this one 31.");
+  });
+  it("a read with AKTUELL only is not compared", () => {
+    expect(run(["0x00"], ["0x01"])).toContain("Sleep cycles: not compared: this read has no completed-cycle values (VOR_1 … VOR_31).");
   });
   it("PM_INFO_1 without cycle values still says it did not compare", () => {
     const set = { STAT_BATTERIE_KAPAZITAET_WERT: 90 };
