@@ -222,4 +222,22 @@ public sealed class VariantCacheTests : IDisposable
         api.Job("CMD_TEST2", "_JOBS", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
     }
+
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TheCacheFile_IsMode0600()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = Path.Combine(Directory.CreateTempSubdirectory("ediabasd-vc-").FullName, "state");
+        try
+        {
+            new VariantCache(Path.Combine(dir, "variants.json")).Store("G", "ab", "V");
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(dir, "variants.json")));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(dir));
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(dir)!, recursive: true);
+        }
+    }
 }

@@ -60,6 +60,55 @@ public sealed class EdiabasdHost : IDisposable
 
     public ApprovalState Approvals { get; }
 
+    // The problem last warned about; cleared by a good read.
+    string? _approvalsProblem;
+
+    /// Re-reads <c>reviewedJobs</c>, and nothing else, from the config file at the start of every
+    /// request, so an approval the owner adds or removes applies without a restart. A file that
+    /// is missing or invalid keeps the previous list, with one warning per distinct problem. A
+    /// config built in code (no ConfigPath) is never re-read. Never throws; called on the
+    /// request thread only.
+    public void RefreshApprovals()
+    {
+        if (string.IsNullOrEmpty(Config.ConfigPath))
+        {
+            return;
+        }
+
+        try
+        {
+            var (loaded, errors) = NativeConfig.Load(Config.ConfigPath, NativeConfig.ProcessEnv());
+            if (loaded is null)
+            {
+                ApprovalsProblem($"{Config.ConfigPath} cannot be re-read ({string.Join("; ", errors)}); reviewedJobs keeps its previous list");
+                return;
+            }
+
+            _approvalsProblem = null;
+            var next = new ApprovalList(loaded.ReviewedJobs);
+            if (next.SameAs(Approvals.Current))
+            {
+                return;
+            }
+
+            Approvals.Current = next;
+            Log.Info($"reviewedJobs re-read: {next.PinnedCount} pinned, {next.IgnoredCount} ignored");
+        }
+        catch (Exception ex)
+        {
+            ApprovalsProblem($"{Config.ConfigPath} cannot be re-read ({ex.GetType().Name}: {ex.Message}); reviewedJobs keeps its previous list");
+        }
+    }
+
+    void ApprovalsProblem(string message)
+    {
+        if (message != _approvalsProblem)
+        {
+            _approvalsProblem = message;
+            Log.Warn(message);
+        }
+    }
+
     public NativeEdiabasApi Api { get; }
 
     /// Set by a frame-gate refusal; every job is refused while it is.

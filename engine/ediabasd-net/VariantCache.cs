@@ -54,9 +54,15 @@ public sealed class VariantCache : IVariantCache
             var all = Read();
             all[group.ToUpperInvariant()] = new Entry(grpSha256.ToLowerInvariant(), variant);
             var dir = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (!string.IsNullOrEmpty(dir)) OwnerOnly.CreateDirectory(dir);
             var tmp = _path + ".tmp";
-            File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(all, Json));
+            // A leftover temp file from a crash would keep its old mode, so it is replaced.
+            File.Delete(tmp);
+            using (var f = new FileStream(tmp, OwnerOnly.Options(FileMode.CreateNew)))
+            {
+                f.Write(System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(all, Json)));
+            }
+
             File.Move(tmp, _path, overwrite: true);
         }
     }

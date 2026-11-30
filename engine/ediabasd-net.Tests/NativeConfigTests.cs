@@ -167,4 +167,13 @@ public sealed class NativeConfigTests : IDisposable
         var (_, errors) = NativeConfig.Load(null, Env());
         Assert.Contains(errors, e => e.Contains("JSON"));
     }
+
+    [Fact]
+    public void AKeyGivenTwice_IsAnError()
+    {
+        WriteConfig(Json(", \"reviewedJobs\": [\"X:Y@111111111111\"], \"reviewedJobs\": []"));
+        var (c, errors) = NativeConfig.Load(null, Env());
+        Assert.Null(c);
+        Assert.Contains("config: key \"reviewedJobs\" is given twice", errors);
+    }
 }

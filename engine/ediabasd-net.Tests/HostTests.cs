@@ -178,4 +178,76 @@ public sealed class HostTests : IDisposable
         Assert.Contains("job_not_allowed", lines[0]);
         Assert.Contains("NVE_65", lines[0]);
     }
+
+    // ---- reviewedJobs is re-read ----
+
+    const string Pin = "X:Y@111111111111";
+
+    string ConfigFile(string json)
+    {
+        var path = Path.Combine(_state, "config.json");
+        File.WriteAllText(path, json);
+        return path;
+    }
+
+    static string ConfigJson(string reviewed, string extra = "") =>
+        "{\"ecuPath\": " + System.Text.Json.JsonSerializer.Serialize(TestPaths.UpstreamTestEcu) + ", \"reviewedJobs\": " + reviewed + extra + "}";
+
+    NativeConfig FileConfig(string path)
+    {
+        var c = Config(_state);
+        c.ConfigPath = path;
+        c.ReviewedJobs = [Pin];
+        return c;
+    }
+
+    [Fact]
+    public void RefreshApprovals_PicksUpARemovedPin()
+    {
+        var path = ConfigFile(ConfigJson("[\"" + Pin + "\"]"));
+        using var host = TestHost.Create(FileConfig(path));
+        Assert.Equal(1, host.Approvals.Current.PinnedCount);
+        File.WriteAllText(path, ConfigJson("[]"));
+        host.RefreshApprovals();
+        Assert.Equal(0, host.Approvals.Current.PinnedCount);
+        Assert.Empty(host.Approvals.Current.Entries);
+    }
+
+    [Fact]
+    public void RefreshApprovals_KeepsTheListWhenTheFileIsHalfWritten()
+    {
+        var path = ConfigFile("{");
+        using var host = TestHost.Create(FileConfig(path));
+        var before = host.Approvals.Current;
+        host.RefreshApprovals();
+        host.RefreshApprovals();
+        Assert.Same(before, host.Approvals.Current);
+        Assert.Equal(1, host.Approvals.Current.PinnedCount);
+        File.Delete(path);
+        host.RefreshApprovals();
+        Assert.Same(before, host.Approvals.Current);
+    }
+
+    [Fact]
+    public void RefreshApprovals_DoesNotChangeEcuPathOrPort()
+    {
+        var path = ConfigFile(ConfigJson("[]", ", \"port\": \"/dev/other\", \"jobTimeoutSeconds\": 5"));
+        var config = FileConfig(path);
+        using var host = TestHost.Create(config);
+        host.RefreshApprovals();
+        Assert.Equal(TestPaths.UpstreamTestEcu, host.Config.EcuPath);
+        Assert.Equal(TestHost.NoPort, host.Config.Port);
+        Assert.Equal(30, host.Config.JobTimeoutSeconds);
+        Assert.Equal(0, host.Approvals.Current.PinnedCount);
+    }
+
+    [Fact]
+    public void RefreshApprovals_NeverReadsAConfigBuiltInCode()
+    {
+        var c = Config(_state);
+        c.ReviewedJobs = [Pin];
+        using var host = TestHost.Create(c);
+        host.RefreshApprovals();
+        Assert.Equal(1, host.Approvals.Current.PinnedCount);
+    }
 }

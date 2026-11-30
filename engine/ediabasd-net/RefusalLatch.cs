@@ -111,13 +111,9 @@ public sealed class RefusalLatch(string path) : IRefusalLatch
     void Write(LatchInfo info)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
-        Directory.CreateDirectory(dir);
+        OwnerOnly.CreateDirectory(dir);
         var temp = Path.Combine(dir, $".latch-{Guid.NewGuid():N}.tmp");
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
+        var options = OwnerOnly.Options(FileMode.CreateNew);
 
         try
         {

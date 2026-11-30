@@ -336,4 +336,39 @@ public sealed class FrontTests : IDisposable
         Assert.Equal(ApiErrors.BadRequest, r.Error!.Code);
         Assert.NotNull(_host.Latch.Current);
     }
+
+    [Fact]
+    public void Health_ReportsApprovals()
+    {
+        _host.Approvals.Current = new ApprovalList(["X:Y@111111111111"]);
+        var health = Assert.IsType<NativeHealth>(Call("health").Result);
+        Assert.Equal(1, health.Approvals.Pinned);
+        Assert.Equal(["X:Y@111111111111"], health.Approvals.Entries);
+        Assert.NotEmpty(health.Approvals.Hash);
+    }
+
+    [Fact]
+    public void Health_ReReadsTheConfigFirst()
+    {
+        var path = Path.Combine(_state, "config.json");
+        File.WriteAllText(path, "{\"ecuPath\": " + JsonSerializer.Serialize(EdiabasLib.Native.Tests.TestPaths.UpstreamTestEcu) + ", \"reviewedJobs\": [\"X:Y@111111111111\"]}");
+        var c = HostTests.Config(_state);
+        c.ConfigPath = path;
+        using var host = TestHost.Create(c);
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit2.log")));
+        var health = Assert.IsType<NativeHealth>(front.Handle("health", null).Result);
+        Assert.Equal(1, health.Approvals.Pinned);
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TheAuditLog_IsMode0600()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = Path.Combine(_state, "fresh", "nested");
+        var log = Path.Combine(dir, "audit.log");
+        new AuditLog(log).Write(DateTimeOffset.UtcNow, "health", 200, null, 1, null, null, null);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(log));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(dir));
+    }
 }

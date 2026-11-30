@@ -3,6 +3,35 @@ using EdiabasAgent.Core;
 
 namespace Ediabasd;
 
+/// Files and directories ediabasd keeps for its owner alone: mode 0600 and 0700 where the platform has modes.
+public static class OwnerOnly
+{
+    /// Creates the directory with mode 0700 when it does not exist; one that does is left as it is.
+    public static void CreateDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+        }
+        else
+        {
+            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// FileStream options that create the file with mode 0600; an existing file keeps its mode.
+    public static FileStreamOptions Options(FileMode mode)
+    {
+        var options = new FileStreamOptions { Mode = mode, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return options;
+    }
+}
+
 /// <summary>
 /// ediabasd's config: <c>$XDG_CONFIG_HOME/bimmer-bridge/config.json</c> (default
 /// <c>~/.config/…</c>). State (audit log, variant cache, refusal latch) goes to
@@ -121,8 +150,15 @@ public sealed class NativeConfig
                     return (null, ["config: the file must contain a JSON object"]);
                 }
 
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var reported = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var p in doc.RootElement.EnumerateObject())
                 {
+                    if (!seen.Add(p.Name) && reported.Add(p.Name))
+                    {
+                        errors.Add($"config: key \"{AuditLine.Neutralise(p.Name)}\" is given twice");
+                    }
+
                     if (!Keys.Contains(p.Name, StringComparer.Ordinal))
                     {
                         errors.Add($"config: unknown key \"{AuditLine.Neutralise(p.Name)}\" (keys: {string.Join(", ", Keys)})");
