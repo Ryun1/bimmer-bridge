@@ -9,6 +9,7 @@ import {
   type FaultReport,
   formatJobRaw,
   formatJobResult,
+  faultRow,
   formatKm,
   valueText,
   formatVehicle,
@@ -181,6 +182,59 @@ describe("fault tables", () => {
       expect(t).toContain(`  Info memory: error: ${itemErrorText(busy.error)}`);
       expect(t).toContain("[cable_in_use]");
     });
+  });
+});
+
+describe("fault detail texts", () => {
+  const detailReport = (sets: Record<string, unknown>[], ecu = "PGS_65_2", variant?: string): string =>
+    formatFaultReport(
+      [
+        {
+          ecu,
+          faults: { ok: true, result: result([{ F_ORT_NR: 0x29dd, F_ORT_TEXT: "Fault", JOB_STATUS: "OKAY" }], variant ? { variant } : {}), error: null },
+          details: [{ code: 0x29dd, outcome: { ok: true, result: result(sets), error: null } }],
+        },
+      ],
+      false,
+    );
+  const uw = (km: number) => ({ F_UW_KM: km, F_UW1_TEXT: "Voltage", F_UW1_WERT: 12, F_UW1_EINH: "V" });
+
+  it("detail with three sets prints each", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3, ...uw(204624) }, uw(204632), uw(204640), { JOB_STATUS: "OKAY" }]);
+    expect(t).toMatch(/set 1 of 3:\n(?:[^\n]*\n)*?[^\n]*204,624 km/);
+    expect(t).toMatch(/set 2 of 3:\n[^\n]*204,632 km/);
+    expect(t).toMatch(/set 3 of 3:\n[^\n]*204,640 km/);
+    expect(t).not.toMatch(/first|last/i);
+  });
+
+  it("single-set detail keeps today's layout", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3, ...uw(204624) }, { JOB_STATUS: "OKAY" }]);
+    expect(t).not.toContain("set 1 of 1");
+    expect(t).toContain("     detail:\n       frequency: 3 | logged at (module odometer): ");
+  });
+
+  it("8 km label for N62_TUE and KGM_60 only", () => {
+    const set = { F_ORT_NR: 1, F_ORT_TEXT: "x", F_UW_KM: 8000 };
+    expect(faultRow(set, 1, "N62_TUE").join("\n")).toContain("logged at (module odometer, 8 km steps):");
+    expect(faultRow(set, 1, "kgm_60").join("\n")).toContain("logged at (module odometer, 8 km steps):");
+    expect(faultRow(set, 1, "PGS_65_2").join("\n")).toContain("logged at (module odometer):");
+    expect(faultRow(set, 1).join("\n")).toContain("logged at (module odometer):");
+  });
+
+  it("the variant, not the group file, picks the 8 km label", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, ...uw(8000) }], "D_MOTOR", "N62_TUE");
+    expect(t).toContain("logged at (module odometer, 8 km steps):");
+  });
+
+  it("names the SGBD that has no text for a fault location", () => {
+    expect(faultRow({ F_ORT_NR: 5, F_ORT_TEXT: "Unbekannter Fehlerort" }, 1, "KGM_60")[0]).toMatch(/Unbekannter Fehlerort \(no text in KGM_60\.prg\)$/);
+    expect(faultRow({ F_ORT_NR: 5, F_ORT_TEXT: "unbekannter fehlerort" }, 1, "KGM_60")[0]).toMatch(/\(no text in KGM_60\.prg\)$/);
+    expect(faultRow({ F_ORT_NR: 5, F_ORT_TEXT: "Real text" }, 1, "KGM_60")[0]).not.toContain("no text in");
+  });
+
+  it("IFH-0009 names an unpowered module", () => {
+    const t = itemErrorText({ code: "ediabas_error", message: "x", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } });
+    expect(t).toContain("not fitted, asleep or unpowered (fuse pulled or supply fault), or this SGBD");
   });
 });
 

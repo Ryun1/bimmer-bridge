@@ -866,7 +866,7 @@ describe("ediabas_job", () => {
       "ediabas_error",
       502,
       { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" },
-      /^\[ediabas_error\] (?![\s\S]*UTM)EDIABAS reported error 19: IFH-0009: NO RESPONSE FROM CONTROLUNIT\. The cable works but this ECU did not answer: the ignition is off, the module is not fitted or is asleep, or this SGBD does not match the module fitted\./,
+      /^\[ediabas_error\] (?![\s\S]*UTM)EDIABAS reported error 19: IFH-0009: NO RESPONSE FROM CONTROLUNIT\. The cable works but this ECU did not answer: the ignition is off, the module is not fitted, asleep or unpowered \(fuse pulled or supply fault\), or this SGBD does not match the module fitted\./,
     ],
     // The code in the text wins when the number is missing.
     ["ediabas_error", 502, { errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }, /The cable works but this ECU did not answer/],

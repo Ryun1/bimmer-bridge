@@ -59,18 +59,39 @@ export function detailCodes(item: BatchItem | { error: string }): number[] {
   return codes;
 }
 
-/** The lines printed under a fault row for its FS_LESEN_DETAIL outcome. */
-function detailLines(outcome: BatchItem | { error: string }): string[] {
+/** SGBDs whose module odometer counts in 8 km steps (seen on the E61 DME and KGM). */
+export const KM_STEP_8: ReadonlySet<string> = new Set(["N62_TUE", "KGM_60"]);
+
+/** Does a set carry an environment record: F_UW_KM or any F_UWi_* key? */
+function hasEnvironment(set: ResultSet): boolean {
+  return Object.keys(set).some((k) => /^F_UW_KM$|^F_UW\d+_/i.test(k));
+}
+
+/**
+ * The lines printed under a fault row for its FS_LESEN_DETAIL outcome. An SGBD may return
+ * several environment sets, each with its own mileage: every one from the first fault set
+ * onward is shown, numbered when there is more than one.
+ */
+function detailLines(outcome: BatchItem | { error: string }, ecu?: string): string[] {
   if (!("ok" in outcome)) return [`     detail: error: ${outcome.error}`];
   if (!outcome.ok) return [`     detail: error: ${itemErrorText(outcome.error)}`];
   if (!outcome.result) return ["     detail: no result returned"];
-  const set = outcome.result.sets.find(isFaultSet);
-  if (!set) return [`     detail: no fault set returned (${jobStatusText(outcome.result.jobStatus)})`];
-  return ["     detail:", ...faultRow(set, 1).slice(1).map((l) => `  ${l}`)];
+  const sets = outcome.result.sets;
+  const start = sets.findIndex(isFaultSet);
+  const first = start < 0 ? undefined : sets[start];
+  if (!first) return [`     detail: no fault set returned (${jobStatusText(outcome.result.jobStatus)})`];
+  const envs = sets.slice(start).filter(hasEnvironment);
+  if (envs.length <= 1) return ["     detail:", ...faultRow(envs[0] ?? first, 1, ecu).slice(1).map((l) => `  ${l}`)];
+  const out = ["     detail:"];
+  envs.forEach((set, i) => {
+    out.push(`       set ${i + 1} of ${envs.length}:`);
+    out.push(...faultRow(set, 1, ecu).slice(1).map((l) => `    ${l}`));
+  });
+  return out;
 }
 
 /** One fault row. Mapped fields are consumed only when they are shown. */
-export function faultRow(set: ResultSet, n: number): string[] {
+export function faultRow(set: ResultSet, n: number, ecu?: string): string[] {
   const used = new Set<string>();
   const take = (name: string): { key: string; value: unknown } | undefined => {
     const key = findKey(set, name);
@@ -81,7 +102,12 @@ export function faultRow(set: ResultSet, n: number): string[] {
 
   const code = take("F_ORT_NR");
   const text = take("F_ORT_TEXT");
-  const head = `  ${n}. ${code ? faultCode(code.value) : "(no code)"}  ${text ? valueText(text.value) : "(no text)"}`;
+  let textShown = text ? valueText(text.value) : "(no text)";
+  // An SGBD with no text for a fault location says so itself, in German.
+  if (ecu && text && typeof text.value === "string" && text.value.trim().toLowerCase() === "unbekannter fehlerort") {
+    textShown += ` (no text in ${cleanName(ecu)}.prg)`;
+  }
+  const head = `  ${n}. ${code ? faultCode(code.value) : "(no code)"}  ${textShown}`;
 
   const details: string[] = [];
   const present = take("F_VORHANDEN_TEXT");
@@ -93,7 +119,8 @@ export function faultRow(set: ResultSet, n: number): string[] {
   const km = findKey(set, "F_UW_KM");
   if (km !== undefined && typeof set[km] === "number") {
     used.add(km);
-    details.push(`logged at (module odometer): ${formatKm(set[km] as number)}`);
+    const step = ecu && KM_STEP_8.has(ecu.toUpperCase()) ? ", 8 km steps" : "";
+    details.push(`logged at (module odometer${step}): ${formatKm(set[km] as number)}`);
   }
 
   // Logged conditions F_UWi_TEXT / _WERT / _EINH (one SGBD spells it F_Uwi_WERT).
@@ -130,7 +157,7 @@ export function faultRow(set: ResultSet, n: number): string[] {
 }
 
 /** The fault table for one job result (FS_LESEN or IS_LESEN). */
-export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined): string[] {
+export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined, ecu?: string): string[] {
   const sets = result.sets;
   const faults = sets.filter(isFaultSet);
   const status = result.jobStatus ? valueText(result.jobStatus, 60) : null;
@@ -145,7 +172,7 @@ export function formatFaultTable(result: JobResult, label: string, detailFor?: (
   let n = 0;
   sets.forEach((set, i) => {
     if (isFaultSet(set)) {
-      lines.push(...faultRow(set, ++n));
+      lines.push(...faultRow(set, ++n, ecu));
       const code = faultCodeOf(set);
       if (detailFor && code !== undefined) lines.push(...(detailFor(code) ?? []));
       return;
@@ -183,11 +210,13 @@ function readOk(item: BatchItem | { error: string }): boolean {
 function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false, details?: FaultReport["details"]): string[] {
   if ("ok" in item) {
     if (item.ok && item.result) {
+      // The variant names the file that holds the texts (D_MOTOR answers as N62_TUE).
+      const sgbd = item.result.variant ? valueText(item.result.variant, 64) : ecu;
       const detailFor = details && ((code: number) => {
         const d = details.find((x) => x.code === code);
-        return d && detailLines(d.outcome);
+        return d && detailLines(d.outcome, sgbd);
       });
-      return formatFaultTable(item.result, label, detailFor);
+      return formatFaultTable(item.result, label, detailFor, sgbd);
     }
     // Not every module has an info memory; its SGBD then has no IS_LESEN, which EDIABAS reports as an
     // ordinary job error. The agent does not tell the two apart, so say what may be the case, but
