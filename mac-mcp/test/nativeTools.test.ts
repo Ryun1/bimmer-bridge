@@ -1,6 +1,6 @@
 // The tool set and behaviour of each backend, through buildServer with stub backends. Nothing
 // here starts ediabasd or reaches a VM. Every response is synthetic.
-import { spawn as nodeSpawn } from "node:child_process";
+import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -395,11 +395,15 @@ describe("createAppServer", () => {
     const localPath = join(dir, "config.local.json");
     writeFileSync(localPath, JSON.stringify(local));
     const { config } = loadConfig({ EDIABAS_AUDIT_LOG: join(dir, "audit.log"), ...env }, dir, localPath);
-    const spawnEdiabasd: SpawnFn = (_c, args, options) =>
-      nodeSpawn(process.execPath, [FAKE, ...args], {
+    const spawned: ChildProcess[] = [];
+    const spawnEdiabasd: SpawnFn = (_c, args, options) => {
+      const proc = nodeSpawn(process.execPath, [FAKE, ...args], {
         ...options,
         env: { ...options.env, FAKE_EDIABASD_SCRIPT: JSON.stringify(script), FAKE_EDIABASD_LOG: logPath },
       });
+      spawned.push(proc);
+      return proc;
+    };
     const server = createAppServer(config, {
       execFile: async () => {
         throw new Error("no commands in this test");
@@ -422,7 +426,7 @@ describe("createAppServer", () => {
         .split("\n")
         .filter((l) => l.trim())
         .map((l) => JSON.parse(l) as { argv: string[]; dotnetRoot: string | null });
-    return { client, call, log, close: () => rmSync(dir, { recursive: true, force: true }) };
+    return { client, call, log, spawned, close: () => rmSync(dir, { recursive: true, force: true }) };
   }
 
   it("EDIABAS_BACKEND=native starts ediabasd with its config and DOTNET_ROOT, and bridge_health answers", async () => {
@@ -469,6 +473,21 @@ describe("createAppServer", () => {
     try {
       const r = await a.call("bridge_health");
       expect(r.text).toContain(`runs "'/Users/me/My Tools/ediabasd' --config '/m2/it'\\''s.json' unlatch" in a terminal.`);
+    } finally {
+      a.close();
+    }
+  });
+
+  it("closing the server stops the engine", async () => {
+    const a = await app({ EDIABAS_BACKEND: "native" }, {}, [{ answer: { ok: true, result: nativeHealth() } }]);
+    try {
+      await a.call("bridge_health"); // starts the child
+      expect(a.spawned).toHaveLength(1);
+      const exited = new Promise<NodeJS.Signals | null>((resolve) => a.spawned[0]!.once("exit", (_code, signal) => resolve(signal)));
+      expect(a.spawned[0]!.killed).toBe(false);
+      await a.client.close();
+      expect(a.spawned[0]!.killed).toBe(true);
+      expect(await exited).toBe("SIGKILL");
     } finally {
       a.close();
     }

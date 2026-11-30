@@ -682,7 +682,15 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     const unlatchCommand = config.ediabasdConfig
       ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
       : `${shellQuote(config.ediabasdPath)} unlatch`;
-    return buildServer({ ...common, ediabas: engine, nativeHealth: () => engine.health(), unlatchCommand });
+    const mcp = buildServer({ ...common, ediabas: engine, nativeHealth: () => engine.health(), unlatchCommand });
+    // The child would otherwise outlive the server and hold the cable until its own timeout; its
+    // latch file survives the kill.
+    const before = mcp.server.onclose;
+    mcp.server.onclose = () => {
+      before?.();
+      engine.close();
+    };
+    return mcp;
   }
 
   const client = new AgentClient({
