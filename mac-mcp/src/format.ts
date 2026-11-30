@@ -1,4 +1,5 @@
 import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
+import { NOTICE_ENTRIES_MAX, NOTICE_ENTRY_MAX } from "./approvalWatch.js";
 import { RESTART_HINT, UPDATE_HINT } from "./errors.js";
 import { gateMatches, type NativeHealth } from "./nativeClient.js";
 
@@ -65,10 +66,19 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
   return lines;
 }
 
-/** `Approved jobs: N pinned, M ignored.`, each entry, and what an ignored entry means (VM agent and engine alike). */
-function approvedJobLines(a: { pinned: number; ignored: number; entries?: string[] | undefined }): string[] {
+/**
+ * `Approved jobs: N pinned, M ignored.`, each entry, and what an ignored entry means (VM agent and engine alike).
+ * With `limits` (native), at most `entries` entries are shown, each cut to `entry` characters, then "... and N more".
+ */
+function approvedJobLines(
+  a: { pinned: number; ignored: number; entries?: string[] | undefined },
+  limits?: { entries: number; entry: number },
+): string[] {
   const lines = [`Approved jobs: ${a.pinned} pinned, ${a.ignored} ignored.`];
-  for (const e of a.entries ?? []) lines.push(`  ${clean(e)}`);
+  const entries = a.entries ?? [];
+  const shown = limits ? entries.slice(0, limits.entries) : entries;
+  for (const e of shown) lines.push(`  ${limits ? truncate(clean(e), limits.entry) : clean(e)}`);
+  if (entries.length > shown.length) lines.push(`  ... and ${entries.length - shown.length} more`);
   if (a.ignored > 0) {
     const n = a.ignored === 1 ? "1 approval entry is" : `${a.ignored} approval entries are`;
     lines.push(`${n} ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.`);
@@ -277,7 +287,7 @@ function frameGateLines(gate: NativeHealth["gate"], macTelegramsSha256: string |
   const macList = macTelegramsSha256 ? macTelegramsSha256.slice(0, 12).toLowerCase() : "unreadable";
   const lines = [
     gate
-      ? `Frame gate: rule ${gate.ruleVersion === null ? "unknown" : `v${gate.ruleVersion}`}, list ${gate.list ? clean(gate.list) : "not reported"}; Mac list ${macList}.`
+      ? `Frame gate: rule ${gate.ruleVersion === null ? "unknown" : `v${gate.ruleVersion}`}, list ${gate.list ? truncate(clean(gate.list), GATE_LIST_MAX) : "not reported"}; Mac list ${macList}.`
       : `Frame gate: not reported by the engine; Mac list ${macList}.`,
   ];
   if (!gateMatches(gate, macTelegramsSha256)) {
@@ -288,17 +298,38 @@ function frameGateLines(gate: NativeHealth["gate"], macTelegramsSha256: string |
   return lines;
 }
 
+// Bounds on engine text in bridge_health, so that no field (a holder's name is another process's)
+// can push the safety warnings out of the text budget.
+const GATE_LIST_MAX = 16;
+const LATCH_FIELD_MAX = 64;
+const LATCH_AT_MAX = 40;
+/** 64 bytes of spaced hex is 191 characters. */
+const LATCH_FRAME_MAX = 200;
+const UNLATCH_COMMAND_MAX = 400;
+const HOLDER_NAME_MAX = 64;
+const HOLDERS_SHOWN = 5;
+
 /** What the frame gate refused when it latched, leaving out the parts the engine does not know. */
 function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string): string {
-  const at = l.at ? ` at ${clean(l.at)}` : "";
-  const target = [l.ecu, l.job].filter((x): x is string => !!x).map((x) => clean(x));
+  const field = (x: string) => truncate(clean(x), LATCH_FIELD_MAX);
+  const at = l.at ? ` at ${truncate(clean(l.at), LATCH_AT_MAX)}` : "";
+  const target = [l.ecu, l.job].filter((x): x is string => !!x).map(field);
   const during = target.length ? ` during ${target.join(" ")}` : "";
-  const concept = l.concept ? `, concept ${clean(l.concept)}` : "";
-  const frame = l.frame ? `, frame ${clean(l.frame)}` : "";
+  const concept = l.concept ? `, concept ${field(l.concept)}` : "";
+  const frame = l.frame ? `, frame ${truncate(clean(l.frame), LATCH_FRAME_MAX)}` : "";
   return (
-    `WARNING: LATCHED${at}: the frame gate refused a ${clean(l.what)} (${clean(l.reason)})${during}${concept}${frame}. ` +
-    `Every job is refused until the owner runs "${clean(unlatchCommand)}" in a terminal.`
+    `WARNING: LATCHED${at}: the frame gate refused a ${field(l.what)} (${field(l.reason)})${during}${concept}${frame}. ` +
+    `Every job is refused until the owner runs "${truncate(clean(unlatchCommand), UNLATCH_COMMAND_MAX)}" in a terminal.`
   );
+}
+
+/** One warning per other program holding the cable, at most HOLDERS_SHOWN, then how many more. */
+function holderLines(holders: { pid: number; name: string }[]): string[] {
+  const lines = holders
+    .slice(0, HOLDERS_SHOWN)
+    .map((p) => `WARNING: ${truncate(clean(p.name), HOLDER_NAME_MAX)} (pid ${p.pid}) has the cable open. Close it before a session.`);
+  if (holders.length > HOLDERS_SHOWN) lines.push(`WARNING: and ${holders.length - HOLDERS_SHOWN} more programs have the cable open.`);
+  return lines;
 }
 
 /**
@@ -320,9 +351,10 @@ export function formatBridgeHealth(
     `Ecu folder: ${clean(h.ecuPath)}`,
     cableLine(h.cable),
   ];
-  for (const p of h.cable.holders ?? []) lines.push(`WARNING: ${clean(p.name)} (pid ${p.pid}) has the cable open. Close it before a session.`);
+  // The gate and latch warnings first: nothing a third process controls comes before them.
   lines.push(...frameGateLines(h.gate, macTelegramsSha256));
   if (h.latch) lines.push(latchLine(h.latch, unlatchCommand));
+  lines.push(...holderLines(h.cable.holders ?? []));
   const engineV = h.policyVersion ?? null;
   const engineSha = h.policySha256 ? clean(h.policySha256) : null;
   const sha = (x: string | null) => (x ? ` (sha256 ${x.slice(0, 12)})` : "");
@@ -333,7 +365,7 @@ export function formatBridgeHealth(
       `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild ediabasd from this checkout, or restart Claude.`,
     );
   }
-  if (h.approvals) lines.push(...approvedJobLines(h.approvals));
+  if (h.approvals) lines.push(...approvedJobLines(h.approvals, { entries: NOTICE_ENTRIES_MAX, entry: NOTICE_ENTRY_MAX }));
   return lines.join("\n");
 }
 

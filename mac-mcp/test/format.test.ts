@@ -424,6 +424,73 @@ describe("formatBridgeHealth", () => {
     expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f]/);
   });
 
+  it("bridge_health cuts a holder's long name and shows at most 5 holders", () => {
+    const long = formatBridgeHealth({ ...base, cable: { ...base.cable, holders: [{ pid: 1, name: "x".repeat(5000) }] } }, 5, mac, sha, tsha);
+    const line = long.split("\n").find((l) => l.includes("(pid 1)"))!;
+    expect(line).toBe(`WARNING: ${"x".repeat(63)}… (pid 1) has the cable open. Close it before a session.`);
+
+    const holders = Array.from({ length: 50 }, (_, i) => ({ pid: 1000 + i, name: `prog${i}` }));
+    const many = formatBridgeHealth({ ...base, cable: { ...base.cable, holders } }, 5, mac, sha, tsha).split("\n");
+    expect(many.filter((l) => l.includes("has the cable open."))).toEqual([
+      ...holders.slice(0, 5).map((p) => `WARNING: ${p.name} (pid ${p.pid}) has the cable open. Close it before a session.`),
+    ]);
+    expect(many).toContain("WARNING: and 45 more programs have the cable open.");
+    expect(many.join("\n")).not.toContain("prog5 ");
+  });
+
+  it("bridge_health puts the gate and latch warnings before any holder", () => {
+    const holders = Array.from({ length: 50 }, (_, i) => ({ pid: 1000 + i, name: "y".repeat(5000) }));
+    const text = formatBridgeHealth(
+      { ...base, cable: { ...base.cable, holders }, gate: { ruleVersion: 2, list: "000000000000", matches: true }, latch },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    const gate = lines.indexOf(GATE_WARNING);
+    const latched = lines.findIndex((l) => l.startsWith("WARNING: LATCHED at"));
+    const firstHolder = lines.findIndex((l) => l.includes("has the cable open"));
+    expect(gate).toBeGreaterThan(0);
+    expect(latched).toBeGreaterThan(gate);
+    expect(firstHolder).toBeGreaterThan(latched);
+    expect(text.length).toBeLessThan(3000);
+  });
+
+  it("bridge_health cuts over-long engine text in the gate and latch lines", () => {
+    const text = formatBridgeHealth(
+      {
+        ...base,
+        gate: { ruleVersion: 2, list: "f".repeat(1000), matches: true },
+        latch: { ...latch, at: "t".repeat(1000), ecu: "E".repeat(1000), job: "J".repeat(1000), reason: "r".repeat(1000), concept: "c".repeat(1000), frame: "AB ".repeat(1000) },
+      },
+      5,
+      mac,
+      sha,
+      tsha,
+      "u".repeat(1000),
+    );
+    expect(text).toContain(`list ${"f".repeat(15)}…; Mac list`);
+    const line = text.split("\n").find((l) => l.startsWith("WARNING: LATCHED"))!;
+    expect(line).toContain(` at ${"t".repeat(39)}…: `);
+    expect(line).toContain(`during ${"E".repeat(63)}… ${"J".repeat(63)}…, concept ${"c".repeat(63)}…, frame `);
+    expect(line).toContain(`(${"r".repeat(63)}…)`);
+    expect(line).not.toContain("E".repeat(64));
+    expect(line).toContain(`runs "${"u".repeat(399)}…" in a terminal.`);
+    expect(line.length).toBeLessThan(1200);
+  });
+
+  it("bridge_health shows at most 20 approval entries, each cut to 80 characters", () => {
+    const entries = Array.from({ length: 100 }, (_, i) => `NVE_65:STATUS_${String(i).padStart(3, "0")}@b8ae0dd9d242${"z".repeat(200)}`);
+    const lines = formatBridgeHealth({ ...base, approvals: { pinned: 100, ignored: 0, entries, hash: "h1" } }, 5, mac, sha, tsha).split("\n");
+    const at = lines.indexOf("Approved jobs: 100 pinned, 0 ignored.");
+    const shown = lines.slice(at + 1).filter((l) => l.startsWith("  NVE_65:"));
+    expect(shown).toHaveLength(20);
+    expect(shown[0]).toBe(`  ${entries[0]!.slice(0, 79)}…`);
+    expect(lines).toContain("  ... and 80 more");
+    expect(lines.join("\n")).not.toContain("STATUS_020");
+  });
+
   it("bridge_health lists the approved jobs", () => {
     const text = formatBridgeHealth(
       { ...base, approvals: { pinned: 2, ignored: 1, entries: ["NVE_65:STATUS_X@b8ae0dd9d242", "D_MOTOR:IDENT@7b69322a754f\u0007"], hash: "h1" } },

@@ -257,6 +257,20 @@ describe("native preflight", () => {
     expect(backend.jobs).toHaveLength(3);
   });
 
+  it("bridge_health announces a change to reviewedJobs, as vm_health does", async () => {
+    const hashes = ["h0", "h1", "h1"];
+    let n = 0;
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () => nativeHealth({ approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:IDENT@b8ae0dd9d242"], hash: hashes[n++]! } }),
+    });
+    expect((await call("bridge_health")).text).not.toContain("[approvals changed]");
+    const second = await call("bridge_health");
+    expect(second.text).toMatch(/^\[approvals changed\] reviewedJobs in ediabasd's config on this Mac changed since this server started: now NVE_65:IDENT@b8ae0dd9d242\./);
+    expect(second.text).toContain("Frame gate:");
+    expect((await call("bridge_health")).text).not.toContain("[approvals changed]");
+  });
+
   it("a matching policy runs the job", async () => {
     const backend = new StubBackend();
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
@@ -444,6 +458,19 @@ describe("createAppServer", () => {
       expect(r.text).toContain('Every job is refused until the owner runs "/opt/eb/ediabasd unlatch" in a terminal.');
     } finally {
       without.close();
+    }
+  });
+
+  it("the unlatch command quotes a path the shell would split", async () => {
+    const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: null, frameLength: null };
+    const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/Users/me/My Tools/ediabasd", ediabasdConfig: "/m2/it's.json" }, [
+      { answer: { ok: true, result: nativeHealth({ latch }) } },
+    ]);
+    try {
+      const r = await a.call("bridge_health");
+      expect(r.text).toContain(`runs "'/Users/me/My Tools/ediabasd' --config '/m2/it'\\''s.json' unlatch" in a terminal.`);
+    } finally {
+      a.close();
     }
   });
 

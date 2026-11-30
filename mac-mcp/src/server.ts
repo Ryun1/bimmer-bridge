@@ -375,9 +375,12 @@ export function buildServer(parts: ServerParts): McpServer {
         annotations: { title: "Native engine health", ...READ_ONLY },
       },
       async () =>
-        run("bridge_health", async () =>
-          formatBridgeHealth(await nativeHealth(), policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand),
-        ),
+        run("bridge_health", async (ctx) => {
+          const h = await nativeHealth();
+          // As vm_health: a reviewedJobs change is announced at the next call of any tool.
+          ctx.notice = watch.observe(h.approvals);
+          return formatBridgeHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand);
+        }),
     );
   }
 
@@ -642,6 +645,11 @@ export interface AppDeps extends DiscoverySources {
   spawnEdiabasd?: SpawnFn;
 }
 
+/** A word as a POSIX shell reads it back: as it is when it is safe, else in single quotes. */
+export function shellQuote(word: string): string {
+  return /^[A-Za-z0-9_./@%+=:,-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
+}
+
 /** Wires config + system access into a ready server. */
 export function createAppServer(config: Config, deps: AppDeps): McpServer {
   const tokens = new TokenProvider({
@@ -671,7 +679,9 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     });
     log(`backend: native (ediabasd at ${config.ediabasdPath})`);
     // The same binary and config as the child, or unlatch would clear another state directory's latch.
-    const unlatchCommand = config.ediabasdConfig ? `${config.ediabasdPath} --config ${config.ediabasdConfig} unlatch` : `${config.ediabasdPath} unlatch`;
+    const unlatchCommand = config.ediabasdConfig
+      ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
+      : `${shellQuote(config.ediabasdPath)} unlatch`;
     return buildServer({ ...common, ediabas: engine, nativeHealth: () => engine.health(), unlatchCommand });
   }
 
