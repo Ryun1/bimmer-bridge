@@ -18,6 +18,8 @@ INPA's remote-control screen calls is open (the owner can confirm by watching IN
   refused or "needs review", and show the user its description. A refusal is not to be worked
   around.
 - `STATUS_FBD_DATEN` and `STATUS_HS_DATEN` are refused (policy version 6): they return key secrets.
+- `STATUS_FBD_TELEGRAMM` (`21 0C`, last FBD telegram) is refused by the policy (deny substring
+  TELEGR); not available through the bridge. Do not run it or look for another way.
 
 ## With the ignition on
 
@@ -27,7 +29,6 @@ INPA's remote-control screen calls is open (the owner can confirm by watching IN
    `$21` reads (`../job-cookbook.md`, "Drain-test read, 2026-11-30"):
    - `STATUS_FBD_FELDSTAERKE` (`21 5E`): source of the last key telegram, key id, field strength of
      the last telegram, min/max.
-   - `STATUS_FBD_TELEGRAMM` (`21 0C`): last FBD telegram, 20 bytes.
    - `STATUS_ZVFH_RINGBUFFER` (`21 0B`): last 32 user actions.
    - `STATUS_FBD_UBAT` (`21 5C`), `STATUS_HS_UBAT` (`21 5D`), `STATUS_SCHLUESSEL_BATTERIEZUSTAND` (`21 22`).
    Report what is returned and that these names are unconfirmed; say which fields printed.

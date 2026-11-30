@@ -202,6 +202,10 @@ describe("PolicyGuard", () => {
     }
   });
 
+  it("refuses CAS STATUS_FBD_TELEGRAMM by the TELEGR substring (the skill says it is not available)", () => {
+    expect(g.evaluate({ ecu: "CAS", job: "STATUS_FBD_TELEGRAMM" })).toMatchObject({ allowed: false, rule: "deny.substring:TELEGR" });
+  });
+
   it("check() returns the verdict for an allowed job", () => {
     expect(g.check({ ecu: "NVE_65", job: "STATUS_X" })).toEqual({ allowed: true, rule: "allow.pattern", screen: true });
   });
