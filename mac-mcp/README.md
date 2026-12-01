@@ -91,7 +91,7 @@ is only ever sent to an address that proved it holds that same token.
 | `EDIABAS_VM_NAME` | `Windows` | UTM VM name, for messages and finding the VM's MAC in UTM's config |
 | `EDIABAS_AGENT_TOKEN` | — | token fallback when the Keychain has none; the only token used with `EDIABAS_AGENT_URL` |
 | `EDIABAS_AUDIT_LOG` | `~/Library/Logs/ediabas-bridge/audit.log` | audit log path |
-| `EDIABAS_HISTORY_FILE` | `~/Library/Application Support/ediabas-bridge/last-reads.json` | the last car read of each history job, for "new since the last car session" ([tools.md](../docs/tools.md#output)). With `EDIABAS_AGENT_URL` set (a dev or replay agent) nothing is stored or compared unless this is set, so such a server never writes the real store |
+| `EDIABAS_HISTORY_FILE` | `~/Library/Application Support/ediabas-bridge/last-reads.json` | the last car read of each history job, for "new since the last car session" ([tools.md](../docs/tools.md#output)). With `EDIABAS_AGENT_URL` set (a dev or replay agent) nothing is stored or compared unless this is set, so such a server never writes the real store; the native backend does not use that URL and always stores |
 
 **`config.local.json`.** Settings for one machine can also go in `config.local.json` at the repo
 root (git-ignored; copy `config.local.example.json`). It is read once at start-up (restart Claude

@@ -102,7 +102,7 @@ turns it on.
    its whole timeout.
 4. **Keep the Mac awake before going to the car:** on power, lid open, and the Claude app open
    (the Mac server holds `caffeinate -i` during a car session, which stops idle sleep but not
-   sleep when the lid is closed; a sleeping Mac gets the cable back from the VM). Remind the user
+   sleep when the lid is closed; on the VM backend a sleeping Mac gets the cable back from the VM). Remind the user
    if they have not said it is so.
    **State the plan:** which ECUs and jobs, in how many calls, and a rough time. Then ask the
    user to switch the ignition on and say when it is. Suggest a battery charger or support unit on

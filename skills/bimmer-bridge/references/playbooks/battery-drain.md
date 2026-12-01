@@ -22,7 +22,7 @@ and tried at the car on 2026-11-23. Descriptions, results and what each returned
 | `E60` | `IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL` | answered, about 4 s each; refused by the policy since 0.9.1 (see `../../SKILL.md` step 3) |
 | `KGM_60` | `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1`, `_2`, `_3` | answered (see the cookbook) |
 | `D_MOTOR` (resolves to `N62_TUE`) | `FS_LESEN` | answered: `2EF4`, and `2DED` (quiescent-current violation, stored) |
-| `CAS` | `STATUS_WUP` | answered; stays pinned in the VM |
+| `CAS` | `STATUS_WUP` | answered; stays pinned in the VM (on the native backend the pin is in `ediabasd`'s config on the Mac instead; without it the job is `job_needs_review`) |
 | `CAS` | `STATUS_WAKEUP_HISTORY`, `STATUS_KLEMMENVERHINDERER`, `STATUS_KL15_ABSCHALTUNG` | not supported by this car's CAS (2026-11-23); their approvals were removed from the VM's `reviewedJobs` |
 | `MPM_60` | any | not on this car's bus (2026-11-23): `IFH-0009`; its `STATUS_AD_WERTE_LESEN` approval was removed |
 | `CAS` | `STATUS_PA_WUP` | answered |

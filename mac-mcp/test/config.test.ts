@@ -76,6 +76,12 @@ describe("loadConfig", () => {
   it("stores no previous reads for an agent URL from EDIABAS_AGENT_URL (dev/replay), unless EDIABAS_HISTORY_FILE is set", () => {
     expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" }, "/Users/test").config.historyPath).toBeUndefined();
     expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_HISTORY_FILE: "/tmp/x.json" }, "/Users/test").config.historyPath).toBe("/tmp/x.json");
+    // The native backend never uses the agent URL: a leftover one does not turn the store off.
+    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_BACKEND: "native" }, "/Users/test").config.historyPath).toBe(
+      "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
+    );
+    // An unknown backend falls back to the VM tools, so the dev rule still holds.
+    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_BACKEND: "wine" }, "/Users/test").config.historyPath).toBeUndefined();
     // Production (discovery, no EDIABAS_AGENT_URL) keeps the default store.
     expect(loadConfig({ EDIABAS_AGENT_URL: "  " }, "/Users/test").config.historyPath).toBe("/Users/test/Library/Application Support/ediabas-bridge/last-reads.json");
   });

@@ -621,6 +621,8 @@ describe("createAppServer", () => {
       expect(names).not.toContain("vm_health");
       const r = await a.call("bridge_health");
       expect(r.text).toContain("cable: free");
+      // From the Mac's own policy file, as in vm_health.
+      expect(r.text).toMatch(/Job policy: .*\nPolicy revision: \S/);
       expect(a.log()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: "/opt/dotnet10" });
     } finally {
       a.close();
