@@ -47,6 +47,92 @@ public sealed class FrontTests : IDisposable
         Assert.IsType<DescribeJobResponse>(r.Result);
     }
 
+    JsonElement Body(FrontResponse r)
+    {
+        Assert.True(r.Ok, r.Error?.Message);
+        return JsonSerializer.SerializeToElement(r.Result, r.Result!.GetType(), ApiJson.Options);
+    }
+
+    [Fact]
+    public void DescribeFile_List_ReadsTheFile()
+    {
+        var r = Call("describeFile", "{\"ecu\":\"cmd_test1\"}");
+        var b = Body(r);
+        Assert.Equal("file", b.GetProperty("source").GetString());
+        Assert.Equal("cmd_test1.prg", b.GetProperty("file").GetString());
+        Assert.True(b.GetProperty("jobs").GetArrayLength() > 0);
+        Assert.Equal(JsonValueKind.Array, b.GetProperty("tables").ValueKind);
+        Assert.Equal(RequestMode.Offline, _host.Api.Mode);
+        Assert.Equal(0, _cables);
+    }
+
+    [Fact]
+    public void DescribeFile_OneJob_HasArgumentsAndResults()
+    {
+        var b = Body(Call("describeFile", "{\"ecu\":\"cmd_test2\",\"job\":\"INFO\"}"));
+        Assert.Equal("file", b.GetProperty("source").GetString());
+        Assert.Equal("INFO", b.GetProperty("job").GetString());
+        Assert.Equal(JsonValueKind.Array, b.GetProperty("arguments").ValueKind);
+        Assert.NotEqual(0, b.GetProperty("results").GetArrayLength());
+        Assert.Equal("SGBD Info", b.GetProperty("comment").GetString());
+    }
+
+    [Fact]
+    public void DescribeFile_Table_HasColumnsAndRowCount()
+    {
+        var list = Body(Call("describeFile", "{\"ecu\":\"cmd_test1\"}"));
+        var table = list.GetProperty("tables")[0].GetString();
+        var b = Body(Call("describeFile", JsonSerializer.Serialize(new { ecu = "cmd_test1", table })));
+        Assert.Equal(table, b.GetProperty("table").GetString());
+        Assert.True(b.GetProperty("columns").GetArrayLength() > 0);
+        Assert.True(b.TryGetProperty("rowCount", out _));
+    }
+
+    [Fact]
+    public void DescribeFile_Code_OnList_IsAccepted()
+    {
+        Assert.True(Call("describeFile", "{\"ecu\":\"cmd_test1\",\"code\":true}").Ok);
+    }
+
+    [Fact]
+    public void DescribeFile_Group_IsSgbdUnreadable()
+    {
+        var r = Call("describeFile", "{\"ecu\":\"cmd_ident\"}");
+        Assert.False(r.Ok);
+        Assert.Equal(ApiErrors.SgbdUnreadable, r.Error!.Code);
+        var d = JsonSerializer.SerializeToElement(r.Error.Details, ApiJson.Options);
+        Assert.Equal("group_file", d.GetProperty("reason").GetString());
+    }
+
+    [Theory]
+    [InlineData("{}", "ecu")]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"job\":\"X\",\"table\":\"Y\"}", "table")]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"table\":\"Y\",\"code\":true}", "code")]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"code\":\"yes\"}", "code")]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"code\":1}", "code")]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"table\":\"a-b\"}", "table")]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"verbose\":true}", "verbose")]
+    public void DescribeFile_BadRequest(string json, string parameter)
+    {
+        var r = Call("describeFile", json);
+        Assert.False(r.Ok);
+        Assert.Equal(ApiErrors.BadRequest, r.Error!.Code);
+        var d = JsonSerializer.SerializeToElement(r.Error.Details, ApiJson.Options);
+        Assert.Equal(parameter, d.GetProperty("parameter").GetString());
+    }
+
+    [Fact]
+    public void DescribeFile_CodeNotBool_SaysSo()
+    {
+        Assert.Equal("code must be true or false.", Call("describeFile", "{\"ecu\":\"cmd_test1\",\"code\":\"yes\"}").Error!.Message);
+    }
+
+    [Fact]
+    public void UnknownMethod_ListsDescribeFile()
+    {
+        Assert.Contains("describeFile", Call("clear_faults", "{}").Error!.Message);
+    }
+
     [Fact]
     public void Describe_WithoutEcu_IsBadRequest()
     {

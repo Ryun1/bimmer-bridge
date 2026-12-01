@@ -9,6 +9,7 @@ namespace Ediabasd;
 /// ediabasd serve                                   JSON lines on stdin/stdout (the MCP server's way in)
 /// ediabasd ecus [FILTER]
 /// ediabasd describe ECU [JOB] [--filter X] [--no-comments]
+/// ediabasd describe-file ECU [JOB] [--table T] [--filter X] [--code]
 /// ediabasd job ECU JOB [--args A] [--results R] [--timeout N]
 /// ediabasd health
 /// ediabasd unlatch                                 clears a frame-gate refusal (the owner, in a terminal)
@@ -27,6 +28,7 @@ public static class Cli
 
     const string UsageText =
         "usage: ediabasd serve | ecus [FILTER] | describe ECU [JOB] [--filter X] [--no-comments] |\n" +
+        "       describe-file ECU [JOB] [--table T] [--filter X] [--code] |\n" +
         "       job ECU JOB [--args A] [--results R] [--timeout N] | health | unlatch   [--config PATH]";
 
     static readonly JsonSerializerOptions Pretty = new(ApiJson.Options) { WriteIndented = true };
@@ -38,11 +40,11 @@ public static class Cli
         for (var i = 0; i < args.Length; i++)
         {
             var a = args[i];
-            if (a == "--no-comments")
+            if (a is "--no-comments" or "--code")
             {
                 options[a] = null;
             }
-            else if (a is "--config" or "--filter" or "--args" or "--results" or "--timeout")
+            else if (a is "--config" or "--filter" or "--table" or "--args" or "--results" or "--timeout")
             {
                 if (i + 1 >= args.Length)
                 {
@@ -88,6 +90,15 @@ public static class Cli
                 if (rest.Count == 2) p["job"] = rest[1];
                 if (options.TryGetValue("--filter", out var f)) p["filter"] = f;
                 if (options.ContainsKey("--no-comments")) p["comments"] = false;
+                break;
+            case "describe-file":
+                if (rest.Count is < 1 or > 2) return UsageError(error, "describe-file needs ECU and optionally JOB");
+                method = "describeFile";
+                p["ecu"] = rest[0];
+                if (rest.Count == 2) p["job"] = rest[1];
+                if (options.TryGetValue("--table", out var tb)) p["table"] = tb;
+                if (options.TryGetValue("--filter", out var ff)) p["filter"] = ff;
+                if (options.ContainsKey("--code")) p["code"] = true;
                 break;
             case "job":
                 if (rest.Count != 2) return UsageError(error, "job needs ECU and JOB");

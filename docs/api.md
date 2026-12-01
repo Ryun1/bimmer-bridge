@@ -777,6 +777,7 @@ request object gets `bad_request` with `"id": null`; the server carries on.
 |---|---|---|
 | `ecus` | `{ "filter"? }` | as `GET /ediabas/ecus` |
 | `describe` | `{ "ecu", "job"?, "filter"?, "comments"?: bool }` | as `GET /ediabas/describe` |
+| `describeFile` | `{ "ecu", "job"?, "table"?, "filter"?, "code"?: bool }` | as `GET /ediabas/describe-file` (the SGBD file read directly; `code` is a JSON boolean) |
 | `job` | the body of `POST /ediabas/job` | as `POST /ediabas/job` |
 | `jobs` | the body of `POST /ediabas/jobs` | as `POST /ediabas/jobs` |
 | `health` | `{}` | `{ "engine": "ediabasd-net", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath" }` |
