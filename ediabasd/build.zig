@@ -1,0 +1,71 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const mod = b.addModule("ediabasd", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    // Shared fixtures, also run by the C# tests (the C# result is the reference).
+    mod.addAnonymousImport("win1252_cases", .{ .root_source_file = b.path("../policy/win1252-cases.json") });
+    mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/policy-cases.json") });
+    mod.addAnonymousImport("policy_parse_cases", .{ .root_source_file = b.path("../policy/policy-parse-cases.json") });
+    mod.addAnonymousImport("screen_cases", .{ .root_source_file = b.path("../policy/screen-cases.json") });
+    // The policy itself, built in.
+    mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
+    // For health: the release, and the telegram rule libkline's frame gate must match.
+    mod.addAnonymousImport("version", .{ .root_source_file = b.path("../VERSION") });
+    mod.addAnonymousImport("telegrams_json", .{ .root_source_file = b.path("../policy/telegrams.json") });
+    // The cable layer, for health only: the cable's state, its holders and the gate's identity.
+    // Nothing here opens the cable.
+    const kline = b.dependency("kline", .{ .target = target, .optimize = optimize });
+    mod.addImport("kline", kline.module("kline"));
+
+    // Upstream's test SGBDs, read in place from the submodule by the SGBD reader's tests.
+    const options = b.addOptions();
+    options.addOption([]const u8, "test_ecu_dir", b.option([]const u8, "test_ecu_dir", "Folder of upstream's test SGBD files") orelse
+        b.pathFromRoot("../third_party/ediabaslib/EdiabasLib/Test/Ecu"));
+    // This engine's own sources, scanned by the D1 test in src/root.zig.
+    options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
+    mod.addOptions("build_options", options);
+
+    const tests = b.addTest(.{ .root_module = mod });
+    const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+
+    const exe = b.addExecutable(.{
+        .name = "ediabasd",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "ediabasd", .module = mod }},
+        }),
+    });
+
+    // The CLI's tests run the compiled executable (not the installed one) as a child process.
+    const cli_options = b.addOptions();
+    cli_options.addOptionPath("exe_path", exe.getEmittedBin());
+    const cli_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = mod },
+            .{ .name = "cli_options", .module = cli_options.createModule() },
+        },
+    }) });
+    test_step.dependOn(&b.addRunArtifact(cli_tests).step);
+
+    // No ediabasd is installed whose tests fail.
+    const install_exe = b.addInstallArtifact(exe, .{});
+    install_exe.step.dependOn(test_step);
+    b.getInstallStep().dependOn(&install_exe.step);
+
+    const run_cmd = b.addRunArtifact(exe);
+    if (b.args) |args| run_cmd.addArgs(args);
+    b.step("run", "Run ediabasd").dependOn(&run_cmd.step);
+}

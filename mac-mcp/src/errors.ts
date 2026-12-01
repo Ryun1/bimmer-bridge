@@ -93,6 +93,19 @@ export function policyMismatch(agentSha256: string, macSha256: string): BridgeEr
 }
 
 /**
+ * Native with describeEnginePath: the describe engine's job policy file differs from this Mac's,
+ * or it did not load one (null). `engine` is the name it reports (ediabasd-zig). Nothing was sent.
+ */
+export function describePolicyMismatch(engine: string, engineSha256: string | null, macSha256: string): BridgeError {
+  const theirs = engineSha256 ? `sha256 ${cleanText(engineSha256.slice(0, 12), 40)}` : "not loaded";
+  return new BridgeError(
+    "policy_mismatch",
+    `The describe engine's (${cleanText(engine, 40)}) job policy (${theirs}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
+      "Rebuild the Zig ediabasd from this checkout, or remove describeEnginePath from config.local.json (and EDIABASD_DESCRIBE_PATH), and restart Claude.",
+  );
+}
+
+/**
  * Native: the engine's frame gate (libkline) is not built from this Mac's policy/telegrams.json,
  * or does not report its list (null), or the Mac could not read its own file (null). Nothing is sent.
  */
@@ -125,12 +138,25 @@ export function engineRequestLost(): BridgeError {
   return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
 }
 
-/** The native engine could not be started, or failed a request that cannot reach the car. */
-export function engineUnavailable(binary: string, detail?: string): BridgeError {
+/** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
+export const ENGINE_UNAVAILABLE_HINT = "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built;";
+
+/** The same, for the describe engine (describeEnginePath, the Zig ediabasd). */
+export const DESCRIBE_ENGINE_UNAVAILABLE_HINT =
+  "Check describeEnginePath in config.local.json (or EDIABASD_DESCRIBE_PATH) and that the Zig ediabasd is built (cd ediabasd && zig build), or remove the key;";
+
+/**
+ * The native engine could not be started, or failed a request that cannot reach the car. `hint`
+ * says which settings to check; it ends in ";" and is followed by "run bridge_health". `stderrLine`
+ * is the child's last line on stderr when it exited before answering (a config error says what
+ * was wrong there); without one the text is as it always was.
+ */
+export function engineUnavailable(binary: string, detail?: string, hint: string = ENGINE_UNAVAILABLE_HINT, stderrLine?: string): BridgeError {
+  const said = stderrLine ? cleanText(stderrLine, 300) : "";
   return new BridgeError(
     "engine_unavailable",
-    `The native engine (ediabasd at ${cleanText(binary, 200)}) is not available${detail ? `: ${cleanText(detail, 300)}` : ""}. ` +
-      "Nothing reached the car. Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built; " +
+    `The native engine (ediabasd at ${cleanText(binary, 200)}) is not available${detail ? `: ${cleanText(detail, 300)}` : ""}${said ? ` (its last line on stderr: ${said})` : ""}. ` +
+      `Nothing reached the car. ${hint} ` +
       "run bridge_health. Do not retry in a loop.",
   );
 }
@@ -148,7 +174,10 @@ export function engineError(code: string | undefined, message: string | undefine
   const safeCode = (code ? cleanText(code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") : "") || "engine_error";
   const known = describeEngineError(safeCode, message, details) ?? describeAgentError(safeCode, message, details, run);
   if (known) {
-    const e = new BridgeError(safeCode, known.replace(/\bThe agent said\b/, "The engine said").replace(/\bThe agent refused\b/, "The engine refused"));
+    const e = new BridgeError(safeCode, known
+        .replace(/\bThe agent said\b/, "The engine said")
+        .replace(/\bThe agent refused\b/, "The engine refused")
+        .replace(/\bThe agent could not read\b/, "The engine could not read"));
     const rule = detailString(details, "rule");
     if (rule) e.rule = cleanText(rule, 80);
     return e;

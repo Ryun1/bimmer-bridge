@@ -90,6 +90,8 @@ export interface NativeClientOptions {
   env?: Record<string, string> | undefined;
   /** For tests. */
   spawn?: SpawnFn | undefined;
+  /** What engine_unavailable tells the user to check; default the job engine's settings (ediabasdPath). */
+  unavailableHint?: string | undefined;
   /** How long one request may take before the child is killed; default 75 s, as the VM client's. */
   requestTimeoutMs?: number | undefined;
   /** How long a request may wait for the ones before it before it is ediabas_busy; default 120 s, as the VM client's. */
@@ -106,6 +108,8 @@ const ANSWER = z.object({
 type Answer = z.infer<typeof ANSWER>;
 
 const STDERR_KEEP = 2048;
+/** How long an exited child's stderr may take to close before the request is failed without it. */
+const STDERR_CLOSE_WAIT_MS = 250;
 
 interface Child {
   proc: ChildProcess;
@@ -113,6 +117,7 @@ interface Child {
   waiting: Map<number, (a: Answer) => void>;
   /** Settles (never rejects) when the child exits or fails; says why. */
   gone: Promise<string>;
+  /** The tail of what the child has written on stderr since the request in flight was sent. */
   stderr: string;
 }
 
@@ -203,6 +208,8 @@ export class NativeClient implements EdiabasBackend {
     const answered = new Promise<Answer>((resolve) => child.waiting.set(id, resolve));
     const timedOut = new Promise<"timeout">((resolve) => (timer = setTimeout(() => resolve("timeout"), this.requestTimeoutMs)));
     try {
+      // What the child said for an earlier request is not why this one fails.
+      child.stderr = "";
       child.proc.stdin?.write(`${JSON.stringify({ id, method, params })}\n`);
       const outcome = await Promise.race([answered, child.gone, timedOut]);
       if (outcome === "timeout" || typeof outcome === "string") {
@@ -210,7 +217,8 @@ export class NativeClient implements EdiabasBackend {
         this.opts.log(`ediabasd ${what} failed: ${why}${child.stderr ? `; stderr: ${child.stderr.slice(-300)}` : ""}`);
         this.drop(child);
         if (runsJob) throw engineRequestLost();
-        throw engineUnavailable(this.opts.binary, why);
+        // A child that exited before answering (a config error exits 78) said why on stderr.
+        throw engineUnavailable(this.opts.binary, why, this.opts.unavailableHint, outcome === "timeout" ? undefined : lastLine(child.stderr));
       }
       if (!outcome.ok) {
         const err = outcome.error;
@@ -237,7 +245,7 @@ export class NativeClient implements EdiabasBackend {
     try {
       proc = this.spawnFn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: childEnv(this.opts.env) });
     } catch (e) {
-      return Promise.reject(engineUnavailable(binary, e instanceof Error ? e.message : String(e)));
+      return Promise.reject(engineUnavailable(binary, e instanceof Error ? e.message : String(e), this.opts.unavailableHint));
     }
 
     let markGone!: (why: string) => void;
@@ -265,8 +273,18 @@ export class NativeClient implements EdiabasBackend {
       // EPIPE when the child has gone; its exit settles the request.
     });
     proc.on("exit", (code, signal) => {
-      markGone(signal ? `ediabasd was stopped (${signal})` : `ediabasd exited with code ${code}`);
       if (this.child === child) this.child = null;
+      const why = signal ? `ediabasd was stopped (${signal})` : `ediabasd exited with code ${code}`;
+      // "exit" can come before the last of stderr has been read: wait for the stream to close,
+      // briefly, so that what the child said last is in child.stderr.
+      const err = proc.stderr;
+      if (!err || err.readableEnded || err.destroyed) return markGone(why);
+      const timer = setTimeout(() => markGone(why), STDERR_CLOSE_WAIT_MS);
+      timer.unref();
+      err.once("close", () => {
+        clearTimeout(timer);
+        markGone(why);
+      });
     });
 
     return new Promise<Child>((resolve, reject) => {
@@ -277,7 +295,7 @@ export class NativeClient implements EdiabasBackend {
       proc.once("error", (e) => {
         markGone(`ediabasd failed: ${e.message}`);
         if (this.child === child) this.child = null;
-        reject(engineUnavailable(binary, e.message));
+        reject(engineUnavailable(binary, e.message, this.opts.unavailableHint));
       });
     });
   }
@@ -301,6 +319,12 @@ function childEnv(extra: Record<string, string> | undefined): NodeJS.ProcessEnv 
 /** The object without its undefined members, so they are not sent as nulls or at all. */
 function defined<T extends object>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+}
+
+/** The last line of `text` that is not blank, or undefined. */
+function lastLine(text: string): string | undefined {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
+  return lines[lines.length - 1];
 }
 
 function describeTarget(params: unknown): string {

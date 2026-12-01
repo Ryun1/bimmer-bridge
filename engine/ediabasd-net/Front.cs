@@ -35,7 +35,7 @@ public sealed record NativeHealth(string Engine, string Version, string Kline, s
 
 /// <summary>
 /// Dispatches the stdio and CLI methods to EdiabasService: <c>ecus</c>, <c>describe</c>,
-/// <c>job</c>, <c>jobs</c>, <c>health</c>. Sets the API's request mode first:
+/// <c>describeFile</c>, <c>job</c>, <c>jobs</c>, <c>health</c>. Sets the API's request mode first:
 /// only job and jobs may reach the car, and both are refused while a frame-gate refusal is
 /// latched or while libkline's gate is not this engine's own. One audit line per request (and
 /// one per batch item). <c>unlatch</c> is a CLI command only, never a method here.
@@ -48,6 +48,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
     static readonly string[] NoKeys = [];
     static readonly string[] EcusKeys = ["filter"];
     static readonly string[] DescribeKeys = ["ecu", "job", "filter", "comments"];
+    static readonly string[] DescribeFileKeys = ["ecu", "job", "table", "filter", "code"];
 
     public FrontResponse Handle(string? method, JsonElement? parameters)
     {
@@ -112,6 +113,34 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
                     : Answer(host.Service.DescribeJob(ecu, job, a, ct));
             }
 
+            case "describeFile":
+            {
+                host.Api.Mode = RequestMode.Offline;
+                if (!Params(p, DescribeFileKeys, out var o, out var bad)) return bad!;
+                if (!Str(o, "ecu", out var ecu, out bad) || !Str(o, "job", out var job, out bad) || !Str(o, "table", out var table, out bad) || !Str(o, "filter", out var filter, out bad)) return bad!;
+                a.Ecu = ecu;
+                a.Job = job;
+                if (ecu is null) return Bad("ecu", "ecu is required.");
+                if (job is not null && table is not null) return Bad("table", "Give job or table, not both.");
+                if (table is not null && (table.Length is < 1 or > 64 || !table.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')))
+                {
+                    return Bad("table", "table must be a table name: letters, digits and _, 1 to 64 characters.");
+                }
+
+                if (RequestParsing.CheckFilter(filter) is { } f) return FrontResponse.Failure(f);
+                var code = false;
+                if (o.TryGetValue("code", out var c))
+                {
+                    if (c.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return Bad("code", "code must be true or false.");
+                    code = c.GetBoolean();
+                }
+
+                if (code && table is not null) return Bad("code", "code applies to the job list or one job, not a table.");
+                if (job is not null) return Answer(host.Service.DescribeJobFromFile(ecu, job, a, code));
+                if (table is not null) return Answer(host.Service.ReadTableFromFile(ecu, table, filter, a));
+                return Answer(host.Service.DescribeListFromFile(ecu, filter, a, code));
+            }
+
             case "job":
             {
                 if (Latched() is { } latchedJob) return latchedJob;
@@ -141,7 +170,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
             }
 
             default:
-                return Bad("method", $"unknown method \"{AuditLine.Neutralise(method ?? "")}\"; use ecus, describe, job, jobs or health.");
+                return Bad("method", $"unknown method \"{AuditLine.Neutralise(method ?? "")}\"; use ecus, describe, describeFile, job, jobs or health.");
         }
     }
 

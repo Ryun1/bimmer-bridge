@@ -34,6 +34,36 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public void DescribeFile_Table_PrintsJson()
+    {
+        var (exit, output, err) = Run("describe-file", "cmd_test1", "--table", "NoSuchTable", "--config", Config());
+        Assert.Equal(1, exit);
+        Assert.Equal("table_not_found", JsonDocument.Parse(output).RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public void DescribeFile_Job_WithCode_PrintsJson()
+    {
+        var (exit, output, err) = Run("describe-file", "cmd_test2", "INFO", "--code", "--config", Config());
+        Assert.True(exit == 0, err);
+        var root = JsonDocument.Parse(output).RootElement;
+        Assert.Equal("file", root.GetProperty("source").GetString());
+        Assert.Equal("INFO", root.GetProperty("job").GetString());
+    }
+
+    [Fact]
+    public void DescribeFile_WithoutEcu_IsUsage()
+    {
+        Assert.Equal(2, Run("describe-file", "--config", Config()).Exit);
+    }
+
+    [Fact]
+    public void DescribeFile_TableValueMissing_IsUsage()
+    {
+        Assert.Equal(2, Run("describe-file", "cmd_test1", "--table").Exit);
+    }
+
+    [Fact]
     public void Job_WithoutArgs_IsUsage()
     {
         Assert.Equal(2, Run("job", "--config", Config()).Exit);

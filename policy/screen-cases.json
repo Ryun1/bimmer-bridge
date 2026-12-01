@@ -1,0 +1,162 @@
+{
+  "comment": "Shared fixture, judged with policy/policy.json. Inputs and notes are written by hand: screen.description, hashes.description, approvals.reviewedJobs and each lookup's ecu and job. The other fields are what the agent gives: CommentScreen.Screen (passed, matched in the policy's term order), CommentScreen.DescriptionHash (hash), and ApprovalList (pinned, ignored, entries, hash = EntriesHash, and each lookup's pinned hashes, sorted, empty when the job is not pinned). Checked by vm-agent/EdiabasAgent.Tests/ScreenCasesTests.cs (BIMMER_WRITE_FIXTURES=1 fills them in) and ediabasd/src/screen.zig.",
+  "screen": [
+    {"description": null, "passed": false, "matched": [], "note": "no description: fails"},
+    {"description": "", "passed": false, "matched": [], "note": "empty: fails"},
+    {"description": "   ", "passed": false, "matched": [], "note": "spaces only: fails"},
+    {"description": " ", "passed": false, "matched": [], "note": "one space (ApprovalTests DescribeJob_NoDescription_NoHash): fails"},
+    {"description": "\u00a0", "passed": false, "matched": [], "note": "a no-break space alone is white space: fails"},
+    {"description": "Jobbeschreibung:", "passed": false, "matched": [], "note": "only a label: the ignore entry hides 'schreib', and no word without an ignore entry is left: fails, nothing matched"},
+    {"description": "Jobbeschreibung: Status lesen", "passed": true, "matched": [], "note": "a label then a read: passes"},
+    {"description": "Jobbeschreibung: Motor starten", "passed": false, "matched": ["start"], "note": "the label is ignored, the rest still mentions start: fails on start"},
+    {"description": "Jobbeschreibung: -", "passed": false, "matched": [], "note": "nothing but the label and punctuation: fails, nothing matched"},
+    {"description": "Umsetzer", "passed": false, "matched": [], "note": "a word holding an ignore entry ('umsetzer', which holds 'setz') and nothing else: fails, nothing matched"},
+    {"description": "Zustand der Umsetzerkennlinie lesen", "passed": true, "matched": [], "note": "'umsetzer' inside a longer word is still replaced, so 'setz' is not seen: passes"},
+    {"description": "Löschen des Fehlerspeichers", "passed": false, "matched": ["lösch"], "note": "lösch: fails on lösch"},
+    {"description": "LÖSCHEN DES FEHLERSPEICHERS", "passed": false, "matched": ["lösch"], "note": "upper case Ö folds to ö: fails on lösch"},
+    {"description": "ÄNDERN", "passed": false, "matched": ["änder"], "note": "upper case Ä folds to ä: fails on änder"},
+    {"description": "Lösumsetzerchen des Speichers", "passed": true, "matched": [], "note": "'umsetzer' is replaced by a space, so 'Lös chen' is left, not 'Löschen': passes"},
+    {"description": "Ausbeschreibungschalten der Pumpe", "passed": true, "matched": [], "note": "'beschreibung' is replaced by a space, so 'Aus schalten' is left, not 'Ausschalten': passes"},
+    {"description": "Fehlerspeicher löschen und Reset starten", "passed": false, "matched": ["start", "lösch", "reset"], "note": "three terms, listed in the policy's order: start, lösch, reset"},
+    {"description": "7", "passed": true, "matched": [], "note": "a single digit is a letter or digit: passes"},
+    {"description": "Schaltet Relais ein", "passed": false, "matched": ["schaltet"], "note": "ScreenTermsV4Tests: fails on schaltet"},
+    {"description": "Ausloesen Airbag Test", "passed": false, "matched": ["ausloes"], "note": "ScreenTermsV4Tests: fails on ausloes"},
+    {"description": "Status Schalter lesen", "passed": true, "matched": [], "note": "ScreenTermsV4Tests: 'Schalter' is not a term: passes"},
+    {"description": "Einschalten der Beleuchtung", "passed": false, "matched": ["einschalt"], "note": "ScreenTermsV4Tests: fails on einschalt"},
+    {"description": "Ausschalten der Pumpe", "passed": false, "matched": ["ausschalt"], "note": "ScreenTermsV4Tests: fails on ausschalt"},
+    {"description": "Umschalten der Betriebsart", "passed": false, "matched": ["umschalt"], "note": "ScreenTermsV4Tests: fails on umschalt"},
+    {"description": "Auslösen des Tests", "passed": false, "matched": ["auslös"], "note": "ScreenTermsV4Tests: fails on auslös"},
+    {"description": "Trigger fuer Messung", "passed": false, "matched": ["trigger"], "note": "ScreenTermsV4Tests: fails on trigger"},
+    {"description": "Klappe oeffnen", "passed": false, "matched": ["oeffnen"], "note": "ScreenTermsV4Tests: fails on oeffnen"},
+    {"description": "Klappe öffnen", "passed": false, "matched": ["öffnen"], "note": "ScreenTermsV4Tests: fails on öffnen"},
+    {"description": "Status lesen", "passed": true, "matched": [], "note": "ApprovalTests: passes"},
+    {"description": "Startet B", "passed": false, "matched": ["start"], "note": "ApprovalTests: fails on start"},
+    {"description": "  Status der Klemme 30 – ändern? nein\n", "passed": false, "matched": ["änder"], "note": "ApprovalTests: fails on änder"},
+    {"description": "\tStatus lesen \n", "passed": true, "matched": [], "note": "ApprovalTests: white space around a read: passes"},
+    {"description": "Status lesen\nZeile 2", "passed": true, "matched": [], "note": "ApprovalTests: two lines: passes"},
+    {"description": "Zeile 1", "passed": true, "matched": [], "note": "ApprovalTests: passes"},
+    {"description": "Wert setzen", "passed": false, "matched": ["setz"], "note": "ApprovalTests argument description: fails on setz"},
+    {"description": "Kanalnummer 1-4", "passed": true, "matched": [], "note": "ApprovalTests argument description: passes"}
+  ],
+  "hashes": [
+    {"description": "Status lesen", "hash": "b8ae0dd9d242", "note": "ApprovalTests: b8ae0dd9d242"},
+    {"description": "  Status lesen \r\n", "hash": "b8ae0dd9d242", "note": "trimmed first: the same hash as 'Status lesen'"},
+    {"description": "Klappe öffnen", "hash": "10d5228c823f", "note": "ö hashed as its UTF-8 bytes"},
+    {"description": "Status lesen\nZeile 2", "hash": "a1aabc7ec20e", "note": "two lines, joined by a newline"},
+    {"description": "  Status der Klemme 30 – ändern? nein\n", "hash": "20b0f672ec37", "note": "ApprovalTests: 20b0f672ec37"}
+  ],
+  "approvals": [
+    {
+      "reviewedJobs": ["NVE_65:STATUS_X@b8ae0dd9d242"],
+      "pinned": 1, "ignored": 0, "entries": ["NVE_65:STATUS_X@b8ae0dd9d242"], "hash": "01a6d7d33fe4",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_X", "hashes": ["b8ae0dd9d242"]},
+        {"ecu": "NVE_65", "job": "STATUS_Y", "hashes": []}
+      ],
+      "note": "one pinned entry: 1 pinned, 0 ignored; STATUS_Y is not pinned"
+    },
+    {
+      "reviewedJobs": ["NVE_65:STATUS_X@b8ae0dd9d242", "NVE_65:STATUS_X@b8ae0dd9d242"],
+      "pinned": 1, "ignored": 0, "entries": ["NVE_65:STATUS_X@b8ae0dd9d242"], "hash": "01a6d7d33fe4",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_X", "hashes": ["b8ae0dd9d242"]}
+      ],
+      "note": "the same entry twice counts once: 1 pinned, 0 ignored"
+    },
+    {
+      "reviewedJobs": ["NVE_65:STATUS_X"],
+      "pinned": 0, "ignored": 1, "entries": [], "hash": "e3b0c44298fc",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_X", "hashes": []}
+      ],
+      "note": "unpinned: approves nothing, 0 pinned, 1 ignored"
+    },
+    {
+      "reviewedJobs": ["nve_65:STATUS_X@b8ae0dd9d242", "NVE_65:status_x@b8ae0dd9d242", "NVE_65:STATUS_X@b8ae0dd9d242"],
+      "pinned": 1, "ignored": 2, "entries": ["NVE_65:STATUS_X@b8ae0dd9d242"], "hash": "01a6d7d33fe4",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_X", "hashes": ["b8ae0dd9d242"]},
+        {"ecu": "nve_65", "job": "STATUS_X", "hashes": []},
+        {"ecu": "NVE_65", "job": "status_x", "hashes": []}
+      ],
+      "note": "lower-case names are ignored: 1 pinned, 2 ignored; lookups match exactly"
+    },
+    {
+      "reviewedJobs": ["NVE_65:STATUS_X@B8AE0DD9D242"],
+      "pinned": 0, "ignored": 1, "entries": [], "hash": "e3b0c44298fc",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_X", "hashes": []}
+      ],
+      "note": "upper-case hex is not the hash's shape: 0 pinned, 1 ignored"
+    },
+    {
+      "reviewedJobs": ["NVE_65:STATUS_X@b8ae0dd9d24", "NVE_65:STATUS_X@b8ae0dd9d2427"],
+      "pinned": 0, "ignored": 2, "entries": [], "hash": "e3b0c44298fc",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_X", "hashes": []}
+      ],
+      "note": "11 and 13 hex digits: 0 pinned, 2 ignored"
+    },
+    {
+      "reviewedJobs": ["NVE_65:STATUS X@b8ae0dd9d242", "NVE_65 :STATUS_X@b8ae0dd9d242", "NVE_65:STATUS_X@b8ae0dd9d242 ", "NVE_65:STATUS_X@b8ae0dd9d242\n", "NVE_65:STATUS\u00a0X@b8ae0dd9d242"],
+      "pinned": 0, "ignored": 5, "entries": [], "hash": "e3b0c44298fc",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_X", "hashes": []},
+        {"ecu": "NVE_65", "job": "STATUS X", "hashes": []}
+      ],
+      "note": "white space anywhere, a trailing newline or a no-break space included: 0 pinned, 5 ignored"
+    },
+    {
+      "reviewedJobs": ["NVE_65:STATUS_B@7b69322a754f", "NVE_65:STATUS_B@0123456789ab"],
+      "pinned": 2, "ignored": 0, "entries": ["NVE_65:STATUS_B@0123456789ab", "NVE_65:STATUS_B@7b69322a754f"], "hash": "19b6286c63ec",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_B", "hashes": ["0123456789ab", "7b69322a754f"]}
+      ],
+      "note": "two hashes for one job: 2 pinned, both looked up"
+    },
+    {
+      "reviewedJobs": [],
+      "pinned": 0, "ignored": 0, "entries": [], "hash": "e3b0c44298fc",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_X", "hashes": []}
+      ],
+      "note": "empty: 0 pinned, 0 ignored, the hash of no bytes (e3b0c44298fc)"
+    },
+    {
+      "reviewedJobs": ["A:B", "A:B", "A:C@b8ae0dd9d242", "A:C@7b69322a754f", "A:B@b8ae0dd9d242", "A:B@XYZ", "A:B@XYZ"],
+      "pinned": 3, "ignored": 2, "entries": ["A:B@b8ae0dd9d242", "A:C@7b69322a754f", "A:C@b8ae0dd9d242"], "hash": "a320bbeb2c3b",
+      "lookups": [
+        {"ecu": "A", "job": "B", "hashes": ["b8ae0dd9d242"]},
+        {"ecu": "A", "job": "C", "hashes": ["7b69322a754f", "b8ae0dd9d242"]}
+      ],
+      "note": "ApprovalTests Counts: 3 pinned, 2 ignored ('A:B' and 'A:B@XYZ', each once)"
+    },
+    {
+      "reviewedJobs": ["ECU:JOB@", "ECUJOB", "ECU:", ":JOB", "ECU:JOB:X", "ECU:JOB@b8ae0dd9d242@b8ae0dd9d242", "ECU:JOB@XYZ", "NVE_65"],
+      "pinned": 0, "ignored": 8, "entries": [], "hash": "e3b0c44298fc",
+      "lookups": [
+        {"ecu": "ECU", "job": "JOB", "hashes": []}
+      ],
+      "note": "malformed shapes: 0 pinned, 8 ignored"
+    },
+    {
+      "reviewedJobs": ["NVE_65:STATUS_Ä@b8ae0dd9d242", "NVE_65:STATUS_ä@b8ae0dd9d242", "NVE_65:STATUS_ß@b8ae0dd9d242", "NVE_65:STATUS_µ@b8ae0dd9d242", "NVE_65:STATUS_ÿ@b8ae0dd9d242"],
+      "pinned": 2, "ignored": 3, "entries": ["NVE_65:STATUS_Ä@b8ae0dd9d242", "NVE_65:STATUS_ß@b8ae0dd9d242"], "hash": "9ba371ca5136",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_Ä", "hashes": ["b8ae0dd9d242"]},
+        {"ecu": "NVE_65", "job": "STATUS_ß", "hashes": ["b8ae0dd9d242"]},
+        {"ecu": "NVE_65", "job": "STATUS_µ", "hashes": []}
+      ],
+      "note": "upper case by the table: Ä is upper, ß has no upper form so is unchanged, ä, µ (upper Greek Mu) and ÿ (upper Ÿ) change: 2 pinned, 3 ignored"
+    },
+    {
+      "reviewedJobs": ["NVE_65:STATUS_Y@7b69322a754f", "NVE_65:STATUS_X@b8ae0dd9d242", "NVE_65:STATUS_X@b8ae0dd9d242"],
+      "pinned": 2, "ignored": 0, "entries": ["NVE_65:STATUS_X@b8ae0dd9d242", "NVE_65:STATUS_Y@7b69322a754f"], "hash": "33b2af5b9834",
+      "lookups": [
+        {"ecu": "NVE_65", "job": "STATUS_X", "hashes": ["b8ae0dd9d242"]},
+        {"ecu": "NVE_65", "job": "STATUS_Y", "hashes": ["7b69322a754f"]}
+      ],
+      "note": "entries sorted by ordinal; the hash is that of ApprovalTests' X then Y list"
+    }
+  ]
+}

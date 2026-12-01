@@ -9,7 +9,7 @@ import type { PolicyGuard } from "./policy.js";
 export const DEFAULT_LOCAL_CONFIG_PATH = fileURLToPath(new URL("../../config.local.json", import.meta.url));
 
 /** Keys config.local.json may set. Keys starting with "_" are comments and ignored. */
-const LOCAL_KEYS = ["vmName", "vmMac", "agentPort", "voltageSources", "backend", "ediabasdPath", "ediabasdConfig", "dotnetRoot"] as const;
+const LOCAL_KEYS = ["vmName", "vmMac", "agentPort", "voltageSources", "backend", "ediabasdPath", "ediabasdConfig", "dotnetRoot", "describeEnginePath"] as const;
 
 /** ediabasd's Release build in this repo: two levels above both src/ and dist/. */
 export const DEFAULT_EDIABASD_PATH = fileURLToPath(new URL("../../engine/ediabasd-net/bin/Release/net10.0/ediabasd", import.meta.url));
@@ -66,6 +66,12 @@ export interface Config {
   ediabasdConfig: string | undefined;
   /** Passed to ediabasd as DOTNET_ROOT when set. */
   dotnetRoot: string | undefined;
+  /**
+   * Native only (opt-in): a second ediabasd, the Zig engine, that answers ediabas_list_ecus and
+   * ediabas_describe; jobs and health stay on ediabasdPath's engine (EDIABASD_DESCRIBE_PATH, else
+   * config.local.json). Undefined on the VM backend, and by default.
+   */
+  describeEnginePath: string | undefined;
 }
 
 export const DEFAULTS = {
@@ -102,6 +108,7 @@ interface LocalConfig {
   ediabasdPath?: string;
   ediabasdConfig?: string;
   dotnetRoot?: string;
+  describeEnginePath?: string;
 }
 
 function readVoltageSources(path: string, value: unknown, warnings: string[]): VoltageSource[] {
@@ -193,6 +200,7 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
     else if (key === "backend") out.backend = text;
     else if (key === "ediabasdPath") out.ediabasdPath = text;
     else if (key === "ediabasdConfig") out.ediabasdConfig = text;
+    else if (key === "describeEnginePath") out.describeEnginePath = text;
     else out.dotnetRoot = text;
   }
   return out;
@@ -267,6 +275,9 @@ export function loadConfig(
         ? undefined
         : join(home, "Library", "Application Support", "ediabas-bridge", "last-reads.json");
 
+  // Only the native backend has engines to split; on the VM backend the key means nothing.
+  const describeEnginePath = backend === "native" ? (nonEmpty(env.EDIABASD_DESCRIBE_PATH) ?? local.describeEnginePath) : undefined;
+
   return {
     config: {
       agentUrl,
@@ -285,6 +296,7 @@ export function loadConfig(
       ediabasdPath: expandHome(nonEmpty(env.EDIABASD_PATH) ?? local.ediabasdPath ?? DEFAULT_EDIABASD_PATH, home),
       ediabasdConfig: local.ediabasdConfig === undefined ? undefined : expandHome(local.ediabasdConfig, home),
       dotnetRoot: local.dotnetRoot === undefined ? undefined : expandHome(local.dotnetRoot, home),
+      describeEnginePath: describeEnginePath === undefined ? undefined : expandHome(describeEnginePath, home),
     },
     warnings,
   };

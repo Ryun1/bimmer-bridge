@@ -5,7 +5,6 @@ const std = @import("std");
 const kline = @import("kline");
 const Session = kline.Session;
 const Reason = kline.session.Reason;
-const builtin = @import("builtin");
 
 const alloc = std.heap.c_allocator;
 const io: c_int = @intFromEnum(Reason.io);
@@ -159,34 +158,19 @@ export fn kline_refusal(k: ?*Session, out: ?*CRefusal) c_int {
 /// The number of FTDI 0403:6001 serial devices; when exactly one, its path is written to
 /// path (NUL-terminated, if it fits). Opens nothing.
 export fn kline_find_cable(path: ?[*]u8, path_len: usize) c_int {
-    const prefix = if (builtin.os.tag == .macos) "cu.usbserial-" else "ttyUSB";
-    var count: c_int = 0;
-    var first: [std.fs.max_path_bytes]u8 = undefined;
-    var first_len: usize = 0;
-    const dir = std.c.opendir("/dev") orelse return 0;
-    defer _ = std.c.closedir(dir);
-    while (std.c.readdir(dir)) |ent| {
-        const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ent.name)), 0);
-        if (!std.mem.startsWith(u8, name, prefix)) continue;
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const full = std.fmt.bufPrint(&buf, "/dev/{s}", .{name}) catch continue;
-        const ids = kline.identity.lookup(full) catch continue;
-        if (ids.vid != kline.identity.ftdi_ft232r.vid or ids.pid != kline.identity.ftdi_ft232r.pid) continue;
-        if (count == 0) {
-            @memcpy(first[0..full.len], full);
-            first_len = full.len;
-        }
-        count += 1;
-    }
-    if (count == 1) {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const found = kline.identity.findCable(&buf);
+    if (found.count == 1) {
         if (path) |p| {
-            if (first_len < path_len) {
-                @memcpy(p[0..first_len], first[0..first_len]);
-                p[first_len] = 0;
+            if (found.path) |f| {
+                if (f.len < path_len) {
+                    @memcpy(p[0..f.len], f);
+                    p[f.len] = 0;
+                }
             }
         }
     }
-    return count;
+    return std.math.cast(c_int, found.count) orelse std.math.maxInt(c_int);
 }
 
 /// The cable's state at path (kline_cable_state in kline.h) without opening it: 0 absent,
@@ -208,7 +192,7 @@ export fn kline_cable_holders(path: ?[*:0]const u8, pids: ?[*]i32, cap: usize) c
 }
 
 export fn kline_version() [*:0]const u8 {
-    return "0.1.0";
+    return kline.version;
 }
 
 /// The telegram rule version the frame gate enforces.

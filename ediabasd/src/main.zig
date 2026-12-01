@@ -1,0 +1,423 @@
+//! The `ediabasd` command line, as engine/ediabasd-net/Cli.cs:
+//!
+//!     ediabasd serve                                   JSON lines on stdin/stdout
+//!     ediabasd ecus [FILTER]
+//!     ediabasd describe ECU [JOB] [--filter X] [--no-comments]
+//!     ediabasd describe-file ECU [JOB] [--table T] [--filter X] [--code]
+//!     ediabasd health
+//!     ediabasd unlatch                                 clears a frame-gate refusal
+//!       --config PATH on any command (default $XDG_CONFIG_HOME/bimmer-bridge/config.json)
+//!
+//! Prints the response JSON indented. Exit 0 ok, 1 error response, 2 usage, 78 config error.
+//! D1: `job` is a usage error naming the .NET engine; this engine runs no job.
+
+const std = @import("std");
+const ediabasd = @import("ediabasd");
+const config = ediabasd.config;
+const latch = ediabasd.latch;
+const Front = ediabasd.front.Front;
+const Allocator = std.mem.Allocator;
+const Value = std.json.Value;
+
+const exit_ok = 0;
+const exit_error_response = 1;
+const exit_usage = 2;
+const exit_config_error = 78;
+
+const usage_text =
+    "usage: ediabasd serve | ecus [FILTER] | describe ECU [JOB] [--filter X] [--no-comments] |\n" ++
+    "       describe-file ECU [JOB] [--table T] [--filter X] [--code] | health | unlatch   [--config PATH]";
+
+pub fn main(init: std.process.Init) !u8 {
+    const io = init.io;
+    const arena = init.arena.allocator();
+    const argv = try init.minimal.args.toSlice(arena);
+    const env: config.Env = .{
+        .home = init.environ_map.get("HOME"),
+        .xdg_config_home = init.environ_map.get("XDG_CONFIG_HOME"),
+        .xdg_state_home = init.environ_map.get("XDG_STATE_HOME"),
+    };
+    var out_buf: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(io, &out_buf);
+    var err_buf: [1024]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(io, &err_buf);
+    var in_buf: [4096]u8 = undefined;
+    var stdin = std.Io.File.stdin().readerStreaming(io, &in_buf);
+    defer stdout.interface.flush() catch {};
+    defer stderr.interface.flush() catch {};
+    return run(io, init.gpa, arena, if (argv.len > 0) argv[1..] else argv, env, &stdin.interface, &stdout.interface, &stderr.interface);
+}
+
+const Options = struct {
+    config: ?[]const u8 = null,
+    filter: ?[]const u8 = null,
+    table: ?[]const u8 = null,
+    no_comments: bool = false,
+    code: bool = false,
+};
+
+/// Cli.Run: parses `args` (without the program name), runs the command, returns the exit code.
+pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u8, env: config.Env, in: *std.Io.Reader, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+    var positional: std.ArrayList([]const u8) = .empty;
+    var options: Options = .{};
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--no-comments")) {
+            options.no_comments = true;
+        } else if (std.mem.eql(u8, a, "--code")) {
+            options.code = true;
+        } else if (isValueOption(a)) {
+            if (i + 1 >= args.len) return usage(err, "{s} needs a value", .{a});
+            i += 1;
+            const v = args[i];
+            if (std.mem.eql(u8, a, "--config")) options.config = v;
+            if (std.mem.eql(u8, a, "--filter")) options.filter = v;
+            if (std.mem.eql(u8, a, "--table")) options.table = v;
+            // --args, --results and --timeout belong to `job`, refused below.
+        } else if (std.mem.startsWith(u8, a, "--")) {
+            return usage(err, "unknown option {s}", .{a});
+        } else {
+            try positional.append(arena, a);
+        }
+    }
+    if (positional.items.len == 0) return usage(err, "no command", .{});
+
+    const command = positional.items[0];
+    const rest = positional.items[1..];
+    var method: []const u8 = undefined;
+    var p: std.json.ObjectMap = .empty;
+    if (std.mem.eql(u8, command, "serve")) {
+        if (rest.len != 0) return usage(err, "serve takes no arguments", .{});
+        method = "serve";
+    } else if (std.mem.eql(u8, command, "ecus")) {
+        if (rest.len > 1) return usage(err, "ecus takes at most a filter", .{});
+        method = "ecus";
+        if (rest.len == 1) try p.put(arena, "filter", .{ .string = rest[0] });
+    } else if (std.mem.eql(u8, command, "describe")) {
+        if (rest.len < 1 or rest.len > 2) return usage(err, "describe needs ECU and optionally JOB", .{});
+        method = "describe";
+        try p.put(arena, "ecu", .{ .string = rest[0] });
+        if (rest.len == 2) try p.put(arena, "job", .{ .string = rest[1] });
+        if (options.filter) |f| try p.put(arena, "filter", .{ .string = f });
+        if (options.no_comments) try p.put(arena, "comments", .{ .bool = false });
+    } else if (std.mem.eql(u8, command, "describe-file")) {
+        if (rest.len < 1 or rest.len > 2) return usage(err, "describe-file needs ECU and optionally JOB", .{});
+        method = "describeFile";
+        try p.put(arena, "ecu", .{ .string = rest[0] });
+        if (rest.len == 2) try p.put(arena, "job", .{ .string = rest[1] });
+        if (options.table) |t| try p.put(arena, "table", .{ .string = t });
+        if (options.filter) |f| try p.put(arena, "filter", .{ .string = f });
+        if (options.code) try p.put(arena, "code", .{ .bool = true });
+    } else if (std.mem.eql(u8, command, "job")) {
+        return usage(err, "this engine (ediabasd-zig) runs no job; use the .NET engine's ediabasd for job", .{});
+    } else if (std.mem.eql(u8, command, "health") or std.mem.eql(u8, command, "unlatch")) {
+        if (rest.len != 0) return usage(err, "{s} takes no arguments", .{command});
+        method = command;
+    } else {
+        return usage(err, "unknown command {s}", .{command});
+    }
+
+    const cfg = switch (try config.load(io, arena, options.config, env)) {
+        .ok => |c| c,
+        .errors => |errors| {
+            for (errors) |e| try err.print("ediabasd: {s}\n", .{e});
+            try err.flush();
+            return exit_config_error;
+        },
+    };
+
+    if (std.mem.eql(u8, method, "unlatch")) return unlatch(io, arena, try cfg.latchPath(arena), out, err);
+
+    if (std.mem.eql(u8, method, "serve")) {
+        var front = try Front.init(io, gpa, cfg, env, "zig-stdio");
+        defer front.deinit();
+        return ediabasd.stdio.run(gpa, &front, in, out);
+    }
+
+    var front = try Front.init(io, gpa, cfg, env, "zig-cli");
+    defer front.deinit();
+    const r = try front.handle(arena, method, .{ .object = p });
+    const body: Value = switch (r) {
+        .ok => |v| v,
+        .failure => |f| blk: {
+            var o: std.json.ObjectMap = .empty;
+            try o.put(arena, "error", try ediabasd.stdio.errorValue(arena, f));
+            break :blk .{ .object = o };
+        },
+    };
+    try printIndented(out, body);
+    return if (r == .ok) exit_ok else exit_error_response;
+}
+
+fn isValueOption(a: []const u8) bool {
+    for ([_][]const u8{ "--config", "--filter", "--table", "--args", "--results", "--timeout" }) |o| {
+        if (std.mem.eql(u8, a, o)) return true;
+    }
+    return false;
+}
+
+fn usage(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 {
+    try err.print("ediabasd: " ++ fmt ++ "\n" ++ usage_text ++ "\n", args);
+    try err.flush();
+    return exit_usage;
+}
+
+fn printIndented(out: *std.Io.Writer, v: Value) !void {
+    try std.json.Stringify.value(v, .{ .whitespace = .indent_2 }, out);
+    try out.writeByte('\n');
+    try out.flush();
+}
+
+/// Cli.Unlatch: prints the latch and removes it, or says there is none. Needs neither the cable
+/// nor kline.
+fn unlatch(io: std.Io, arena: Allocator, path: []const u8, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+    const info = try latch.read(io, arena, path) orelse {
+        try out.print("ediabasd: not latched ({s})\n", .{path});
+        try out.flush();
+        return exit_ok;
+    };
+    try printIndented(out, try ediabasd.health.latchValue(arena, info));
+    _ = latch.clear(io, path) catch |e| {
+        try err.print("ediabasd: cannot remove {s}: {s}\n", .{ path, @errorName(e) });
+        try err.flush();
+        return exit_error_response;
+    };
+    try out.print("ediabasd: removed {s}\n", .{path});
+    try out.flush();
+    return exit_ok;
+}
+
+// ---- tests: the built executable, run as a child process ------------------------------------
+
+const testing = std.testing;
+
+const Cli = struct {
+    tmp: testing.TmpDir,
+    arena: std.heap.ArenaAllocator,
+    root: []const u8,
+    config_path: []const u8,
+    latch_path: []const u8,
+    env: std.process.Environ.Map,
+
+    fn init() !*Cli {
+        const c = try testing.allocator.create(Cli);
+        errdefer testing.allocator.destroy(c);
+        c.tmp = testing.tmpDir(.{});
+        c.arena = std.heap.ArenaAllocator.init(testing.allocator);
+        const a = c.arena.allocator();
+        c.root = try c.tmp.dir.realPathFileAlloc(testing.io, ".", a);
+        try c.tmp.dir.createDirPath(testing.io, "ecu");
+        try c.tmp.dir.createDirPath(testing.io, "state/bimmer-bridge");
+        c.config_path = try std.fs.path.join(a, &.{ c.root, "config.json" });
+        c.latch_path = try std.fs.path.join(a, &.{ c.root, "state", "bimmer-bridge", "latch.json" });
+        const text = try std.fmt.allocPrint(a, "{{\"ecuPath\": \"{s}/ecu\", \"port\": \"/dev/does-not-exist-ediabasd\"}}", .{c.root});
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = c.config_path, .data = text });
+        c.env = .init(a);
+        try c.env.put("HOME", c.root);
+        try c.env.put("XDG_STATE_HOME", try std.fs.path.join(a, &.{ c.root, "state" }));
+        try c.env.put("XDG_CONFIG_HOME", try std.fs.path.join(a, &.{ c.root, "no-config-here" }));
+        return c;
+    }
+
+    fn deinit(c: *Cli) void {
+        c.tmp.cleanup();
+        c.arena.deinit();
+        testing.allocator.destroy(c);
+    }
+
+    const Result = struct { code: u8, stdout: []const u8, stderr: []const u8 };
+
+    fn run(c: *Cli, args: []const []const u8) !Result {
+        const a = c.arena.allocator();
+        const argv = try std.mem.concat(a, []const u8, &.{ &.{@import("cli_options").exe_path}, args });
+        const r = try std.process.run(a, testing.io, .{ .argv = argv, .environ_map = &c.env });
+        const code = switch (r.term) {
+            .exited => |n| n,
+            else => return error.NotExited,
+        };
+        return .{ .code = code, .stdout = r.stdout, .stderr = r.stderr };
+    }
+};
+
+test "health prints this engine's health as indented JSON and exits 0" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const r = try c.run(&.{ "health", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 0), r.code);
+    try testing.expect(std.mem.startsWith(u8, r.stdout, "{\n  \"engine\": \"ediabasd-zig\",\n"));
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, c.arena.allocator(), r.stdout, .{});
+    try testing.expectEqualStrings("absent", v.object.get("cable").?.object.get("state").?.string);
+    try testing.expectEqualStrings("", r.stderr);
+}
+
+test "an error response exits 1 and prints the error body" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const r = try c.run(&.{ "describe", "NOPE", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, c.arena.allocator(), r.stdout, .{});
+    try testing.expectEqualStrings("ecu_not_found", v.object.get("error").?.object.get("code").?.string);
+}
+
+test "the other commands reach their methods" {
+    const c = try Cli.init();
+    defer c.deinit();
+    try testing.expectEqual(@as(u8, 0), (try c.run(&.{ "ecus", "X", "--config", c.config_path })).code);
+    try testing.expectEqual(@as(u8, 1), (try c.run(&.{ "describe-file", "NOPE", "--table", "T", "--config", c.config_path })).code);
+    try testing.expectEqual(@as(u8, 1), (try c.run(&.{ "describe", "NOPE", "JOB", "--filter", "x", "--no-comments", "--config", c.config_path })).code);
+    const bad = try c.run(&.{ "describe-file", "NOPE", "--table", "T", "--code", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 1), bad.code);
+    try testing.expect(std.mem.indexOf(u8, bad.stdout, "code applies to the job list or one job, not a table.") != null);
+}
+
+test "usage errors exit 2" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const unknown = try c.run(&.{"frobnicate"});
+    try testing.expectEqual(@as(u8, 2), unknown.code);
+    try testing.expect(std.mem.startsWith(u8, unknown.stderr, "ediabasd: unknown command frobnicate\nusage: ediabasd serve"));
+    try testing.expectEqualStrings("", unknown.stdout);
+    try testing.expectEqual(@as(u8, 2), (try c.run(&.{})).code);
+    try testing.expectEqual(@as(u8, 2), (try c.run(&.{"--bogus"})).code);
+    try testing.expectEqual(@as(u8, 2), (try c.run(&.{ "health", "--config" })).code);
+    try testing.expectEqual(@as(u8, 2), (try c.run(&.{ "health", "x" })).code);
+    try testing.expectEqual(@as(u8, 2), (try c.run(&.{"describe"})).code);
+}
+
+test "job is a usage error naming the .NET engine" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const r = try c.run(&.{ "job", "X", "Y", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 2), r.code);
+    try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd: this engine (ediabasd-zig) runs no job; use the .NET engine's ediabasd for job\n"));
+    try testing.expectEqualStrings("", r.stdout);
+}
+
+test "a config that does not exist exits 78 with the error on stderr" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const missing = try std.fs.path.join(c.arena.allocator(), &.{ c.root, "missing.json" });
+    const r = try c.run(&.{ "health", "--config", missing });
+    try testing.expectEqual(@as(u8, 78), r.code);
+    try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd: config: cannot read "));
+    try testing.expectEqual(@as(u8, 78), (try c.run(&.{"health"})).code);
+    try testing.expectEqual(@as(u8, 78), (try c.run(&.{ "unlatch", "--config", missing })).code);
+}
+
+test "unlatch prints the latch, removes it and exits 0; then there is none" {
+    const c = try Cli.init();
+    defer c.deinit();
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = c.latch_path, .data = "not json" });
+    const r = try c.run(&.{ "unlatch", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 0), r.code);
+    const removed = try std.fmt.allocPrint(c.arena.allocator(), "ediabasd: removed {s}\n", .{c.latch_path});
+    try testing.expect(std.mem.endsWith(u8, r.stdout, removed));
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "\"reason\": \"latch_file_unreadable\"") != null);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, c.latch_path, .{}));
+
+    const again = try c.run(&.{ "unlatch", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 0), again.code);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(c.arena.allocator(), "ediabasd: not latched ({s})\n", .{c.latch_path}), again.stdout);
+}
+
+/// The origin field (the second) of each audit line the engine wrote.
+fn auditOrigins(c: *Cli) ![]const []const u8 {
+    const a = c.arena.allocator();
+    const path = try std.fs.path.join(a, &.{ c.root, "state", "bimmer-bridge", "audit.log" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .unlimited);
+    var origins: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        _ = fields.next();
+        try origins.append(a, fields.next() orelse return error.ShortLine);
+    }
+    return origins.items;
+}
+
+test "the audit log tells this engine from the .NET one: zig-cli and zig-stdio" {
+    const c = try Cli.init();
+    defer c.deinit();
+    _ = try c.run(&.{ "ecus", "--config", c.config_path });
+    var child = try std.process.spawn(testing.io, .{
+        .argv = &.{ @import("cli_options").exe_path, "serve", "--config", c.config_path },
+        .environ_map = &c.env,
+        .stdin = .pipe,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    defer child.kill(testing.io);
+    try child.stdin.?.writeStreamingAll(testing.io, "{\"id\": 1, \"method\": \"ecus\"}\n");
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+    const origins = try auditOrigins(c);
+    try testing.expectEqual(2, origins.len);
+    try testing.expectEqualStrings("zig-cli", origins[0]);
+    try testing.expectEqualStrings("zig-stdio", origins[1]);
+}
+
+test "with stderr a regular file, each message lands after the one before" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    // A regular file where the state folder should be: every audit append fails and says so.
+    try c.env.put("XDG_STATE_HOME", try std.fs.path.join(a, &.{ c.root, "state-is-a-file" }));
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "state-is-a-file", .data = "" });
+    var err_file = try c.tmp.dir.createFile(testing.io, "stderr.txt", .{});
+    defer err_file.close(testing.io);
+    var child = try std.process.spawn(testing.io, .{
+        .argv = &.{ @import("cli_options").exe_path, "serve", "--config", c.config_path },
+        .environ_map = &c.env,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .{ .file = err_file },
+    });
+    defer child.kill(testing.io);
+    var buf: [4096]u8 = undefined;
+    var reader = child.stdout.?.readerStreaming(testing.io, &buf);
+    try child.stdin.?.writeStreamingAll(testing.io, "{\"id\": 1, \"method\": \"ecus\"}\n");
+    _ = try reader.interface.takeDelimiterExclusive('\n');
+    // A config that no longer parses: a warning from the front, then the audit message again.
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = c.config_path, .data = "{ not json" });
+    try child.stdin.?.writeStreamingAll(testing.io, "{\"id\": 2, \"method\": \"ecus\"}\n");
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    _ = try reader.interface.allocRemaining(a, .unlimited);
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+
+    const text = try c.tmp.dir.readFileAlloc(testing.io, "stderr.txt", a, .unlimited);
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (it.next()) |l| try lines.append(a, l);
+    try testing.expectEqual(3, lines.items.len);
+    try testing.expect(std.mem.startsWith(u8, lines.items[0], "ediabasd: cannot write the audit log "));
+    try testing.expect(std.mem.startsWith(u8, lines.items[1], "ediabasd: warning: "));
+    try testing.expect(std.mem.indexOf(u8, lines.items[1], "cannot be re-read") != null);
+    try testing.expect(std.mem.startsWith(u8, lines.items[2], "ediabasd: cannot write the audit log "));
+}
+
+test "serve answers JSON lines on stdin" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    var child = try std.process.spawn(testing.io, .{
+        .argv = &.{ @import("cli_options").exe_path, "serve", "--config", c.config_path },
+        .environ_map = &c.env,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer child.kill(testing.io);
+    try child.stdin.?.writeStreamingAll(testing.io, "{\"id\": 7, \"method\": \"health\"}\n");
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    var buf: [4096]u8 = undefined;
+    var reader = child.stdout.?.readerStreaming(testing.io, &buf);
+    const out = try reader.interface.allocRemaining(a, .unlimited);
+    const term = try child.wait(testing.io);
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
+    try testing.expect(std.mem.startsWith(u8, out, "{\"id\":7,\"ok\":true,\"result\":{\"engine\":\"ediabasd-zig\","));
+    try testing.expectEqual(1, std.mem.count(u8, out, "\n"));
+}

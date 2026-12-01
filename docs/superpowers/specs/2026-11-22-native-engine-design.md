@@ -494,3 +494,33 @@ Where this spec says otherwise above, these hold:
   Before a request opens the cable, `ediabasd` refuses it when another of this user's processes
   holds it (`kline_cable_holders`). `reviewedJobs` is re-read before every request. The config
   and state live under `bimmer-bridge`, not `ediabas-bridge`.
+
+## Amendments (2026-12-01)
+
+The [Zig policy and SGBD front plan](../plans/2026-12-01-zig-policy-sgbd-front.md) ported the
+engine's read-only layers to Zig (`ediabasd/`, `ediabasd-zig`); the M3 results
+([m3-results.md](../../native/m3-results.md)) compare it with the .NET engine. Where this spec
+says otherwise above, these hold:
+
+- **D1. The Zig engine runs no job.** Its `job` and `jobs` methods answer `ediabas_unavailable`
+  (503) with `details.reason` `no_interpreter` and send nothing. Nothing in it opens the cable,
+  sets a line or writes a latch.
+- **D2. The Mac routes; the Zig front does not proxy.** `describeEnginePath` (opt-in, native
+  only) sends `ecus` and `describe` to the Zig binary; `job`, `jobs` and `health` stay on the
+  .NET child. The describe engine's policy must be the Mac's, or every `ediabas_*` tool refuses
+  with `[policy_mismatch]`. Unset, nothing changes.
+- **D3. Zig `describe` reads the SGBD file**, with no interpreter, and gives the answer the .NET
+  engine's `describe` gives.
+- **D4. Patterns are a subset, failing closed.** A policy pattern outside the subset the Zig
+  policy reads makes it unavailable: every verdict is `policy_unavailable`.
+- **D5. Policy text is Windows-1252.** Policy text outside it is refused; a `reviewedJobs` entry
+  holding such a character counts as ignored. Casing, letters and white space follow the table
+  checked against .NET (`policy/win1252-cases.json`).
+- **D6. The config is strict JSON.** Comments and trailing commas are refused, with a message
+  that says so.
+- **D7. Audit lines are printable ASCII.** Every character outside 0x20–0x7E becomes `_`.
+- **No info section.** An SGBD file whose info-section offset is negative has no info section:
+  both engines' file readers read its jobs, without descriptions.
+- **A file that is not an SGBD file.** The Zig engine's `describe` answers `sgbd_unreadable`
+  where the .NET engine answers `ediabas_error` (EdiabasLib's error 90); both refuse and send
+  nothing (M3 results, section 4).

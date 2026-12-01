@@ -150,6 +150,42 @@ describe("NativeClient", () => {
     expect(e.code).toBe("engine_unavailable");
   });
 
+  it("a child that exits without a word on stderr gives the text it always gave", async () => {
+    const c = client([{ exit: 78 }]);
+    const e = await rejection(c.health());
+    expect(e.message).toBe(
+      "The native engine (ediabasd at /fake/ediabasd) is not available: ediabasd exited with code 78. Nothing reached the car. " +
+        "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built; run bridge_health. Do not retry in a loop.",
+    );
+  });
+
+  it("a child that exits before answering gives its last line on stderr, cleaned and cut", async () => {
+    const said = "ediabasd: config: /cfg/config.json: invalid JSON (a trailing comma at line 3, column 1; comments and trailing commas are not JSON)";
+    const c = client([{ stderr: `ediabasd: warning: an earlier line\n${said}\u001b[2J\n\n  \n`, exit: 78 }]);
+    const e = await rejection(c.health());
+    expect(e.code).toBe("engine_unavailable");
+    expect(e.message).toBe(
+      `The native engine (ediabasd at /fake/ediabasd) is not available: ediabasd exited with code 78 (its last line on stderr: ${said} [2J). Nothing reached the car. ` +
+        "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built; run bridge_health. Do not retry in a loop.",
+    );
+  });
+
+  it("the stderr line in engine_unavailable is cut at 300 characters", async () => {
+    const long = client([{ stderr: `${"x".repeat(1000)}\n`, exit: 3 }]);
+    const cut = await rejection(long.describeJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(cut.code).toBe("engine_unavailable");
+    expect(cut.message).toContain(`ediabasd exited with code 3 (its last line on stderr: ${"x".repeat(299)}…). Nothing reached the car.`);
+  });
+
+  it("what the child said on stderr for an earlier request is not given as why a later one failed", async () => {
+    // The answer comes after the stderr line has been read, so the line belongs to the first request.
+    const c = client([{ stderr: "ediabasd: reviewedJobs re-read: 1 pinned, 0 ignored\n", delayMs: 50, answer: { ok: true, result: ecus } }, { exit: 3 }]);
+    await c.listEcus();
+    const e = await rejection(c.listEcus());
+    expect(e.code).toBe("engine_unavailable");
+    expect(e.message).toContain("is not available: ediabasd exited with code 3. Nothing reached the car.");
+  });
+
   it("a missing binary is engine_unavailable with the path in the message", async () => {
     const c = new NativeClient({ binary: join(dir, "no-such-ediabasd"), log: () => {} });
     clients.push(c);

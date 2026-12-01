@@ -1,0 +1,174 @@
+//! Writes a small SGBD file in the layout sgbd.zig reads: a port of `SgbdBuilder` in
+//! vm-agent/EdiabasAgent.Tests/SgbdFileTests.cs. Text is given as UTF-8 and written as Latin-1
+//! (as the C# builder's Encoding.Latin1 does: a character above U+00FF becomes `?`).
+//! For tests only: give it an arena; running out of memory panics, so calls chain.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+const xor: u8 = 0xF7;
+const plain_header = 0xA0;
+const magic = "@EDIABAS OBJECT";
+
+const JobSpec = struct { name: []const u8, code: ?[]const u8, of: ?[]const u8 };
+const TableSpec = struct { name: []const u8, cells: []const []const []const u8 };
+
+pub const SgbdBuilder = struct {
+    arena: Allocator,
+    jobs: std.ArrayList(JobSpec) = .empty,
+    tables: std.ArrayList(TableSpec) = .empty,
+    info_text: std.ArrayList(u8) = .empty,
+    no_info: bool = false,
+
+    pub fn init(arena: Allocator) SgbdBuilder {
+        return .{ .arena = arena };
+    }
+
+    /// Appends `text` to the info section as it is.
+    pub fn info(self: *SgbdBuilder, text: []const u8) *SgbdBuilder {
+        self.info_text.appendSlice(self.arena, text) catch oom();
+        return self;
+    }
+
+    /// A job in the job table, and `JOBNAME:<name>\n<description>` in the info section. A null
+    /// `code` is one zero byte.
+    pub fn job(self: *SgbdBuilder, name: []const u8, description: []const u8, code: ?[]const u8) *SgbdBuilder {
+        self.jobs.append(self.arena, .{ .name = name, .code = code, .of = null }) catch oom();
+        _ = self.info("JOBNAME:");
+        _ = self.info(name);
+        _ = self.info("\n");
+        return self.info(description);
+    }
+
+    /// A job in the job table that the info section does not describe.
+    pub fn bareJob(self: *SgbdBuilder, name: []const u8) *SgbdBuilder {
+        self.jobs.append(self.arena, .{ .name = name, .code = null, .of = null }) catch oom();
+        return self;
+    }
+
+    /// A job in the job table with the same code offset as `of`.
+    pub fn alias(self: *SgbdBuilder, name: []const u8, of: []const u8) *SgbdBuilder {
+        self.jobs.append(self.arena, .{ .name = name, .code = null, .of = of }) catch oom();
+        return self;
+    }
+
+    /// No info section: the header's info offset is -1, as in upstream's test files.
+    pub fn noInfo(self: *SgbdBuilder) *SgbdBuilder {
+        self.no_info = true;
+        return self;
+    }
+
+    /// The column names, then the rows.
+    pub fn table(self: *SgbdBuilder, name: []const u8, header_then_rows: []const []const []const u8) *SgbdBuilder {
+        self.tables.append(self.arena, .{ .name = name, .cells = header_then_rows }) catch oom();
+        return self;
+    }
+
+    pub fn build(self: *const SgbdBuilder) []u8 {
+        const a = self.arena;
+        var w: Body = .{ .a = a };
+
+        // Job code: each job's bytes (one zero byte when none are given), then the job table, so
+        // the last job's code runs to the job table.
+        var code_offsets: std.StringHashMapUnmanaged(i32) = .empty;
+        for (self.jobs.items) |j| {
+            if (j.of != null) continue;
+            code_offsets.put(a, j.name, w.here()) catch oom();
+            w.xorBytes(j.code orelse &.{0});
+        }
+
+        const job_table_at = w.here();
+        w.plainInt(@intCast(self.jobs.items.len));
+        for (self.jobs.items) |j| {
+            w.xorName(j.name);
+            w.xorInt(code_offsets.get(j.of orelse j.name).?);
+        }
+
+        // Table cells, then the table index.
+        var cell_offsets: std.ArrayList(i32) = .empty;
+        for (self.tables.items) |t| {
+            cell_offsets.append(a, w.here()) catch oom();
+            for (t.cells) |row| {
+                for (row) |cell| {
+                    w.xorBytes(latin1(a, cell));
+                    w.xorBytes(&.{0});
+                }
+            }
+        }
+
+        const table_index_at = w.here();
+        w.xorInt(@intCast(self.tables.items.len));
+        for (self.tables.items, cell_offsets.items) |t, at| {
+            w.xorName(t.name);
+            w.xorInt(at);
+            w.xorInt(0);
+            w.xorInt(@intCast(t.cells[0].len));
+            w.xorInt(@intCast(t.cells.len - 1));
+        }
+
+        var info_at: i32 = -1;
+        if (!self.no_info) {
+            info_at = w.here();
+            const text = latin1(a, self.info_text.items);
+            w.plainInt(@intCast(text.len));
+            w.xorBytes(text);
+        }
+
+        const out = a.alloc(u8, plain_header + w.bytes.items.len) catch oom();
+        @memset(out[0..plain_header], 0);
+        @memcpy(out[0..magic.len], magic);
+        std.mem.writeInt(i32, out[0x84..][0..4], table_index_at, .little);
+        std.mem.writeInt(i32, out[0x88..][0..4], job_table_at, .little);
+        std.mem.writeInt(i32, out[0x90..][0..4], info_at, .little);
+        @memcpy(out[plain_header..], w.bytes.items);
+        return out;
+    }
+};
+
+/// Everything after the plain header.
+const Body = struct {
+    a: Allocator,
+    bytes: std.ArrayList(u8) = .empty,
+
+    fn here(w: *const Body) i32 {
+        return @intCast(plain_header + w.bytes.items.len);
+    }
+
+    fn xorBytes(w: *Body, bytes: []const u8) void {
+        for (bytes) |b| w.bytes.append(w.a, b ^ xor) catch oom();
+    }
+
+    fn xorInt(w: *Body, v: i32) void {
+        var buf: [4]u8 = undefined;
+        std.mem.writeInt(i32, &buf, v, .little);
+        w.xorBytes(&buf);
+    }
+
+    fn plainInt(w: *Body, v: i32) void {
+        var buf: [4]u8 = undefined;
+        std.mem.writeInt(i32, &buf, v, .little);
+        w.bytes.appendSlice(w.a, &buf) catch oom();
+    }
+
+    /// The name, NUL-padded to 0x40.
+    fn xorName(w: *Body, name: []const u8) void {
+        var field = [_]u8{0} ** 0x40;
+        const bytes = latin1(w.a, name);
+        @memcpy(field[0..bytes.len], bytes);
+        w.xorBytes(&field);
+    }
+};
+
+/// UTF-8 to Latin-1, as .NET's Encoding.Latin1 writes it: a character above U+00FF is `?`.
+fn latin1(a: Allocator, utf8: []const u8) []u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var it = (std.unicode.Utf8View.init(utf8) catch @panic("the builder takes UTF-8")).iterator();
+    while (it.nextCodepoint()) |cp| {
+        out.append(a, if (cp <= 0xFF) @intCast(cp) else '?') catch oom();
+    }
+    return out.items;
+}
+
+fn oom() noreturn {
+    @panic("out of memory");
+}

@@ -18,6 +18,9 @@ pub const Session = session.Session;
 pub const testing = @import("testing/pty.zig");
 pub const Port = port.Port;
 
+/// libkline's version (kline_version).
+pub const version = "0.1.0";
+
 test {
     _ = port;
     _ = cable_state;

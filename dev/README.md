@@ -84,3 +84,31 @@ the description).
 ```sh
 node dev/describe-diff.ts --ecu-path ~/ediabas-ecu/Ecu --out sample.jsonl --sample 3 --from full.jsonl --from recheck.jsonl
 ```
+
+## Engine comparison (`engine-diff.ts`, M3)
+
+Asks the .NET `ediabasd` (the reference, on EdiabasLib) and the Zig `ediabasd` (reads SGBD
+files directly) the same read-only questions about every file `ecus` lists, and reports where
+the answers differ (`engine-diff-lib.ts`). **It sends only `ecus`, `describe` and
+`describeFile`**, which read files and open no cable; the client cannot send `job` or `jobs`.
+Each engine runs with `XDG_STATE_HOME` set to a fresh temp directory of its own, so no audit
+log, latch or variant cache of the owner's is touched (and a group's `describe` is `needs_car`).
+
+Both engines must list the same files first. Per file: the `describeFile` and `describe` lists,
+compared whole; for `--jobs N` jobs spread over the file, `describe` and `describeFile` of the
+job; for `--tables N` tables, `describeFile` of the table. `durationMs` is not compared; two
+errors that differ only in `message` are counted as `message_only`. One JSON line per ECU
+(`same`, the first 20 `differences` as `{ request, path, net, zig }`, `differenceCount`, counts
+per method, and `classes`: differences counted by method and path without indexes); ECUs
+already in `--out` are skipped, so a run resumes. It ends with a tally of the whole file and
+exits 1 when anything differed, 2 when the listings differ. Results:
+[m3-results.md](../docs/native/m3-results.md). Outputs from the owner's Ecu folder stay under
+`~/m3/`, never in the repo.
+
+```sh
+(cd ediabasd && zig build)
+DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build engine/ediabasd-net -c Release
+node dev/engine-diff.ts --net engine/ediabasd-net/bin/Release/net10.0/ediabasd \
+  --zig ediabasd/zig-out/bin/ediabasd --config CONFIG.json --out ~/m3/engine-diff.jsonl \
+  --jobs 3 --tables 2 [--only NAME]… [--limit N] [--dotnet-root DIR] [--timeout SECONDS]
+```

@@ -25,7 +25,8 @@ public sealed record SgbdTable(string Name, IReadOnlyList<string> Columns, IRead
 /// <list type="bullet">
 /// <item>Job table: a plain int32 count, then 0x44-byte entries (name, NUL-padded to 0x40, then
 /// the int32 offset of the job's code).</item>
-/// <item>Info section: a plain int32 length, then that many bytes of Windows-1252 text, one
+/// <item>Info section (none when its header offset is negative, as EDIABAS reads it; the jobs
+/// then have no descriptions): a plain int32 length, then that many bytes of Windows-1252 text, one
 /// <c>KEY:value</c> per line: the file's own lines (<c>ECU:</c>, <c>REVISION:</c>, …), then per job
 /// <c>JOBNAME:</c>, <c>JOBCOMMENT:</c>, <c>ARG:</c>/<c>ARGTYPE:</c>/<c>ARGCOMMENT:</c> and
 /// <c>RESULT:</c>/<c>RESULTTYPE:</c>/<c>RESULTCOMMENT:</c>.</item>
@@ -237,6 +238,14 @@ public sealed class SgbdFile
 
     private static List<KeyValuePair<string, string>> ReadInfo(Reader file, out Dictionary<string, SgbdJob> described)
     {
+        if (file.HeaderInt(0x90) < 0)
+        {
+            // No info section (EdiabasNet.ReadDescriptions does the same): no lines, and every
+            // job is undescribed.
+            described = new Dictionary<string, SgbdJob>(StringComparer.OrdinalIgnoreCase);
+            return [];
+        }
+
         var at = file.Offset(0x90, "info section");
         var length = file.PlainInt(at, "info length");
         if (length < 0 || (long)at + 4 + length > file.Length)
@@ -350,7 +359,7 @@ public sealed class SgbdFile
             var offset = file.XorInt(e + NameField, "table offset");
             var columns = file.XorInt(e + NameField + 8, "table columns");
             var rows = file.XorInt(e + NameField + 12, "table rows");
-            if (name.Length == 0 || offset < PlainHeader || offset >= file.Length || columns < 0 || rows < 0 || (long)columns * (rows + 1L) > MaxCells)
+            if (name.Length == 0 || offset < PlainHeader || offset >= file.Length || columns < 0 || rows < 0 || columns > MaxCells || rows > MaxCells || (long)columns * (rows + 1L) > MaxCells)
             {
                 throw new SgbdFormatException($"table index entry {i} is not a table");
             }
@@ -373,9 +382,11 @@ public sealed class SgbdFile
     {
         public int Length => data.Length;
 
+        public int HeaderInt(int headerField) => BitConverter.ToInt32(data, headerField);
+
         public int Offset(int headerField, string what)
         {
-            var v = BitConverter.ToInt32(data, headerField);
+            var v = HeaderInt(headerField);
             if (v < PlainHeader || v + 4L > data.Length)
             {
                 throw new SgbdFormatException($"the {what} offset {v} is outside the file");

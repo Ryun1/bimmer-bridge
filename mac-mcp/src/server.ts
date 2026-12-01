@@ -7,13 +7,14 @@ import type { EdiabasBackend } from "./backend.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
-import { BridgeError, configError, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
+import { BridgeError, DESCRIBE_ENGINE_UNAVAILABLE_HINT, configError, describePolicyMismatch, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { HistoryStore } from "./historyStore.js";
-import { formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
+import { type DescribeEngineStatus, describeApprovalsWarning, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { NativeClient, gateMatches, type NativeHealth, type SpawnFn } from "./nativeClient.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
+import { SplitBackend } from "./splitBackend.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
@@ -104,6 +105,11 @@ export interface ServerParts {
   ediabas: EdiabasBackend;
   /** The native engine's health: present on the native backend only, and with it bridge_health. */
   nativeHealth?: (() => Promise<NativeHealth>) | undefined;
+  /**
+   * Native with describeEnginePath: the describe engine's health. Its policy must be this Mac's
+   * before any ediabas_* tool sends anything, and bridge_health shows it on a line of its own.
+   */
+  describeHealth?: (() => Promise<NativeHealth>) | undefined;
   /** An unknown EDIABAS_BACKEND: every ediabas_* tool reports it as config_error before sending anything. */
   backendError?: string | undefined;
   policy: PolicyGuard;
@@ -184,6 +190,8 @@ export function buildServer(parts: ServerParts): McpServer {
   };
   const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
   const watch = new ApprovalWatch(native ? "in ediabasd's config on this Mac" : undefined);
+  /** The describe engine's last failure the job tools went on without, so each is logged once. */
+  let describeFailure: string | null = null;
 
   const noticeOf = (h: Health): string | null => {
     const a = h.approvals;
@@ -194,9 +202,13 @@ export function buildServer(parts: ServerParts): McpServer {
    * Called by the ediabas_* handlers before their own request: one /health round trip (it never
    * loads the DLL) that feeds the approvals watch. A /health failure throws, as the tool's own
    * request would have: the VM is unreachable either way. On native the engine's frame gate must
-   * also be built from this Mac's policy/telegrams.json, or nothing is sent.
+   * also be built from this Mac's policy/telegrams.json, or nothing is sent. With a describe engine,
+   * its policy must be this Mac's too; when it cannot be asked, only the tools it answers
+   * (`describes`: ediabas_list_ecus and ediabas_describe) fail. For those tools `describeWarning`
+   * is the line their output starts with when its approved jobs are not the job engine's, or it
+   * could not re-read them: a warning, not a refusal, as the engines re-read at different moments.
    */
-  async function preflight(): Promise<{ notice: string | null }> {
+  async function preflight(describes = false): Promise<{ notice: string | null; describeWarning: string | null }> {
     if (parts.backendError !== undefined) throw configError(parts.backendError);
     // Compared whole, not by version: two files with the same version can still differ.
     const macSha = policy.sha256;
@@ -204,17 +216,36 @@ export function buildServer(parts: ServerParts): McpServer {
       if (sha && macSha && sha.toLowerCase() !== macSha) throw policyMismatch(sha.toLowerCase(), macSha);
     };
     if (parts.nativeHealth) {
+      let describeWarning: string | null = null;
       const h = await parts.nativeHealth();
       check(h.policySha256);
       const macTelegrams = parts.telegramsSha256 ?? null;
       if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
+      if (parts.describeHealth) {
+        let d: NativeHealth | undefined;
+        try {
+          d = await parts.describeHealth();
+          describeFailure = null;
+        } catch (e) {
+          // The job tools never reach the describe engine, so they go on without it.
+          if (describes) throw e;
+          const why = toBridgeError(e).message;
+          if (why !== describeFailure) parts.log(parts.redact(`describe engine not available; the job tools go on without it: ${why}`));
+          describeFailure = why;
+        }
+        // A describe engine whose policy did not load gives verdicts by no file: a mismatch.
+        if (d && macSha && (!d.policySha256 || d.policySha256.toLowerCase() !== macSha)) {
+          throw describePolicyMismatch(d.engine, d.policySha256 ? d.policySha256.toLowerCase() : null, macSha);
+        }
+        describeWarning = describes && d ? describeApprovalsWarning(h, d) : null;
+      }
       // ediabasd re-reads reviewedJobs for every request, so a change is announced as on the VM.
-      return { notice: watch.observe(h.approvals) };
+      return { notice: watch.observe(h.approvals), describeWarning };
     }
     if (!client) throw new BridgeError("internal_error", "Internal error: no backend to check before sending.");
     const h = await client.health();
     check(h.policySha256);
-    return { notice: noticeOf(h) };
+    return { notice: noticeOf(h), describeWarning: null };
   }
 
   async function run(tool: string, body: (ctx: CallContext) => Promise<ToolOutput>, info?: AuditInfo): Promise<CallToolResult> {
@@ -391,7 +422,8 @@ export function buildServer(parts: ServerParts): McpServer {
           const h = await nativeHealth();
           // As vm_health: a reviewedJobs change is announced at the next call of any tool.
           ctx.notice = watch.observe(h.approvals);
-          return formatBridgeHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision);
+          const describeEngine = parts.describeHealth ? await describeEngineStatus(parts.describeHealth) : undefined;
+          return formatBridgeHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, describeEngine);
         }),
     );
   }
@@ -414,8 +446,9 @@ export function buildServer(parts: ServerParts): McpServer {
     async (a) =>
       run("ediabas_list_ecus", async (ctx) => {
         policy.require();
-        ctx.notice = (await preflight()).notice;
-        return formatEcus(await ediabas.listEcus(a.filter), a.filter);
+        const pre = await preflight(true);
+        ctx.notice = pre.notice;
+        return withWarning(pre.describeWarning, formatEcus(await ediabas.listEcus(a.filter), a.filter));
       }),
   );
 
@@ -477,7 +510,8 @@ export function buildServer(parts: ServerParts): McpServer {
           if (a.table !== undefined && (a.fromFile === false || a.job !== undefined)) {
             throw new BridgeError("invalid_arguments", "`table` reads the SGBD file: it needs fromFile (the default) and no `job`. Nothing was sent to the VM.");
           }
-          ctx.notice = (await preflight()).notice;
+          const pre = await preflight(true);
+          ctx.notice = pre.notice;
           // On native, ediabasd reads the SGBD file offline whatever fromFile says: the describe below.
           if (!native && a.fromFile !== false) {
             if (!client) throw new BridgeError("internal_error", "Internal error: no VM agent to read the SGBD file.");
@@ -494,7 +528,7 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           if (a.job !== undefined) {
             const d = await ediabas.describeJob({ ecu: a.ecu, job: a.job });
-            return formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }), { native });
+            return withWarning(pre.describeWarning, formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }), { native }));
           }
           const namesOnly = a.namesOnly === true;
           const ask = () => ediabas.describeJobs({ ecu: a.ecu, filter: a.filter, comments: namesOnly ? false : undefined });
@@ -508,9 +542,9 @@ export function buildServer(parts: ServerParts): McpServer {
             if (!gained) break;
           }
           const text = formatDescribeList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
-          if (!namesOnly) return text;
+          if (!namesOnly) return withWarning(pre.describeWarning, text);
           const [head, ...rest] = text.split("\n");
-          return [head, "(names only: not screened, verdicts by name)", ...rest].join("\n");
+          return withWarning(pre.describeWarning, [head, "(names only: not screened, verdicts by name)", ...rest].join("\n"));
         },
         { ecu: a.ecu, job: a.table !== undefined ? `(table ${a.table})` : (a.job ?? "(job list)") },
       ),
@@ -658,6 +692,29 @@ export function buildServer(parts: ServerParts): McpServer {
   return server;
 }
 
+/** `text` with `warning` as its first line, when there is one. */
+function withWarning(warning: string | null, text: string): string {
+  return warning ? `${warning}\n${text}` : text;
+}
+
+/**
+ * The describe engine for bridge_health: its health, or why it could not be asked. The why is the
+ * error's message up to its advice, which is for a tool call, not for this line.
+ */
+async function describeEngineStatus(describeHealth: () => Promise<NativeHealth>): Promise<DescribeEngineStatus> {
+  try {
+    return { health: await describeHealth() };
+  } catch (e) {
+    return { unavailable: toBridgeError(e).message.split(" Nothing reached the car.")[0]! };
+  }
+}
+
+/**
+ * How long the describe engine may take over one request. It only reads files, and every job tool
+ * reads its health first, so one that has stopped answering must not hold a job for long.
+ */
+export const DESCRIBE_ENGINE_TIMEOUT_MS = 10_000;
+
 export interface AppDeps extends DiscoverySources {
   log: (message: string) => void;
   fetch?: typeof fetch;
@@ -672,6 +729,8 @@ export interface AppDeps extends DiscoverySources {
   now?: () => number;
   /** For tests: how the native backend starts ediabasd. */
   spawnEdiabasd?: SpawnFn;
+  /** For tests: the describe engine's request timeout; default DESCRIBE_ENGINE_TIMEOUT_MS. */
+  describeEngineTimeoutMs?: number;
   /** Keeps the Mac awake during a car session; default none. */
   keepAwake?: KeepAwake;
 }
@@ -709,11 +768,30 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       log,
     });
     log(`backend: native (ediabasd at ${config.ediabasdPath})`);
+    // Opt-in: ecus and describe go to a second engine (the Zig ediabasd), with the same config so
+    // both read one reviewedJobs, and without DOTNET_ROOT, which it does not need.
+    const describeEngine = config.describeEnginePath
+      ? new NativeClient({
+          binary: config.describeEnginePath,
+          configPath: config.ediabasdConfig,
+          spawn: deps.spawnEdiabasd,
+          requestTimeoutMs: deps.describeEngineTimeoutMs ?? DESCRIBE_ENGINE_TIMEOUT_MS,
+          unavailableHint: DESCRIBE_ENGINE_UNAVAILABLE_HINT,
+          log,
+        })
+      : undefined;
+    if (describeEngine) log(`describe engine: ${config.describeEnginePath} (ediabas_list_ecus and ediabas_describe)`);
     // The same binary and config as the child, or unlatch would clear another state directory's latch.
     const unlatchCommand = config.ediabasdConfig
       ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
       : `${shellQuote(config.ediabasdPath)} unlatch`;
-    const mcp = buildServer({ ...common, ediabas: engine, nativeHealth: () => engine.health(), unlatchCommand });
+    const mcp = buildServer({
+      ...common,
+      ediabas: describeEngine ? new SplitBackend(engine, describeEngine) : engine,
+      nativeHealth: () => engine.health(),
+      describeHealth: describeEngine ? () => describeEngine.health() : undefined,
+      unlatchCommand,
+    });
     // The child would otherwise outlive the server and hold the cable until its own timeout. A
     // refusal is written to its latch file when the gate refuses, so the file survives the kill;
     // if that write failed, the latch lived only in the killed process.
@@ -723,7 +801,11 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       try {
         before?.();
       } finally {
-        engine.close();
+        try {
+          engine.close();
+        } finally {
+          describeEngine?.close();
+        }
       }
     };
     return mcp;
