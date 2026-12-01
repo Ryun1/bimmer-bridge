@@ -7,6 +7,7 @@
 | `policy-parse-cases.json` | whole policy texts each parser must accept or refuse |
 | `telegrams.json` | the telegram rule, version 2: which bytes may be sent ([docs/api.md "Telegram rule"](../docs/api.md#telegram-rule)). The agent embeds it and checks every telegram in EDIABAS's interface trace with it; the Mac only compares its SHA-256 in `vm_health` |
 | `telegram-cases.json` | concept and telegram with the expected `allowed` and `reason`; run by `vm-agent/EdiabasAgent.Tests/TelegramRuleTests.cs` (and the interface handler and native engine) |
+| `win1252-cases.json` | each Windows-1252 byte as .NET sees it: its character, invariant upper and lower case, and `char.IsLower`, `IsLetterOrDigit` and `IsWhiteSpace`. Written and checked by `vm-agent/EdiabasAgent.Tests/Win1252CasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` rewrites it); the Zig engine's table (`ediabasd/src/win1252.zig`) is checked against it |
 
 Both test suites (`vm-agent/EdiabasAgent.Tests/JobPolicyTests.cs` and
 `mac-mcp/test/policy.test.ts`) run every case in both case files, so the C# and TypeScript
