@@ -157,7 +157,8 @@ never look for another tool, job or route (and never computer use on the VM wind
   that did not stop, or an abandoned request. Read what was not run in a later, smaller call
   only if it is still needed, keeping the car-session clock in mind.
 - **`[job_timeout]`.** Do not rerun straight away; each attempt costs ignition-on time. Check
-  `ediabas_vehicle_status` or ask the user whether the ignition is on.
+  `ediabas_vehicle_status` or ask the user whether the ignition is on. On the native backend,
+  call `bridge_health` first: a job that timed out may have latched the bridge.
 - **`[ediabas_unavailable]`, or `vm_health` says "EDIABAS: STUCK".** A job did not stop when
   asked, so the agent leaves EDIABAS alone until it restarts. The user restarts Windows in the VM.
   The bridge never changes EDIABAS's configuration.

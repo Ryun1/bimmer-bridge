@@ -302,7 +302,15 @@ on the Mac and not in the car:
       not). `bridge_health` prints the command with the server's `ediabasd` and `--config`, not
       its environment ("Every job is refused until the owner runs "…" in a terminal."). If unlatch
       prints `not latched (<path>)`, it looked at another directory and the latch stays: compare
-      the path.
+      the path with the latch file `bridge_health` names ("The latch file is …").
+- [ ] (Added 2026-12-01.) Desk check of the holder lookup's sibling node: with
+      `screen /dev/tty.usbserial-…` open in a terminal (the `tty.` node), `bridge_health` on the
+      native backend, whose port is the `cu.` node, shows `WARNING: screen (pid N) has the cable
+      open. Close it before a session.` Then close `screen`.
+- [ ] (Added 2026-12-01.) After quitting Claude Desktop, `pgrep ediabasd` finds nothing: the
+      engine stops with the server.
+- [ ] (Added 2026-12-01.) To watch in the recording after the trip: a job on `N62_TUE` with no
+      module answering sends nothing without a declared concept.
 
 `~/m2/trip.sh <step>` runs the steps one at a time, in this order:
 `check`, `vm-b`, `trace-b`, `vm-c`, `vm-idle`, `free`, `nat-b1`, `nat-b16`, `nat-c`, then, with
