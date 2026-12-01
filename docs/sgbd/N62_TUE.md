@@ -8,7 +8,7 @@ sent to any car. The file was copied out of the VM and parsed by the same layout
 The sends were taken from each job's code by the replay in `dev/sgbd-sweep.ts`.
 
 Nothing here has been run on the car. Descriptions are quoted as the file gives them, in German.
-Verdicts are from job policy version 5 and the description screen, as `ediabas_describe` would
+Verdicts are from job policy version 6 (read under version 5; version 6 changes no verdict for this file) and the description screen, as `ediabas_describe` would
 show them. "Sends" is the request each job's code builds: `B8 12 F1 00 …` is the KWP2000\*
 form, and the length byte is filled in when the job runs.
 

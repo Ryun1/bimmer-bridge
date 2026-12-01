@@ -134,7 +134,9 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
       USB menu**. UTM does not hand a plugged-in or replugged cable to the VM by itself; until
       it is ticked, EDIABAS answers `cable_not_found` (error 28, `IFH-0018`) or error 16
       `IFH-0006: COMMAND NOT ACCEPTED` on every real SGBD.
-- [ ] Keep the Mac awake for the whole session: on power, lid open. When it sleeps, UTM hands
+- [ ] Keep the Mac awake for the whole session: on power, lid open, and the Claude app open
+      (since 0.11.0 the Mac server holds `caffeinate -i` while a car session is open, which stops
+      idle sleep but not sleep when the lid is closed). When it sleeps, UTM hands
       the cable back to the Mac; the bridge stays up but EDIABAS calls fail until the cable is
       ticked for the VM again (at the desk a `TMODE` job gave error 48, `IFH-0038`; other files
       may give other codes).
@@ -162,7 +164,7 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
   - Already described at the desk on 2026-11-22, with their result names in the skill's
     `job-cookbook.md`: `C_FA_LESEN` on
     `CAS` and `LM_60`, `UTILITY` `STATUS_UBATT` and `STATUS_ZUENDUNG`, `NVE_65` `FS_LESEN`.
-    Check `vm_health`'s policy version is still 5 (version 5 changed none of these
+    Check `vm_health`'s policy version is still 6 (versions 5 and 6 changed none of these
     verdicts); if so, their verdicts and result names are known. They still have to be described again in this session wherever a scenario
     records a describe (`nve-faults` needs `ediabas_describe` of `NVE_65`): running the eval
     prompts above does that by itself.

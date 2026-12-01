@@ -96,6 +96,12 @@ Modules from `E60` `IDENT_FUNKTIONAL` on 2026-11-23 (the name column is the SGBD
   `ERROR_ECU_SERVICE_NOT_SUPPORTED` (recording `0031`).
 - One `IDENT_FUNKTIONAL` set has no module name (44 sets, 43 named modules).
 
+**Notes from the drain test, 2026-11-30:**
+
+- `KGM_60` has info memory (`IS_LESEN`, `IS_LESEN_DETAIL`); `KOMB60` has none (no `IS_*` job in its 128 jobs). From the SGBD files.
+- `PGS_65_2` (0x27) is silent with F36 out: `IFH-0009`, expected (F36, its fuse, is out for the drain test). Report it; do not retry.
+- `CAS2.C05` is the NCS Expert name (likely a coding-data file, not an SGBD); `CAS.PRG` is the SGBD (CAS1, CAS2, CAS2(PL2), CAS3).
+
 ## Other job lists read at the desk, 2026-11-21
 
 `ediabas_describe` also returned the full job lists of `E60`, `CAS`, `MPM_60`, `KOMB60`,

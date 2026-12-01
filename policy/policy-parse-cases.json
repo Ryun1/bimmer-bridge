@@ -420,6 +420,31 @@
    "name": "a duplicate key under deny.ecuJobs",
    "valid": false,
    "text": "{\"version\":5,\"namePattern\":\"^[A-Z_]+$\",\"maxArgLength\":10,\"allow\":{\"globalExact\":[\"IDENT\"],\"patterns\":[\"^STATUS_[A-Z]+$\"],\"restrictedEcus\":{\"TMODE\":[\"INFO\"]}},\"deny\":{\"substrings\":[\"LOESCH\"],\"tokens\":[\"START\"],\"ecuJobs\":{\"ACSM60\":[\"STATUS_ROC\"],\"ACSM60\":[]}},\"descriptionScreen\":{\"terms\":[\"start\"],\"ignore\":[\"beschreibung\"]}}"
+  },
+  {
+   "name": "a revision text",
+   "valid": true,
+   "text": "{\"version\":6,\"revision\":\"x\",\"namePattern\":\"^[A-Z_]+$\",\"maxArgLength\":10,\"allow\":{\"globalExact\":[\"IDENT\"],\"patterns\":[\"^STATUS_[A-Z]+$\"],\"restrictedEcus\":{\"TMODE\":[\"INFO\"]}},\"deny\":{\"substrings\":[\"LOESCH\"],\"tokens\":[\"START\"],\"ecuJobs\":{}},\"descriptionScreen\":{\"terms\":[\"start\"],\"ignore\":[\"beschreibung\"]}}"
+  },
+  {
+   "name": "a revision of exactly 300 characters",
+   "valid": true,
+   "text": "{\"version\":6,\"revision\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"namePattern\":\"^[A-Z_]+$\",\"maxArgLength\":10,\"allow\":{\"globalExact\":[\"IDENT\"],\"patterns\":[\"^STATUS_[A-Z]+$\"],\"restrictedEcus\":{\"TMODE\":[\"INFO\"]}},\"deny\":{\"substrings\":[\"LOESCH\"],\"tokens\":[\"START\"],\"ecuJobs\":{}},\"descriptionScreen\":{\"terms\":[\"start\"],\"ignore\":[\"beschreibung\"]}}"
+  },
+  {
+   "name": "a revision that is a number",
+   "valid": false,
+   "text": "{\"version\":6,\"revision\":5,\"namePattern\":\"^[A-Z_]+$\",\"maxArgLength\":10,\"allow\":{\"globalExact\":[\"IDENT\"],\"patterns\":[\"^STATUS_[A-Z]+$\"],\"restrictedEcus\":{\"TMODE\":[\"INFO\"]}},\"deny\":{\"substrings\":[\"LOESCH\"],\"tokens\":[\"START\"],\"ecuJobs\":{}},\"descriptionScreen\":{\"terms\":[\"start\"],\"ignore\":[\"beschreibung\"]}}"
+  },
+  {
+   "name": "an empty revision",
+   "valid": false,
+   "text": "{\"version\":6,\"revision\":\"\",\"namePattern\":\"^[A-Z_]+$\",\"maxArgLength\":10,\"allow\":{\"globalExact\":[\"IDENT\"],\"patterns\":[\"^STATUS_[A-Z]+$\"],\"restrictedEcus\":{\"TMODE\":[\"INFO\"]}},\"deny\":{\"substrings\":[\"LOESCH\"],\"tokens\":[\"START\"],\"ecuJobs\":{}},\"descriptionScreen\":{\"terms\":[\"start\"],\"ignore\":[\"beschreibung\"]}}"
+  },
+  {
+   "name": "a revision of 301 characters",
+   "valid": false,
+   "text": "{\"version\":6,\"revision\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"namePattern\":\"^[A-Z_]+$\",\"maxArgLength\":10,\"allow\":{\"globalExact\":[\"IDENT\"],\"patterns\":[\"^STATUS_[A-Z]+$\"],\"restrictedEcus\":{\"TMODE\":[\"INFO\"]}},\"deny\":{\"substrings\":[\"LOESCH\"],\"tokens\":[\"START\"],\"ecuJobs\":{}},\"descriptionScreen\":{\"terms\":[\"start\"],\"ignore\":[\"beschreibung\"]}}"
   }
  ]
 }

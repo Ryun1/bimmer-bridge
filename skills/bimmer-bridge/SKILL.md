@@ -30,13 +30,13 @@ is a decision, not an obstacle. Report it.
 
 | Tool | Use |
 |---|---|
-| `vm_health` | both versions (Mac server, agent), BMW tools running (they hold the cable), EDIABAS DLL and whether it is loaded, policy version, approved jobs |
+| `vm_health` | both versions (Mac server, agent), BMW tools running (they hold the cable), EDIABAS DLL and whether it is loaded, policy version and its revision line (what changed in the policy's content), approved jobs |
 | `vm_list_windows`, `vm_screenshot` | what is open in the VM, front first; a picture of one window or the desktop |
 | `vm_logs_list`, `vm_logs_read` | list and read EDIABAS / NCS Expert trace files |
 | `ediabas_list_ecus` | SGBD names (`prg`) and group names (`grp`) installed in the VM |
 | `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. By default the agent reads the `.prg` itself: no EDIABAS, no cable, nothing sent, same verdicts (`fromFile: false` asks EDIABAS: only at the car with the module answering, or for a group file); it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`); each job also shows what its code sends, and a `!` line means the code shows more than a read |
 | `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage: KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V and with no car (2026-11-29). On the E61 the car's voltage came from `NVE_65` `STATUS_BORDNETZSPANNUNG` (0.1 V steps) and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT` |
-| `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call; `details: true` also runs `FS_LESEN_DETAIL` for each fault found and prints it under the fault |
+| `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call; `details: true` also runs `FS_LESEN_DETAIL` for each fault found and prints it under the fault; with info memory it also runs `IS_LESEN_DETAIL` for each info code (together at most 20 details per call, fault details first) |
 | `ediabas_job`, `ediabas_jobs` | one allowed read-only job; or 1–20 of them in one call |
 
 **Native backend.** If the session offers `bridge_health` and no `vm_*` tools, the bridge runs
@@ -100,7 +100,11 @@ turns it on.
    (`details: true` for the detail per fault); `C_FA_LESEN` on `CAS` or `LM_60` reads the
    vehicle order. Name only modules known to be on the car: one that does not answer can use
    its whole timeout.
-4. **State the plan:** which ECUs and jobs, in how many calls, and a rough time. Then ask the
+4. **Keep the Mac awake before going to the car:** on power, lid open, and the Claude app open
+   (the Mac server holds `caffeinate -i` during a car session, which stops idle sleep but not
+   sleep when the lid is closed; a sleeping Mac gets the cable back from the VM). Remind the user
+   if they have not said it is so.
+   **State the plan:** which ECUs and jobs, in how many calls, and a rough time. Then ask the
    user to switch the ignition on and say when it is. Suggest a battery charger or support unit on
    the car for the session (general knowledge, not from this car): it takes away most of the
    time pressure and avoids communication errors from low voltage.
@@ -195,6 +199,18 @@ Never fill in a result that was not returned; say what could not be read and why
 - A fault detail's mileage is the module's own odometer (0.9.1 prints "logged at (module
   odometer)"). On the E61 (2026-11-29) `N62_TUE` and `PGS_65_2` read about 4,796 mi above the
   dash; `KGM_60`, `KOMB60`, `ACC2`, `PDC_65_2`, `KBM_60` read the dash. Say which scale it is.
+- A module the user has said is unpowered (a fuse pulled on purpose) answers `IFH-0009`: report
+  it as expected, with the module name, and do not ask for a retry. The text says the module
+  may be unpowered; the bridge cannot tell that from a module that is off or asleep.
+- The `KGM_60` history views and the battery view mark what is **new since the last car session**
+  (`*` on a row; "N new" sleep cycles). The comparison is with the read from an earlier car
+  session, kept on the Mac; a read trimmed with `results` is not compared, a `raw: true` read is
+  stored but not marked, and the view says when it did not compare. Say that it is a mark, not a
+  cause. KGM block 2 record 0 is the open period, so it shows as new on most reads.
+- A fault text followed by `(no text in <SGBD>.prg)` means the SGBD has no text for that code
+  (it gives "unbekannter Fehlerort"); it is not a decoding error. A detail with several sets
+  prints each ("set i of n"); do not call them first or last occurrence unless the cookbook says
+  how that is known.
 - Raw values (`raw: true`, every result field) only when the user asks for them.
 - `ediabas_vehicle_status` may show readings as `key=value` because the field names are not
   yet confirmed for this car. Report them as shown; do not infer "ignition on" or a voltage
@@ -216,7 +232,7 @@ Expert by hand from a screenshot, use the `bmw-standard-tools` skill. `vm_logs_l
 
 `references/errors.md` (errors that need judgement), `references/ecu-map.md` (SGBD names seen
 on the 2005 E61's install), `references/job-cookbook.md` (jobs, arguments and result names), and
-`references/playbooks/` (`full-fault-sweep.md`, `battery-drain.md`: what is specific to each;
+`references/playbooks/` (`full-fault-sweep.md`, `battery-drain.md`, `remote-locking.md`: what is specific to each;
 the routine above still applies), and `references/changelog.md` (what changed in each bridge
 version, for "what changed" questions). The files about the car hold only what a real session on
 that E61 returned; another car's ECUs and jobs differ, so check them with `ediabas_list_ecus`

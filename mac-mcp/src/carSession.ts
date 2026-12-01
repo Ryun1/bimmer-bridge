@@ -26,12 +26,22 @@ export class CarSession {
     this.now = now;
   }
 
+  /** True when `ecu` is a module in the car, not the interface. */
+  isCarEcu(ecu: string): boolean {
+    return !INTERFACE_ECUS.has(ecu.toUpperCase());
+  }
+
   /** A successful read on `ecu`; starts a session unless one is running. */
   record(ecu: string): void {
-    if (INTERFACE_ECUS.has(ecu.toUpperCase())) return;
+    if (!this.isCarEcu(ecu)) return;
     const t = this.now();
     if (!this.active(t)) this.start = t;
     this.last = t;
+  }
+
+  /** When the current session started (ms since the epoch); null when none is active. */
+  startedAt(): number | null {
+    return this.active(this.now()) ? this.start : null;
   }
 
   /** The closing line for a car-facing result, or null when no session is running. */

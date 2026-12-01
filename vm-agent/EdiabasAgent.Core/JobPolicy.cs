@@ -24,7 +24,7 @@ public sealed class JobPolicy
 
     // Every key the agent understands. Anything else (a new kind of deny rule, say) makes the
     // policy invalid rather than silently ignored.
-    private static readonly string[] TopKeys = ["version", "namePattern", "maxArgLength", "allow", "deny", "descriptionScreen"];
+    private static readonly string[] TopKeys = ["version", "revision", "namePattern", "maxArgLength", "allow", "deny", "descriptionScreen"];
     private static readonly string[] AllowKeys = ["globalExact", "patterns", "restrictedEcus"];
     private static readonly string[] DenyKeys = ["substrings", "tokens", "ecuJobs"];
     private static readonly string[] ScreenKeys = ["terms", "ignore"];
@@ -68,6 +68,9 @@ public sealed class JobPolicy
 
     /// <summary>The file's <c>version</c>; null when the policy did not load.</summary>
     public int? Version { get; }
+
+    /// <summary>The file's optional <c>revision</c> text (1 to 300 characters); null when absent or the policy did not load.</summary>
+    public string? Revision { get; private set; }
 
     /// <summary>Terms of the description screen (empty when the policy did not load).</summary>
     public IReadOnlyList<string> ScreenTerms => _screenTerms;
@@ -146,7 +149,7 @@ public sealed class JobPolicy
 
     private static JobPolicy Build(JsonElement root)
     {
-        var top = Obj(root, "the file", TopKeys);
+        var top = Obj(root, "the file", TopKeys, "revision");
 
         var versionEl = top["version"];
         if (versionEl.ValueKind != JsonValueKind.Number || !versionEl.TryGetInt32(out var version) || version < 1)
@@ -163,6 +166,17 @@ public sealed class JobPolicy
         }
 
         var policy = new JobPolicy(version, namePattern, maxArgLength);
+
+        if (top.TryGetValue("revision", out var revisionEl))
+        {
+            var revision = Str(revisionEl, "revision");
+            if (revision.Length < 1 || revision.Length > 300)
+            {
+                throw new PolicyFormatException("revision must be 1 to 300 characters");
+            }
+
+            policy.Revision = revision;
+        }
 
         var allow = Obj(top["allow"], "allow", AllowKeys);
         foreach (var s in UpperArray(allow["globalExact"], "allow.globalExact"))
@@ -376,7 +390,7 @@ public sealed class JobPolicy
     private static Regex Compile(string pattern) =>
         new(pattern, RegexOptions.CultureInvariant, RegexTimeout);
 
-    private static Dictionary<string, JsonElement> Obj(JsonElement el, string where, string[] keys)
+    private static Dictionary<string, JsonElement> Obj(JsonElement el, string where, string[] keys, string? optionalKey = null)
     {
         if (el.ValueKind != JsonValueKind.Object)
         {
@@ -399,7 +413,7 @@ public sealed class JobPolicy
 
         foreach (var k in keys)
         {
-            if (!map.ContainsKey(k))
+            if (!map.ContainsKey(k) && k != optionalKey)
             {
                 throw new PolicyFormatException($"{where} is missing '{k}'");
             }

@@ -7,6 +7,18 @@ export type ResultSet = Record<string, unknown>;
 
 const VALUE_MAX = 300;
 
+/** `2026-11-22 09:05:07` in this Mac's time zone. */
+export function localTime(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/** A stored ISO 8601 time as localTime; text that is not a time is shown cleaned, as given. */
+export function storedTime(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? cleanText(iso, 40) : localTime(d);
+}
+
 function group(n: number): string {
   const s = String(Math.abs(Math.trunc(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return n < 0 ? `-${s}` : s;
