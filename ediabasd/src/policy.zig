@@ -162,33 +162,65 @@ const Number = struct {
     }
 };
 
+/// A JSON string, strictly: std.json would also fill a `[]const u8` from an array of byte
+/// values (`[73,68]`), which the reference refuses and which need not be UTF-8.
+fn string(arena: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) ![]const u8 {
+    if (try source.peekNextTokenType() != .string) return error.UnexpectedToken;
+    return std.json.innerParse([]const u8, arena, source, options);
+}
+
+/// A string that must be a JSON string.
+const Text = struct {
+    text: []const u8,
+
+    pub fn jsonParse(arena: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !Text {
+        return .{ .text = try string(arena, source, options) };
+    }
+};
+
+/// An array whose every entry must be a JSON string.
+const TextList = struct {
+    items: []const []const u8,
+
+    pub fn jsonParse(arena: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !TextList {
+        if (try source.next() != .array_begin) return error.UnexpectedToken;
+        var items: std.ArrayList([]const u8) = .empty;
+        while (try source.peekNextTokenType() != .array_end) {
+            try items.append(arena, try string(arena, source, options));
+        }
+        _ = try source.next();
+        return .{ .items = try items.toOwnedSlice(arena) };
+    }
+};
+
 /// The optional revision: absent unless the key is there, and then it must be a string.
 const Revision = struct {
     text: ?[]const u8 = null,
 
     pub fn jsonParse(arena: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !Revision {
-        return .{ .text = try std.json.innerParse([]const u8, arena, source, options) };
+        return .{ .text = try string(arena, source, options) };
     }
 };
 
+/// Map keys come from std.json as string tokens only, so they need no wrapper.
 const Raw = struct {
     version: Number,
     revision: Revision = .{},
-    namePattern: []const u8,
+    namePattern: Text,
     maxArgLength: Number,
     allow: struct {
-        globalExact: []const []const u8,
-        patterns: []const []const u8,
-        restrictedEcus: std.json.ArrayHashMap([]const []const u8),
+        globalExact: TextList,
+        patterns: TextList,
+        restrictedEcus: std.json.ArrayHashMap(TextList),
     },
     deny: struct {
-        substrings: []const []const u8,
-        tokens: []const []const u8,
-        ecuJobs: std.json.ArrayHashMap([]const []const u8),
+        substrings: TextList,
+        tokens: TextList,
+        ecuJobs: std.json.ArrayHashMap(TextList),
     },
     descriptionScreen: struct {
-        terms: []const []const u8,
-        ignore: []const []const u8,
+        terms: TextList,
+        ignore: TextList,
     },
 };
 
@@ -278,23 +310,25 @@ fn build(c: *Check, raw: Raw) BuildError!Policy {
     const version = raw.version.int() orelse 0;
     if (version < 1) return c.fail("version must be a positive integer", .{});
 
-    const name_pattern = try compile(c, try str(c, raw.namePattern, "namePattern"), "namePattern");
+    const name_pattern = try compile(c, try str(c, raw.namePattern.text, "namePattern"), "namePattern");
 
     const max_arg_length = raw.maxArgLength.int() orelse -1;
     if (max_arg_length < 0) return c.fail("maxArgLength must be a non-negative integer", .{});
 
     if (raw.revision.text) |revision| {
         _ = try str(c, revision, "revision");
+        // std.json's strings are valid UTF-8; checked again so utf16Length can rely on it.
+        if (!std.unicode.utf8ValidateSlice(revision)) return c.fail("revision must be valid UTF-8", .{});
         const units = utf16Length(revision);
         if (units < 1 or units > 300) return c.fail("revision must be 1 to 300 characters", .{});
     }
 
-    const global_exact = try upperArray(c, raw.allow.globalExact, "allow.globalExact");
+    const global_exact = try upperArray(c, raw.allow.globalExact.items, "allow.globalExact");
 
     // Compiled by pattern.zig, which reads only a subset (D4). The reference refuses a
     // backslash or non-ASCII character first, with its own message.
-    const patterns = try c.arena.alloc(pattern.Pattern, raw.allow.patterns.len);
-    for (raw.allow.patterns, patterns) |s, *p| {
+    const patterns = try c.arena.alloc(pattern.Pattern, raw.allow.patterns.items.len);
+    for (raw.allow.patterns.items, patterns) |s, *p| {
         _ = try str(c, s, "allow.patterns entry");
         for (s) |byte| {
             if (byte == '\\' or byte > 0x7F) return c.fail("allow.patterns entry '{s}' must not contain a backslash or a non-ASCII character", .{s});
@@ -303,16 +337,16 @@ fn build(c: *Check, raw: Raw) BuildError!Policy {
     }
 
     const restricted = try listsByEcu(c, raw.allow.restrictedEcus.map, "allow.restrictedEcus");
-    const deny_substrings = try upperArray(c, raw.deny.substrings, "deny.substrings");
-    const deny_tokens = try upperArray(c, raw.deny.tokens, "deny.tokens");
+    const deny_substrings = try upperArray(c, raw.deny.substrings.items, "deny.substrings");
+    const deny_tokens = try upperArray(c, raw.deny.tokens.items, "deny.tokens");
     const deny_ecu_jobs = try listsByEcu(c, raw.deny.ecuJobs.map, "deny.ecuJobs");
 
-    const terms = raw.descriptionScreen.terms;
+    const terms = raw.descriptionScreen.terms.items;
     for (terms) |s| try repertoire(c, try str(c, s, "descriptionScreen.terms entry"), "descriptionScreen.terms entry");
     if (terms.len == 0) return c.fail("descriptionScreen.terms must not be empty", .{});
 
     // Lower-case and each listed once, so an entry reads as what it removes.
-    const ignore = raw.descriptionScreen.ignore;
+    const ignore = raw.descriptionScreen.ignore.items;
     for (ignore) |s| _ = try str(c, s, "descriptionScreen.ignore entry");
     for (ignore, 0..) |s, i| {
         try repertoire(c, s, "descriptionScreen.ignore entry");
@@ -359,16 +393,18 @@ fn upperArray(c: *Check, list: []const []const u8, where: []const u8) BuildError
 
 /// allow.restrictedEcus and deny.ecuJobs: upper-case non-empty ECU keys (std.json refused a
 /// duplicate), each with a list of upper-case job names.
-fn listsByEcu(c: *Check, map: Lists, where: []const u8) BuildError!Lists {
+fn listsByEcu(c: *Check, map: std.StringArrayHashMapUnmanaged(TextList), where: []const u8) BuildError!Lists {
     const key_where = try std.fmt.allocPrint(c.arena, "{s} key", .{where});
+    var lists: Lists = .empty;
     var it = map.iterator();
     while (it.next()) |kv| {
         const ecu = kv.key_ptr.*;
         try requireUpper(c, ecu, key_where);
         if (ecu.len == 0) return c.fail("{s} has an empty or duplicate key '{s}'", .{ where, ecu });
-        _ = try upperArray(c, kv.value_ptr.*, try std.fmt.allocPrint(c.arena, "{s}.{s}", .{ where, ecu }));
+        const jobs = try upperArray(c, kv.value_ptr.items, try std.fmt.allocPrint(c.arena, "{s}.{s}", .{ where, ecu }));
+        try lists.put(c.arena, ecu, jobs);
     }
-    return map;
+    return lists;
 }
 
 /// D5: the text is inside Windows-1252.
@@ -396,7 +432,7 @@ fn isLowerCase(s: []const u8) bool {
     return true;
 }
 
-/// The length .NET gives the string: UTF-16 code units. std.json gives valid UTF-8.
+/// The length .NET gives the string: UTF-16 code units. `s` is valid UTF-8.
 fn utf16Length(s: []const u8) usize {
     var n: usize = 0;
     var it = std.unicode.Utf8View.initUnchecked(s).iterator();
@@ -578,4 +614,46 @@ test "load errors use the reference's wording" {
     try testing.expectEqualStrings("policy.json: descriptionScreen.ignore entry 'Beschreibung' must be lower-case", q.load_error.?);
     const r = try parse(a, try variant(a, "\"version\":1", "\"version\":0"));
     try testing.expectEqualStrings("policy.json: version must be a positive integer", r.load_error.?);
+}
+
+test "a string written as an array of byte values is refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // "^[A-Z_]+$", "IDENT", "x", "LOESCH", "INFO", "start" as arrays of their bytes.
+    const cases = [_][2][]const u8{
+        .{ "\"^[A-Z_]+$\"", "[94,91,65,45,90,95,93,43,36]" },
+        .{ "\"globalExact\":[\"IDENT\"]", "\"globalExact\":[[73,68,69,78,84]]" },
+        .{ "{\"version\":1,", "{\"version\":1,\"revision\":[120]," },
+        .{ "\"substrings\":[\"LOESCH\"]", "\"substrings\":[[76,79,69,83,67,72]]" },
+        .{ "\"TMODE\":[\"INFO\"]", "\"TMODE\":[[73,78,70,79]]" },
+        .{ "\"terms\":[\"start\"]", "\"terms\":[[115,116,97,114,116]]" },
+    };
+    for (cases) |c| {
+        const p = try parse(a, try variant(a, c[0], c[1]));
+        if (p.loaded()) std.debug.print("loaded with {s}\n", .{c[1]});
+        try testing.expect(!p.loaded());
+    }
+    // The globalExact case must not allow IDENT through the unloaded policy.
+    const p = try parse(a, try variant(a, "\"globalExact\":[\"IDENT\"]", "\"globalExact\":[[73,68,69,78,84]]"));
+    try testing.expect(!(try p.evaluate(a, "X", "IDENT", null, null)).allowed);
+}
+
+test "a revision holding bytes that are not UTF-8 cannot arrive through parse" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // As an array of byte values, and as raw invalid UTF-8 inside a JSON string.
+    try testing.expect(!(try parse(a, try variant(a, "{\"version\":1,", "{\"version\":1,\"revision\":[255],"))).loaded());
+    try testing.expect(!(try parse(a, try variant(a, "{\"version\":1,", "{\"version\":1,\"revision\":\"\xff\","))).loaded());
+}
+
+test "D4 and revision length messages" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try parse(a, try variant(a, "\"^STATUS_[A-Z]+$\"", "\"^(A|B)$\""));
+    try testing.expectEqualStrings("policy.json: allow.patterns entry '^(A|B)$' is outside the pattern subset this engine reads", p.load_error.?);
+    const q = try parse(a, try variant(a, "{\"version\":1,", "{\"version\":1,\"revision\":\"" ++ "x" ** 301 ++ "\","));
+    try testing.expectEqualStrings("policy.json: revision must be 1 to 300 characters", q.load_error.?);
 }
