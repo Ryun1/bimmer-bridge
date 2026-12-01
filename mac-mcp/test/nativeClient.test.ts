@@ -177,6 +177,15 @@ describe("NativeClient", () => {
     expect(cut.message).toContain(`ediabasd exited with code 3 (its last line on stderr: ${"x".repeat(299)}…). Nothing reached the car.`);
   });
 
+  it("what the child said on stderr for an earlier request is not given as why a later one failed", async () => {
+    // The answer comes after the stderr line has been read, so the line belongs to the first request.
+    const c = client([{ stderr: "ediabasd: reviewedJobs re-read: 1 pinned, 0 ignored\n", delayMs: 50, answer: { ok: true, result: ecus } }, { exit: 3 }]);
+    await c.listEcus();
+    const e = await rejection(c.listEcus());
+    expect(e.code).toBe("engine_unavailable");
+    expect(e.message).toContain("is not available: ediabasd exited with code 3. Nothing reached the car.");
+  });
+
   it("a missing binary is engine_unavailable with the path in the message", async () => {
     const c = new NativeClient({ binary: join(dir, "no-such-ediabasd"), log: () => {} });
     clients.push(c);

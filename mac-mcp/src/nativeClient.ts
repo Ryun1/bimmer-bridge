@@ -117,6 +117,7 @@ interface Child {
   waiting: Map<number, (a: Answer) => void>;
   /** Settles (never rejects) when the child exits or fails; says why. */
   gone: Promise<string>;
+  /** The tail of what the child has written on stderr since the request in flight was sent. */
   stderr: string;
 }
 
@@ -207,6 +208,8 @@ export class NativeClient implements EdiabasBackend {
     const answered = new Promise<Answer>((resolve) => child.waiting.set(id, resolve));
     const timedOut = new Promise<"timeout">((resolve) => (timer = setTimeout(() => resolve("timeout"), this.requestTimeoutMs)));
     try {
+      // What the child said for an earlier request is not why this one fails.
+      child.stderr = "";
       child.proc.stdin?.write(`${JSON.stringify({ id, method, params })}\n`);
       const outcome = await Promise.race([answered, child.gone, timedOut]);
       if (outcome === "timeout" || typeof outcome === "string") {
