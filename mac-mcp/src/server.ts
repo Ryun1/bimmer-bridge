@@ -9,6 +9,7 @@ import { type Config, type VoltageSource, voltageSourceErrors } from "./config.j
 import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
 import { BridgeError, errorText, policyMismatch, toBridgeError } from "./errors.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
+import { lookupFaultTexts } from "./faultText.js";
 import { HistoryStore } from "./historyStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
@@ -131,6 +132,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_job: "Use results to ask for fewer result fields.",
   ediabas_jobs: "Use results on the items, or ask for fewer items.",
   ediabas_read_faults: "Ask for fewer ECUs, or without details.",
+  ediabas_fault_text: "Ask for fewer ECUs or fewer codes.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
@@ -427,6 +429,37 @@ export function buildServer(parts: ServerParts): McpServer {
         },
         { ecu: a.ecu, job: a.table !== undefined ? `(table ${a.table})` : (a.job ?? "(job list)") },
       ),
+  );
+
+  server.registerTool(
+    "ediabas_fault_text",
+    {
+      title: "Fault and info texts from the SGBD files",
+      description:
+        "Looks up the texts of fault codes (FORTTEXTE) in the SGBD files, for several modules in one call. " +
+        "The agent reads the .prg files: no cable, no car and nothing sent; works at the desk while a BMW tool is open. " +
+        "Codes are hex, as the fault tables print them (944E or 0x944E, any case). `info: true` looks up info memory codes (IORTTEXTE) instead. " +
+        "A code with no text says so; a group file or unknown name tries up to 3 .prg files whose name contains it, labelled as candidates. Read-only.",
+      inputSchema: {
+        lookups: z
+          .array(
+            z.object({
+              ecu: Name.describe("SGBD name, e.g. from ediabas_list_ecus."),
+              codes: z.array(z.string().max(12)).min(1).max(50).describe("Fault codes in hex, e.g. 944E or 0x944E."),
+              info: z.boolean().optional().describe("Look up info memory codes (IORTTEXTE) instead of fault codes."),
+            }),
+          )
+          .min(1)
+          .max(20),
+      },
+      annotations: { title: "Fault and info texts from the SGBD files", ...READ_ONLY },
+    },
+    async (a) =>
+      run("ediabas_fault_text", async (ctx) => {
+        for (const l of a.lookups) policy.checkShape(l.ecu);
+        ctx.notice = (await preflight()).notice;
+        return lookupFaultTexts({ client, policy }, a.lookups);
+      }),
   );
 
   server.registerTool(

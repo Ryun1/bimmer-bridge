@@ -63,6 +63,8 @@ export class BridgeError extends Error {
   readonly code: string;
   /** For a policy refusal: the rule that refused it (goes to the audit log). */
   rule: string | undefined;
+  /** For an agent error: the agent's `details`, as sent (callers read what they need). */
+  details: unknown;
 
   constructor(code: LocalErrorCode | string, message: string) {
     super(message);
@@ -182,6 +184,7 @@ export function agentError(
   const known = describeAgentError(safeCode, message, details, run);
   if (known) {
     const e = new BridgeError(safeCode, known);
+    e.details = details;
     const rule = detailString(details, "rule");
     if (rule) e.rule = cleanText(rule, 80);
     return e;

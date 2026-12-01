@@ -93,6 +93,7 @@ describe("tool list", () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         "ediabas_describe",
+        "ediabas_fault_text",
         "ediabas_job",
         "ediabas_jobs",
         "ediabas_list_ecus",
@@ -406,6 +407,14 @@ describe("ediabas_describe", () => {
     expect(r.text).toMatch(/^NVE_65 FS_LOESCHEN: not allowed \(Mac policy rule deny.substring:LOESCH\)/);
     expect(r.text).toContain("Arguments: none");
     expect(r.text).toContain("F_ORT_NR (long) — Index des Fehlerorts");
+  });
+
+  it("ediabas_fault_text refuses a denied ECU before sending anything", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_fault_text", { lookups: [{ ecu: "KGM_60", codes: ["944E"] }, { ecu: "bad name!", codes: ["944E"] }] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_not_allowed\]/);
+    expect(toolRequests()).toHaveLength(0);
   });
 
   it("refuses a malformed name without a request", async () => {
