@@ -6,6 +6,9 @@
  * FAKE_ENGINE_REVIEW: the `review` this engine gives job 1 (default `not_required`), so two
  *   engines can be made to differ in one place.
  * FAKE_ENGINE_LOG: a file; each request is appended as {"method", "stateHome", "dotnetRoot"}.
+ * FAKE_ENGINE_HANG: a method this engine never answers.
+ * FAKE_ENGINE_EXIT: a method on which this engine exits (code 3) without answering.
+ * FAKE_ENGINE_EXIT_AT_START: when set, the engine exits (code 78) before reading anything.
  * Every value here is synthetic.
  */
 import { appendFileSync } from "node:fs";
@@ -13,6 +16,7 @@ import { createInterface } from "node:readline";
 
 const review1 = process.env.FAKE_ENGINE_REVIEW ?? "not_required";
 const log = process.env.FAKE_ENGINE_LOG ?? "";
+if (process.env.FAKE_ENGINE_EXIT_AT_START) process.exit(78);
 
 const jobs = ["INFO", "READ_A", "READ_B", "READ_C"].map((name, i) => ({
   name,
@@ -50,5 +54,7 @@ function answer(method: string, p: Record<string, unknown>): Answer {
 createInterface({ input: process.stdin }).on("line", (line) => {
   const req = JSON.parse(line) as { id: unknown; method: string; params?: Record<string, unknown> };
   if (log) appendFileSync(log, `${JSON.stringify({ method: req.method, stateHome: process.env.XDG_STATE_HOME ?? null, dotnetRoot: process.env.DOTNET_ROOT ?? null })}\n`);
+  if (req.method === process.env.FAKE_ENGINE_EXIT) process.exit(3);
+  if (req.method === process.env.FAKE_ENGINE_HANG) return;
   process.stdout.write(`${JSON.stringify({ id: req.id, ...answer(req.method, req.params ?? {}) })}\n`);
 });

@@ -200,9 +200,9 @@ async function main(): Promise<number> {
       return 2;
     }
     const done = new Set(readRows(args.out).map((r) => r.ecu));
-    const files = ((la.result as { files?: { name: string; type: string }[] }).files ?? [])
-      .map((f) => ({ ecu: f.name.toUpperCase(), type: f.type }))
-      .filter((f) => args.only.length === 0 || args.only.includes(f.ecu));
+    const listed = ((la.result as { files?: { name: string; type: string }[] }).files ?? []).map((f) => ({ ecu: f.name.toUpperCase(), type: f.type }));
+    for (const name of args.only) if (!listed.some((f) => f.ecu === name)) console.error(`warning: --only ${name}: no such file in the listing`);
+    const files = listed.filter((f) => args.only.length === 0 || args.only.includes(f.ecu));
     let count = 0;
     for (const f of files) {
       if (done.has(f.ecu)) continue;
@@ -213,12 +213,10 @@ async function main(): Promise<number> {
       console.error(`${f.ecu}: ${row.same ? "same" : `${row.differenceCount} differences`}`);
     }
   } finally {
-    net.close();
-    zig.close();
+    await Promise.all([net.close(), zig.close()]);
+    rmSync(state, { recursive: true, force: true });
   }
-  const allSame = tally(args.out);
-  rmSync(state, { recursive: true, force: true });
-  return allSame ? 0 : 1;
+  return tally(args.out) ? 0 : 1;
 }
 
 main().then(

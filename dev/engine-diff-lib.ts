@@ -136,6 +136,11 @@ export class Engine {
       if (this.child === child) this.child = undefined;
       finish({ ok: false, error: { code: "engine_exited", message: `exited with code ${code}: ${this.stderr.trim()}`, details: null } });
     });
+    // A child gone before (or while) a request is written: the write fails with EPIPE, which
+    // answers that request as the child's exit does.
+    child.stdin.on("error", (e) => {
+      finish({ ok: false, error: { code: "engine_exited", message: `could not write to the engine: ${e.message}`, details: null } });
+    });
     createInterface({ input: child.stdout }).on("line", (line) => {
       let msg: { id?: unknown; ok?: unknown; result?: unknown; error?: { code?: unknown; message?: unknown; details?: unknown } };
       try {
@@ -177,7 +182,19 @@ export class Engine {
     });
   }
 
-  close(): void {
-    this.child?.stdin.end();
+  /** Ends the child's input and waits for it to exit (killing it after 10 s), so nothing it
+   * writes lands after its caller removes the state directory. */
+  close(): Promise<void> {
+    const child = this.child;
+    this.child = undefined;
+    if (child === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.stdin.end();
+    });
   }
 }

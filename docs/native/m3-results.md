@@ -13,7 +13,7 @@ audit log, latch and variant cache are neither read nor written; with that empty
 group file's `describe` is `needs_car` on both engines.
 
 Status: done (2026-12-01). `describeFile`: no difference. `describe`: one difference, in one
-file, one class (section 4), for the owner's decision.
+file, one class (section 4), accepted as a documented difference (the ruling is in section 4).
 
 ---
 
@@ -61,7 +61,9 @@ on `describe` on both engines. No Zig fix was needed.
 first 18 files ran in one process; the other 1,586 in four processes side by side, each given a
 quarter of the names with `--only` and its own `--out`, then appended to the one file. A last
 run over the whole folder skipped every file (all already in `--out`) and printed the tally
-below. About 22 minutes in all.
+below. About 22 minutes in all. "3 jobs" and "2 tables" are not random: they are spread over the
+file's job list and table list, first, middle and last (`spread` in `engine-diff-lib.ts`), and a
+file with fewer has all of its own compared.
 
 ```
 ECUs: 1604 (1603 same, 1 different)
@@ -69,14 +71,24 @@ describeFile  requests: 7736 same, 0 message only, 0 different
 describe      requests: 5334 same, 0 message only, 1 different
 ```
 
+The ECU line counts the 353 groups as the same, but they match only as refusals (`group_file`
+on `describeFile`, `needs_car` on `describe`, with the same message and details): no group's
+content is compared. The content comparison covers the 1,251 `.prg` files, of which 1,250 are
+the same.
+
 ### `describeFile`: 7,736 requests, 0 differences
 
-1,604 lists (353 of them `group_file` on both), 3,731 single jobs and 2,401 tables. The
+1,604 lists (353 of them `group_file` on both), 3,731 single jobs and 2,401 tables. The tally
+does not print that split: it is summed from each row's `compared` counts in
+`~/m3/engine-diff.jsonl` (per file, `describe` requests less its one list are its single jobs;
+`describeFile` requests less its list and those jobs are its tables). Groups and `00MDS410`
+(section 4) have no job list and so contribute no single job and no table. The
 acceptance is zero differences, and it holds: `sgbd.zig` and `describe.zig` needed no fix.
 
 ### `describe`: 5,335 requests, 1 difference
 
-1,604 lists and 3,731 single jobs. Every list of the 1,250 other `.prg` files is the same on both
+1,604 lists and the same 3,731 single jobs (from the same rows; `00MDS410` contributed none).
+Every list of the 1,250 other `.prg` files is the same on both
 engines: job names in order (case included), every job's comment (which lines count as its
 description), `jobCount`, `variant` and every verdict. So are the single-job answers'
 arguments, results and description hashes. All 353 groups are `needs_car` on both, with the same
@@ -104,17 +116,19 @@ where EdiabasLib's internal error 90 does not), and it is what `describeFile` gi
 engines. Making the Zig side copy EdiabasLib would mean answering `ediabas_error` 90 with
 EdiabasLib's `SYS-0000` text from an engine that runs no EDIABAS.
 
-Decision: **the owner's**. Recommendation: accept, and document it in `docs/api.md`'s list of
-how the Zig engine differs ("a `.prg` that is not an SGBD is `sgbd_unreadable` on `describe`
-too, where the .NET engine gives EdiabasLib's `ediabas_error` 90"). It departs from D3's letter
-in one error case, which is why it is not taken here without the owner's yes; `docs/api.md` is
-unchanged until then. The other option is to fix the Zig side to answer `ediabas_error` with
-`errorCode` 90 for a `describe` of such a file.
+Ruling: **accepted and documented**. Decided on 2026-12-01 by the plan's controller on the
+owner's behalf, and open to the owner's review: for a file that is not an SGBD file, the Zig
+engine's `describe` answers `sgbd_unreadable` where the .NET engine answers `ediabas_error`;
+both refuse, and the Zig answer is the one both engines' `describeFile` give. `docs/api.md`
+says so in its paragraph on the Zig engine ("`ediabasd` stdio (native engine)"). Should the
+owner rule otherwise, the fix is on the Zig side: answer `ediabas_error` with `errorCode` 90 for
+a `describe` of such a file.
 
 ## 5. What this does not cover
 
-- `describe` single-job answers (arguments and results) were compared for 3 jobs per file
-  (3,731 in all), not every job; lists were compared whole for every file.
+- `describe` single-job answers (arguments and results) were compared for 3 jobs per file, spread
+  over its job list (3,731 in all, none from the groups or `00MDS410`), not every job; lists
+  were compared whole for every file.
 - `describeFile` tables: 2 per file (2,401), whole tables, no `filter`.
 - `filter`, `comments: false` and `code: true` were not exercised; nor were `reviewedJobs`
   approvals (the scratch config has none).

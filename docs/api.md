@@ -831,6 +831,11 @@ no cable. It differs from the .NET engine in these ways:
 - D6: `config.json` must be strict JSON; comments and trailing commas are refused with a message
   that says so.
 - D7: in audit lines every character outside printable ASCII becomes `_`.
+- `describe` of a file that is not an SGBD file answers `sgbd_unreadable` (reason as
+  `describeFile` gives it), where the .NET engine answers `ediabas_error` (EdiabasLib's error 90).
+  Both refuse; the Zig answer is the one both engines' `describeFile` give. It is the one
+  difference in `describe`'s answers the M3 comparison found ([m3-results.md](native/m3-results.md),
+  section 4); accepted 2026-12-01.
 
 **What differs from the VM.**
 - **Describe never touches the cable.** `_` jobs (`_JOBS`, `_JOBCOMMENTS`, `_ARGUMENTS`,

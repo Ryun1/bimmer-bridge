@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { compareAnswers, diffValues, pathClass, spread, type Answer } from "../engine-diff-lib.ts";
+import { compareAnswers, diffValues, Engine, pathClass, spread, type Answer, type ReadOnlyMethod } from "../engine-diff-lib.ts";
 
 const DEV = new URL("..", import.meta.url).pathname;
 
@@ -87,26 +87,62 @@ describe("pathClass", () => {
   });
 });
 
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "engine-diff-test-"));
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** A shell wrapper that starts the fake engine with Node, so the tool can spawn it as a binary. */
+const fake = (name: string, env: Record<string, string>): string => {
+  const path = join(dir, name);
+  const vars = Object.entries(env)
+    .map(([k, v]) => `${k}='${v}'`)
+    .join(" ");
+  writeFileSync(path, `#!/bin/sh\n${vars} exec '${process.execPath}' '${join(DEV, "test/fakeEngine.ts")}' "$@"\n`);
+  chmodSync(path, 0o755);
+  return path;
+};
+
+describe("Engine", () => {
+  it("refuses job, jobs and health without starting the child or writing to it", async () => {
+    const log = join(dir, "requests.jsonl");
+    const engine = new Engine(fake("e", { FAKE_ENGINE_LOG: log }), join(dir, "config.json"), process.env, 5000);
+    for (const m of ["job", "jobs", "health"]) {
+      expect(() => engine.request(m as ReadOnlyMethod, { ecu: "SYN", job: "INFO" })).toThrow(`refused to send ${m}`);
+    }
+    await engine.close();
+    expect(existsSync(log)).toBe(false);
+  });
+
+  it("a request with no answer is engine_timeout, and the next request gets a fresh child", async () => {
+    const engine = new Engine(fake("e", { FAKE_ENGINE_HANG: "describe" }), join(dir, "config.json"), process.env, 300);
+    const a = await engine.request("describe", { ecu: "SYN" });
+    expect(a).toMatchObject({ ok: false, error: { code: "engine_timeout" } });
+    expect((await engine.request("ecus", {})).ok).toBe(true);
+    await engine.close();
+  });
+
+  it("a child that exits on a request is engine_exited", async () => {
+    const engine = new Engine(fake("e", { FAKE_ENGINE_EXIT: "describe" }), join(dir, "config.json"), process.env, 5000);
+    expect(await engine.request("describe", { ecu: "SYN" })).toMatchObject({ ok: false, error: { code: "engine_exited" } });
+    await engine.close();
+  });
+
+  it("a child that is gone before the write is engine_exited, not an unhandled EPIPE", async () => {
+    const engine = new Engine(fake("e", { FAKE_ENGINE_EXIT_AT_START: "1" }), join(dir, "config.json"), process.env, 5000);
+    for (let i = 0; i < 5; i++) {
+      expect(await engine.request("ecus", {})).toMatchObject({ ok: false, error: { code: "engine_exited" } });
+      // A larger write once the child is surely gone, so the pipe refuses it.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(await engine.request("describe", { ecu: "X".repeat(200_000) })).toMatchObject({ ok: false, error: { code: "engine_exited" } });
+    }
+  });
+});
+
 describe("engine-diff.ts against two fake engines", () => {
-  let dir: string;
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "engine-diff-test-"));
-  });
-  afterEach(() => {
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  /** A shell wrapper that starts the fake engine with Node, so the tool can spawn it as a binary. */
-  const fake = (name: string, env: Record<string, string>): string => {
-    const path = join(dir, name);
-    const vars = Object.entries(env)
-      .map(([k, v]) => `${k}='${v}'`)
-      .join(" ");
-    writeFileSync(path, `#!/bin/sh\n${vars} exec '${process.execPath}' '${join(DEV, "test/fakeEngine.ts")}' "$@"\n`);
-    chmodSync(path, 0o755);
-    return path;
-  };
-
   const run = (net: string, zig: string, out: string, extra: string[] = []) => {
     const config = join(dir, "config.json");
     writeFileSync(config, "{}");
@@ -159,5 +195,50 @@ describe("engine-diff.ts against two fake engines", () => {
     const second = run(net, zig, out);
     expect(second.status).toBe(0);
     expect(rows(out).map((x) => x.ecu)).toEqual(["SYN", "SYNG"]);
+  });
+
+  it("both engines timing out on the same request is a difference, never the same", () => {
+    const net = fake("net", { FAKE_ENGINE_HANG: "describeFile" });
+    const zig = fake("zig", { FAKE_ENGINE_HANG: "describeFile" });
+    const out = join(dir, "out.jsonl");
+    const r = run(net, zig, out, ["--only", "syn", "--jobs", "0", "--tables", "0", "--timeout", "1"]);
+    expect(r.status).toBe(1);
+    const [row] = rows(out);
+    expect(row).toMatchObject({ ecu: "SYN", same: false });
+    expect((row as unknown as { compared: { describeFile: { different: number } } }).compared.describeFile.different).toBe(1);
+  });
+
+  it("both engines exiting on the same request is a difference, never the same", () => {
+    const net = fake("net", { FAKE_ENGINE_EXIT: "describe" });
+    const zig = fake("zig", { FAKE_ENGINE_EXIT: "describe" });
+    const out = join(dir, "out.jsonl");
+    const r = run(net, zig, out, ["--only", "syn", "--jobs", "0", "--tables", "0"]);
+    expect(r.status).toBe(1);
+    const [row] = rows(out);
+    expect(row).toMatchObject({ ecu: "SYN", same: false });
+    expect((row as unknown as { compared: { describe: { different: number } } }).compared.describe.different).toBe(1);
+  });
+
+  it("warns about an --only name the listing does not have", () => {
+    const net = fake("net", {});
+    const zig = fake("zig", {});
+    const r = run(net, zig, join(dir, "out.jsonl"), ["--only", "syn", "--only", "nosuch"]);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain("NOSUCH");
+  });
+
+  it("removes its state directories even when the listings differ", () => {
+    const tmp = join(dir, "tmp");
+    mkdirSync(tmp);
+    // The Zig side exits before answering `ecus`, so the listings differ and nothing is compared.
+    const net = fake("net", {});
+    const zig = fake("zig", { FAKE_ENGINE_EXIT_AT_START: "1" });
+    const r = spawnSync(
+      process.execPath,
+      [join(DEV, "engine-diff.ts"), "--net", net, "--zig", zig, "--config", net, "--out", join(dir, "o.jsonl")],
+      { encoding: "utf8", env: { ...process.env, TMPDIR: tmp } },
+    );
+    expect(r.status).toBe(2);
+    expect(readdirSync(tmp)).toEqual([]);
   });
 });
