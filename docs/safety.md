@@ -10,6 +10,34 @@ cannot reach a module: the `TMODE` and `UTILITY` info jobs, and `ediabas_describ
 family), after the owner confirms the cable is not plugged into the car (it may still be in the VM;
 a real SGBD does not load without it).
 
+## The layers
+
+A call to the car passes these checks in order; the numbers are the rules in
+[the table below](#the-rules-and-what-enforces-them). Any one of them refusing ends the call.
+The gate is the only layer that stops a telegram's bytes before they are sent; the telegram
+check proves afterwards what was sent and shuts everything once it finds something it refuses.
+
+```mermaid
+flowchart TD
+  Call["tool call from Claude"] --> L1
+  L1["only read-only tools and routes exist<br/>rules 1, 2: server.ts, Endpoints.cs"] --> L2
+  L2["Mac job policy<br/>rule 3: mac-mcp/src/policy.ts"] -- allowed --> L3
+  L3["network: on-link address, /hello proof,<br/>firewall, source address, token<br/>rule 6"] --> L4
+  L4["agent job policy + description screen<br/>rule 3: JobPolicy.cs, CommentScreen.cs"] -- allowed --> L5
+  L5["conflict check: no BMW tool holds the cable<br/>rule 4: ConflictCheck.cs, all through the request"] -- clear --> L6
+  L6["XGate32.dll judges each telegram<br/>rule 3a: gate/, when installed"] -- allowed --> Car["cable, then the car"]
+  Car -. "after the request" .-> L7["telegram check reads IFH.trc<br/>and the gate's CHECK lines<br/>rule 3a: TelegramCheck.cs"]
+  L2 -- refused --> R2["refused on the Mac:<br/>nothing is sent"]
+  L4 -- refused --> R4["refused in the VM:<br/>EDIABAS not called for it"]
+  L5 -- "a tool is open" --> R5["refused, or apiBreak<br/>mid-job; no further job"]
+  L6 -- refused --> R6["not sent; the gate latches<br/>until EDIABAS shuts the interface"]
+  L7 -- "a telegram the rule refuses" --> R7["request fails; the agent latches:<br/>every EDIABAS request refused<br/>until it restarts"]
+```
+
+Rules 5 (release the interface when idle), 7 (file access), 8 (no EDIABAS configuration
+changes), 9 (audit) and 10 (never at the car unattended) are not steps a call passes through,
+so they are not drawn.
+
 ## The rules and what enforces them
 
 | # | Rule | Enforced in |

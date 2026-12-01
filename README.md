@@ -19,6 +19,17 @@ Expert, WinKFP) and EDIABAS talk to the car over a K+DCAN cable. A small agent i
 > project is not affiliated with or endorsed by BMW AG; BMW, EDIABAS, INPA and the other names
 > are their owners' trademarks. See also the [MIT license](LICENSE).
 
+```mermaid
+flowchart LR
+  Claude["Claude"] -- "MCP, stdio" --> MCP["MCP server<br/>mac-mcp/, on the Mac"]
+  MCP -- "HTTP + token<br/>UTM shared network" --> Agent["agent<br/>vm-agent/, in the Windows VM"]
+  Agent --> Ediabas["EDIABAS<br/>+ write gate, gate/"]
+  Ediabas -- "K+DCAN cable" --> Car["BMW"]
+```
+
+How the pieces fit, with the request path and trust boundaries drawn out:
+[docs/architecture.md](docs/architecture.md).
+
 ## What it does and does not do
 
 It reads fault memory and runs allowlisted read-only jobs (identification, `STATUS_` reads) on
@@ -110,8 +121,8 @@ Open: a run without the skills that does worse for evals 07 and 08. Earlier vers
 | Doc | What it holds |
 |---|---|
 | [docs/install.md](docs/install.md) | setup, updating, uninstalling, troubleshooting, logs |
-| [docs/safety.md](docs/safety.md) | each read-only guarantee and what enforces it; approving one job |
-| [docs/architecture.md](docs/architecture.md) | components, the request path, trust boundaries |
+| [docs/safety.md](docs/safety.md) | the layers a call passes (diagram), each read-only guarantee and what enforces it; approving one job |
+| [docs/architecture.md](docs/architecture.md) | diagrams and text: components, the request path, trust boundaries, the planned native engine |
 | [docs/tools.md](docs/tools.md) | the eleven MCP tools and every error code |
 | [docs/at-the-car.md](docs/at-the-car.md) | checklist for a session at the car |
 | [docs/development.md](docs/development.md) | building and testing without the car, fixtures, releasing |
