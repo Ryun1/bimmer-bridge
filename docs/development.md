@@ -39,6 +39,7 @@ export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotn
 (cd gate && zig build test --summary all)
 $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests
 (cd mac-mcp && npx vitest run && npm run test:dev)
+python3 -m unittest dev/test_serve.py
 ```
 
 `zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
