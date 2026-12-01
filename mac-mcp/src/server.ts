@@ -7,11 +7,13 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { BridgeError, errorText, policyMismatch, toBridgeError } from "./errors.js";
-import { BATCH_MAX, readFaults, runBatch, runJobBatch } from "./faults.js";
+import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
+import { HistoryStore } from "./historyStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
-import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobRaw, formatJobResult, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
+import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
 import { CarSession } from "./carSession.js";
+import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { TokenProvider } from "./token.js";
 import type { DiscoverySources } from "./vmAddress.js";
@@ -93,6 +95,10 @@ export interface ServerParts {
   voltageSources?: VoltageSource[] | undefined;
   /** SHA-256 of this Mac's policy/telegrams.json, compared with the agent's in vm_health; null when unreadable. */
   telegramsSha256?: string | null | undefined;
+  /** Held awake while a car session is open; default none. */
+  keepAwake?: KeepAwake | undefined;
+  /** The previous-read store for the history jobs; default none (nothing stored or compared). */
+  history?: HistoryStore | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -143,7 +149,12 @@ export function buildServer(parts: ServerParts): McpServer {
   const voltageSources = parts.voltageSources ?? [];
   const car = new CarSession(parts.now);
   const mac = { version: SERVER_VERSION, startedAt: new Date((parts.now ?? Date.now)()) };
-  const onOk = (ecu: string) => car.record(ecu);
+  const onOk = (ecu: string) => {
+    car.record(ecu);
+    // An interface read (TMODE/UTILITY) does not open or extend a session.
+    if (car.isCarEcu(ecu)) parts.keepAwake?.touch();
+  };
+  const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
   const watch = new ApprovalWatch();
 
   const noticeOf = (h: Health): string | null => {
@@ -230,7 +241,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run("vm_health", async (ctx) => {
         const h = await client.health();
         ctx.notice = noticeOf(h);
-        return formatHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null);
+        return formatHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, policy.revision);
       }),
   );
 
@@ -469,7 +480,7 @@ export function buildServer(parts: ServerParts): McpServer {
           ctx.notice = (await preflight()).notice;
           const r = await client.runJob({ ...req, timeoutSeconds: a.timeoutSeconds });
           onOk(a.ecu);
-          return a.raw ? formatJobRaw(r) : formatJobResult(r);
+          return historyView(history, a.ecu, a.results, r, a.raw).text;
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -508,7 +519,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client, policy, onOk, beforeSend }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          return (await runJobBatch({ client, policy, onOk, beforeSend, history }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -521,12 +532,12 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "Read the fault memory (FS_LESEN) of 1-20 ECUs, plus the info memory (IS_LESEN) with includeInfoMemory, and show " +
         "one fault table per ECU: code, text, present or stored, frequency, logged conditions, mileage in miles and km. " +
-        "An error for one ECU is shown in its place. With details, it also runs FS_LESEN_DETAIL for each fault found (up to 20, one extra request) " +
-        "and shows each under its fault. Read-only: it cannot clear faults.",
+        "An error for one ECU is shown in its place. With details, it also runs FS_LESEN_DETAIL for each fault found, and IS_LESEN_DETAIL for each info code with includeInfoMemory " +
+        "(up to 20 in all, faults first, one extra request), and shows each under its row. Read-only: it cannot clear faults.",
       inputSchema: {
         ecus: z.array(Name).min(1).max(MAX_FAULT_ECUS).describe("ECU (SGBD or group) names, 1-20."),
         includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
-        details: z.boolean().optional().describe("Run FS_LESEN_DETAIL for each fault found (up to 20, one extra request; more reads from the car) and show it under the fault."),
+        details: z.boolean().optional().describe("Run FS_LESEN_DETAIL for each fault found, and IS_LESEN_DETAIL for each info code with includeInfoMemory (up to 20 in all, one extra request; more reads from the car) and show it under its row."),
       },
       annotations: { title: "Read fault memory", ...READ_ONLY },
     },
@@ -559,6 +570,8 @@ export interface AppDeps extends DiscoverySources {
   policy?: PolicyGuard;
   /** The clock (ms since the epoch); default Date.now. */
   now?: () => number;
+  /** Keeps the Mac awake during a car session; default none. */
+  keepAwake?: KeepAwake;
 }
 
 /** Wires config + system access into a ready server. */
@@ -588,5 +601,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256 });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) });
 }

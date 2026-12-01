@@ -2485,6 +2485,198 @@
    "rule": "deny.ecuJob",
    "screen": false,
    "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "CAS_RR",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "CAS_RR",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_0040",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_0040",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_CAN",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_CAN",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_CAN2",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_CAN2",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_EXX",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_EXX",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_RLS",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_RLS",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_0032",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_0032",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_FDM",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_FDM",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_MOST",
+   "job": "STATUS_FBD_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "D_MOST",
+   "job": "STATUS_HS_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "deny.ecuJobs (policy version 6): the CAS key-secret reads (SECRET_KEY_HIGH/LOW, RANDOM_FBD) are plain reads but return key material; refused under every SGBD and group that has them (found by groupsBySgbd over the VM's Ecu folder, 2026-11-30)"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_FBD_FELDSTAERKE",
+   "allowed": true,
+   "rule": "allow.pattern",
+   "screen": true,
+   "note": "unchanged by policy version 6: only the two key-secret jobs are refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_WUP",
+   "allowed": true,
+   "rule": "allow.pattern",
+   "screen": true,
+   "note": "unchanged by policy version 6"
   }
  ]
 }

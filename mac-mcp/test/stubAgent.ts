@@ -32,7 +32,7 @@ export function agentErr(status: number, code: string, message: string, details?
 }
 
 export function phase2Health(o: Record<string, unknown> = {}): Record<string, unknown> {
-  return healthBody({ policyVersion: 5, capabilities: ["ediabas", "capture", "logs"], conflictingProcesses: [], ...o });
+  return healthBody({ policyVersion: 6, capabilities: ["ediabas", "capture", "logs"], conflictingProcesses: [], ...o });
 }
 
 export function jobResult(ecu: string, job: string, sets: Record<string, unknown>[], o: Record<string, unknown> = {}): Record<string, unknown> {
@@ -94,9 +94,9 @@ export function detailSets(code: number): Record<string, unknown>[] {
 
 /**
  * The /ediabas/jobs responder. `faults` sets the F_ORT_NR codes FS_LESEN returns per ECU (default:
- * the two synthetic faults); `detailFails` makes FS_LESEN_DETAIL for those codes an item error.
+ * the two synthetic faults); `info` the same for IS_LESEN (default: none); `detailFails` makes FS_LESEN_DETAIL for those codes an item error.
  */
-export function jobsResponder(o: { faults?: Record<string, number[]>; detailFails?: number[] } = {}): Responder {
+export function jobsResponder(o: { faults?: Record<string, number[]>; info?: Record<string, number[]>; detailFails?: number[] } = {}): Responder {
   return (r) => {
     const items = (r.body as { items: { ecu: string; job: string; args?: string }[] }).items;
     return {
@@ -110,7 +110,11 @@ export function jobsResponder(o: { faults?: Record<string, number[]>; detailFail
             const codes = o.faults?.[it.ecu];
             return ok(codes ? codes.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}`, JOB_STATUS: "OKAY" })) : faultSets());
           }
-          if (it.job === "FS_LESEN_DETAIL") {
+          if (it.job === "IS_LESEN") {
+            const codes = o.info?.[it.ecu];
+            return ok(codes ? codes.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Info ${c}`, JOB_STATUS: "OKAY" })) : [{ JOB_STATUS: "OKAY" }]);
+          }
+          if (it.job === "FS_LESEN_DETAIL" || it.job === "IS_LESEN_DETAIL") {
             const code = Number(it.args);
             if (o.detailFails?.includes(code)) {
               return { ok: false, result: null, error: { code: "ediabas_error", message: "failed", details: { errorCode: 98, errorText: "SYS-0098: bad argument" } } };

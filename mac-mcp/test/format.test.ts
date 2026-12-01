@@ -93,6 +93,16 @@ describe("formatHealth", () => {
     expect(formatHealth(health({ ediabas: { ...dll, loaded: true, heldOpen: false } }))).not.toMatch(/held open/);
   });
 
+  it("prints the policy revision after the Job policy line, cleaned", () => {
+    const lines = formatHealth(health({ policyVersion: 6, capabilities: [] }), 6, undefined, null, null, "2026-11-30 (0.11.0): CAS refused\u001b[2J.").split("\n");
+    const i = lines.findIndex((l) => l.startsWith("Job policy:"));
+    expect(lines[i + 1]).toBe("Policy revision: 2026-11-30 (0.11.0): CAS refused [2J.");
+  });
+
+  it("prints no revision line when the Mac's policy has none", () => {
+    expect(formatHealth(health({ policyVersion: 6, capabilities: [] }), 6)).not.toMatch(/Policy revision/);
+  });
+
   describe("approvals", () => {
     const after = (approvals: unknown) => {
       const lines = formatHealth(health({ policyVersion: 3, capabilities: [], ...(approvals === undefined ? {} : { approvals }) }), 3).split("\n");

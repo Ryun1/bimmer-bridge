@@ -4,6 +4,15 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
+- **0.11.0** (from the drain-test read, 2026-11-30; deploy Mac server and agent together: policy
+  version 6 changes both the version and the file's hash; 0.10.0's gate DLL desk install comes
+  first if it is not done). `ediabas_read_faults` `details` also covers info codes
+  (`IS_LESEN_DETAIL`, same cap of 20) and prints every environment set; `KGM_60` and `N62_TUE`
+  mileage says "8 km steps". `KGM_60` history blocks 1 to 3 print as tables with rows marked `*`
+  that are new since the last car session; the battery view counts new sleep cycles and shows
+  `PM_INFO_2` beside the previous read. `IFH-0009` says the module may be unpowered. The Mac holds
+  `caffeinate -i` during a car session. `CAS` `STATUS_FBD_DATEN` and `STATUS_HS_DATEN` are refused
+  (key secrets); `vm_health` prints the policy's revision line.
 - **0.10.0** (deploy the gate DLL first, then agent and Mac server; policy stays version 5, the
   telegram list's hash changes). Telegram rule version 2: KWP2000 BMW (`010C`) refused, padded
   ambiguous frames refused, `NVE_65` `STATUS_PAIRING` (`31 FA`) off the list. The gate refuses

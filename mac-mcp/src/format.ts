@@ -1,5 +1,6 @@
 import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
 import { RESTART_HINT, UPDATE_HINT } from "./errors.js";
+import { localTime } from "./formatCommon.js";
 
 /** Strip control characters from text that came from the VM (window titles, process names). */
 function clean(s: string | null | undefined, fallback = "unknown"): string {
@@ -26,7 +27,7 @@ export function formatDuration(totalSeconds: number): string {
 }
 
 /** The agent's policy version against the Mac's (null when the Mac's file did not load). */
-function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null): string[] {
+function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null, macRevision: string | null): string[] {
   const lines: string[] = [];
   const agentV = h.policyVersion ?? null;
   const caps = h.capabilities ?? null;
@@ -39,6 +40,7 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
   const agentSha = h.policySha256 ? clean(h.policySha256) : null;
   const sha = (s: string | null) => (s ? ` (sha256 ${s.slice(0, 12)})` : "");
   lines.push(`Job policy: agent ${agentV === null ? "does not report one" : `version ${agentV}`}${sha(agentSha)}; Mac ${mac}${macPolicyVersion === null ? "" : sha(macSha256)}.`);
+  if (macRevision !== null) lines.push(`Policy revision: ${clean(macRevision)}`);
   const a = h.approvals;
   if (a && "ignored" in a) {
     lines.push(`Approved jobs: ${a.pinned} pinned, ${a.ignored} ignored.`);
@@ -175,12 +177,6 @@ function remoteShellLines(h: Health): string[] {
   ];
 }
 
-/** `2026-11-22 09:05:07` in this Mac's time zone. */
-function localTime(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
 export interface MacServerInfo {
   version: string;
   startedAt: Date;
@@ -192,6 +188,7 @@ export function formatHealth(
   mac?: MacServerInfo,
   macPolicySha256: string | null = null,
   macTelegramsSha256: string | null = null,
+  macPolicyRevision: string | null = null,
 ): string {
   const lines: string[] = [];
   if (mac) lines.push(`Mac server ${mac.version}, started ${localTime(mac.startedAt)}`);
@@ -236,7 +233,7 @@ export function formatHealth(
     lines.push("EDIABAS: not loaded (released after idle); the next EDIABAS call loads it and takes about 10 s longer. That is normal, not a fault.");
   }
   lines.push(`Last cable use (bridge agent only; BMW tools are not counted): ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
-  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256));
+  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256, macPolicyRevision));
   lines.push(...telegramLines(h, macTelegramsSha256));
   lines.push(...remoteShellLines(h));
   return lines.join("\n");

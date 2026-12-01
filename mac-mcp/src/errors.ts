@@ -307,7 +307,7 @@ function ediabasErrorAdvice(id: string | null): string {
       );
     case "IFH-0009":
       return (
-        "The cable works but this ECU did not answer: the ignition is off, the module is not fitted or is asleep, or this SGBD does not match " +
+        "The cable works but this ECU did not answer: the ignition is off, the module is not fitted, asleep or unpowered (fuse pulled or supply fault), or this SGBD does not match " +
         "the module fitted. Do not try other SGBDs at random; find the right one with ediabas_list_ecus. "
       );
     case "IFH-0010":

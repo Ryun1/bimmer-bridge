@@ -1,6 +1,59 @@
-# What changed in 0.3.0 to 0.9.1
+# What changed in 0.3.0 to 0.11.0
 
 > Historical record: the release notes of earlier versions, moved from the README. For the current state, see the [README's Status](../../README.md#status).
+
+## What changed in 0.11.0
+
+Follow-ups from the drain-test read of 2026-11-30 (the day-1 read on the E61). **Deploy the Mac
+server and the agent together** (policy version 6 changes both the version and the file's hash):
+the Update line, then restart Claude ([install.md "Updating"](../install.md#updating)). If
+0.10.0's gate DLL has not been installed at the desk yet, that comes first: 0.11.0 needs it, as
+0.10.0 did. The telegram rule and the gate are unchanged.
+
+- **Wake-up view for `KGM_60` history blocks 1 to 3.** One table per block (block 3: a row per
+  record with the module names, diag id, CAN id, km on the dash scale and the cluster's relative
+  time, then a count per module; block 1 names its address from block 3 when both are in the
+  call), and rows marked `*` that were not in the read from the last earlier car session.
+- **The Mac keeps the last car read of the history jobs** (`KGM_60` blocks 1 to 3, `N62_TUE`
+  `PM_INFO_1`/`PM_INFO_2`) in `last-reads.json` (`EDIABAS_HISTORY_FILE`). "New" compares with a
+  read from an earlier car session; a trimmed (`results`) read is not compared.
+- **Battery view:** the sleep cycles that are new since the last car session (a count needs 8
+  overlapping cycles), and `PM_INFO_2` beside the previous read's "now" values.
+- **`ediabas_read_faults` details:** every environment set of a detail prints ("set i of n"),
+  `details: true` with info memory also reads `IS_LESEN_DETAIL` for each info code (same cap of
+  20), `KGM_60` and `N62_TUE` mileage says "8 km steps", and a fault text the SGBD does not have
+  prints `(no text in <SGBD>.prg)`.
+- **`IFH-0009`** says the module may be unpowered (fuse pulled or supply fault).
+- **The Mac holds `caffeinate -i` while a car session is open**, so idle sleep does not cut the
+  session. It cannot stop lid-close sleep.
+- **Policy version 6:** `CAS` `STATUS_FBD_DATEN` and `STATUS_HS_DATEN` are refused (they return
+  key secrets); `vm_health` prints the policy's `revision` line.
+- New skill playbook `remote-locking.md`; the battery-drain playbook has the two-call routine.
+- The 0.10.0 notes are [below](#what-changed-in-0100).
+
+## What changed in 0.10.0
+
+Hardens the "never writes to the car" guarantee. **Deploy the gate, the agent and the Mac server
+together**, the gate first: copy the new `XGate32.dll` in while EDIABAS is not loaded, then the
+Update line, then restart Claude ([install.md "Updating"](../install.md#updating)). The job
+policy stays at version 5; the telegram list's hash changes.
+
+- **Telegram rule version 2.** KWP2000 BMW (concept `010C`) is refused; a frame that the other
+  framing reads as something refused is refused even when padded; `57` / `31 FA` (`NVE_65`
+  `STATUS_PAIRING`) is off the allow-list.
+- **`XGate32.dll`:** function 27 is forwarded only for `010F`, `010D` and `0110`; 30, 31, 34,
+  43, 46, 47 and 51 are refused. `CHECK` and `LOAD` lines report the mode, rule version and
+  the list's hash ([gate/README.md](../../gate/README.md#the-log)). A new agent needs this DLL
+  installed first.
+- **Agent:** `requireGate` needs `XGate.ini` at enforce (else refused before EDIABAS opens) and a
+  loaded gate that reports enforce with the agent's own list (else `gate_not_enforcing`, which
+  latches). A config key given twice, in any case, is an error. `/health` has `ediabas.gate`
+  and `remoteShells` ([api.md](../api.md#get-health-additions)).
+- **`vm_health` warns** when EDIABAS is opened without the gate, `requireGate` is off, the
+  telegram check only reports, `XGate.ini` says `Mode=log`, the loaded `XGate32.dll` is another
+  build, or `sshd` runs in the VM. The checklist stops `sshd` for a session at the car
+  ([docs/at-the-car.md](../at-the-car.md#before-going-to-the-car)).
+- The 0.9.1 notes are [below](#what-changed-in-091).
 
 ## What changed in 0.9.1
 
