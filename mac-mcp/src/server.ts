@@ -459,7 +459,8 @@ export function buildServer(parts: ServerParts): McpServer {
         for (const l of a.lookups) policy.checkShape(l.ecu);
         ctx.notice = (await preflight()).notice;
         return lookupFaultTexts({ client, policy }, a.lookups);
-      }),
+      },
+      { ecu: a.lookups.map((l) => l.ecu).join(","), job: "(fault text)" }),
   );
 
   server.registerTool(

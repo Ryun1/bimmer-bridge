@@ -84,6 +84,8 @@ async function section(deps: FaultTextDeps, ecu: string, codes: number[], bad: s
       if (found.has(c)) continue;
       try {
         addRows(found, await deps.client.describeFileTable({ ecu, table, filter: hex4(c) }));
+        // An ORT written in decimal never matches the hex filter: try the decimal form too.
+        if (!found.has(c)) addRows(found, await deps.client.describeFileTable({ ecu, table, filter: String(c) }));
       } catch (e) {
         failed.set(c, e);
       }

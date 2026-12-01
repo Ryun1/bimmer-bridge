@@ -76,7 +76,17 @@ describe("lookupFaultTexts", () => {
     expect(text).toContain("  0001  eins");
     expect(text).toContain("  944E  Gefunden");
     expect(text).toContain("  9450  (no text in KGM_60.prg)");
-    expect(s.reads.map((r) => r.filter)).toEqual([undefined, "944E", "9450"]);
+    expect(s.reads.map((r) => r.filter)).toEqual([undefined, "944E", "9450", "37968"]);
+  });
+
+  it("falls back to the decimal form when the table is truncated and ORT is decimal", async () => {
+    const s = stub((q) =>
+      q.filter === undefined ? table(q.ecu, [["1", "eins"]], { truncated: true }) : table(q.ecu, q.filter === "11757" ? [["11757", "Dezimal"]] : []),
+    );
+    const text = await lookupFaultTexts(s.deps, [{ ecu: "N62_TUE", codes: ["2DED", "9450"] }]);
+    expect(text).toContain("  2DED  Dezimal");
+    expect(text).toContain("  9450  (no text in N62_TUE.prg)");
+    expect(s.reads.map((r) => r.filter)).toEqual([undefined, "2DED", "11757", "9450", "37968"]);
   });
 
   it("info reads IORTTEXTE", async () => {
