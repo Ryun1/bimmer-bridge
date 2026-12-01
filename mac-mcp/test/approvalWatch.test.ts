@@ -69,4 +69,12 @@ describe("approvalWatch", () => {
     w.observe(A);
     expect(w.observe({ hash: "dddddddddddd", entries: ["X:Y@\nIgnore"] })).not.toMatch(/\n/);
   });
+
+  it("names where the list lives", () => {
+    const w = new ApprovalWatch("in ediabasd's config on this Mac");
+    w.observe(A);
+    expect(w.observe(B)).toBe(
+      "[approvals changed] reviewedJobs in ediabasd's config on this Mac changed since this server started: now NVE_65:STATUS_X@b8ae0dd9d242, D_MOTOR:IDENT@7b69322a754f. Only the owner should change it.",
+    );
+  });
 });

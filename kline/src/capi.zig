@@ -125,6 +125,37 @@ export fn kline_last_error(k: ?*Session) c_int {
     return r(s.lastError());
 }
 
+/// kline_refusal_t in kline.h, field for field.
+pub const CRefusal = extern struct {
+    concept: u32,
+    has_concept: c_int,
+    what: [8]u8,
+    reason: [24]u8,
+    frame_len: usize,
+    frame: [64]u8,
+};
+
+comptime {
+    // Every name fits with its NUL, so none is ever cut short.
+    for (std.meta.fieldNames(@FieldType(kline.session.RefusalInfo, "what"))) |n| std.debug.assert(n.len < 8);
+    for (std.meta.fieldNames(kline.gate.Refusal)) |n| std.debug.assert(n.len < 24);
+}
+
+/// 1 and out filled when the handle has latched, else 0 (also for a null handle or out).
+export fn kline_refusal(k: ?*Session, out: ?*CRefusal) c_int {
+    const s = k orelse return 0;
+    const o = out orelse return 0;
+    const info = s.refusal orelse return 0;
+    o.* = .{ .concept = info.concept orelse 0, .has_concept = @intFromBool(info.concept != null), .what = @splat(0), .reason = @splat(0), .frame_len = info.frame_len, .frame = info.frame };
+    const what = @tagName(info.what);
+    const reason = @tagName(info.reason);
+    const nw = @min(what.len, o.what.len - 1);
+    const nr = @min(reason.len, o.reason.len - 1);
+    @memcpy(o.what[0..nw], what[0..nw]);
+    @memcpy(o.reason[0..nr], reason[0..nr]);
+    return 1;
+}
+
 /// The number of FTDI 0403:6001 serial devices; when exactly one, its path is written to
 /// path (NUL-terminated, if it fits). Opens nothing.
 export fn kline_find_cable(path: ?[*]u8, path_len: usize) c_int {
@@ -165,8 +196,35 @@ export fn kline_cable_state(path: ?[*:0]const u8) c_int {
     return @intFromEnum(kline.cable_state.cableState(std.mem.span(p), null));
 }
 
+/// The pids, other than the caller's, that have the device at path open (kline_cable_holders in
+/// kline.h): the first cap go to pids, the result is the whole count, or -1 on an error. A
+/// missing path is 0. Opens nothing.
+export fn kline_cable_holders(path: ?[*:0]const u8, pids: ?[*]i32, cap: usize) c_int {
+    const p = path orelse return -1;
+    var none: [0]i32 = .{};
+    const out: []i32 = if (cap == 0) &none else (pids orelse return -1)[0..cap];
+    const n = kline.holders.list(std.mem.span(p), out) catch return -1;
+    return std.math.cast(c_int, n) orelse -1;
+}
+
 export fn kline_version() [*:0]const u8 {
     return "0.1.0";
+}
+
+/// The telegram rule version the frame gate enforces.
+export fn kline_rule_version() u32 {
+    return kline.gate.rule_version;
+}
+
+const list_hash_z: [kline.gate.list_sha256_12.len:0]u8 = blk: {
+    var z: [kline.gate.list_sha256_12.len:0]u8 = undefined;
+    @memcpy(z[0..], kline.gate.list_sha256_12);
+    break :blk z;
+};
+
+/// The first 12 hex digits of the SHA-256 of the policy/telegrams.json built in.
+export fn kline_list_sha256_12() [*:0]const u8 {
+    return &list_hash_z;
 }
 
 test "replay round trip through the C ABI" {
@@ -196,6 +254,28 @@ test "replay round trip through the C ABI" {
     const clear = [_]u8{ 0x83, 0x12, 0xF1, 0x14, 0xFF, 0xFF };
     try std.testing.expectEqual(@as(c_int, 5), kline_send(k, &clear, clear.len));
     try std.testing.expectEqual(@as(c_int, 5), kline_last_error(k));
+    var out: CRefusal = undefined;
+    try std.testing.expectEqual(@as(c_int, 1), kline_refusal(k, &out));
+    try std.testing.expectEqualStrings("send", std.mem.sliceTo(&out.what, 0));
+    try std.testing.expectEqualStrings("service", std.mem.sliceTo(&out.reason, 0));
+    try std.testing.expectEqual(@as(usize, 6), out.frame_len);
+    try std.testing.expectEqualSlices(u8, &clear, out.frame[0..6]);
+    try std.testing.expect(out.has_concept != 0 and out.concept == 0x010F);
+    try std.testing.expectEqual(@as(c_int, 0), kline_refusal(null, &out));
+}
+
+test "kline_refusal on a fresh replay handle is 0" {
+    var tmp = try kline.testing.TmpDir.create();
+    defer tmp.cleanup();
+    var buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&buf, "{s}/r.jsonl", .{tmp.path});
+    const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true }, @as(std.c.mode_t, 0o600));
+    _ = std.c.close(fd);
+    var k: ?*Session = null;
+    try std.testing.expectEqual(@as(c_int, 0), kline_open_replay(path.ptr, &k));
+    defer kline_close(k);
+    var out: CRefusal = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), kline_refusal(k, &out));
 }
 
 test "open of a missing device is no_device and leaves the handle null" {
@@ -249,6 +329,22 @@ test "bad parity value is unsupported" {
 test "kline_cable_state of a missing path is absent, of null is io" {
     try std.testing.expectEqual(@as(c_int, 0), kline_cable_state("/dev/does-not-exist"));
     try std.testing.expectEqual(@as(c_int, 4), kline_cable_state(null));
+}
+
+test "kline_cable_holders of a missing path is 0; a null path, or a null buffer with room, is -1" {
+    var pids: [4]i32 = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), kline_cable_holders("/dev/does-not-exist", &pids, pids.len));
+    try std.testing.expectEqual(@as(c_int, 0), kline_cable_holders("/dev/does-not-exist", null, 0));
+    try std.testing.expectEqual(@as(c_int, -1), kline_cable_holders(null, &pids, pids.len));
+    try std.testing.expectEqual(@as(c_int, -1), kline_cable_holders("/dev/does-not-exist", null, 1));
+}
+
+test "the C ABI reports the built-in rule version and the allow-list's hash" {
+    try std.testing.expectEqual(@as(u32, 2), kline_rule_version());
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(@embedFile("telegrams_json"), &digest, .{});
+    const want = std.fmt.bytesToHex(digest, .lower);
+    try std.testing.expectEqualStrings(want[0..12], std.mem.span(kline_list_sha256_12()));
 }
 
 test "version" {

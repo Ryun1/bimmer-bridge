@@ -43,7 +43,7 @@ public sealed class RequestAudit
 /// apiEnd in <c>finally</c>. Nothing touches the API when the conflict check fails or when no
 /// job survives the policy.</para>
 /// <para>Telegram check (<see cref="TelegramCheck"/>): a latched check, or <c>requireGate</c>
-/// without a <c>GATE:</c> interface, refuses the request first. Just before apiInit (the DLL
+/// without a <c>GATE:</c> interface or with <c>XGate.ini</c> at <c>Mode=log</c>, refuses the request first. Just before apiInit (the DLL
 /// loaded, the conflict check passed again) the check reads EDIABAS.INI and notes the length of IFH.trc (under enforce an
 /// IfhTrace below 3 refuses the request there, before anything is sent); after apiEnd it reads
 /// what the request added and judges every telegram. A batch is one request.</para>
@@ -81,10 +81,12 @@ public sealed class EdiabasService
     private readonly long _idleReleaseMs;
 
     // The check of what EDIABAS sent (null: no check, as with telegramCheck "off"), the interface
-    // to open (null: apiInit), and whether only a GATE: interface may be used.
+    // to open (null: apiInit), whether only a GATE: interface may be used, and the mode XGate.ini
+    // sets now (read per request: the owner may edit it while the agent runs).
     private readonly TelegramCheck? _telegrams;
     private readonly string? _interface;
     private readonly bool _requireGate;
+    private readonly Func<string>? _gateIniMode;
 
     // Idle-release state. Touched only on the runner thread.
     private bool _loaded;
@@ -114,11 +116,13 @@ public sealed class EdiabasService
         DescriptionCache? descriptions = null,
         TelegramCheck? telegrams = null,
         string? ediabasInterface = null,
-        bool requireGate = false)
+        bool requireGate = false,
+        Func<string>? gateIniMode = null)
     {
         _telegrams = telegrams;
         _interface = ediabasInterface;
         _requireGate = requireGate;
+        _gateIniMode = gateIniMode;
         _api = api;
         _conflicts = conflicts;
         _ecus = ecus;
@@ -528,6 +532,207 @@ public sealed class EdiabasService
             _clock.ElapsedMs - start);
     }
 
+    // ---------------------------------------------------------------- /ediabas/describe-file
+
+    /// <summary>Most table rows one answer carries.</summary>
+    public const int MaxTableRows = 500;
+
+    public const string SourceFile = "file";
+
+    /// <summary>
+    /// The job list read from the SGBD file itself (docs/api.md "Describe from the file"):
+    /// EDIABAS is not loaded, nothing is sent and the cable is not used, so neither the conflict
+    /// check nor the telegram check applies. The latch still does: a latched agent answers
+    /// nothing on <c>/ediabas/*</c>. Verdicts are those a run would give, every description read.
+    /// </summary>
+    public Outcome<FileDescribeListResponse> DescribeListFromFile(string? ecu, string? filter, RequestAudit audit, bool code = false)
+    {
+        var start = _clock.ElapsedMs;
+        var opened = OpenSgbd(ecu, "_JOBS", audit);
+        if (!opened.Ok)
+        {
+            return opened.Failure!;
+        }
+
+        var (name, sgbd) = opened.Value!;
+        var entries = new List<FileDescribeJobEntry>();
+        foreach (var job in sgbd.Jobs)
+        {
+            if (!string.IsNullOrEmpty(filter) && !job.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var comment = NullIfBlank(string.Join("\n", job.Comment));
+            entries.Add(new FileDescribeJobEntry(
+                job.Name,
+                comment,
+                ToJobVerdict(_policy.Evaluate(name.Ecu, job.Name), DescriptionFetch.Read, comment),
+                code ? Convert.ToBase64String(sgbd.JobCode(job.Name)) : null));
+        }
+
+        return new FileDescribeListResponse(
+            name.Ecu, name.Variant, name.File, SourceFile, InfoOf(sgbd), entries.Count, entries, sgbd.TableNames, _clock.ElapsedMs - start);
+    }
+
+    /// <summary>One job, read from the SGBD file (see <see cref="DescribeListFromFile"/>). The job
+    /// name passes the shape rules only; describing a denied job is allowed.</summary>
+    public Outcome<FileDescribeJobResponse> DescribeJobFromFile(string? ecu, string? job, RequestAudit audit, bool code = false)
+    {
+        var start = _clock.ElapsedMs;
+        audit.Job = job;
+        var verdict = _policy.Evaluate(ecu, job);
+        if (verdict.Ecu is null || verdict.Job is null)
+        {
+            audit.Rule = verdict.Rule;
+            return Refused(ecu, job, verdict.Rule);
+        }
+
+        audit.Job = verdict.Job;
+        var opened = OpenSgbd(ecu, "_JOBCOMMENTS", audit);
+        if (!opened.Ok)
+        {
+            return opened.Failure!;
+        }
+
+        var (name, sgbd) = opened.Value!;
+        if (sgbd.Job(verdict.Job) is not { } found)
+        {
+            return ApiFailure.Of(ApiErrors.JobNotFound, $"{name.Ecu} has no job {verdict.Job}.", new EcuJobDetails(name.Ecu, verdict.Job));
+        }
+
+        var comment = NullIfBlank(string.Join("\n", found.Comment));
+        static List<JobParameterInfo> Info(IReadOnlyList<SgbdParameter> list) =>
+            list.Select(p => new JobParameterInfo(p.Name, p.Type, NullIfBlank(string.Join("\n", p.Comment)))).ToList();
+        return new FileDescribeJobResponse(
+            name.Ecu,
+            name.Variant,
+            name.File,
+            SourceFile,
+            verdict.Job,
+            comment,
+            comment is null ? null : CommentScreen.DescriptionHash(comment),
+            ToJobVerdict(verdict, DescriptionFetch.Read, comment),
+            Info(found.Arguments),
+            Info(found.Results),
+            _clock.ElapsedMs - start,
+            code ? Convert.ToBase64String(sgbd.JobCode(found.Name)) : null);
+    }
+
+    /// <summary>One table of the SGBD file (fault texts, environment conditions, units): the rows
+    /// where any cell contains <paramref name="filter"/>, case-insensitively, at most
+    /// <see cref="MaxTableRows"/>. Read as <c>_TABLE</c> would, without EDIABAS.</summary>
+    public Outcome<FileTableResponse> ReadTableFromFile(string? ecu, string? table, string? filter, RequestAudit audit)
+    {
+        var start = _clock.ElapsedMs;
+        audit.Job = "_TABLE";
+        var opened = OpenSgbd(ecu, "_TABLE", audit);
+        if (!opened.Ok)
+        {
+            return opened.Failure!;
+        }
+
+        var (name, sgbd) = opened.Value!;
+        SgbdTable? t;
+        try
+        {
+            t = sgbd.Table(table ?? "");
+        }
+        catch (SgbdFormatException ex)
+        {
+            return Unreadable(name.Ecu, $"table {table}: {ex.Message}");
+        }
+
+        if (t is null)
+        {
+            return ApiFailure.Of(ApiErrors.TableNotFound, $"{name.Ecu} has no table {table}. Its tables are listed by a describe of the file without job or table.", new EcuJobDetails(name.Ecu, table ?? ""));
+        }
+
+        var matched = t.Rows
+            .Where(r => string.IsNullOrEmpty(filter) || r.Any(c => c.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        return new FileTableResponse(
+            name.Ecu, name.File, SourceFile, t.Name, t.Columns, t.Rows.Count, matched.Count, matched.Take(MaxTableRows).ToList(), matched.Count > MaxTableRows, _clock.ElapsedMs - start);
+    }
+
+    private sealed record SgbdName(string Ecu, string Variant, string File);
+
+    private sealed record OpenedSgbd(SgbdName Name, SgbdFile Sgbd);
+
+    /// <summary>The latch, the policy for the info job this stands in for, then the file: a
+    /// <c>.prg</c> parsed, a <c>.grp</c> refused (the car chooses which SGBD a group means).</summary>
+    private Outcome<OpenedSgbd> OpenSgbd(string? ecu, string infoJob, RequestAudit audit)
+    {
+        _approvals?.Refresh();
+        audit.Ecu = ecu;
+        if (_telegrams?.LatchedRefusal() is { } latched)
+        {
+            return latched;
+        }
+
+        var verdict = _policy.Evaluate(ecu, infoJob);
+        if (!verdict.Allowed)
+        {
+            audit.Rule = verdict.Rule;
+            return Refused(verdict.Ecu ?? ecu, infoJob, verdict.Rule);
+        }
+
+        var upper = verdict.Ecu!;
+        audit.Ecu = upper;
+        SgbdBytes? bytes;
+        try
+        {
+            bytes = _ecus.ReadSgbd(upper);
+        }
+        catch (SgbdFormatException ex)
+        {
+            return Unreadable(upper, ex.Message);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Warn($"{upper}: could not read the SGBD file ({ex.GetType().Name}: {ex.Message})");
+            return Unreadable(upper, "the file could not be read");
+        }
+
+        if (bytes is null)
+        {
+            return ApiFailure.Of(ApiErrors.EcuNotFound, $"There is no {upper}.prg or {upper}.grp in the Ecu folder.", new EcuDetails(upper));
+        }
+
+        if (bytes.Type == "grp")
+        {
+            return ApiFailure.Of(
+                ApiErrors.SgbdUnreadable,
+                $"{upper} is a group file: which SGBD it stands for is chosen by the car when EDIABAS runs it. Describe the SGBD itself (find it with ediabas_list_ecus).",
+                new SgbdUnreadableDetails(upper, "group_file"));
+        }
+
+        try
+        {
+            var file = SgbdFile.Parse(bytes.Data);
+            var variant = bytes.Name.ToUpperInvariant();
+            return new OpenedSgbd(new SgbdName(upper, variant, bytes.Name + ".prg"), file);
+        }
+        catch (SgbdFormatException ex)
+        {
+            return Unreadable(upper, ex.Message);
+        }
+    }
+
+    private static ApiFailure Unreadable(string ecu, string why) =>
+        ApiFailure.Of(ApiErrors.SgbdUnreadable, $"{ecu}'s SGBD file could not be read as one ({why}). Nothing was sent.", new SgbdUnreadableDetails(ecu, why));
+
+    private static IReadOnlyDictionary<string, string> InfoOf(SgbdFile f)
+    {
+        var d = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (k, v) in f.Info)
+        {
+            d.TryAdd(k, v.Trim());
+        }
+
+        return d;
+    }
+
     // ---------------------------------------------------------------- internals
 
     private enum DescriptionFetch
@@ -616,6 +821,13 @@ public sealed class EdiabasService
 
         if (verdict.Screen && ScreenJob(session, verdict.Ecu!, verdict.Job!, request.Args, timeout, ct) is { } screenFailure)
         {
+            if (screenFailure.Error.Code == ApiErrors.FrameRefused)
+            {
+                // Native engine: the screen's own read (a group resolved at the car) sent a
+                // telegram the cable layer refused. As for the job itself, the whole request fails.
+                return new ItemRun(new BatchItem(false, null, screenFailure.Error), ecu, job, null, screenFailure);
+            }
+
             return Fail(screenFailure, screenFailure.Error.Code == ApiErrors.JobNeedsReview ? RequestAudit.ScreenRule : null);
         }
 
@@ -1054,7 +1266,8 @@ public sealed class EdiabasService
     }
 
     /// <summary>Refusals before anything else in an EDIABAS request: the telegram check's latch,
-    /// and <c>requireGate</c> without a <c>GATE:</c> interface.</summary>
+    /// and <c>requireGate</c> without a <c>GATE:</c> interface or with <c>XGate.ini</c> at
+    /// <c>Mode=log</c>. Neither latches: the owner's fix applies to the next request.</summary>
     private ApiFailure? RequestRefusal()
     {
         if (_telegrams?.LatchedRefusal() is { } latched)
@@ -1068,6 +1281,15 @@ public sealed class EdiabasService
             return ApiFailure.Of(
                 ApiErrors.EdiabasUnavailable,
                 $"EDIABAS is not used: {why}. Nothing was sent. The user sets ediabasInterface (for example \"GATE:OBD\") once the telegram gate is installed, or clears requireGate.",
+                new ReasonDetails(why));
+        }
+
+        if (_requireGate && _gateIniMode?.Invoke() == "log")
+        {
+            const string why = "requireGate is set in the agent config, but XGate.ini beside api32.dll says Mode=log, so the telegram gate would forward every telegram";
+            return ApiFailure.Of(
+                ApiErrors.EdiabasUnavailable,
+                $"EDIABAS is not used: {why}. Nothing was sent. The user sets Mode=enforce in XGate.ini; no restart is needed once EDIABAS has been released.",
                 new ReasonDetails(why));
         }
 

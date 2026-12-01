@@ -13,7 +13,7 @@ public sealed class PolicyCaseTests : IDisposable
 
     public PolicyCaseTests()
     {
-        _host = new EdiabasdHost(HostTests.Config(_state));
+        _host = TestHost.Create(HostTests.Config(_state));
     }
 
     public void Dispose()

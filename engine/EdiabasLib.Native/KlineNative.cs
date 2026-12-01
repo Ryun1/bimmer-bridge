@@ -32,15 +32,27 @@ namespace EdiabasLib.Native
             NativeLibrary.SetDllImportResolver(typeof(KlineNative).Assembly, Resolve);
         }
 
-        /// $KLINE_LIB if set, else libkline beside this assembly. Never a search path.
+        /// libkline beside this assembly, and nowhere else: no environment variable and no
+        /// search path can put another library in its place.
+        internal static string LibraryPath() =>
+            Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsMacOS() ? "libkline.dylib" : "libkline.so");
+
         static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? path)
         {
             if (name != Lib) return IntPtr.Zero;
-            var env = Environment.GetEnvironmentVariable("KLINE_LIB");
-            var file = !string.IsNullOrEmpty(env)
-                ? env
-                : Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsMacOS() ? "libkline.dylib" : "libkline.so");
-            return NativeLibrary.Load(file);
+            return NativeLibrary.Load(LibraryPath());
+        }
+
+        /// kline_refusal_t in kline.h, field for field.
+        [StructLayout(LayoutKind.Sequential)]
+        public struct Refusal
+        {
+            public uint Concept;
+            public int HasConcept;
+            public fixed byte What[8];
+            public fixed byte Reason[24];
+            public UIntPtr FrameLen;
+            public fixed byte Frame[64];
         }
 
         [DllImport(Lib)] public static extern int kline_open(string path, string recordDir, out IntPtr k);
@@ -63,6 +75,10 @@ namespace EdiabasLib.Native
         [DllImport(Lib)] public static extern int kline_find_cable(byte* path, UIntPtr pathLen);
         [DllImport(Lib)] public static extern int kline_cable_state(string path);
         [DllImport(Lib)] public static extern IntPtr kline_version();
+        [DllImport(Lib)] public static extern int kline_refusal(IntPtr k, out Refusal r);
+        [DllImport(Lib)] public static extern uint kline_rule_version();
+        [DllImport(Lib)] public static extern IntPtr kline_list_sha256_12();
+        [DllImport(Lib)] public static extern int kline_cable_holders(string path, int* pids, UIntPtr cap);
 
         public static string Version() => Marshal.PtrToStringUTF8(kline_version());
 

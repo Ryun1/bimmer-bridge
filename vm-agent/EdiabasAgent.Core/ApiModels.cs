@@ -19,8 +19,25 @@ public sealed record ConflictingProcess(string Name, int Pid);
 /// <c>Stuck</c>: a job did not stop after <c>apiBreak</c>; EDIABAS is not used again until the agent restarts.
 /// <c>HeldOpen</c>: <c>apiEnd</c> threw, so EDIABAS stays loaded and the interface in use until the agent restarts.
 /// <c>Interface</c>: the configured <c>ediabasInterface</c> opened with <c>apiInitExt</c> (such as <c>GATE:OBD</c>); null when
-/// <c>apiInit</c> opens EDIABAS.INI's interface. <c>RequireGate</c>: EDIABAS requests are refused unless <c>Interface</c> is a <c>GATE:</c> one.</summary>
-public sealed record EdiabasInfo(string DllPath, bool DllFound, bool Loaded, bool Stuck, bool HeldOpen, string? Interface = null, bool RequireGate = false);
+/// <c>apiInit</c> opens EDIABAS.INI's interface. <c>RequireGate</c>: EDIABAS requests are refused unless <c>Interface</c> is a <c>GATE:</c> one,
+/// <c>XGate.ini</c> is at enforce and the loaded gate reports enforce with the agent's telegram list. <c>Gate</c>: null unless <c>Interface</c> is a <c>GATE:</c> one.</summary>
+public sealed record EdiabasInfo(string DllPath, bool DllFound, bool Loaded, bool Stuck, bool HeldOpen, string? Interface = null, bool RequireGate = false, GateInfo? Gate = null);
+
+/// <summary>The telegram gate: <c>IniMode</c>, the mode <c>XGate.ini</c> beside api32.dll sets now (<c>log</c> or <c>enforce</c>);
+/// <c>LoadedMode</c>, <c>LoadedRule</c>, <c>LoadedList</c>: what the loaded XGate32.dll reported in the last <c>CHECK</c> line the
+/// telegram check read (its mode, telegram list version and the first 12 hex digits of the list's SHA-256), all null until a
+/// request went through the gate; when that DLL does not report them, <c>LoadedMode</c> is <see cref="Unreported"/> and the
+/// other two null.</summary>
+public sealed record GateInfo(string IniMode, string? LoadedMode, int? LoadedRule, string? LoadedList)
+{
+    /// <summary><c>LoadedMode</c> when the last <c>CHECK</c> line did not report a mode (a DLL from before 0.10.0).</summary>
+    public const string Unreported = "unreported";
+
+    /// <summary>/health's <c>gate</c> from <c>XGate.ini</c>'s mode and the last <c>CHECK</c> line read (null: no request
+    /// went through the gate since the agent started).</summary>
+    public static GateInfo From(string iniMode, GateLog.Check? last) =>
+        last is null ? new(iniMode, null, null, null) : new(iniMode, last.Mode ?? Unreported, last.Rule, last.List);
+}
 
 /// <summary>The telegram check: its <c>mode</c> (<c>enforce</c>, <c>report</c> or <c>off</c>) and its latch
 /// (null until a finding under enforce; then every EDIABAS request is refused until the agent restarts).</summary>
@@ -50,7 +67,8 @@ public sealed record HealthResponse(
     ApprovalCounts Approvals,
     int? TelegramsVersion = null,
     string? TelegramsSha256 = null,
-    TelegramCheckInfo? TelegramCheck = null)
+    TelegramCheckInfo? TelegramCheck = null,
+    IReadOnlyList<string>? RemoteShells = null)
 {
     public const string AgentName = "ediabas-bridge-agent";
 }
@@ -78,6 +96,8 @@ public static class ApiErrors
     public const string JobNeedsReview = "job_needs_review";
     public const string EcuNotFound = "ecu_not_found";
     public const string JobNotFound = "job_not_found";
+    public const string TableNotFound = "table_not_found";
+    public const string SgbdUnreadable = "sgbd_unreadable";
     public const string CableInUse = "cable_in_use";
     public const string EdiabasError = "ediabas_error";
     public const string CableNotFound = "cable_not_found";
@@ -92,6 +112,7 @@ public static class ApiErrors
     public const string CablePermission = "cable_permission";
     public const string FrameRefused = "frame_refused";
     public const string NeedsCar = "needs_car";
+    public const string VariantChanged = "variant_changed";
 
     public const string PathNotAllowed = "path_not_allowed";
     public const string FileNotFound = "file_not_found";
@@ -110,9 +131,10 @@ public static class ApiErrors
         BadRequest => 400,
         Unauthorized => 401,
         Forbidden or JobNotAllowed or JobNeedsReview or PathNotAllowed or FrameRefused or TelegramNotAllowed => 403,
-        NotFound or EcuNotFound or JobNotFound or FileNotFound or WindowNotFound => 404,
+        NotFound or EcuNotFound or JobNotFound or TableNotFound or FileNotFound or WindowNotFound => 404,
+        SgbdUnreadable => 422,
         MethodNotAllowed => 405,
-        CableInUse or WindowMinimized or NeedsCar => 409,
+        CableInUse or WindowMinimized or NeedsCar or VariantChanged => 409,
         EdiabasError or CableNotFound or CableUnsupported or CablePermission => 502,
         EdiabasUnavailable or NotRun or DesktopUnavailable or CaptureBusy or TelegramCheckUnavailable => 503,
         CaptureFailed => 500,

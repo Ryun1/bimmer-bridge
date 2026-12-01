@@ -9,7 +9,8 @@ namespace Ediabasd;
 /// <c>{"id", "ok", "result" | "error"}</c>. One request at a time, never resent. A line that is
 /// not a request gets a <c>bad_request</c> with <c>"id": null</c> and the server carries on.
 /// After a request whose job did not stop (the host is stuck) the response is written and Run
-/// returns 3: the process exits and the MCP server starts a fresh one for the next request.
+/// returns 3: the process exits and the MCP server starts a fresh one for the next request (a
+/// frame the gate refused in that job was latched when it was refused, and is again here).
 /// </summary>
 public sealed class StdioServer(Front front, EdiabasdHost host)
 {
@@ -29,6 +30,10 @@ public sealed class StdioServer(Front front, EdiabasdHost host)
             Write(output, id, response);
             if (host.Stuck)
             {
+                // The latch file was written at the refusal; this sets it from the cable once
+                // more as a backstop. If writing the file fails, the latch lasts only as long as
+                // this process, and the fresh one starts unlatched.
+                host.Api.LatchIfRefused();
                 host.Log.Warn("a job did not stop after Break; exiting so a fresh ediabasd is started");
                 return StuckExitCode;
             }

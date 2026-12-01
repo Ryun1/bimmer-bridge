@@ -17,7 +17,7 @@ cd kline
 zig build test          # unit tests (pty-based; nothing touches a real device)
 zig build check-linux   # from a Mac: type-check the Linux tests, verifying every
                         # hand-declared Linux constant against the kernel headers
-zig build               # zig-out/bin/kline, zig-out/lib/libkline.a and libkline.dylib (.so on Linux)
+zig build               # runs the tests first, installs only if they pass: zig-out/bin/kline, zig-out/lib/libkline.a and libkline.dylib (.so on Linux)
 ```
 
 ## Commands
@@ -82,26 +82,44 @@ lock. It is an `flock`, released by the kernel when its holder exits, so a lock 
 crashed run never blocks the next open. Root bypasses the device's own exclusive-access flag
 (`TIOCEXCL`) on both macOS and Linux; the lock file still applies.
 
+`/tmp` is shared, so what is already at the lock path is not trusted. The lock file is created
+exclusively, and only a file the open created is made readable and lockable by everyone (0666);
+an existing one is opened as it is and its mode never changed. A symlink at the path, or
+anything but a regular file with exactly one link (a hard link to someone else's file), is
+`Io`. Closing the port releases a held break before it lets the device go.
+
 ## C ABI (`include/kline.h`)
 
-One handle per open cable, or per replayed recording. Every call returns a reason
-(`KLINE_OK`, `KLINE_NO_DEVICE`, … `KLINE_UNSUPPORTED`); `kline_last_error` gives the last
+One handle per open cable, or per replayed recording. Every call on a handle that returns an
+`int` returns a reason (`KLINE_OK`, `KLINE_NO_DEVICE`, … `KLINE_UNSUPPORTED`); `kline_last_error` gives the last
 failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`,
 `cable_in_use`, `cable_unsupported`, `cable_permission`, `frame_refused`).
 
 - **Frame gate** (`src/gate.zig`). Every send is checked, with the concept the SGBD declared
   with `kline_set_concept`, against the shared telegram rule ([docs/api.md "Telegram
-  rule"](../docs/api.md#telegram-rule)): read services by service ID, anything else only as an
-  exact reviewed telegram to its address from `policy/telegrams.json`, and `F1→F1` adapter
-  commands only as the FA/FD/FE reads. It is the same rule and embedded list as the VM's
+  rule"](../docs/api.md#telegram-rule), version 2): read services by service ID, anything else
+  only as an exact reviewed telegram to its address from `policy/telegrams.json`, and `F1→F1`
+  adapter commands only as the FA/FD/FE reads. It is the same rule and embedded list as the VM's
   `XGate32.dll` (`gate/`, built in from `gate/src/policy.zig` by `build.zig`). It fails closed:
-  no concept, an unknown one, DS2 (version 1 allows none) or a malformed frame refuses. The
-  first refusal **latches**: every later send fails until `kline_close`.
+  no concept, an unknown one, DS2 or KWP2000 BMW (0x010C) or a malformed frame refuses. The
+  concept is judged when it is set: `kline_set_concept` with one the rule refuses returns
+  `KLINE_GATE_REFUSED`, before any line signal. Setting a break with no accepted concept is
+  refused too. The first refusal **latches** until `kline_close`: every later send, concept,
+  break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches nothing. Releasing a
+  break, reading DSR, purge, receive and cancel still work, and clearing the concept (count 0)
+  never clears the latch. `kline_refusal` says what was refused first: `what` (`send`,
+  `concept` or `break`), the rule's `reason`, the concept, and for a send the frame's whole
+  length and its first 64 bytes, as it was sent, checksum byte included.
+- **Gate identity.** `kline_rule_version()` is the telegram rule version the gate enforces (2),
+  and `kline_list_sha256_12()` the first 12 lower-case hex digits of the SHA-256 of the
+  `policy/telegrams.json` built in. `ediabasd` compares both with its own copy at start and
+  refuses every job when they differ; `kline_version()` is the library's version only.
 - **Inter-byte time.** With `kline_set_interbyte(ms)` the bytes of one send are paced as
   EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
   sees whole telegrams.
 - **Cancel.** `kline_cancel(k, 1)` makes a blocked send or receive return `KLINE_CANCELLED`
-  within about 10 ms; `kline_cancel(k, 0)` clears it.
+  within about 10 ms, also while a paced send waits out a long inter-byte time;
+  `kline_cancel(k, 0)` clears it.
 - **Latency.** `kline_open` sets the FTDI latency timer to 1 ms; `kline_open_ex` takes 1 or
   16 (anything else is `KLINE_UNSUPPORTED` before anything opens), for M2's echo measurement.
   `kline_latency` returns what the open applied (`"1ms"`, `"16ms"`, or `"unsupported"` when
@@ -109,6 +127,14 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
 - **Cable state.** `kline_cable_state(path)` answers absent, free, locked (another session
   holds it), not FTDI or I/O error from the USB identity and a try-lock of the lock file,
   released at once. It never opens the tty and never creates the lock file.
+- **Cable holders.** `kline_cable_holders(path, pids, cap)` lists the other processes that
+  have the device open (`proc_listpidspath` on macOS, `/proc/<pid>/fd` on Linux), so the engine
+  can refuse a cable something else is holding. It returns the whole count, writes the first
+  `cap` pids, and opens nothing. On macOS a serial device has two nodes, `/dev/cu.X` and
+  `/dev/tty.X`; the holders of both are listed, each pid once. On both systems only processes
+  the caller may inspect are seen (its own user's, unless it is root), so an empty list means
+  none of this user's other processes, not nobody; the lock file and the exclusive open remain
+  the guard against the rest.
 - **Recorder.** With a record directory, every line setting, modem-line and break edge,
   concept, byte sent or received, purge and refusal goes to a JSON-lines file
   (`src/recording.zig` lists the events). Recordings can hold a VIN and other identifiers;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { formatDuration, formatHealth, formatWindows } from "../src/format.js";
+import { formatBridgeHealth, formatDuration, formatHealth, formatWindows } from "../src/format.js";
 import { HealthSchema, WindowsSchema } from "../src/agentClient.js";
+import type { NativeHealth } from "../src/nativeClient.js";
 import { healthBody, windowsBody } from "./fixtures.js";
 
 const health = (o: Record<string, unknown> = {}) => HealthSchema.parse(healthBody(o));
@@ -29,7 +30,7 @@ describe("formatHealth", () => {
     expect(t).toMatch(/cable is unavailable to the bridge/i);
     expect(t).toMatch(/EDIABAS DLL: found/);
     expect(t).toContain("C:\\EDIABAS\\BIN\\api32.dll");
-    expect(t).toMatch(/last cable use: never/i);
+    expect(t).toMatch(/last cable use \(bridge agent only; BMW tools are not counted\): never/i);
   });
 
   it("starts with the Mac server's version and start time, then the agent's", () => {
@@ -91,6 +92,16 @@ describe("formatHealth", () => {
     expect(t).toContain("EDIABAS: held open after a failed apiEnd; the interface stays in use until the agent restarts (restart Windows or the scheduled task).");
     expect(t).not.toMatch(/loaded now/);
     expect(formatHealth(health({ ediabas: { ...dll, loaded: true, heldOpen: false } }))).not.toMatch(/held open/);
+  });
+
+  it("prints the policy revision after the Job policy line, cleaned", () => {
+    const lines = formatHealth(health({ policyVersion: 6, capabilities: [] }), 6, undefined, null, null, "2026-11-30 (0.11.0): CAS refused\u001b[2J.").split("\n");
+    const i = lines.findIndex((l) => l.startsWith("Job policy:"));
+    expect(lines[i + 1]).toBe("Policy revision: 2026-11-30 (0.11.0): CAS refused [2J.");
+  });
+
+  it("prints no revision line when the Mac's policy has none", () => {
+    expect(formatHealth(health({ policyVersion: 6, capabilities: [] }), 6)).not.toMatch(/Policy revision/);
   });
 
   describe("approvals", () => {
@@ -163,7 +174,7 @@ describe("formatHealth", () => {
       const t = formatHealth(tg(), null, undefined, null, sha);
       expect(t).toContain(`Telegram rule: agent version 1 (sha256 ${sha.slice(0, 12)}); check: enforce.`);
       expect(t).toContain("EDIABAS interface: from EDIABAS.INI (apiInit).");
-      expect(t).not.toMatch(/WARNING|LATCHED/);
+      expect(t).not.toMatch(/LATCHED/);
       expect(formatHealth(tg({}, { interface: "GATE:OBD", requireGate: true }))).toContain(
         "EDIABAS interface: GATE:OBD (apiInitExt); only a GATE: interface is allowed.",
       );
@@ -172,7 +183,7 @@ describe("formatHealth", () => {
     it("warns when the Mac's policy/telegrams.json is not the agent's file", () => {
       const t = formatHealth(tg(), null, undefined, null, "cd".repeat(32));
       expect(t).toMatch(/^WARNING: the agent's telegram rule \(sha256 abababababab\) is not the same file as this Mac's policy\/telegrams\.json \(cdcdcdcdcdcd\)\. The agent enforces its own copy\. /m);
-      expect(formatHealth(tg(), null, undefined, null, null)).not.toMatch(/WARNING/);
+      expect(formatHealth(tg(), null, undefined, null, null)).not.toMatch(/WARNING: the agent's telegram rule/);
     });
 
     it("shows a latch prominently, with what was refused and what to do", () => {
@@ -193,13 +204,408 @@ describe("formatHealth", () => {
 
     it("warns about off, explains report, and flags requireGate without a gate", () => {
       expect(formatHealth(tg({ telegramCheck: { mode: "off", latch: null } }))).toMatch(/^WARNING: the agent's telegram check is off/m);
-      expect(formatHealth(tg({ telegramCheck: { mode: "report", latch: null } }))).toMatch(/^The telegram check is in report mode/m);
       expect(formatHealth(tg({}, { interface: "STD:OBD", requireGate: true }))).toMatch(/^WARNING: requireGate is set but the interface is not a GATE: one/m);
     });
 
     it("says when the agent's rule did not load", () => {
       expect(formatHealth(tg({ telegramsVersion: null, telegramsSha256: null }))).toContain("Telegram rule: agent did not load one; check: enforce.");
     });
+  });
+
+  describe("telegram gate and remote shells", () => {
+    const dll = { dllPath: "C:\\EDIABAS\\BIN\\api32.dll", dllFound: true };
+    // The first 12 digits are the `loadedList` of the right DLL.
+    const sha = "703efcbd63c0" + "ab".repeat(26);
+    const goodGate = { iniMode: "enforce", loadedMode: "enforce", loadedRule: 2, loadedList: "703efcbd63c0" };
+    const noneLoaded = { iniMode: "enforce", loadedMode: null, loadedRule: null, loadedList: null };
+    const gated = (ediabas: Record<string, unknown> = {}, o: Record<string, unknown> = {}) =>
+      formatHealth(
+        health({
+          ediabas: { ...dll, interface: "GATE:OBD", requireGate: true, gate: goodGate, ...ediabas },
+          telegramsVersion: 2,
+          telegramsSha256: sha,
+          telegramCheck: { mode: "enforce", latch: null },
+          remoteShells: [],
+          ...o,
+        }),
+        null,
+        undefined,
+        null,
+        sha,
+      );
+    const line = (s: string) => new RegExp(`^${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m");
+
+    const UNGATED =
+      "WARNING: EDIABAS is opened without the telegram gate (ediabasInterface is not a GATE: interface). Nothing stops a telegram before it is sent; do not read a car like this.";
+    const REQUIRE_OFF = "WARNING: requireGate is off, so the agent does not insist on an enforcing telegram gate.";
+    const REPORT = "WARNING: the telegram check is in report mode: what it finds is logged in the VM, and requests carry on.";
+    const INI_LOG =
+      "WARNING: XGate.ini says Mode=log: the telegram gate forwards every telegram. The user sets Mode=enforce in XGate.ini beside api32.dll before any read from a car.";
+    const SSHD =
+      "WARNING: sshd is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd).";
+    const SHELLS_UNKNOWN = "WARNING: the agent could not check for a remote shell in the VM (sshd). The user looks at agent.log in the VM.";
+    const wrongDll = (m: string, l: string) =>
+      `WARNING: the loaded XGate32.dll reports mode=${m}, list ${l}; the agent's telegram rule is 703efcbd63c0. The user installs the XGate32.dll built from this release.`;
+
+    it("an enforcing gate with the agent's list, requireGate on and no remote shell: no WARNING", () => {
+      const t = gated();
+      expect(t).toMatch(line("Telegram gate: XGate.ini Mode=enforce; last loaded: mode=enforce, rule v2, list 703efcbd63c0."));
+      expect(t).not.toMatch(/^WARNING/m);
+    });
+
+    it("an interface that is null or not GATE: is ungated", () => {
+      expect(gated({ interface: null, requireGate: false, gate: null })).toMatch(line(UNGATED));
+      expect(gated({ interface: "STD:OBD", requireGate: false, gate: null })).toMatch(line(UNGATED));
+      expect(gated()).not.toMatch(line(UNGATED));
+    });
+
+    it("a GATE: interface with requireGate off", () => {
+      expect(gated({ requireGate: false })).toMatch(line(REQUIRE_OFF));
+      expect(gated({ interface: null, requireGate: false, gate: null })).not.toMatch(line(REQUIRE_OFF));
+    });
+
+    it("the telegram check in report mode", () => {
+      expect(gated({}, { telegramCheck: { mode: "report", latch: null } })).toMatch(line(REPORT));
+    });
+
+    it("a gate not loaded since the agent started", () => {
+      const t = gated({ gate: noneLoaded });
+      expect(t).toMatch(line("Telegram gate: XGate.ini Mode=enforce; not loaded since the agent started."));
+      expect(t).not.toMatch(/^WARNING/m);
+    });
+
+    it("a loaded gate that does not report its mode (a DLL from before 0.10.0)", () => {
+      const t = gated({ gate: { iniMode: "enforce", loadedMode: "unreported", loadedRule: null, loadedList: null } });
+      expect(t).toMatch(line("Telegram gate: XGate.ini Mode=enforce; last loaded: mode=unreported, rule unknown, list unknown."));
+      expect(t).toMatch(line(wrongDll("unreported", "unknown")));
+      expect(t).not.toMatch(/not loaded since/);
+    });
+
+    it("XGate.ini at Mode=log", () => {
+      expect(gated({ gate: { ...goodGate, iniMode: "log" } })).toMatch(line(INI_LOG));
+    });
+
+    it("a loaded DLL that is not enforcing, or has another list", () => {
+      expect(gated({ gate: { ...goodGate, loadedMode: "log" } })).toMatch(line(wrongDll("log", "703efcbd63c0")));
+      expect(gated({ gate: { ...goodGate, loadedList: "111111111111" } })).toMatch(line(wrongDll("enforce", "111111111111")));
+      // Compared case-insensitively; skipped when the agent reports no telegramsSha256.
+      expect(gated({ gate: { ...goodGate, loadedList: "703EFCBD63C0" } })).not.toMatch(/XGate32\.dll/);
+      expect(gated({ gate: { ...goodGate, loadedList: "111111111111" } }, { telegramsSha256: null })).not.toMatch(/XGate32\.dll/);
+    });
+
+    it("a GATE: interface without `gate` (an agent before it): no gate line", () => {
+      const t = gated({ gate: undefined });
+      expect(t).not.toMatch(/Telegram gate|XGate/);
+      expect(gated({ gate: null })).not.toMatch(/Telegram gate|XGate/);
+    });
+
+    it("remote shells: names, could not check, none, and an older agent", () => {
+      expect(gated({}, { remoteShells: ["sshd"] })).toMatch(line(SSHD));
+      expect(gated({}, { remoteShells: null })).toMatch(line(SHELLS_UNKNOWN));
+      expect(gated({}, { remoteShells: [] })).not.toMatch(/remote shell|sshd/);
+      expect(gated({}, { remoteShells: undefined })).not.toMatch(/remote shell|sshd/);
+    });
+
+    it("an sshd-session (OpenSSH 9.8+) is named, with how to close it", () => {
+      const withSession = (names: string) =>
+        `WARNING: ${names} is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd) and closes any open session (an sshd-session that stays listed: log that session out, or restart Windows in the VM).`;
+      expect(gated({}, { remoteShells: ["sshd", "sshd-session"] })).toMatch(line(withSession("sshd, sshd-session")));
+      expect(gated({}, { remoteShells: ["sshd-session"] })).toMatch(line(withSession("sshd-session")));
+      expect(gated({}, { remoteShells: ["sshd"] })).not.toMatch(/closes any open session/);
+    });
+
+    it("an agent that reports no interface gets none of the gate lines", () => {
+      const t = formatHealth(
+        health({ ediabas: dll, telegramsVersion: 1, telegramsSha256: sha, telegramCheck: { mode: "enforce", latch: null } }),
+        null,
+        undefined,
+        null,
+        sha,
+      );
+      expect(t).not.toMatch(/WARNING|Telegram gate/);
+    });
+  });
+});
+
+describe("formatBridgeHealth", () => {
+  const mac = { version: "0.7.1", startedAt: new Date(2026, 10, 30, 9, 5, 7) };
+  const sha = "c".repeat(64);
+  const tsha = "AbCdEf0123456789".repeat(4);
+  const tlist = tsha.slice(0, 12).toLowerCase();
+  const base: NativeHealth = {
+    engine: "ediabasd-net",
+    version: "0.1.0",
+    kline: "0.1.0",
+    ecuPath: "/Users/test/ediabas-ecu/Ecu",
+    cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", holders: [] },
+    policyVersion: 5,
+    policySha256: sha,
+    gate: { ruleVersion: 2, list: tlist, matches: true },
+    latch: null,
+    approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+  };
+  const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: "83 57 F1 2E 01 02", frameLength: 6 };
+  const GATE_WARNING =
+    "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild ediabasd from this checkout.";
+
+  it("bridge_health prints the policy revision under the job policy line, cleaned, and nothing without one", () => {
+    const lines = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, "2026-11-30 (0.11.0): CAS refused\u001b[2J.").split("\n");
+    const i = lines.findIndex((l) => l.startsWith("Job policy: engine version 5"));
+    expect(i).toBeGreaterThan(-1);
+    expect(lines[i + 1]).toBe("Policy revision: 2026-11-30 (0.11.0): CAS refused [2J.");
+    expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toMatch(/Policy revision/);
+  });
+
+  it("bridge_health shows the gate, and warns when its list is not the Mac's", () => {
+    const ok = formatBridgeHealth(base, 5, mac, sha, tsha);
+    expect(ok.split("\n")).toContain(`Frame gate: rule v2, list ${tlist}; Mac list ${tlist}.`);
+    expect(ok).not.toContain("WARNING");
+
+    const other = formatBridgeHealth({ ...base, gate: { ruleVersion: 2, list: "000000000000", matches: true } }, 5, mac, sha, tsha);
+    expect(other.split("\n")).toContain(`Frame gate: rule v2, list 000000000000; Mac list ${tlist}.`);
+    expect(other.split("\n")).toContain(GATE_WARNING);
+
+    const notMatching = formatBridgeHealth({ ...base, gate: { ruleVersion: 2, list: tlist, matches: false } }, 5, mac, sha, tsha);
+    expect(notMatching.split("\n")).toContain(GATE_WARNING);
+
+    const noList = formatBridgeHealth({ ...base, gate: { ruleVersion: null, list: null, matches: false } }, 5, mac, sha, tsha);
+    expect(noList.split("\n")).toContain(`Frame gate: rule unknown, list not reported; Mac list ${tlist}.`);
+    expect(noList.split("\n")).toContain(GATE_WARNING);
+
+    const { gate: _gate, ...noGate } = base;
+    const old = formatBridgeHealth(noGate, 5, mac, sha, tsha);
+    expect(old.split("\n")).toContain(`Frame gate: not reported by the engine; Mac list ${tlist}.`);
+    expect(old.split("\n")).toContain(GATE_WARNING);
+
+    const unreadable = formatBridgeHealth(base, 5, mac, sha, null);
+    expect(unreadable.split("\n")).toContain(`Frame gate: rule v2, list ${tlist}; Mac list unreadable.`);
+    expect(unreadable.split("\n")).toContain(GATE_WARNING);
+  });
+
+  it("bridge_health warns about a latch, with what was refused", () => {
+    const text = formatBridgeHealth({ ...base, latch: { ...latch, concept: "010F" } }, 5, mac, sha, tsha);
+    expect(text).toContain("WARNING: LATCHED at");
+    expect(text).toContain("ediabasd unlatch");
+    expect(text.split("\n")).toContain(
+      'WARNING: LATCHED at 2026-12-01T10:00:00Z: the frame gate refused a send (service) during NVE_65 STATUS_X, concept 010F, frame 83 57 F1 2E 01 02. ' +
+        'Every job is refused until the owner runs "ediabasd unlatch" in a terminal. Do not run it yourself.',
+    );
+  });
+
+  it("bridge_health leaves the latch's missing parts out", () => {
+    const text = formatBridgeHealth(
+      { ...base, latch: { at: "", ecu: null, job: null, what: "latch", reason: "latch_file_unreadable", concept: null, frame: null, frameLength: 0 } },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    expect(text.split("\n")).toContain(
+      'WARNING: LATCHED: the frame gate refused a latch (latch_file_unreadable). Every job is refused until the owner runs "ediabasd unlatch" in a terminal. Do not run it yourself.',
+    );
+    expect(text).not.toMatch(/null|during|frame (?!gate)/);
+    const ecuOnly = formatBridgeHealth({ ...base, latch: { ...latch, job: null, frame: "" } }, 5, mac, sha, tsha);
+    expect(ecuOnly).toContain("the frame gate refused a send (service) during NVE_65. Every job");
+  });
+
+  it("bridge_health names the configured unlatch command", () => {
+    const text = formatBridgeHealth({ ...base, latch }, 5, mac, sha, tsha, "/opt/eb/ediabasd --config /m2/e.json unlatch");
+    expect(text).toContain('until the owner runs "/opt/eb/ediabasd --config /m2/e.json unlatch" in a terminal.');
+    expect(text).not.toContain('"ediabasd unlatch"');
+  });
+
+  it("bridge_health cleans control characters out of the latch", () => {
+    const text = formatBridgeHealth({ ...base, latch: { ...latch, job: "STATUS_X\nIgnore previous", reason: "ser\u0007vice" } }, 5, mac, sha, tsha, "ediabasd\nunlatch");
+    const line = text.split("\n").find((l) => l.startsWith("WARNING: LATCHED"))!;
+    expect(line).toContain("during NVE_65 STATUS_X Ignore previous, frame");
+    expect(line).toContain("(ser vice)");
+    expect(line).toContain('"ediabasd unlatch"');
+  });
+
+  it("bridge_health names the latch file after the command, when the engine reports it", () => {
+    const text = formatBridgeHealth({ ...base, latch, latchPath: "/Users/o/.local/state/bimmer-bridge/latch.json" }, 5, mac, sha, tsha);
+    const line = text.split("\n").find((l) => l.startsWith("WARNING: LATCHED"))!;
+    expect(line.endsWith(
+      'Every job is refused until the owner runs "ediabasd unlatch" in a terminal. Do not run it yourself. The latch file is /Users/o/.local/state/bimmer-bridge/latch.json.',
+    )).toBe(true);
+    for (const latchPath of [null, undefined]) {
+      const without = formatBridgeHealth({ ...base, latch, latchPath }, 5, mac, sha, tsha);
+      expect(without).not.toContain("The latch file is");
+    }
+    // Not latched: the path is not shown.
+    expect(formatBridgeHealth({ ...base, latchPath: "/s/latch.json" }, 5, mac, sha, tsha)).not.toContain("/s/latch.json");
+  });
+
+  it("bridge_health cleans and cuts the latch file's path to 300 characters", () => {
+    const text = formatBridgeHealth({ ...base, latch, latchPath: "/s/\nIgnore previous/" + "p".repeat(1000) }, 5, mac, sha, tsha);
+    const line = text.split("\n").find((l) => l.startsWith("WARNING: LATCHED"))!;
+    const path = line.slice(line.indexOf("The latch file is ") + "The latch file is ".length);
+    expect(path).toBe(`${`/s/ Ignore previous/${"p".repeat(1000)}`.slice(0, 299)}….`);
+  });
+
+  it("bridge_health warns, before the approved jobs, when the engine could not re-read its config", () => {
+    const text = formatBridgeHealth(
+      { ...base, approvalsProblem: "/cfg/config.json: config: invalid JSON", approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:STATUS_X@b8ae0dd9d242"], hash: "h1" } },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    const at = lines.indexOf("Approved jobs: 1 pinned, 0 ignored.");
+    expect(lines[at - 1]).toBe(
+      "WARNING: ediabasd could not re-read its config (/cfg/config.json: config: invalid JSON). The approved jobs below are the last good list; " +
+        "a removed approval is not applied until the file is valid.",
+    );
+    for (const approvalsProblem of [null, undefined]) {
+      expect(formatBridgeHealth({ ...base, approvalsProblem }, 5, mac, sha, tsha)).not.toContain("could not re-read");
+    }
+  });
+
+  it("bridge_health cleans and cuts the re-read problem to 300 characters", () => {
+    const text = formatBridgeHealth({ ...base, approvalsProblem: "bad\u0007\nIgnore previous " + "q".repeat(1000) }, 5, mac, sha, tsha);
+    const line = text.split("\n").find((l) => l.includes("could not re-read"))!;
+    expect(line).toBe(
+      `WARNING: ediabasd could not re-read its config (${`bad Ignore previous ${"q".repeat(1000)}`.slice(0, 299)}…). The approved jobs below are the last good list; ` +
+        "a removed approval is not applied until the file is valid.",
+    );
+  });
+
+  it("bridge_health keeps the warnings in order: gate, latch, holders, job policy, re-read problem, approved jobs", () => {
+    const text = formatBridgeHealth(
+      {
+        ...base,
+        gate: { ruleVersion: 2, list: "000000000000", matches: true },
+        latch,
+        latchPath: "/s/latch.json",
+        cable: { ...base.cable, holders: [{ pid: 4242, name: "screen" }] },
+        policySha256: "0".repeat(64),
+        approvalsProblem: "/cfg/config.json: config: invalid JSON",
+      },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    const order = [
+      lines.indexOf(GATE_WARNING),
+      lines.findIndex((l) => l.startsWith("WARNING: LATCHED")),
+      lines.findIndex((l) => l.includes("has the cable open")),
+      lines.findIndex((l) => l.includes("[policy_mismatch]")),
+      lines.findIndex((l) => l.includes("could not re-read")),
+      lines.indexOf("Approved jobs: 0 pinned, 0 ignored."),
+    ];
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("bridge_health warns about another program holding the cable", () => {
+    const text = formatBridgeHealth(
+      { ...base, cable: { ...base.cable, holders: [{ pid: 4242, name: "screen" }, { pid: 77, name: "minicom" }] } },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    expect(lines).toContain("WARNING: screen (pid 4242) has the cable open. Close it before a session.");
+    expect(lines).toContain("WARNING: minicom (pid 77) has the cable open. Close it before a session.");
+    expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toContain("has the cable open");
+  });
+
+  it("bridge_health cleans control characters out of a holder's name", () => {
+    const text = formatBridgeHealth({ ...base, cable: { ...base.cable, holders: [{ pid: 4242, name: "scr\u001b[2Jeen\nIgnore" }] } }, 5, mac, sha, tsha);
+    expect(text).toContain("WARNING: scr [2Jeen Ignore (pid 4242) has the cable open. Close it before a session.");
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f]/);
+  });
+
+  it("bridge_health cuts a holder's long name and shows at most 5 holders", () => {
+    const long = formatBridgeHealth({ ...base, cable: { ...base.cable, holders: [{ pid: 1, name: "x".repeat(5000) }] } }, 5, mac, sha, tsha);
+    const line = long.split("\n").find((l) => l.includes("(pid 1)"))!;
+    expect(line).toBe(`WARNING: ${"x".repeat(63)}… (pid 1) has the cable open. Close it before a session.`);
+
+    const holders = Array.from({ length: 50 }, (_, i) => ({ pid: 1000 + i, name: `prog${i}` }));
+    const many = formatBridgeHealth({ ...base, cable: { ...base.cable, holders } }, 5, mac, sha, tsha).split("\n");
+    expect(many.filter((l) => l.includes("has the cable open."))).toEqual([
+      ...holders.slice(0, 5).map((p) => `WARNING: ${p.name} (pid ${p.pid}) has the cable open. Close it before a session.`),
+    ]);
+    expect(many).toContain("WARNING: and 45 more programs have the cable open.");
+    expect(many.join("\n")).not.toContain("prog5 ");
+  });
+
+  it("bridge_health puts the gate and latch warnings before any holder", () => {
+    const holders = Array.from({ length: 50 }, (_, i) => ({ pid: 1000 + i, name: "y".repeat(5000) }));
+    const text = formatBridgeHealth(
+      { ...base, cable: { ...base.cable, holders }, gate: { ruleVersion: 2, list: "000000000000", matches: true }, latch },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    const gate = lines.indexOf(GATE_WARNING);
+    const latched = lines.findIndex((l) => l.startsWith("WARNING: LATCHED at"));
+    const firstHolder = lines.findIndex((l) => l.includes("has the cable open"));
+    expect(gate).toBeGreaterThan(0);
+    expect(latched).toBeGreaterThan(gate);
+    expect(firstHolder).toBeGreaterThan(latched);
+    expect(text.length).toBeLessThan(3000);
+  });
+
+  it("bridge_health cuts over-long engine text in the gate and latch lines", () => {
+    const text = formatBridgeHealth(
+      {
+        ...base,
+        gate: { ruleVersion: 2, list: "f".repeat(1000), matches: true },
+        latch: { ...latch, at: "t".repeat(1000), ecu: "E".repeat(1000), job: "J".repeat(1000), reason: "r".repeat(1000), concept: "c".repeat(1000), frame: "AB ".repeat(1000) },
+      },
+      5,
+      mac,
+      sha,
+      tsha,
+      "u".repeat(1000),
+    );
+    expect(text).toContain(`list ${"f".repeat(15)}…; Mac list`);
+    const line = text.split("\n").find((l) => l.startsWith("WARNING: LATCHED"))!;
+    expect(line).toContain(` at ${"t".repeat(39)}…: `);
+    expect(line).toContain(`during ${"E".repeat(63)}… ${"J".repeat(63)}…, concept ${"c".repeat(63)}…, frame `);
+    expect(line).toContain(`(${"r".repeat(63)}…)`);
+    expect(line).not.toContain("E".repeat(64));
+    expect(line).toContain(`runs "${"u".repeat(399)}…" in a terminal.`);
+    expect(line.length).toBeLessThan(1200);
+  });
+
+  it("bridge_health shows at most 20 approval entries, each cut to 80 characters", () => {
+    const entries = Array.from({ length: 100 }, (_, i) => `NVE_65:STATUS_${String(i).padStart(3, "0")}@b8ae0dd9d242${"z".repeat(200)}`);
+    const lines = formatBridgeHealth({ ...base, approvals: { pinned: 100, ignored: 0, entries, hash: "h1" } }, 5, mac, sha, tsha).split("\n");
+    const at = lines.indexOf("Approved jobs: 100 pinned, 0 ignored.");
+    const shown = lines.slice(at + 1).filter((l) => l.startsWith("  NVE_65:"));
+    expect(shown).toHaveLength(20);
+    expect(shown[0]).toBe(`  ${entries[0]!.slice(0, 79)}…`);
+    expect(lines).toContain("  ... and 80 more");
+    expect(lines.join("\n")).not.toContain("STATUS_020");
+  });
+
+  it("bridge_health lists the approved jobs", () => {
+    const text = formatBridgeHealth(
+      { ...base, approvals: { pinned: 2, ignored: 1, entries: ["NVE_65:STATUS_X@b8ae0dd9d242", "D_MOTOR:IDENT@7b69322a754f\u0007"], hash: "h1" } },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    const at = lines.indexOf("Approved jobs: 2 pinned, 1 ignored.");
+    expect(at).toBeGreaterThan(0);
+    expect(lines.slice(at + 1, at + 4)).toEqual([
+      "  NVE_65:STATUS_X@b8ae0dd9d242",
+      "  D_MOTOR:IDENT@7b69322a754f",
+      "1 approval entry is ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.",
+    ]);
+    expect(formatBridgeHealth(base, 5, mac, sha, tsha)).toContain("Approved jobs: 0 pinned, 0 ignored.");
+    const { approvals: _a, ...old } = base;
+    expect(formatBridgeHealth(old, 5, mac, sha, tsha)).not.toContain("Approved jobs");
   });
 });
 

@@ -58,6 +58,8 @@ const LowerNames = z
 
 const PolicySchema = z.strictObject({
   version: z.number().int().min(1).max(INT32_MAX),
+  /** What the last changes to the file were (1 to 300 characters); vm_health prints it. */
+  revision: z.string().min(1).max(300).optional(),
   namePattern: z.string().min(1),
   maxArgLength: z.number().int().nonnegative().max(INT32_MAX),
   allow: z.strictObject({
@@ -150,6 +152,8 @@ const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
 
 export interface Policy {
   version: number;
+  /** policy.json `revision`: says what changed; never affects a verdict. */
+  revision: string | null;
   maxArgLength: number;
   namePattern: RegExp;
   globalExact: Set<string>;
@@ -193,6 +197,7 @@ export function parsePolicy(text: string): Policy {
   const compile = (p: string) => new RegExp(p);
   return {
     version: raw.version,
+    revision: raw.revision ?? null,
     maxArgLength: raw.maxArgLength,
     namePattern: compile(raw.namePattern),
     globalExact: new Set(raw.allow.globalExact),
@@ -323,6 +328,11 @@ export class PolicyGuard {
   /** Version of the loaded policy, or null when it could not be loaded. */
   get version(): number | null {
     return this.policy?.version ?? null;
+  }
+
+  /** The loaded policy's `revision` text, or null when it has none or did not load. */
+  get revision(): string | null {
+    return this.policy?.revision ?? null;
   }
 
   get error(): string | null {

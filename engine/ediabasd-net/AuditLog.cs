@@ -17,8 +17,9 @@ public sealed class AuditLog(string path, string origin = "stdio")
             lock (_lock)
             {
                 var dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.AppendAllText(path, line + "\n");
+                if (!string.IsNullOrEmpty(dir)) OwnerOnly.CreateDirectory(dir);
+                using var f = new FileStream(path, OwnerOnly.Options(FileMode.Append));
+                f.Write(System.Text.Encoding.UTF8.GetBytes(line + "\n"));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

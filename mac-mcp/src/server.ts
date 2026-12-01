@@ -7,13 +7,15 @@ import type { EdiabasBackend } from "./backend.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
-import { BridgeError, configError, errorText, policyMismatch, toBridgeError } from "./errors.js";
-import { BATCH_MAX, readFaults, runBatch, runJobBatch, runVehicleSplit } from "./faults.js";
+import { BridgeError, configError, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
+import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSplit, type History } from "./faults.js";
+import { HistoryStore } from "./historyStore.js";
 import { formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
-import { NativeClient, type NativeHealth, type SpawnFn } from "./nativeClient.js";
-import { formatDescribeJob, formatDescribeList, formatEcus, formatJobRaw, formatJobResult, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
+import { NativeClient, gateMatches, type NativeHealth, type SpawnFn } from "./nativeClient.js";
+import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
 import { CarSession } from "./carSession.js";
+import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { TokenProvider } from "./token.js";
 import type { DiscoverySources } from "./vmAddress.js";
@@ -47,6 +49,7 @@ export const INSTRUCTIONS = [
 export const NATIVE_INSTRUCTIONS = [
   "bimmer-bridge reads BMW diagnostics through its own EDIABAS engine (ediabasd) on this Mac, over the K+DCAN cable to the user's car.",
   "Call bridge_health first and on its own; read its answer before any other tool: it says whether the engine runs and whether the cable is on this Mac and free.",
+  "Any WARNING line in it means no read until the user has dealt with it. [frame_refused] ends the session: the bridge is latched until the user clears it.",
   "ediabas_list_ecus and ediabas_describe find ECU and job names: use them, never guess names.",
   "ediabas_read_faults reads fault memory, ediabas_job runs one allowed read job and ediabas_jobs several, ediabas_vehicle_status reads ignition and voltages; battery/KL30 are cable readings.",
   "Everything is read-only: you cannot clear faults, code or flash anything in the car.",
@@ -87,6 +90,9 @@ type Client = Pick<
   | "listEcus"
   | "describeJobs"
   | "describeJob"
+  | "describeFileJobs"
+  | "describeFileJob"
+  | "describeFileTable"
   | "runJob"
   | "runJobs"
 >;
@@ -109,8 +115,17 @@ export interface ServerParts {
   now?: (() => number) | undefined;
   /** Extra voltage readings for ediabas_vehicle_status (config.local.json); default none. */
   voltageSources?: VoltageSource[] | undefined;
-  /** SHA-256 of this Mac's policy/telegrams.json, compared with the agent's in vm_health; null when unreadable. */
+  /**
+   * SHA-256 of this Mac's policy/telegrams.json, compared with the agent's in vm_health, and on
+   * native with the engine's frame gate before every ediabas_* tool; null when unreadable.
+   */
   telegramsSha256?: string | null | undefined;
+  /** Native: the command that clears the engine's latch, with the server's own ediabasd and config; default "ediabasd unlatch". */
+  unlatchCommand?: string | undefined;
+  /** Held awake while a car session is open; default none. */
+  keepAwake?: KeepAwake | undefined;
+  /** The previous-read store for the history jobs; default none (nothing stored or compared). */
+  history?: HistoryStore | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -135,7 +150,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_describe: "Use filter, or job to describe one job.",
   ediabas_job: "Use results to ask for fewer result fields.",
   ediabas_jobs: "Use results on the items, or ask for fewer items.",
-  ediabas_read_faults: "Ask for fewer ECUs.",
+  ediabas_read_faults: "Ask for fewer ECUs, or without details.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
@@ -162,8 +177,13 @@ export function buildServer(parts: ServerParts): McpServer {
   const voltageSources = parts.voltageSources ?? [];
   const car = new CarSession(parts.now);
   const mac = { version: SERVER_VERSION, startedAt: new Date((parts.now ?? Date.now)()) };
-  const onOk = (ecu: string) => car.record(ecu);
-  const watch = new ApprovalWatch();
+  const onOk = (ecu: string) => {
+    car.record(ecu);
+    // An interface read (TMODE/UTILITY) does not open or extend a session.
+    if (car.isCarEcu(ecu)) parts.keepAwake?.touch();
+  };
+  const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
+  const watch = new ApprovalWatch(native ? "in ediabasd's config on this Mac" : undefined);
 
   const noticeOf = (h: Health): string | null => {
     const a = h.approvals;
@@ -173,7 +193,8 @@ export function buildServer(parts: ServerParts): McpServer {
   /**
    * Called by the ediabas_* handlers before their own request: one /health round trip (it never
    * loads the DLL) that feeds the approvals watch. A /health failure throws, as the tool's own
-   * request would have: the VM is unreachable either way.
+   * request would have: the VM is unreachable either way. On native the engine's frame gate must
+   * also be built from this Mac's policy/telegrams.json, or nothing is sent.
    */
   async function preflight(): Promise<{ notice: string | null }> {
     if (parts.backendError !== undefined) throw configError(parts.backendError);
@@ -183,9 +204,12 @@ export function buildServer(parts: ServerParts): McpServer {
       if (sha && macSha && sha.toLowerCase() !== macSha) throw policyMismatch(sha.toLowerCase(), macSha);
     };
     if (parts.nativeHealth) {
-      // ediabasd reads reviewedJobs once at start, so there is no approvals watch on native.
-      check((await parts.nativeHealth()).policySha256);
-      return { notice: null };
+      const h = await parts.nativeHealth();
+      check(h.policySha256);
+      const macTelegrams = parts.telegramsSha256 ?? null;
+      if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
+      // ediabasd re-reads reviewedJobs for every request, so a change is announced as on the VM.
+      return { notice: watch.observe(h.approvals) };
     }
     if (!client) throw new BridgeError("internal_error", "Internal error: no backend to check before sending.");
     const h = await client.health();
@@ -251,7 +275,7 @@ export function buildServer(parts: ServerParts): McpServer {
         description:
           "Check this Mac server's version and start time and the Windows VM's bimmer-bridge agent: agent version and uptime, Windows version, whether it runs in an " +
           "interactive session, elevation, bind address, which BMW tools (INPA, Tool32, NCS Expert, " +
-          "WinKFP, ...) are running and therefore hold the diagnostic cable, whether the EDIABAS DLL was found and is loaded now, last cable use, " +
+          "WinKFP, ...) are running and therefore hold the diagnostic cable, whether the EDIABAS DLL was found and is loaded now, last cable use (the bridge's own requests only), " +
           "which features the agent has, its job policy version against this Mac's, and its telegram check (whether it has latched shut). " +
           "Call this first in a session, and again when another tool fails. Read-only.",
         annotations: { title: "VM agent health", ...READ_ONLY },
@@ -260,7 +284,7 @@ export function buildServer(parts: ServerParts): McpServer {
         run("vm_health", async (ctx) => {
           const h = await client.health();
           ctx.notice = noticeOf(h);
-          return formatHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null);
+          return formatHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, policy.revision);
         }),
     );
 
@@ -358,10 +382,17 @@ export function buildServer(parts: ServerParts): McpServer {
         description:
           "Check this Mac server's version and start time and the native EDIABAS engine (ediabasd): its version, libkline's, the Ecu folder it reads, " +
           "the cable (absent, free, or locked by another session; and the latency the last session applied, without opening the cable) " +
-          "and its job policy version against this Mac's. Call this first in a session, and again when another tool fails. Read-only.",
+          "and any other program that has it open, the frame gate's list against this Mac's and whether it has latched, " +
+          "its job policy version against this Mac's, and the approved jobs. Call this first in a session, and again when another tool fails. Read-only.",
         annotations: { title: "Native engine health", ...READ_ONLY },
       },
-      async () => run("bridge_health", async () => formatBridgeHealth(await nativeHealth(), policy.version, mac, policy.sha256)),
+      async () =>
+        run("bridge_health", async (ctx) => {
+          const h = await nativeHealth();
+          // As vm_health: a reviewedJobs change is announced at the next call of any tool.
+          ctx.notice = watch.observe(h.approvals);
+          return formatBridgeHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision);
+        }),
     );
   }
 
@@ -392,18 +423,46 @@ export function buildServer(parts: ServerParts): McpServer {
     "ediabas_describe",
     {
       title: "Describe an SGBD's jobs",
-      description:
-        "Without `job`: list an ECU's (SGBD's) jobs with their descriptions and whether each is runnable through the " +
-        "bridge (optionally filtered by name substring). With `job`: that job's description, arguments and results. " +
-        "`filter` is ignored when `job` is given. `namesOnly` lists names without reading descriptions: faster, but " +
-        "nothing is screened, so verdicts go by name only. Use it to find job names and arguments; never guess them. Reads the SGBD " +
-        "file through EDIABAS, so it needs the cable, and can take tens of seconds on a large SGBD " +
-          "(a few minutes with no module answering, when it asks again to finish the descriptions); read-only.",
+      description: native
+        ? "Without `job`: list an ECU's (SGBD's) jobs with their descriptions and whether each is runnable through the " +
+          "bridge (optionally filtered by name substring). With `job`: that job's description, arguments and results. " +
+          "`filter` is ignored when `job` is given. `namesOnly` lists names without reading descriptions: faster, but " +
+          "nothing is screened, so verdicts go by name only. Use it to find job names and arguments; never guess them. Read-only. " +
+          "On the native backend it always reads the SGBD file offline (no cable, nothing sent); fromFile and table are for the VM backend."
+        : "Reads the SGBD's .prg file by default (the agent reads it: no EDIABAS, no cable, no car and nothing sent; works at the desk while a BMW tool is open). " +
+          "Without `job`: list an ECU's (SGBD's) jobs with their descriptions, what each job's code sends, and whether each is runnable through the " +
+          "bridge (optionally filtered by name substring). With `job`: that job's description, arguments, results and what it sends. " +
+          "`filter` is ignored when `job` is given. It also lists the file's tables, and `table` reads one, `filter` matching any cell: " +
+          "fault-location texts (FORTTEXTE), environment conditions with units (FUMWELTMATRIX, FUMWELTTEXTE). " +
+          "`fromFile: false` asks EDIABAS instead: it needs the cable attached to the VM, sends the SGBD's start-up telegrams, " +
+          "and can take tens of seconds on a large SGBD (a few minutes with no module answering, when it asks the agent again to finish the descriptions); " +
+          "use it only at the car with the module answering, or for a group file (.grp), which the file read cannot do. " +
+          "`namesOnly` (only with `fromFile: false`) lists names without reading descriptions: faster, but nothing is screened, so verdicts go by name only. " +
+          "Use it to find job names and arguments; never guess them. Read-only.",
       inputSchema: {
         ecu: Name.describe("SGBD or group name, e.g. from ediabas_list_ecus."),
         job: Name.optional().describe("One job to describe."),
         filter: Filter.optional().describe("Case-insensitive substring of job names (job list only)."),
-        namesOnly: z.boolean().optional().describe("Job list only: names without descriptions (faster; not screened)."),
+        // On native the engine reads the file offline whatever fromFile says, and has no tables.
+        namesOnly: z
+          .boolean()
+          .optional()
+          .describe(
+            native
+              ? "Job list only: names without descriptions (faster; not screened)."
+              : "Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise.",
+          ),
+        fromFile: z
+          .boolean()
+          .optional()
+          .describe(
+            native
+              ? "Ignored on the native backend: the engine always reads the SGBD file offline."
+              : "Default true: read the SGBD file; false asks EDIABAS (needs the cable; sends the SGBD's start-up telegrams).",
+          ),
+        table: Name.optional().describe(
+          native ? "Not available on the native backend (VM backend only)." : "One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell).",
+        ),
       },
       annotations: { title: "Describe an SGBD's jobs", ...READ_ONLY },
     },
@@ -412,10 +471,30 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_describe",
         async (ctx) => {
           policy.checkShape(a.ecu, a.job);
+          if (native && a.table !== undefined) {
+            throw new BridgeError("invalid_arguments", "`table` reads the SGBD file through the VM agent; it needs the VM backend. Nothing was asked of the engine.");
+          }
+          if (a.table !== undefined && (a.fromFile === false || a.job !== undefined)) {
+            throw new BridgeError("invalid_arguments", "`table` reads the SGBD file: it needs fromFile (the default) and no `job`. Nothing was sent to the VM.");
+          }
           ctx.notice = (await preflight()).notice;
+          // On native, ediabasd reads the SGBD file offline whatever fromFile says: the describe below.
+          if (!native && a.fromFile !== false) {
+            if (!client) throw new BridgeError("internal_error", "Internal error: no VM agent to read the SGBD file.");
+            if (a.table !== undefined) return formatFileTable(await client.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter);
+            if (a.job !== undefined) {
+              const d = await client.describeFileJob({ ecu: a.ecu, job: a.job });
+              return formatDescribeFileJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
+            }
+            const d = await client.describeFileJobs({ ecu: a.ecu, filter: a.filter });
+            const text = formatDescribeFileList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
+            if (a.namesOnly !== true) return text;
+            const [head, ...rest] = text.split("\n");
+            return [head, "(namesOnly applies only with fromFile: false)", ...rest].join("\n");
+          }
           if (a.job !== undefined) {
             const d = await ediabas.describeJob({ ecu: a.ecu, job: a.job });
-            return formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
+            return formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }), { native });
           }
           const namesOnly = a.namesOnly === true;
           const ask = () => ediabas.describeJobs({ ecu: a.ecu, filter: a.filter, comments: namesOnly ? false : undefined });
@@ -433,7 +512,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const [head, ...rest] = text.split("\n");
           return [head, "(names only: not screened, verdicts by name)", ...rest].join("\n");
         },
-        { ecu: a.ecu, job: a.job ?? "(job list)" },
+        { ecu: a.ecu, job: a.table !== undefined ? `(table ${a.table})` : (a.job ?? "(job list)") },
       ),
   );
 
@@ -501,7 +580,7 @@ export function buildServer(parts: ServerParts): McpServer {
           ctx.notice = (await preflight()).notice;
           const r = await ediabas.runJob({ ...req, timeoutSeconds: a.timeoutSeconds });
           onOk(a.ecu);
-          return a.raw ? formatJobRaw(r) : formatJobResult(r);
+          return historyView(history, a.ecu, a.results, r, a.raw).text;
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -540,7 +619,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client: ediabas, policy, onOk, beforeSend }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          return (await runJobBatch({ client: ediabas, policy, onOk, beforeSend, history }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -553,10 +632,12 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "Read the fault memory (FS_LESEN) of 1-20 ECUs, plus the info memory (IS_LESEN) with includeInfoMemory, and show " +
         "one fault table per ECU: code, text, present or stored, frequency, logged conditions, mileage in miles and km. " +
-        "An error for one ECU is shown in its place. Read-only: it cannot clear faults.",
+        "An error for one ECU is shown in its place. With details, it also runs FS_LESEN_DETAIL for each fault found, and IS_LESEN_DETAIL for each info code with includeInfoMemory " +
+        "(up to 20 in all, faults first, one extra request), and shows each under its row. Read-only: it cannot clear faults.",
       inputSchema: {
         ecus: z.array(Name).min(1).max(MAX_FAULT_ECUS).describe("ECU (SGBD or group) names, 1-20."),
         includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
+        details: z.boolean().optional().describe("Run FS_LESEN_DETAIL for each fault found, and IS_LESEN_DETAIL for each info code with includeInfoMemory (up to 20 in all, one extra request; more reads from the car) and show it under its row."),
       },
       annotations: { title: "Read fault memory", ...READ_ONLY },
     },
@@ -567,7 +648,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
-          return readFaults({ client: ediabas, policy, onOk, beforeSend }, a.ecus, includeInfo);
+          return readFaults({ client: ediabas, policy, onOk, beforeSend }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
       );
@@ -591,6 +672,13 @@ export interface AppDeps extends DiscoverySources {
   now?: () => number;
   /** For tests: how the native backend starts ediabasd. */
   spawnEdiabasd?: SpawnFn;
+  /** Keeps the Mac awake during a car session; default none. */
+  keepAwake?: KeepAwake;
+}
+
+/** A word as a POSIX shell reads it back: as it is when it is safe, else in single quotes. */
+export function shellQuote(word: string): string {
+  return /^[A-Za-z0-9_./@%+=:,-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
 }
 
 /** Wires config + system access into a ready server. */
@@ -610,7 +698,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   for (const e of voltageSourceErrors(config.voltageSources, policy)) log(`config error: ${e} ediabas_vehicle_status refuses until it is fixed.`);
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  const common = { policy, audit, redact: (t: string) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256 };
+  const common = { policy, audit, redact: (t: string) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) };
 
   if (config.backend === "native" && config.backendError === undefined) {
     const engine = new NativeClient({
@@ -621,7 +709,24 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       log,
     });
     log(`backend: native (ediabasd at ${config.ediabasdPath})`);
-    return buildServer({ ...common, ediabas: engine, nativeHealth: () => engine.health() });
+    // The same binary and config as the child, or unlatch would clear another state directory's latch.
+    const unlatchCommand = config.ediabasdConfig
+      ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
+      : `${shellQuote(config.ediabasdPath)} unlatch`;
+    const mcp = buildServer({ ...common, ediabas: engine, nativeHealth: () => engine.health(), unlatchCommand });
+    // The child would otherwise outlive the server and hold the cable until its own timeout. A
+    // refusal is written to its latch file when the gate refuses, so the file survives the kill;
+    // if that write failed, the latch lived only in the killed process.
+    const before = mcp.server.onclose;
+    mcp.server.onclose = () => {
+      // A throwing earlier callback must not leave the engine running.
+      try {
+        before?.();
+      } finally {
+        engine.close();
+      }
+    };
+    return mcp;
   }
 
   const client = new AgentClient({

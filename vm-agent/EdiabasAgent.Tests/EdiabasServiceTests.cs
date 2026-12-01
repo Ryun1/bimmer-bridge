@@ -261,6 +261,31 @@ public class EdiabasServiceTests
         Assert.Equal(403, r.Failure.Status);
     }
 
+    [Fact]
+    public void AFrameRefusal_FromTheScreensOwnRead_FailsTheWholeRequest()
+    {
+        // A group resolved at the car for the description read can send a frame the gate refuses.
+        _api.On("NVE_65 _JOBCOMMENTS STATUS_X", FakeJob.Error(NativeErrorCodes.GateRefused, "IFH-0003 (libkline: gate_refused)"));
+        _api.On("NVE_65 IDENT", FakeJob.Ok());
+        var r = Service().RunJobs([new("NVE_65", "STATUS_X"), new("NVE_65", "IDENT")], null, _audit, default);
+
+        Assert.False(r.Ok);
+        Assert.Equal(ApiErrors.FrameRefused, r.Failure!.Error.Code);
+        Assert.Equal(403, r.Failure.Status);
+        Assert.Equal(["Job NVE_65 _JOBCOMMENTS [STATUS_X] []"], _api.JobCalls);
+        Assert.Equal(ApiErrors.FrameRefused, Assert.Single(_audit.Items).ErrorCode);
+    }
+
+    [Fact]
+    public void AFrameRefusal_FromTheScreensOwnRead_FailsASingleJob()
+    {
+        _api.On("NVE_65 _JOBCOMMENTS STATUS_X", FakeJob.Error(NativeErrorCodes.GateRefused, "x"));
+        var r = Service().RunJob(new JobRequest("NVE_65", "STATUS_X"), null, _audit, default);
+
+        Assert.Equal(ApiErrors.FrameRefused, r.Failure!.Error.Code);
+        Assert.Single(_api.JobCalls);
+    }
+
     // ---- description screen ----
 
     [Fact]

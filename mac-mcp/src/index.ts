@@ -22,11 +22,18 @@ async function main(): Promise<void> {
   await server.connect(transport);
   stderrLog("started (stdio)");
 
+  // Once only: a host may close stdin and send a signal too.
+  let closing = false;
   const shutdown = () => {
+    if (closing) return;
+    closing = true;
     void server.close().finally(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  // A host that just closes the server's stdin sends no signal; the engine must still be stopped.
+  process.stdin.on("end", shutdown);
+  process.stdin.on("close", shutdown);
 }
 
 main().catch((e: unknown) => {

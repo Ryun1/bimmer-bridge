@@ -1,0 +1,49 @@
+# bimmer-bridge changelog (short)
+
+For "what changed" questions in a session without the repo. One to four lines per version; the
+full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
+`vm_health` shows which version the Mac server and the agent run.
+
+- **0.11.0** (from the drain-test read, 2026-11-30; deploy Mac server and agent together: policy
+  version 6 changes both the version and the file's hash; 0.10.0's gate DLL desk install comes
+  first if it is not done). `ediabas_read_faults` `details` also covers info codes
+  (`IS_LESEN_DETAIL`, same cap of 20) and prints every environment set; `KGM_60` and `N62_TUE`
+  mileage says "8 km steps". `KGM_60` history blocks 1 to 3 print as tables with rows marked `*`
+  that are new since the last car session; the battery view counts new sleep cycles and shows
+  `PM_INFO_2` beside the previous read. `IFH-0009` says the module may be unpowered. The Mac holds
+  `caffeinate -i` during a car session. `CAS` `STATUS_FBD_DATEN` and `STATUS_HS_DATEN` are refused
+  (key secrets); `vm_health` prints the policy's revision line.
+- **0.10.0** (deploy the gate DLL first, then agent and Mac server; policy stays version 5, the
+  telegram list's hash changes). Telegram rule version 2: KWP2000 BMW (`010C`) refused, padded
+  ambiguous frames refused, `NVE_65` `STATUS_PAIRING` (`31 FA`) off the list. The gate refuses
+  functions 30, 31, 34, 43, 46, 47, 51 and reports its mode and list; `requireGate` needs it
+  enforcing with the agent's list (`gate_not_enforcing` latches). `vm_health` warns when the
+  bridge is ungated, not enforcing, on another gate build, or `sshd` runs in the VM.
+- **0.9.1** (from the 0.9.0 test at the car, 2026-11-29; deploy Mac server and agent together,
+  the policy hash changed; policy stays version 5). `E60` `IDENT_FUNKTIONAL` and
+  `FS_LESEN_FUNKTIONAL` are refused (`ecu_restricted`): they latched the agent; read each module.
+  Fault details say "logged at (module odometer)"; byte results print as hex; `ediabas_describe`
+  names `$30` parameter 01. The latch message names the task restart; `vm_health` says "Last
+  cable use (bridge agent only)"; the battery view labels `PM_INFO_1`'s fifth field as not a
+  registration.
+- **0.9.0** `ediabas_describe` reads the `.prg` by default (`fromFile: false` asks EDIABAS) and
+  shows what each job's code sends (`!` for write, control, define, session).
+  `ediabas_read_faults` `details: true` runs `FS_LESEN_DETAIL` per fault (decimal `F_CODE`).
+  Battery view for the DME's `PM_INFO_1/2` and `STATUS_IBS_MESSWERTE`. All confirmed at the car
+  2026-11-29.
+- **0.8.0** `ediabas_describe` `fromFile: true`: the agent reads the `.prg` itself, nothing sent,
+  works while a BMW tool holds the cable; lists and reads the file's tables. New errors
+  `sgbd_unreadable`, `table_not_found`.
+- **0.7.1** Job policy version 5: `STATUS_` jobs that send writes or start routines are refused
+  (`deny.ecuJob`). The agent checks every telegram in `IFH.trc` after each request and latches on
+  anything not allowed (needs `IfhTrace = 3`). Optional telegram gate `XGate32.dll` refuses a
+  disallowed telegram before it is sent.
+- **0.7.0** Trip counts shown as counts; vehicle-status battery and KL30 labelled as cable
+  readings; "not supported" answers explained; whole-car views for `IDENT_FUNKTIONAL` and
+  `FS_LESEN_FUNKTIONAL`.
+- **0.6.2** A job gets 10 s to stop after a break before EDIABAS counts as stuck; an unreadable
+  pinned description is the EDIABAS error, not `job_needs_review`.
+- **0.6.1** `ediabas_error` advice by EDIABAS code; vehicle status says battery and KL30 come
+  from the cable.
+- **0.6.0** Renamed from ediabas-bridge to bimmer-bridge (tools `mcp__bimmer-bridge__*`, skill
+  `bimmer-bridge`); the VM side keeps the old names (`ediabas-bridge agent` task). MIT licence.

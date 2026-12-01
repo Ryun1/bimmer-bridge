@@ -20,8 +20,10 @@ import {
   type JobsResponse,
 } from "./agentClient.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
-import { engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
+import { ediabasBusy, engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
 
+// gate, latch, approvals and cable.holders are absent from an engine before them: a missing
+// gate is a mismatch (gateMatches), the others say nothing.
 export const NativeHealthSchema = z.object({
   engine: z.string(),
   version: z.string(),
@@ -31,11 +33,51 @@ export const NativeHealthSchema = z.object({
     state: z.string(),
     port: z.string().nullable().optional(),
     latency: z.string().nullable().optional(),
+    /** The current user's other processes that have the cable open. */
+    holders: z.array(z.object({ pid: z.number().int(), name: z.string() })).optional(),
   }),
   policyVersion: z.number().int().nullable().optional(),
   policySha256: z.string().nullable().optional(),
+  /** libkline's frame gate: its rule version, the first 12 hex digits of its built-in telegrams.json, and whether both are its own. */
+  gate: z.object({ ruleVersion: z.number().int().nullable(), list: z.string().nullable(), matches: z.boolean() }).optional(),
+  /** What the frame gate refused, once it has latched; null when it has not. */
+  latch: z
+    .object({
+      at: z.string(),
+      ecu: z.string().nullable().optional(),
+      job: z.string().nullable().optional(),
+      what: z.string(),
+      reason: z.string(),
+      concept: z.string().nullable().optional(),
+      frame: z.string().nullable().optional(),
+      frameLength: z.number().int().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  /** reviewedJobs in ediabasd's config, as the engine read it for this answer. */
+  approvals: z.object({ pinned: z.number().int(), ignored: z.number().int(), entries: z.array(z.string()), hash: z.string() }).optional(),
+  /** Why the engine could not re-read its config (approvals is then the last good list); null when the last re-read was good. */
+  approvalsProblem: z.string().nullable().optional(),
+  /** The latch file the engine reads and writes; null for a latch kept in memory. */
+  latchPath: z.string().nullable().optional(),
 });
 export type NativeHealth = z.infer<typeof NativeHealthSchema>;
+
+/**
+ * Whether the engine's frame gate is built from this Mac's policy/telegrams.json: its list is the
+ * first 12 hex digits of the Mac's SHA-256 and its own check holds. Fails closed: a gate not
+ * reported, a list not reported, or a Mac that could not read its own file is a mismatch.
+ */
+export function gateMatches(gate: NativeHealth["gate"], macTelegramsSha256: string | null | undefined): boolean {
+  if (!gate || !gate.matches || !gate.list || !macTelegramsSha256) return false;
+  return gate.list.toLowerCase() === macTelegramsSha256.slice(0, 12).toLowerCase();
+}
+
+/**
+ * The variables the child inherits from this process, when set. Nothing else is passed on, so a
+ * DYLD_INSERT_LIBRARIES, LD_PRELOAD, KLINE_LIB or EDIABAS_AGENT_TOKEN here never reaches the engine.
+ */
+export const CHILD_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "DOTNET_ROOT"] as const;
 
 export type SpawnFn = (command: string, args: string[], options: SpawnOptions & { env: NodeJS.ProcessEnv }) => ChildProcess;
 
@@ -44,12 +86,14 @@ export interface NativeClientOptions {
   binary: string;
   /** Passed as `--config`; absent means ediabasd's own XDG default. */
   configPath?: string | undefined;
-  /** Added to this process's environment for the child (DOTNET_ROOT, for one). */
+  /** Added to the child's environment after CHILD_ENV_KEYS (DOTNET_ROOT, for one). */
   env?: Record<string, string> | undefined;
   /** For tests. */
   spawn?: SpawnFn | undefined;
   /** How long one request may take before the child is killed; default 75 s, as the VM client's. */
   requestTimeoutMs?: number | undefined;
+  /** How long a request may wait for the ones before it before it is ediabas_busy; default 120 s, as the VM client's. */
+  queueWaitMs?: number | undefined;
   log: (m: string) => void;
 }
 
@@ -77,6 +121,7 @@ export class NativeClient implements EdiabasBackend {
   private readonly opts: NativeClientOptions;
   private readonly spawnFn: SpawnFn;
   private readonly requestTimeoutMs: number;
+  private readonly queueWaitMs: number;
   private child: Child | null = null;
   private nextId = 1;
   /** Settles when the last queued request has finished. */
@@ -86,6 +131,7 @@ export class NativeClient implements EdiabasBackend {
     this.opts = opts;
     this.spawnFn = opts.spawn ?? ((c, a, o) => nodeSpawn(c, a, o));
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 75_000;
+    this.queueWaitMs = opts.queueWaitMs ?? 120_000;
   }
 
   health(): Promise<NativeHealth> {
@@ -120,12 +166,32 @@ export class NativeClient implements EdiabasBackend {
     if (c) c.proc.kill("SIGKILL");
   }
 
-  /** FIFO: each request waits for every request queued before it. */
-  private request<T>(method: string, params: unknown, schema: z.ZodType<T>, runsJob: boolean): Promise<T> {
+  /**
+   * FIFO: each request waits for every request queued before it. One that waits longer than the
+   * limit is answered `ediabas_busy` and never sent, and the next still waits for the ones before
+   * it. The request timeout starts in send, so time spent waiting here does not count against it.
+   */
+  private async request<T>(method: string, params: unknown, schema: z.ZodType<T>, runsJob: boolean): Promise<T> {
     const before = this.tail;
     let release!: () => void;
-    this.tail = new Promise<void>((r) => (release = r));
-    return before.then(() => this.send(method, params, schema, runsJob)).finally(release);
+    const mine = new Promise<void>((r) => (release = r));
+    this.tail = before.then(() => mine);
+    let timer: NodeJS.Timeout | undefined;
+    const turn = await Promise.race([
+      before.then(() => true),
+      new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), this.queueWaitMs))),
+    ]);
+    clearTimeout(timer);
+    if (!turn) {
+      release();
+      this.opts.log(`ediabasd ${method} waited too long behind another request and was not sent`);
+      throw ediabasBusy();
+    }
+    try {
+      return await this.send(method, params, schema, runsJob);
+    } finally {
+      release();
+    }
   }
 
   private async send<T>(method: string, params: unknown, schema: z.ZodType<T>, runsJob: boolean): Promise<T> {
@@ -169,7 +235,7 @@ export class NativeClient implements EdiabasBackend {
     const args = ["serve", ...(this.opts.configPath ? ["--config", this.opts.configPath] : [])];
     let proc: ChildProcess;
     try {
-      proc = this.spawnFn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...this.opts.env } });
+      proc = this.spawnFn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: childEnv(this.opts.env) });
     } catch (e) {
       return Promise.reject(engineUnavailable(binary, e instanceof Error ? e.message : String(e)));
     }
@@ -220,6 +286,16 @@ export class NativeClient implements EdiabasBackend {
     if (this.child === child) this.child = null;
     child.proc.kill("SIGKILL");
   }
+}
+
+/** CHILD_ENV_KEYS from this process's environment as it is now, those that are set, then `extra`. */
+function childEnv(extra: Record<string, string> | undefined): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const k of CHILD_ENV_KEYS) {
+    const v = process.env[k];
+    if (v !== undefined) env[k] = v;
+  }
+  return { ...env, ...extra };
 }
 
 /** The object without its undefined members, so they are not sent as nulls or at all. */

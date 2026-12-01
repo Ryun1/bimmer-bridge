@@ -1,6 +1,122 @@
-# What changed in 0.3.0 to 0.7.1
+# What changed in 0.3.0 to 0.11.0
 
 > Historical record: the release notes of earlier versions, moved from the README. For the current state, see the [README's Status](../../README.md#status).
+
+## What changed in 0.11.0
+
+Follow-ups from the drain-test read of 2026-11-30 (the day-1 read on the E61). **Deploy the Mac
+server and the agent together** (policy version 6 changes both the version and the file's hash):
+the Update line, then restart Claude ([install.md "Updating"](../install.md#updating)). If
+0.10.0's gate DLL has not been installed at the desk yet, that comes first: 0.11.0 needs it, as
+0.10.0 did. The telegram rule and the gate are unchanged.
+
+- **Wake-up view for `KGM_60` history blocks 1 to 3.** One table per block (block 3: a row per
+  record with the module names, diag id, CAN id, km on the dash scale and the cluster's relative
+  time, then a count per module; block 1 names its address from block 3 when both are in the
+  call), and rows marked `*` that were not in the read from the last earlier car session.
+- **The Mac keeps the last car read of the history jobs** (`KGM_60` blocks 1 to 3, `N62_TUE`
+  `PM_INFO_1`/`PM_INFO_2`) in `last-reads.json` (`EDIABAS_HISTORY_FILE`). "New" compares with a
+  read from an earlier car session; a trimmed (`results`) read is not compared.
+- **Battery view:** the sleep cycles that are new since the last car session (a count needs 8
+  overlapping cycles), and `PM_INFO_2` beside the previous read's "now" values.
+- **`ediabas_read_faults` details:** every environment set of a detail prints ("set i of n"),
+  `details: true` with info memory also reads `IS_LESEN_DETAIL` for each info code (same cap of
+  20), `KGM_60` and `N62_TUE` mileage says "8 km steps", and a fault text the SGBD does not have
+  prints `(no text in <SGBD>.prg)`.
+- **`IFH-0009`** says the module may be unpowered (fuse pulled or supply fault).
+- **The Mac holds `caffeinate -i` while a car session is open**, so idle sleep does not cut the
+  session. It cannot stop lid-close sleep.
+- **Policy version 6:** `CAS` `STATUS_FBD_DATEN` and `STATUS_HS_DATEN` are refused (they return
+  key secrets); `vm_health` prints the policy's `revision` line.
+- New skill playbook `remote-locking.md`; the battery-drain playbook has the two-call routine.
+- The 0.10.0 notes are [below](#what-changed-in-0100).
+
+## What changed in 0.10.0
+
+Hardens the "never writes to the car" guarantee. **Deploy the gate, the agent and the Mac server
+together**, the gate first: copy the new `XGate32.dll` in while EDIABAS is not loaded, then the
+Update line, then restart Claude ([install.md "Updating"](../install.md#updating)). The job
+policy stays at version 5; the telegram list's hash changes.
+
+- **Telegram rule version 2.** KWP2000 BMW (concept `010C`) is refused; a frame that the other
+  framing reads as something refused is refused even when padded; `57` / `31 FA` (`NVE_65`
+  `STATUS_PAIRING`) is off the allow-list.
+- **`XGate32.dll`:** function 27 is forwarded only for `010F`, `010D` and `0110`; 30, 31, 34,
+  43, 46, 47 and 51 are refused. `CHECK` and `LOAD` lines report the mode, rule version and
+  the list's hash ([gate/README.md](../../gate/README.md#the-log)). A new agent needs this DLL
+  installed first.
+- **Agent:** `requireGate` needs `XGate.ini` at enforce (else refused before EDIABAS opens) and a
+  loaded gate that reports enforce with the agent's own list (else `gate_not_enforcing`, which
+  latches). A config key given twice, in any case, is an error. `/health` has `ediabas.gate`
+  and `remoteShells` ([api.md](../api.md#get-health-additions)).
+- **`vm_health` warns** when EDIABAS is opened without the gate, `requireGate` is off, the
+  telegram check only reports, `XGate.ini` says `Mode=log`, the loaded `XGate32.dll` is another
+  build, or `sshd` runs in the VM. The checklist stops `sshd` for a session at the car
+  ([docs/at-the-car.md](../at-the-car.md#before-going-to-the-car)).
+- The 0.9.1 notes are [below](#what-changed-in-091).
+
+## What changed in 0.9.1
+
+Follow-ups from the 0.9.0 test at the car (2026-11-29). **Deploy the Mac server and the agent
+together** (`./release.sh`, the Update line, restart Claude): the policy's hash changed. The
+policy stays at version 5; the telegram rule and the gate are unchanged.
+
+- **`IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` are refused** (`ecu_restricted`) on every
+  chassis SGBD. After the functional request, EDIABAS sends an empty telegram to collect the next
+  reply; the gate refuses it as `malformed` and the agent latches. Claude reads each module instead.
+- **`ediabas_describe` names `$30` parameter 01** ("report current state", as `NVE_65`
+  `STATUS_BORDNETZSPANNUNG` sends). The job is still flagged `!`: the flag is about the service.
+- **Text results that hold bytes print as hex** (`(not text; hex, up to the first 00 byte) …`), such as CAS `C_FA_LESEN`
+  `FAHRZEUGAUFTRAG`.
+- **Fault details say `logged at (module odometer)`**: each module stamps its own mileage, and on
+  the E61 the DME and PGS read about 4,800 mi above the dash.
+- **Battery view: `FUENFTLETZTER` is no longer shown as a registration.** The DME keeps four; the
+  fifth field counted up between reads and went to 0 at a registration (2026-11-29).
+- **Latch messages name the task restart first** (`Stop-ScheduledTask` /
+  `Start-ScheduledTask "ediabas-bridge agent"` as administrator), then restarting Windows.
+- **`vm_health` says `Last cable use (bridge agent only; BMW tools are not counted)`**: Tool32,
+  NCS Expert and INPA bypass the agent.
+- Confirmed at the car: `details: true` with the decimal `F_CODE` on six modules, and the battery
+  view. The 0.9.0 notes are [below](#what-changed-in-090).
+
+## What changed in 0.9.0
+
+Four read-only follow-ups to 0.8.0. **Deploy the Mac server and the agent together**
+(`./release.sh`, the Update line, restart Claude): a 0.8.0 agent refuses the Mac's new `code`
+query parameter with `bad_request`, so a 0.9.0 Mac server cannot describe from the file until the
+agent is 0.9.0. The job policy, the telegram rule and the latch are unchanged.
+
+- **`ediabas_describe` shows what each job's code sends.** The agent's `/ediabas/describe-file`
+  returns each job's code (`code=true`), and the Mac lists the services it sends and their kind
+  (read, write, control, define, session, other). Write, control, define and session services
+  get a `!` flag, whatever the verdict says. It is read from the job's code, decides nothing,
+  and a clean result is not a proof.
+- **`ediabas_describe` reads the `.prg` file by default.** `fromFile: false` asks EDIABAS (at the
+  car). A group file gets `sgbd_unreadable`, which says so. `namesOnly` applies only with
+  `fromFile: false`.
+- **`ediabas_read_faults` with `details: true`** runs `FS_LESEN_DETAIL` for each fault code (up
+  to 20 per call; the rest are named as not detailed) and shows the conditions under each fault.
+  It sends `F_CODE` as the decimal of `F_ORT_NR`, which is not yet confirmed at the car.
+- **Battery view** for the N62 DME's `STATUS_SYSTEMCHECK_PM_INFO_1`, `STATUS_SYSTEMCHECK_PM_INFO_2`
+  and `STATUS_IBS_MESSWERTE`: battery, registrations, mileage history, charge balance, charge
+  and temperature bands, closed-circuit current, sensors and error counters. It is built from the
+  SGBD's declared result names and has not yet been run at the car. `raw: true` is unchanged.
+
+## What changed in 0.8.0
+
+Describing an SGBD without EDIABAS, after `ediabas_describe` `N62_TUE` latched the agent at the
+desk (2026-11-29). **Deploy the Mac server and the agent together** (`./release.sh`, the Update
+line, restart Claude). The policy and the telegram rule are unchanged.
+
+- **`ediabas_describe` with `fromFile: true`** (`GET /ediabas/describe-file`) has the agent read
+  the `.prg` itself. It does not load EDIABAS, send anything or need the cable or the car, and
+  gives the same verdicts (every description, argument, result and approval hash in the
+  recorded describe fixtures matched). It works while a BMW tool holds the cable. The latch and
+  the policy still apply. It also lists the file's tables, and `table` reads one (fault texts,
+  environment conditions with units). It cannot read a group file (`sgbd_unreadable`). New
+  errors: `sgbd_unreadable`, `table_not_found`.
+- [docs/sgbd/N62_TUE.md](../sgbd/N62_TUE.md): the DME's battery and power-management jobs and
+  fault `2DED`'s environment conditions, read from the file.
 
 ## What changed in 0.7.1
 

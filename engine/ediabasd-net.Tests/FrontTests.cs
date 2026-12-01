@@ -12,7 +12,7 @@ public sealed class FrontTests : IDisposable
 
     public FrontTests()
     {
-        _host = new EdiabasdHost(HostTests.Config(_state), () =>
+        _host = TestHost.Create(HostTests.Config(_state), () =>
         {
             _cables++;
             throw new InvalidOperationException("no live cable in these tests");
@@ -157,5 +157,266 @@ public sealed class FrontTests : IDisposable
         var lines = File.ReadAllLines(Path.Combine(_state, "audit.log"));
         Assert.Equal(2, lines.Length);
         Assert.Contains("job_not_allowed", lines[1]);
+    }
+
+    // ---- the refusal latch ----
+
+    [Fact]
+    public void TheHostsLatch_IsTheFileInTheStateDirectory()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        Assert.True(File.Exists(Path.Combine(_state, "latch.json")));
+        Assert.Equal(Path.Combine(_state, "latch.json"), _host.Config.LatchPath);
+    }
+
+    [Fact]
+    public void Job_WhenLatched_IsFrameRefused_WithLatchedDetails_AndCreatesNoCable()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        var r = Call("job", "{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\"}");
+        Assert.False(r.Ok);
+        Assert.Equal(ApiErrors.FrameRefused, r.Error!.Code);
+        Assert.Equal(403, ApiErrors.Status(r.Error.Code));
+        Assert.Equal(
+            "The bridge stopped using the cable at 2026-11-30T21:05:09Z: the frame gate refused a send (service) during NVE_65 FS_LESEN. " +
+            "Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+            r.Error.Message);
+        Assert.Equal(new FrameRefusalDetails("send", "service", "010F", "83 12 F1 14 FF FF 98", Latched: true), r.Error.Details);
+        var json = JsonSerializer.Serialize(new ErrorBody(r.Error), ApiJson.Options);
+        Assert.Contains("\"details\":{\"what\":\"send\",\"reason\":\"service\",\"concept\":\"010F\",\"frame\":\"83 12 F1 14 FF FF 98\",\"latched\":true}", json);
+        Assert.Equal(0, _cables);
+    }
+
+    [Fact]
+    public void Job_WhenLatched_IsRefusedBeforeTheBodyIsRead()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        Assert.Equal(ApiErrors.FrameRefused, Call("job", "{\"nonsense\":1}").Error!.Code);
+    }
+
+    [Fact]
+    public void Jobs_WhenLatched_IsFrameRefused()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        var r = Call("jobs", "{\"items\":[{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\"}]}");
+        Assert.False(r.Ok);
+        Assert.Equal(ApiErrors.FrameRefused, r.Error!.Code);
+        Assert.True(Assert.IsType<FrameRefusalDetails>(r.Error.Details).Latched);
+        Assert.Equal(0, _cables);
+    }
+
+    [Fact]
+    public void Job_AfterUnlatch_IsJudgedAsBefore()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        Assert.True(_host.Latch.Clear());
+        var r = Call("job", "{\"ecu\":\"cmd_test2\",\"job\":\"TEST_IFACE_FLAGS\"}");
+        Assert.Equal(ApiErrors.JobNotAllowed, r.Error!.Code);
+    }
+
+    [Fact]
+    public void Describe_AndEcus_WhenLatched_StillAnswer()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        Assert.True(Call("describe", "{\"ecu\":\"cmd_test2\"}").Ok);
+        Assert.True(Call("describe", "{\"ecu\":\"cmd_test2\",\"job\":\"TEST_IFACE_FLAGS\"}").Ok);
+        Assert.True(Call("ecus", "{\"filter\":\"cmd_test\"}").Ok);
+        Assert.True(Call("health").Ok);
+    }
+
+    [Fact]
+    public void Health_ShowsTheLatch()
+    {
+        Assert.Null(Assert.IsType<NativeHealth>(Call("health").Result).Latch);
+        _host.Latch.Set(RefusalLatchTests.Info());
+        var r = Call("health");
+        var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.Equal("service", health.Latch!.Reason);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        var latch = doc.RootElement.GetProperty("latch");
+        Assert.Equal("2026-11-30T21:05:09Z", latch.GetProperty("at").GetString());
+        Assert.Equal(7, latch.GetProperty("frameLength").GetInt32());
+    }
+
+    // ---- libkline's gate and who has the cable open ----
+
+    [Fact]
+    public void Job_WithAGateProblem_IsTelegramCheckUnavailable_AndCreatesNoCable()
+    {
+        var cables = 0;
+        using var host = new EdiabasdHost(HostTests.Config(_state), () =>
+        {
+            cables++;
+            throw new InvalidOperationException("no live cable in these tests");
+        }, gateIdentity: () => (1, TelegramRule.Embedded.Sha256![..12]), cableHolders: TestHost.NoHolders);
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit.log")));
+        var expected = $"The engine's frame gate is not this engine's own ({host.GateProblem}), so nothing is sent. Rebuild ediabasd from one checkout.";
+
+        foreach (var (method, body) in new[]
+        {
+            ("job", "{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\"}"),
+            ("jobs", "{\"items\":[{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\"}]}"),
+            ("job", "{\"nonsense\":1}"),
+        })
+        {
+            var r = front.Handle(method, JsonDocument.Parse(body).RootElement);
+            Assert.False(r.Ok);
+            Assert.Equal(ApiErrors.TelegramCheckUnavailable, r.Error!.Code);
+            Assert.Equal(expected, r.Error.Message);
+            Assert.Contains("rule v1", r.Error.Message);
+            Assert.Equal(new ReasonDetails("gate_mismatch"), r.Error.Details);
+        }
+
+        Assert.Equal(0, cables);
+        Assert.True(front.Handle("describe", JsonDocument.Parse("{\"ecu\":\"cmd_test2\"}").RootElement).Ok);
+        var health = Assert.IsType<NativeHealth>(front.Handle("health", null).Result);
+        Assert.False(health.Gate.Matches);
+        Assert.Equal(1, health.Gate.RuleVersion);
+    }
+
+    [Fact]
+    public void Job_WhenLatched_AndWithAGateProblem_IsFrameRefused()
+    {
+        using var host = new EdiabasdHost(HostTests.Config(_state), () => throw new InvalidOperationException("no cable"),
+            gateIdentity: () => (1, "000000000000"), cableHolders: TestHost.NoHolders);
+        host.Latch.Set(RefusalLatchTests.Info());
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit.log")));
+        Assert.Equal(ApiErrors.FrameRefused, front.Handle("job", JsonDocument.Parse("{}").RootElement).Error!.Code);
+    }
+
+    [Fact]
+    public void Health_ReportsTheGate()
+    {
+        var r = Call("health");
+        var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.Equal(2, health.Gate.RuleVersion);
+        Assert.Equal(TelegramRule.Embedded.Sha256![..12], health.Gate.List);
+        Assert.True(health.Gate.Matches);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        var gate = doc.RootElement.GetProperty("gate");
+        Assert.Equal(2, gate.GetProperty("ruleVersion").GetInt32());
+        Assert.True(gate.GetProperty("matches").GetBoolean());
+    }
+
+    [Fact]
+    public void Health_ListsCableHolders()
+    {
+        var c = HostTests.Config(_state);
+        c.Port = "/dev/does-not-exist-ediabasd";
+        string? asked = null;
+        using var host = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"),
+            gateIdentity: TestHost.OwnGate, cableHolders: p => { asked = p; return [new CableHolder(4242, "screen")]; });
+        var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
+        var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.Equal(new CableHolder(4242, "screen"), Assert.Single(health.Cable.Holders));
+        Assert.Equal("/dev/does-not-exist-ediabasd", asked);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        var holder = doc.RootElement.GetProperty("cable").GetProperty("holders")[0];
+        Assert.Equal(4242, holder.GetProperty("pid").GetInt32());
+        Assert.Equal("screen", holder.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public void Health_WhenTheHolderLookupFails_ListsNoHolders()
+    {
+        var c = HostTests.Config(_state);
+        c.Port = "/dev/does-not-exist-ediabasd";
+        using var host = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"),
+            gateIdentity: TestHost.OwnGate, cableHolders: _ => throw new InvalidOperationException("kline_cable_holders failed"));
+        var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
+        Assert.True(r.Ok);
+        Assert.Empty(Assert.IsType<NativeHealth>(r.Result).Cable.Holders);
+    }
+
+    [Fact]
+    public void Unlatch_IsNotAStdioMethod()
+    {
+        _host.Latch.Set(RefusalLatchTests.Info());
+        var r = Call("unlatch");
+        Assert.Equal(ApiErrors.BadRequest, r.Error!.Code);
+        Assert.NotNull(_host.Latch.Current);
+    }
+
+    [Fact]
+    public void Health_ReportsApprovals()
+    {
+        _host.Approvals.Current = new ApprovalList(["X:Y@111111111111"]);
+        var health = Assert.IsType<NativeHealth>(Call("health").Result);
+        Assert.Equal(1, health.Approvals.Pinned);
+        Assert.Equal(["X:Y@111111111111"], health.Approvals.Entries);
+        Assert.NotEmpty(health.Approvals.Hash);
+    }
+
+    [Fact]
+    public void Health_ReReadsTheConfigFirst()
+    {
+        var path = Path.Combine(_state, "config.json");
+        File.WriteAllText(path, "{\"ecuPath\": " + JsonSerializer.Serialize(EdiabasLib.Native.Tests.TestPaths.UpstreamTestEcu) + ", \"reviewedJobs\": [\"X:Y@111111111111\"]}");
+        var c = HostTests.Config(_state);
+        c.ConfigPath = path;
+        using var host = TestHost.Create(c);
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit2.log")));
+        var health = Assert.IsType<NativeHealth>(front.Handle("health", null).Result);
+        Assert.Equal(1, health.Approvals.Pinned);
+    }
+
+    [Fact]
+    public void Health_ReportsAFailedReRead_AndClearsItAfterAGoodOne()
+    {
+        var path = Path.Combine(_state, "config.json");
+        var good = "{\"ecuPath\": " + JsonSerializer.Serialize(EdiabasLib.Native.Tests.TestPaths.UpstreamTestEcu) + ", \"reviewedJobs\": [\"X:Y@111111111111\"]}";
+        File.WriteAllText(path, good);
+        var c = HostTests.Config(_state);
+        c.ConfigPath = path;
+        using var host = TestHost.Create(c);
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit2.log")));
+        Assert.Null(Assert.IsType<NativeHealth>(front.Handle("health", null).Result).ApprovalsProblem);
+
+        File.WriteAllText(path, "{");
+        var r = front.Handle("health", null);
+        var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.StartsWith(path + ": ", health.ApprovalsProblem);
+        Assert.Equal(1, health.Approvals.Pinned);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        Assert.Equal(health.ApprovalsProblem, doc.RootElement.GetProperty("approvalsProblem").GetString());
+
+        File.WriteAllText(path, good);
+        Assert.Null(Assert.IsType<NativeHealth>(front.Handle("health", null).Result).ApprovalsProblem);
+    }
+
+    [Fact]
+    public void Health_ApprovalsProblem_IsNull_ForAConfigBuiltInCode()
+    {
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(Call("health").Result, ApiJson.Options));
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("approvalsProblem").ValueKind);
+    }
+
+    [Fact]
+    public void Health_ReportsTheLatchFilesPath()
+    {
+        var r = Call("health");
+        Assert.Equal(Path.Combine(_state, "latch.json"), Assert.IsType<NativeHealth>(r.Result).LatchPath);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        Assert.Equal(Path.Combine(_state, "latch.json"), doc.RootElement.GetProperty("latchPath").GetString());
+    }
+
+    [Fact]
+    public void Health_LatchPath_IsNull_ForALatchInMemory()
+    {
+        using var host = TestHost.Create(HostTests.Config(_state), latch: new MemoryLatch());
+        var front = new Front(host, new AuditLog(Path.Combine(_state, "audit2.log")));
+        Assert.Null(Assert.IsType<NativeHealth>(front.Handle("health", null).Result).LatchPath);
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TheAuditLog_IsMode0600()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = Path.Combine(_state, "fresh", "nested");
+        var log = Path.Combine(dir, "audit.log");
+        new AuditLog(log).Write(DateTimeOffset.UtcNow, "health", 200, null, 1, null, null, null);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(log));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(dir));
     }
 }

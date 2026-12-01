@@ -90,6 +90,9 @@ Notes:
   worktree's `config.local.json`. A native `ediabas_vehicle_status` through the MCP server would
   try it and get a gate refusal. Trip BC's `car-compare` runs read `dev/m2/session-c.json`, not
   `voltageSources`, so the trip is unaffected.
+  - Note (2026-11-30): gate-refused when written. `57` / `30 91 01 01` and `78` / `30 45 01` are
+    on the allow-list (`policy/telegrams.json`) since 2026-11-24 (`25548a9`), so `NVE_65
+    STATUS_BORDNETZSPANNUNG` and `IHKA60 STATUS_VERBRAUCHERREDUZIERUNG` pass the gate now.
 
 ---
 
@@ -124,6 +127,10 @@ Phase 6 used: vehicle status's four fixed readings, the two functional jobs (60 
 `STATUS_KLEMMENSPANNUNG`, and `CAS` `C_FA_LESEN` (not run in Phase 6; its reply holds the VIN).
 Left out: `NVE_65` `STATUS_BORDNETZSPANNUNG` and `IHKA60` `STATUS_VERBRAUCHERREDUZIERUNG`
 (gate-refused natively), and the modules that did not answer.
+
+Note (2026-11-30): gate-refused when written. `57` / `30 91 01 01` and `78` / `30 45 01` are on
+the allow-list since 2026-11-24 (`25548a9`), so both pass the gate now. Session C's list was not
+changed.
 
 ### Gate screen of the answering modules (plan task 7b, 2026-11-24, no device)
 
@@ -207,6 +214,10 @@ ran them, and a refusal at the car would fail them safely (`[frame_refused]`).
 the native backend can use, unlike `NVE_65` `STATUS_BORDNETZSPANNUNG`; it is added to session C
 to compare it against the VM.
 
+Note (2026-11-30): refused when written. `57` / `30 91 01 01` and `78` / `30 45 01` are on the
+allow-list since 2026-11-24 (`25548a9`), so `IHKA60` `STATUS_VERBRAUCHERREDUZIERUNG` and `NVE_65`
+`STATUS_BORDNETZSPANNUNG` pass the gate now. Session C's list was not changed.
+
 **Found for the VM backend (no frame gate there):** two `STATUS_` jobs that policy version 4
 allows and the description screen passes send **write** services. `ACSM60` (airbag)
 `STATUS_ROC`, described "KWP2000: $22 ReadDataByCommonIdentifier", sends
@@ -259,6 +270,47 @@ job boundary, and Ryan can run the commands directly if Claude's link drops.
       car. Loading the SGBD sent a fallback `B8 12 F1 02 1A 80` with no concept; the gate refused
       it (not sent) and the agent latched (`no_concept`). Restart the agent before the trip, and
       describe nothing with the car absent (`docs/at-the-car.md`).
+
+### Checklist before trip BC (added 2026-11-30)
+
+The native engine changed after the parity review (2026-11-30): the frame gate is rule v2, a
+refusal latches until the owner clears it, and the engine refuses a cable another process
+holds ([safety.md, "Native engine"](../safety.md#native-engine)). Before the trip, with the cable
+on the Mac and not in the car:
+
+- [ ] `ediabasd` and `mac-mcp` rebuilt from this checkout after the parity fixes.
+- [ ] `bridge_health` on the native backend shows no line starting `WARNING`, and its gate line
+      reads `Frame gate: rule v2, list <12 hex>; Mac list <the same 12 hex>.` In particular no
+      `WARNING: LATCHED …` and no `WARNING: <name> (pid N) has the cable open. Close it before a
+      session.`
+- [ ] Nothing else has the cable open: no terminal (`screen`, `cu`), no `kline` run, the cable
+      unticked in UTM. `$EDIABASD health --config ~/m2/ediabasd-1.json` shows `cable.state`
+      `free`, `cable.holders` `[]`, `gate.matches` `true` and `latch` `null`. The holder list
+      sees only Ryan's own processes; the lock file and the exclusive open cover the rest.
+- [ ] `recordDir` is set in each of the three configs, under `~/m2/` (`~/m2/b/`, `~/m2/c/`), and
+      the folders exist: libkline creates the recording file, not its folder.
+- [ ] The state directory (`~/.local/state/bimmer-bridge`, or `$XDG_STATE_HOME/bimmer-bridge`)
+      is owner-only. A new one is created 0700 with 0600 files; the folder and `audit.log` from
+      an older build keep their mode: `chmod 700` the folder and `chmod 600` the files in it.
+- [ ] Any `reviewedJobs` change in the three configs is saved with the whole file valid: the
+      engine applies a change (a removal too) at the next request only when the file validates.
+      `$EDIABASD health --config <file>` exits 0 and its `approvals` shows the list.
+- [ ] After any `frame_refused` (`[frame_refused]` through the MCP server), the session ends: the
+      ignition goes off, and no further step runs. The latch stays until the recording has been
+      read at the desk. Only then the owner runs `ediabasd unlatch`, with `XDG_STATE_HOME` and
+      `HOME` as the run that latched had them (they choose the state directory; `--config` does
+      not). `bridge_health` prints the command with the server's `ediabasd` and `--config`, not
+      its environment ("Every job is refused until the owner runs "…" in a terminal."). If unlatch
+      prints `not latched (<path>)`, it looked at another directory and the latch stays: compare
+      the path with the latch file `bridge_health` names ("The latch file is …").
+- [ ] (Added 2026-12-01.) Desk check of the holder lookup's sibling node: with
+      `screen /dev/tty.usbserial-…` open in a terminal (the `tty.` node), `bridge_health` on the
+      native backend, whose port is the `cu.` node, shows `WARNING: screen (pid N) has the cable
+      open. Close it before a session.` Then close `screen`.
+- [ ] (Added 2026-12-01.) After quitting Claude Desktop, `pgrep ediabasd` finds nothing: the
+      engine stops with the server.
+- [ ] (Added 2026-12-01.) To watch in the recording after the trip: a job on `N62_TUE` with no
+      module answering sends nothing without a declared concept.
 
 `~/m2/trip.sh <step>` runs the steps one at a time, in this order:
 `check`, `vm-b`, `trace-b`, `vm-c`, `vm-idle`, `free`, `nat-b1`, `nat-b16`, `nat-c`, then, with

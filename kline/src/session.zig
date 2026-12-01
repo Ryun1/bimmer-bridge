@@ -82,11 +82,26 @@ const Replay = struct {
     }
 };
 
+/// What the latch refused first: a send (with its frame), a concept, or a break.
+pub const RefusalInfo = struct {
+    what: enum { send, concept, @"break" },
+    reason: gate.Refusal,
+    /// The concept declared (or, for a refused concept, the one asked for).
+    concept: ?u32,
+    /// The refused frame's whole length; 0 for a concept or a break.
+    frame_len: usize,
+    /// Its first min(frame_len, 64) bytes.
+    frame: [64]u8,
+};
+
 pub const Session = struct {
     alloc: std.mem.Allocator,
     device: union(enum) { port: Port, replay: Replay },
+    /// Only ever a concept the gate accepts; a refused one latches instead of being stored.
     concept: ?u32 = null,
     latched: bool = false,
+    /// The first refusal, set once when the session latches.
+    refusal: ?RefusalInfo = null,
     last: Reason = .ok,
     interbyte_ms: u32 = 0,
     line: LineSettings = .{ .baud = 9600, .data_bits = 8, .parity = .none },
@@ -157,7 +172,31 @@ pub const Session = struct {
         return r;
     }
 
+    /// Latches the gate until close: keeps the first refusal and records it. Returns
+    /// gate_refused, for the caller to return.
+    fn latch(self: *Session, what: @FieldType(RefusalInfo, "what"), reason: gate.Refusal, concept: ?u32, frame: []const u8) Reason {
+        if (self.refusal == null) {
+            var info: RefusalInfo = .{ .what = what, .reason = reason, .concept = concept, .frame_len = frame.len, .frame = @splat(0) };
+            const n = @min(frame.len, info.frame.len);
+            @memcpy(info.frame[0..n], frame[0..n]);
+            self.refusal = info;
+        }
+        self.latched = true;
+        if (self.rec) |*w| {
+            var buf: [96]u8 = undefined;
+            const extra = (if (concept) |c|
+                std.fmt.bufPrint(&buf, ",\"what\":\"{s}\",\"reason\":\"{s}\",\"concept\":{d}", .{ @tagName(what), @tagName(reason), c })
+            else
+                std.fmt.bufPrint(&buf, ",\"what\":\"{s}\",\"reason\":\"{s}\"", .{ @tagName(what), @tagName(reason) })) catch "";
+            w.bytesEvent(.refused, frame, extra);
+        }
+        return self.done(.gate_refused);
+    }
+
+    /// Line settings, DTR and RTS reach the port until the gate latches; after that, nothing
+    /// but releasing a break does.
     pub fn setLine(self: *Session, s: LineSettings) Reason {
+        if (self.latched) return self.done(.gate_refused);
         switch (self.device) {
             .port => |*p| p.setLine(s) catch |e| return self.done(reasonOf(e)),
             .replay => {},
@@ -168,6 +207,7 @@ pub const Session = struct {
     }
 
     pub fn setDtr(self: *Session, on: bool) Reason {
+        if (self.latched) return self.done(.gate_refused);
         switch (self.device) {
             .port => |*p| p.setDtr(on) catch |e| return self.done(reasonOf(e)),
             .replay => {},
@@ -177,6 +217,7 @@ pub const Session = struct {
     }
 
     pub fn setRts(self: *Session, on: bool) Reason {
+        if (self.latched) return self.done(.gate_refused);
         switch (self.device) {
             .port => |*p| p.setRts(on) catch |e| return self.done(reasonOf(e)),
             .replay => {},
@@ -193,7 +234,13 @@ pub const Session = struct {
         return .ok;
     }
 
+    /// A break (the start of a wake-up) needs an accepted concept and no latch; without a
+    /// concept it is refused and latches. Releasing a break is always allowed.
     pub fn setBreak(self: *Session, on: bool) Reason {
+        if (on) {
+            if (self.latched) return self.done(.gate_refused);
+            if (gate.conceptRefusal(self.concept)) |refusal| return self.latch(.@"break", refusal, self.concept, &.{});
+        }
         switch (self.device) {
             .port => |*p| p.setBreak(on) catch |e| return self.done(reasonOf(e)),
             .replay => {},
@@ -202,8 +249,13 @@ pub const Session = struct {
         return .ok;
     }
 
-    /// The SGBD's communication parameters; params[0] is the concept. An empty array clears it.
+    /// The SGBD's communication parameters; params[0] is the concept, judged here: a concept
+    /// the gate refuses latches. An empty array clears the concept (never the latch).
     pub fn setConcept(self: *Session, params: []const u32) Reason {
+        if (params.len > 0) {
+            if (self.latched) return self.done(.gate_refused);
+            if (gate.conceptRefusal(params[0])) |refusal| return self.latch(.concept, refusal, params[0], &.{});
+        }
         self.concept = if (params.len > 0) params[0] else null;
         if (self.rec) |*w| {
             var buf: [1024]u8 = undefined;
@@ -227,15 +279,7 @@ pub const Session = struct {
     /// inter-byte time is set, otherwise written whole. The cable's echo is the caller's.
     pub fn send(self: *Session, bytes: []const u8) Reason {
         if (self.latched) return self.done(.gate_refused);
-        if (gate.check(self.concept, bytes)) |refusal| {
-            self.latched = true;
-            if (self.rec) |*w| {
-                var buf: [64]u8 = undefined;
-                const extra = std.fmt.bufPrint(&buf, ",\"reason\":\"{s}\"", .{@tagName(refusal)}) catch "";
-                w.bytesEvent(.refused, bytes, extra);
-            }
-            return self.done(.gate_refused);
-        }
+        if (gate.check(self.concept, bytes)) |refusal| return self.latch(.send, refusal, self.concept, bytes);
         switch (self.device) {
             .replay => |*r| {
                 const res = r.send(self.alloc, bytes);
@@ -262,10 +306,14 @@ pub const Session = struct {
         const step_ns = byte_ns + @as(u64, self.interbyte_ms) * std.time.ns_per_ms;
         const start = libc.monotonicNs();
         for (bytes, 0..) |b, i| {
-            if (self.cancelled.load(.acquire)) return .cancelled;
             const due = start + step_ns * i;
-            const now = libc.monotonicNs();
-            if (due > now) libc.sleepNs(due - now);
+            // Waits in slices of at most 10 ms, so a cancel ends a long inter-byte time promptly.
+            while (true) {
+                if (self.cancelled.load(.acquire)) return .cancelled;
+                const now = libc.monotonicNs();
+                if (now >= due) break;
+                libc.sleepNs(@min(due - now, 10 * std.time.ns_per_ms));
+            }
             p.write(&.{b}) catch |e| return reasonOf(e);
         }
         return .ok;
@@ -354,11 +402,138 @@ test "send refused before any concept, and the refusal latches" {
     const s = try openPty(&pty, &lock, null);
     defer s.close();
     try testing.expectEqual(Reason.gate_refused, s.send(&ident));
-    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    // Once latched, a concept is not taken either.
+    try testing.expectEqual(Reason.gate_refused, s.setConcept(&bmw_fast_params));
     try testing.expectEqual(Reason.gate_refused, s.send(&ident));
     try testing.expectEqual(Reason.gate_refused, s.lastError());
     var buf: [16]u8 = undefined;
     try testing.expectEqual(@as(usize, 0), readMaster(pty.master, &buf, 50));
+}
+
+test "a DS2 concept latches when it is set, before any line signal" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        try testing.expectEqual(Reason.gate_refused, s.setConcept(&.{ 0x0006, 9600, 0, 0, 0, 0, 0, 0 }));
+        try testing.expectEqual(Reason.gate_refused, s.setLine(.{ .baud = 9600, .data_bits = 8, .parity = .even }));
+        try testing.expectEqual(Reason.gate_refused, s.setDtr(true));
+        try testing.expectEqual(Reason.gate_refused, s.setRts(true));
+        try testing.expectEqual(Reason.gate_refused, s.setBreak(true));
+        try testing.expectEqual(Reason.gate_refused, s.send(&ident));
+        try testing.expectEqual(Reason.gate_refused, s.lastError());
+        const r = s.refusal.?;
+        try testing.expect(r.what == .concept and r.reason == .ds2 and r.concept.? == 0x0006 and r.frame_len == 0);
+    }
+    // The recording holds one refused event (no bytes, what and reason) and still loads.
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    var r = try recording.load(testing.allocator, path);
+    defer r.deinit();
+    var ops: std.ArrayList(u8) = .empty;
+    defer ops.deinit(testing.allocator);
+    for (r.events) |e| {
+        if (ops.items.len > 0) try ops.append(testing.allocator, ',');
+        try ops.appendSlice(testing.allocator, @tagName(e.op));
+    }
+    try testing.expectEqualStrings("open,refused,close", ops.items);
+    try testing.expectEqual(@as(usize, 0), r.events[1].bytes.len);
+    var buf: [4096]u8 = undefined;
+    const fd = std.c.open(path, .{ .ACCMODE = .RDONLY });
+    defer _ = std.c.close(fd);
+    const n = std.c.read(fd, &buf, buf.len);
+    try testing.expect(std.mem.indexOf(u8, buf[0..@intCast(n)], "\"hex\":\"\",\"what\":\"concept\",\"reason\":\"ds2\"") != null);
+}
+
+test "KWP2000 BMW (0x010C) latches when it is set" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    try testing.expectEqual(Reason.gate_refused, s.setConcept(&.{0x010C}));
+    try testing.expect(s.refusal.?.reason == .unknown_concept);
+}
+
+test "a break with no concept is refused and latches" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    try testing.expectEqual(Reason.gate_refused, s.setBreak(true));
+    try testing.expect(s.refusal.?.what == .@"break" and s.refusal.?.reason == .no_concept);
+}
+
+test "with an accepted concept a break reaches the port, and releasing one always does" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    // A pty has no break: io, never gate_refused.
+    try testing.expect(s.setBreak(false) != .gate_refused);
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expect(s.setBreak(true) != .gate_refused);
+    try testing.expect(s.refusal == null);
+    try testing.expectEqual(Reason.gate_refused, s.send(&clear_faults));
+    try testing.expectEqual(Reason.gate_refused, s.setBreak(true));
+    try testing.expect(s.setBreak(false) != .gate_refused);
+}
+
+test "with no concept and no latch, line settings and modem lines still work (TMODE, UTILITY)" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setLine(.{ .baud = 9600, .data_bits = 8, .parity = .none }));
+    var dsr = false;
+    // A pty has no modem lines: io, never gate_refused.
+    try testing.expect(s.setDtr(false) != .gate_refused);
+    try testing.expect(s.setRts(false) != .gate_refused);
+    try testing.expect(s.getDsr(&dsr) != .gate_refused);
+    try testing.expect(s.refusal == null);
+}
+
+test "a refused send records the frame, and line settings are refused after it" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    _ = s.setConcept(&bmw_fast_params);
+    try testing.expectEqual(Reason.gate_refused, s.send(&clear_faults));
+    const r = s.refusal.?;
+    try testing.expect(r.what == .send and r.reason == .service and r.frame_len == clear_faults.len);
+    try testing.expectEqualSlices(u8, &clear_faults, r.frame[0..r.frame_len]);
+    try testing.expectEqual(Reason.gate_refused, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+    // An allowed frame, under the accepted concept still declared, is refused by the latch alone.
+    try testing.expectEqual(Reason.gate_refused, s.send(&ident));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqual(@as(usize, 0), readMaster(pty.master, &buf, 50));
+}
+
+test "clearing the concept after a latch does not clear the latch" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    _ = s.setConcept(&.{0x0006});
+    try testing.expectEqual(Reason.ok, s.setConcept(&.{}));
+    try testing.expectEqual(Reason.gate_refused, s.lastError());
 }
 
 test "allowed send reaches the line whole" {
@@ -441,6 +616,28 @@ test "cancel interrupts a blocked receive" {
     // Cleared by the caller; then the port works again.
     s.cancel(false);
     try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
+}
+
+test "cancel interrupts a paced send during a long inter-byte time" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setInterByte(5000));
+    const t = try std.Thread.spawn(.{}, cancelAfter, .{ s, 50 });
+    const t0 = libc.monotonicNs();
+    const r = s.send(&ident);
+    const elapsed = libc.monotonicNs() - t0;
+    t.join();
+    try testing.expectEqual(Reason.cancelled, r);
+    try testing.expect(elapsed < 500 * std.time.ns_per_ms);
+    // The first byte goes at once; the cancel lands while waiting for the second.
+    var buf: [16]u8 = undefined;
+    try testing.expect(readMaster(pty.master, &buf, 50) <= 1);
+    s.cancel(false);
 }
 
 test "recorder writes every event" {

@@ -47,7 +47,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Purpose:** identifies every module that answers on the diagnostic bus, in one call.
 - **Arguments:** none (`FUNKTIONALE_ADRESSE` defaults to `ALL`). The whole-car jobs can run long: pass `timeoutSeconds` 60 (as the session did).
 - **Result fields seen:** 44 sets: 43 modules, each with `ECU_ADR`, `ECU_GROBNAME`, `ECU_NAME`, `ECU_SGBD`, `ECU_GRUPPE`, `ID_SG_ADR`, `ID_BMW_NR`, `ID_HW_NR`, `ID_SW_NR_*`, `ID_DATUM*`, `ID_LIEF_*`, `SERIENNUMMER` and `JOB_STATUS`; plus one set with only `JOB_STATUS` and no module. The module list is in `ecu-map.md`. Not in the result: `MPM_60`, SINE (0x50).
-- **Policy verdict:** allowed (see the `E60` row in the tables below).
+- **Policy verdict:** refused (`ecu_restricted`) since 0.9.1, as is `FS_LESEN_FUNKTIONAL`: EDIABAS follows the request with an empty telegram, which the gate refuses as malformed and latches the agent (at the car, 2026-11-29). Read each module with `ediabas_read_faults` instead. Allowed when this entry was recorded.
 - **Typical duration:** 3925 ms.
 - **Confirmed:** 2026-11-23, recording `0029`, `dev/fixtures/battery`.
 
@@ -66,7 +66,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 
 ### `D_MOTOR` `FS_LESEN` (through `ediabas_read_faults`)
 - **Purpose:** engine fault memory.
-- **Result fields seen:** two codes: `2EF4` (`F_ORT_TEXT` `CDKTHM - Kennfeldthermostat, Mechanik`, present and stored) and `2DED` (`CDKPMRUHV - Powermanagement, Ruhestromüberwachung`, symptom `Ruhestromverletzung`, stored, not present now). The environment data for `2DED` is not read yet (see "For the next session").
+- **Result fields seen:** two codes: `2EF4` (`F_ORT_TEXT` `CDKTHM - Kennfeldthermostat, Mechanik`, present and stored) and `2DED` (`CDKPMRUHV - Powermanagement, Ruhestromüberwachung`, symptom `Ruhestromverletzung`, stored, not present now). The environment data for `2DED` was read on 2026-11-29 (`FS_LESEN_DETAIL`, below).
 - **Typical duration:** 670 ms. **Confirmed:** recording `0027`.
 
 ### `KGM_60` `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1`, `_2`, `_3`
@@ -93,16 +93,113 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Not supported on this CAS:** `STATUS_WAKEUP_HISTORY`, `STATUS_KLEMMENVERHINDERER`, `STATUS_KL15_ABSCHALTUNG` each answered `ERROR_ECU_SUBFUNCTION_NOT_SUPPORTED__INVALID_FORMAT` (a negative response from the module, not a bridge fault). Their owner approvals were removed from the VM's `reviewedJobs` on 2026-11-23, and so was the `MPM_60` approval (`MPM_60` did not answer: `IFH-0009`, both items). The three flagged jobs are refused with `job_needs_review` again; `STATUS_WUP` and `MPM_60` `STATUS_AD_WERTE_LESEN` match no screen term under version 4 and run without an approval.
 
 ### `NVE_65` `STATUS_BORDNETZSPANNUNG`, `FS_LESEN`, `IS_LESEN`
-- **`STATUS_BORDNETZSPANNUNG`:** `STAT_BORDNETZSPANNUNG_WERT` 12 with `_EINH` `Volt`: an integer, whole volts only. 581 ms (recording `0022`).
+- **`STATUS_BORDNETZSPANNUNG`:** `STAT_BORDNETZSPANNUNG_WERT` 12 with `_EINH` `Volt` on 2026-11-23, 581 ms (recording `0022`). At the car on 2026-11-29 it read 12.4: 0.1 V steps and tracked the car's voltage (see "At the car, 2026-11-29").
 - **`FS_LESEN`:** one set with `F_VERSION` 2 and no `F_ORT_NR`: fault memory empty (404 ms in `0014`, 80 ms in `0020`).
 - **`IS_LESEN`:** the same shape: info memory empty (24 ms, `0014`).
 - **Confirmed:** 2026-11-23, `dev/fixtures/nve-faults`.
 
+### At the car, 2026-11-29 (bridge 0.9.0)
+
+- **`FS_LESEN_DETAIL` / `ediabas_read_faults` `details: true`:** worked on `N62_TUE`,
+  `PGS_65_2`, `KGM_60`, `KOMB60`, `ACC2` and `PDC_65_2` (14 faults, every detail `OKAY`).
+  `F_CODE` takes the decimal of the code: `N62_TUE` `2DED` as `11757`.
+- **Fault mileage is each module's own odometer** (0.9.1 prints "logged at (module odometer)").
+  `N62_TUE` and `PGS_65_2` count on the DME's scale: 204,630 km (127,151 mi) on 2026-11-29,
+  about 4,796 mi above the dash. `KGM_60`, `KOMB60`, `ACC2`, `PDC_65_2` and `KBM_60` use the dash
+  scale (122,355 mi). Say which scale a fault's mileage is on before comparing two.
+- **Battery jobs on `N62_TUE`:** `STATUS_SYSTEMCHECK_PM_INFO_1`, `_PM_INFO_2`,
+  `STATUS_IBS_MESSWERTE`, `STATUS_UBATT` and `STATUS_BATTERIEINTEGRATOR` ran (verdict: read).
+- **After a battery registration (Tool32, 2026-11-29):** the 32-sleep-cycle record and the IBS
+  counters survive; SOH, the charge counters and the band histograms reset. `PM_INFO_1`'s five
+  `STAT_BATTERIETAUSCH_*` fields: before, raw `4E90 4E12 4E11 4C6F 0179` (201,120 / 199,860 /
+  199,850 / 195,670 / 3,770 km); 35 min later, no registration, the last read `017A` (3,780 km);
+  after registering, `4FEF 4E90 4E12 4E11 0000`: the new mileage pushed in front, 195,670
+  dropped, the fifth went to 0. So the DME keeps four registrations, and
+  `STAT_BATTERIETAUSCH_FUENFTLETZTER_WERT` is not one: it counts up and resets to 0 on
+  registration; what it counts is not known. The 0.9.1 battery view labels it so.
+- **Voltage:** `TMODE` `LESE_SPANNUNG_KL30` read `E02E0000` (12.000 V) with the car at 11.6, 12.4
+  and 12.5 V and with no car: it never tracks the car. The car's voltage came from `NVE_65`
+  `STATUS_BORDNETZSPANNUNG` (0.1 V steps) and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT`.
+- **Single `FS_LESEN`** on `AFS_90`, `DXC8_P`, `EHC_E65` and `SZL_60` answered under the gate with
+  no latch.
+
+### Drain-test read, 2026-11-30 (bridge 0.9.1; the files decoded at the desk afterwards)
+
+What the day-1 read on the E61 showed (five calls in about 37 s, no latch: `vehicle_status`;
+`read_faults` on five modules with details; one `ediabas_jobs` with the `KGM_60` blocks 1 and 3,
+`PM_INFO_1/2` and `STATUS_IBS_MESSWERTE`; `read_faults` `KGM_60` and `KOMB60` with info memory),
+and what the SGBD files say about it. The files are local copies of the VM's `C:\EDIABAS\ECU`,
+decoded offline: no VM, no cable. Where a line says "inferred", no car result shows it.
+
+**`KGM_60` info memory** (`IS_LESEN`, `$22 20 00`; `IS_LESEN_DETAIL` with `F_CODE` or `F_POS`, which
+sends `$22 20 00` then `$22 20 <pos>`: plain reads). `ediabas_read_faults` with `details: true` and
+`includeInfoMemory` runs `IS_LESEN_DETAIL` for each info code (decimal `F_CODE`, as for faults).
+- Results come as `FS_LESEN_DETAIL`: `F_HFK`, `F_UW_KM`, `F_UWi_*`. The info records carry a
+  frequency and two timers ("Zeit 1", "Zeit 2"), not necessarily a usable mileage.
+- Conditions for 9445 to 9449: "Zeit 2" (s, x65536) and "Zeit 1" (s, x524288); for 944B and 944C:
+  speed and "Zeit 2".
+- Fault location texts (table `IORTTEXTE`, 17 rows): 9445 MPM RES SVA, 9446 MPM RES KLR, 9447 MPM RES
+  WECK, 9448 MPM AUS CTR_CBR, 9449 MPM AUS KLR, 944A MPM AUS WECK, 944B undervoltage under 8 V at
+  KL30A/B, 944C undervoltage under 7 V at KL30A/B. **944D, 944E and 9450 have no row**: the lookup
+  falls to the default "unbekannter Fehlerort" (code `0xFFFF`), and the bridge prints
+  `(no text in KGM_60.prg)` after it. That is the file's gap, not a decoding error.
+- `KOMB60` has no `IS_*` job (128 jobs), so its info memory cannot be read.
+
+**`KGM_60` history blocks** (`STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1/_2/_3`: one `$22` read each, `EF E0`,
+`EF E1`, `EF E2`, no arguments). From the SGBD's code:
+- Block 1: 5 records. `STAT_VERURSACHER_n` is the byte and 0x7F, with **no table lookup**: an address,
+  not a name. km in 1 km steps; relative time in seconds.
+- Block 2: 6 records (0 to 5): wake-up count, km, trip counts, relative time at the start. Record 0 is
+  the open period: its counts grow during the day, so it shows as new on most reads.
+- Block 3: 26 records. A CAN id maps through `ZUORDNUNG_CAN_ID_SG` (`DIAG_ID`, `SG_NAME`); several rows
+  can share a CAN id (`STAT_WECKER_SG_ANZAHL`). km in **8 km steps**; relative time in seconds.
+- "Relativzeit" is the instrument cluster's seconds counter ("Kombi Relativzeit"). The SGBD does not
+  say what it counts from, and no `KOMB60` job reads its current value.
+- The bridge's views (`ediabas_job` and `ediabas_jobs`) print these as tables and mark rows not in the
+  read from the last earlier car session; block 1 takes names from block 3 when both are in the call.
+  Addresses still in `ecu-map.md` (0x27 PGS, 0x72 KBM).
+
+**`N62_TUE` fault details** (`FS_LESEN_DETAIL`, `$17`): `F_UW_KM` is a 16-bit value x 8 km (8 km steps). The
+job returns 1, 2 or 3 environment sets by `F_HFK` (1 gives 1, 2 gives 2, else 3), each with its own
+`F_UW_KM` and conditions. Before 0.11.0 the bridge printed only the first set; it now prints each ("set i
+of n"). `FS_LESEN_LANG` (`$21 0A`, argument `FEHLERNR`) labels them "Ersterkennung", "zweite Erkennung"
+and "aktuelle Erkennung" and has `F_KM_FIRST`, `F_KM_NEXT`, `F_KM_LAST`. **Not yet described through the
+policy**: describe it before relying on it. That set 1 is the first occurrence is **inferred** from
+those labels; the bridge does not say so.
+- The DME's stamp matches today's mileage within resolution, not stale: 204,624 km (8 km step) covers
+  204,624 to 204,631, and `PM_INFO_1` at 204,630 (10 km step) covers 204,630 to 204,639. They overlap.
+  Both are on the DME's own scale (about 4,800 mi above the dash, above).
+- Current mileage per module: `KOMB60` `STATUS_GWSZ_ANZEIGE` (`21 0B`, `21 17`; dash scale),
+  `N62_TUE` `PM_INFO_1` `STAT_KM_STAND_AKTUELL` (x10 km, DME scale), `CAS` `STATUS_FZG_ZUSTAND`
+  `MILE_KM` (`22 10 15`; describe first, not run through the bridge). `KGM_60` has none.
+- `KOMB60` `STATUS_GWSZ_ANZEIGE` is a **candidate** for the dash mileage: never described through the
+  bridge, so `ediabas_describe` it from the file first and add it to a batch only once it shows
+  allowed (a refusal must not stop the day's batch). `STATUS_ABSOLUTER_GWSZ` sends `$23`, not what its
+  comment says.
+- `PM_INFO_2`'s day history did not shift between 29/11 and 30/11: only "now" changed. Recorded as
+  an observation; the cause is not known.
+
+**`CAS` remote reception** (SGBD `CAS.PRG` covers CAS1, CAS2, CAS2(PL2), CAS3; rev 17.014). Plain `$21`
+reads **matched by name, not from INPA's script; describe at the car before use**:
+`STATUS_FBD_FELDSTAERKE` (`21 5E`: source of the last key telegram, key id, field strength of the
+last telegram, min/max), `STATUS_ZVFH_RINGBUFFER` (`21 0B`: last 32 user actions), `STATUS_FBD_UBAT`
+(`21 5C`), `STATUS_HS_UBAT` (`21 5D`), `STATUS_SCHLUESSEL_BATTERIEZUSTAND` (`21 22`). None has been run.
+See `playbooks/remote-locking.md`.
+- `STATUS_FBD_TELEGRAMM` (`21 0C`: last FBD telegram, 20 bytes) is **refused by the policy (deny
+  substring TELEGR); not available through the bridge**. It is not a candidate; do not look for another way.
+- `STATUS_WUP` (`21 5F`, pinned) returns 3 raw bytes `WUP`, the "Wake-Up-Pattern" that `STEUERN_WUP` writes
+  with `$3B 5F`: a **stored setting**, not a wake-up record. `STATUS_WAKEUP_HISTORY` is `$31 2A` (a routine) and
+  was unsupported by this car's CAS (2026-11-23).
+- **Refused since policy version 6: `STATUS_FBD_DATEN` (`$21 50` to `59`) and `STATUS_HS_DATEN` (`$21 5A`,
+  `5B`).** They are plain reads that return `SECRET_KEY_HIGH/LOW` and `RANDOM_FBD`: key secrets, no
+  diagnostic use through the bridge. The deny list covers `CAS`, `CAS_RR` and the groups `D_CAS`,
+  `D_0040`, `D_CAN`, `D_CAN2`, `D_EXX`, `D_RLS`, `D_0032`, `D_FDM` and `D_MOST` (`job_not_allowed`). Do not
+  look for another way.
+
 ### For the next session
-- `ediabas_describe` `N62_TUE` `FS_LESEN_DETAIL` with the ignition on (it does not load at the desk: "Desk, 2026-11-23" below), then run it for `2DED`.
 - `KOMB60` `STATUS_KLEMMENSPANNUNG`: confirm its resolution (declared int, `_EINH` normally mV).
 - `D_SINE` `IDENT`: which variant answers (SINE, address 0x50, answers `FS_LESEN_FUNKTIONAL` only; `SINE_65` is in the VM).
-- `PGS_65_2` (0x27, Comfort Access): `FS_LESEN_DETAIL` for `A0B7`, `IS_LESEN`, `STATUS_PGS_WUP` and `STATUS_TAGE_WUP` per handle (described at the desk: "Desk, 2026-11-23" below). How `F_CODE` takes a code such as `A0B7` (decimal or `0x` hex) is not recorded yet.
+- `PGS_65_2` (0x27, Comfort Access): `FS_LESEN_DETAIL` for `A0B7`, `IS_LESEN`, `STATUS_PGS_WUP` and `STATUS_TAGE_WUP` per handle (described at the desk: "Desk, 2026-11-23" below). `FS_LESEN_DETAIL` ran on 2026-11-29 (decimal `F_CODE`, above); the rest not yet.
 - Ignition-off vehicle status with the cable in the car (not recorded yet).
 
 ## Seen in `ediabas_describe` (not yet run)
@@ -117,7 +214,7 @@ first line is quoted and the KWP2000 service line, if any, follows after " — "
 (`durationMs` 14745). Cable in the VM, not in the car. Under policy version 4 (2026-11-22,
 `durationMs` 16545): 22 allowed, 21 runnable; the one change is `STATUS_PAIRING`, below.
 
-**Allowed by the policy** (all runnable under version 4; `STATUS_PAIRING` is flagged for review and runs because the owner approved it on 2026-11-23):
+**Allowed by the policy** (all runnable under version 4 except `STATUS_PAIRING`: flagged for review and approved by the owner on 2026-11-23; since 0.10.0 its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches: do not run it. The owner removes its pin from `reviewedJobs` so the job policy refuses it first, with `job_needs_review`):
 
 | Job | Rule (review) | Description as returned | *(gloss)* |
 |---|---|---|---|
@@ -140,7 +237,7 @@ first line is quoted and the KWP2000 service line, if any, follows after " — "
 | `STATUS_KLEMMEN` | `allow.pattern` (review passed) | `read clamp status` | (already English) |
 | `STATUS_BORDNETZSPANNUNG` | `allow.pattern` (review passed) | `Bordnetzspannung in Volt` | on-board supply voltage in volts |
 | `STATUS_ENERGIESPARMODUS` | `allow.pattern` (review passed) | `read out status of energy saving mode` | (already English) |
-| `STATUS_PAIRING` | `allow.pattern` (**reviewed**: approved 2026-11-23 as `NVE_65:STATUS_PAIRING@f62e5f225aaf`; flagged under version 4 because `schaltet`, in `freigeschaltet`, matches the screen) | `Gibt den Pairing-Status aus zwischen ECU und CAM` (more lines below) | gives the pairing status between the ECU and the camera |
+| `STATUS_PAIRING` | `allow.pattern` (**do not run it since 0.10.0**: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches; the owner removes the pin `NVE_65:STATUS_PAIRING@f62e5f225aaf`, approved 2026-11-23, from `reviewedJobs` so the job policy refuses it first (`job_needs_review`); flagged under version 4 because `schaltet`, in `freigeschaltet`, matches the screen) | `Gibt den Pairing-Status aus zwischen ECU und CAM` (more lines below) | gives the pairing status between the ECU and the camera |
 | `STATUS_NIVI` | `allow.pattern` (review passed) | `Liest den Status von NIVI` | reads the night-vision status |
 | `STATUS_FSC_LESEN` | `allow.pattern` (review passed) | `gibt den detaillierten Status des Freischaltcodes aus` | gives the detailed status of the enabling code (FSC) |
 
@@ -235,7 +332,8 @@ values for on and off) is not declared; the values seen are below.
 **Run at the car, ignition on, 2026-11-23** (recording `0022`, `dev/fixtures/nve-faults`):
 `STAT_ZUENDUNG=1`; `TMODE` `LESE_SPANNUNG_KL15` `E02E0000`. With no car (below): 0 and `00000000`.
 **Ignition off with the cable in the car is not recorded yet.** `STAT_UBATT` (1) and the KL30
-reading (`E02E0000`) were identical with and without the car: cable-side values.
+reading (`E02E0000`) were identical with and without the car: cable-side values. On 2026-11-29
+KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V: it never tracks the car.
 
 **Run with no car connected** (rehearsal 2026-11-22, cable in the VM, not in the car; fixture
 `dev/fixtures/no-car`): `STATUS_ZUENDUNG` gave `STAT_ZUENDUNG=0`, `STATUS_UBATT` gave
@@ -250,7 +348,8 @@ real SGBD or group file (`E60`, `CAS`, `D_MOTOR`, `NVE_65` `FS_LESEN`).
 ### Whole-car and vehicle-order jobs (described 2026-11-22, not yet run)
 
 Each described on its own with `ediabas_describe` and `job`, policy version 4, cable in the VM
-and not in the car. All runnable. The result names are as the SGBD declares them.
+and not in the car. All runnable then; the two `E60` jobs are refused since 0.9.1 (see the
+`IDENT_FUNKTIONAL` entry above). The result names are as the SGBD declares them.
 
 | ECU | Job | Description (first line) | Arguments | Results declared |
 |---|---|---|---|---|
@@ -286,7 +385,7 @@ git history.
 
 | File | Jobs | Allowed | Runnable | Needs review | Not checked | Full describe (`durationMs`) |
 |---|---|---|---|---|---|---|
-| `E60` | 26 | 3 (`INFO`, `IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) | 3 | 0 | 0 | 3074 |
+| `E60` | 26 | 3 (`INFO`, `IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`; only `INFO` since 0.9.1) | 3 | 0 | 0 | 3074 |
 | `CAS` | 150 | 63 | 39 (2 of them approved) | 4 | 20 | 60226 (the limit) |
 | `MPM_60` | 57 | 21 | 19 (1 approved) | 2 | 0 | 14980 |
 | `KOMB60` | 128 | 37 | 37 | 0 | 0 | 58268 |
@@ -313,7 +412,7 @@ combine the full list (4) and the `STATUS` filter (6): `STATUS_RDL`, `STATUS_RDU
 
 | File | Job | Matched |
 |---|---|---|
-| `NVE_65` | `STATUS_PAIRING` | `schaltet` (in `freigeschaltet`); approved by the owner on 2026-11-23 |
+| `NVE_65` | `STATUS_PAIRING` | `schaltet` (in `freigeschaltet`); approved by the owner on 2026-11-23; do not run it since 0.10.0: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches; the owner removes the pin from `reviewedJobs` so the job policy refuses it first (`job_needs_review`) |
 | `CAS` | `STATUS_CC_DATEN_ARG`, `STATUS_FNDCOM_FUNKTION`, `STATUS_RDL`, `STATUS_RDU` | `start` |
 | `CAS` | `STATUS_ELV_HISTORY_AUS_BUFFER` | `write` |
 | `CAS` | `STATUS_MECHANISCHER_SCHLUESSELCODE`, `STATUS_THS_HANDSENDER1` | no description |
@@ -535,8 +634,8 @@ has been run on the car. Descriptions are quoted as returned; arguments and resu
 SGBD declares them.
 
 **`N62_TUE` does not load without the engine module.** `ediabas_describe` `N62_TUE`
-`FS_LESEN_DETAIL` gave `SYS-0010: INITIALIZATION ERROR` at the desk. Its detail job can only be
-described at the car, with the ignition on.
+`FS_LESEN_DETAIL` gave `SYS-0010: INITIALIZATION ERROR` at the desk. Since agent 0.8.0,
+`ediabas_describe` with `fromFile` reads it from the file instead (2026-11-29).
 
 ### `PGS_65_2` — Comfort Access (address 0x27)
 
@@ -578,4 +677,6 @@ Described again: unchanged from the tables above. `KOMB60` `STATUS_KLEMMENSPANNU
 (hash `f62e5f225aaf`): no arguments, results `STAT_PAIRING_WERT` (int) and `STAT_PAIRING_TEXT`
 (`00: Pairing erfolgreich FE: Pairing nicht erfolgt`). The owner approved it on 2026-11-23
 (`NVE_65:STATUS_PAIRING@f62e5f225aaf` in the VM's `reviewedJobs`); `ediabas_describe` then
-showed it as runnable. Not yet run on the car.
+showed it as runnable. Not yet run on the car. Since 0.10.0 its telegram `31 FA` is not on the
+telegram list, so the gate refuses it and the agent latches: do not run it. The owner removes
+the pin from `reviewedJobs` so the job policy refuses it first (`job_needs_review`).

@@ -1,7 +1,8 @@
-import type { BatchItem, JobsResponse } from "./agentClient.js";
+import type { BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
-import { formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, type FaultReport } from "./formatEdiabas.js";
+import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, type FaultReport } from "./formatEdiabas.js";
+import { historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
 import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 
 /**
@@ -13,6 +14,9 @@ import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 /** The most items one /ediabas/jobs request may carry (docs/api.md). */
 export const BATCH_MAX = 20;
 
+/** The most FS_LESEN_DETAIL and IS_LESEN_DETAIL items together one ediabas_read_faults call sends. */
+export { MAX_DETAILS };
+
 export interface BatchDeps {
   client: Pick<EdiabasBackend, "runJobs">;
   policy: PolicyGuard;
@@ -20,6 +24,48 @@ export interface BatchDeps {
   onOk?: ((ecu: string) => void) | undefined;
   /** Awaited once the policy has passed every item, before the first request. */
   beforeSend?: (() => Promise<void>) | undefined;
+  /** The previous-read store and the current car session's start (null when none). */
+  history?: History | undefined;
+}
+
+export interface History {
+  store: HistoryStore;
+  sessionStart: () => number | null;
+}
+
+/**
+ * The text for one job result (ediabas_job, and each item of ediabas_jobs), with the history jobs
+ * (historyStore.ts) recorded and compared. A read trimmed with `results` is neither recorded nor
+ * compared; a raw read is recorded but printed raw; only job status OKAY with result sets is
+ * recorded. `previous` is the stored read the view was given.
+ */
+export function historyView(
+  history: History | undefined,
+  requestedEcu: string,
+  results: string | undefined,
+  r: JobResult,
+  raw: boolean | undefined,
+  batch?: JobResult[],
+): { text: string; previous?: StoredRead } {
+  const key = history ? historyKey(r, requestedEcu) : null;
+  const session = history?.sessionStart() ?? null;
+  const ctx: ViewContext = batch ? { batch } : {};
+  let previous: StoredRead | undefined;
+  if (history && key && session !== null) {
+    if (results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;
+    else if (r.jobStatus !== "OKAY") ctx.notCompared = NOT_COMPARED_STATUS;
+    else if (!r.sets.length) ctx.notCompared = NOT_COMPARED_EMPTY;
+    else {
+      // Looked up before recording: the comparison point is from an earlier session either way.
+      if (!raw) previous = history.store.baseline(key, session);
+      const stored = history.store.record(key, session, r.sets);
+      if (previous) ctx.previous = previous;
+      else ctx.notCompared = stored ? NOT_COMPARED_FIRST : NOT_COMPARED_UNSTORED;
+    }
+  }
+  if (raw) return { text: formatJobRaw(r) };
+  const text = formatJobResult(r, ctx);
+  return previous ? { text, previous } : { text };
 }
 
 /** An item's outcome, or a whole-request error that stands in for it. */
@@ -37,7 +83,7 @@ export function checkAll(policy: PolicyGuard, items: JobRequest[]): void {
     const list = refused.map((r) => `${cleanText(r.ecu, 80) || "(empty)"} ${cleanText(r.job, 80) || "(empty)"} (rule ${r.rule})`).join("; ");
     const e = new BridgeError(
       "job_not_allowed",
-      `Refused by the job policy: ${list}. Nothing was sent to the VM. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.`,
+      `Refused by the job policy: ${list}. Nothing was sent. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.`,
     );
     e.rule = refused[0]!.rule;
     throw e;
@@ -54,7 +100,7 @@ async function runChunk(deps: BatchDeps, chunk: JobRequest[], timeoutSeconds?: n
   return r;
 }
 
-export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo: boolean): Promise<string> {
+export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo: boolean, details = false): Promise<string> {
   const jobs = includeInfo ? ["FS_LESEN", "IS_LESEN"] : ["FS_LESEN"];
   // The same ECU twice (any case) is read once.
   const seen = new Set<string>();
@@ -66,7 +112,10 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   });
 
   const items = ecus.flatMap((ecu) => jobs.map((job) => ({ ecu, job })));
-  checkAll(deps.policy, items);
+  // With details, a probe per ECU is checked (never sent) so a refusal of FS_LESEN_DETAIL or IS_LESEN_DETAIL stops
+  // the call before anything is sent, not after the faults were read.
+  const probes = details ? ecus.flatMap((ecu) => (includeInfo ? ["FS_LESEN_DETAIL", "IS_LESEN_DETAIL"] : ["FS_LESEN_DETAIL"]).map((job) => ({ ecu, job, args: "0" }))) : [];
+  checkAll(deps.policy, [...items, ...probes]);
   await deps.beforeSend?.();
 
   const results: ItemOutcome[] = [];
@@ -91,6 +140,48 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
     const at = i * jobs.length;
     return { ecu, faults: results[at]!, info: includeInfo ? results[at + 1] : undefined };
   });
+
+  if (details) {
+    // The codes of every FS_LESEN (then IS_LESEN) that read OKAY, each once per ECU, in report order:
+    // all fault details first, then the info details, under one cap.
+    const kinds = [
+      { job: "FS_LESEN_DETAIL", codes: reports.map((r) => detailCodes(r.faults)) },
+      ...(includeInfo ? [{ job: "IS_LESEN_DETAIL", codes: reports.map((r) => (r.info ? detailCodes(r.info) : [])) }] : []),
+    ];
+    const items: JobRequest[] = [];
+    for (const k of kinds) {
+      reports.forEach((r, i) => {
+        for (const code of k.codes[i]!) if (items.length < MAX_DETAILS) items.push({ ecu: r.ecu, job: k.job, args: String(code) });
+      });
+    }
+    for (const k of kinds) {
+      reports.forEach((r, i) => {
+        const n = items.filter((it) => it.ecu === r.ecu && it.job === k.job).length;
+        const rest = k.codes[i]!.slice(n);
+        if (!rest.length) return;
+        if (k.job === "FS_LESEN_DETAIL") r.notDetailed = rest;
+        else r.infoNotDetailed = rest;
+      });
+    }
+    if (items.length) {
+      checkAll(deps.policy, items);
+      let outcomes: ItemOutcome[];
+      try {
+        outcomes = (await runChunk(deps, items)).items;
+      } catch (e) {
+        const err = toBridgeError(e);
+        outcomes = items.map(() => ({ error: errorText(err.code, err.message) }));
+      }
+      const outcomeOf = new Map<JobRequest, ItemOutcome>(items.map((it, i) => [it, outcomes[i]!]));
+      for (const r of reports) {
+        const pick = (job: string) => items.filter((it) => it.ecu === r.ecu && it.job === job).map((it) => ({ code: Number(it.args), outcome: outcomeOf.get(it)! }));
+        const mine = pick("FS_LESEN_DETAIL");
+        if (mine.length) r.details = mine;
+        const info = pick("IS_LESEN_DETAIL");
+        if (info.length) r.infoDetails = info;
+      }
+    }
+  }
   return formatFaultReport(reports, includeInfo);
 }
 
@@ -106,15 +197,21 @@ export async function runJobBatch(
   deps: BatchDeps,
   items: JobRequest[],
   opts: { raw?: boolean | undefined; timeoutSeconds?: number | undefined } = {},
-): Promise<{ text: string; items: BatchItem[] }> {
+): Promise<{ text: string; items: BatchItem[]; baselines: (StoredRead | undefined)[] }> {
   const r = await runBatch(deps, items, opts.timeoutSeconds);
   const ran = r.items.filter((it) => it.ok && it.result).length;
+  const batch = r.items.flatMap((it) => (it.ok && it.result ? [it.result] : []));
+  const baselines: (StoredRead | undefined)[] = r.items.map(() => undefined);
   const blocks = r.items.map((it, i) => {
-    if (it.ok && it.result) return opts.raw ? formatJobRaw(it.result) : formatJobResult(it.result);
+    if (it.ok && it.result) {
+      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch);
+      baselines[i] = v.previous;
+      return v.text;
+    }
     const name = `${cleanText(items[i]!.ecu, 80)} ${cleanText(items[i]!.job, 80)}`;
     return `${name}: ${it.ok ? "no result returned" : itemErrorText(it.error)}`;
   });
-  return { text: [`${ran} of ${items.length} ran.`, ...blocks].join("\n\n"), items: r.items };
+  return { text: [`${ran} of ${items.length} ran.`, ...blocks].join("\n\n"), items: r.items, baselines };
 }
 
 /**

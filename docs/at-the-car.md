@@ -20,9 +20,9 @@ ignition and a voltage in volts shown (pass); `IDENT` through `D_MOTOR` names th
 (pass, `N62_TUE`); `ediabas_read_faults` on `NVE_65` (read passed, but the A752/A751 pair was
 absent from the car); ignition-on time under 10 minutes (fail, about 18 minutes, mostly a
 Claude Desktop link drop of three minutes on mobile data); responses recorded as fixtures
-(`nve-faults`, `battery`). The whole-car read, `ediabas_jobs`, the car-session line, voltage
-sources, pinned approvals and the 90 s idle time all ran. Details:
-[history/changes.md](history/changes.md#phase-6-at-the-car-2026-11-23).
+(`nve-faults`, `battery`). The whole-car read (refused since 0.9.1, see below),
+`ediabas_jobs`, the car-session line, voltage sources, pinned approvals and the 90 s idle
+time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-car-2026-11-23).
 
 ## Before going to the car
 
@@ -30,20 +30,36 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       server's version and the agent's: they must agree, with no policy-version warning. If
       not, [update](install.md#updating) and restart Claude first.
 - [ ] The telegram check and the gate are on ([install.md step 3a](install.md#3a-the-telegram-check-and-the-gate)):
-      `vm_health` shows `EDIABAS interface: GATE:OBD (apiInitExt); only a GATE: interface is allowed.`
-      and `Telegram rule: … check: enforce.`, with no `TELEGRAM CHECK LATCHED`. `XGate.ini` in
-      the VM says `Mode=enforce`. A latch left from an earlier session needs Windows in the VM
+      `vm_health` shows `EDIABAS interface: GATE:OBD (apiInitExt); only a GATE: interface is allowed.`,
+      `Telegram rule: agent version 2 (sha256 …); check: enforce.` and, once a request has
+      loaded the gate (the rehearsal below does), `Telegram gate: XGate.ini Mode=enforce; last loaded: mode=enforce, rule v2, list …`,
+      with that `list` the same 12 hex digits as the `Telegram rule` line's sha256. No
+      `TELEGRAM CHECK LATCHED`, and no `WARNING` line at all. During development the `sshd`
+      warning (`WARNING: sshd is running in the VM: …`) is expected at the desk; it must be gone
+      at the car (next item). A latch left from an earlier session needs Windows in the VM
       restarted, so find it here, not at the car. `IfhTrace` in `EDIABAS.INI` stays at 3: do
       not restore an `EDIABAS.INI` backup from before the check, during or after the session.
+- [ ] No other way into the VM. A remote shell (`sshd`) goes around every check of the bridge
+      ([safety.md](safety.md#the-rules-and-what-enforces-them), rule 1). In the VM, in Windows
+      PowerShell as administrator: `Stop-Service sshd; Set-Service sshd -StartupType Disabled`.
+      `vm_health` must then show no remote-shell `WARNING`. An `sshd-session` still listed in it
+      is an open SSH session (OpenSSH 9.8 and later run each session as its own process, which
+      outlives `Stop-Service sshd`): close it by logging that session out, or by restarting
+      Windows in the VM, until `vm_health` shows no such warning. Close every other Claude Code session on this
+      repo, so only the session at the car uses the tools.
 - [ ] Run the session's reads at the desk first, with the cable in the VM and not in a car: the
       same tools and ECUs, in the same calls. Every module read should give `IFH-0003`, and
       `C:\EDIABAS\TRACE\XGate.log` should gain no `REFUSED` line. On 2026-11-29 the
       whole-car reads, six ECUs' fault and info memory and nine status jobs passed this way
-      ([gate/README.md](../gate/README.md#desk-dry-run-with-a-whole-sessions-reads-2026-11-29-agent-070-at-a51f7d0-same-setup)).
+      ([gate/README.md](../gate/README.md#desk-dry-run-with-a-whole-sessions-reads-2026-11-29-agent-070-at-a51f7d0-same-setup)),
+      yet the whole-car reads latched the gate at the car, where modules answer (see below):
+      a desk pass does not prove a job passes at the car.
       A refusal there is cheap; at the car it ends the session. One kind can come from the
       missing car itself: a `no_concept` refusal of a `B8 …` frame after a module did not
       answer (its fallback; see the gate README). Note it, restart Windows in the VM, and
       expect no fallback at the car from a module that answers.
+      Deploy nothing between this rehearsal and the session (no Update, no new `XGate32.dll`, no
+      config change other than the idle time below): the session should run what was rehearsed.
 - [ ] For the session, set `"ediabasIdleReleaseSeconds": 90` in the VM's
       `C:\ProgramData\EdiabasBridge\config.json` (allowed 5 to 600, default 20), so EDIABAS is
       not unloaded and reloaded after every pause between reads. Unlike `reviewedJobs`, this
@@ -104,7 +120,7 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       car, with the `bimmer-bridge` skill installed (the current copy from this repo), type
       the eval prompts themselves, in order, and let Claude make its calls: first
       "Read the faults on night vision" (eval 01), then "Why is my battery draining?" (eval
-      06). Do the whole-car read and any other reads as separate calls after them; they cost
+      06). Do any other reads as separate calls after them; they cost
       nothing to replay later and are not needed by the evals. `NVE_65` `FS_LESEN` declares
       no mileage result, so eval 01 reports a distance only if the car returns one.
 
@@ -118,7 +134,9 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       USB menu**. UTM does not hand a plugged-in or replugged cable to the VM by itself; until
       it is ticked, EDIABAS answers `cable_not_found` (error 28, `IFH-0018`) or error 16
       `IFH-0006: COMMAND NOT ACCEPTED` on every real SGBD.
-- [ ] Keep the Mac awake for the whole session: on power, lid open. When it sleeps, UTM hands
+- [ ] Keep the Mac awake for the whole session: on power, lid open, and the Claude app open
+      (since 0.11.0 the Mac server holds `caffeinate -i` while a car session is open, which stops
+      idle sleep but not sleep when the lid is closed). When it sleeps, UTM hands
       the cable back to the Mac; the bridge stays up but EDIABAS calls fail until the cable is
       ticked for the VM again (at the desk a `TMODE` job gave error 48, `IFH-0038`; other files
       may give other codes).
@@ -127,21 +145,26 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       NCS Expert in the middle of a flash or coding run.
 - [ ] Ask Claude "is the BMW VM up?": `vm_health` must answer with no BMW tool running.
 - [ ] Look up names now, without the ignition: `ediabas_list_ecus` with a `filter`, then
-      `ediabas_describe`, including `E60` for the whole-car jobs on an E60/E61. Describing needs the cable in
-      the VM but, for most files, not the car (desk, 2026-11-21).
-  - Describe large SGBDs with a `filter` (a job-name substring such as `STATUS_`): on the E61
-    a full describe of `CAS` or `LM_60` hit the 60 s limit and left its last jobs unscreened.
-  - On the E61's VM, `N62_TUE2`, `ME9N62_2`, `GS19D` and `SZL_60` gave `ediabas_error` 100 `SYS-0010` at the
-    desk and appear to need the module to answer. Leave them for the ignition-on part, and
+      `ediabas_describe`. Describing reads the SGBD file
+      by default (since 0.9.0) and needs neither the cable nor the car. `fromFile: false` (through EDIABAS) needs the
+      cable, and for some files the module answering. Do not describe through EDIABAS at the
+      desk or with the ignition off: EDIABAS runs the SGBD's start-up job, a module that does
+      not answer makes it send its fallback telegram, the gate refuses it and the agent latches
+      until it restarts (`N62_TUE` at the desk, 2026-11-29).
+  - Describe large SGBDs with a `filter` (a job-name substring such as `STATUS_`): through EDIABAS
+    (`fromFile: false`) a full describe of `CAS` or `LM_60` hit the 60 s limit on the E61 and left its last jobs unscreened.
+  - On the E61's VM, `N62_TUE2`, `ME9N62_2`, `GS19D` and `SZL_60` gave `ediabas_error` 100 `SYS-0010` when described
+    through EDIABAS at the desk and appear to need the module to answer. The file describe covers them. Leave the
+    EDIABAS describe (`fromFile: false`) for them for the ignition-on part, and
     only if the session needs them. The engine group `D_MOTOR` gave error 13 `IFH-0003`
     (2026-11-22) for the same reason; its `IDENT` is allowed by name (`allow.global`), so
     it can be run at the car without describing it first. Eval 06 does need a recorded
-    `ediabas_describe` of the engine group, so that one happens with the ignition on: use a
+    `ediabas_describe` of the engine group (a group file, so `fromFile: false`), so that one happens with the ignition on: use a
     `filter` (e.g. `STATUS_`) and allow about a minute for it.
   - Already described at the desk on 2026-11-22, with their result names in the skill's
-    `job-cookbook.md`: `E60` `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL`, `C_FA_LESEN` on
+    `job-cookbook.md`: `C_FA_LESEN` on
     `CAS` and `LM_60`, `UTILITY` `STATUS_UBATT` and `STATUS_ZUENDUNG`, `NVE_65` `FS_LESEN`.
-    Check `vm_health`'s policy version is still 5 (version 5 changed none of these
+    Check `vm_health`'s policy version is still 6 (versions 5 and 6 changed none of these
     verdicts); if so, their verdicts and result names are known. They still have to be described again in this session wherever a scenario
     records a describe (`nve-faults` needs `ediabas_describe` of `NVE_65`): running the eval
     prompts above does that by itself.
@@ -164,21 +187,21 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       cable in the VM and no car (rehearsal, 2026-11-22) they read `STAT_UBATT=1` and KL30
       `E02E0000` (12000 read little-endian), values from the cable's own lines. The "voltage in
       volts" for the acceptance comes from the voltage source (`NVE_65`), not from these.
-- [ ] On an E60/E61, the whole-car read: `ediabas_job` on `E60` with `IDENT_FUNKTIONAL` (which modules
-      answer) and `FS_LESEN_FUNKTIONAL` (their faults in one job), and `C_FA_LESEN` on `CAS` or
-      `LM_60` (the vehicle order).
-  - Run each functional job as its **own** `ediabas_job` with `timeoutSeconds: 60`, after
-    `ediabas_vehicle_status` has loaded EDIABAS. A request gets at most 60 s, counted from
-    when the agent receives it, so loading EDIABAS (about 10 s) would come out of it. On
-    2026-11-23 each functional job took about 4 s (`IDENT_FUNKTIONAL` 3,925 ms,
-    `FS_LESEN_FUNKTIONAL` 3,964 ms). A
-    `job_timeout` means it needed longer; do not retry it, read the modules one by one.
+- [ ] No whole-car read: `E60` `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` are refused
+      (`ecu_restricted`) since 0.9.1. After their functional request EDIABAS sends an empty
+      telegram to collect the next reply; the gate refuses it as malformed and the agent
+      latches until the agent restarts (the `ediabas-bridge agent` task, or Windows; 2026-11-29). Read each module instead (below),
+      with the module list from the skill's `ecu-map.md` or `ediabas_list_ecus`.
+      `C_FA_LESEN` on `CAS` or `LM_60` reads the vehicle order.
+  - A request gets at most 60 s, counted from when the agent receives it, so run the first
+    one after `ediabas_vehicle_status` has loaded EDIABAS (about 10 s). A `job_timeout`
+    means it needed longer; do not retry it.
   - If a job does not stop within 10 s of being timed out, the agent leaves EDIABAS alone
-    until Windows in the VM restarts (`ediabas_unavailable`; INPA may not get the cable
+    until the agent restarts (the `ediabas-bridge agent` task, or Windows in the VM; `ediabas_unavailable`; INPA may not get the cable
     either). Restart the VM before any further read.
-- [ ] The rest, batched: one `ediabas_read_faults` for the ECUs wanted and the status jobs in
+- [ ] The reads, batched: one `ediabas_read_faults` for the ECUs wanted and the status jobs in
       one `ediabas_jobs` call. For Phase 6: `IDENT` through `D_MOTOR`, and the fault memory
-      of `NVE_65`. Name only modules that `IDENT_FUNKTIONAL` showed answering: a module that
+      of `NVE_65`. Name only modules known to answer (the skill's `ecu-map.md`): a module that
       does not answer can use its whole job timeout, every item in a call shares the one 60 s
       limit, and later items then come back `not_run`. Read those in a second call.
 - [ ] Watch the line at the end of each result: "Car session: … since the first read from the
@@ -195,6 +218,9 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
       and reason the message gives. Clearing the latch needs Windows in the VM restarted; do that
       afterwards, not against the clock. Whether that telegram should ever be allowed is a
       reviewed policy change ([api.md](api.md#telegram-rule)), never decided at the car.
+      A `REFUSED function` line in `XGate.log` for 30, 31, 34, 43, 46, 47 or 51 (functions the
+      gate refuses because none has been seen in use) ends the session the same way; note the
+      number, for a decision afterwards ([gate/README.md](../gate/README.md#what-each-ifh-function-gets)).
 - [ ] **Ignition off.** Note the total ignition-on time.
 - [ ] Unplug the cable from the car's OBD port (general knowledge: a connected interface can
       keep the car's buses from going to sleep). Then take the charger off.
@@ -202,9 +228,10 @@ sources, pinned approvals and the 90 s idle time all ran. Details:
 ## Afterwards
 
 - [ ] Set `ediabasIdleReleaseSeconds` back to 20 (or remove it) and restart Windows in the VM.
-      Leave `IfhTrace` at 3.
+      Leave `IfhTrace` at 3. Start `sshd` again if it is wanted, as administrator:
+      `Set-Service sshd -StartupType Automatic; Start-Service sshd`.
 - [ ] Read the session's part of `C:\EDIABAS\TRACE\XGate.log` (`vm_logs_read` with `grep`
-      `REFUSED|WOULD_|LATCHED|fkt=(30|31|34|54) `). Any line it finds is a decision for the
+      `REFUSED|WOULD_|LATCHED`). Any line it finds is a decision for the
       owner before the next session, and the first sessions with modules answering are also
       what [gate/README.md "Not verified yet"](../gate/README.md#not-verified-yet) waits for.
 - [ ] Register the production MCP server again (not `dev/record-server.ts`) and restart

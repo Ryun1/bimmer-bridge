@@ -1,4 +1,4 @@
-//! The telegram rule, version 1 (docs/api.md "Telegram rule"). Pure: no allocation, no I/O,
+//! The telegram rule, version 2 (docs/api.md "Telegram rule"). Pure: no allocation, no I/O,
 //! and total over every input (any concept, any frame of any length). `check` returns null
 //! when the frame may be sent under the concept, else the refusal reason, named exactly as in
 //! policy/telegram-cases.json.
@@ -43,19 +43,31 @@ const start_session: u8 = 0x10;
 
 const Framing = enum { bmw_fast, kwp2000_star };
 
-pub fn check(concept: ?u16, frame: []const u8, list: *const AllowList) ?Refusal {
+/// How a reading must fit the frame: `exact` ends with the data or one checksum byte after it
+/// (step 2); `prefix` only needs the frame to hold the whole reading (step 7).
+const Fit = enum { exact, prefix };
+
+/// Rule step 1: null when the concept is one the rule reads (BMW-FAST, KWP2000*, D-CAN), else
+/// the refusal. KWP2000 BMW (0x010C) is refused: the interface sends telegrams of its own
+/// under it (start-communication and tester-present from its parameter block) that no check sees.
+pub fn conceptRefusal(concept: ?u16) ?Refusal {
     const c = concept orelse return .no_concept;
-    const framing: Framing = switch (c) {
-        concept_bmw_fast, concept_kwp2000_bmw, concept_dcan => .bmw_fast,
-        concept_kwp2000_star => .kwp2000_star,
-        concept_ds2 => return .ds2,
-        else => return .unknown_concept,
+    return switch (c) {
+        concept_bmw_fast, concept_kwp2000_star, concept_dcan => null,
+        concept_ds2 => .ds2,
+        else => .unknown_concept,
     };
-    const data = frameData(frame, framing) orelse return .malformed;
+}
+
+pub fn check(concept: ?u16, frame: []const u8, list: *const AllowList) ?Refusal {
+    if (conceptRefusal(concept)) |r| return r;
+    const framing: Framing = if (concept.? == concept_kwp2000_star) .kwp2000_star else .bmw_fast;
+    const data = frameData(frame, framing, .exact) orelse return .malformed;
     if (judge(frame, data, list)) |r| return r;
-    // Step 7: the other framing must not read the same bytes as something refused.
+    // Step 7: the other framing must not read the same bytes, or the start of them, as
+    // something refused.
     const other: Framing = if (framing == .bmw_fast) .kwp2000_star else .bmw_fast;
-    if (frameData(frame, other)) |alt| {
+    if (frameData(frame, other, .prefix)) |alt| {
         if (judge(frame, alt, list) != null) return .ambiguous;
     }
     return null;
@@ -77,8 +89,9 @@ fn judge(frame: []const u8, data: []const u8, list: *const AllowList) ?Refusal {
     return .service;
 }
 
-/// The data bytes of a well-formed telegram (rule step 2), or null when it is malformed.
-fn frameData(frame: []const u8, framing: Framing) ?[]const u8 {
+/// The data bytes of a well-formed telegram (rule step 2), or null when it is malformed. With
+/// `.prefix` the frame may run on past the data (rule step 7).
+fn frameData(frame: []const u8, framing: Framing, fit: Fit) ?[]const u8 {
     if (frame.len < 4) return null;
     const mode = frame[0] & 0xC0;
     if (mode != 0x80 and mode != 0xC0) return null;
@@ -107,7 +120,10 @@ fn frameData(frame: []const u8, framing: Framing) ?[]const u8 {
     if (len == 0) return null;
     if (start > frame.len) return null;
     const rest = frame.len - start;
-    if (rest != len and rest != len + 1) return null;
+    switch (fit) {
+        .exact => if (rest != len and rest != len + 1) return null,
+        .prefix => if (rest < len) return null,
+    }
     return frame[start .. start + len];
 }
 
@@ -125,6 +141,16 @@ const test_list = AllowList{
     .adapter_reads = &.{ 0xFA, 0xFD, 0xFE },
     .exact = &.{.{ .address = 0x57, .data = &.{ 0x30, 0x91, 0x01, 0x01 } }},
 };
+
+test "conceptRefusal" {
+    try testing.expectEqual(@as(?Refusal, null), conceptRefusal(0x010F));
+    try testing.expectEqual(@as(?Refusal, null), conceptRefusal(0x010D));
+    try testing.expectEqual(@as(?Refusal, null), conceptRefusal(0x0110));
+    try testing.expectEqual(@as(?Refusal, .no_concept), conceptRefusal(null));
+    try testing.expectEqual(@as(?Refusal, .ds2), conceptRefusal(0x0006));
+    try testing.expectEqual(@as(?Refusal, .unknown_concept), conceptRefusal(0x010C));
+    try testing.expectEqual(@as(?Refusal, .unknown_concept), conceptRefusal(0x0001));
+}
 
 test "16-bit length form needs its two length bytes" {
     try testing.expectEqual(@as(?Refusal, .malformed), check(0x010F, &.{ 0x80, 0x12, 0xF1, 0x00, 0x00 }, &test_list));
@@ -157,6 +183,31 @@ test "a frame both framings can read is allowed only when both readings are" {
     a[4] = 0x1A;
     try testing.expectEqual(@as(?Refusal, null), check(0x010F, &a, &test_list));
     try testing.expectEqual(@as(?Refusal, null), check(0x010D, &a, &test_list));
+    // The other reading need not end where the frame does. BMW-FAST reads $12 (21 bytes);
+    // KWP2000* reads length 0x12 and $2E in the first 23 of the 24 bytes.
+    var c: [3 + 21]u8 = undefined;
+    @memset(&c, 0x00);
+    c[0] = 0x95;
+    c[1] = 0x12;
+    c[2] = 0xF1;
+    c[3] = 0x12;
+    c[4] = 0x2E;
+    c[5] = 0x10;
+    c[22] = 0x5A;
+    try testing.expectEqual(@as(?Refusal, .ambiguous), check(0x010F, &c, &test_list));
+    c[4] = 0x22;
+    try testing.expectEqual(@as(?Refusal, null), check(0x010F, &c, &test_list));
+    // KWP2000* reads $22 (20 bytes); BMW-FAST reads $14 FF FF in the first 6 bytes.
+    var d: [4 + 20]u8 = undefined;
+    @memset(&d, 0x00);
+    d[0] = 0x83;
+    d[1] = 0x12;
+    d[2] = 0xF1;
+    d[3] = 0x14;
+    d[4] = 0x22;
+    d[5] = 0xFF;
+    d[6] = 0xFF;
+    try testing.expectEqual(@as(?Refusal, .ambiguous), check(0x010D, &d, &test_list));
 }
 
 test "an empty allow-list refuses every service" {

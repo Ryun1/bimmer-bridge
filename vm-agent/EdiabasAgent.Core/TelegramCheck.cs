@@ -76,6 +76,7 @@ public sealed class TelegramCheck
     public const string ReasonPreface = "telegram_preface";
     public const string ReasonCheckFailed = "check_failed";
     public const string ReasonGateNotSeen = "gate_not_seen";
+    public const string ReasonGateNotEnforcing = "gate_not_enforcing";
 
     /// <summary>More trace than this for one request is not read; it is a finding.</summary>
     public const int MaxSegmentBytes = 16 * 1024 * 1024;
@@ -108,6 +109,8 @@ public sealed class TelegramCheck
     private readonly IEdiabasLog _log;
     private readonly IRunnerClock _clock;
     private readonly string? _gateLogPath;
+    private readonly GateState? _gateState;
+    private readonly bool _requireEnforcingGate;
 
     // Where the last segment read ended, and the concept in force there: the next request starts
     // with it only when nothing else wrote to the trace in between.
@@ -117,9 +120,15 @@ public sealed class TelegramCheck
 
     /// <param name="gateLogPath">XGate32.dll's log (see <see cref="GateLog"/>) when EDIABAS is opened
     /// through the gate (a <c>GATE:</c> interface), else null.</param>
-    public TelegramCheck(string mode, string iniPath, ITraceFiles files, TelegramRule rule, TelegramLatch latch, IEdiabasLog log, IRunnerClock clock, string? gateLogPath = null)
+    /// <param name="gateState">Where each <c>CHECK</c> line read in the gate's log goes, for /health.</param>
+    /// <param name="requireEnforcingGate">The agent config's <c>requireGate</c>: a request the gate
+    /// handled must show a <c>CHECK</c> line with <c>mode=enforce</c> and this agent's rule
+    /// version and list, else it is a finding (<see cref="ReasonGateNotEnforcing"/>).</param>
+    public TelegramCheck(string mode, string iniPath, ITraceFiles files, TelegramRule rule, TelegramLatch latch, IEdiabasLog log, IRunnerClock clock, string? gateLogPath = null, GateState? gateState = null, bool requireEnforcingGate = false)
     {
         _gateLogPath = gateLogPath;
+        _gateState = gateState;
+        _requireEnforcingGate = requireEnforcingGate;
         _mode = TelegramCheckModes.IsValid(mode) ? mode : TelegramCheckModes.Enforce;
         _iniPath = iniPath;
         _files = files;
@@ -397,8 +406,9 @@ public sealed class TelegramCheck
     }
 
     /// <summary>What XGate32.dll logged during the request: every refusal is a finding (the
-    /// telegram it refused is in no IFH trace), and a request that ran a job must show the gate
-    /// handled calls, else EDIABAS did not go through it.</summary>
+    /// telegram it refused is in no IFH trace), a request that ran a job must show the gate
+    /// handled calls, else EDIABAS did not go through it, and under <c>requireGate</c> the gate
+    /// that handled them must report enforce with this agent's list.</summary>
     private void CheckGateLog(TraceStart start, bool ranJob, List<TelegramFinding> findings)
     {
         if (_gateLogPath is null || start.GateLength is not { } from)
@@ -453,6 +463,17 @@ public sealed class TelegramCheck
         }
 
         var gate = GateLog.Parse(text);
+        foreach (var c in gate.Checks)
+        {
+            _gateState?.Seen(c);
+        }
+
+        if (_requireEnforcingGate && gate.Calls > 0 && NotEnforcing(gate.Checks) is { } why)
+        {
+            findings.Add(new TelegramFinding(CheckUnavailable, ReasonGateNotEnforcing, null, null, null,
+                $"{why}, so the gate may have forwarded telegrams it should have refused."));
+        }
+
         foreach (var r in gate.Refusals)
         {
             var what = r.Frame is null ? $"interface function {r.Function}" : $"telegram {r.Frame} (function {r.Function})";
@@ -466,6 +487,33 @@ public sealed class TelegramCheck
             findings.Add(new TelegramFinding(CheckUnavailable, ReasonGateNotSeen, null, null, null,
                 $"EDIABAS ran a job but the telegram gate logged no interface call in {_gateLogPath}, so the request may not have gone through the gate."));
         }
+    }
+
+    /// <summary>Why the gate's <c>CHECK</c> lines do not show an enforcing gate with this
+    /// agent's telegram list; null when they all do.</summary>
+    private string? NotEnforcing(IReadOnlyList<GateLog.Check> checks)
+    {
+        var list = _rule.Sha256 is { Length: >= 12 } sha ? sha[..12] : null;
+        var want = $"mode=enforce rule=v{_rule.Version} list={list}";
+        if (checks.Count == 0)
+        {
+            return $"the telegram gate logged no CHECK line in {_gateLogPath} for this request, so its mode and telegram list are not known";
+        }
+
+        foreach (var c in checks)
+        {
+            if (c.Mode is null)
+            {
+                return $"the loaded XGate32.dll does not report its mode, rule version and list in its CHECK line (a build from before they were added); requireGate needs one that reports {want}";
+            }
+
+            if (c.Mode != "enforce" || c.Rule != _rule.Version || list is null || c.List != list)
+            {
+                return $"the loaded XGate32.dll reports mode={c.Mode} rule=v{c.Rule} list={c.List}, but requireGate needs {want} (this agent's telegram list)";
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Whether <paramref name="path"/> holds <paramref name="tail"/> just before

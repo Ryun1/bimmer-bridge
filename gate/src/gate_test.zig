@@ -4,6 +4,8 @@
 const std = @import("std");
 const testing = std.testing;
 const gate = @import("gate.zig");
+const rule = @import("rule.zig");
+const policy = @import("policy.zig");
 const Gate = gate.Gate;
 const Message = gate.Message;
 
@@ -19,6 +21,12 @@ const Fake = struct {
     rc: i16 = 0,
     /// written to msgOut on each forwarded call
     answer: [3]u8 = .{ 0xC2, 0xF1, 0x12 },
+    /// when set, `call` overwrites the first two bytes of msgIn's data with `0D 01`, as an
+    /// inner IFH that changes the message while it runs
+    scribble: bool = false,
+    /// the data of the last forwarded 29
+    last29: [300]u8 = undefined,
+    last29_len: usize = 0,
 
     fn ctx(self: *Fake) *anyopaque {
         return self;
@@ -46,6 +54,16 @@ const Fake = struct {
         const self: *Fake = @ptrCast(@alignCast(c));
         self.forwarded[self.n] = if (in) |m| m.fkt_no else -999;
         self.n += 1;
+        if (in) |m| if (m.data) |d| {
+            if (m.fkt_no == 29) {
+                @memcpy(self.last29[0..m.len], d[0..m.len]);
+                self.last29_len = m.len;
+            }
+            if (self.scribble and m.len >= 2) {
+                d[0] = 0x0D;
+                d[1] = 0x01;
+            }
+        };
         if (out) |o| {
             o.data = &self.answer;
             o.len = self.answer.len;
@@ -133,16 +151,14 @@ const Harness = struct {
 };
 
 test "function classification" {
-    const telegram = [_]i16{ 29, 30 };
-    const either = [_]i16{ 31, 34 };
-    const allowed = [_]i16{ 1, 2, 3, 4, 5, 8, 11, 12, 13, 14, 20, 21, 22, 23, 24, 27, 32, 33, 35, 37, 40, 43, 46, 47, 48, 49, 51 };
+    const allowed = [_]i16{ 1, 2, 3, 4, 5, 8, 11, 12, 13, 14, 20, 21, 22, 23, 24, 32, 33, 35, 37, 40, 48, 49 };
     var fkt: i32 = std.math.minInt(i16);
     while (fkt <= std.math.maxInt(i16)) : (fkt += 1) {
         const f: i16 = @intCast(fkt);
-        const want: gate.Class = if (std.mem.indexOfScalar(i16, &telegram, f) != null)
+        const want: gate.Class = if (f == 29)
             .telegram
-        else if (std.mem.indexOfScalar(i16, &either, f) != null)
-            .telegram_or_empty
+        else if (f == 27)
+            .concept
         else if (f == 28)
             .zero_data
         else if (std.mem.indexOfScalar(i16, &allowed, f) != null)
@@ -151,7 +167,7 @@ test "function classification" {
             .refuse;
         try testing.expectEqual(want, gate.classify(f));
     }
-    for ([_]i16{ 25, 26, 36, 38, 39, 41, 42, 44, 45, 50, 54, 0, 6, 7, 52, 53, 55, -1 }) |f| try testing.expectEqual(gate.Class.refuse, gate.classify(f));
+    for ([_]i16{ 25, 26, 30, 31, 34, 36, 38, 39, 41, 42, 43, 44, 45, 46, 47, 50, 51, 54, 0, 6, 7, 52, 53, 55, -1 }) |f| try testing.expectEqual(gate.Class.refuse, gate.classify(f));
 }
 
 test "dllStartupIFH name rewrite" {
@@ -181,6 +197,23 @@ test "startup forwards the rewritten name and logs both arguments" {
     try testing.expect(h.lines.has("CHECK compat=6 fwd=yes rc=1"));
     _ = h.g.startup(null, null);
     try testing.expect(h.lines.has("STARTUP ini=(null) ifh=(null) as=(null) fwd=yes"));
+}
+
+test "CHECK reports mode, rule and list" {
+    var want: [128]u8 = undefined;
+    inline for (.{ gate.Mode.enforce, gate.Mode.log }) |mode| {
+        var h: Harness = .{};
+        h.init(mode);
+        try testing.expect(h.lines.has(try std.fmt.bufPrint(&want, " mode={s} rule=v2 list=", .{@tagName(mode)})));
+        try testing.expect(h.lines.has(try std.fmt.bufPrint(&want, "CHECK compat=6 fwd=yes rc=1 mode={s} rule=v2 list={s}", .{ @tagName(mode), policy.sha256_12 })));
+    }
+    // Without XStd32.dll, and with a layout outside 5-6: the same fields, then the suffixes.
+    var lines: Lines = .{};
+    var g = Gate.init(.enforce, null, lines.log());
+    _ = g.checkIfh(7);
+    try testing.expect(lines.has(try std.fmt.bufPrint(&want, "CHECK compat=7 fwd=no rc=-1 mode=enforce rule=v2 list={s} (XStd32.dll not loaded) layout=unsupported", .{policy.sha256_12})));
+    try testing.expectEqual(@as(usize, 12), policy.sha256_12.len);
+    for (policy.sha256_12) |c| try testing.expect(std.ascii.isDigit(c) or (c >= 'a' and c <= 'f'));
 }
 
 test "a read telegram is forwarded; a write is refused and latches" {
@@ -228,7 +261,7 @@ test "a read telegram is forwarded; a write is refused and latches" {
 }
 
 test "refused functions latch; allowed ones are forwarded without inspection" {
-    for ([_]i16{ 25, 26, 36, 38, 39, 41, 42, 44, 45, 50, 0, 52, 99, -5 }) |f| {
+    for ([_]i16{ 25, 26, 30, 31, 34, 36, 38, 39, 41, 42, 43, 44, 45, 46, 47, 50, 51, 0, 52, 99, -5 }) |f| {
         var h: Harness = .{};
         h.init(.enforce);
         const n = h.fake.n;
@@ -239,31 +272,93 @@ test "refused functions latch; allowed ones are forwarded without inspection" {
     }
     var h: Harness = .{};
     h.init(.enforce);
-    for ([_]i16{ 1, 2, 3, 4, 5, 8, 11, 12, 13, 14, 20, 21, 22, 23, 24, 27, 32, 33, 35, 37, 40, 43, 46, 47, 48, 49, 51 }) |f| {
+    for ([_]i16{ 1, 2, 3, 4, 5, 8, 11, 12, 13, 14, 20, 21, 22, 23, 24, 32, 33, 35, 37, 40, 48, 49 }) |f| {
         try testing.expectEqual(@as(i16, 0), h.send(f, &.{ 0xDE, 0xAD }));
         try testing.expectEqual(@as(?i16, f), h.fake.last());
     }
     try testing.expect(!h.g.latched);
 }
 
-test "telegram functions 30, 31, 34" {
+test "30, 31 and 34 are refused, empty or not" {
+    const read = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80 };
+    for ([_]i16{ 30, 31, 34 }) |f| {
+        for ([_][]const u8{ &.{}, &read }) |data| {
+            var h: Harness = .{};
+            h.init(.enforce);
+            h.concept(0x010F);
+            try testing.expectEqual(gate.refused_rc, h.send(f, data));
+            var want: [32]u8 = undefined;
+            try testing.expect(h.lines.has(try std.fmt.bufPrint(&want, "REFUSED function fkt={d}", .{f})));
+            try testing.expect(h.fake.last() != f);
+        }
+    }
+}
+
+test "43, 46, 47 and 51 are refused" {
+    for ([_]i16{ 43, 46, 47, 51 }) |f| {
+        var h: Harness = .{};
+        h.init(.enforce);
+        try testing.expectEqual(gate.refused_rc, h.send(f, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }));
+        var want: [32]u8 = undefined;
+        try testing.expect(h.lines.has(try std.fmt.bufPrint(&want, "REFUSED function fkt={d}", .{f})));
+        try testing.expectEqual(@as(usize, 0), h.fake.n);
+    }
+}
+
+test "27 is forwarded only for BMW-FAST, KWP2000* and D-CAN" {
+    const Case = struct { data: []const u8, line: []const u8 };
+    for ([_]Case{
+        .{ .data = &.{ 0x0C, 0x01, 0, 0 }, .line = "REFUSED unknown_concept fkt=27" },
+        .{ .data = &.{ 0x06, 0x00, 0, 0 }, .line = "REFUSED ds2 fkt=27" },
+        .{ .data = &.{0x0F}, .line = "REFUSED no_concept fkt=27" },
+    }) |c| {
+        var h: Harness = .{};
+        h.init(.enforce);
+        try testing.expectEqual(gate.refused_rc, h.send(27, c.data));
+        try testing.expect(h.lines.has(c.line));
+        try testing.expectEqual(@as(usize, 0), h.fake.n);
+        try testing.expect(h.g.latched);
+    }
+    for ([_]u16{ 0x010F, 0x010D, 0x0110 }) |c| {
+        var h: Harness = .{};
+        h.init(.enforce);
+        try testing.expectEqual(@as(i16, 0), h.send(27, &.{ @truncate(c), @truncate(c >> 8), 0, 0 }));
+        try testing.expectEqual(@as(?i16, 27), h.fake.last());
+        try testing.expect(!h.g.latched);
+    }
+}
+
+test "a 17th channel leaves no concept to judge by" {
     var h: Harness = .{};
     h.init(.enforce);
-    h.concept(0x010F);
-    try testing.expectEqual(@as(i16, 0), h.send(30, &.{ 0x82, 0x12, 0xF1, 0x21, 0x01 }));
-    try testing.expectEqual(@as(i16, 0), h.send(31, &.{}));
-    try testing.expectEqual(@as(i16, 0), h.send(34, &.{}));
-    try testing.expectEqual(@as(i16, 0), h.send(31, &.{ 0x82, 0x12, 0xF1, 0x22, 0x01 }));
-    try testing.expectEqual(@as(i16, 0), h.send(34, &.{ 0x81, 0x12, 0xF1, 0x3E }));
-    try testing.expect(!h.g.latched);
-    try testing.expectEqual(gate.refused_rc, h.send(34, &.{ 0x82, 0x12, 0xF1, 0x11, 0x01 }));
-    try testing.expect(h.g.latched);
+    var ch: u16 = 0;
+    while (ch < 16) : (ch += 1) try testing.expectEqual(@as(i16, 0), h.sendCh(27, ch, &.{ 0x0F, 0x01, 0, 0 }));
+    try testing.expectEqual(@as(i16, 0), h.sendCh(27, 16, &.{ 0x0D, 0x01, 0, 0 }));
+    try testing.expectEqual(@as(?i16, 27), h.fake.last());
+    try testing.expectEqual(gate.refused_rc, h.sendCh(29, 0, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }));
+    try testing.expect(h.lines.has("REFUSED no_concept fkt=29"));
+}
 
-    var h2: Harness = .{};
-    h2.init(.enforce);
-    h2.concept(0x010F);
-    try testing.expectEqual(gate.refused_rc, h2.send(30, &.{}));
-    try testing.expect(h2.lines.has("REFUSED malformed fkt=30 frame=-"));
+test "48 and 49 clear the concepts" {
+    for ([_]i16{ 48, 49 }) |f| {
+        var h: Harness = .{};
+        h.init(.enforce);
+        h.concept(0x010F);
+        try testing.expectEqual(@as(i16, 0), h.send(f, &.{}));
+        try testing.expectEqual(gate.refused_rc, h.send(29, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }));
+        try testing.expect(h.lines.has("REFUSED no_concept fkt=29"));
+    }
+}
+
+test "the concept is the one in the message before the forward" {
+    var h: Harness = .{};
+    h.init(.enforce);
+    h.fake.scribble = true;
+    h.concept(0x010F);
+    try testing.expect(h.lines.has("newConcept=010F"));
+    try testing.expectEqual(@as(i16, 0), h.send(29, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }));
+    try testing.expectEqual(@as(?i16, 29), h.fake.last());
+    try testing.expect(!h.g.latched);
 }
 
 test "a telegram before any concept, after ifhInit/ifhEnd, or under DS2 is refused" {
@@ -282,17 +377,23 @@ test "a telegram before any concept, after ifhInit/ifhEnd, or under DS2 is refus
     _ = h.send(8, &.{});
     try testing.expectEqual(gate.refused_rc, h.send(29, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }));
 
+    // DS2 is refused when it is set, so its telegram never gets as far as the rule
     h.g.shutdown();
+    var n = h.fake.n;
     h.concept(0x0006);
+    try testing.expect(h.lines.has("REFUSED ds2 fkt=27"));
+    try testing.expectEqual(n, h.fake.n);
     try testing.expectEqual(gate.refused_rc, h.send(29, &.{ 0x12, 0x05, 0x0B, 0x03, 0x1F }));
-    try testing.expect(h.lines.has("REFUSED ds2"));
+    try testing.expectEqual(n, h.fake.n);
 
-    // a concept from data too short to hold one clears it
+    // data too short to hold a concept is refused as none
     h.g.shutdown();
     h.concept(0x010F);
-    _ = h.send(27, &.{0x0F});
+    n = h.fake.n;
+    try testing.expectEqual(gate.refused_rc, h.send(27, &.{0x0F}));
+    try testing.expect(h.lines.has("REFUSED no_concept fkt=27 frame=0F"));
     try testing.expectEqual(gate.refused_rc, h.send(29, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }));
-    try testing.expect(h.lines.has("newConcept=none"));
+    try testing.expectEqual(n, h.fake.n);
 }
 
 test "a concept XStd32 rejects (rc != 0) is not recorded: the desk run's ME9N62_2" {
@@ -331,6 +432,11 @@ test "the concept table never overflows into a wrong concept" {
     try testing.expectEqual(@as(?u16, 0x010F), c.get(15));
     try testing.expectEqual(@as(?u16, null), c.get(16));
     try testing.expectEqual(@as(?u16, null), c.get(39));
+    // and a channel it could not record leaves no channel a concept to judge by
+    try testing.expectEqual(@as(?u16, null), c.forTelegram(0));
+    c.clear();
+    c.set(0, 0x010F);
+    try testing.expectEqual(@as(?u16, 0x010F), c.forTelegram(0));
 }
 
 test "a null msgIn, or data null with a length, is refused" {
@@ -505,25 +611,60 @@ test "fuzz: random messages never crash and never forward a refused telegram" {
     const r = prng.random();
     var h: Harness = .{};
     h.init(.enforce);
+    h.concept(0x010F);
+    // first data bytes of the plausible telegrams: reads the rule allows and services it refuses
+    const services = [_]u8{ 0x1A, 0x18, 0x21, 0x22, 0x10, 0x14, 0x2E, 0x30, 0x31, 0x3B };
+    var forwarded29: usize = 0;
+    var refused_plausible: usize = 0;
     var i: usize = 0;
     while (i < 50_000) : (i += 1) {
         if (h.g.latched) {
             h.g.shutdown();
+            h.concept(0x010F);
         }
         var data: [300]u8 = undefined;
-        const n = if (r.boolean()) r.uintLessThan(usize, 8) else r.uintLessThan(usize, data.len);
-        r.bytes(data[0..n]);
-        const fkt: i16 = if (r.boolean()) r.intRangeAtMost(i16, 0, 60) else r.int(i16);
+        var n: usize = undefined;
+        var fkt: i16 = undefined;
+        const plausible = r.uintLessThan(u8, 4) == 0;
+        if (plausible) {
+            // a well-formed BMW-FAST short frame on 29: 0x80|len, target, F1, len data bytes
+            var len = r.intRangeAtMost(usize, 1, 8);
+            const sid = services[r.uintLessThan(usize, services.len)];
+            const session_81 = sid == 0x10 and r.boolean();
+            if (session_81) len = 2;
+            data[0] = 0x80 | @as(u8, @intCast(len));
+            data[1] = r.int(u8);
+            data[2] = 0xF1;
+            data[3] = sid;
+            r.bytes(data[4 .. 3 + len]);
+            if (session_81) data[4] = 0x81;
+            n = 3 + len;
+            fkt = 29;
+        } else {
+            n = if (r.boolean()) r.uintLessThan(usize, 8) else r.uintLessThan(usize, data.len);
+            r.bytes(data[0..n]);
+            fkt = if (r.boolean()) r.intRangeAtMost(i16, 0, 60) else r.int(i16);
+        }
+        // the concept the gate judges this telegram by (Harness.send uses channel 0)
+        const concept_before = h.g.concepts.forTelegram(0);
         const before = h.fake.n;
         const rc = h.send(fkt, data[0..n]);
         if (h.fake.n > before) {
             // forwarded: must have been allowed
             try testing.expect(rc == 0);
             if (gate.classify(fkt) == .telegram) try testing.expect(n >= 4 and data[2] == 0xF1);
+            if (fkt == 29) {
+                forwarded29 += 1;
+                try testing.expectEqual(@as(?rule.Refusal, null), rule.check(concept_before, h.fake.last29[0..h.fake.last29_len], &policy.list));
+            }
         } else {
             try testing.expectEqual(gate.refused_rc, rc);
+            if (plausible) refused_plausible += 1;
         }
         if (h.fake.n > 60) h.fake.n = 0;
         if (h.lines.n > 100) h.lines.n = 0;
     }
+    // neither side of the oracle may go quiet
+    try testing.expect(forwarded29 > 100);
+    try testing.expect(refused_plausible > 100);
 }

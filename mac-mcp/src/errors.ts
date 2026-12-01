@@ -54,6 +54,8 @@ export const LOCAL_ERROR_CODES = [
   "agent_outdated",
   "policy_unavailable",
   "policy_mismatch",
+  "gate_mismatch",
+  "variant_changed",
   "job_not_allowed",
   "internal_error",
 ] as const;
@@ -87,6 +89,18 @@ export function policyMismatch(agentSha256: string, macSha256: string): BridgeEr
     "policy_mismatch",
     `The agent's job policy (sha256 ${cleanText(agentSha256.slice(0, 12), 40)}) differs from this Mac's (${macSha256.slice(0, 12)}). ` +
       "Update the agent or the Mac server so both carry the same policy/policy.json.",
+  );
+}
+
+/**
+ * Native: the engine's frame gate (libkline) is not built from this Mac's policy/telegrams.json,
+ * or does not report its list (null), or the Mac could not read its own file (null). Nothing is sent.
+ */
+export function gateMismatch(engineList: string | null, macList: string | null): BridgeError {
+  return new BridgeError(
+    "gate_mismatch",
+    `The engine's frame gate (list ${engineList ? cleanText(engineList, 40) : "not reported"}) is not built from this Mac's policy/telegrams.json ` +
+      `(list ${macList ?? "unreadable"}). Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.`,
   );
 }
 
@@ -156,9 +170,30 @@ function describeEngineError(code: string, message: string | undefined, details:
       );
     case "cable_in_use":
       return `Another program on this Mac holds the cable (another ediabasd or kline session).${said} Ask the user to close it, then ask again once. Do not retry in a loop.`;
+    case "frame_refused":
+      // latched: the bridge was latched before this call, and the engine's message says since when and how to clear it.
+      if (detailsObject(details)?.latched === true) {
+        return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself.`;
+      }
+      return (
+        "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
+        'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
+        "Do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself."
+      );
+    case "variant_changed":
+      return `${engineSaid(message, "The group's variant changed since it was screened, so the job was not run.")} This is not a refusal: run the same call once more.`;
+    case "telegram_check_unavailable":
+      // On native the engine's own libkline is not the one it was built with (reason gate_mismatch).
+      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to rebuild ediabasd; nothing can be read until then.`;
     default:
       return null;
   }
+}
+
+/** The engine's own message, cleaned and cut, or `fallback` when it sent none. */
+function engineSaid(message: string | undefined, fallback: string): string {
+  const said = message ? cleanText(message, 500) : "";
+  return said || fallback;
 }
 
 export function ediabasBusy(): BridgeError {
@@ -247,6 +282,10 @@ export function agentError(
   const safeMessage = message ? cleanText(message) : "(no message)";
   return new BridgeError(safeCode, `The agent reported an error: ${safeCode} — ${safeMessage} (HTTP ${status}).`);
 }
+
+/** How the user restarts the agent, which clears a latch: the task first, Windows if that fails. */
+export const RESTART_HINT =
+  'in the VM, in Windows PowerShell as administrator: Stop-ScheduledTask "ediabas-bridge agent"; Start-ScheduledTask "ediabas-bridge agent" (or restart Windows in the VM)';
 
 export const UPDATE_HINT =
   "The user needs to install the current agent build in the VM: run the Update line (start `python3 dev/serve.py` in the bimmer-bridge repo on the Mac and paste the Update line it prints into Windows PowerShell run as administrator in the VM; see docs/install.md).";
@@ -362,7 +401,7 @@ function ediabasErrorAdvice(id: string | null): string {
       );
     case "IFH-0009":
       return (
-        "The cable works but this ECU did not answer: the ignition is off, the module is not fitted or is asleep, or this SGBD does not match " +
+        "The cable works but this ECU did not answer: the ignition is off, the module is not fitted, asleep or unpowered (fuse pulled or supply fault), or this SGBD does not match " +
         "the module fitted. Do not try other SGBDs at random; find the right one with ediabas_list_ecus. "
       );
     case "IFH-0010":
@@ -396,6 +435,10 @@ export function describeAgentError(code: string, message: string | undefined, de
   // The telegram check's own account (what was refused, when) is longer than most.
   const longSaid = message ? ` The agent said: "${cleanText(message, 500)}".` : "";
   switch (code) {
+    // Only the native engine sends this, per item in a batch too (error number 9008, outside the
+    // range above): the same text as for a whole request, the fixed sentence never cut.
+    case "variant_changed":
+      return describeEngineError(code, message, details);
     case "job_not_allowed": {
       const rule = detailString(details, "rule");
       return (
@@ -434,6 +477,23 @@ export function describeAgentError(code: string, message: string | undefined, de
       const job = detailString(details, "job");
       const what = ecu && job ? `${cleanText(ecu, 80)} has no job ${cleanText(job, 80)}.` : "The SGBD has no such job.";
       return `${what} Use ediabas_describe on that ECU to see its jobs; never guess names.`;
+    }
+    case "table_not_found": {
+      const ecu = detailString(details, "ecu");
+      const table = detailString(details, "job");
+      const what = ecu && table ? `${cleanText(ecu, 80)} has no table ${cleanText(table, 80)}.` : "The SGBD has no such table.";
+      return `${what} ediabas_describe with fromFile lists the file's tables; never guess names.`;
+    }
+    case "sgbd_unreadable": {
+      const ecu = detailString(details, "ecu");
+      const reason = detailString(details, "reason");
+      if (reason === "group_file") {
+        return (
+          `${ecu ? cleanText(ecu, 80) : "That name"} is a group file: the car decides which SGBD it stands for, so it cannot be read from the file. ` +
+          "Describe the SGBD itself (find it with ediabas_list_ecus), or pass fromFile: false to describe it through EDIABAS, at the car with the module answering. Nothing was sent."
+        );
+      }
+      return `The agent could not read ${ecu ? `${cleanText(ecu, 80)}'s` : "the"} SGBD file${reason ? ` (${cleanText(reason, 200)})` : ""}. Nothing was sent. Tell the user; do not retry.`;
     }
     case "ediabas_error": {
       const n = detailNumber(details, "errorCode");
@@ -497,7 +557,7 @@ export function describeAgentError(code: string, message: string | undefined, de
         .join(", ");
       return (
         `The agent's telegram check refused what EDIABAS sent${what ? ` (${what})` : ""}.${longSaid} ` +
-        "The agent now refuses every EDIABAS request until it is restarted (restart Windows in the VM). " +
+        `The agent now refuses every EDIABAS request until it is restarted (${RESTART_HINT}). ` +
         "Never retry, and do not look for another job, ECU or tool to do the same thing. Tell the user exactly what was refused; the user decides what happens next."
       );
     }

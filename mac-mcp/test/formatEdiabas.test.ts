@@ -9,7 +9,9 @@ import {
   type FaultReport,
   formatJobRaw,
   formatJobResult,
+  faultRow,
   formatKm,
+  valueText,
   formatVehicle,
   isKmName,
   itemErrorText,
@@ -50,12 +52,27 @@ describe("formatKm", () => {
   });
 });
 
+describe("valueText of text that holds bytes", () => {
+  it("shows hex when the text holds several control characters", () => {
+    expect(valueText("E061\u0001\u0002#")).toBe("(not text; hex, up to the first 00 byte) 45 30 36 31 01 02 23");
+    expect(valueText("\u0001\u20acÿ\u0002A")).toBe("(not text; hex, up to the first 00 byte) 01 80 FF 02 41");
+  });
+
+  it("leaves ordinary text, units, a stray escape and the empty string alone", () => {
+    expect(valueText("Fehler in Entprellphase")).toBe("Fehler in Entprellphase");
+    expect(valueText("°C")).toBe("°C");
+    expect(valueText("Bad \u001b[2J text")).toBe("Bad  [2J text");
+    expect(valueText("Klemme 30g Abschaltung für Kühlung")).toBe("Klemme 30g Abschaltung für Kühlung");
+    expect(valueText("")).toBe("");
+  });
+});
+
 describe("fault tables", () => {
   it("maps known fields, converts km, and passes every other field through", () => {
     const t = formatFaultTable(result(faultSets()), "Fault memory").join("\n");
     expect(t).toContain("  Fault memory: 2 entries");
     expect(t).toContain("  1. 0xA752  Synthetic fault A");
-    expect(t).toContain("present/stored: Fault currently present | frequency: 3 | logged at: 100,000 mi (160,935 km)");
+    expect(t).toContain("present/stored: Fault currently present | frequency: 3 | logged at (module odometer): 100,000 mi (160,935 km)");
     // F_Uw2_WERT: one SGBD spells it that way
     expect(t).toContain("conditions: Engine speed = 820 1/min; Coolant temperature = 90 degC");
     expect(t).toContain('other: F_VERSION=2 F_SYMPTOM_NR=2 F_SYMPTOM_TEXT="Signal too low" F_VORHANDEN_NR=1 F_UW_ANZ=2 F_UW1_NR=1 JOB_STATUS=OKAY');
@@ -168,6 +185,74 @@ describe("fault tables", () => {
   });
 });
 
+describe("fault detail texts", () => {
+  const detailReport = (sets: Record<string, unknown>[], ecu = "PGS_65_2", variant?: string): string =>
+    formatFaultReport(
+      [
+        {
+          ecu,
+          faults: { ok: true, result: result([{ F_ORT_NR: 0x29dd, F_ORT_TEXT: "Fault", JOB_STATUS: "OKAY" }], variant ? { variant } : {}), error: null },
+          details: [{ code: 0x29dd, outcome: { ok: true, result: result(sets), error: null } }],
+        },
+      ],
+      false,
+    );
+  const uw = (km: number) => ({ F_UW_KM: km, F_UW1_TEXT: "Voltage", F_UW1_WERT: 12, F_UW1_EINH: "V" });
+
+  it("detail with three sets prints each", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3, ...uw(204624) }, uw(204632), uw(204640), { JOB_STATUS: "OKAY" }]);
+    expect(t).toMatch(/set 1 of 3:\n(?:[^\n]*\n)*?[^\n]*204,624 km/);
+    expect(t).toMatch(/set 2 of 3:\n[^\n]*204,632 km/);
+    expect(t).toMatch(/set 3 of 3:\n[^\n]*204,640 km/);
+    expect(t).not.toMatch(/first|last/i);
+  });
+
+  it("the first fault set always prints and no later set is dropped", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3 }, { F_UW_KM: 204632 }, { X: 1 }, { JOB_STATUS: "OKAY" }]);
+    expect(t).toContain("set 1 of 3:");
+    expect(t).toContain("frequency: 3");
+    expect(t).toMatch(/set 2 of 3:\n[^\n]*204,632 km/);
+    expect(t).toMatch(/set 3 of 3:\n[^\n]*X=1/);
+  });
+
+  it("a set with only telegram fields is not a set", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3, ...uw(204624) }, { JOB_STATUS: "OKAY", _TEL_ANTWORT: "AABB", _tel_auftrag: "CC" }]);
+    expect(t).not.toContain("set 1 of");
+    expect(t).not.toContain("of 2");
+    expect(t).toContain("     detail:\n       frequency: 3 | logged at");
+  });
+
+  it("single-set detail keeps today's layout", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, F_HFK: 3, ...uw(204624) }, { JOB_STATUS: "OKAY" }]);
+    expect(t).not.toContain("set 1 of 1");
+    expect(t).toContain("     detail:\n       frequency: 3 | logged at (module odometer): ");
+  });
+
+  it("8 km label for N62_TUE and KGM_60 only", () => {
+    const set = { F_ORT_NR: 1, F_ORT_TEXT: "x", F_UW_KM: 8000 };
+    expect(faultRow(set, 1, "N62_TUE").join("\n")).toContain("logged at (module odometer, 8 km steps):");
+    expect(faultRow(set, 1, "kgm_60").join("\n")).toContain("logged at (module odometer, 8 km steps):");
+    expect(faultRow(set, 1, "PGS_65_2").join("\n")).toContain("logged at (module odometer):");
+    expect(faultRow(set, 1).join("\n")).toContain("logged at (module odometer):");
+  });
+
+  it("the variant, not the group file, picks the 8 km label", () => {
+    const t = detailReport([{ F_ORT_NR: 0x29dd, ...uw(8000) }], "D_MOTOR", "N62_TUE");
+    expect(t).toContain("logged at (module odometer, 8 km steps):");
+  });
+
+  it("names the SGBD that has no text for a fault location", () => {
+    expect(faultRow({ F_ORT_NR: 5, F_ORT_TEXT: "Unbekannter Fehlerort" }, 1, "KGM_60")[0]).toMatch(/Unbekannter Fehlerort \(no text in KGM_60\.prg\)$/);
+    expect(faultRow({ F_ORT_NR: 5, F_ORT_TEXT: "unbekannter fehlerort" }, 1, "KGM_60")[0]).toMatch(/\(no text in KGM_60\.prg\)$/);
+    expect(faultRow({ F_ORT_NR: 5, F_ORT_TEXT: "Real text" }, 1, "KGM_60")[0]).not.toContain("no text in");
+  });
+
+  it("IFH-0009 names an unpowered module", () => {
+    const t = itemErrorText({ code: "ediabas_error", message: "x", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } });
+    expect(t).toContain("not fitted, asleep or unpowered (fuse pulled or supply fault), or this SGBD");
+  });
+});
+
 describe("job results", () => {
   it("prints system results and each set, distances miles first", () => {
     const t = formatJobResult(result([{ STAT_KM_STAND: 160935, STAT_KILOMETERSTAND_WERT: 1000, X_WERT: 5, X_EINH: "km", SPEED_KM_H: 50 }]));
@@ -256,6 +341,19 @@ describe("describe / ecus", () => {
       const at = lines.indexOf("Description: Liest Status");
       expect(lines[at + 1]).toBe("Description hash: 0123456789ab");
       expect(lines[at + 2]).toBe(approve);
+    });
+
+    it("the approval line on native names ediabasd's config, not the VM's", () => {
+      const lines = formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac, { native: true }).split("\n");
+      const at = lines.indexOf("Description: Liest Status");
+      expect(lines[at + 1]).toBe("Description hash: 0123456789ab");
+      expect(lines[at + 2]).toBe(
+        'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
+          "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.",
+      );
+      expect(lines.join("\n")).not.toContain("ProgramData");
+      // Without the option, or with native false, the VM line as before.
+      expect(formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac, { native: false }).split("\n")[at + 2]).toBe(approve);
     });
 
     it("reviewed: only the hash", () => {

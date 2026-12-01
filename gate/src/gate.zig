@@ -31,13 +31,15 @@ pub const refused_rc: i16 = -1;
 pub const Mode = enum { log, enforce };
 
 pub const Class = enum {
-    /// msgIn data is a telegram (29, 30).
+    /// msgIn data is a telegram (29).
     telegram,
-    /// a telegram when msgIn len > 0, else allowed (31, 34).
-    telegram_or_empty,
-    /// allowed only when every data byte is zero (28 ifhSetTelPreface: EDIABAS sets an
-    /// empty preface before every job; a real preface would change the bytes on the wire
-    /// after the gate judged them).
+    /// msgIn data sets the concept (27 ifhSetParameter): forwarded only for a concept the
+    /// telegram rule reads, else refused with the rule's reason.
+    concept,
+    /// allowed only when every data byte is zero (28 ifhSetTelPreface: the answer-length
+    /// setter, SETTELPARAMETER in IFH.trc, which EDIABAS sets to zero before every job; only
+    /// an empty or all-zero value passes, anything else is refused because it has never
+    /// been seen).
     zero_data,
     /// allowed without inspection.
     allow,
@@ -47,12 +49,18 @@ pub const Class = enum {
 
 pub fn classify(fkt: i16) Class {
     return switch (fkt) {
-        29, 30 => .telegram,
-        31, 34 => .telegram_or_empty,
+        29 => .telegram,
+        27 => .concept,
         28 => .zero_data,
-        // 54 ifhSetParameterRaw is refused: it could set the protocol without the gate
-        // seeing the concept.
-        1, 2, 3, 4, 5, 8, 11, 12, 13, 14, 20, 21, 22, 23, 24, 27, 32, 33, 35, 37, 40, 43, 46, 47, 48, 49, 51 => .allow,
+        // The functions seen in use at the desk or at the car, plus version, configuration,
+        // state and port queries and disconnect that have not been seen: 2 ifhGetVersion,
+        // 11 ifhPassSetConfig, 21 ifhDisconnect, 33 ifhRequestKeyBytes, 35 ifhRequestState,
+        // 37 ifhGetPort and 40 ifhVersion. 33 is safe to leave because 27 lets only the
+        // concepts 010F, 010D and 0110 through. 30, 31, 34, 43, 46, 47 and 51 have never
+        // appeared in a read session, so they are refused until one does and is reviewed. 54
+        // ifhSetParameterRaw is refused: it could set the protocol without the gate seeing
+        // the concept.
+        1, 2, 3, 4, 5, 8, 11, 12, 13, 14, 20, 21, 22, 23, 24, 32, 33, 35, 37, 40, 48, 49 => .allow,
         else => .refuse,
     };
 }
@@ -194,12 +202,15 @@ const log_out_cap: usize = 64;
 
 /// The concept last set with ifhSetParameter, per MESSAGE channel. A channel never set, or set
 /// with data too short to hold a concept, has none (every telegram on it → no_concept). When
-/// the table is full a new channel cannot be recorded and so stays at none (fails closed).
+/// the table is full a new channel cannot be recorded: from then until `clear` no channel has
+/// a concept to judge by, since the unrecorded one may disagree (fails closed).
 pub const Concepts = struct {
     const slots = 16;
     channel: [slots]u16 = undefined,
     concept: [slots]?u16 = undefined,
     used: usize = 0,
+    /// a channel could not be recorded because the table was full
+    overflow: bool = false,
 
     pub fn get(self: *const Concepts, ch: u16) ?u16 {
         for (self.channel[0..self.used], self.concept[0..self.used]) |c, v| {
@@ -215,7 +226,10 @@ pub const Concepts = struct {
                 return;
             }
         }
-        if (self.used == slots) return;
+        if (self.used == slots) {
+            self.overflow = true;
+            return;
+        }
         self.channel[self.used] = ch;
         self.concept[self.used] = v;
         self.used += 1;
@@ -223,12 +237,14 @@ pub const Concepts = struct {
 
     pub fn clear(self: *Concepts) void {
         self.used = 0;
+        self.overflow = false;
     }
 
     /// The concept to judge a telegram on `ch` by: the channel's, but only when every channel
     /// that has one agrees. Whether XStd32 keeps one concept per channel or one for the whole
     /// interface is not verified, so channels that disagree judge as none (fails closed).
     pub fn forTelegram(self: *const Concepts, ch: u16) ?u16 {
+        if (self.overflow) return null;
         const mine = self.get(ch) orelse return null;
         for (self.concept[0..self.used]) |v| {
             if (v) |c| if (c != mine) return null;
@@ -333,10 +349,21 @@ pub const Gate = struct {
         if (self.inner) |inner| {
             rc = inner.vtable.check(inner.ctx, compat);
             w.print(" fwd=yes rc={d}", .{rc}) catch {};
-        } else w.print(" fwd=no rc={d} (XStd32.dll not loaded)", .{rc}) catch {};
+            self.writeIdentity(w);
+        } else {
+            w.print(" fwd=no rc={d}", .{rc}) catch {};
+            self.writeIdentity(w);
+            w.writeAll(" (XStd32.dll not loaded)") catch {};
+        }
         if (compat < min_compat or compat > max_compat) w.writeAll(" layout=unsupported (every call will be refused)") catch {};
         self.log.line(lb.text());
         return rc;
+    }
+
+    /// What this DLL is, on every CHECK line: its mode, its rule version and the hash of its
+    /// compiled-in allow-list (the agent compares them with its own).
+    fn writeIdentity(self: *const Gate, w: *std.Io.Writer) void {
+        w.print(" mode={s} rule=v{d} list={s}", .{ @tagName(self.mode), policy.version, policy.sha256_12 }) catch {};
     }
 
     pub fn call(self: *Gate, in: ?*Message, out: ?*Message) i16 {
@@ -373,7 +400,10 @@ pub const Gate = struct {
             const frame = switch (classify(fkt)) {
                 .allow => break :blk .allow,
                 .refuse => break :blk .{ .refuse = .function },
-                .telegram_or_empty => if (msg.len == 0) break :blk .allow else data,
+                .concept => {
+                    if (rule.conceptRefusal(conceptOf(msg))) |r| break :blk .{ .refuse = Reason.fromRule(r) };
+                    break :blk .allow;
+                },
                 .telegram => data,
                 .zero_data => {
                     if (msg.len == 0) break :blk .allow;
@@ -435,21 +465,28 @@ pub const Gate = struct {
         // not carry it out (no SETECUCOMM in IFH.trc), so ME9N62_2's switch to KWP2000* never
         // happened and its B8 frame went out under BMW-FAST. A rejected concept leaves none:
         // the channel's telegrams are refused until a concept is set that XStd32 accepts.
-        if (known) if (msg) |m| if (m.fkt_no == 27) self.concepts.set(m.channel, null);
+        // Everything used after the forward is read before it: the message is the caller's,
+        // and the concept recorded is the one that was judged, whatever the IFH leaves in it.
+        const fkt: i16 = if (msg) |m| m.fkt_no else 0;
+        const is_concept = known and msg != null and fkt == 27;
+        const ch: u16 = if (is_concept) msg.?.channel else 0;
+        const new_concept: ?u16 = if (is_concept) conceptOf(msg.?) else null;
+        if (is_concept) self.concepts.set(ch, null);
         const rc = fwd.vtable.call(fwd.ctx, msg, out);
-        if (known) if (msg) |m| if (m.fkt_no == 27 and rc == 0) self.concepts.set(m.channel, conceptOf(m));
-        if (msg) |m| switch (m.fkt_no) {
-            // init, end, connect, disconnect: the IFH may reset its protocol, so EDIABAS must
-            // set it again before the next telegram.
-            1, 8, 20, 21 => self.concepts.clear(),
+        if (is_concept and rc == 0) self.concepts.set(ch, new_concept);
+        if (msg != null) switch (fkt) {
+            // init, end, connect, disconnect, open and close channel: the IFH may reset its
+            // protocol, so EDIABAS must set it again before the next telegram. The desk logs
+            // show one channel open at a time: 1, 1, 20, 48, 27…29…, 49, 8 per job.
+            1, 8, 20, 21, 48, 49 => self.concepts.clear(),
             else => {},
         };
         w.print(" fwd=yes rc={d}", .{rc}) catch {};
         if (known) {
-            if (msg) |m| if (m.fkt_no == 27) {
+            if (is_concept) {
                 w.writeAll(" newConcept=") catch {};
-                writeConcept(w, self.concepts.get(m.channel));
-            };
+                writeConcept(w, self.concepts.get(ch));
+            }
             if (out) |o| {
                 w.print(" outLen={d} out=", .{o.len}) catch {};
                 writeHexCapped(w, messageData(o), log_out_cap);

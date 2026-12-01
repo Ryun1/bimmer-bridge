@@ -1,6 +1,8 @@
 import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
-import { UPDATE_HINT } from "./errors.js";
-import type { NativeHealth } from "./nativeClient.js";
+import { NOTICE_ENTRIES_MAX, NOTICE_ENTRY_MAX } from "./approvalWatch.js";
+import { RESTART_HINT, UPDATE_HINT } from "./errors.js";
+import { localTime } from "./formatCommon.js";
+import { gateMatches, type NativeHealth } from "./nativeClient.js";
 
 /** Strip control characters from text that came from the VM (window titles, process names). */
 function clean(s: string | null | undefined, fallback = "unknown"): string {
@@ -27,7 +29,7 @@ export function formatDuration(totalSeconds: number): string {
 }
 
 /** The agent's policy version against the Mac's (null when the Mac's file did not load). */
-function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null): string[] {
+function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null, macRevision: string | null): string[] {
   const lines: string[] = [];
   const agentV = h.policyVersion ?? null;
   const caps = h.capabilities ?? null;
@@ -40,14 +42,10 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
   const agentSha = h.policySha256 ? clean(h.policySha256) : null;
   const sha = (s: string | null) => (s ? ` (sha256 ${s.slice(0, 12)})` : "");
   lines.push(`Job policy: agent ${agentV === null ? "does not report one" : `version ${agentV}`}${sha(agentSha)}; Mac ${mac}${macPolicyVersion === null ? "" : sha(macSha256)}.`);
+  if (macRevision !== null) lines.push(`Policy revision: ${clean(macRevision)}`);
   const a = h.approvals;
   if (a && "ignored" in a) {
-    lines.push(`Approved jobs: ${a.pinned} pinned, ${a.ignored} ignored.`);
-    for (const e of a.entries ?? []) lines.push(`  ${clean(e)}`);
-    if (a.ignored > 0) {
-      const n = a.ignored === 1 ? "1 approval entry is" : `${a.ignored} approval entries are`;
-      lines.push(`${n} ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.`);
-    }
+    lines.push(...approvedJobLines(a));
   } else if (a) {
     // An agent before 0.5.0, which still approves unpinned entries by name.
     lines.push(`Approved jobs: ${a.pinned} pinned, ${a.unpinned} unpinned.`);
@@ -71,6 +69,26 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
 }
 
 /**
+ * `Approved jobs: N pinned, M ignored.`, each entry, and what an ignored entry means (VM agent and engine alike).
+ * With `limits` (native), at most `entries` entries are shown, each cut to `entry` characters, then "... and N more".
+ */
+function approvedJobLines(
+  a: { pinned: number; ignored: number; entries?: string[] | undefined },
+  limits?: { entries: number; entry: number },
+): string[] {
+  const lines = [`Approved jobs: ${a.pinned} pinned, ${a.ignored} ignored.`];
+  const entries = a.entries ?? [];
+  const shown = limits ? entries.slice(0, limits.entries) : entries;
+  for (const e of shown) lines.push(`  ${limits ? truncate(clean(e), limits.entry) : clean(e)}`);
+  if (entries.length > shown.length) lines.push(`  ... and ${entries.length - shown.length} more`);
+  if (a.ignored > 0) {
+    const n = a.ignored === 1 ? "1 approval entry is" : `${a.ignored} approval entries are`;
+    lines.push(`${n} ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.`);
+  }
+  return lines;
+}
+
+/**
  * The agent's telegram rule and check (an agent before them reports neither: nothing is said).
  * The Mac does not enforce the rule, so a different file is a warning, not a refusal.
  */
@@ -80,8 +98,19 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
   const iface = h.ediabas.interface;
   if (iface !== undefined) {
     lines.push(`EDIABAS interface: ${iface === null ? "from EDIABAS.INI (apiInit)" : `${clean(iface)} (apiInitExt)`}${h.ediabas.requireGate ? "; only a GATE: interface is allowed" : ""}.`);
-    if (h.ediabas.requireGate && (iface === null || !iface.startsWith("GATE:"))) {
+    const gated = iface !== null && iface.startsWith("GATE:");
+    if (h.ediabas.requireGate && !gated) {
       lines.push("WARNING: requireGate is set but the interface is not a GATE: one, so every EDIABAS tool is refused. The user sets ediabasInterface in the agent config.");
+    }
+    if (!gated) {
+      lines.push(
+        "WARNING: EDIABAS is opened without the telegram gate (ediabasInterface is not a GATE: interface). Nothing stops a telegram before it is sent; do not read a car like this.",
+      );
+    } else {
+      if (h.ediabas.requireGate !== true) {
+        lines.push("WARNING: requireGate is off, so the agent does not insist on an enforcing telegram gate.");
+      }
+      lines.push(...gateLines(h));
     }
   }
   if (h.telegramsVersion === undefined && check === null) return lines;
@@ -95,7 +124,7 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
   if (check?.mode === "off") {
     lines.push("WARNING: the agent's telegram check is off (telegramCheck in the agent config): nothing checks the bytes EDIABAS sends.");
   } else if (check?.mode === "report") {
-    lines.push("The telegram check is in report mode: what it finds is logged in the VM, and requests carry on.");
+    lines.push("WARNING: the telegram check is in report mode: what it finds is logged in the VM, and requests carry on.");
   }
   const latch = check?.latch ?? null;
   if (latch) {
@@ -105,7 +134,7 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
       .join(", ");
     lines.push(
       `TELEGRAM CHECK LATCHED at ${clean(latch.at)} [${clean(latch.code)}] (${what}): ${truncate(clean(latch.message), 400)} ` +
-        "Every EDIABAS tool is refused until the user restarts the agent (restart Windows in the VM). Tell the user what was refused; never retry or look for another way.",
+        `Every EDIABAS tool is refused until the user restarts the agent (${RESTART_HINT}). Tell the user what was refused; never retry or look for another way.`,
     );
   }
   if (agentSha !== null && macSha256 !== null && agentSha.toLowerCase() !== macSha256) {
@@ -116,10 +145,53 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
   return lines;
 }
 
-/** `2026-11-22 09:05:07` in this Mac's time zone. */
-function localTime(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+/**
+ * XGate.ini's mode and what the loaded gate last reported (an agent before `gate` reports none:
+ * nothing is said). Anything short of an enforcing gate with the agent's own list is a warning.
+ */
+function gateLines(h: Health): string[] {
+  const g = h.ediabas.gate ?? null;
+  if (g === null) return [];
+  const lines: string[] = [];
+  const ini = clean(g.iniMode);
+  if (g.loadedMode === null && g.loadedRule === null && g.loadedList === null) {
+    lines.push(`Telegram gate: XGate.ini Mode=${ini}; not loaded since the agent started.`);
+  } else {
+    const rule = g.loadedRule === null ? "unknown" : `v${g.loadedRule}`;
+    lines.push(`Telegram gate: XGate.ini Mode=${ini}; last loaded: mode=${clean(g.loadedMode)}, rule ${rule}, list ${clean(g.loadedList)}.`);
+  }
+  if (g.iniMode !== "enforce") {
+    lines.push(
+      `WARNING: XGate.ini says Mode=${ini}: the telegram gate forwards every telegram. The user sets Mode=enforce in XGate.ini beside api32.dll before any read from a car.`,
+    );
+  }
+  if (g.loadedMode !== null || g.loadedRule !== null || g.loadedList !== null) {
+    const agentList = h.telegramsSha256 ? clean(h.telegramsSha256).slice(0, 12) : null;
+    const otherList = agentList !== null && (g.loadedList ?? "").toLowerCase() !== agentList.toLowerCase();
+    if (g.loadedMode !== "enforce" || otherList) {
+      lines.push(
+        `WARNING: the loaded XGate32.dll reports mode=${clean(g.loadedMode)}, list ${clean(g.loadedList)}; the agent's telegram rule is ${agentList ?? "unknown"}. The user installs the XGate32.dll built from this release.`,
+      );
+    }
+  }
+  return lines;
+}
+
+/** The remote shells running in the VM (an agent before the field reports none: nothing is said). */
+function remoteShellLines(h: Health): string[] {
+  const shells = h.remoteShells;
+  if (shells === undefined) return [];
+  if (shells === null) {
+    return ["WARNING: the agent could not check for a remote shell in the VM (sshd). The user looks at agent.log in the VM."];
+  }
+  if (shells.length === 0) return [];
+  // OpenSSH 9.8+ runs each session as sshd-session, which can outlive Stop-Service sshd.
+  const close = shells.includes("sshd-session")
+    ? " and closes any open session (an sshd-session that stays listed: log that session out, or restart Windows in the VM)"
+    : "";
+  return [
+    `WARNING: ${shells.map((s) => clean(s)).join(", ")} is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd)${close}.`,
+  ];
 }
 
 export interface MacServerInfo {
@@ -133,6 +205,7 @@ export function formatHealth(
   mac?: MacServerInfo,
   macPolicySha256: string | null = null,
   macTelegramsSha256: string | null = null,
+  macPolicyRevision: string | null = null,
 ): string {
   const lines: string[] = [];
   if (mac) lines.push(`Mac server ${mac.version}, started ${localTime(mac.startedAt)}`);
@@ -167,7 +240,7 @@ export function formatHealth(
   if (h.ediabas.stuck === true) {
     lines.push(
       "EDIABAS: STUCK: a job did not stop after apiBreak, so the agent no longer touches EDIABAS and every EDIABAS call fails. " +
-        "The user needs to restart the agent (restart Windows in the VM).",
+        "The user needs to restart Windows in the VM (a job stuck in the cable driver may not end with the agent's task).",
     );
   } else if (h.ediabas.heldOpen === true) {
     lines.push("EDIABAS: held open after a failed apiEnd; the interface stays in use until the agent restarts (restart Windows or the scheduled task).");
@@ -176,16 +249,21 @@ export function formatHealth(
   } else if (h.ediabas.loaded === false) {
     lines.push("EDIABAS: not loaded (released after idle); the next EDIABAS call loads it and takes about 10 s longer. That is normal, not a fault.");
   }
-  lines.push(`Last cable use: ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
-  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256));
+  lines.push(`Last cable use (bridge agent only; BMW tools are not counted): ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
+  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256, macPolicyRevision));
   lines.push(...telegramLines(h, macTelegramsSha256));
+  lines.push(...remoteShellLines(h));
   return lines.join("\n");
 }
 
+/** Each engine field printed before the gate and latch warnings is cut to this, so they always fit. */
+const ENGINE_FIELD_MAX = 200;
+
 /** The cable's line in bridge_health, with what to do when it is not free. */
 function cableLine(c: NativeHealth["cable"]): string {
-  const port = c.port ? clean(c.port) : null;
-  const latency = c.latency ? `latency ${clean(c.latency)}` : "latency not applied yet (no session since the engine started)";
+  const field = (x: string) => truncate(clean(x), ENGINE_FIELD_MAX);
+  const port = c.port ? field(c.port) : null;
+  const latency = c.latency ? `latency ${field(c.latency)}` : "latency not applied yet (no session since the engine started)";
   switch (c.state) {
     case "free":
       return `cable: free (${port ?? "port unknown"}, ${latency})`;
@@ -201,28 +279,108 @@ function cableLine(c: NativeHealth["cable"]): string {
     case "unsupported":
       return `cable: unsupported (${port ?? "port unknown"}): not an FTDI FT232R K+DCAN cable (USB 0403:6001).`;
     default:
-      return `cable: ${clean(c.state)}${port ? ` (${port})` : ""}: its state could not be read.`;
+      return `cable: ${field(c.state)}${port ? ` (${port})` : ""}: its state could not be read.`;
   }
 }
 
-/** bridge_health: the Mac server, the native engine, the cable and the job policy. */
-export function formatBridgeHealth(h: NativeHealth, macPolicyVersion: number | null, mac: MacServerInfo, macPolicySha256: string | null): string {
+/** The engine's frame gate against this Mac's policy/telegrams.json; anything but a match is a warning (the preflight refuses). */
+function frameGateLines(gate: NativeHealth["gate"], macTelegramsSha256: string | null): string[] {
+  const macList = macTelegramsSha256 ? macTelegramsSha256.slice(0, 12).toLowerCase() : "unreadable";
+  const lines = [
+    gate
+      ? `Frame gate: rule ${gate.ruleVersion === null ? "unknown" : `v${gate.ruleVersion}`}, list ${gate.list ? truncate(clean(gate.list), GATE_LIST_MAX) : "not reported"}; Mac list ${macList}.`
+      : `Frame gate: not reported by the engine; Mac list ${macList}.`,
+  ];
+  if (!gateMatches(gate, macTelegramsSha256)) {
+    lines.push(
+      "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild ediabasd from this checkout.",
+    );
+  }
+  return lines;
+}
+
+// Bounds on engine text in bridge_health, so that no field (a holder's name is another process's)
+// can push the safety warnings out of the text budget.
+const GATE_LIST_MAX = 16;
+const LATCH_FIELD_MAX = 64;
+const LATCH_AT_MAX = 40;
+/** 64 bytes of spaced hex is 191 characters. */
+const LATCH_FRAME_MAX = 200;
+const UNLATCH_COMMAND_MAX = 400;
+const LATCH_PATH_MAX = 300;
+const APPROVALS_PROBLEM_MAX = 300;
+const HOLDER_NAME_MAX = 64;
+const HOLDERS_SHOWN = 5;
+
+/**
+ * What the frame gate refused when it latched, leaving out the parts the engine does not know,
+ * and the latch file when the engine names it (the owner's terminal may see another state directory).
+ */
+function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string, latchPath: string | null | undefined): string {
+  const field = (x: string) => truncate(clean(x), LATCH_FIELD_MAX);
+  const at = l.at ? ` at ${truncate(clean(l.at), LATCH_AT_MAX)}` : "";
+  const target = [l.ecu, l.job].filter((x): x is string => !!x).map(field);
+  const during = target.length ? ` during ${target.join(" ")}` : "";
+  const concept = l.concept ? `, concept ${field(l.concept)}` : "";
+  const frame = l.frame ? `, frame ${truncate(clean(l.frame), LATCH_FRAME_MAX)}` : "";
+  return (
+    `WARNING: LATCHED${at}: the frame gate refused a ${field(l.what)} (${field(l.reason)})${during}${concept}${frame}. ` +
+    `Every job is refused until the owner runs "${truncate(clean(unlatchCommand), UNLATCH_COMMAND_MAX)}" in a terminal. Do not run it yourself.` +
+    (latchPath ? ` The latch file is ${truncate(clean(latchPath), LATCH_PATH_MAX)}.` : "")
+  );
+}
+
+/** One warning per other program holding the cable, at most HOLDERS_SHOWN, then how many more. */
+function holderLines(holders: { pid: number; name: string }[]): string[] {
+  const lines = holders
+    .slice(0, HOLDERS_SHOWN)
+    .map((p) => `WARNING: ${truncate(clean(p.name), HOLDER_NAME_MAX)} (pid ${p.pid}) has the cable open. Close it before a session.`);
+  if (holders.length > HOLDERS_SHOWN) lines.push(`WARNING: and ${holders.length - HOLDERS_SHOWN} more programs have the cable open.`);
+  return lines;
+}
+
+/**
+ * bridge_health: the Mac server, the native engine, the cable and who else holds it, the frame
+ * gate and any latch, the job policy and the approved jobs. `unlatchCommand` is the server's own
+ * ediabasd and config, so that the owner clears the latch in the state directory the engine reads.
+ */
+export function formatBridgeHealth(
+  h: NativeHealth,
+  macPolicyVersion: number | null,
+  mac: MacServerInfo,
+  macPolicySha256: string | null,
+  macTelegramsSha256: string | null,
+  unlatchCommand = "ediabasd unlatch",
+  macPolicyRevision: string | null = null,
+): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
-    `Engine: ${clean(h.engine)} ${clean(h.version)}, libkline ${clean(h.kline)}`,
-    `Ecu folder: ${clean(h.ecuPath)}`,
+    `Engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, libkline ${truncate(clean(h.kline), ENGINE_FIELD_MAX)}`,
+    `Ecu folder: ${truncate(clean(h.ecuPath), ENGINE_FIELD_MAX)}`,
     cableLine(h.cable),
   ];
+  // The gate and latch warnings first: nothing a third process controls comes before them.
+  lines.push(...frameGateLines(h.gate, macTelegramsSha256));
+  if (h.latch) lines.push(latchLine(h.latch, unlatchCommand, h.latchPath));
+  lines.push(...holderLines(h.cable.holders ?? []));
   const engineV = h.policyVersion ?? null;
   const engineSha = h.policySha256 ? clean(h.policySha256) : null;
   const sha = (x: string | null) => (x ? ` (sha256 ${x.slice(0, 12)})` : "");
   const macText = macPolicyVersion === null ? "could not be loaded, so every EDIABAS tool refuses" : `version ${macPolicyVersion}${sha(macPolicySha256)}`;
   lines.push(`Job policy: engine ${engineV === null ? "does not report one" : `version ${engineV}`}${sha(engineSha)}; Mac ${macText}.`);
+  if (macPolicyRevision !== null) lines.push(`Policy revision: ${clean(macPolicyRevision)}`);
   if (engineSha !== null && macPolicySha256 !== null && engineSha.toLowerCase() !== macPolicySha256) {
     lines.push(
       `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild ediabasd from this checkout, or restart Claude.`,
     );
   }
+  if (h.approvalsProblem) {
+    lines.push(
+      `WARNING: ediabasd could not re-read its config (${truncate(clean(h.approvalsProblem), APPROVALS_PROBLEM_MAX)}). The approved jobs below are the last good list; ` +
+        "a removed approval is not applied until the file is valid.",
+    );
+  }
+  if (h.approvals) lines.push(...approvedJobLines(h.approvals, { entries: NOTICE_ENTRIES_MAX, entry: NOTICE_ENTRY_MAX }));
   return lines.join("\n");
 }
 

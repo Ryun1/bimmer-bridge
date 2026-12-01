@@ -25,7 +25,7 @@ public sealed class TelegramRule
 
     /// <summary>The only <c>version</c> this build implements. A file of another version may
     /// mean something this build does not know, so it does not load.</summary>
-    public const int SupportedVersion = 1;
+    public const int SupportedVersion = 2;
 
     public const string ReasonUnavailable = "rule_unavailable";
     public const string ReasonNoConcept = "no_concept";
@@ -223,13 +223,14 @@ public sealed class TelegramRule
             return TelegramVerdict.Refuse(ReasonUnavailable);
         }
 
-        // 1. Concept.
+        // 1. Concept. KWP2000 BMW is refused: the interface sends telegrams of its own under it
+        // (start-communication and tester-present from its parameter block) that no check sees.
         bool fastFraming;
         switch (concept)
         {
             case null:
                 return TelegramVerdict.Refuse(ReasonNoConcept);
-            case ConceptBmwFast or ConceptKwp2000Bmw or ConceptDcan:
+            case ConceptBmwFast or ConceptDcan:
                 fastFraming = true;
                 break;
             case ConceptKwp2000Star:
@@ -242,7 +243,7 @@ public sealed class TelegramRule
         }
 
         // 2. Frame.
-        if (!TryData(frame, fastFraming, out var data))
+        if (!TryData(frame, fastFraming, prefix: false, out var data))
         {
             return TelegramVerdict.Refuse(ReasonMalformed);
         }
@@ -253,9 +254,10 @@ public sealed class TelegramRule
             return TelegramVerdict.Refuse(refusal);
         }
 
-        // 7. Both framings: the same bytes read with the other framing must not be something
-        // refused, so a wrong idea of the concept cannot turn an allowed read into a write.
-        if (TryData(frame, !fastFraming, out var other) && Judge(frame, other) is not null)
+        // 7. Both framings: the same bytes, or the start of them, read with the other framing
+        // must not be something refused, so a wrong idea of the concept cannot turn an allowed
+        // read into a write.
+        if (TryData(frame, !fastFraming, prefix: true, out var other) && Judge(frame, other) is not null)
         {
             return TelegramVerdict.Refuse(ReasonAmbiguous);
         }
@@ -301,8 +303,9 @@ public sealed class TelegramRule
 
     /// <summary>The data bytes of a well-formed frame: byte 0 addressing <c>10</c> or <c>11</c>,
     /// source <c>F1</c>, a non-zero length, and the frame ending with the data or one checksum
-    /// byte after it.</summary>
-    private static bool TryData(ReadOnlySpan<byte> frame, bool fastFraming, out ReadOnlySpan<byte> data)
+    /// byte after it; with <paramref name="prefix"/>, the frame need only hold all the data and
+    /// may run on past it.</summary>
+    private static bool TryData(ReadOnlySpan<byte> frame, bool fastFraming, bool prefix, out ReadOnlySpan<byte> data)
     {
         data = default;
         if (frame.Length < 3 || (frame[0] & 0x80) == 0 || frame[2] != Tester)
@@ -349,7 +352,8 @@ public sealed class TelegramRule
         }
 
         var end = start + length;
-        if (length == 0 || (frame.Length != end && frame.Length != end + 1))
+        var fits = prefix ? frame.Length >= end : frame.Length == end || frame.Length == end + 1;
+        if (length == 0 || !fits)
         {
             return false;
         }

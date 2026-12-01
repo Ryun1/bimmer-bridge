@@ -92,7 +92,9 @@ public class TelegramCheckTests
 
     private const string GateLogFile = @"C:\EDIABAS\TRACE\XGate.log";
 
-    private EdiabasService Service(string mode = TelegramCheckModes.Enforce, TelegramRule? rule = null, string? ediabasInterface = null, bool requireGate = false, bool check = true, string? gateLog = null) =>
+    private readonly GateState _gateState = new();
+
+    private EdiabasService Service(string mode = TelegramCheckModes.Enforce, TelegramRule? rule = null, string? ediabasInterface = null, bool requireGate = false, bool check = true, string? gateLog = null, Func<string>? gateIniMode = null) =>
         new(
             _api,
             _conflicts,
@@ -106,9 +108,10 @@ public class TelegramCheckTests
             30,
             60,
             20,
-            telegrams: check ? new TelegramCheck(mode, EdiabasIni.BesideDll(Dll), _files, rule ?? TelegramRule.Embedded, _latch, _log, _clock, gateLog) : null,
+            telegrams: check ? new TelegramCheck(mode, EdiabasIni.BesideDll(Dll), _files, rule ?? TelegramRule.Embedded, _latch, _log, _clock, gateLog, _gateState, requireEnforcingGate: requireGate) : null,
             ediabasInterface: ediabasInterface,
-            requireGate: requireGate);
+            requireGate: requireGate,
+            gateIniMode: gateIniMode);
 
     private Outcome<JobResult> Run(EdiabasService svc, RequestAudit? audit = null, string job = "IDENT") =>
         svc.RunJob(new JobRequest("NVE_65", job), null, audit ?? new RequestAudit(), default);
@@ -612,6 +615,18 @@ public class TelegramCheckTests
         Assert.Equal("gate_not_seen", ((ReasonDetails)r.Failure.Error.Details!).Reason);
     }
 
+    /// <summary>EDIABAS opened without the gate (<c>ediabasInterface</c> null): the path the agent
+    /// gives the check is <see cref="GateLog.LogPathFor"/>'s, so a gate log with no <c>CALL</c>
+    /// for this job (an old one, from a session through the gate) is not read.</summary>
+    [Fact]
+    public void WithoutTheGate_AJobPasses_AndDoesNotLatch()
+    {
+        _files.Write(GateLogFile, "");
+        var r = Run(Service(ediabasInterface: null, gateLog: GateLog.LogPathFor(usesGate: false, "Mode=enforce\r\n"u8.ToArray())));
+        Assert.True(r.Ok, r.Failure?.Error.Message);
+        Assert.Null(_latch.Info);
+    }
+
     [Fact]
     public void Gate_LogUnreadable_IsUnavailable()
     {
@@ -656,6 +671,157 @@ public class TelegramCheckTests
 
         Assert.Equal(ApiErrors.TelegramCheckUnavailable, r.Failure!.Error.Code);
         Assert.Equal("trace_rewritten", ((ReasonDetails)r.Failure.Error.Details!).Reason);
+    }
+
+    // ---- requireGate: an enforcing gate with this agent's list ----
+
+    /// <summary>The CHECK line a gate in enforce mode with the agent's own telegram list writes at apiInit.</summary>
+    private static string GoodCheck =>
+        $"CHECK compat=6 fwd=yes rc=0 mode=enforce rule=v{TelegramRule.Embedded.Version} list={TelegramRule.Embedded.Sha256![..12]}";
+
+    /// <summary>The gate writes <paramref name="checkLines"/> at apiInit and logs one allowed call during the job.</summary>
+    private void GateRequest(params string[] checkLines)
+    {
+        _files.Write(GateLogFile, "");
+        var init = _api.DuringInit!;
+        _api.DuringInit = () =>
+        {
+            init();
+            GateWrites(checkLines);
+        };
+        var job = _api.DuringJob!;
+        _api.DuringJob = () =>
+        {
+            job();
+            GateWrites("CALL fkt=29 ifhSendTelegram wParam=0 ch=1 len=5 data=8212F11A80 concept=010F verdict=allow fwd=yes rc=0");
+        };
+    }
+
+    private EdiabasService GatedService(bool requireGate = true) =>
+        Service(gateLog: GateLogFile, requireGate: requireGate, ediabasInterface: "GATE:OBD");
+
+    private void AssertNotEnforcing(Outcome<JobResult> r, params string[] said)
+    {
+        Assert.Equal(ApiErrors.TelegramCheckUnavailable, r.Failure!.Error.Code);
+        Assert.Equal(TelegramCheck.ReasonGateNotEnforcing, ((ReasonDetails)r.Failure.Error.Details!).Reason);
+        foreach (var s in said)
+        {
+            Assert.Contains(s, r.Failure.Error.Message);
+        }
+
+        Assert.NotNull(_latch.Info);
+    }
+
+    [Fact]
+    public void Gate_EnforcingWithThisList_Passes()
+    {
+        GateRequest(GoodCheck);
+        Assert.True(Run(GatedService()).Ok);
+        Assert.Null(_latch.Info);
+        Assert.Equal(new GateLog.Check("enforce", TelegramRule.Embedded.Version, TelegramRule.Embedded.Sha256![..12]), _gateState.Last);
+    }
+
+    [Fact]
+    public void Gate_LogModeDll_IsAFinding()
+    {
+        GateRequest(GoodCheck.Replace("mode=enforce", "mode=log", StringComparison.Ordinal));
+        var svc = GatedService();
+        AssertNotEnforcing(Run(svc), "mode=log");
+        var calls = _api.Calls.Count;
+        var again = Run(svc);
+        Assert.Equal(ApiErrors.TelegramCheckUnavailable, again.Failure!.Error.Code);
+        Assert.Contains("stopped using EDIABAS", again.Failure.Error.Message);
+        Assert.Equal(calls, _api.Calls.Count);
+        Assert.Equal("log", _gateState.Last!.Mode);
+    }
+
+    [Fact]
+    public void Gate_OtherList_IsAFinding()
+    {
+        GateRequest(GoodCheck.Replace("list=" + TelegramRule.Embedded.Sha256![..12], "list=000000000000", StringComparison.Ordinal));
+        AssertNotEnforcing(Run(GatedService()), "000000000000", TelegramRule.Embedded.Sha256![..12]);
+    }
+
+    [Fact]
+    public void Gate_OtherRuleVersion_IsAFinding()
+    {
+        GateRequest(GoodCheck.Replace($"rule=v{TelegramRule.Embedded.Version}", "rule=v1", StringComparison.Ordinal));
+        AssertNotEnforcing(Run(GatedService()), "rule=v1");
+    }
+
+    [Fact]
+    public void Gate_CheckLineWithoutMode_IsAFinding()
+    {
+        GateRequest("CHECK compat=6 fwd=yes rc=0");
+        AssertNotEnforcing(Run(GatedService()), "does not report its mode", "XGate32.dll");
+    }
+
+    [Fact]
+    public void Gate_NoCheckLine_IsAFinding()
+    {
+        GateRequest();
+        AssertNotEnforcing(Run(GatedService()), "CHECK");
+    }
+
+    [Fact]
+    public void Gate_CheckLineBeforeARotation_IsStillRead()
+    {
+        _files.Write(GateLogFile, "2026-11-25 11:00:00.000 LOAD XGate32 pid=1 mode=enforce\r\n");
+        var init = _api.DuringInit!;
+        _api.DuringInit = () =>
+        {
+            init();
+            GateWrites(GoodCheck);
+        };
+        var job = _api.DuringJob!;
+        _api.DuringJob = () =>
+        {
+            job();
+            // The gate renames the log at 1 MB and starts a new one.
+            _files.Files[GateLogFile + ".1"] = _files.Files[GateLogFile];
+            _files.Files[GateLogFile] = [];
+            GateWrites("CALL fkt=29 ifhSendTelegram wParam=0 ch=1 len=5 data=8212F11A80 concept=010F verdict=allow fwd=yes rc=0");
+        };
+
+        Assert.True(Run(GatedService()).Ok);
+        Assert.Null(_latch.Info);
+    }
+
+    [Fact]
+    public void Gate_LogModeDll_WithoutRequireGate_Passes()
+    {
+        GateRequest(GoodCheck.Replace("mode=enforce", "mode=log", StringComparison.Ordinal));
+        Assert.True(Run(GatedService(requireGate: false)).Ok);
+        Assert.Null(_latch.Info);
+        Assert.Equal("log", _gateState.Last!.Mode);
+    }
+
+    [Fact]
+    public void Gate_NotEnforcing_UnderReport_IsOnlyLogged()
+    {
+        GateRequest("CHECK compat=6 fwd=yes rc=0");
+        Assert.True(Run(Service(TelegramCheckModes.Report, gateLog: GateLogFile, requireGate: true, ediabasInterface: "GATE:OBD")).Ok);
+        Assert.Null(_latch.Info);
+        Assert.Contains(_log.Lines, l => l.StartsWith("WARN telegram check (report): telegram_check_unavailable gate_not_enforcing", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RequireGate_IniModeLog_RefusesBeforeEdiabas()
+    {
+        var r = Run(Service(ediabasInterface: "GATE:OBD", requireGate: true, gateLog: GateLogFile, gateIniMode: () => "log"));
+
+        Assert.Equal(ApiErrors.EdiabasUnavailable, r.Failure!.Error.Code);
+        Assert.Contains("Mode=log", r.Failure.Error.Message);
+        Assert.Contains("XGate.ini", r.Failure.Error.Message);
+        Assert.Empty(_api.Calls);
+        Assert.Null(_latch.Info);
+    }
+
+    [Fact]
+    public void RequireGate_IniModeEnforce_Runs()
+    {
+        GateRequest(GoodCheck);
+        Assert.True(Run(Service(ediabasInterface: "GATE:OBD", requireGate: true, gateLog: GateLogFile, gateIniMode: () => "enforce")).Ok);
     }
 
     [Fact]

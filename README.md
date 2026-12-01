@@ -37,8 +37,9 @@ No BMW software, SGBD files or headers are stored in this repo.
 Any BMW that EDIABAS and the SGBD files installed in the VM support: in practice the E-series
 over a K+DCAN cable, and possibly F-series cars over ENET or an ICOM. Nothing in the code is
 chassis-specific; Claude finds a car's modules and jobs with `ediabas_list_ecus` and
-`ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) are allowed only
-on the group SGBDs listed in [policy/policy.json](policy/README.md).
+`ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) are refused
+since 0.9.1 (the gate latches on them; [policy/README.md](policy/README.md)): Claude reads
+each module instead.
 
 **Tested:** one 2005 E61 550i, K+DCAN USB cable, EDIABAS 7.3.0, Windows 11 on ARM in UTM on an
 Apple Silicon Mac. One session at the car (2026-11-23, 0.6.2, ignition on): fault reads,
@@ -66,33 +67,38 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.7.1, job policy version 5, telegram rule version 1, eleven MCP tools. The first session
+Version 0.11.0, job policy version 6, telegram rule version 2, eleven MCP tools. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
-### What changed in 0.7.1
+### What changed in 0.11.0
 
-Write protection by the bytes sent, not the job's name, from a review after the first session
-at the car. **Deploy the Mac server and the agent together** (`./release.sh`, the Update line,
-restart Claude): the policy's hash changed.
+Follow-ups from the drain-test read of 2026-11-30 (the day-1 read on the E61). **Deploy the Mac
+server and the agent together** (policy version 6 changes both the version and the file's hash):
+the Update line, then restart Claude ([install.md "Updating"](docs/install.md#updating)). If
+0.10.0's gate DLL has not been installed at the desk yet, that comes first: 0.11.0 needs it, as
+0.10.0 did. The telegram rule and the gate are unchanged.
 
-- **Job policy version 5** (#20, #24): `deny.ecuJobs` refuses `STATUS_` jobs that send write
-  services or start routines whatever their name says (rule `deny.ecuJob`; 152 module-and-job
-  entries, group names included), found by replaying each allowed job's code
-  (`dev/sgbd-sweep.ts`). The Mac and the agent need the same version.
-- **Telegram rule and the agent's check** (#21): after each request the agent reads what
-  EDIABAS wrote to `IFH.trc` and judges every telegram against `policy/telegrams.json`. Anything
-  it refuses, or cannot check, fails the request and shuts EDIABAS off until the agent restarts
-  (`telegram_not_allowed`, `telegram_check_unavailable`). It needs `IfhTrace = 3` in
-  `EDIABAS.INI`, for good. `vm_health` shows the check and its latch.
-- **The telegram gate, `XGate32.dll`** (#21, #25, `gate/`): an EDIABAS interface in front of the
-  cable's that refuses a disallowed telegram before it is sent. Optional, recommended; with
-  `"ediabasInterface": "GATE:OBD", "requireGate": true` the agent uses nothing else. Not in the
-  release zip: built with Zig ([install step 3a](docs/install.md)).
-- **The check follows the trace across its restart:** at `TraceSize` EDIABAS renames `IFH.trc`
-  to `ifhold.trc`, possibly inside one call. Before 0.7.1 the check then read only the new file
-  and latched on a read (desk, 2026-11-29, `KGM_60` history blocks); it also missed the
-  request's part in `ifhold.trc`. It now reads both.
+- **Wake-up view for `KGM_60` history blocks 1 to 3.** One table per block (block 3: a row per
+  record with the module names, diag id, CAN id, km on the dash scale and the cluster's relative
+  time, then a count per module; block 1 names its address from block 3 when both are in the
+  call), and rows marked `*` that were not in the read from the last earlier car session.
+- **The Mac keeps the last car read of the history jobs** (`KGM_60` blocks 1 to 3, `N62_TUE`
+  `PM_INFO_1`/`PM_INFO_2`) in `last-reads.json` (`EDIABAS_HISTORY_FILE`). "New" compares with a
+  read from an earlier car session; a trimmed (`results`) read is not compared.
+- **Battery view:** the sleep cycles that are new since the last car session (a count needs 8
+  overlapping cycles), and `PM_INFO_2` beside the previous read's "now" values.
+- **`ediabas_read_faults` details:** every environment set of a detail prints ("set i of n"),
+  `details: true` with info memory also reads `IS_LESEN_DETAIL` for each info code (same cap of
+  20), `KGM_60` and `N62_TUE` mileage says "8 km steps", and a fault text the SGBD does not have
+  prints `(no text in <SGBD>.prg)`.
+- **`IFH-0009`** says the module may be unpowered (fuse pulled or supply fault).
+- **The Mac holds `caffeinate -i` while a car session is open**, so idle sleep does not cut the
+  session. It cannot stop lid-close sleep.
+- **Policy version 6:** `CAS` `STATUS_FBD_DATEN` and `STATUS_HS_DATEN` are refused (they return
+  key secrets); `vm_health` prints the policy's `revision` line.
+- New skill playbook `remote-locking.md`; the battery-drain playbook has the two-call routine.
+- The 0.10.0 notes are in [docs/history/changes.md](docs/history/changes.md#what-changed-in-0100).
 
 Evals run 2026-11-23 against the Phase 6 fixtures: 03 passes; 01 and 06 fail with the skill because Claude takes names from the skill's references instead of `ediabas_list_ecus`/`ediabas_describe` (rubric vs skill: owner to decide). See [docs/history/evals-2026-11-23.md](docs/history/evals-2026-11-23.md).
 

@@ -1,0 +1,161 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { dirname } from "node:path";
+import type { JobResult } from "./agentClient.js";
+import type { ResultSet } from "./formatCommon.js";
+
+/**
+ * The previous-read store: the last full car read of each history-type job, so a view can mark
+ * what is new since a read from an EARLIER car session (a re-run in the same session still
+ * compares with yesterday). One small JSON file, keyed `SGBD:JOB`:
+ * `{ "<key>": { previous?: Entry, current?: Entry } }`, where `current` is the newest read and
+ * `previous` the newest read from a car session before `current`'s.
+ *
+ * The store never fails a tool call: every file error is logged and the read prints as usual.
+ */
+
+/** One stored read: when it was taken (ISO 8601) and its result sets. */
+export interface StoredRead {
+  at: string;
+  sets: ResultSet[];
+}
+
+/** As held in the file: the read plus the car session (its start, ms) it came from. */
+type Entry = StoredRead & { session: number };
+type FileShape = Record<string, { previous?: Entry; current?: Entry }>;
+
+/** What a history job's view is given besides the result. */
+export interface ViewContext {
+  /** The read to compare with: the newest from an earlier car session. */
+  previous?: StoredRead;
+  /** Why the read is not compared, when it is a history job but has no `previous`. */
+  notCompared?: string;
+  /** Every result of the same ediabas_jobs call, in order (a view may use a sibling's data). */
+  batch?: JobResult[];
+}
+
+export const NOT_COMPARED_TRIMMED = "trimmed with results";
+export const NOT_COMPARED_FIRST = "no read from an earlier car session stored";
+export const NOT_COMPARED_UNSTORED = "the read could not be stored (see the server log)";
+export const NOT_COMPARED_STATUS = "job status not reported as OKAY";
+export const NOT_COMPARED_EMPTY = "no result sets returned";
+
+/** The jobs whose reads are stored, by SGBD. */
+const HISTORY_JOBS: Record<string, readonly string[]> = {
+  KGM_60: ["STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_2", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3"],
+  N62_TUE: ["STATUS_SYSTEMCHECK_PM_INFO_1", "STATUS_SYSTEMCHECK_PM_INFO_2"],
+};
+
+/** `"SGBD:JOB"` (upper case; SGBD is the variant that answered, else the name asked for) for a history job, else null. */
+export function historyKey(r: JobResult, requestedEcu: string): string | null {
+  const sgbd = (r.variant ?? requestedEcu).toUpperCase();
+  const job = r.job.toUpperCase();
+  return HISTORY_JOBS[sgbd]?.includes(job) ? `${sgbd}:${job}` : null;
+}
+
+function isEntry(v: unknown): v is Entry {
+  if (typeof v !== "object" || v === null) return false;
+  const e = v as Record<string, unknown>;
+  return (
+    typeof e.at === "string" &&
+    typeof e.session === "number" &&
+    Array.isArray(e.sets) &&
+    e.sets.every((s) => typeof s === "object" && s !== null && !Array.isArray(s))
+  );
+}
+
+export class HistoryStore {
+  private readonly path: string;
+  private readonly now: () => number;
+  private readonly log: (m: string) => void;
+  private corruptLogged = false;
+
+  constructor(path: string, now: () => number = Date.now, log: (m: string) => void = () => {}) {
+    this.path = path;
+    this.now = now;
+    this.log = log;
+  }
+
+  /** The read to compare with in the car session that started at `sessionStart`: the newest from an earlier session. */
+  baseline(key: string, sessionStart: number): StoredRead | undefined {
+    const slot = this.load()[key];
+    if (!slot) return undefined;
+    const pick = slot.current && slot.current.session < sessionStart ? slot.current : slot.previous;
+    return pick && pick.session < sessionStart ? { at: pick.at, sets: pick.sets } : undefined;
+  }
+
+  /**
+   * Stores a full read; true when it was written. A read from a new car session moves `current`
+   * to `previous` first. A file that exists but cannot be read (EACCES, EIO…) is never
+   * overwritten: that would drop every other key in it.
+   */
+  record(key: string, sessionStart: number, sets: ResultSet[]): boolean {
+    // Re-read so that another server process's keys survive.
+    const { file, readable } = this.read();
+    if (!readable) return false;
+    const slot = file[key] ?? {};
+    const previous = slot.current && slot.current.session !== sessionStart ? slot.current : slot.previous;
+    file[key] = {
+      ...(previous ? { previous } : {}),
+      current: { at: new Date(this.now()).toISOString(), session: sessionStart, sets },
+    };
+    try {
+      mkdirSync(dirname(this.path), { recursive: true });
+      // Per write, so two server processes never rename each other's half-written file.
+      const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", "utf8");
+      renameSync(tmp, this.path);
+      return true;
+    } catch (e) {
+      this.log(`warning: could not save the last read to ${this.path} (${(e as Error).message}); the read is shown without being stored.`);
+      return false;
+    }
+  }
+
+  /** The whole file; empty when missing, unreadable or not the expected shape (logged once). */
+  private load(): FileShape {
+    return this.read().file;
+  }
+
+  /**
+   * The whole file, and whether it may be rewritten: a missing file, invalid JSON or the wrong
+   * shape reads as empty and may be replaced; any other read error (EACCES, EIO…) may not.
+   */
+  private read(): { file: FileShape; readable: boolean } {
+    let text: string;
+    try {
+      text = readFileSync(this.path, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { file: {}, readable: true };
+      this.warnOnce(`could not read ${this.path} (${(e as Error).message}); it is not written until it can be read`);
+      return { file: {}, readable: false };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      this.warnOnce(`${this.path} is not valid JSON`);
+      return { file: {}, readable: true };
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      this.warnOnce(`${this.path} is not a JSON object`);
+      return { file: {}, readable: true };
+    }
+    const out: FileShape = {};
+    for (const [key, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v !== "object" || v === null) continue;
+      const slot = v as Record<string, unknown>;
+      out[key] = {
+        ...(isEntry(slot.previous) ? { previous: slot.previous } : {}),
+        ...(isEntry(slot.current) ? { current: slot.current } : {}),
+      };
+    }
+    return { file: out, readable: true };
+  }
+
+  private warnOnce(why: string): void {
+    if (this.corruptLogged) return;
+    this.corruptLogged = true;
+    this.log(`warning: last-read store ignored: ${why}; history jobs are not compared with an earlier read until it is rewritten.`);
+  }
+}

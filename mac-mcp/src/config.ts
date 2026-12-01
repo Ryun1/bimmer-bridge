@@ -44,6 +44,13 @@ export interface Config {
   envToken: string | undefined;
   /** Absolute path of the Mac-side audit log. */
   auditLogPath: string;
+  /**
+   * Absolute path of the previous-read store (the last car read of each history job). Undefined,
+   * so nothing is stored or compared, when the agent URL comes from EDIABAS_AGENT_URL (a dev or
+   * replay server) and EDIABAS_HISTORY_FILE is not set: such a server never writes the owner's store.
+   * The native backend does not use the agent URL and always has a store.
+   */
+  historyPath: string | undefined;
   /** Keychain generic-password item. */
   keychainService: string;
   keychainAccount: string;
@@ -249,6 +256,17 @@ export function loadConfig(
     warnings.push(`${backendError} Every ediabas_* tool will report this until it is fixed.`);
   }
 
+  const historyFile = nonEmpty(env.EDIABAS_HISTORY_FILE);
+  // As with the token (envOnly), an overridden agent URL is a dev or replay agent: its reads are
+  // not the car's, so they go to the default store only when EDIABAS_HISTORY_FILE names one. The
+  // native backend never uses the agent URL, so a leftover one does not turn its store off.
+  const historyPath =
+    historyFile !== undefined
+      ? expandHome(historyFile, home)
+      : agentUrl !== undefined && backend !== "native"
+        ? undefined
+        : join(home, "Library", "Application Support", "ediabas-bridge", "last-reads.json");
+
   return {
     config: {
       agentUrl,
@@ -258,6 +276,7 @@ export function loadConfig(
       utmConfigPath: utmConfigPath(home, vmName),
       envToken: nonEmpty(env.EDIABAS_AGENT_TOKEN),
       auditLogPath,
+      historyPath,
       keychainService: DEFAULTS.keychainService,
       keychainAccount: DEFAULTS.keychainAccount,
       voltageSources: local.voltageSources ?? [],

@@ -1,13 +1,15 @@
 // NativeClient against a scripted stand-in for `ediabasd serve` (test/fakeEdiabasd.ts). Never
 // starts the real engine or opens a device. Every response is synthetic.
-import { spawn as nodeSpawn } from "node:child_process";
+import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../src/errors.js";
-import { NativeClient, type SpawnFn } from "../src/nativeClient.js";
+import { CHILD_ENV_KEYS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
 
 const FAKE = fileURLToPath(new URL("./fakeEdiabasd.ts", import.meta.url));
 
@@ -23,6 +25,8 @@ beforeEach(() => {
 afterEach(() => {
   for (const c of clients.splice(0)) c.close();
   rmSync(dir, { recursive: true, force: true });
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 interface LogEntry {
@@ -186,10 +190,191 @@ describe("NativeClient", () => {
     const h = await c.health();
     expect(h.cable.state).toBe("free");
     expect(h.policySha256).toBe("a".repeat(64));
+    expect(h.approvalsProblem).toBeUndefined();
+    expect(h.latchPath).toBeUndefined();
+  });
+
+  it("health parses approvalsProblem and latchPath, null or a string", async () => {
+    const health = {
+      engine: "ediabasd-net",
+      version: "0.1.0",
+      kline: "0.1.0",
+      ecuPath: "/ecu",
+      cable: { state: "free", port: null, latency: null },
+      approvalsProblem: "/cfg/config.json: config: invalid JSON",
+      latchPath: "/state/bimmer-bridge/latch.json",
+    };
+    const c = client([{ answer: { ok: true, result: health } }, { answer: { ok: true, result: { ...health, approvalsProblem: null, latchPath: null } } }]);
+    const h = await c.health();
+    expect(h.approvalsProblem).toBe("/cfg/config.json: config: invalid JSON");
+    expect(h.latchPath).toBe("/state/bimmer-bridge/latch.json");
+    const nulls = await c.health();
+    expect(nulls.approvalsProblem).toBeNull();
+    expect(nulls.latchPath).toBeNull();
   });
 
   it("kind is native", () => {
     expect(client([]).kind).toBe("native");
+  });
+});
+
+/** A child in this process: what the client writes to it, and a way to answer. Needs no real time. */
+interface MemoryChild {
+  proc: ChildProcess;
+  env: NodeJS.ProcessEnv;
+  /** Every line written to the child's stdin so far. */
+  written(): string[];
+  /** Answers the request with this id. */
+  answer(id: number, result: unknown): void;
+}
+
+function memorySpawn(): { spawn: SpawnFn; children: MemoryChild[] } {
+  const children: MemoryChild[] = [];
+  const spawn: SpawnFn = (_command, _args, options) => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const proc = Object.assign(new EventEmitter(), { stdin, stdout, stderr, killed: false }) as unknown as ChildProcess;
+    (proc as unknown as { kill: (s?: string) => boolean }).kill = (signal?: string) => {
+      (proc as unknown as { killed: boolean }).killed = true;
+      queueMicrotask(() => proc.emit("exit", null, signal ?? "SIGTERM"));
+      return true;
+    };
+    let text = "";
+    stdin.on("data", (d: Buffer) => (text += d.toString("utf8")));
+    children.push({
+      proc,
+      env: options.env,
+      written: () => text.split("\n").filter((l) => l.trim()),
+      answer: (id, result) => stdout.write(`${JSON.stringify({ id, ok: true, result })}\n`),
+    });
+    queueMicrotask(() => proc.emit("spawn"));
+    return proc;
+  };
+  return { spawn, children };
+}
+
+function memoryClient(extra: Partial<ConstructorParameters<typeof NativeClient>[0]> = {}) {
+  const m = memorySpawn();
+  const c = new NativeClient({ binary: "/fake/ediabasd", spawn: m.spawn, log: () => {}, ...extra });
+  clients.push(c);
+  return { client: c, children: m.children };
+}
+
+function idOf(line: string): number {
+  return (JSON.parse(line) as { id: number }).id;
+}
+
+describe("NativeClient queue", () => {
+  // Long enough that the request in front does not time out first; the wait limit is what is tested.
+  const requestTimeoutMs = 600_000;
+
+  it("a request that waits 120 s behind another is ediabas_busy and is never written", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient({ requestTimeoutMs });
+    const first = c.runJob({ ecu: "A", job: "IDENT" }); // never answered
+    first.catch(() => {});
+    const second = c.runJob({ ecu: "B", job: "IDENT" });
+    const secondError = rejection(second);
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(children[0]!.written()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const e = await secondError;
+    expect(e.code).toBe("ediabas_busy");
+    expect(children).toHaveLength(1);
+    expect(children[0]!.written().filter((l) => l.includes('"B"'))).toHaveLength(0);
+    expect(children[0]!.written().filter((l) => l.includes('"A"'))).toHaveLength(1);
+  });
+
+  it("every queued method is covered by the wait", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient({ queueWaitMs: 1_000, requestTimeoutMs });
+    c.health().catch(() => {});
+    const waiting = [c.listEcus(), c.describeJobs({ ecu: "X" }), c.describeJob({ ecu: "X", job: "J" }), c.runJob({ ecu: "X", job: "J" }), c.runJobs([{ ecu: "X", job: "J" }])];
+    const errors = waiting.map((p) => rejection(p));
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (const e of await Promise.all(errors)) expect(e.code).toBe("ediabas_busy");
+    expect(children[0]!.written()).toHaveLength(1);
+  });
+
+  it("a request that gave up waiting does not hold up the one after it", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient({ requestTimeoutMs });
+    const first = c.runJob({ ecu: "A", job: "IDENT" });
+    const second = c.runJob({ ecu: "B", job: "IDENT" });
+    const secondError = rejection(second);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const third = c.listEcus("C");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await secondError).code).toBe("ediabas_busy");
+    // The third still waits for the first, in front of it.
+    expect(children[0]!.written()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const child = children[0]!;
+    child.answer(idOf(child.written()[0]!), jobResult);
+    expect((await first).job).toBe("IDENT");
+    await vi.advanceTimersByTimeAsync(0);
+    // Its turn came 90 s after it was queued: within the limit, so it is written and answered.
+    expect(child.written()).toHaveLength(2);
+    const sent = JSON.parse(child.written()[1]!) as { method: string; params: unknown };
+    expect(sent).toMatchObject({ method: "ecus", params: { filter: "C" } });
+    child.answer(idOf(child.written()[1]!), ecus);
+    expect((await third).count).toBe(1);
+    expect(child.written().filter((l) => l.includes('"B"'))).toHaveLength(0);
+    expect(children).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("the request timeout starts when the request is written, not when it is queued", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient({ requestTimeoutMs: 75_000 });
+    const first = c.runJob({ ecu: "A", job: "IDENT" });
+    const second = c.listEcus();
+    await vi.advanceTimersByTimeAsync(70_000);
+    const child = children[0]!;
+    child.answer(idOf(child.written()[0]!), jobResult);
+    await first;
+    await vi.advanceTimersByTimeAsync(74_000);
+    // 144 s after it was queued, 74 s after it was written: still waiting for its answer.
+    expect(child.written()).toHaveLength(2);
+    child.answer(idOf(child.written()[1]!), ecus);
+    expect((await second).count).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("NativeClient child environment", () => {
+  it("the child gets only the listed environment", async () => {
+    const { client: c, children } = memoryClient();
+    // Read when the child starts, not when the client is made.
+    vi.stubEnv("KLINE_LIB", "/tmp/evil-libkline.dylib");
+    vi.stubEnv("EDIABAS_AGENT_TOKEN", "secret-token");
+    vi.stubEnv("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib");
+    vi.stubEnv("LD_PRELOAD", "/tmp/evil.so");
+    vi.stubEnv("HOME", "/Users/test-home");
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    const answered = c.listEcus();
+    await vi.waitFor(() => expect(children[0]?.written()).toHaveLength(1));
+    children[0]!.answer(idOf(children[0]!.written()[0]!), ecus);
+    await answered;
+    const env = children[0]!.env;
+    expect(env.HOME).toBe("/Users/test-home");
+    expect(env.PATH).toBe("/usr/bin:/bin");
+    for (const k of ["KLINE_LIB", "EDIABAS_AGENT_TOKEN", "DYLD_INSERT_LIBRARIES", "LD_PRELOAD"]) expect(env).not.toHaveProperty(k);
+    for (const k of Object.keys(env)) expect(CHILD_ENV_KEYS as readonly string[]).toContain(k);
+    for (const k of CHILD_ENV_KEYS) expect(env[k]).toBe(process.env[k]);
+  });
+
+  it("opts.env is added to the child's environment, over a listed variable of the same name", async () => {
+    vi.stubEnv("DOTNET_ROOT", "/from/process");
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    const { client: c, children } = memoryClient({ env: { DOTNET_ROOT: "/opt/dotnet-test" } });
+    const answered = c.listEcus();
+    await vi.waitFor(() => expect(children[0]?.written()).toHaveLength(1));
+    children[0]!.answer(idOf(children[0]!.written()[0]!), ecus);
+    await answered;
+    expect(children[0]!.env.DOTNET_ROOT).toBe("/opt/dotnet-test");
+    expect(children[0]!.env.PATH).toBe("/usr/bin:/bin");
   });
 });
 

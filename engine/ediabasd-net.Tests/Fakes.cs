@@ -1,3 +1,4 @@
+using EdiabasAgent.Core;
 using EdiabasLib;
 using EdiabasLib.Native;
 using Ediabasd;
@@ -10,7 +11,21 @@ public sealed class FakeInterface : EdInterfaceBase
 {
     public ManualResetEventSlim Cancelled { get; } = new(false);
     public bool BlockOnTransmit { get; set; }
+
+    /// Runs on the job's worker thread as TransmitData starts, before it blocks.
+    public Action? Transmitting { get; set; }
+
+    /// Runs when the interface is disposed (its EdiabasNet closing, after the SGBD's ENDE).
+    public Action? Disposing { get; set; }
+
     bool _connected;
+
+    protected override void Dispose(bool disposing)
+    {
+        Disposing?.Invoke();
+        Disposing = null;
+        base.Dispose(disposing);
+    }
 
     public override bool IsValidInterfaceName(string name) => name == "FAKE";
     public override bool InterfaceConnect() { _connected = true; return true; }
@@ -24,6 +39,7 @@ public sealed class FakeInterface : EdInterfaceBase
     public override bool TransmitData(byte[] sendData, out byte[] receiveData)
     {
         receiveData = Array.Empty<byte>();
+        Transmitting?.Invoke();
         if (BlockOnTransmit) Cancelled.Wait(TimeSpan.FromSeconds(30));
         Ediabas.SetError(EdiabasNet.ErrorCodes.EDIABAS_IFH_0003);
         return false;
@@ -60,8 +76,18 @@ public sealed class FakeCable : ILiveCable
     public FakeCable(EdInterfaceBase iface) => Interface = iface;
     public EdInterfaceBase Interface { get; }
     public KlineReason Reason { get; set; }
+    public KlineRefusal? Refusal { get; set; }
+    public Action<KlineRefusal?>? OnRefused { get; set; }
     public int CancelCount { get; private set; }
     public bool Disposed { get; private set; }
+
+    /// What KlineTransport does at its first refusal: latch, then call OnRefused.
+    public void Refuse(KlineRefusal? refusal)
+    {
+        Reason = KlineReason.GateRefused;
+        Refusal = refusal;
+        OnRefused?.Invoke(refusal);
+    }
 
     public void Cancel()
     {
@@ -70,6 +96,22 @@ public sealed class FakeCable : ILiveCable
     }
 
     public void Dispose() => Disposed = true;
+}
+
+/// Hosts for tests that never depend on what is plugged into the machine: no other process
+/// holds the cable, and libkline's gate is taken to be this engine's own (one HostTests test
+/// asks the real library). HostTests.Config names a port that does not exist.
+public static class TestHost
+{
+    public const string NoPort = "/dev/does-not-exist-ediabasd";
+
+    public static (uint Version, string List) OwnGate() =>
+        ((uint)TelegramRule.Embedded.Version!.Value, TelegramRule.Embedded.Sha256![..12]);
+
+    public static IReadOnlyList<CableHolder> NoHolders(string port) => [];
+
+    public static EdiabasdHost Create(NativeConfig config, Func<ILiveCable>? liveCable = null, IRefusalLatch? latch = null) =>
+        new(config, liveCable, latch, OwnGate, NoHolders);
 }
 
 /// Counts how often the live cable is created, so tests can show describe never creates it.

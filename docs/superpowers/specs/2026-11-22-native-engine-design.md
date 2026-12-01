@@ -331,6 +331,9 @@ natively, the cable lock does that job.
 | 9 | Audit | Engine audit log + the MCP server's log. |
 | 10 | Not unattended | Unchanged working rule, in skills and README. |
 
+The current statement, rule by rule with the enforcing files, is
+[`docs/safety.md`, "Native engine"](../../safety.md#native-engine); this table is the design of 2026-11-22.
+
 ## Milestones and acceptance
 
 **M0: Desk census and cable bring-up (no car).**
@@ -449,3 +452,45 @@ vm-agent/, vm-setup/  until M4
 - Zig module layout inside `ediabasd/`. Whether to rename `mac-mcp`. Whether to borrow
   ZigEmbeddedGroup/serial (MIT) code inside `libkline` or write it fresh. jcollie/zig-serial
   is used only once its licence is confirmed.
+
+## Amendments after the parity review (2026-11-30)
+
+The [parity review](2026-11-30-native-parity-review.md) compared the native engine with the VM
+engine's safety; the [fixes plan](../plans/2026-11-30-native-parity-fixes.md) closed the gaps.
+Where this spec says otherwise above, these hold:
+
+- **The Mac's policy check stays on native.** "One policy check, in the engine" (MCP server,
+  above) is dropped: the Mac server checks the job policy before it asks `ediabasd` anything,
+  as it does before sending to the VM, and refuses every `ediabas_*` tool when the engine's
+  policy file is not its own (`[policy_mismatch]`).
+- **The refusal latch outlives the port and the process.** A frame-gate refusal no longer lasts
+  only until the port closes: `ediabasd` writes it to `latch.json` in its state directory, and
+  while that file exists every `job` and `jobs` request is `frame_refused`. Only the owner
+  clears it, with the command `ediabasd unlatch`. A latch file that cannot be read is a latch.
+- **Gate identity, and no `KLINE_LIB`.** libkline exports its telegram rule version and the
+  first 12 hex digits of its allow-list's SHA-256 (`kline_rule_version`,
+  `kline_list_sha256_12`). `ediabasd` compares them with its own copy at start and refuses
+  every job on a difference (`telegram_check_unavailable`, reason `gate_mismatch`); the Mac
+  compares the engine's list with its own `policy/telegrams.json` and refuses with
+  `[gate_mismatch]`. libkline is loaded only from beside the assembly; the `KLINE_LIB`
+  override is gone. `zig build` runs the tests before it installs anything.
+- **The gate is telegram rule version 2**, the shared rule of `docs/api.md`: KWP2000 BMW
+  (`0x010C`) and DS2 (`0x0006`) are refused, not read as in "The frame gate" above.
+- **The concept is judged when it is set.** `kline_set_concept` with a concept the rule does not
+  read refuses and latches before any line signal, and once latched, line settings, DTR, RTS
+  and setting a break are refused too; a break with no accepted concept is refused and latches.
+  "send-pulse = unsupported" does not by itself prevent a wake-up: a wake-up needs no
+  send-pulse when a break or the line signals can make one, which is why a break needs an
+  accepted concept, and every line signal is refused once the handle has latched.
+- **`variant_changed` in place of "resolve first".** The description screen runs on the variant
+  cached from an earlier session; a group is resolved at the car first only when no variant is
+  cached. If the car then resolves the group to another variant, the job is not run (native
+  code 9008, `variant_changed`); the cache is corrected, and the same call then works. The
+  reserved codes are 9001–9008.
+- **Methods.** `ediabasd`'s stdio methods are `ecus`, `describe`, `job`, `jobs` and `health`
+  (no `vehicle`, as amended above). The command line has `ecus`, `describe`, `job`, `health` and
+  `serve`, plus `unlatch`, which is never a stdio method.
+- **Smaller changes.** The break grace is Core's 10 s (`EdiabasService.BreakGraceMs`), not 2 s.
+  Before a request opens the cable, `ediabasd` refuses it when another of this user's processes
+  holds it (`kline_cable_holders`). `reviewedJobs` is re-read before every request. The config
+  and state live under `bimmer-bridge`, not `ediabas-bridge`.

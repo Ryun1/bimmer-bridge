@@ -23,8 +23,12 @@ public sealed class NativeEdiabasApiTests : IDisposable
         return s;
     }
 
-    NativeEdiabasApi Api(CableFactory cables) =>
-        new(TestPaths.UpstreamTestEcu, cables.Make, new NoVariantCache(), traceDir: null);
+    NativeEdiabasApi Api(CableFactory cables, IRefusalLatch? latch = null, Func<string?>? cableBusy = null) =>
+        new(TestPaths.UpstreamTestEcu, cables.Make, new NoVariantCache(), traceDir: null, latch ?? new MemoryLatch(), cableBusy ?? NotBusy);
+
+    static string? NotBusy() => null;
+
+    static readonly KlineRefusal ClearFaultsRefused = new("send", "service", 0x010Fu, "83 12 F1 14 FF FF 98", 7);
 
     CableFactory EmptyReplay() =>
         new(() => LiveCable.Replay(_rec.Empty()));
@@ -182,7 +186,7 @@ public sealed class NativeEdiabasApiTests : IDisposable
     public void JobComments_ForAJobDescribedInLowerCase_AreFound()
     {
         using var ecu = new MixedCaseSgbd();
-        using var api = new NativeEdiabasApi(ecu.EcuPath, EmptyReplay().Make, new NoVariantCache(), traceDir: null);
+        using var api = new NativeEdiabasApi(ecu.EcuPath, EmptyReplay().Make, new NoVariantCache(), traceDir: null, new MemoryLatch(), NotBusy);
         Assert.True(api.Init());
         api.Job("cmd_test2", "_JOBCOMMENTS", "INITIALISIERUNG", "");
         Assert.Equal(ApiState.Ready, Wait(api));
@@ -222,8 +226,309 @@ public sealed class NativeEdiabasApiTests : IDisposable
     [Fact]
     public void Init_RefusesANamedInterface_TheNativeEngineHasNone()
     {
-        using var api = new NativeEdiabasApi(Path.GetTempPath(), () => throw new InvalidOperationException("no cable in this test"), new VariantCache(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json")), null);
+        using var api = new NativeEdiabasApi(Path.GetTempPath(), () => throw new InvalidOperationException("no cable in this test"), new VariantCache(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json")), null, new MemoryLatch(), NotBusy);
         Assert.False(api.Init("GATE:OBD"));
         Assert.True(api.Init(null));
+    }
+
+    // ---- the refusal latch ----
+
+    [Fact]
+    public void ARefusedFrame_SetsTheLatch_WithEcuJobAndFrame()
+    {
+        var latch = new MemoryLatch();
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()) { Reason = KlineReason.GateRefused, Refusal = ClearFaultsRefused });
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        var info = latch.Current;
+        Assert.NotNull(info);
+        Assert.Equal(("CMD_TEST1", "TEST_MATH", "send", "service", "010F"), (info.Ecu, info.Job, info.What, info.Reason, info.Concept));
+        Assert.Equal("83 12 F1 14 FF FF 98", info.Frame);
+        Assert.Equal(7, info.FrameLength);
+        Assert.Matches(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", info.At);
+
+        // Ending the request finds the same refusal on the cable: the first one is kept.
+        api.End();
+        Assert.Equal("TEST_MATH", latch.Current!.Job);
+    }
+
+    [Fact]
+    public void ARefusalWithNoDetail_LatchesAnUnknownSend()
+    {
+        var latch = new MemoryLatch();
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()) { Reason = KlineReason.GateRefused });
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Wait(api);
+        Assert.Equal(("send", "unknown", null, "", 0), (latch.Current!.What, latch.Current.Reason, latch.Current.Concept, latch.Current.Frame, latch.Current.FrameLength));
+    }
+
+    [Fact]
+    public void AJobWithNoRefusal_LeavesTheLatchClear()
+    {
+        var latch = new MemoryLatch();
+        using var api = Api(new CableFactory(() => new FakeCable(new FakeInterface())), latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Wait(api);
+        api.End();
+        Assert.Null(latch.Current);
+    }
+
+    [Fact]
+    public void WhenLatched_ALiveJob_FailsWithoutCreatingACable()
+    {
+        var latch = new MemoryLatch();
+        latch.Set(RefusalLatchTests.Info());
+        var cables = EmptyReplay();
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, api.State());
+        Assert.Equal(NativeErrorCodes.GateRefused, api.ErrorCode());
+        Assert.Contains("ediabasd unlatch", api.ErrorText());
+        Assert.Equal(0, cables.Calls);
+        api.End();
+    }
+
+    [Fact]
+    public void WhenLatched_AnOfflineJob_StillRuns()
+    {
+        var latch = new MemoryLatch();
+        latch.Set(RefusalLatchTests.Info());
+        var cables = EmptyReplay();
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "_JOBS", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Contains("TEST_IFACE_FLAGS", JobNames(api));
+        Assert.Equal(0, cables.Calls);
+    }
+
+    /// A cable whose gate refuses something only when the live instance closes (the SGBD's ENDE).
+    static CableFactory RefusesAtClose() => new(() =>
+    {
+        var iface = new FakeInterface();
+        var cable = new FakeCable(iface);
+        iface.Disposing = () =>
+        {
+            Assert.False(cable.Disposed);
+            cable.Reason = KlineReason.GateRefused;
+            cable.Refusal = ClearFaultsRefused;
+        };
+        return cable;
+    });
+
+    [Fact]
+    public void ARefusalDuringEnde_SetsTheLatch()
+    {
+        var latch = new MemoryLatch();
+        var cables = RefusesAtClose();
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Null(latch.Current);
+        api.End();
+        Assert.Equal(("CMD_TEST1", "ENDE", "service"), (latch.Current?.Ecu, latch.Current?.Job, latch.Current?.Reason));
+        Assert.True(((FakeCable)cables.Last!).Disposed);
+    }
+
+    [Fact]
+    public void ARefusalDuringEnde_IsLatched_AndTheCableClosed_EvenWhenClosingTheInstanceThrows()
+    {
+        var latch = new MemoryLatch();
+        var cables = new CableFactory(() =>
+        {
+            var iface = new FakeInterface();
+            var cable = new FakeCable(iface);
+            iface.Disposing = () =>
+            {
+                cable.Reason = KlineReason.GateRefused;
+                cable.Refusal = ClearFaultsRefused;
+                throw new IOException("the transport failed to close");
+            };
+            return cable;
+        });
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Throws<IOException>(api.End);
+        Assert.Equal("ENDE", latch.Current?.Job);
+        Assert.True(((FakeCable)cables.Last!).Disposed);
+    }
+
+    [Fact]
+    public void ARefusalWhenInitClosesTheLastInstance_SetsTheLatch()
+    {
+        var latch = new MemoryLatch();
+        using var api = Api(RefusesAtClose(), latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Wait(api);
+        Assert.True(api.Init());
+        Assert.Equal("ENDE", latch.Current?.Job);
+    }
+
+    [Fact]
+    public void ARefusalWhenTheApiIsDisposed_SetsTheLatch()
+    {
+        var latch = new MemoryLatch();
+        var api = Api(RefusesAtClose(), latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Wait(api);
+        api.Dispose();
+        Assert.Equal("ENDE", latch.Current?.Job);
+    }
+
+    [Fact]
+    public void LatchIfRefused_LatchesFromTheCableOfAJobStillRunning()
+    {
+        var latch = new MemoryLatch();
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface { BlockOnTransmit = true }));
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST2", "TEST_IFACE_FLAGS", "", "");
+        Thread.Sleep(200);
+        Assert.Equal(ApiState.Busy, api.State());
+        api.LatchIfRefused();
+        Assert.Null(latch.Current);
+        var cable = (FakeCable)cables.Last!;
+        cable.Reason = KlineReason.GateRefused;
+        cable.Refusal = ClearFaultsRefused;
+        api.LatchIfRefused();
+        Assert.Equal(("CMD_TEST2", "TEST_IFACE_FLAGS"), (latch.Current?.Ecu, latch.Current?.Job));
+        api.Break();
+        Wait(api, 2000);
+    }
+
+    [Fact]
+    public void ARefusal_SetsTheLatch_WhileTheJobIsStillRunning()
+    {
+        // A kill before the job ends (the Mac's 75 s drop) must still leave the latch.
+        var latch = new MemoryLatch();
+        var cables = new CableFactory(() =>
+        {
+            var iface = new FakeInterface { BlockOnTransmit = true };
+            var cable = new FakeCable(iface);
+            iface.Transmitting = () => cable.Refuse(ClearFaultsRefused);
+            return cable;
+        });
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST2", "TEST_IFACE_FLAGS", "", "");
+        var until = Environment.TickCount64 + 5000;
+        while (latch.Current == null && Environment.TickCount64 < until) Thread.Sleep(5);
+        Assert.Equal(ApiState.Busy, api.State());
+        Assert.Equal(("CMD_TEST2", "TEST_IFACE_FLAGS", "send", "service"), (latch.Current?.Ecu, latch.Current?.Job, latch.Current?.What, latch.Current?.Reason));
+        Assert.Equal("83 12 F1 14 FF FF 98", latch.Current?.Frame);
+        api.Break();
+        Assert.Equal(ApiState.Error, Wait(api, 2000));
+        Assert.Equal(NativeErrorCodes.GateRefused, api.ErrorCode());
+    }
+
+    [Fact]
+    public void ARefusalDuringEnde_SetsTheLatch_BeforeTheInstanceHasClosed()
+    {
+        var latch = new MemoryLatch();
+        LatchInfo? whileClosing = null;
+        var cables = new CableFactory(() =>
+        {
+            var iface = new FakeInterface();
+            var cable = new FakeCable(iface);
+            iface.Disposing = () =>
+            {
+                cable.Refuse(ClearFaultsRefused);
+                whileClosing = latch.Current;
+            };
+            return cable;
+        });
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.End();
+        Assert.Equal(("CMD_TEST1", "ENDE"), (whileClosing?.Ecu, whileClosing?.Job));
+    }
+
+    // ---- another process has the cable open ----
+
+    const string ScreenHolds = "screen (pid 4242) has the cable open; close it first.";
+
+    [Fact]
+    public void AHeldCable_FailsTheLiveJob_AsCableInUse_WithoutOpeningIt()
+    {
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()));
+        var asked = 0;
+        using var api = Api(cables, cableBusy: () => { asked++; return ScreenHolds; });
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, api.State());
+        Assert.Equal(NativeErrorCodes.Locked, api.ErrorCode());
+        Assert.Contains("screen (pid 4242)", api.ErrorText());
+        Assert.Equal(ScreenHolds, api.ErrorText());
+        Assert.Equal(0, cables.Calls);
+        Assert.Equal(1, asked);
+        Assert.False(api.ResultSets(out _));
+
+        var failure = EdiabasErrorMap.Failure(api.ErrorCode(), api.ErrorText());
+        Assert.Equal(ApiErrors.CableInUse, failure.Error.Code);
+        Assert.Contains(ScreenHolds, failure.Error.Message);
+        api.End();
+    }
+
+    [Fact]
+    public void AHeldCable_DoesNotStopAnOfflineJob()
+    {
+        var cables = EmptyReplay();
+        var asked = 0;
+        using var api = Api(cables, cableBusy: () => { asked++; return ScreenHolds; });
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "_JOBS", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Contains("TEST_IFACE_FLAGS", JobNames(api));
+        Assert.Equal(0, asked);
+        Assert.Equal(0, cables.Calls);
+    }
+
+    [Fact]
+    public void TheHolders_AreAskedOnlyBeforeTheRequestCreatesTheCable()
+    {
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()));
+        var asked = 0;
+        using var api = Api(cables, cableBusy: () => { asked++; return asked == 1 ? null : ScreenHolds; });
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Equal(1, asked);
+        Assert.Equal(1, cables.Calls);
+
+        // A new request asks again before it creates its own cable.
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(NativeErrorCodes.Locked, api.ErrorCode());
+        Assert.Equal(2, asked);
+        Assert.Equal(1, cables.Calls);
+        api.End();
+    }
+
+    [Fact]
+    public void WhenLatched_TheHoldersAreNotAsked()
+    {
+        var latch = new MemoryLatch();
+        latch.Set(RefusalLatchTests.Info());
+        var asked = 0;
+        using var api = Api(EmptyReplay(), latch, () => { asked++; return ScreenHolds; });
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(NativeErrorCodes.GateRefused, api.ErrorCode());
+        Assert.Equal(0, asked);
     }
 }

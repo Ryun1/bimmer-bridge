@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using EdiabasAgent.Core;
+using EdiabasLib.Native;
 using EdiabasLib.Native.Tests;
 
 namespace Ediabasd.Tests;
@@ -70,7 +71,7 @@ public sealed class VariantCacheTests : IDisposable
     public void GroupDescribe_NoEntry_NeedsCar_NoCable()
     {
         var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, new VariantCache(CachePath), null) { Mode = RequestMode.Offline };
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, new VariantCache(CachePath), null, new MemoryLatch(), () => null) { Mode = RequestMode.Offline };
         Assert.True(api.Init());
         api.Job("cmd_ident", "_JOBS", "", "");
         Assert.Equal(ApiState.Error, Wait(api));
@@ -85,7 +86,7 @@ public sealed class VariantCacheTests : IDisposable
         // Deliberately not what the group really resolves to (cmd_test1), to show the cache decides.
         cache.Store("CMD_IDENT", GrpHash(), "cmd_test2");
         var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null) { Mode = RequestMode.Offline };
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Offline };
         Assert.True(api.Init());
         api.Job("cmd_ident", "_JOBS", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
@@ -100,7 +101,7 @@ public sealed class VariantCacheTests : IDisposable
     {
         var cache = new VariantCache(CachePath);
         cache.Store("CMD_IDENT", "0000", "cmd_test2");
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null);
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null);
         Assert.True(api.Init());
         api.Job("cmd_ident", "_JOBS", "", "");
         Assert.Equal(ApiState.Error, Wait(api));
@@ -112,7 +113,7 @@ public sealed class VariantCacheTests : IDisposable
     {
         var cache = new VariantCache(CachePath);
         var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null) { Mode = RequestMode.Live };
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
         Assert.True(api.Init());
         api.Job("cmd_ident", "_JOBS", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
@@ -124,19 +125,138 @@ public sealed class VariantCacheTests : IDisposable
     public void LiveJobOnGroup_StoresVariant()
     {
         var cache = new VariantCache(CachePath);
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null) { Mode = RequestMode.Live };
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
         Assert.True(api.Init());
         api.Job("cmd_ident", "TEST_MATH", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
         Assert.Equal("cmd_test1", cache.Lookup("CMD_IDENT", GrpHash()));
     }
 
+    // The cache says CMD_IDENT is cmd_test2, but the group resolves to cmd_test1 (the replay).
+    VariantCache StaleCache()
+    {
+        var cache = new VariantCache(CachePath);
+        cache.Store("CMD_IDENT", GrpHash(), "CMD_TEST2");
+        return cache;
+    }
+
+    [Fact]
+    public void LiveJob_AfterAScreenOnAStaleVariant_IsVariantChanged_AndDoesNotRun()
+    {
+        var cache = StaleCache();
+        var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.Equal(0, cables.Calls); // the screen ran offline, on the cached variant
+
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal(NativeErrorCodes.VariantChanged, api.ErrorCode());
+        Assert.Equal(
+            "CMD_IDENT is cmd_test1 on this car, but its job was checked against CMD_TEST2 (remembered from an earlier session). The job was not run. cmd_test1 is remembered now: run the same call once more.",
+            api.ErrorText());
+        // The group was resolved on the cable (its recording is empty: any job telegram would
+        // have failed the replay), and the job gave no results.
+        Assert.Equal(1, cables.Calls);
+        Assert.Equal(KlineReason.Ok, cables.Last!.Reason);
+        Assert.False(api.ResultSets(out _));
+        Assert.Equal("cmd_test1", cache.Lookup("CMD_IDENT", GrpHash()));
+    }
+
+    [Fact]
+    public void TheSameCallAgain_Runs()
+    {
+        var cache = StaleCache();
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        api.End();
+
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.True(api.ResultSets(out _));
+        api.End();
+    }
+
+    [Fact]
+    public void AfterAVariantChanged_AnotherLiveJobOnTheGroup_InTheSameRequest_Runs()
+    {
+        // As a batch: a screened job fails variant_changed, then an unscreened one on the same group.
+        var cache = StaleCache();
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal(NativeErrorCodes.VariantChanged, api.ErrorCode());
+
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.True(api.ResultSets(out _));
+        api.End();
+    }
+
+    [Fact]
+    public void LiveJob_WithNoScreenInThisRequest_RunsAsBefore()
+    {
+        var cache = StaleCache();
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.True(api.ResultSets(out _));
+        Assert.Equal("cmd_test1", cache.Lookup("CMD_IDENT", GrpHash()));
+    }
+
+    [Fact]
+    public void AScreenInAnEarlierRequest_IsForgottenAtInit()
+    {
+        var cache = StaleCache();
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "_JOBCOMMENTS", "TEST_MATH", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.End();
+
+        Assert.True(api.Init());
+        api.Job("CMD_IDENT", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+    }
+
     [Fact]
     public void PrgName_IsNotAGroup()
     {
-        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), new VariantCache(CachePath), null);
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), new VariantCache(CachePath), null, new MemoryLatch(), () => null);
         Assert.True(api.Init());
         api.Job("CMD_TEST2", "_JOBS", "", "");
         Assert.Equal(ApiState.Ready, Wait(api));
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void TheCacheFile_IsMode0600()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = Path.Combine(Directory.CreateTempSubdirectory("ediabasd-vc-").FullName, "state");
+        try
+        {
+            new VariantCache(Path.Combine(dir, "variants.json")).Store("G", "ab", "V");
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(dir, "variants.json")));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(dir));
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(dir)!, recursive: true);
+        }
     }
 }

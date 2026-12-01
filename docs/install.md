@@ -73,7 +73,7 @@ has no `.git` and `release.sh` stops without one, then use the release's prebuil
 build only the Mac server:
 
 ```sh
-git clone --branch v0.7.1 https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge
+git clone --branch v0.11.0 https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge
 mkdir -p release   # put EdiabasAgent.zip and EdiabasAgent.zip.sha256 from the release here
 shasum -a 256 release/EdiabasAgent.zip; cat release/EdiabasAgent.zip.sha256   # must match
 (cd mac-mcp && npm ci && npm run build)
@@ -183,11 +183,26 @@ so **until `IfhTrace` is 3, every EDIABAS request is refused** with
 
    and restart Windows in the VM (the agent reads these keys only at start-up). INPA, Tool32
    and NCS Expert are not affected: they keep `STD:OBD`.
+
+   Since 0.10.0 `requireGate` needs an enforcing gate with the agent's own telegram list: with
+   `XGate.ini` at `Mode=log` every EDIABAS request is refused before EDIABAS opens, and a loaded
+   `XGate32.dll` that does not report `mode=enforce` with the agent's rule version and list is a
+   `gate_not_enforcing` finding, which latches ([api.md](api.md#telegram-check-agent)). So the
+   first-install trial in `Mode=log` runs with `"requireGate": false` and `"telegramCheck": "report"`
+   (restart Windows in the VM after each change of these keys); afterwards set all three back:
+   `Mode=enforce`, `requireGate` true, `telegramCheck` `enforce`. Change each key in place: a top-level key
+   given twice, in any case (`requireGate` and `requiregate`), makes the config invalid.
+
+   A new agent needs the `XGate32.dll` built from the same release: install the DLL first
+   (copied in while EDIABAS is not loaded, as in [Updating](#updating)), then update the agent.
+   An `XGate32.dll` from before 0.10.0 does not report its mode and list, so a 0.10.0 agent with
+   `requireGate` latches on its first EDIABAS request (`gate_not_enforcing`).
 3. **Check** with the cable in the VM (no car needed): `vm_health` shows
    `EDIABAS interface: GATE:OBD (apiInitExt); only a GATE: interface is allowed.` and
    `Telegram rule: … check: enforce.`, with no `LATCHED`; `ediabas_vehicle_status` reads
-   `UTILITY` and `TMODE`; and `C:\EDIABAS\TRACE\XGate.log` has a `LOAD … mode=enforce` line
-   and no `REFUSED` line.
+   `UTILITY` and `TMODE`; then `vm_health` shows `Telegram gate: XGate.ini Mode=enforce; last loaded: mode=enforce, rule v2, list …`
+   with the `Telegram rule` line's first 12 hex digits as the list, and no `WARNING` about the
+   gate; and `C:\EDIABAS\TRACE\XGate.log` has a `LOAD … mode=enforce` line and no `REFUSED` line.
 
 The release zip does not contain the gate, and Update does not touch it, `EDIABAS.INI` or the
 three keys above.
@@ -298,8 +313,10 @@ A change to the gate (`gate/` or `policy/telegrams.json`, which is compiled into
 part of Update: rebuild `XGate32.dll` and copy it over the old one by hand while `vm_health`
 says EDIABAS is not loaded (the agent unloads it, and the gate with it, after 20 s idle).
 The next request loads the new DLL; no restart is needed. Check that `XGate.log` gains a new
-`LOAD` line. Until the gate is rebuilt, the agent's telegram rule (`vm_health`) and the
-gate's can differ.
+`LOAD` line. When a release changes `policy/telegrams.json` (0.10.0 does), copy the new DLL in
+before the Update line: with `requireGate`, an agent whose telegram list differs from the loaded
+gate's latches on its first EDIABAS request (`gate_not_enforcing`), and `vm_health` warns
+(`WARNING: the loaded XGate32.dll reports mode=…, list …; the agent's telegram rule is …`).
 
 ## Upgrading to 0.6.0
 
@@ -382,7 +399,8 @@ or wherever the exe is installed). Expected: PASS, including "link to a device i
    comes first) starts `[approvals changed]`, and `vm_health` lists the entries as the file has
    them now.
 5. `vm_screenshot` of INPA while it loads a script. Expected: a readable image.
-6. `ediabas_describe` on `E60` shows `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` as allowed.
+6. `ediabas_describe` on `E60` shows `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` as allowed
+   (before 0.9.1; since 0.9.1 both show as refused).
 7. Re-record the skill references' job verdicts under policy version 4
    (`dev/record-server.ts`, see [docs/development.md](development.md)).
 
@@ -500,7 +518,7 @@ hashes it prints are those of the files when it started.
 | `C:\ProgramData\EdiabasBridge\EdiabasAgent.exe` | the agent | read, execute |
 | `C:\ProgramData\EdiabasBridge\EdiabasAgent.exe.bak` | the exe before the last update (Update's rollback copy) | not used |
 | `C:\ProgramData\EdiabasBridge\config.json.bak` | `config.json` before Update last changed its `conflictProcesses` or `conflictDefaultsOffered` | not used |
-| `C:\ProgramData\EdiabasBridge\config.json` | configuration (the folder grants users read access only; with UAC off, any program the owner runs in the VM can still edit it, so `vm_health` lists the approved jobs and every `ediabas_*` result is flagged `[approvals changed]` when they change) | read |
+| `C:\ProgramData\EdiabasBridge\config.json` | configuration (the folder grants users read access only; with UAC off, any program the owner runs in the VM can still edit it, so `vm_health` always lists the approved jobs, and the first `vm_health` or `ediabas_*` result after a change is flagged `[approvals changed]`) | read |
 | `C:\ProgramData\EdiabasBridge\token.txt` | bearer token | read |
 | `C:\ProgramData\EdiabasBridge\logs\agent.log` | agent's own log | write |
 | `C:\ProgramData\EdiabasBridge\logs\audit.log` | one line per request | write |
@@ -553,10 +571,11 @@ codes are listed in [tools.md](tools.md#errors).
 | **ediabas_busy** | Another EDIABAS call from this Mac was still running after 120 s; this one was not sent | Wait for the other call's answer, then ask once more |
 | `vm_health` warns "The Mac server and the agent are different versions" | Claude is running a Mac server from before an update, or the agent in the VM was not updated | Restart Claude, or run the Update line ([Updating](#updating)) |
 | **telegram_check_unavailable** on every EDIABAS call, before anything is sent | `IfhTrace` in `EDIABAS.INI` is below 3 (a new install, or an `EDIABAS.INI` restored from a backup), its `TracePath` is not a full path, or the file cannot be read | The owner sets `IfhTrace = 3` ([step 3a](#3a-the-telegram-check-and-the-gate)); no restart is needed unless the message says one is |
-| **telegram_check_unavailable** after a request, then on every call (`gate_not_seen`, `no_trace`, `trace_rewritten`, …) | The check could not see what that request sent, so it latched | Stop using the `ediabas_*` tools; at the car, switch the ignition off. Find out why from `agent.log` in the VM, then restart Windows in the VM |
-| **telegram_not_allowed**, then on every call | EDIABAS sent, or the gate refused, a telegram the telegram rule does not allow; the agent and the gate latched. With the gate, EDIABAS itself reports only error 2 `ERRORCODE OUT OF RANGE` | By design. Do not retry or look for another job; at the car, switch the ignition off. Note the function, telegram and reason from the message (also in `agent.log` and `XGate.log`). The agent stays latched until Windows in the VM restarts; allowing that telegram is a reviewed change to `policy/telegrams.json`, never a quick fix |
+| **telegram_check_unavailable** after a request, then on every call (`gate_not_seen`, `gate_not_enforcing`, `no_trace`, `trace_rewritten`, …) | The check could not see what that request sent, so it latched | Stop using the `ediabas_*` tools; at the car, switch the ignition off. Find out why from `agent.log` in the VM, then restart the agent: in the VM, in Windows PowerShell as administrator, `Stop-ScheduledTask "ediabas-bridge agent"; Start-ScheduledTask "ediabas-bridge agent"` (or restart Windows in the VM) |
+| **telegram_not_allowed**, then on every call | EDIABAS sent, or the gate refused, a telegram the telegram rule does not allow; the agent and the gate latched. With the gate, EDIABAS itself reports only error 2 `ERRORCODE OUT OF RANGE` | By design. Do not retry or look for another job; at the car, switch the ignition off. Note the function, telegram and reason from the message (also in `agent.log` and `XGate.log`). The agent stays latched until it restarts (in the VM, in Windows PowerShell as administrator, `Stop-ScheduledTask "ediabas-bridge agent"; Start-ScheduledTask "ediabas-bridge agent"` (or restart Windows in the VM)); allowing that telegram is a reviewed change to `policy/telegrams.json`, never a quick fix |
 | **ediabas_unavailable**: "EDIABAS cannot be used: apiInitExt("GATE:OBD") failed (error 37: IFH-0027: IFH NOT FOUND)" | `ediabasInterface` is `GATE:OBD` but `XGate32.dll` is not in `C:\EDIABAS\BIN`, so the bridge does not run ungated (desk, 2026-11-25) | Copy the gate back ([step 3a](#3a-the-telegram-check-and-the-gate)). Running without it is the owner's decision, not a fix |
 | **ediabas_unavailable**: "EDIABAS is not used: requireGate is set in the agent config, but ediabasInterface is …" | `requireGate` is `true` but `ediabasInterface` does not start with `GATE:` | Set `"ediabasInterface": "GATE:OBD"` ([step 3a](#3a-the-telegram-check-and-the-gate)) and restart Windows in the VM |
+| **ediabas_unavailable**: "EDIABAS is not used: requireGate is set in the agent config, but XGate.ini beside api32.dll says Mode=log …" | `requireGate` is `true` and `C:\EDIABAS\BIN\XGate.ini` is in `Mode=log`, so the gate would forward every telegram. Nothing was sent and the agent did not latch | The owner sets `Mode=enforce` in `XGate.ini` ([step 3a](#3a-the-telegram-check-and-the-gate)); no restart is needed once EDIABAS has been released |
 | **job_not_allowed** | The job policy refused the job by name | By design. Do not look for another job or tool that does the same; writes are done by hand in INPA or NCS Expert |
 | **desktop_unavailable** (screenshots) | Windows is locked, showing a secure desktop (for example a UAC prompt), or nobody is logged in | Log in to or unlock Windows. The installer does not change the screen lock |
 | **window_minimized** | The window asked for is minimised; the agent never restores windows | Restore it in the VM, then ask again |

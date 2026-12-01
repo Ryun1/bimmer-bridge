@@ -219,11 +219,12 @@ fn load() void {
     g = gate.Gate.init(cfg.mode, inner, .{ .ctx = null, .lineFn = logLine });
 
     var lb: [512]u8 = undefined;
-    const line = std.fmt.bufPrint(&lb, "LOAD XGate32 pid={d} mode={s} ini={s} rule=v{d} inner={s}{s}", .{
+    const line = std.fmt.bufPrint(&lb, "LOAD XGate32 pid={d} mode={s} ini={s} rule=v{d} list={s} inner={s}{s}", .{
         GetCurrentProcessId(),
         @tagName(cfg.mode),
         ini_state,
         policy.version,
+        policy.sha256_12,
         if (have_inner) "XStd32.dll" else "none: every call fails: ",
         why,
     }) catch "LOAD XGate32";
