@@ -284,12 +284,13 @@ fn readKeys(arena: Allocator, text: []const u8, raw: *Raw, errors: *std.ArrayLis
     defer scanner.deinit();
     var diagnostics: std.json.Diagnostics = .{};
     scanner.enableDiagnostics(&diagnostics);
-    var reader: KeyReader = .{ .arena = arena, .scanner = &scanner, .diagnostics = &diagnostics };
+    // A value is never longer than the text it is read from, so no value is too long.
+    var reader: KeyReader = .{ .arena = arena, .scanner = &scanner, .diagnostics = &diagnostics, .max_value_len = text.len };
     return reader.run(raw, errors) catch |e| switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.WrongType => reader.type_error,
-        // `check` read this text already.
-        else => unreachable,
+        // `check` read this text already, so none of these is expected; an error, not a panic.
+        else => |other| try std.fmt.allocPrint(arena, "config: invalid JSON: {s} at line {d}, column {d}", .{ @errorName(other), diagnostics.getLine(), diagnostics.getColumn() }),
     };
 }
 
@@ -297,6 +298,7 @@ const KeyReader = struct {
     arena: Allocator,
     scanner: *Scanner,
     diagnostics: *std.json.Diagnostics,
+    max_value_len: usize,
     type_error: []const u8 = "",
 
     const Error = Scanner.NextError || Scanner.AllocError || Scanner.SkipError || Scanner.PeekError || error{WrongType};
@@ -305,7 +307,7 @@ const KeyReader = struct {
         var seen: std.StringArrayHashMapUnmanaged(bool) = .empty; // name -> reported twice
         _ = try self.scanner.next(); // object_begin
         while (true) {
-            const name = switch (try self.scanner.nextAlloc(self.arena, .alloc_always)) {
+            const name = switch (try self.scanner.nextAllocMax(self.arena, .alloc_always, self.max_value_len)) {
                 .allocated_string => |s| s,
                 else => break, // object_end
             };
@@ -338,7 +340,7 @@ const KeyReader = struct {
             ?[]const u8 => return try self.string() orelse self.wrong(key, "a string"),
             ?i32 => {
                 if (try self.scanner.peekNextTokenType() == .number) {
-                    const digits = (try self.scanner.nextAlloc(self.arena, .alloc_always)).allocated_number;
+                    const digits = (try self.scanner.nextAllocMax(self.arena, .alloc_always, self.max_value_len)).allocated_number;
                     // As Utf8JsonReader.TryGetInt32: a plain integer that fits.
                     if (std.fmt.parseInt(i32, digits, 10)) |n| return n else |_| {}
                 }
@@ -366,7 +368,7 @@ const KeyReader = struct {
     /// of byte values for a string, which the reference refuses).
     fn string(self: *KeyReader) Error!?[]const u8 {
         if (try self.scanner.peekNextTokenType() != .string) return null;
-        return (try self.scanner.nextAlloc(self.arena, .alloc_always)).allocated_string;
+        return (try self.scanner.nextAllocMax(self.arena, .alloc_always, self.max_value_len)).allocated_string;
     }
 
     fn wrong(self: *KeyReader, comptime key: []const u8, comptime what: []const u8) Error {
@@ -379,10 +381,15 @@ const KeyReader = struct {
 /// .NET tests UTF-16 units, so only format characters below U+10000 count.
 fn neutralise(arena: Allocator, name: []const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
-    // std.json gives keys as valid UTF-8.
-    var it = std.unicode.Utf8View.initUnchecked(name).iterator();
+    // std.json gives keys as valid UTF-8; were one not, each byte outside printable ASCII
+    // would become `_`.
+    const view = std.unicode.Utf8View.init(name) catch {
+        for (name) |b| try out.append(arena, if (b >= 0x20 and b <= 0x7E) b else '_');
+        return out.items;
+    };
+    var it = view.iterator();
     while (it.nextCodepointSlice()) |slice| {
-        const cp = std.unicode.utf8Decode(slice) catch unreachable;
+        const cp = std.unicode.utf8Decode(slice) catch '_';
         if (isUnsafe(cp)) try out.append(arena, '_') else try out.appendSlice(arena, slice);
     }
     return out.items;
@@ -401,7 +408,8 @@ fn isUnsafe(cp: u21) bool {
 
 /// .NET string.IsNullOrWhiteSpace on valid UTF-8 (char.IsWhiteSpace over the whole of Unicode).
 fn isBlank(text: []const u8) bool {
-    var it = std.unicode.Utf8View.initUnchecked(text).iterator();
+    // std.json gives strings as valid UTF-8; were one not, it would not count as blank.
+    var it = (std.unicode.Utf8View.init(text) catch return false).iterator();
     while (it.nextCodepoint()) |cp| {
         switch (cp) {
             0x09...0x0D, 0x20, 0x85, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000 => {},
@@ -693,6 +701,12 @@ test "a value of the wrong type is an error naming the key, and the only error" 
     try expectOneError("config: invalid JSON: ", "\"reviewedJobs\"", try h.load());
 
     // The first of two values is checked too, although the last is the one kept.
+    try h.config(", \"traceDir\": [65]");
+    try expectOneError("config: invalid JSON: ", "\"traceDir\"", try h.load());
+
+    try h.config(", \"recordDir\": [65]");
+    try expectOneError("config: invalid JSON: ", "\"recordDir\"", try h.load());
+
     try h.config(", \"traceDir\": 1, \"traceDir\": \"/tmp/t\"");
     try expectOneError("config: invalid JSON: ", "\"traceDir\"", try h.load());
 }
@@ -734,4 +748,25 @@ test "a UTF-8 byte order mark is read past, as File.ReadAllText does" {
     defer h.deinit();
     _ = try h.write(".config/bimmer-bridge/config.json", try std.fmt.allocPrint(h.a(), "\xEF\xBB\xBF{{\"ecuPath\": {f}}}", .{std.json.fmt(h.path, .{})}));
     _ = try expectOk(try h.load());
+}
+
+test "a key or value longer than std.json's 4 MiB default is read like any other" {
+    const h = try Home.init();
+    defer h.deinit();
+    const a = h.a();
+    const long = try a.alloc(u8, 4 * 1024 * 1024 + 1);
+    @memset(long, 'A');
+
+    // A long reviewedJobs entry: the file loads.
+    try h.config(try std.fmt.allocPrint(a, ", \"reviewedJobs\": [\"{s}\"]", .{long}));
+    const c = try expectOk(try h.load());
+    try testing.expectEqual(long.len, c.reviewed_jobs[0].len);
+
+    // A long ecuPath: an ordinary validation error.
+    _ = try h.write(".config/bimmer-bridge/config.json", try std.fmt.allocPrint(a, "{{\"ecuPath\": \"{s}\"}}", .{long}));
+    try expectOneError("ecuPath: AAAA", " is not a folder", try h.load());
+
+    // A long key: the unknown-key error.
+    try h.config(try std.fmt.allocPrint(a, ", \"{s}\": 1", .{long}));
+    try expectOneError("config: unknown key \"AAAA", "\" (keys: ", try h.load());
 }
