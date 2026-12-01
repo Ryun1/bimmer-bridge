@@ -6,6 +6,7 @@ import { AgentClient, type DescribeList, type Health } from "./agentClient.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
+import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
 import { BridgeError, errorText, policyMismatch, toBridgeError } from "./errors.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
 import { HistoryStore } from "./historyStore.js";
@@ -99,6 +100,8 @@ export interface ServerParts {
   keepAwake?: KeepAwake | undefined;
   /** The previous-read store for the history jobs; default none (nothing stored or compared). */
   history?: HistoryStore | undefined;
+  /** The version in the server files on disk now (vm_health warns when it is not the running one); default re-reads package.json. */
+  diskVersion?: (() => string | null) | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -171,7 +174,10 @@ export function buildServer(parts: ServerParts): McpServer {
     const h = await client.health();
     // Compared whole, not by version: two files with the same version can still differ.
     const macSha = policy.sha256;
-    if (h.policySha256 && macSha && h.policySha256.toLowerCase() !== macSha) throw policyMismatch(h.policySha256.toLowerCase(), macSha);
+    if (h.policySha256 && macSha && h.policySha256.toLowerCase() !== macSha) {
+      const side = olderSide({ macVersion: SERVER_VERSION, agentVersion: h.version, macPolicyVersion: policy.version, agentPolicyVersion: h.policyVersion ?? null });
+      throw policyMismatch(h.policySha256.toLowerCase(), macSha, side);
+    }
     return { notice: noticeOf(h) };
   }
 
@@ -241,7 +247,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run("vm_health", async (ctx) => {
         const h = await client.health();
         ctx.notice = noticeOf(h);
-        return formatHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, policy.revision);
+        return formatHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, policy.revision);
       }),
   );
 

@@ -167,7 +167,7 @@ describe("vm_health", () => {
     const r = await call("vm_health");
     expect(r.text.split("\n")[0]).toBe(`Mac server ${pkg.version}, started 2026-11-22 09:05:07`);
     // The stub agent reports 0.1.0.
-    expect(r.text).toContain("The Mac server and the agent are different versions; restart Claude or update the agent.");
+    expect(r.text).toContain(`the Mac server (${pkg.version}) and the agent (0.1.0) are different versions. The agent in the VM is the older side.`);
   });
 
   it("warns when the agent's policy version differs", async () => {
@@ -783,7 +783,7 @@ describe("approval changes", () => {
     const { call, auditLines } = await connect();
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/^\[policy_mismatch\] The agent's job policy \(sha256 000000000000\) differs from this Mac's \([0-9a-f]{12}\)\. Update the agent or the Mac server so both carry the same policy\/policy\.json\./);
+    expect(r.text).toMatch(/^\[policy_mismatch\] The agent's job policy \(sha256 000000000000\) differs from this Mac's \([0-9a-f]{12}\)\. They must carry the same policy\/policy\.json\. The agent in the VM is the older side\. /);
     for (const [tool, args] of [
       ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
       ["ediabas_read_faults", { ecus: ["NVE_65"] }],
@@ -795,6 +795,16 @@ describe("approval changes", () => {
     }
     expect(agent.requests.filter((q) => q.path.startsWith("/ediabas/"))).toEqual([]);
     expect((await auditLines())[0]).toMatch(/\tediabas_job\tpolicy_mismatch\t/);
+  });
+
+  it("names the Mac server as the older side when the agent's policy version is newer", async () => {
+    override("GET /health", () => ({ status: 200, body: phase2Health({ policySha256: "0".repeat(64), policyVersion: 99 }) }));
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.text).toMatch(/^\[policy_mismatch\]/);
+    expect(r.text).toContain("The Mac server is the older side. Quit Claude completely (Cmd+Q)");
+    expect(r.text).toContain("dev/update-mac.sh");
+    expect(r.text).not.toContain("Update line");
   });
 
   it("runs the job when the agent reports no policy hash, or the same one", async () => {

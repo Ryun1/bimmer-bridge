@@ -1,5 +1,6 @@
 import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
-import { RESTART_HINT, UPDATE_HINT } from "./errors.js";
+import { RESTART_HINT, updateHint } from "./errors.js";
+import { olderSide, type OlderSide } from "./versions.js";
 import { localTime } from "./formatCommon.js";
 
 /** Strip control characters from text that came from the VM (window titles, process names). */
@@ -27,12 +28,12 @@ export function formatDuration(totalSeconds: number): string {
 }
 
 /** The agent's policy version against the Mac's (null when the Mac's file did not load). */
-function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null, macRevision: string | null): string[] {
+function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null, macRevision: string | null, side: OlderSide): string[] {
   const lines: string[] = [];
   const agentV = h.policyVersion ?? null;
   const caps = h.capabilities ?? null;
   if (caps === null) {
-    lines.push(`Agent features: not reported — an older agent build that has only vm_health and vm_list_windows. ${UPDATE_HINT}`);
+    lines.push(`Agent features: not reported — an older agent build that has only vm_health and vm_list_windows. ${updateHint("agent")}`);
   } else {
     lines.push(`Agent features: ${caps.length ? caps.map((c) => clean(c)).join(", ") : "none"}`);
   }
@@ -60,12 +61,12 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
   }
   if (agentV !== null && macPolicyVersion !== null && agentV !== macPolicyVersion) {
     lines.push(
-      `WARNING: the agent's job policy (version ${agentV}) differs from this Mac's (version ${macPolicyVersion}). Each side refuses what its own copy refuses. ${UPDATE_HINT}`,
+      `WARNING: the agent's job policy (version ${agentV}) differs from this Mac's (version ${macPolicyVersion}). Each side refuses what its own copy refuses. ${updateHint(side)}`,
     );
   }
   if (agentSha !== null && macSha256 !== null && agentSha.toLowerCase() !== macSha256) {
     lines.push(
-      `WARNING: the agent's policy file (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's (${macSha256.slice(0, 12)}), so every ediabas_* tool refuses with [policy_mismatch]. ${UPDATE_HINT}`,
+      `WARNING: the agent's policy file (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's (${macSha256.slice(0, 12)}), so every ediabas_* tool refuses with [policy_mismatch]. ${updateHint(side)}`,
     );
   }
   return lines;
@@ -75,7 +76,7 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
  * The agent's telegram rule and check (an agent before them reports neither: nothing is said).
  * The Mac does not enforce the rule, so a different file is a warning, not a refusal.
  */
-function telegramLines(h: Health, macSha256: string | null): string[] {
+function telegramLines(h: Health, macSha256: string | null, side: OlderSide): string[] {
   const lines: string[] = [];
   const check = h.telegramCheck ?? null;
   const iface = h.ediabas.interface;
@@ -122,7 +123,7 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
   }
   if (agentSha !== null && macSha256 !== null && agentSha.toLowerCase() !== macSha256) {
     lines.push(
-      `WARNING: the agent's telegram rule (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's policy/telegrams.json (${macSha256.slice(0, 12)}). The agent enforces its own copy. ${UPDATE_HINT}`,
+      `WARNING: the agent's telegram rule (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's policy/telegrams.json (${macSha256.slice(0, 12)}). The agent enforces its own copy. ${updateHint(side)}`,
     );
   }
   return lines;
@@ -180,6 +181,8 @@ function remoteShellLines(h: Health): string[] {
 export interface MacServerInfo {
   version: string;
   startedAt: Date;
+  /** The version in the server files on disk now; null when unreadable. Differs from `version` when Claude was not restarted after an update. */
+  diskVersion?: string | null;
 }
 
 export function formatHealth(
@@ -195,8 +198,19 @@ export function formatHealth(
   const since = h.startedAt ? ` (since ${clean(h.startedAt)})` : "";
   lines.push(`Agent: ediabas-bridge-agent ${clean(h.version)}, up ${formatDuration(h.uptimeSeconds)}${since}`);
   // A Mac server left running from before an update (Claude not restarted), or an agent not updated.
+  const side = olderSide({
+    macVersion: mac?.version ?? "",
+    agentVersion: clean(h.version),
+    macPolicyVersion,
+    agentPolicyVersion: h.policyVersion ?? null,
+  });
   if (mac && clean(h.version) !== mac.version) {
-    lines.push("WARNING: The Mac server and the agent are different versions; restart Claude or update the agent.");
+    lines.push(`WARNING: the Mac server (${mac.version}) and the agent (${clean(h.version)}) are different versions. ${updateHint(side)}`);
+  }
+  if (mac && mac.diskVersion != null && mac.diskVersion !== mac.version) {
+    lines.push(
+      `WARNING: this Mac server is running ${mac.version}, but the server files on disk are ${mac.diskVersion}: quit Claude completely (Cmd+Q) and open it again.`,
+    );
   }
   lines.push(
     `Windows: ${clean(h.os.description)} (OS ${clean(h.os.osArchitecture)}, agent process ${clean(h.os.processArchitecture)})`,
@@ -233,8 +247,8 @@ export function formatHealth(
     lines.push("EDIABAS: not loaded (released after idle); the next EDIABAS call loads it and takes about 10 s longer. That is normal, not a fault.");
   }
   lines.push(`Last cable use (bridge agent only; BMW tools are not counted): ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
-  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256, macPolicyRevision));
-  lines.push(...telegramLines(h, macTelegramsSha256));
+  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256, macPolicyRevision, side));
+  lines.push(...telegramLines(h, macTelegramsSha256, side));
   lines.push(...remoteShellLines(h));
   return lines.join("\n");
 }
