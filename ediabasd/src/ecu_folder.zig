@@ -18,25 +18,20 @@ pub const SgbdBytes = struct { name: []const u8, type: []const u8, data: []u8 };
 
 pub const ReadError = error{ TooLarge, Unreadable, OutOfMemory };
 
-/// The calls here are plain blocking file reads, so the interfaces take no `std.Io`.
-fn io() std.Io {
-    return std.Io.Threaded.global_single_threaded.io();
-}
-
 /// The .prg and .grp files in `ecu_path` whose name contains `filter` (without ASCII case; the
 /// caller has checked it is printable ASCII), ordered by name without case and then by type,
 /// at most `max` of them. Null when the folder cannot be read. Allocated in `arena`.
-pub fn list(arena: Allocator, ecu_path: []const u8, filter: ?[]const u8, max: usize) Allocator.Error!?Listing {
-    var dir = std.Io.Dir.cwd().openDir(io(), ecu_path, .{ .iterate = true }) catch return null;
-    defer dir.close(io());
+pub fn list(io: std.Io, arena: Allocator, ecu_path: []const u8, filter: ?[]const u8, max: usize) Allocator.Error!?Listing {
+    var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return null;
+    defer dir.close(io);
     var all: std.ArrayList(EcuFile) = .empty;
     var it = dir.iterate();
-    while (it.next(io()) catch return null) |entry| {
+    while (it.next(io) catch return null) |entry| {
         const f = ecuFile(entry.name) orelse continue;
         if (filter) |needle| {
             if (needle.len > 0 and std.ascii.findIgnoreCase(f.name, needle) == null) continue;
         }
-        if (!isFile(dir, entry)) continue;
+        if (!isFile(io, dir, entry)) continue;
         try all.append(arena, .{ .name = try arena.dupe(u8, f.name), .type = f.type });
     }
     // Stable, as LINQ's OrderBy is.
@@ -49,16 +44,16 @@ pub fn list(arena: Allocator, ecu_path: []const u8, filter: ?[]const u8, max: us
 /// neither exists or `ecu` is not a plain SGBD name (1 to 64 of A-Z, a-z, 0-9, _), so nothing
 /// with a path separator or a dot reaches the file system. One listing, so the file chosen is
 /// the file opened. Allocated in `arena`.
-pub fn readSgbd(arena: Allocator, ecu_path: []const u8, ecu: []const u8) ReadError!?SgbdBytes {
+pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8) ReadError!?SgbdBytes {
     if (!plainName(ecu)) return null;
-    var dir = std.Io.Dir.cwd().openDir(io(), ecu_path, .{ .iterate = true }) catch return error.Unreadable;
-    defer dir.close(io());
+    var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return error.Unreadable;
+    defer dir.close(io);
 
     var found: ?struct { entry: []const u8, file: EcuFile } = null;
     var it = dir.iterate();
-    while (it.next(io()) catch return error.Unreadable) |entry| {
+    while (it.next(io) catch return error.Unreadable) |entry| {
         const f = ecuFile(entry.name) orelse continue;
-        if (!std.ascii.eqlIgnoreCase(f.name, ecu) or !isFile(dir, entry)) continue;
+        if (!std.ascii.eqlIgnoreCase(f.name, ecu) or !isFile(io, dir, entry)) continue;
         // A .prg wins over a .grp of the same name, as when EDIABAS loads it.
         if (found) |prev| if (std.mem.eql(u8, prev.file.type, "prg") or std.mem.eql(u8, f.type, "grp")) continue;
         const name = try arena.dupe(u8, entry.name);
@@ -66,12 +61,12 @@ pub fn readSgbd(arena: Allocator, ecu_path: []const u8, ecu: []const u8) ReadErr
     }
     const chosen = found orelse return null;
 
-    var file = dir.openFile(io(), chosen.entry, .{}) catch return error.Unreadable;
-    defer file.close(io());
-    const len = file.length(io()) catch return error.Unreadable;
+    var file = dir.openFile(io, chosen.entry, .{}) catch return error.Unreadable;
+    defer file.close(io);
+    const len = file.length(io) catch return error.Unreadable;
     if (len > sgbd.max_file_bytes) return error.TooLarge;
     const data = try arena.alloc(u8, @intCast(len));
-    const got = file.readPositionalAll(io(), data, 0) catch return error.Unreadable;
+    const got = file.readPositionalAll(io, data, 0) catch return error.Unreadable;
     if (got != data.len) return error.Unreadable;
     return .{ .name = chosen.file.name, .type = chosen.file.type, .data = data };
 }
@@ -86,10 +81,10 @@ fn ecuFile(file_name: []const u8) ?EcuFile {
 }
 
 /// A regular file, or a link to one; never a directory.
-fn isFile(dir: std.Io.Dir, entry: std.Io.Dir.Entry) bool {
+fn isFile(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) bool {
     return switch (entry.kind) {
         .file => true,
-        .sym_link, .unknown => (dir.statFile(io(), entry.name, .{}) catch return false).kind == .file,
+        .sym_link, .unknown => (dir.statFile(io, entry.name, .{}) catch return false).kind == .file,
         else => false,
     };
 }
@@ -149,7 +144,7 @@ test "list: .prg and .grp files only, by name without case and then by type" {
     try f.file("notes.txt", "");
     try f.tmp.dir.createDir(testing.io, "d.prg", .default_dir);
 
-    const all = (try list(a, f.path, null, max_entries)).?;
+    const all = (try list(testing.io, a, f.path, null, max_entries)).?;
     try testing.expectEqualStrings(f.path, all.ecuPath);
     try testing.expectEqual(3, all.count);
     try testing.expect(!all.truncated);
@@ -159,7 +154,7 @@ test "list: .prg and .grp files only, by name without case and then by type" {
         try testing.expectEqualStrings(w.type, got.type);
     }
 
-    const b = (try list(a, f.path, "b", max_entries)).?;
+    const b = (try list(testing.io, a, f.path, "b", max_entries)).?;
     try testing.expectEqual(1, b.count);
     try testing.expectEqualStrings("B", b.files[0].name);
 }
@@ -175,7 +170,7 @@ test "list: names compare as upper case, so an underscore sorts after a letter, 
     try f.file("x.prg", "");
     try f.file("x.grp", "");
 
-    const all = (try list(a, f.path, null, max_entries)).?;
+    const all = (try list(testing.io, a, f.path, null, max_entries)).?;
     const want = [_]EcuFile{ .{ .name = "N62A", .type = "prg" }, .{ .name = "n62_tue", .type = "prg" }, .{ .name = "x", .type = "grp" }, .{ .name = "x", .type = "prg" } };
     try testing.expectEqual(want.len, all.count);
     for (want, all.files) |w, got| {
@@ -194,7 +189,7 @@ test "list: at most max files, and truncated says there were more" {
         var buf: [16]u8 = undefined;
         try f.file(try std.fmt.bufPrint(&buf, "e{d:0>5}.prg", .{i}), "");
     }
-    const r = (try list(a, f.path, null, max_entries)).?;
+    const r = (try list(testing.io, a, f.path, null, max_entries)).?;
     try testing.expectEqual(max_entries, r.count);
     try testing.expectEqual(max_entries, r.files.len);
     try testing.expect(r.truncated);
@@ -208,7 +203,7 @@ test "list: a folder that does not exist is null" {
     var f = try Folder.init(a);
     defer f.deinit();
     const missing = try std.fs.path.join(a, &.{ f.path, "nope" });
-    try testing.expect((try list(a, missing, null, max_entries)) == null);
+    try testing.expect((try list(testing.io, a, missing, null, max_entries)) == null);
 }
 
 test "readSgbd: a .prg wins over a .grp, the name matched whole and without case" {
@@ -221,18 +216,18 @@ test "readSgbd: a .prg wins over a .grp, the name matched whole and without case
     try f.file("X.PRG", &.{ 2, 3 });
     try f.file("X2.prg", &.{4});
 
-    const prg = (try readSgbd(a, f.path, "X")).?;
+    const prg = (try readSgbd(testing.io, a, f.path, "X")).?;
     try testing.expectEqualStrings("X", prg.name);
     try testing.expectEqualStrings("prg", prg.type);
     try testing.expectEqualSlices(u8, &.{ 2, 3 }, prg.data);
 
     try f.tmp.dir.deleteFile(testing.io, "X.PRG");
-    const grp = (try readSgbd(a, f.path, "X")).?;
+    const grp = (try readSgbd(testing.io, a, f.path, "X")).?;
     try testing.expectEqualStrings("x", grp.name);
     try testing.expectEqualStrings("grp", grp.type);
     try testing.expectEqualSlices(u8, &.{1}, grp.data);
 
-    try testing.expect((try readSgbd(a, f.path, "NOPE")) == null);
+    try testing.expect((try readSgbd(testing.io, a, f.path, "NOPE")) == null);
 }
 
 test "readSgbd: a name that is not a plain SGBD name never reaches the folder" {
@@ -245,10 +240,10 @@ test "readSgbd: a name that is not a plain SGBD name never reaches the folder" {
     try f.tmp.dir.createDir(testing.io, "d.prg", .default_dir);
     const long = "A" ** 65;
     for ([_][]const u8{ "", "..", "../x", "a.b", "a b", long }) |name| {
-        try testing.expect((try readSgbd(a, f.path, name)) == null);
+        try testing.expect((try readSgbd(testing.io, a, f.path, name)) == null);
     }
     // A directory named like an SGBD is not a file.
-    try testing.expect((try readSgbd(a, f.path, "d")) == null);
+    try testing.expect((try readSgbd(testing.io, a, f.path, "d")) == null);
 }
 
 test "readSgbd: a file over the SGBD size limit is refused before it is read" {
@@ -260,5 +255,5 @@ test "readSgbd: a file over the SGBD size limit is refused before it is read" {
     var big = try f.tmp.dir.createFile(testing.io, "BIG.prg", .{});
     defer big.close(testing.io);
     try big.setLength(testing.io, sgbd.max_file_bytes + 1);
-    try testing.expectError(error.TooLarge, readSgbd(a, f.path, "big"));
+    try testing.expectError(error.TooLarge, readSgbd(testing.io, a, f.path, "big"));
 }

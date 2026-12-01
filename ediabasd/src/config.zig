@@ -71,10 +71,6 @@ fn xdgDir(arena: Allocator, xdg: ?[]const u8, home: ?[]const u8, fallback: []con
     return std.fs.path.join(arena, &.{ h, fallback });
 }
 
-fn io() std.Io {
-    return std.Io.Threaded.global_single_threaded.io();
-}
-
 /// The values as given: null where a key is absent or null.
 const Raw = struct {
     ecuPath: ?[]const u8 = null,
@@ -89,12 +85,12 @@ const Raw = struct {
 
 /// Reads and validates the config at `path` (default `defaultPath`). Never fails for I/O or
 /// bad input: those give `errors`, each the reference's text. Allocated in `arena`.
-pub fn load(arena: Allocator, path: ?[]const u8, env: Env) Allocator.Error!Loaded {
+pub fn load(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env) Allocator.Error!Loaded {
     const file = path orelse defaultPath(arena, env) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoHome => return one(arena, "config: no config path: HOME is not set and XDG_CONFIG_HOME is not an absolute path", .{}),
     };
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io(), file, arena, .unlimited) catch |e| switch (e) {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, file, arena, .unlimited) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return one(arena, "config: cannot read {s} ({s}); create config.json with at least \"ecuPath\"", .{ file, @errorName(e) }),
     };
@@ -139,7 +135,7 @@ pub fn load(arena: Allocator, path: ?[]const u8, env: Env) Allocator.Error!Loade
     // NativeConfig.Validate, in its order.
     if (isBlank(ecu_path)) {
         try errors.append(arena, "ecuPath: required (the folder holding your .prg and .grp files)");
-    } else if (!isFolder(ecu_path)) {
+    } else if (!isFolder(io, ecu_path)) {
         try errors.append(arena, try std.fmt.allocPrint(arena, "ecuPath: {s} is not a folder", .{ecu_path}));
     }
     if (max_job_timeout < 1 or max_job_timeout > max_job_timeout_limit) {
@@ -421,8 +417,8 @@ fn nonBlank(text: ?[]const u8) ?[]const u8 {
 }
 
 /// Directory.Exists: a folder, or a link to one.
-fn isFolder(path: []const u8) bool {
-    const stat = std.Io.Dir.cwd().statFile(io(), path, .{}) catch return false;
+fn isFolder(io: std.Io, path: []const u8) bool {
+    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
     return stat.kind == .directory;
 }
 
@@ -475,7 +471,7 @@ const Home = struct {
     }
 
     fn load(self: *Home) !Loaded {
-        return config_load(self.a(), null, self.env());
+        return config_load(testing.io, self.a(), null, self.env());
     }
 };
 
@@ -574,19 +570,19 @@ test "an explicit path wins, and an absolute XDG folder wins over HOME" {
     const a = h.a();
     const body = try std.fmt.allocPrint(a, "{{\"ecuPath\": {f}}}", .{std.json.fmt(h.path, .{})});
     const elsewhere = try h.write("elsewhere/config.json", body);
-    const c = try expectOk(try load(a, elsewhere, h.env()));
+    const c = try expectOk(try load(testing.io, a, elsewhere, h.env()));
     try testing.expectEqualStrings(elsewhere, c.config_path);
 
     _ = try h.write("cfg/bimmer-bridge/config.json", body);
     const cfg = try std.fs.path.join(a, &.{ h.path, "cfg" });
     const st = try std.fs.path.join(a, &.{ h.path, "st" });
-    const xdg = try expectOk(try load(a, null, .{ .home = h.path, .xdg_config_home = cfg, .xdg_state_home = st }));
+    const xdg = try expectOk(try load(testing.io, a, null, .{ .home = h.path, .xdg_config_home = cfg, .xdg_state_home = st }));
     try testing.expectEqualStrings(try std.fs.path.join(a, &.{ cfg, "bimmer-bridge/config.json" }), xdg.config_path);
     try testing.expectEqualStrings(try std.fs.path.join(a, &.{ st, "bimmer-bridge" }), xdg.state_dir);
 
     // A relative XDG folder is ignored.
     try h.config("");
-    const rel = try expectOk(try load(a, null, .{ .home = h.path, .xdg_config_home = "cfg", .xdg_state_home = "st" }));
+    const rel = try expectOk(try load(testing.io, a, null, .{ .home = h.path, .xdg_config_home = "cfg", .xdg_state_home = "st" }));
     try testing.expectEqualStrings(try std.fs.path.join(a, &.{ h.path, ".config/bimmer-bridge/config.json" }), rel.config_path);
     try testing.expectEqualStrings(try std.fs.path.join(a, &.{ h.path, ".local/state/bimmer-bridge" }), rel.state_dir);
 
@@ -597,11 +593,11 @@ test "an explicit path wins, and an absolute XDG folder wins over HOME" {
 test "no HOME and no absolute XDG folder is an error, not a guess" {
     const h = try Home.init();
     defer h.deinit();
-    try expectOneError("config: ", "HOME", try load(h.a(), null, .{}));
+    try expectOneError("config: ", "HOME", try load(testing.io, h.a(), null, .{}));
     // With a config path given, the state folder still needs HOME.
     try h.config("");
     const path = try std.fs.path.join(h.a(), &.{ h.path, ".config/bimmer-bridge/config.json" });
-    try expectOneError("config: ", "XDG_STATE_HOME", try load(h.a(), path, .{}));
+    try expectOneError("config: ", "XDG_STATE_HOME", try load(testing.io, h.a(), path, .{}));
 }
 
 test "each check gives the reference's text" {
@@ -667,7 +663,7 @@ test "each check gives the reference's text" {
     try expectOneError(
         try std.fmt.allocPrint(h.a(), "config: cannot read {s} (", .{missing}),
         "); create config.json with at least \"ecuPath\"",
-        try load(h.a(), missing, h.env()),
+        try load(testing.io, h.a(), missing, h.env()),
     );
 }
 
