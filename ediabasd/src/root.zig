@@ -2,6 +2,7 @@
 
 pub const audit = @import("audit.zig");
 pub const config = @import("config.zig");
+pub const describe = @import("describe.zig");
 pub const ecu_folder = @import("ecu_folder.zig");
 pub const latch = @import("latch.zig");
 pub const pattern = @import("pattern.zig");
