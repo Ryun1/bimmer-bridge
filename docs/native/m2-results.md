@@ -266,10 +266,12 @@ job boundary, and Ryan can run the commands directly if Claude's link drops.
       run. `IFH.trc` was renamed to `ifhold.trc` inside a request in run 8 (13:34:49, agent log
       "was started again during the request"), and `XGate.log` rolled to `XGate.log.1`: no
       finding, no gate refusal. `trip.sh check` then passed ("ready").
-- [ ] After that, 13:43:05: an `ediabas_describe` of `N62_TUE` from another Claude session, no
+- [x] After that, 13:43:05: an `ediabas_describe` of `N62_TUE` from another Claude session, no
       car. Loading the SGBD sent a fallback `B8 12 F1 02 1A 80` with no concept; the gate refused
       it (not sent) and the agent latched (`no_concept`). Restart the agent before the trip, and
       describe nothing with the car absent (`docs/at-the-car.md`).
+      Cleared: on 2026-12-01 the agent (0.11.0) has run since 12:46 UTC with `latch none`, and
+      `trip.sh check` at 22:37 says "ready".
 
 ### Checklist before trip BC (added 2026-11-30)
 
@@ -278,23 +280,38 @@ refusal latches until the owner clears it, and the engine refuses a cable anothe
 holds ([safety.md, "Native engine"](../safety.md#native-engine)). Before the trip, with the cable
 on the Mac and not in the car:
 
-- [ ] `ediabasd` and `mac-mcp` rebuilt from this checkout after the parity fixes.
-- [ ] `bridge_health` on the native backend shows no line starting `WARNING`, and its gate line
+- [x] `ediabasd` and `mac-mcp` rebuilt from this checkout after the parity fixes.
+      Desk, 2026-12-01, `38ef012`, cable on the Mac: both Release
+      builds, no warnings.
+- [x] `bridge_health` on the native backend shows no line starting `WARNING`, and its gate line
       reads `Frame gate: rule v2, list <12 hex>; Mac list <the same 12 hex>.` In particular no
       `WARNING: LATCHED …` and no `WARNING: <name> (pid N) has the cable open. Close it before a
       session.`
-- [ ] Nothing else has the cable open: no terminal (`screen`, `cu`), no `kline` run, the cable
+      Desk, 2026-12-01, `38ef012`, cable on the Mac: no `WARNING`
+      line; `Frame gate: rule v2, list 5582f713aa89; Mac list 5582f713aa89.` (the VM agent's rule
+      sha256 too); policy 6 `6230bf2cddf9` on both sides. The same from Claude Desktop on the
+      native backend (23:26).
+- [x] Nothing else has the cable open: no terminal (`screen`, `cu`), no `kline` run, the cable
       unticked in UTM. `$EDIABASD health --config ~/m2/ediabasd-1.json` shows `cable.state`
       `free`, `cable.holders` `[]`, `gate.matches` `true` and `latch` `null`. The holder list
       sees only Ryan's own processes; the lock file and the exclusive open cover the rest.
-- [ ] `recordDir` is set in each of the three configs, under `~/m2/` (`~/m2/b/`, `~/m2/c/`), and
+      Desk, 2026-12-01, `38ef012`, cable on the Mac: with each of
+      the three configs `free` on `/dev/cu.usbserial-A50285BI`, holders `[]`, `gate.matches`
+      `true`, `latch` `null`, exit 0.
+- [x] `recordDir` is set in each of the three configs, under `~/m2/` (`~/m2/b/`, `~/m2/c/`), and
       the folders exist: libkline creates the recording file, not its folder.
-- [ ] The state directory (`~/.local/state/bimmer-bridge`, or `$XDG_STATE_HOME/bimmer-bridge`)
+      Desk, 2026-12-01, `38ef012`, cable on the Mac: set; both
+      folders exist and are empty.
+- [x] The state directory (`~/.local/state/bimmer-bridge`, or `$XDG_STATE_HOME/bimmer-bridge`)
       is owner-only. A new one is created 0700 with 0600 files; the folder and `audit.log` from
       an older build keep their mode: `chmod 700` the folder and `chmod 600` the files in it.
-- [ ] Any `reviewedJobs` change in the three configs is saved with the whole file valid: the
+      Desk, 2026-12-01, `38ef012`, cable on the Mac: it was 0755
+      with `audit.log` 0644 (from 2026-11-23); now 0700 and 0600.
+- [x] Any `reviewedJobs` change in the three configs is saved with the whole file valid: the
       engine applies a change (a removal too) at the next request only when the file validates.
       `$EDIABASD health --config <file>` exits 0 and its `approvals` shows the list.
+      Desk, 2026-12-01, `38ef012`, cable on the Mac: no config has
+      `reviewedJobs`; each health exits 0 with `approvals` empty and `approvalsProblem` `null`.
 - [ ] After any `frame_refused` (`[frame_refused]` through the MCP server), the session ends: the
       ignition goes off, and no further step runs. The latch stays until the recording has been
       read at the desk. Only then the owner runs `ediabasd unlatch`, with `XDG_STATE_HOME` and
@@ -303,12 +320,20 @@ on the Mac and not in the car:
       its environment ("Every job is refused until the owner runs "…" in a terminal."). If unlatch
       prints `not latched (<path>)`, it looked at another directory and the latch stays: compare
       the path with the latch file `bridge_health` names ("The latch file is …").
-- [ ] (Added 2026-12-01.) Desk check of the holder lookup's sibling node: with
+- [x] (Added 2026-12-01.) Desk check of the holder lookup's sibling node: with
       `screen /dev/tty.usbserial-…` open in a terminal (the `tty.` node), `bridge_health` on the
       native backend, whose port is the `cu.` node, shows `WARNING: screen (pid N) has the cable
       open. Close it before a session.` Then close `screen`.
-- [ ] (Added 2026-12-01.) After quitting Claude Desktop, `pgrep ediabasd` finds nothing: the
+      Desk, 2026-12-01, `38ef012`, cable on the Mac: `screen -dmS`
+      on `/dev/tty.usbserial-A50285BI` (lsof: `screen` pid 5028 on the `tty.` node); `bridge_health`
+      showed `WARNING: screen (pid 5028) has the cable open. Close it before a session.` and
+      `ediabasd health` listed the holder. After closing `screen`, holders `[]`.
+- [x] (Added 2026-12-01.) After quitting Claude Desktop, `pgrep ediabasd` finds nothing: the
       engine stops with the server.
+      Desk, 2026-12-01: Claude Desktop's entry pointed at this worktree with
+      `EDIABAS_BACKEND=native` (and `ediabasdConfig`, `dotnetRoot` in `config.local.json`).
+      `bridge_health` from Desktop at 23:26:12 ran `ediabasd` (audit line `stdio health`); after
+      Cmd+Q (servers shut down 23:28:00) neither `ediabasd` nor the server is running.
 - [ ] (Added 2026-12-01.) To watch in the recording after the trip: a job on `N62_TUE` with no
       module answering sends nothing without a declared concept.
 
