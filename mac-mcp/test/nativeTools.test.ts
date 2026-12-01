@@ -13,6 +13,7 @@ import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { BridgeError, engineError } from "../src/errors.js";
 import { loadConfig } from "../src/config.js";
+import type { KeepAwake } from "../src/keepAwake.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
 import { NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
@@ -569,7 +570,7 @@ function bind(b: StubBackend) {
 describe("createAppServer", () => {
   const FAKE = fileURLToPath(new URL("./fakeEdiabasd.ts", import.meta.url));
 
-  async function app(env: Record<string, string>, local: Record<string, unknown>, script: unknown[]) {
+  async function app(env: Record<string, string>, local: Record<string, unknown>, script: unknown[], extra: { keepAwake?: KeepAwake } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "native-app-"));
     const logPath = join(dir, "log.jsonl");
     const localPath = join(dir, "config.local.json");
@@ -592,13 +593,14 @@ describe("createAppServer", () => {
       networkInterfaces: () => ({}) as never,
       log: () => {},
       spawnEdiabasd,
+      ...extra,
     });
     const [clientT, serverT] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test", version: "0.0.0" });
     await server.connect(serverT);
     await client.connect(clientT);
-    const call = async (name: string) => {
-      const r = (await client.callTool({ name, arguments: {} })) as { isError?: boolean; content: { text?: string }[] };
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text?: string }[] };
       return { ...r, text: r.content.map((c) => c.text ?? "").join("\n") };
     };
     const log = () =>
@@ -606,7 +608,7 @@ describe("createAppServer", () => {
         .split("\n")
         .filter((l) => l.trim())
         .map((l) => JSON.parse(l) as { argv: string[]; dotnetRoot: string | null });
-    return { client, call, log, spawned, close: () => rmSync(dir, { recursive: true, force: true }) };
+    return { client, call, log, spawned, dir, close: () => rmSync(dir, { recursive: true, force: true }) };
   }
 
   it("EDIABAS_BACKEND=native starts ediabasd with its config and DOTNET_ROOT, and bridge_health answers", async () => {
@@ -653,6 +655,28 @@ describe("createAppServer", () => {
     try {
       const r = await a.call("bridge_health");
       expect(r.text).toContain(`runs "'/Users/me/My Tools/ediabasd' --config '/m2/it'\\''s.json' unlatch" in a terminal.`);
+    } finally {
+      a.close();
+    }
+  });
+
+  it("on native a car read keeps the Mac awake, and a history job's read is stored", async () => {
+    let touches = 0;
+    const keepAwake = { touch: () => void touches++, stop: () => {} } as unknown as KeepAwake;
+    const job = "STATUS_SYSTEMCHECK_PM_INFO_1";
+    const a = await app(
+      { EDIABAS_BACKEND: "native" },
+      {},
+      [{ answer: { ok: true, result: nativeHealth() } }, { answer: { ok: true, result: jobResult("N62_TUE", job, [{ STAT_X: 1 }]) } }],
+      { keepAwake },
+    );
+    try {
+      const r = await a.call("ediabas_job", { ecu: "N62_TUE", job });
+      expect(r.isError).toBeFalsy();
+      expect(touches).toBe(1);
+      // The default store, under the test's own home directory.
+      const store = JSON.parse(readFileSync(join(a.dir, "Library/Application Support/ediabas-bridge/last-reads.json"), "utf8")) as Record<string, unknown>;
+      expect(Object.keys(store)).toEqual([`N62_TUE:${job}`]);
     } finally {
       a.close();
     }

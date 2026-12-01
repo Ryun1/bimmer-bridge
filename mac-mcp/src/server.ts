@@ -391,7 +391,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const h = await nativeHealth();
           // As vm_health: a reviewedJobs change is announced at the next call of any tool.
           ctx.notice = watch.observe(h.approvals);
-          return formatBridgeHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand);
+          return formatBridgeHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision);
         }),
     );
   }

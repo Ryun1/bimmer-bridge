@@ -351,6 +351,7 @@ export function formatBridgeHealth(
   macPolicySha256: string | null,
   macTelegramsSha256: string | null,
   unlatchCommand = "ediabasd unlatch",
+  macPolicyRevision: string | null = null,
 ): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
@@ -367,6 +368,7 @@ export function formatBridgeHealth(
   const sha = (x: string | null) => (x ? ` (sha256 ${x.slice(0, 12)})` : "");
   const macText = macPolicyVersion === null ? "could not be loaded, so every EDIABAS tool refuses" : `version ${macPolicyVersion}${sha(macPolicySha256)}`;
   lines.push(`Job policy: engine ${engineV === null ? "does not report one" : `version ${engineV}`}${sha(engineSha)}; Mac ${macText}.`);
+  if (macPolicyRevision !== null) lines.push(`Policy revision: ${clean(macPolicyRevision)}`);
   if (engineSha !== null && macPolicySha256 !== null && engineSha.toLowerCase() !== macPolicySha256) {
     lines.push(
       `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild ediabasd from this checkout, or restart Claude.`,

@@ -348,6 +348,14 @@ describe("formatBridgeHealth", () => {
   const GATE_WARNING =
     "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild ediabasd from this checkout.";
 
+  it("bridge_health prints the policy revision under the job policy line, cleaned, and nothing without one", () => {
+    const lines = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, "2026-11-30 (0.11.0): CAS refused\u001b[2J.").split("\n");
+    const i = lines.findIndex((l) => l.startsWith("Job policy: engine version 5"));
+    expect(i).toBeGreaterThan(-1);
+    expect(lines[i + 1]).toBe("Policy revision: 2026-11-30 (0.11.0): CAS refused [2J.");
+    expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toMatch(/Policy revision/);
+  });
+
   it("bridge_health shows the gate, and warns when its list is not the Mac's", () => {
     const ok = formatBridgeHealth(base, 5, mac, sha, tsha);
     expect(ok.split("\n")).toContain(`Frame gate: rule v2, list ${tlist}; Mac list ${tlist}.`);
