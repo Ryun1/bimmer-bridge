@@ -116,8 +116,10 @@ fn unitAt(utf8: []const u8, i: usize) struct { usize, bool } {
     return .{ n, isWhiteSpace(cp) orelse false };
 }
 
-/// With both valid UTF-8: the bytes of `haystack` that match all of `needle`, or null.
-fn startsWithIgnoreCase(haystack: []const u8, needle: []const u8) ?usize {
+/// The bytes at the start of `haystack` that match all of `needle`, compared as eqlIgnoreCase
+/// compares (code point by code point on upper(), exactly outside the table), or null. Both
+/// must be valid UTF-8; the caller checks.
+pub fn startsWithIgnoreCase(haystack: []const u8, needle: []const u8) ?usize {
     var h = std.unicode.Utf8View.initUnchecked(haystack).iterator();
     var n = std.unicode.Utf8View.initUnchecked(needle).iterator();
     while (n.nextCodepoint()) |nc| {
@@ -469,6 +471,16 @@ test "case-insensitive comparison" {
     // Invalid UTF-8 never matches, not even itself.
     try testing.expect(!eqlIgnoreCase("\xFF", "\xFF"));
     try testing.expect(!containsIgnoreCase("a\xFF", "a"));
+}
+
+test "startsWithIgnoreCase gives the length matched in the haystack" {
+    try testing.expectEqual(@as(?usize, "Umsetzer".len), startsWithIgnoreCase("Umsetzerkennlinie", "UMSETZER"));
+    try testing.expectEqual(@as(?usize, "LÖSCH".len), startsWithIgnoreCase("LÖSCHEN", "lösch"));
+    try testing.expectEqual(@as(?usize, 0), startsWithIgnoreCase("abc", ""));
+    try testing.expectEqual(@as(?usize, null), startsWithIgnoreCase("Lös", "lösch"));
+    try testing.expectEqual(@as(?usize, null), startsWithIgnoreCase("xUmsetzer", "umsetzer"));
+    // Outside the table: exact equality only.
+    try testing.expectEqual(@as(?usize, null), startsWithIgnoreCase("ω", "Ω"));
 }
 
 test "inRepertoire" {

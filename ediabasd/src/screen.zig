@@ -16,6 +16,8 @@ pub const hash_length = 12;
 
 /// First 12 lower-case hex digits of the SHA-256 of the trimmed description's UTF-8 bytes: what
 /// a pinned approval holds. 48 bits notices a change; it does not resist a forged description.
+/// Trimmed by the Windows-1252 table: white space outside it (such as U+3000, which .NET would
+/// trim) is kept, but text decoded from Windows-1252 cannot hold any.
 pub fn descriptionHash(description: []const u8) [hash_length]u8 {
     return shortHash(&.{win1252.trim(description)});
 }
@@ -42,7 +44,8 @@ pub const ApprovalList = struct {
     entries: []const []const u8,
     /// Every distinct entry as written, pinned or ignored, sorted by bytes: what sameAs compares.
     all: []const []const u8,
-    /// One per pinned ECU:JOB, sorted by key; each with its distinct hashes, sorted.
+    /// Internal to lookup (Zig fields cannot be private; Pin is not pub): one per pinned
+    /// ECU:JOB, sorted by key, each with its distinct hashes, sorted.
     pins: []const Pin,
 
     const Pin = struct { key: []const u8, hashes: []const [hash_length]u8 };
@@ -189,14 +192,15 @@ pub fn screen(arena: std.mem.Allocator, p: *const policy.Policy, description: ?[
 }
 
 /// .NET `string.Replace(old, new, OrdinalIgnoreCase)`: every non-overlapping match of `old`,
-/// left to right, replaced. `text` and `old` are valid UTF-8; an empty `old` (which the
+/// left to right, replaced, compared as win1252.containsIgnoreCase compares. `text` and `old`
+/// are valid UTF-8; an empty `old` (which the
 /// reference refuses and policy.parse never gives) changes nothing.
 fn replaceIgnoreCase(arena: std.mem.Allocator, text: []const u8, old: []const u8, new: []const u8) std.mem.Allocator.Error![]const u8 {
     if (old.len == 0) return text;
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < text.len) {
-        if (matchAt(text[i..], old)) |n| {
+        if (win1252.startsWithIgnoreCase(text[i..], old)) |n| {
             try out.appendSlice(arena, new);
             i += n;
         } else {
@@ -206,22 +210,6 @@ fn replaceIgnoreCase(arena: std.mem.Allocator, text: []const u8, old: []const u8
         }
     }
     return out.items;
-}
-
-/// The bytes at the start of `text` that match all of `needle` case-insensitively (code point
-/// by code point on the table's upper case), or null. Both are valid UTF-8.
-fn matchAt(text: []const u8, needle: []const u8) ?usize {
-    var t = std.unicode.Utf8View.initUnchecked(text).iterator();
-    var n = std.unicode.Utf8View.initUnchecked(needle).iterator();
-    while (n.nextCodepoint()) |nc| {
-        const tc = t.nextCodepoint() orelse return null;
-        if (fold(tc) != fold(nc)) return null;
-    }
-    return t.i;
-}
-
-fn fold(cp: u21) u21 {
-    return win1252.upper(cp) orelse cp;
 }
 
 /// True when a letter or digit remains once every white-space-separated word that contains an
