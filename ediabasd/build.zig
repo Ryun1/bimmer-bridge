@@ -11,6 +11,10 @@ pub fn build(b: *std.Build) void {
     });
     // Shared fixtures, also run by the C# tests (the C# result is the reference).
     mod.addAnonymousImport("win1252_cases", .{ .root_source_file = b.path("../policy/win1252-cases.json") });
+    mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/policy-cases.json") });
+    mod.addAnonymousImport("policy_parse_cases", .{ .root_source_file = b.path("../policy/policy-parse-cases.json") });
+    // The policy itself, built in.
+    mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
 
     const tests = b.addTest(.{ .root_module = mod });
     const test_step = b.step("test", "Run unit tests");
