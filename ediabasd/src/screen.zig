@@ -170,11 +170,12 @@ pub const ScreenResult = struct { passed: bool, matched: []const []const u8 };
 /// by a space, case-insensitively; the screen then refuses when what is left mentions any term
 /// (`matched`, in the policy's order), or when the description is empty or holds nothing but
 /// words that contain an ignore entry. A policy that did not load has no terms, and text that
-/// is not UTF-8 cannot be read: neither passes.
+/// is not UTF-8 or holds a character outside Windows-1252 (D5: outside the table casing is
+/// identity, so a term could go unmatched) cannot be screened: neither passes.
 pub fn screen(arena: std.mem.Allocator, p: *const policy.Policy, description: ?[]const u8) std.mem.Allocator.Error!ScreenResult {
     const refused: ScreenResult = .{ .passed = false, .matched = &.{} };
     const d = description orelse return refused;
-    if (!std.unicode.utf8ValidateSlice(d) or win1252.isBlank(d) or p.screen_terms.len == 0) return refused;
+    if (!win1252.inRepertoire(d) or win1252.isBlank(d) or p.screen_terms.len == 0) return refused;
 
     // A space, not nothing: removing an entry must not join the text around it into a term.
     var text: []const u8 = d;
@@ -491,4 +492,19 @@ test "the screen fails closed" {
     const p = try policy.embedded(a);
     try testing.expect(!(try screen(a, &p, "Status \xff lesen")).passed);
     try testing.expect((try screen(a, &p, "Status lesen")).passed);
+}
+
+test "text outside Windows-1252 is refused, with nothing matched" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try policy.embedded(a);
+    // Outside the table casing is identity, so the screen could not be trusted to match a term.
+    for ([_][]const u8{ "Status lesen Ω", "Status lesen \u{1F600}", "ſtart" }) |d| {
+        const r = try screen(a, &p, d);
+        try testing.expect(!r.passed);
+        try testing.expectEqual(0, r.matched.len);
+    }
+    // Inside the repertoire, accented text still passes.
+    try testing.expect((try screen(a, &p, "Status lesen, Größe")).passed);
 }

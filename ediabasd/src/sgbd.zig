@@ -697,10 +697,10 @@ test "real files when given" {
     try testing.expect(seen > 0);
 }
 
-test "every prefix of a built file parses or is NotSgbd" {
-    var whole_arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer whole_arena.deinit();
-    const data = sample(whole_arena.allocator());
+/// Parses every prefix of `data`: each parses or is NotSgbd with a message, and every table of a
+/// prefix that parses is read (or is NotSgbd). Returns how many tables were read whole.
+fn everyPrefix(data: []const u8) !usize {
+    var tables_read: usize = 0;
     var n: usize = 0;
     while (n <= data.len) : (n += 1) {
         var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -709,16 +709,38 @@ test "every prefix of a built file parses or is NotSgbd" {
         var diag: Diagnostic = .{};
         if (parse(a, data[0..n], &diag)) |f| {
             for (f.table_names) |t| {
-                _ = f.table(a, t, &diag) catch |e| {
+                if (f.table(a, t, &diag)) |found| {
+                    if (found != null) tables_read += 1;
+                } else |e| {
                     try testing.expectEqual(error.NotSgbd, e);
                     try testing.expect(diag.message.len > 0);
-                };
+                }
             }
         } else |e| {
             try testing.expectEqual(error.NotSgbd, e);
             try testing.expect(diag.message.len > 0);
         }
     }
+    return tables_read;
+}
+
+test "every prefix of a built file parses or is NotSgbd" {
+    var whole_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer whole_arena.deinit();
+    _ = try everyPrefix(sample(whole_arena.allocator()));
+}
+
+test "every prefix of a file with no info section, so the table index comes last" {
+    var whole_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer whole_arena.deinit();
+    const a = whole_arena.allocator();
+    var b: SgbdBuilder = .init(a);
+    const data = b.job("INFO", "JOBCOMMENT:Information SGBD\nRESULT:ECU\n", &.{ 1, 2 }).bareJob("STEUERN_X")
+        .table("FORTTEXTE", &.{ &.{ "ORT", "ORTTEXT" }, &.{ "0x2DED", "Ruhestromüberwachung" }, &.{ "0xFFFF", "unbekannt" } })
+        .table("LEER", &.{&.{"A"}})
+        .noInfo().build();
+    // The whole file at least: both tables read through the index and their cells.
+    try testing.expect(try everyPrefix(data) >= 2);
 }
 
 test "a count of 0x7FFFFFFF is refused" {

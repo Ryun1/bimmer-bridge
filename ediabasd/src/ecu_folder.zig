@@ -16,7 +16,9 @@ pub const Listing = struct { ecuPath: []const u8, count: usize, truncated: bool,
 /// An SGBD or group file's bytes: `name` as on disk (without the extension), `type` "prg" or "grp".
 pub const SgbdBytes = struct { name: []const u8, type: []const u8, data: []u8 };
 
-pub const ReadError = error{ TooLarge, Unreadable, OutOfMemory };
+/// `FolderUnreadable`: the Ecu folder itself cannot be listed. `Unreadable`: the listing showed
+/// the file, but it cannot be opened or read.
+pub const ReadError = error{ TooLarge, Unreadable, FolderUnreadable, OutOfMemory };
 
 /// The .prg and .grp files in `ecu_path` whose name contains `filter` (without ASCII case; the
 /// caller has checked it is printable ASCII), ordered by name without case and then by type,
@@ -46,12 +48,12 @@ pub fn list(io: std.Io, arena: Allocator, ecu_path: []const u8, filter: ?[]const
 /// the file opened. Allocated in `arena`.
 pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8) ReadError!?SgbdBytes {
     if (!plainName(ecu)) return null;
-    var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return error.Unreadable;
+    var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return error.FolderUnreadable;
     defer dir.close(io);
 
     var found: ?struct { entry: []const u8, file: EcuFile } = null;
     var it = dir.iterate();
-    while (it.next(io) catch return error.Unreadable) |entry| {
+    while (it.next(io) catch return error.FolderUnreadable) |entry| {
         const f = ecuFile(entry.name) orelse continue;
         if (!std.ascii.eqlIgnoreCase(f.name, ecu) or !isFile(io, dir, entry)) continue;
         // A .prg wins over a .grp of the same name, as when EDIABAS loads it.
@@ -244,6 +246,20 @@ test "readSgbd: a name that is not a plain SGBD name never reaches the folder" {
     }
     // A directory named like an SGBD is not a file.
     try testing.expect((try readSgbd(testing.io, a, f.path, "d")) == null);
+}
+
+test "readSgbd: a folder that cannot be listed is FolderUnreadable, not a file that cannot be read" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    const missing = try std.fs.path.join(a, &.{ f.path, "nope" });
+    try testing.expectError(error.FolderUnreadable, readSgbd(testing.io, a, missing, "X"));
+    // A regular file where the folder should be cannot be listed either.
+    try f.file("plain", "");
+    const plain = try std.fs.path.join(a, &.{ f.path, "plain" });
+    try testing.expectError(error.FolderUnreadable, readSgbd(testing.io, a, plain, "X"));
 }
 
 test "readSgbd: a file over the SGBD size limit is refused before it is read" {

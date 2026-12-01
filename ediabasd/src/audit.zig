@@ -90,11 +90,14 @@ fn appendField(arena: Allocator, out: *std.ArrayList(u8), field: ?[]const u8) Al
 }
 
 /// Appends `line` and a line break to the audit log at `path`, creating its directory 0700 and
-/// the file 0600 when missing (existing ones keep their modes). A failure is reported on stderr
-/// and never returned: it must not fail the request.
+/// the file 0600 when missing (existing ones keep their modes). The file is opened with
+/// O_APPEND, so this engine's own line lands at the end of the file as it is then; that does not
+/// govern how the .NET engine, which appends to the same log, writes its lines. A failure is
+/// reported on stderr and never returned: it must not fail the request.
 pub fn append(io: std.Io, path: []const u8, line: []const u8) void {
     var buffer: [512]u8 = undefined;
-    var stderr = std.Io.File.stderr().writer(io, &buffer);
+    // Streaming, not positional: with stderr a regular file, each message lands at its end.
+    var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
     appendOrReport(io, path, line, &stderr.interface);
 }
 
@@ -111,8 +114,8 @@ fn write(io: std.Io, path: []const u8, line: []const u8) !void {
     if (std.fs.path.dirname(path)) |dir| {
         if (dir.len > 0) _ = try std.Io.Dir.cwd().createDirPathStatus(io, dir, .fromMode(0o700));
     }
-    // std.Io has no append mode; O_APPEND keeps each line whole and at the end when the .NET
-    // engine writes the same log at the same time.
+    // std.Io has no append mode. O_APPEND puts each of this engine's writes at the end of the
+    // file; it says nothing about the .NET engine's writes.
     const fd = try std.posix.openat(std.posix.AT.FDCWD, path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600);
     const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
     defer file.close(io);
@@ -130,9 +133,9 @@ const testing = std.testing;
 
 test "a line is the reference's twelve fields" {
     const a = testing.allocator;
-    const line = try formatLine(a, 1764583200123, "stdio", "describe", 403, "job_not_allowed", 12, "NVE_65", "FS_LOESCHEN", "deny.substring:LOESCH");
+    const line = try formatLine(a, 1764583200123, "zig-stdio", "describe", 403, "job_not_allowed", 12, "NVE_65", "FS_LOESCHEN", "deny.substring:LOESCH");
     defer a.free(line);
-    try testing.expectEqualStrings("2025-12-01T10:00:00.123Z\tstdio\tdescribe\tdescribe\t403\tjob_not_allowed\t12\tNVE_65\tFS_LOESCHEN\tdeny.substring:LOESCH\t-\t-", line);
+    try testing.expectEqualStrings("2025-12-01T10:00:00.123Z\tzig-stdio\tdescribe\tdescribe\t403\tjob_not_allowed\t12\tNVE_65\tFS_LOESCHEN\tdeny.substring:LOESCH\t-\t-", line);
 }
 
 test "null and empty fields are -, and the time is UTC with milliseconds" {
@@ -141,16 +144,16 @@ test "null and empty fields are -, and the time is UTC with milliseconds" {
     defer a.free(line);
     try testing.expectEqualStrings("1970-01-01T00:00:00.000Z\t-\tecus\tecus\t200\t-\t0\t-\t-\t-\t-\t-", line);
 
-    const leap = try formatLine(a, 1709251199999, "cli", "jobs", 503, "ediabas_unavailable", 7, null, null, null);
+    const leap = try formatLine(a, 1709251199999, "zig-cli", "jobs", 503, "ediabas_unavailable", 7, null, null, null);
     defer a.free(leap);
-    try testing.expectEqualStrings("2024-02-29T23:59:59.999Z\tcli\tjobs\tjobs\t503\tediabas_unavailable\t7\t-\t-\t-\t-\t-", leap);
+    try testing.expectEqualStrings("2024-02-29T23:59:59.999Z\tzig-cli\tjobs\tjobs\t503\tediabas_unavailable\t7\t-\t-\t-\t-\t-", leap);
 }
 
 test "D7: every byte outside printable ASCII becomes _" {
     const a = testing.allocator;
-    const line = try formatLine(a, 0, "stdio", "job", 200, null, 1, "A\tB\nC", "\xC3\x84", "\x7F~ ");
+    const line = try formatLine(a, 0, "zig-stdio", "job", 200, null, 1, "A\tB\nC", "\xC3\x84", "\x7F~ ");
     defer a.free(line);
-    try testing.expectEqualStrings("1970-01-01T00:00:00.000Z\tstdio\tjob\tjob\t200\t-\t1\tA_B_C\t__\t_~ \t-\t-", line);
+    try testing.expectEqualStrings("1970-01-01T00:00:00.000Z\tzig-stdio\tjob\tjob\t200\t-\t1\tA_B_C\t__\t_~ \t-\t-", line);
 
     const n = try neutralise(a, "a\r\nb\x00\xE2\x80\xAEc");
     defer a.free(n);
@@ -160,9 +163,9 @@ test "D7: every byte outside printable ASCII becomes _" {
 test "a field is cut at 512 characters with ..." {
     const a = testing.allocator;
     const long = "J" ** 600;
-    const line = try formatLine(a, 0, "stdio", "job", 200, null, 1, "J" ** 512, long, null);
+    const line = try formatLine(a, 0, "zig-stdio", "job", 200, null, 1, "J" ** 512, long, null);
     defer a.free(line);
-    try testing.expectEqualStrings("1970-01-01T00:00:00.000Z\tstdio\tjob\tjob\t200\t-\t1\t" ++ "J" ** 512 ++ "\t" ++ "J" ** 512 ++ "...\t-\t-\t-", line);
+    try testing.expectEqualStrings("1970-01-01T00:00:00.000Z\tzig-stdio\tjob\tjob\t200\t-\t1\t" ++ "J" ** 512 ++ "\t" ++ "J" ** 512 ++ "...\t-\t-\t-", line);
 }
 
 test "status is ApiErrors.Status" {

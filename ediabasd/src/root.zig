@@ -15,6 +15,40 @@ pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");
 
+const std = @import("std");
+
 test {
-    @import("std").testing.refAllDecls(@This());
+    std.testing.refAllDecls(@This());
+}
+
+/// The parts of libkline that open the cable or write a session's recording. Built from pieces
+/// so that this file does not name them itself.
+const cable_openers = [_][]const u8{ "port", "session", "Port", "Session", "recording" };
+
+test "D1: no source file reaches the parts of libkline that open the cable" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dir = try std.Io.Dir.cwd().openDir(io, @import("build_options").src_dir, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(a);
+    defer walker.deinit();
+    var files: usize = 0;
+    var found: usize = 0;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        files += 1;
+        const text = try entry.dir.readFileAlloc(io, entry.basename, a, .unlimited);
+        for (cable_openers) |name| {
+            const needle = try std.mem.concat(a, u8, &.{ "kline.", name });
+            if (std.mem.indexOf(u8, text, needle) != null) {
+                found += 1;
+                std.debug.print("{s} names {s}\n", .{ entry.path, needle });
+            }
+        }
+    }
+    // The scan saw this folder's files (main.zig, root.zig, health.zig and the rest).
+    try std.testing.expect(files >= 15);
+    try std.testing.expectEqual(0, found);
 }

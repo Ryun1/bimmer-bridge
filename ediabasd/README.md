@@ -20,6 +20,10 @@ zig build test   # every test; the CLI tests run the built executable
 zig build        # runs the tests first, installs only if they pass: zig-out/bin/ediabasd
 ```
 
+Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe`). ReleaseFast
+removes the bounds checks of a parser that reads files from the Ecu folder: it is not for
+anything shipped.
+
 ## Commands
 
 ```
@@ -33,7 +37,9 @@ ediabasd unlatch                                 prints the latch and removes it
 ```
 
 Each prints the response as indented JSON. Exit 0 ok, 1 error response, 2 usage, 78 config
-error. The config, the audit log and the state folder are the .NET engine's.
+error. The config, the audit log and the state folder are the .NET engine's. Both engines append
+to the same audit log; this one writes `zig-stdio` (serve) or `zig-cli` (a command) as a line's
+origin where the .NET engine writes `stdio` or `cli`, so the two can be told apart.
 
 ## How it differs from the .NET engine
 

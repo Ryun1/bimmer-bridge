@@ -35,7 +35,7 @@ pub const Front = struct {
     /// The config as loaded at start; its memory is the caller's and must outlive the Front.
     cfg: config.Config,
     env: config.Env,
-    /// The audit line's origin: "stdio" or "cli".
+    /// The audit line's origin: "zig-stdio" or "zig-cli" (the .NET engine writes "stdio" or "cli").
     origin: []const u8,
     /// The policy, built in and loaded once, and the paths: allocated in `state`.
     state: std.heap.ArenaAllocator,
@@ -245,7 +245,8 @@ pub const Front = struct {
 
     fn print(self: *Front, comptime fmt: []const u8, args: anytype) void {
         var buffer: [1024]u8 = undefined;
-        var stderr = std.Io.File.stderr().writer(self.io, &buffer);
+        // Streaming, not positional: with stderr a regular file, each message lands at its end.
+        var stderr = std.Io.File.stderr().writerStreaming(self.io, &buffer);
         const w = self.log orelse &stderr.interface;
         w.print("ediabasd: " ++ fmt ++ "\n", args) catch {};
         w.flush() catch {};
@@ -368,7 +369,7 @@ const Fixture = struct {
                 return error.ConfigError;
             },
         };
-        f.front = try Front.init(testing.io, testing.allocator, cfg, env, "stdio");
+        f.front = try Front.init(testing.io, testing.allocator, cfg, env, "zig-stdio");
         f.log = .init(testing.allocator);
         f.front.log = &f.log.writer;
         return f;
@@ -545,7 +546,7 @@ test "one audit line per request, with the rule for a refusal" {
     try testing.expectEqual(4, lines.len);
     var fields = std.mem.splitScalar(u8, lines[0], '\t');
     _ = fields.next();
-    try testing.expectEqualStrings("stdio", fields.next().?);
+    try testing.expectEqualStrings("zig-stdio", fields.next().?);
     try testing.expectEqualStrings("describe", fields.next().?);
     try testing.expect(std.mem.indexOf(u8, lines[0], "\tdescribe\tdescribe\t200\t-\t") != null);
     try testing.expect(std.mem.indexOf(u8, lines[0], "\tTESTECU\t-\t-\t-\t-") != null);

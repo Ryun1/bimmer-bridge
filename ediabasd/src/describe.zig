@@ -149,7 +149,7 @@ pub const Service = struct {
         const upper = verdict.ecu orelse return .{ .failure = try refused(arena, ecu, "_JOBS", verdict.rule) };
         audit.ecu = upper;
 
-        const bytes = switch (try self.read(arena, upper, upper)) {
+        const bytes = switch (try self.read(arena, upper, upper, .not_found)) {
             .ok => |b| b orelse return .{ .failure = try ecuNotFound(arena, upper) },
             .failure => |f| return .{ .failure = f },
         };
@@ -159,7 +159,7 @@ pub const Service = struct {
         const variant = try variants.lookup(self.io, arena, self.variants_path, upper, &hash) orelse
             return .{ .failure = try needsCar(arena, upper) };
         const upper_variant = try std.ascii.allocUpperString(arena, variant);
-        const prg = switch (try self.read(arena, variant, upper_variant)) {
+        const prg = switch (try self.read(arena, variant, upper_variant, .not_found)) {
             .ok => |b| b orelse return .{ .failure = try ecuNotFound(arena, upper_variant) },
             .failure => |f| return .{ .failure = f },
         };
@@ -300,7 +300,7 @@ pub const Service = struct {
         const upper = verdict.ecu orelse return .{ .failure = try refused(arena, ecu, info_job, verdict.rule) };
         audit.ecu = upper;
 
-        const bytes = switch (try self.read(arena, upper, upper)) {
+        const bytes = switch (try self.read(arena, upper, upper, .unreadable)) {
             .ok => |b| b orelse return .{ .failure = try ecuNotFound(arena, upper) },
             .failure => |f| return .{ .failure = f },
         };
@@ -317,13 +317,23 @@ pub const Service = struct {
 
     // ---- shared --------------------------------------------------------------------------
 
+    /// What an Ecu folder that cannot be listed answers: `describe` finds no file in it
+    /// (ReadJobList's _ecus.Exists is false), `describeFile` cannot read the file (OpenSgbd's
+    /// IOException).
+    const FolderUnreadable = enum { not_found, unreadable };
+
     /// The bytes of `name`.prg, else `name`.grp; null when neither is there. A file too large
-    /// or unreadable is sgbd_unreadable, named `shown`.
-    fn read(self: *const Service, arena: Allocator, name: []const u8, shown: []const u8) !Outcome(?ecu_folder.SgbdBytes) {
+    /// or unreadable is sgbd_unreadable, named `shown`; a folder that cannot be listed is as
+    /// `folder` says.
+    fn read(self: *const Service, arena: Allocator, name: []const u8, shown: []const u8, folder: FolderUnreadable) !Outcome(?ecu_folder.SgbdBytes) {
         const bytes = ecu_folder.readSgbd(self.io, arena, self.ecu_path, name) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.TooLarge => return .{ .failure = try unreadable(arena, shown, std.fmt.comptimePrint("the file is larger than {d} bytes", .{sgbd.max_file_bytes})) },
             error.Unreadable => return .{ .failure = try unreadable(arena, shown, "the file could not be read") },
+            error.FolderUnreadable => return .{ .failure = switch (folder) {
+                .not_found => try ecuNotFound(arena, shown),
+                .unreadable => try unreadable(arena, shown, "the file could not be read"),
+            } },
         };
         return .{ .ok = bytes };
     }
@@ -932,6 +942,58 @@ test "a file over the SGBD size limit is sgbd_unreadable" {
     try expectString("BIG", r1.details, "ecu");
     try expectString("the file is larger than 33554432 bytes", r1.details, "reason");
     try expectFailure("sgbd_unreadable", message, try failed(try s.describe(f.a(), "big", null, null, true, &audit)));
+}
+
+test "an Ecu folder that cannot be listed: describe says ecu_not_found, describeFile sgbd_unreadable" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    var s = f.service();
+    s.ecu_path = try std.fs.path.join(f.a(), &.{ f.root, "missing" });
+    var audit: Audit = .{};
+    // EdiabasService.ReadJobList: _ecus.Exists is false when the folder cannot be listed.
+    const not_found = "There is no TESTECU.prg or TESTECU.grp in the Ecu folder.";
+    const list = try failed(try s.describe(f.a(), "testecu", null, null, true, &audit));
+    try expectFailure("ecu_not_found", not_found, list);
+    try expectKeys(&.{"ecu"}, list.details);
+    try expectString("TESTECU", list.details, "ecu");
+    try expectFailure("ecu_not_found", not_found, try failed(try s.describe(f.a(), "testecu", "INFO", null, true, &audit)));
+    // EdiabasService.OpenSgbd: an IOException is the file that could not be read.
+    const unread = "TESTECU's SGBD file could not be read as one (the file could not be read). Nothing was sent.";
+    const file = try failed(try s.describeFile(f.a(), "testecu", null, null, null, false, &audit));
+    try expectFailure("sgbd_unreadable", unread, file);
+    try expectKeys(&.{ "ecu", "reason" }, file.details);
+    try expectString("the file could not be read", file.details, "reason");
+    try expectFailure("sgbd_unreadable", unread, try failed(try s.describeFile(f.a(), "testecu", "INFO", null, null, false, &audit)));
+    try expectFailure("sgbd_unreadable", unread, try failed(try s.describeFile(f.a(), "testecu", null, "TEXTE", null, false, &audit)));
+}
+
+test "a policy that did not load refuses describe and describeFile with policy_unavailable, and reads no file" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const unloaded: policy.Policy = .{ .load_error = "policy.json: version must be a positive integer" };
+    var s = f.service();
+    s.policy = &unloaded;
+    // Were a file read, a missing folder would answer ecu_not_found or sgbd_unreadable instead.
+    s.ecu_path = try std.fs.path.join(f.a(), &.{ f.root, "missing" });
+    const refusal = "The job policy refuses this job (rule policy_unavailable).";
+    const cases = [_]struct { file: bool, job: ?[]const u8, table: ?[]const u8 }{
+        .{ .file = false, .job = null, .table = null },
+        .{ .file = false, .job = "INFO", .table = null },
+        .{ .file = true, .job = null, .table = null },
+        .{ .file = true, .job = "INFO", .table = null },
+        .{ .file = true, .job = null, .table = "TEXTE" },
+    };
+    for (cases) |c| {
+        var audit: Audit = .{};
+        const o = if (c.file)
+            try s.describeFile(f.a(), "TESTECU", c.job, c.table, null, false, &audit)
+        else
+            try s.describe(f.a(), "TESTECU", c.job, null, true, &audit);
+        const r = try failed(o);
+        try expectFailure("job_not_allowed", refusal, r);
+        try expectString("policy_unavailable", r.details, "rule");
+        try testing.expectEqualStrings("policy_unavailable", audit.rule.?);
+    }
 }
 
 test "describeFile: the job list" {

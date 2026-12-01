@@ -28,6 +28,8 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption([]const u8, "test_ecu_dir", b.option([]const u8, "test_ecu_dir", "Folder of upstream's test SGBD files") orelse
         b.pathFromRoot("../third_party/ediabaslib/EdiabasLib/Test/Ecu"));
+    // This engine's own sources, scanned by the D1 test in src/root.zig.
+    options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
     mod.addOptions("build_options", options);
 
     const tests = b.addTest(.{ .root_module = mod });

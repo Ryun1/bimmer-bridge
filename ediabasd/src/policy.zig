@@ -38,8 +38,9 @@ pub const Policy = struct {
     deny_tokens: []const []const u8 = &.{},
     deny_ecu_jobs: Lists = .empty,
 
+    /// Loaded: no load error, and the rules set (a default-constructed Policy has neither).
     pub fn loaded(self: *const Policy) bool {
-        return self.load_error == null;
+        return self.load_error == null and self.name_pattern != null;
     }
 
     /// Evaluates one ECU/job (docs/api.md "Job policy"); `args` and `results` are null when
@@ -48,7 +49,7 @@ pub const Policy = struct {
         if (!self.loaded()) return refuse(rule_unavailable);
 
         // 1. Shape. The name pattern is ASCII, so the names that pass are ASCII.
-        const name_pattern = &self.name_pattern.?;
+        const name_pattern = if (self.name_pattern) |*np| np else return refuse(rule_unavailable);
         const ecu_name = ecu orelse return refuse("shape.ecu");
         if (!name_pattern.matches(ecu_name)) return refuse("shape.ecu");
         const job_name = job orelse return refuse("shape.job");
@@ -544,6 +545,18 @@ test "an unloaded policy refuses everything" {
     try testing.expectEqual(@as(?[]const u8, null), v.job);
 }
 
+test "a default-constructed Policy is not loaded and refuses everything" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p: Policy = .{};
+    try testing.expect(!p.loaded());
+    const v = try p.evaluate(a, "NVE_65", "IDENT", null, null);
+    try testing.expect(!v.allowed);
+    try testing.expectEqualStrings(rule_unavailable, v.rule);
+    try testing.expectEqual(@as(?[]const u8, null), v.ecu);
+}
+
 test "D4: a pattern outside the subset makes the policy unavailable" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -620,7 +633,8 @@ test "a string written as an array of byte values is refused" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // "^[A-Z_]+$", "IDENT", "x", "LOESCH", "INFO", "start" as arrays of their bytes.
+    // "^[A-Z_]+$", "IDENT", "x", "LOESCH", "INFO", "start", "^STATUS_[A-Z]+$", "START",
+    // "beschreibung" and a deny.ecuJobs value "INFO" as arrays of their bytes.
     const cases = [_][2][]const u8{
         .{ "\"^[A-Z_]+$\"", "[94,91,65,45,90,95,93,43,36]" },
         .{ "\"globalExact\":[\"IDENT\"]", "\"globalExact\":[[73,68,69,78,84]]" },
@@ -628,6 +642,10 @@ test "a string written as an array of byte values is refused" {
         .{ "\"substrings\":[\"LOESCH\"]", "\"substrings\":[[76,79,69,83,67,72]]" },
         .{ "\"TMODE\":[\"INFO\"]", "\"TMODE\":[[73,78,70,79]]" },
         .{ "\"terms\":[\"start\"]", "\"terms\":[[115,116,97,114,116]]" },
+        .{ "\"patterns\":[\"^STATUS_[A-Z]+$\"]", "\"patterns\":[[94,83,84,65,84,85,83,95,91,65,45,90,93,43,36]]" },
+        .{ "\"tokens\":[\"START\"]", "\"tokens\":[[83,84,65,82,84]]" },
+        .{ "\"ignore\":[\"beschreibung\"]", "\"ignore\":[[98,101,115,99,104,114,101,105,98,117,110,103]]" },
+        .{ "\"ecuJobs\":{}", "\"ecuJobs\":{\"TMODE\":[[73,78,70,79]]}" },
     };
     for (cases) |c| {
         const p = try parse(a, try variant(a, c[0], c[1]));

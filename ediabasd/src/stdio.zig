@@ -202,7 +202,7 @@ const Fixture = struct {
             .ok => |c| c,
             .errors => return error.ConfigError,
         };
-        f.front = try front_mod.Front.init(testing.io, testing.allocator, cfg, env, "stdio");
+        f.front = try front_mod.Front.init(testing.io, testing.allocator, cfg, env, "zig-stdio");
         f.log = .init(testing.allocator);
         f.front.log = &f.log.writer;
         return f;
@@ -367,7 +367,7 @@ test "requests are audited, lines that are not requests are not" {
     const audit_path = try std.fs.path.join(f.arena.allocator(), &.{ f.front.cfg.state_dir, "audit.log" });
     const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, audit_path, f.arena.allocator(), .unlimited);
     try testing.expectEqual(1, std.mem.count(u8, text, "\n"));
-    try testing.expect(std.mem.indexOf(u8, text, "\tstdio\thealth\thealth\t200\t") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "\tzig-stdio\thealth\thealth\t200\t") != null);
 }
 
 test "lines read in small pieces: a line split across reads, CR and LF apart, an over-long line" {

@@ -130,12 +130,12 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
     if (std.mem.eql(u8, method, "unlatch")) return unlatch(io, arena, try cfg.latchPath(arena), out, err);
 
     if (std.mem.eql(u8, method, "serve")) {
-        var front = try Front.init(io, gpa, cfg, env, "stdio");
+        var front = try Front.init(io, gpa, cfg, env, "zig-stdio");
         defer front.deinit();
         return ediabasd.stdio.run(gpa, &front, in, out);
     }
 
-    var front = try Front.init(io, gpa, cfg, env, "cli");
+    var front = try Front.init(io, gpa, cfg, env, "zig-cli");
     defer front.deinit();
     const r = try front.handle(arena, method, .{ .object = p });
     const body: Value = switch (r) {
@@ -319,6 +319,83 @@ test "unlatch prints the latch, removes it and exits 0; then there is none" {
     const again = try c.run(&.{ "unlatch", "--config", c.config_path });
     try testing.expectEqual(@as(u8, 0), again.code);
     try testing.expectEqualStrings(try std.fmt.allocPrint(c.arena.allocator(), "ediabasd: not latched ({s})\n", .{c.latch_path}), again.stdout);
+}
+
+/// The origin field (the second) of each audit line the engine wrote.
+fn auditOrigins(c: *Cli) ![]const []const u8 {
+    const a = c.arena.allocator();
+    const path = try std.fs.path.join(a, &.{ c.root, "state", "bimmer-bridge", "audit.log" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .unlimited);
+    var origins: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        _ = fields.next();
+        try origins.append(a, fields.next() orelse return error.ShortLine);
+    }
+    return origins.items;
+}
+
+test "the audit log tells this engine from the .NET one: zig-cli and zig-stdio" {
+    const c = try Cli.init();
+    defer c.deinit();
+    _ = try c.run(&.{ "ecus", "--config", c.config_path });
+    var child = try std.process.spawn(testing.io, .{
+        .argv = &.{ @import("cli_options").exe_path, "serve", "--config", c.config_path },
+        .environ_map = &c.env,
+        .stdin = .pipe,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    defer child.kill(testing.io);
+    try child.stdin.?.writeStreamingAll(testing.io, "{\"id\": 1, \"method\": \"ecus\"}\n");
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+    const origins = try auditOrigins(c);
+    try testing.expectEqual(2, origins.len);
+    try testing.expectEqualStrings("zig-cli", origins[0]);
+    try testing.expectEqualStrings("zig-stdio", origins[1]);
+}
+
+test "with stderr a regular file, each message lands after the one before" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    // A regular file where the state folder should be: every audit append fails and says so.
+    try c.env.put("XDG_STATE_HOME", try std.fs.path.join(a, &.{ c.root, "state-is-a-file" }));
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "state-is-a-file", .data = "" });
+    var err_file = try c.tmp.dir.createFile(testing.io, "stderr.txt", .{});
+    defer err_file.close(testing.io);
+    var child = try std.process.spawn(testing.io, .{
+        .argv = &.{ @import("cli_options").exe_path, "serve", "--config", c.config_path },
+        .environ_map = &c.env,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .{ .file = err_file },
+    });
+    defer child.kill(testing.io);
+    var buf: [4096]u8 = undefined;
+    var reader = child.stdout.?.readerStreaming(testing.io, &buf);
+    try child.stdin.?.writeStreamingAll(testing.io, "{\"id\": 1, \"method\": \"ecus\"}\n");
+    _ = try reader.interface.takeDelimiterExclusive('\n');
+    // A config that no longer parses: a warning from the front, then the audit message again.
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = c.config_path, .data = "{ not json" });
+    try child.stdin.?.writeStreamingAll(testing.io, "{\"id\": 2, \"method\": \"ecus\"}\n");
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    _ = try reader.interface.allocRemaining(a, .unlimited);
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+
+    const text = try c.tmp.dir.readFileAlloc(testing.io, "stderr.txt", a, .unlimited);
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (it.next()) |l| try lines.append(a, l);
+    try testing.expectEqual(3, lines.items.len);
+    try testing.expect(std.mem.startsWith(u8, lines.items[0], "ediabasd: cannot write the audit log "));
+    try testing.expect(std.mem.startsWith(u8, lines.items[1], "ediabasd: warning: "));
+    try testing.expect(std.mem.indexOf(u8, lines.items[1], "cannot be re-read") != null);
+    try testing.expect(std.mem.startsWith(u8, lines.items[2], "ediabasd: cannot write the audit log "));
 }
 
 test "serve answers JSON lines on stdin" {
