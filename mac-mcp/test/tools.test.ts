@@ -34,6 +34,7 @@ interface Setup {
   now?: () => number;
   voltageSources?: { ecu: string; job: string }[];
   keepAwake?: KeepAwake;
+  expectedSilent?: { ecu: string; reason: string }[];
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -42,7 +43,7 @@ async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
   const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [] };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [] };
   const logs: string[] = [];
   const execFile = vi.fn<ExecFileFn>(async (file) => {
     if (file === "/usr/bin/security") return AGENT_TOKEN + "\n";
@@ -1732,5 +1733,55 @@ describe("ediabas_read_faults details", () => {
     expect(r.text).toContain("0x2DED  Fault 11757");
     expect(r.text).toContain("0x2EF4  Fault 12020");
     expect((r.text.match(/detail: error:/g) ?? []).length).toBe(2);
+  });
+});
+
+describe("expectedSilent modules", () => {
+  const silent = [{ ecu: "PGS_65_2", reason: "fuse F36 pulled for the drain test" }];
+  const line = "not answering, as expected: fuse F36 pulled for the drain test (expectedSilent in config.local.json)";
+  const noAnswer = (code: number, text: string) => ({ ok: false, result: null, error: { code: "ediabas_error", message: "x", details: { errorCode: code, errorText: text } } });
+  const answer = (ecu: string, item: unknown) => (r: Parameters<Responder>[0]) => {
+    const items = (r.body as { items: { ecu: string; job: string }[] }).items;
+    const base = jobsResponder()(r) as { status: number; body: { items: unknown[] } };
+    return { status: 200, body: { items: base.body.items.map((x, i) => (items[i]!.ecu === ecu ? item : x)) } };
+  };
+
+  it("ediabas_read_faults prints the line for PGS_65_2 and still the table for KGM_60", async () => {
+    override("POST /ediabas/jobs", answer("PGS_65_2", noAnswer(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT")));
+    const { call } = await connect({ expectedSilent: silent });
+    const r = await call("ediabas_read_faults", { ecus: ["PGS_65_2", "KGM_60"] });
+    expect(r.text).toContain(`PGS_65_2\n  Fault memory: ${line}`);
+    expect(r.text).not.toContain("ignition is on");
+    expect(r.text).toContain("KGM_60\n  Fault memory: ");
+    expect(r.text).toContain("Synthetic fault A");
+  });
+
+  it("ediabas_job returns the line as ordinary text with the car-session footer", async () => {
+    const { call } = await connect({ expectedSilent: silent });
+    await call("ediabas_job", { ecu: "KGM_60", job: "FS_LESEN" });
+    override("POST /ediabas/job", () => agentErr(502, "ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }));
+    const r = await call("ediabas_job", { ecu: "pgs_65_2", job: "FS_LESEN" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text.startsWith(line)).toBe(true);
+    expect(r.text).toContain("Car session:");
+  });
+
+  it("ediabas_job keeps the error for another code and for an unlisted module", async () => {
+    override("POST /ediabas/job", () => agentErr(502, "ediabas_error", "x", { errorCode: 16, errorText: "IFH-0006: X" }));
+    const { call } = await connect({ expectedSilent: silent });
+    const r = await call("ediabas_job", { ecu: "PGS_65_2", job: "FS_LESEN" });
+    expect(r.isError).toBe(true);
+    override("POST /ediabas/job", () => agentErr(502, "ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: X" }));
+    const r2 = await call("ediabas_job", { ecu: "NVE_65", job: "FS_LESEN" });
+    expect(r2.isError).toBe(true);
+  });
+
+  it("ediabas_jobs and a voltage source print the line too", async () => {
+    override("POST /ediabas/jobs", answer("PGS_65_2", noAnswer(19, "IFH-0009: NO RESPONSE")));
+    const { call } = await connect({ expectedSilent: silent, voltageSources: [{ ecu: "PGS_65_2", job: "STATUS_X" }] });
+    const j = await call("ediabas_jobs", { jobs: [{ ecu: "PGS_65_2", job: "STATUS_X" }] });
+    expect(j.text).toContain(`PGS_65_2 STATUS_X: ${line}`);
+    const v = await call("ediabas_vehicle_status");
+    expect(v.text).toContain(`Voltage (PGS_65_2 STATUS_X): ${line}`);
   });
 });

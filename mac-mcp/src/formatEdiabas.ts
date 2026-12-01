@@ -1,5 +1,5 @@
 import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
-import { cleanText, describeAgentError, errorText } from "./errors.js";
+import { cleanText, describeAgentError, ediabasErrorId, errorText } from "./errors.js";
 import type { ViewContext } from "./historyStore.js";
 import { cleanName, fieldLines, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
 import { formatBatteryResult, isBatteryResult } from "./formatBattery.js";
@@ -24,6 +24,29 @@ export function itemErrorText(err: AgentErrorInfo | null | undefined): string {
   if (!err) return "failed (the agent gave no error)";
   const code = cleanText(err.code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") || "error";
   return errorText(code, describeAgentError(code, err.message, err.details, true) ?? cleanText(err.message || "(no message)"));
+}
+
+/** A module listed in config.local.json `expectedSilent`: it is meant to give no answer. */
+export interface SilentEcu {
+  ecu: string;
+  reason: string;
+}
+
+/**
+ * The line for a listed module that gave no answer (IFH-0009), or null: any other error, or an
+ * unlisted module, prints as usual. `err.details` may be absent (a thrown job error keeps only
+ * its message), so the EDIABAS number is also read from "EDIABAS reported error N".
+ */
+export function silentText(ecu: string, err: AgentErrorInfo | null | undefined, silent: readonly SilentEcu[]): string | null {
+  if (!err || err.code !== "ediabas_error") return null;
+  const entry = silent.find((s) => s.ecu.toUpperCase() === ecu.toUpperCase());
+  if (!entry) return null;
+  const d = (err.details ?? {}) as { errorCode?: unknown; errorText?: unknown; resultsUnread?: unknown };
+  if (d.resultsUnread === true) return null;
+  const n = typeof d.errorCode === "number" ? d.errorCode : Number(/\bEDIABAS reported error (\d+)/.exec(err.message)?.[1] ?? NaN);
+  const text = typeof d.errorText === "string" ? d.errorText : err.message;
+  if (ediabasErrorId(Number.isFinite(n) ? n : null, text) !== "IFH-0009") return null;
+  return `not answering, as expected: ${cleanText(entry.reason, 200)} (expectedSilent in config.local.json)`;
 }
 
 // ---------------------------------------------------------------------------
@@ -210,7 +233,7 @@ function readOk(item: BatchItem | { error: string }): boolean {
  * `infoAfterFaults`: this is the info memory item, and the same ECU's fault memory read
  * succeeded (see below).
  */
-function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false, details?: FaultReport["details"]): string[] {
+function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false, details?: FaultReport["details"], silent: readonly SilentEcu[] = []): string[] {
   if ("ok" in item) {
     if (item.ok && item.result) {
       // The variant names the file that holds the texts (D_MOTOR answers as N62_TUE).
@@ -226,6 +249,8 @@ function itemSection(item: BatchItem | { error: string }, label: string, ecu: st
     // only when FS_LESEN of the same ECU just read: then the ECU and cable demonstrably work and a
     // missing job is the likely cause. Otherwise (the ECU silent, the cable, results unread: the job
     // ran) the error takes the normal path, as a fault memory error does.
+    const quiet = item.ok ? null : silentText(ecu, item.error, silent);
+    if (quiet) return [`  ${label}: ${quiet}`];
     const resultsUnread = (item.error?.details as { resultsUnread?: unknown } | null | undefined)?.resultsUnread === true;
     if (infoAfterFaults && item.error?.code === "ediabas_error" && !resultsUnread) {
       return [
@@ -237,16 +262,16 @@ function itemSection(item: BatchItem | { error: string }, label: string, ecu: st
   return [`  ${label}: error: ${item.error}`];
 }
 
-export function formatFaultReport(reports: FaultReport[], includeInfo: boolean): string {
+export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, silent: readonly SilentEcu[] = []): string {
   const jobs = includeInfo ? "FS_LESEN and IS_LESEN" : "FS_LESEN";
   const out = [`Fault memory for ${plural(reports.length, "ECU")} (${jobs}):`];
   for (const r of reports) {
     const variant = "ok" in r.faults && r.faults.result?.variant ? valueText(r.faults.result.variant, 64) : null;
     out.push("");
     out.push(`${cleanName(r.ecu)}${variant && variant !== r.ecu.toUpperCase() ? ` (variant ${variant})` : ""}`);
-    out.push(...itemSection(r.faults, "Fault memory", r.ecu, false, r.details));
+    out.push(...itemSection(r.faults, "Fault memory", r.ecu, false, r.details, silent));
     if (r.notDetailed?.length) out.push(`  Not detailed (over ${MAX_DETAILS} in one call): ${r.notDetailed.map(faultCode).join(", ")}`);
-    if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults), r.infoDetails));
+    if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults), r.infoDetails, silent));
     if (r.infoNotDetailed?.length) out.push(`  Info not detailed (over ${MAX_DETAILS} in one call): ${r.infoNotDetailed.map(faultCode).join(", ")}`);
   }
   if (reports.some((r) => r.details?.length || r.infoDetails?.length)) {
@@ -529,7 +554,11 @@ export function formatFileTable(t: FileTable, filter: string | undefined): strin
 // Vehicle status and ECU list
 // ---------------------------------------------------------------------------
 
-function readingText(item: BatchItem): string {
+function readingText(item: BatchItem, ecu?: string, silent: readonly SilentEcu[] = []): string {
+  if (!item.ok && ecu) {
+    const quiet = silentText(ecu, item.error, silent);
+    if (quiet) return quiet;
+  }
   if (!item.ok || !item.result) return `error: ${itemErrorText(item.error)}`;
   const r = item.result;
   const parts = [jobStatusText(r.jobStatus)];
@@ -560,13 +589,13 @@ const CABLE_NOTE =
   "Battery: STAT_UBATT and the cable's KL30 read the same with and without the car (STAT_UBATT=1, KL30 E02E0000), so they show only that the cable is powered. Only a module reading (a voltage source) shows the car's supply voltage.";
 
 /** `r` answers `vehicleBatch(sources)`, one item per item sent. */
-export function formatVehicle(r: Pick<JobsResponse, "items">, sources: { ecu: string; job: string }[]): string {
+export function formatVehicle(r: Pick<JobsResponse, "items">, sources: { ecu: string; job: string }[], silent: readonly SilentEcu[] = []): string {
   const it = r.items;
   const n = sources.length;
   const out = ["Vehicle status (result fields as returned):"];
   out.push(`Ignition (UTILITY STATUS_ZUENDUNG): ${readingText(it[0]!)}`);
   out.push(`Cable supply (UTILITY STATUS_UBATT; from the cable, not a battery reading): ${readingText(it[1]!)}`);
-  sources.forEach((s, i) => out.push(`Voltage (${cleanName(s.ecu)} ${cleanName(s.job)}): ${readingText(it[2 + i]!)}`));
+  sources.forEach((s, i) => out.push(`Voltage (${cleanName(s.ecu)} ${cleanName(s.job)}): ${readingText(it[2 + i]!, s.ecu, silent)}`));
   if (n === 0) out.push("Voltage sources: none configured (voltageSources in config.local.json on the Mac).");
   out.push(`Cable KL30 (TMODE LESE_SPANNUNG_KL30; from the cable, not a battery reading): ${readingText(it[2 + n]!)}`);
   out.push(`Cable KL15 (TMODE LESE_SPANNUNG_KL15): ${readingText(it[3 + n]!)}`);

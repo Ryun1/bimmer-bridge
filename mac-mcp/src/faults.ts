@@ -1,6 +1,6 @@
 import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
-import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, type FaultReport } from "./formatEdiabas.js";
+import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
 import { historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
 import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 
@@ -25,6 +25,8 @@ export interface BatchDeps {
   beforeSend?: (() => Promise<void>) | undefined;
   /** The previous-read store and the current car session's start (null when none). */
   history?: History | undefined;
+  /** Modules that are meant to give no answer (config.local.json expectedSilent); default none. */
+  expectedSilent?: readonly SilentEcu[] | undefined;
 }
 
 export interface History {
@@ -181,7 +183,7 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
       }
     }
   }
-  return formatFaultReport(reports, includeInfo);
+  return formatFaultReport(reports, includeInfo, deps.expectedSilent);
 }
 
 /** 1 to BATCH_MAX items in one request: the policy on every item, then `beforeSend`, then the request. */
@@ -208,7 +210,7 @@ export async function runJobBatch(
       return v.text;
     }
     const name = `${cleanText(items[i]!.ecu, 80)} ${cleanText(items[i]!.job, 80)}`;
-    return `${name}: ${it.ok ? "no result returned" : itemErrorText(it.error)}`;
+    return `${name}: ${it.ok ? "no result returned" : (silentText(items[i]!.ecu, it.error, deps.expectedSilent ?? []) ?? itemErrorText(it.error))}`;
   });
   return { text: [`${ran} of ${items.length} ran.`, ...blocks].join("\n\n"), items: r.items, baselines };
 }
