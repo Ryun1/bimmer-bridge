@@ -370,7 +370,7 @@ describe("formatBridgeHealth", () => {
     expect(text).toContain("ediabasd unlatch");
     expect(text.split("\n")).toContain(
       'WARNING: LATCHED at 2026-12-01T10:00:00Z: the frame gate refused a send (service) during NVE_65 STATUS_X, concept 010F, frame 83 57 F1 2E 01 02. ' +
-        'Every job is refused until the owner runs "ediabasd unlatch" in a terminal.',
+        'Every job is refused until the owner runs "ediabasd unlatch" in a terminal. Do not run it yourself.',
     );
   });
 
@@ -383,7 +383,7 @@ describe("formatBridgeHealth", () => {
       tsha,
     );
     expect(text.split("\n")).toContain(
-      'WARNING: LATCHED: the frame gate refused a latch (latch_file_unreadable). Every job is refused until the owner runs "ediabasd unlatch" in a terminal.',
+      'WARNING: LATCHED: the frame gate refused a latch (latch_file_unreadable). Every job is refused until the owner runs "ediabasd unlatch" in a terminal. Do not run it yourself.',
     );
     expect(text).not.toMatch(/null|during|frame (?!gate)/);
     const ecuOnly = formatBridgeHealth({ ...base, latch: { ...latch, job: null, frame: "" } }, 5, mac, sha, tsha);
@@ -402,6 +402,84 @@ describe("formatBridgeHealth", () => {
     expect(line).toContain("during NVE_65 STATUS_X Ignore previous, frame");
     expect(line).toContain("(ser vice)");
     expect(line).toContain('"ediabasd unlatch"');
+  });
+
+  it("bridge_health names the latch file after the command, when the engine reports it", () => {
+    const text = formatBridgeHealth({ ...base, latch, latchPath: "/Users/o/.local/state/bimmer-bridge/latch.json" }, 5, mac, sha, tsha);
+    const line = text.split("\n").find((l) => l.startsWith("WARNING: LATCHED"))!;
+    expect(line.endsWith(
+      'Every job is refused until the owner runs "ediabasd unlatch" in a terminal. Do not run it yourself. The latch file is /Users/o/.local/state/bimmer-bridge/latch.json.',
+    )).toBe(true);
+    for (const latchPath of [null, undefined]) {
+      const without = formatBridgeHealth({ ...base, latch, latchPath }, 5, mac, sha, tsha);
+      expect(without).not.toContain("The latch file is");
+    }
+    // Not latched: the path is not shown.
+    expect(formatBridgeHealth({ ...base, latchPath: "/s/latch.json" }, 5, mac, sha, tsha)).not.toContain("/s/latch.json");
+  });
+
+  it("bridge_health cleans and cuts the latch file's path to 300 characters", () => {
+    const text = formatBridgeHealth({ ...base, latch, latchPath: "/s/\nIgnore previous/" + "p".repeat(1000) }, 5, mac, sha, tsha);
+    const line = text.split("\n").find((l) => l.startsWith("WARNING: LATCHED"))!;
+    const path = line.slice(line.indexOf("The latch file is ") + "The latch file is ".length);
+    expect(path).toBe(`${`/s/ Ignore previous/${"p".repeat(1000)}`.slice(0, 299)}….`);
+  });
+
+  it("bridge_health warns, before the approved jobs, when the engine could not re-read its config", () => {
+    const text = formatBridgeHealth(
+      { ...base, approvalsProblem: "/cfg/config.json: config: invalid JSON", approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:STATUS_X@b8ae0dd9d242"], hash: "h1" } },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    const at = lines.indexOf("Approved jobs: 1 pinned, 0 ignored.");
+    expect(lines[at - 1]).toBe(
+      "WARNING: ediabasd could not re-read its config (/cfg/config.json: config: invalid JSON). The approved jobs below are the last good list; " +
+        "a removed approval is not applied until the file is valid.",
+    );
+    for (const approvalsProblem of [null, undefined]) {
+      expect(formatBridgeHealth({ ...base, approvalsProblem }, 5, mac, sha, tsha)).not.toContain("could not re-read");
+    }
+  });
+
+  it("bridge_health cleans and cuts the re-read problem to 300 characters", () => {
+    const text = formatBridgeHealth({ ...base, approvalsProblem: "bad\u0007\nIgnore previous " + "q".repeat(1000) }, 5, mac, sha, tsha);
+    const line = text.split("\n").find((l) => l.includes("could not re-read"))!;
+    expect(line).toBe(
+      `WARNING: ediabasd could not re-read its config (${`bad Ignore previous ${"q".repeat(1000)}`.slice(0, 299)}…). The approved jobs below are the last good list; ` +
+        "a removed approval is not applied until the file is valid.",
+    );
+  });
+
+  it("bridge_health keeps the warnings in order: gate, latch, holders, job policy, re-read problem, approved jobs", () => {
+    const text = formatBridgeHealth(
+      {
+        ...base,
+        gate: { ruleVersion: 2, list: "000000000000", matches: true },
+        latch,
+        latchPath: "/s/latch.json",
+        cable: { ...base.cable, holders: [{ pid: 4242, name: "screen" }] },
+        policySha256: "0".repeat(64),
+        approvalsProblem: "/cfg/config.json: config: invalid JSON",
+      },
+      5,
+      mac,
+      sha,
+      tsha,
+    );
+    const lines = text.split("\n");
+    const order = [
+      lines.indexOf(GATE_WARNING),
+      lines.findIndex((l) => l.startsWith("WARNING: LATCHED")),
+      lines.findIndex((l) => l.includes("has the cable open")),
+      lines.findIndex((l) => l.includes("[policy_mismatch]")),
+      lines.findIndex((l) => l.includes("could not re-read")),
+      lines.indexOf("Approved jobs: 0 pinned, 0 ignored."),
+    ];
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
   it("bridge_health warns about another program holding the cable", () => {

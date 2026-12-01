@@ -190,6 +190,27 @@ describe("NativeClient", () => {
     const h = await c.health();
     expect(h.cable.state).toBe("free");
     expect(h.policySha256).toBe("a".repeat(64));
+    expect(h.approvalsProblem).toBeUndefined();
+    expect(h.latchPath).toBeUndefined();
+  });
+
+  it("health parses approvalsProblem and latchPath, null or a string", async () => {
+    const health = {
+      engine: "ediabasd-net",
+      version: "0.1.0",
+      kline: "0.1.0",
+      ecuPath: "/ecu",
+      cable: { state: "free", port: null, latency: null },
+      approvalsProblem: "/cfg/config.json: config: invalid JSON",
+      latchPath: "/state/bimmer-bridge/latch.json",
+    };
+    const c = client([{ answer: { ok: true, result: health } }, { answer: { ok: true, result: { ...health, approvalsProblem: null, latchPath: null } } }]);
+    const h = await c.health();
+    expect(h.approvalsProblem).toBe("/cfg/config.json: config: invalid JSON");
+    expect(h.latchPath).toBe("/state/bimmer-bridge/latch.json");
+    const nulls = await c.health();
+    expect(nulls.approvalsProblem).toBeNull();
+    expect(nulls.latchPath).toBeNull();
   });
 
   it("kind is native", () => {

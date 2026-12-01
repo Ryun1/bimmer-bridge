@@ -181,6 +181,21 @@ describe("bridge_health", () => {
     expect(line.length).toBeLessThanOrEqual(600);
   });
 
+  it("shows the latch file and a failed config re-read from the engine's health", async () => {
+    const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: null, frameLength: null };
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () => nativeHealth({ latch, latchPath: "/Users/o/.local/state/bimmer-bridge/latch.json", approvalsProblem: "/cfg/config.json: config: invalid JSON" }),
+    });
+    const lines = (await call("bridge_health")).text.split("\n");
+    expect(lines.find((l) => l.startsWith("WARNING: LATCHED"))).toMatch(
+      /in a terminal\. Do not run it yourself\. The latch file is \/Users\/o\/\.local\/state\/bimmer-bridge\/latch\.json\.$/,
+    );
+    const warning = lines.findIndex((l) => l.startsWith("WARNING: ediabasd could not re-read its config (/cfg/config.json: config: invalid JSON)."));
+    expect(warning).toBeGreaterThan(0);
+    expect(lines[warning + 1]).toBe("Approved jobs: 0 pinned, 0 ignored.");
+  });
+
   it("on a cable passed to the VM says absent and how to fix it", async () => {
     const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth({}, { state: "absent", port: null, latency: null }) });
     const r = await call("bridge_health");
@@ -390,11 +405,11 @@ describe("what the model is told on native", () => {
       'The bridge stopped using the cable at 2026-12-01T10:00:00Z: the frame gate refused a send during NVE_65 STATUS_X. Every job is refused until the owner runs "ediabasd unlatch" in a terminal.';
     const details = { what: "send", reason: "service", concept: null, frame: null, latched: true };
     expect(await jobError("frame_refused", said, details)).toBe(
-      `[frame_refused] ${said} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command.`,
+      `[frame_refused] ${said} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself.`,
     );
     // The engine's text is cleaned and cut like any other.
     const t = await jobError("frame_refused", `bad\u0007\ntext ${"z".repeat(5000)}`, details);
-    expect(t).toMatch(/^\[frame_refused\] bad text z+… Do not retry\. Tell the user; only they can clear it\. bridge_health shows the exact command\.$/);
+    expect(t).toMatch(/^\[frame_refused\] bad text z+… Do not retry\. Tell the user; only they can clear it\. bridge_health shows the exact command\. Do not run it yourself\.$/);
     expect(t.length).toBeLessThan(700);
   });
 

@@ -56,6 +56,10 @@ export const NativeHealthSchema = z.object({
     .optional(),
   /** reviewedJobs in ediabasd's config, as the engine read it for this answer. */
   approvals: z.object({ pinned: z.number().int(), ignored: z.number().int(), entries: z.array(z.string()), hash: z.string() }).optional(),
+  /** Why the engine could not re-read its config (approvals is then the last good list); null when the last re-read was good. */
+  approvalsProblem: z.string().nullable().optional(),
+  /** The latch file the engine reads and writes; null for a latch kept in memory. */
+  latchPath: z.string().nullable().optional(),
 });
 export type NativeHealth = z.infer<typeof NativeHealthSchema>;
 

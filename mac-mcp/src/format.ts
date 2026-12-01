@@ -310,11 +310,16 @@ const LATCH_AT_MAX = 40;
 /** 64 bytes of spaced hex is 191 characters. */
 const LATCH_FRAME_MAX = 200;
 const UNLATCH_COMMAND_MAX = 400;
+const LATCH_PATH_MAX = 300;
+const APPROVALS_PROBLEM_MAX = 300;
 const HOLDER_NAME_MAX = 64;
 const HOLDERS_SHOWN = 5;
 
-/** What the frame gate refused when it latched, leaving out the parts the engine does not know. */
-function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string): string {
+/**
+ * What the frame gate refused when it latched, leaving out the parts the engine does not know,
+ * and the latch file when the engine names it (the owner's terminal may see another state directory).
+ */
+function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string, latchPath: string | null | undefined): string {
   const field = (x: string) => truncate(clean(x), LATCH_FIELD_MAX);
   const at = l.at ? ` at ${truncate(clean(l.at), LATCH_AT_MAX)}` : "";
   const target = [l.ecu, l.job].filter((x): x is string => !!x).map(field);
@@ -323,7 +328,8 @@ function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string
   const frame = l.frame ? `, frame ${truncate(clean(l.frame), LATCH_FRAME_MAX)}` : "";
   return (
     `WARNING: LATCHED${at}: the frame gate refused a ${field(l.what)} (${field(l.reason)})${during}${concept}${frame}. ` +
-    `Every job is refused until the owner runs "${truncate(clean(unlatchCommand), UNLATCH_COMMAND_MAX)}" in a terminal.`
+    `Every job is refused until the owner runs "${truncate(clean(unlatchCommand), UNLATCH_COMMAND_MAX)}" in a terminal. Do not run it yourself.` +
+    (latchPath ? ` The latch file is ${truncate(clean(latchPath), LATCH_PATH_MAX)}.` : "")
   );
 }
 
@@ -357,7 +363,7 @@ export function formatBridgeHealth(
   ];
   // The gate and latch warnings first: nothing a third process controls comes before them.
   lines.push(...frameGateLines(h.gate, macTelegramsSha256));
-  if (h.latch) lines.push(latchLine(h.latch, unlatchCommand));
+  if (h.latch) lines.push(latchLine(h.latch, unlatchCommand, h.latchPath));
   lines.push(...holderLines(h.cable.holders ?? []));
   const engineV = h.policyVersion ?? null;
   const engineSha = h.policySha256 ? clean(h.policySha256) : null;
@@ -367,6 +373,12 @@ export function formatBridgeHealth(
   if (engineSha !== null && macPolicySha256 !== null && engineSha.toLowerCase() !== macPolicySha256) {
     lines.push(
       `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild ediabasd from this checkout, or restart Claude.`,
+    );
+  }
+  if (h.approvalsProblem) {
+    lines.push(
+      `WARNING: ediabasd could not re-read its config (${truncate(clean(h.approvalsProblem), APPROVALS_PROBLEM_MAX)}). The approved jobs below are the last good list; ` +
+        "a removed approval is not applied until the file is valid.",
     );
   }
   if (h.approvals) lines.push(...approvedJobLines(h.approvals, { entries: NOTICE_ENTRIES_MAX, entry: NOTICE_ENTRY_MAX }));

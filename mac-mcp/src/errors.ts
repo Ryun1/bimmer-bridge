@@ -173,7 +173,7 @@ function describeEngineError(code: string, message: string | undefined, details:
     case "frame_refused":
       // latched: the bridge was latched before this call, and the engine's message says since when and how to clear it.
       if (detailsObject(details)?.latched === true) {
-        return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command.`;
+        return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself.`;
       }
       return (
         "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
