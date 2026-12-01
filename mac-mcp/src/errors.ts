@@ -147,12 +147,15 @@ export const DESCRIBE_ENGINE_UNAVAILABLE_HINT =
 
 /**
  * The native engine could not be started, or failed a request that cannot reach the car. `hint`
- * says which settings to check; it ends in ";" and is followed by "run bridge_health".
+ * says which settings to check; it ends in ";" and is followed by "run bridge_health". `stderrLine`
+ * is the child's last line on stderr when it exited before answering (a config error says what
+ * was wrong there); without one the text is as it always was.
  */
-export function engineUnavailable(binary: string, detail?: string, hint: string = ENGINE_UNAVAILABLE_HINT): BridgeError {
+export function engineUnavailable(binary: string, detail?: string, hint: string = ENGINE_UNAVAILABLE_HINT, stderrLine?: string): BridgeError {
+  const said = stderrLine ? cleanText(stderrLine, 300) : "";
   return new BridgeError(
     "engine_unavailable",
-    `The native engine (ediabasd at ${cleanText(binary, 200)}) is not available${detail ? `: ${cleanText(detail, 300)}` : ""}. ` +
+    `The native engine (ediabasd at ${cleanText(binary, 200)}) is not available${detail ? `: ${cleanText(detail, 300)}` : ""}${said ? ` (its last line on stderr: ${said})` : ""}. ` +
       `Nothing reached the car. ${hint} ` +
       "run bridge_health. Do not retry in a loop.",
   );

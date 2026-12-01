@@ -108,6 +108,8 @@ const ANSWER = z.object({
 type Answer = z.infer<typeof ANSWER>;
 
 const STDERR_KEEP = 2048;
+/** How long an exited child's stderr may take to close before the request is failed without it. */
+const STDERR_CLOSE_WAIT_MS = 250;
 
 interface Child {
   proc: ChildProcess;
@@ -212,7 +214,8 @@ export class NativeClient implements EdiabasBackend {
         this.opts.log(`ediabasd ${what} failed: ${why}${child.stderr ? `; stderr: ${child.stderr.slice(-300)}` : ""}`);
         this.drop(child);
         if (runsJob) throw engineRequestLost();
-        throw engineUnavailable(this.opts.binary, why, this.opts.unavailableHint);
+        // A child that exited before answering (a config error exits 78) said why on stderr.
+        throw engineUnavailable(this.opts.binary, why, this.opts.unavailableHint, outcome === "timeout" ? undefined : lastLine(child.stderr));
       }
       if (!outcome.ok) {
         const err = outcome.error;
@@ -267,8 +270,18 @@ export class NativeClient implements EdiabasBackend {
       // EPIPE when the child has gone; its exit settles the request.
     });
     proc.on("exit", (code, signal) => {
-      markGone(signal ? `ediabasd was stopped (${signal})` : `ediabasd exited with code ${code}`);
       if (this.child === child) this.child = null;
+      const why = signal ? `ediabasd was stopped (${signal})` : `ediabasd exited with code ${code}`;
+      // "exit" can come before the last of stderr has been read: wait for the stream to close,
+      // briefly, so that what the child said last is in child.stderr.
+      const err = proc.stderr;
+      if (!err || err.readableEnded || err.destroyed) return markGone(why);
+      const timer = setTimeout(() => markGone(why), STDERR_CLOSE_WAIT_MS);
+      timer.unref();
+      err.once("close", () => {
+        clearTimeout(timer);
+        markGone(why);
+      });
     });
 
     return new Promise<Child>((resolve, reject) => {
@@ -303,6 +316,12 @@ function childEnv(extra: Record<string, string> | undefined): NodeJS.ProcessEnv 
 /** The object without its undefined members, so they are not sent as nulls or at all. */
 function defined<T extends object>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+}
+
+/** The last line of `text` that is not blank, or undefined. */
+function lastLine(text: string): string | undefined {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
+  return lines[lines.length - 1];
 }
 
 function describeTarget(params: unknown): string {

@@ -9,10 +9,11 @@
  *   { "exit": n }                       exit with code n without answering
  *   { "hang": true }                    never answer
  *   { "raw": "text" }                   write this line as it is
+ *   { "stderr": "text", ... }           first write this to stderr (synchronously), then act on the rest
  * FAKE_EDIABASD_LOG: a file; each request is appended as {"kind":"req",...} before it is acted
  * on, and each answer as {"kind":"ans",...} just before it is written. Every response here is synthetic.
  */
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 interface Step {
@@ -21,6 +22,7 @@ interface Step {
   exit?: number;
   hang?: boolean;
   raw?: string;
+  stderr?: string;
 }
 
 const script = JSON.parse(process.env.FAKE_EDIABASD_SCRIPT ?? "[]") as Step[];
@@ -48,6 +50,8 @@ rl.on("line", (line) => {
   }
   record({ kind: "req", index, line, argv: process.argv.slice(2), dotnetRoot: process.env.DOTNET_ROOT ?? null, pid: process.pid });
   const step = script[index] ?? { hang: true };
+  // Synchronous, so that it is written before an exit below.
+  if (step.stderr !== undefined) writeSync(2, step.stderr);
   if (step.exit !== undefined) process.exit(step.exit);
   if (step.hang) return;
   const write = () => {

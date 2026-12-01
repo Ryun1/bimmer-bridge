@@ -404,6 +404,55 @@ describe("native preflight", () => {
     expect(backend.describes).toEqual([{ ecu: "NVE_65" }]);
   });
 
+  describe("a describe engine whose approvals are not the job engine's", () => {
+    const DIFFER_LINE =
+      "WARNING: the describe engine's approved-jobs list is not the job engine's, so the review states shown may not be what a run applies; see bridge_health.";
+    const differ = zigHealth({ approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:IDENT@b8ae0dd9d242"], hash: "h1" } });
+    const problem = zigHealth({ approvalsProblem: "/cfg/config.json: config: invalid JSON: a trailing comma" });
+    const PROBLEM_LINE =
+      "WARNING: the describe engine could not re-read its approved-jobs list (/cfg/config.json: config: invalid JSON: a trailing comma), " +
+      "so the review states shown may not be what a run applies; see bridge_health.";
+
+    for (const [what, d, line] of [
+      ["a differing approvals hash", differ, DIFFER_LINE],
+      ["an approvalsProblem", problem, PROBLEM_LINE],
+    ] as const) {
+      it(`${what}: ediabas_describe and ediabas_list_ecus start with one WARNING line, the job tools do not`, async () => {
+        const backend = new StubBackend();
+        const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), describeHealth: async () => d });
+        for (const args of [{ ecu: "NVE_65" }, { ecu: "NVE_65", job: "IDENT" }]) {
+          const r = await call("ediabas_describe", args);
+          expect(r.isError).toBeFalsy();
+          expect(r.text.split("\n")[0]).toBe(line);
+          expect(r.text.split("\n").filter((l) => l.startsWith("WARNING"))).toHaveLength(1);
+        }
+        const ecus = await call("ediabas_list_ecus");
+        expect(ecus.text.split("\n")[0]).toBe(line);
+        const job = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+        expect(job.isError).toBeFalsy();
+        expect(job.text).not.toContain("WARNING");
+        // Warnings only: everything was asked of its engine.
+        expect(backend.describes).toHaveLength(2);
+        expect(backend.ecuLists).toBe(1);
+        expect(backend.jobs).toEqual(["NVE_65 IDENT"]);
+      });
+
+      it(`${what}: bridge_health warns, naming the describe engine`, async () => {
+        const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), describeHealth: async () => d });
+        const r = await call("bridge_health");
+        expect(r.isError).toBeFalsy();
+        expect(r.text).toMatch(/\nWARNING: the describe engine('s)? \(ediabasd-zig\) (approved jobs are not the job engine's|could not re-read its config)/);
+      });
+    }
+
+    it("the same approvals and no problem: no warning anywhere", async () => {
+      const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), describeHealth: async () => zigHealth() });
+      expect((await call("ediabas_describe", { ecu: "NVE_65" })).text).not.toContain("WARNING");
+      expect((await call("ediabas_list_ecus")).text).not.toContain("WARNING");
+      expect((await call("bridge_health")).text).not.toContain("WARNING");
+    });
+  });
+
   it("a matching policy runs the job", async () => {
     const backend = new StubBackend();
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
@@ -785,6 +834,24 @@ describe("createAppServer", () => {
         expect(j.isError).toBeFalsy();
         expect(a.methods(a.log())).toEqual(["health", "health", "health", "job"]);
         expect(a.methods(a.describeLog())).toEqual(["health", "health", "health"]);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("a describe engine that exits 78 on a config error says what was wrong", async () => {
+      const said = "ediabasd: config: /m2/e.json: invalid JSON: a trailing comma at line 3, column 1 (comments and trailing commas are not JSON)";
+      const health = { answer: { ok: true, result: nativeHealth() } };
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, health], {
+        describeScript: [{ stderr: `${said}\n`, exit: 78 }, { stderr: `${said}\n`, exit: 78 }],
+      });
+      try {
+        const r = await a.call("ediabas_describe", { ecu: "NVE_65" });
+        expect(r.isError).toBe(true);
+        expect(r.text).toMatch(/^\[engine_unavailable\] The native engine \(ediabasd at \/zig\/ediabasd\) is not available: ediabasd exited with code 78 \(its last line on stderr: /);
+        expect(r.text).toContain(`(its last line on stderr: ${said}). Nothing reached the car.`);
+        // bridge_health's line keeps it too: it is before the advice that line leaves out.
+        expect((await a.call("bridge_health")).text).toContain("exited with code 78 (its last line on stderr: ediabasd: config: /m2/e.json: invalid JSON");
       } finally {
         a.close();
       }

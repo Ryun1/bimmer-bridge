@@ -10,7 +10,7 @@ import { type Config, type VoltageSource, voltageSourceErrors } from "./config.j
 import { BridgeError, DESCRIBE_ENGINE_UNAVAILABLE_HINT, configError, describePolicyMismatch, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { HistoryStore } from "./historyStore.js";
-import { type DescribeEngineStatus, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
+import { type DescribeEngineStatus, describeApprovalsWarning, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { NativeClient, gateMatches, type NativeHealth, type SpawnFn } from "./nativeClient.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
@@ -204,9 +204,11 @@ export function buildServer(parts: ServerParts): McpServer {
    * request would have: the VM is unreachable either way. On native the engine's frame gate must
    * also be built from this Mac's policy/telegrams.json, or nothing is sent. With a describe engine,
    * its policy must be this Mac's too; when it cannot be asked, only the tools it answers
-   * (`describes`: ediabas_list_ecus and ediabas_describe) fail.
+   * (`describes`: ediabas_list_ecus and ediabas_describe) fail. For those tools `describeWarning`
+   * is the line their output starts with when its approved jobs are not the job engine's, or it
+   * could not re-read them: a warning, not a refusal, as the engines re-read at different moments.
    */
-  async function preflight(describes = false): Promise<{ notice: string | null }> {
+  async function preflight(describes = false): Promise<{ notice: string | null; describeWarning: string | null }> {
     if (parts.backendError !== undefined) throw configError(parts.backendError);
     // Compared whole, not by version: two files with the same version can still differ.
     const macSha = policy.sha256;
@@ -214,6 +216,7 @@ export function buildServer(parts: ServerParts): McpServer {
       if (sha && macSha && sha.toLowerCase() !== macSha) throw policyMismatch(sha.toLowerCase(), macSha);
     };
     if (parts.nativeHealth) {
+      let describeWarning: string | null = null;
       const h = await parts.nativeHealth();
       check(h.policySha256);
       const macTelegrams = parts.telegramsSha256 ?? null;
@@ -234,14 +237,15 @@ export function buildServer(parts: ServerParts): McpServer {
         if (d && macSha && (!d.policySha256 || d.policySha256.toLowerCase() !== macSha)) {
           throw describePolicyMismatch(d.engine, d.policySha256 ? d.policySha256.toLowerCase() : null, macSha);
         }
+        describeWarning = describes && d ? describeApprovalsWarning(h, d) : null;
       }
       // ediabasd re-reads reviewedJobs for every request, so a change is announced as on the VM.
-      return { notice: watch.observe(h.approvals) };
+      return { notice: watch.observe(h.approvals), describeWarning };
     }
     if (!client) throw new BridgeError("internal_error", "Internal error: no backend to check before sending.");
     const h = await client.health();
     check(h.policySha256);
-    return { notice: noticeOf(h) };
+    return { notice: noticeOf(h), describeWarning: null };
   }
 
   async function run(tool: string, body: (ctx: CallContext) => Promise<ToolOutput>, info?: AuditInfo): Promise<CallToolResult> {
@@ -442,8 +446,9 @@ export function buildServer(parts: ServerParts): McpServer {
     async (a) =>
       run("ediabas_list_ecus", async (ctx) => {
         policy.require();
-        ctx.notice = (await preflight(true)).notice;
-        return formatEcus(await ediabas.listEcus(a.filter), a.filter);
+        const pre = await preflight(true);
+        ctx.notice = pre.notice;
+        return withWarning(pre.describeWarning, formatEcus(await ediabas.listEcus(a.filter), a.filter));
       }),
   );
 
@@ -505,7 +510,8 @@ export function buildServer(parts: ServerParts): McpServer {
           if (a.table !== undefined && (a.fromFile === false || a.job !== undefined)) {
             throw new BridgeError("invalid_arguments", "`table` reads the SGBD file: it needs fromFile (the default) and no `job`. Nothing was sent to the VM.");
           }
-          ctx.notice = (await preflight(true)).notice;
+          const pre = await preflight(true);
+          ctx.notice = pre.notice;
           // On native, ediabasd reads the SGBD file offline whatever fromFile says: the describe below.
           if (!native && a.fromFile !== false) {
             if (!client) throw new BridgeError("internal_error", "Internal error: no VM agent to read the SGBD file.");
@@ -522,7 +528,7 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           if (a.job !== undefined) {
             const d = await ediabas.describeJob({ ecu: a.ecu, job: a.job });
-            return formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }), { native });
+            return withWarning(pre.describeWarning, formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }), { native }));
           }
           const namesOnly = a.namesOnly === true;
           const ask = () => ediabas.describeJobs({ ecu: a.ecu, filter: a.filter, comments: namesOnly ? false : undefined });
@@ -536,9 +542,9 @@ export function buildServer(parts: ServerParts): McpServer {
             if (!gained) break;
           }
           const text = formatDescribeList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
-          if (!namesOnly) return text;
+          if (!namesOnly) return withWarning(pre.describeWarning, text);
           const [head, ...rest] = text.split("\n");
-          return [head, "(names only: not screened, verdicts by name)", ...rest].join("\n");
+          return withWarning(pre.describeWarning, [head, "(names only: not screened, verdicts by name)", ...rest].join("\n"));
         },
         { ecu: a.ecu, job: a.table !== undefined ? `(table ${a.table})` : (a.job ?? "(job list)") },
       ),
@@ -684,6 +690,11 @@ export function buildServer(parts: ServerParts): McpServer {
   );
 
   return server;
+}
+
+/** `text` with `warning` as its first line, when there is one. */
+function withWarning(warning: string | null, text: string): string {
+  return warning ? `${warning}\n${text}` : text;
 }
 
 /**

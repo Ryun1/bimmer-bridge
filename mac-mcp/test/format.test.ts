@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBridgeHealth, formatDuration, formatHealth, formatWindows } from "../src/format.js";
+import { describeApprovalsWarning, formatBridgeHealth, formatDuration, formatHealth, formatWindows } from "../src/format.js";
 import { HealthSchema, WindowsSchema } from "../src/agentClient.js";
 import type { NativeHealth } from "../src/nativeClient.js";
 import { healthBody, windowsBody } from "./fixtures.js";
@@ -392,6 +392,49 @@ describe("formatBridgeHealth", () => {
       }
       expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: zig })).not.toContain("[policy_mismatch]");
       expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { unavailable: "gone" })).not.toContain("[policy_mismatch]");
+    });
+
+    const APPROVALS_DIFFER =
+      "WARNING: the describe engine's (ediabasd-zig) approved jobs are not the job engine's, so a review state ediabas_describe shows may not be what a run applies. " +
+      "Both engines re-read reviewedJobs from ediabasd's config for every request, so this can pass in a moment; if it stays, the describe engine reads config.json as strict JSON " +
+      "(a comment or trailing comma stops it while the job engine carries on).";
+
+    it("warns, naming the describe engine, when its approved jobs are not the job engine's", () => {
+      const other = { ...zig, approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:IDENT@b8ae0dd9d242"], hash: "h1" } };
+      const text = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: other });
+      expect(text.split("\n").filter((l) => l.includes("approved jobs are not"))).toEqual([APPROVALS_DIFFER]);
+      // The same list, or a describe engine that reports none, says nothing.
+      expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: zig })).not.toContain("approved jobs are not");
+      const { approvals: _a, ...noApprovals } = zig;
+      expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: noApprovals })).not.toContain("approved jobs are not");
+      expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { unavailable: "gone" })).not.toContain("approved jobs are not");
+    });
+
+    it("carries the describe engine's approvalsProblem, cleaned and cut, naming it", () => {
+      const problem = "/cfg/config.json: config: invalid JSON: a trailing comma\u001b[2J";
+      const text = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: { ...zig, approvalsProblem: problem } });
+      expect(text.split("\n").filter((l) => l.startsWith("WARNING: the describe engine (ediabasd-zig) could not re-read"))).toEqual([
+        "WARNING: the describe engine (ediabasd-zig) could not re-read its config (/cfg/config.json: config: invalid JSON: a trailing comma [2J). " +
+          "Its approved jobs are its last good list, so a review state ediabas_describe shows may not be what a run applies. " +
+          "It reads config.json as strict JSON: a comment or trailing comma stops it while the job engine carries on.",
+      ]);
+      // Not the job engine's warning: that one is about ediabasd's own re-read.
+      expect(text).not.toContain("WARNING: ediabasd could not re-read its config");
+      const long = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: { ...zig, approvalsProblem: "x".repeat(10_000) } });
+      const line = long.split("\n").find((l) => l.startsWith("WARNING: the describe engine (ediabasd-zig) could not re-read"))!;
+      expect(line).toContain(`(${"x".repeat(299)}…)`);
+    });
+
+    it("describeApprovalsWarning: one line for the describe tools, the problem before a differing list", () => {
+      const differ = { ...zig, approvals: { pinned: 0, ignored: 0, entries: [], hash: "h1" } };
+      expect(describeApprovalsWarning(base, zig)).toBeNull();
+      expect(describeApprovalsWarning(base, differ)).toBe(
+        "WARNING: the describe engine's approved-jobs list is not the job engine's, so the review states shown may not be what a run applies; see bridge_health.",
+      );
+      expect(describeApprovalsWarning(base, { ...differ, approvalsProblem: "bad\u0007file" })).toBe(
+        "WARNING: the describe engine could not re-read its approved-jobs list (bad file), so the review states shown may not be what a run applies; see bridge_health.",
+      );
+      expect(describeApprovalsWarning(base, { ...zig, approvalsProblem: "x".repeat(10_000) })).toContain(`(${"x".repeat(299)}…), so`);
     });
 
     it("keeps the job engine's own warning as it was when that engine's policy differs", () => {
