@@ -339,6 +339,19 @@ function holderLines(holders: { pid: number; name: string }[]): string[] {
   return lines;
 }
 
+/** describeEnginePath's engine in bridge_health: its health, or why it could not be asked. */
+export type DescribeEngineStatus = { health: NativeHealth } | { unavailable: string };
+
+const DESCRIBE_WHY_MAX = 300;
+
+/** The describe engine's line: its name and version and policy version, or why it is not available. */
+function describeEngineLine(d: DescribeEngineStatus): string {
+  if ("unavailable" in d) return `Describe engine: not available (${truncate(clean(d.unavailable), DESCRIBE_WHY_MAX)})`;
+  const h = d.health;
+  const policy = h.policyVersion === null || h.policyVersion === undefined ? "policy not loaded" : `policy v${h.policyVersion}`;
+  return `Describe engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, ${policy}`;
+}
+
 /**
  * bridge_health: the Mac server, the native engine, the cable and who else holds it, the frame
  * gate and any latch, the job policy and the approved jobs. `unlatchCommand` is the server's own
@@ -352,10 +365,12 @@ export function formatBridgeHealth(
   macTelegramsSha256: string | null,
   unlatchCommand = "ediabasd unlatch",
   macPolicyRevision: string | null = null,
+  describeEngine?: DescribeEngineStatus,
 ): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
     `Engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, libkline ${truncate(clean(h.kline), ENGINE_FIELD_MAX)}`,
+    ...(describeEngine ? [describeEngineLine(describeEngine)] : []),
     `Ecu folder: ${truncate(clean(h.ecuPath), ENGINE_FIELD_MAX)}`,
     cableLine(h.cable),
   ];
@@ -373,6 +388,16 @@ export function formatBridgeHealth(
     lines.push(
       `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild ediabasd from this checkout, or restart Claude.`,
     );
+  }
+  // As the preflight: a describe engine without a policy is a mismatch too.
+  if (describeEngine && "health" in describeEngine && macPolicySha256 !== null) {
+    const d = describeEngine.health;
+    if (!d.policySha256 || d.policySha256.toLowerCase() !== macPolicySha256) {
+      lines.push(
+        `WARNING: the describe engine's (${truncate(clean(d.engine), ENGINE_FIELD_MAX)}) policy file is not the same file as this Mac's${d.policySha256 ? "" : " (it did not load one)"}, ` +
+          "so every ediabas_* tool refuses with [policy_mismatch]. Rebuild the Zig ediabasd from this checkout, or remove describeEnginePath, and restart Claude.",
+      );
+    }
   }
   if (h.approvalsProblem) {
     lines.push(

@@ -99,6 +99,12 @@ the Mac (unticked in UTM's USB menu):
    the defaults. Or register a second MCP server with `EDIABAS_BACKEND=native` in its environment.
 4. Restart Claude. `bridge_health` replaces `vm_health`; there are no `vm_*` tools.
 
+To have the Zig engine answer `ediabas_list_ecus` and `ediabas_describe` (jobs stay on the .NET
+engine), build it with `(cd ediabasd && zig build)` and add
+`"describeEnginePath": "<repo>/ediabasd/zig-out/bin/ediabasd"` to `config.local.json` (or set
+`EDIABASD_DESCRIBE_PATH`), then restart Claude. `bridge_health` shows a `Describe engine:` line;
+both engines read the same `ediabasdConfig` and must carry this checkout's `policy/policy.json`.
+
 A frame-gate refusal latches until the owner runs `ediabasd unlatch` in a terminal, with
 `XDG_STATE_HOME` and `HOME` as the server's child has them (they choose the state directory;
 `--config` does not). `bridge_health` shows the latch and prints the command with the server's

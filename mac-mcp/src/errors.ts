@@ -93,6 +93,19 @@ export function policyMismatch(agentSha256: string, macSha256: string): BridgeEr
 }
 
 /**
+ * Native with describeEnginePath: the describe engine's job policy file differs from this Mac's,
+ * or it did not load one (null). `engine` is the name it reports (ediabasd-zig). Nothing was sent.
+ */
+export function describePolicyMismatch(engine: string, engineSha256: string | null, macSha256: string): BridgeError {
+  const theirs = engineSha256 ? `sha256 ${cleanText(engineSha256.slice(0, 12), 40)}` : "not loaded";
+  return new BridgeError(
+    "policy_mismatch",
+    `The describe engine's (${cleanText(engine, 40)}) job policy (${theirs}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
+      "Rebuild the Zig ediabasd from this checkout, or remove describeEnginePath from config.local.json (and EDIABASD_DESCRIBE_PATH), and restart Claude.",
+  );
+}
+
+/**
  * Native: the engine's frame gate (libkline) is not built from this Mac's policy/telegrams.json,
  * or does not report its list (null), or the Mac could not read its own file (null). Nothing is sent.
  */

@@ -19,6 +19,24 @@ gate, or the Mac cannot read its own file); it feeds the approvals watch as on t
 `reviewedJobs in ediabasd's config on this Mac`. `ediabasd` takes one request at a time and the server
 never resends one; if the engine exits or stops answering, the next call starts a fresh one.
 
+**A second engine for describes (native, opt-in).** `EDIABASD_DESCRIBE_PATH` (else
+`describeEnginePath` in `config.local.json`; `~` expanded; ignored on the VM backend) names a
+second `ediabasd`, the Zig engine (`ediabasd/zig-out/bin/ediabasd`), which reads SGBD files and
+runs no job. With it set, `ediabas_list_ecus` and `ediabas_describe` go to that engine;
+`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status` and the engine's
+`health` stay on the .NET `ediabasd` as before. The second child gets the same `--config` (so
+both read one `reviewedJobs`) and no `DOTNET_ROOT`; closing the server stops both. Each
+`ediabas_*` call also reads the describe engine's `health`, after the checks above: a policy
+hash that is not the Mac's, or none (its policy did not load), refuses every `ediabas_*` tool
+with `policy_mismatch`, the message naming the describe engine. A describe engine that cannot be
+started fails `ediabas_list_ecus` and `ediabas_describe` with `engine_unavailable` naming its
+path, and the job tools still run. `bridge_health` shows one more line after the engine's:
+`Describe engine: ediabasd-zig {version}, policy v{n}` (`policy not loaded` when it reports no
+policy) or `Describe engine: not available ({why})`, and a `WARNING` naming the describe engine
+when its policy file is not the Mac's. It is off by default: it exists to run the Zig engine's
+describes in daily use beside the .NET engine before anything more moves to Zig. With it unset
+nothing changes and no second child is started.
+
 | Tool | Arguments | Agent call | Returns |
 |---|---|---|---|
 | `vm_health` | — | `GET /health` | status text: first `Mac server {version}, started {local time}`, then the agent line (warns "WARNING: The Mac server and the agent are different versions; restart Claude or update the agent." when the two versions differ), session, BMW tools running, EDIABAS DLL and whether it is loaded (or stuck, or held open after a failed apiEnd, until the agent restarts), last cable use, policy version (and, when the policy file has one, `Policy revision: …`, the one line saying what changed in its content), and `Approved jobs: N pinned, M ignored.` when the agent reports approvals; from an agent with the telegram check, the EDIABAS interface (`from EDIABAS.INI (apiInit)` or e.g. `GATE:OBD (apiInitExt)`), `Telegram rule: agent version N (sha256 …); check: enforce|report|off.`, a `WARNING` when the agent's `policy/telegrams.json` differs from this Mac's copy (the Mac does not enforce it, so this is not a refusal), when the check is off or in report mode, when `requireGate` is set without a `GATE:` interface, when the interface is not a `GATE:` one (EDIABAS is opened without the telegram gate), or when it is one and `requireGate` is off; with a `GATE:` interface, `Telegram gate: XGate.ini Mode=…; last loaded: mode=…, rule vN, list …` (or `not loaded since the agent started`), with a `WARNING` when `XGate.ini` is not at `Mode=enforce` or the loaded `XGate32.dll` reports another mode or a list other than the first 12 digits of the agent's `telegramsSha256`; a `WARNING` when a remote shell (`sshd`) runs in the VM, or when the agent could not check for one (`remoteShells: null`); and `TELEGRAM CHECK LATCHED at …` with what was refused once the check has latched |

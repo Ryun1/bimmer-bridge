@@ -48,7 +48,9 @@ refuses is `[frame_refused]`: final, like any refusal. Call `bridge_health` firs
 before any other tool: any `WARNING` line in it means no read until the user has dealt with it.
 `[frame_refused]` ends the session: the bridge is latched until the user clears it, so tell them
 and stop. `ediabas_describe` on native always reads the file offline: `table` and
-`fromFile: false` are for the VM backend only, and `namesOnly` works on any job list.
+`fromFile: false` are for the VM backend only, and `namesOnly` works on any job list. The
+verdicts `ediabas_describe` shows may come from a second engine (`bridge_health` then has a
+`Describe engine:` line), whose policy is checked to be the same file as the Mac's.
 
 Names are base names; the prefix differs between Claude Code and the desktop app. All eleven
 are built on the VM backend (seven on native). If a session offers fewer, Claude is running an old Mac server: ask the user to

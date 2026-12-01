@@ -1,7 +1,7 @@
 // The tool set and behaviour of each backend, through buildServer with stub backends. Nothing
 // here starts ediabasd or reaches a VM. Every response is synthetic.
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +37,11 @@ function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth
     approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
     ...o,
   };
+}
+
+/** The Zig engine's health: the same shape, its own name. */
+function zigHealth(o: Partial<NativeHealth> = {}): NativeHealth {
+  return nativeHealth({ engine: "ediabasd-zig", version: "0.2.0", ...o });
 }
 
 /** A backend that answers every item OKAY, or as `answer` says, and records each runJobs call and each describe. */
@@ -345,6 +350,39 @@ describe("native preflight", () => {
     expect((await call("bridge_health")).text).not.toContain("[approvals changed]");
   });
 
+  it("a describe engine whose policy differs, or did not load, refuses every ediabas_* tool with policy_mismatch and sends nothing", async () => {
+    for (const policySha256 of ["0".repeat(64), null]) {
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), describeHealth: async () => zigHealth({ policySha256 }) });
+      for (const [tool, args] of EVERY_TOOL) {
+        const r = await call(tool, args);
+        expect(r.text, tool).toMatch(/^\[policy_mismatch\] The describe engine's \(ediabasd-zig\) job policy /);
+      }
+      expect(backend.ecuLists).toBe(0);
+      expect(backend.describes).toEqual([]);
+      expect(backend.jobs).toEqual([]);
+      expect(backend.batches).toEqual([]);
+    }
+  });
+
+  it("the job engine's own policy and gate are checked before the describe engine's", async () => {
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: "000000000000", matches: true } }),
+      describeHealth: async () => zigHealth({ policySha256: null }),
+    });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toMatch(/^\[gate_mismatch\]/);
+  });
+
+  it("a describe engine with the Mac's policy lets every tool through", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), describeHealth: async () => zigHealth() });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+    expect((await call("ediabas_describe", { ecu: "NVE_65" })).isError).toBeFalsy();
+    expect(backend.jobs).toEqual(["NVE_65 IDENT"]);
+    expect(backend.describes).toEqual([{ ecu: "NVE_65" }]);
+  });
+
   it("a matching policy runs the job", async () => {
     const backend = new StubBackend();
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
@@ -570,19 +608,32 @@ function bind(b: StubBackend) {
 describe("createAppServer", () => {
   const FAKE = fileURLToPath(new URL("./fakeEdiabasd.ts", import.meta.url));
 
-  async function app(env: Record<string, string>, local: Record<string, unknown>, script: unknown[], extra: { keepAwake?: KeepAwake } = {}) {
+  /** The describe engine's path in these tests; its children get `describeScript` and their own log. */
+  const ZIG = "/zig/ediabasd";
+
+  async function app(
+    env: Record<string, string>,
+    local: Record<string, unknown>,
+    script: unknown[],
+    extra: { keepAwake?: KeepAwake; describeScript?: unknown[] } = {},
+  ) {
     const dir = mkdtempSync(join(tmpdir(), "native-app-"));
     const logPath = join(dir, "log.jsonl");
+    const describeLogPath = join(dir, "describe-log.jsonl");
     const localPath = join(dir, "config.local.json");
     writeFileSync(localPath, JSON.stringify(local));
     const { config } = loadConfig({ EDIABAS_AUDIT_LOG: join(dir, "audit.log"), ...env }, dir, localPath);
     const spawned: ChildProcess[] = [];
-    const spawnEdiabasd: SpawnFn = (_c, args, options) => {
+    const commands: string[] = [];
+    const { describeScript, ...deps } = extra;
+    const spawnEdiabasd: SpawnFn = (c, args, options) => {
+      const zig = c === ZIG;
       const proc = nodeSpawn(process.execPath, [FAKE, ...args], {
         ...options,
-        env: { ...options.env, FAKE_EDIABASD_SCRIPT: JSON.stringify(script), FAKE_EDIABASD_LOG: logPath },
+        env: { ...options.env, FAKE_EDIABASD_SCRIPT: JSON.stringify(zig ? (describeScript ?? []) : script), FAKE_EDIABASD_LOG: zig ? describeLogPath : logPath },
       });
       spawned.push(proc);
+      commands.push(c);
       return proc;
     };
     const server = createAppServer(config, {
@@ -593,7 +644,7 @@ describe("createAppServer", () => {
       networkInterfaces: () => ({}) as never,
       log: () => {},
       spawnEdiabasd,
-      ...extra,
+      ...deps,
     });
     const [clientT, serverT] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test", version: "0.0.0" });
@@ -603,13 +654,149 @@ describe("createAppServer", () => {
       const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text?: string }[] };
       return { ...r, text: r.content.map((c) => c.text ?? "").join("\n") };
     };
-    const log = () =>
-      readFileSync(logPath, "utf8")
-        .split("\n")
-        .filter((l) => l.trim())
-        .map((l) => JSON.parse(l) as { argv: string[]; dotnetRoot: string | null });
-    return { client, call, log, spawned, dir, close: () => rmSync(dir, { recursive: true, force: true }) };
+    const read = (path: string) =>
+      existsSync(path)
+        ? readFileSync(path, "utf8")
+            .split("\n")
+            .filter((l) => l.trim())
+            .map((l) => JSON.parse(l) as { kind: string; line?: string; argv: string[]; dotnetRoot: string | null })
+        : [];
+    const log = () => read(logPath);
+    const describeLog = () => read(describeLogPath);
+    /** The methods a log's engine was asked, in order. */
+    const methods = (entries: ReturnType<typeof read>) => entries.filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { method: string }).method);
+    return { client, call, log, describeLog, methods, spawned, commands, dir, close: () => rmSync(dir, { recursive: true, force: true }) };
   }
+
+  describe("describeEnginePath", () => {
+    const describeList = { ecu: "NVE_65", variant: "NVE_65", jobCount: 1, jobs: [{ name: "STATUS_FROM_ZIG", comment: "synthetic", verdict: { allowed: true, rule: "read", review: "none" } }] };
+
+    it("ediabas_describe is answered by the describe engine and ediabas_job by the job engine", async () => {
+      const a = await app(
+        { EDIABAS_BACKEND: "native" },
+        { ediabasdConfig: "/m2/e.json", dotnetRoot: "/opt/dotnet10", describeEnginePath: ZIG },
+        [{ answer: { ok: true, result: nativeHealth() } }, { answer: { ok: true, result: nativeHealth() } }, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }],
+        { describeScript: [{ answer: { ok: true, result: zigHealth() } }, { answer: { ok: true, result: describeList } }, { answer: { ok: true, result: zigHealth() } }] },
+      );
+      try {
+        const d = await a.call("ediabas_describe", { ecu: "NVE_65" });
+        expect(d.isError).toBeFalsy();
+        expect(d.text).toContain("STATUS_FROM_ZIG");
+        const j = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+        expect(j.isError).toBeFalsy();
+        expect(a.methods(a.log())).toEqual(["health", "health", "job"]);
+        expect(a.methods(a.describeLog())).toEqual(["health", "describe", "health"]);
+        // The same config for both; DOTNET_ROOT from dotnetRoot for the .NET engine only.
+        expect(a.log()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: "/opt/dotnet10" });
+        expect(a.describeLog()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: process.env.DOTNET_ROOT ?? null });
+      } finally {
+        a.close();
+      }
+    });
+
+    it("bridge_health shows the describe engine's line", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], {
+        describeScript: [{ answer: { ok: true, result: zigHealth() } }],
+      });
+      try {
+        const lines = (await a.call("bridge_health")).text.split("\n");
+        const engine = lines.findIndex((l) => l.startsWith("Engine: ediabasd-net"));
+        expect(lines[engine + 1]).toBe(`Describe engine: ediabasd-zig 0.2.0, policy v${policy.version}`);
+      } finally {
+        a.close();
+      }
+    });
+
+    for (const [what, policySha256] of [
+      ["whose policySha256 differs", "0".repeat(64)],
+      ["reporting policySha256 null", null],
+    ] as const) {
+      it(`a describe engine ${what} makes ediabas_job refuse with policy_mismatch and sends nothing to either`, async () => {
+        const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], {
+          describeScript: [{ answer: { ok: true, result: zigHealth({ policySha256 }) } }],
+        });
+        try {
+          const r = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+          expect(r.isError).toBe(true);
+          expect(r.text).toMatch(/^\[policy_mismatch\] The describe engine's \(ediabasd-zig\) job policy/);
+          expect(a.methods(a.log())).toEqual(["health"]);
+          expect(a.methods(a.describeLog())).toEqual(["health"]);
+        } finally {
+          a.close();
+        }
+      });
+    }
+
+    it("a describe engine that exits at start fails ediabas_describe and ediabas_list_ecus, naming its path, and ediabas_job still runs", async () => {
+      const health = { answer: { ok: true, result: nativeHealth() } };
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, health, health, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }], {
+        describeScript: [{ exit: 1 }, { exit: 1 }, { exit: 1 }],
+      });
+      try {
+        for (const [tool, args] of [
+          ["ediabas_describe", { ecu: "NVE_65" }],
+          ["ediabas_list_ecus", {}],
+        ] as const) {
+          const r = await a.call(tool, args);
+          expect(r.isError, tool).toBe(true);
+          expect(r.text, tool).toMatch(/^\[engine_unavailable\] The native engine \(ediabasd at \/zig\/ediabasd\) is not available/);
+        }
+        const j = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+        expect(j.isError).toBeFalsy();
+        expect(a.methods(a.log())).toEqual(["health", "health", "health", "job"]);
+        expect(a.methods(a.describeLog())).toEqual(["health", "health", "health"]);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("bridge_health says the describe engine is not available when it exits at start", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], { describeScript: [{ exit: 1 }] });
+      try {
+        const r = await a.call("bridge_health");
+        expect(r.isError).toBeFalsy();
+        expect(r.text).toMatch(/\nDescribe engine: not available \(.*\/zig\/ediabasd.*exited with code 1.*\)\n/);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("with the key unset no second child is started", async () => {
+      const health = { answer: { ok: true, result: nativeHealth() } };
+      const a = await app({ EDIABAS_BACKEND: "native" }, {}, [health, { answer: { ok: true, result: describeList } }, health, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, health], {
+        describeScript: [{ answer: { ok: true, result: zigHealth() } }],
+      });
+      try {
+        expect((await a.call("ediabas_describe", { ecu: "NVE_65" })).isError).toBeFalsy();
+        expect((await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+        const h = await a.call("bridge_health");
+        expect(h.text).not.toContain("Describe engine");
+        expect(a.spawned).toHaveLength(1);
+        expect(a.commands).not.toContain(ZIG);
+        expect(a.methods(a.log())).toEqual(["health", "describe", "health", "job", "health"]);
+        expect(a.describeLog()).toEqual([]);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("closing the server stops both engines", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], {
+        describeScript: [{ answer: { ok: true, result: zigHealth() } }],
+      });
+      try {
+        await a.call("bridge_health"); // starts both children
+        expect(a.commands).toHaveLength(2);
+        expect(a.commands).toContain(ZIG);
+        const exits = a.spawned.map((p) => new Promise<NodeJS.Signals | null>((resolve) => p.once("exit", (_code, signal) => resolve(signal))));
+        await a.client.close();
+        expect(a.spawned.every((p) => p.killed)).toBe(true);
+        expect(await Promise.all(exits)).toEqual(["SIGKILL", "SIGKILL"]);
+      } finally {
+        a.close();
+      }
+    });
+  });
 
   it("EDIABAS_BACKEND=native starts ediabasd with its config and DOTNET_ROOT, and bridge_health answers", async () => {
     const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdConfig: "/m2/e.json", dotnetRoot: "/opt/dotnet10" }, [
