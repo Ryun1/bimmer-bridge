@@ -94,7 +94,7 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
   `Description hash: <hash>` under the description, and when the job needs review also:
   `To approve this job as it is described now, the user adds "ECU:JOB@<hash>" to reviewedJobs in C:\ProgramData\EdiabasBridge\config.json in the VM (no restart needed).`
 - `vm_health`, when the agent reports approvals: `Approved jobs: N pinned, M ignored.`, then
-  each pinned entry on its own line, and when M > 0 also `M approval entries are ignored
+  each pinned entry on its own line (followed by ` — <note>` when `pinNotes` in `config.local.json` has one for its `ECU:JOB`), and when M > 0 also `M approval entries are ignored
   (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.`
   (`1 approval entry is ignored ...` for one). A 0.4.0 agent's counts print as `Approved jobs: N pinned,
   M unpinned.`, and when M > 0 also `M unpinned approvals skip the description screen on this
@@ -102,9 +102,10 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
 - **Approvals changed.** Every `ediabas_*` call, and `vm_health`, reads `/health` first (one
   extra round trip; it never loads the DLL; if it fails, the tool fails as its own request
   would). The Mac server remembers the agent's `approvals.hash`; when it differs from the last
-  one seen, the result starts with `[approvals changed] reviewedJobs in the VM changed since this
-  server started: now <entries, or none>. Only the owner should change it.` (on an error it
-  follows the error's `[code]` text instead; at most 20 entries are shown, each cut to 80
+  one seen, the result starts with `[approvals changed] reviewedJobs in the VM changed since
+  <local time the old list was last seen>: added <entries, or none>; removed <entries, or none>;
+  now <n> pinned. Only the owner should change it.` (on an error it
+  follows the error's `[code]` text instead; at most 20 entries are shown in each list, each cut to 80
   characters, then `... and N more`), and the Mac audit line gets the field `approvals_changed=1`. The agent re-reads
   `config.json` before answering `/health`, so the first call after an edit is the one flagged.
   The first call after the server starts only sets the baseline. An agent that does not report `hash` is never flagged.

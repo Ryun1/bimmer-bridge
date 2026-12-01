@@ -28,7 +28,7 @@ export function formatDuration(totalSeconds: number): string {
 }
 
 /** The agent's policy version against the Mac's (null when the Mac's file did not load). */
-function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null, macRevision: string | null, side: OlderSide): string[] {
+function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null, macRevision: string | null, side: OlderSide, pinNotes: Record<string, string>): string[] {
   const lines: string[] = [];
   const agentV = h.policyVersion ?? null;
   const caps = h.capabilities ?? null;
@@ -45,7 +45,11 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
   const a = h.approvals;
   if (a && "ignored" in a) {
     lines.push(`Approved jobs: ${a.pinned} pinned, ${a.ignored} ignored.`);
-    for (const e of a.entries ?? []) lines.push(`  ${clean(e)}`);
+    for (const e of a.entries ?? []) {
+      const entry = clean(e);
+      const note = pinNotes[entry.split("@")[0]!.toUpperCase()];
+      lines.push(note === undefined ? `  ${entry}` : `  ${entry} — ${clean(note)}`);
+    }
     if (a.ignored > 0) {
       const n = a.ignored === 1 ? "1 approval entry is" : `${a.ignored} approval entries are`;
       lines.push(`${n} ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.`);
@@ -192,6 +196,7 @@ export function formatHealth(
   macPolicySha256: string | null = null,
   macTelegramsSha256: string | null = null,
   macPolicyRevision: string | null = null,
+  pinNotes: Record<string, string> = {},
 ): string {
   const lines: string[] = [];
   if (mac) lines.push(`Mac server ${mac.version}, started ${localTime(mac.startedAt)}`);
@@ -247,7 +252,7 @@ export function formatHealth(
     lines.push("EDIABAS: not loaded (released after idle); the next EDIABAS call loads it and takes about 10 s longer. That is normal, not a fault.");
   }
   lines.push(`Last cable use (bridge agent only; BMW tools are not counted): ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
-  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256, macPolicyRevision, side));
+  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256, macPolicyRevision, side, pinNotes));
   lines.push(...telegramLines(h, macTelegramsSha256, side));
   lines.push(...remoteShellLines(h));
   return lines.join("\n");

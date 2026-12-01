@@ -736,7 +736,7 @@ describe("approval changes", () => {
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.text.startsWith("[approvals changed] reviewedJobs in the VM changed")).toBe(true);
     expect(r.text).toContain("NVE_65:STATUS_00000@b8ae0dd9d242");
-    expect(r.text).toContain(`... and ${3000 - NOTICE_ENTRIES_MAX} more.`);
+    expect(r.text).toContain(`... and ${3000 - NOTICE_ENTRIES_MAX} more;`);
     expect(r.text).not.toContain("NVE_65:STATUS_02999@b8ae0dd9d242");
     expect(r.text).toContain("NVE_65 IDENT: job status OKAY");
     expect(r.text).not.toContain("… cut at");
@@ -748,7 +748,7 @@ describe("approval changes", () => {
     });
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/^\[cable_in_use\] [^\n]+\n\n\[approvals changed\] reviewedJobs in the VM changed since this server started: now D_MOTOR:IDENT@7b69322a754f\. Only the owner should change it\.\n\nCar session: /);
+    expect(r.text).toMatch(/^\[cable_in_use\] [^\n]+\n\n\[approvals changed\] reviewedJobs in the VM changed since [^:]+:[^:]+:[^:]+: added D_MOTOR:IDENT@7b69322a754f; removed NVE_65:STATUS_X@b8ae0dd9d242; now 1 pinned\. Only the owner should change it\.\n\nCar session: /);
   });
 
   it("on a success result the notice stays first", async () => {

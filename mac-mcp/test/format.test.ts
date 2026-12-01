@@ -138,6 +138,15 @@ describe("formatHealth", () => {
       ]);
     });
 
+    it("pin lines carry their note", () => {
+      const lines = formatHealth(
+        health({ policyVersion: 3, capabilities: [], approvals: { pinned: 2, ignored: 0, entries: ["CAS:STATUS_WUP@f6249b42e439", "C:D@7b69322a754f"], hash: "0123456789ab" } }),
+        3, undefined, null, null, null, { "CAS:STATUS_WUP": "wake-up reasons for the drain" },
+      ).split("\n");
+      expect(lines).toContain("  CAS:STATUS_WUP@f6249b42e439 — wake-up reasons for the drain");
+      expect(lines).toContain("  C:D@7b69322a754f");
+    });
+
     it("a 0.4.0 agent's {pinned, unpinned}: still read, and says unpinned stops working in 0.5.0", () => {
       expect(after({ pinned: 0, unpinned: 0 })).toEqual(["Approved jobs: 0 pinned, 0 unpinned."]);
       expect(after({ pinned: 1, unpinned: 3 })).toEqual([

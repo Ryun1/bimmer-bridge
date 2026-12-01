@@ -102,6 +102,8 @@ export interface ServerParts {
   history?: HistoryStore | undefined;
   /** The version in the server files on disk now (vm_health warns when it is not the running one); default re-reads package.json. */
   diskVersion?: (() => string | null) | undefined;
+  /** Notes for pinned jobs, keyed by upper-case "ECU:JOB" (config.local.json pinNotes); vm_health prints them beside the entries. */
+  pinNotes?: Record<string, string> | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -162,7 +164,7 @@ export function buildServer(parts: ServerParts): McpServer {
 
   const noticeOf = (h: Health): string | null => {
     const a = h.approvals;
-    return watch.observe(a && "entries" in a && a.entries !== undefined && a.hash !== undefined ? { hash: a.hash, entries: a.entries } : undefined);
+    return watch.observe(a && "entries" in a && a.entries !== undefined && a.hash !== undefined ? { hash: a.hash, entries: a.entries } : undefined, new Date((parts.now ?? Date.now)()));
   };
 
   /**
@@ -247,7 +249,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run("vm_health", async (ctx) => {
         const h = await client.health();
         ctx.notice = noticeOf(h);
-        return formatHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, policy.revision);
+        return formatHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, policy.revision, parts.pinNotes);
       }),
   );
 
@@ -607,5 +609,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) });
 }
