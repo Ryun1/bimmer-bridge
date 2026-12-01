@@ -818,6 +818,20 @@ There is no `vehicle` method, as the agent has no vehicle endpoint: the MCP serv
 status as `jobs` batches (one on the VM; on native two, the voltage sources apart, so a gate
 refusal of one cannot fail the fixed readings).
 
+**The Zig engine.** `ediabasd/` builds a second `ediabasd`, whose `health` gives
+`"engine": "ediabasd-zig"`. It serves `ecus`, `describe`, `describeFile` and `health` on the same
+stdio lines and the same command line (with `unlatch`), reading SGBD files directly, and opens
+no cable. It differs from the .NET engine in these ways:
+- D1: it runs no job. `job` and `jobs` answer `ediabas_unavailable` with `details.reason`
+  `no_interpreter`, and `ediabasd job` is a usage error.
+- D4: the job policy's patterns must be in a small subset; any other pattern makes every verdict
+  `policy_unavailable`.
+- D5: policy text outside Windows-1252 is refused, and a `reviewedJobs` entry holding such a
+  character is counted as ignored.
+- D6: `config.json` must be strict JSON; comments and trailing commas are refused with a message
+  that says so.
+- D7: in audit lines every character outside printable ASCII becomes `_`.
+
 **What differs from the VM.**
 - **Describe never touches the cable.** `_` jobs (`_JOBS`, `_JOBCOMMENTS`, `_ARGUMENTS`,
   `_RESULTS`, …) run on an offline EdiabasLib instance that does not run `INITIALISIERUNG`.

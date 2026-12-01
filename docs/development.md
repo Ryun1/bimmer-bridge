@@ -26,6 +26,7 @@ to the VM: [install.md](install.md#updating).
 | deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
 | dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | replay agent, scrubber, and a session of the real MCP server answering tool calls from the replay agent, all on synthetic recordings in temporary folders; and a check that every committed fixture needs no scrubbing |
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
+| Zig engine | `(cd ediabasd && zig build test --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process |
 | telegram gate | `(cd gate && zig build test --summary all)` | `XGate32.dll`'s rule and handler, every case in `policy/telegram-cases.json` |
 | native engine | `$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings |
 | everything | `./release.sh --no-build` | the four VM-side suites above (agent, MCP server, deploy server, dev tools) plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and, when `pwsh` is installed, a parse check of the `vm-setup/*.ps1` scripts |
@@ -36,6 +37,7 @@ does not run them. For `dotnet` by hand:
 ```sh
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
 (cd kline && zig build test --summary all)
+(cd ediabasd && zig build test --summary all)
 (cd gate && zig build test --summary all)
 $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests
 (cd mac-mcp && npx vitest run && npm run test:dev)
@@ -43,7 +45,9 @@ python3 -m unittest dev/test_serve.py
 ```
 
 `zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
-building `engine/` runs it, so a failing kline test fails the engine build too.
+building `engine/` runs it, so a failing kline test fails the engine build too. `zig build` in
+`ediabasd/` likewise runs its tests first and installs `ediabasd/zig-out/bin/ediabasd` (the Zig
+engine) only if they pass.
 
 The agent tests cover only `EdiabasAgent.Core`, which has no Windows dependencies. The Windows
 host (`vm-agent/EdiabasAgent/`: Kestrel, P/Invoke into `api32.dll`, window capture, file

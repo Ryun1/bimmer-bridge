@@ -1,0 +1,48 @@
+# ediabasd (Zig)
+
+The read-only half of the native engine, in Zig: `ediabasd-zig`. It lists the Ecu folder,
+describes SGBD files (their jobs, arguments, results, tables and verdicts under the job policy)
+and reports its health, on the same JSON lines and command line as the .NET engine in
+`engine/ediabasd-net` ([docs/api.md](../docs/api.md#ediabasd-stdio-native-engine)).
+
+It reads the SGBD files themselves and has no interpreter, so it runs no job. It never opens the
+cable, sets a line, sends anything or writes a latch. `health` asks the cable layer (`kline`)
+only for the cable's state, its holders and the frame gate's identity, none of which opens the
+device. `unlatch` removes a latch the .NET engine wrote.
+
+## Build and test
+
+Zig 0.16.0.
+
+```sh
+cd ediabasd
+zig build test   # every test; the CLI tests run the built executable
+zig build        # runs the tests first, installs only if they pass: zig-out/bin/ediabasd
+```
+
+## Commands
+
+```
+ediabasd serve                                   JSON lines on stdin/stdout
+ediabasd ecus [FILTER]
+ediabasd describe ECU [JOB] [--filter X] [--no-comments]
+ediabasd describe-file ECU [JOB] [--table T] [--filter X] [--code]
+ediabasd health
+ediabasd unlatch                                 prints the latch and removes it
+  --config PATH on any command (default $XDG_CONFIG_HOME/bimmer-bridge/config.json)
+```
+
+Each prints the response as indented JSON. Exit 0 ok, 1 error response, 2 usage, 78 config
+error. The config, the audit log and the state folder are the .NET engine's.
+
+## How it differs from the .NET engine
+
+- D1: it runs no job. `job` and `jobs` answer `ediabas_unavailable` with `details.reason`
+  `no_interpreter`; `ediabasd job` is a usage error naming the .NET engine.
+- D4: the job policy's patterns must be in the subset `src/pattern.zig` reads; any other
+  pattern makes the policy unavailable, and every verdict is then `policy_unavailable`.
+- D5: policy text outside Windows-1252 is refused, and a `reviewedJobs` entry holding such a
+  character is counted as ignored.
+- D6: `config.json` is read as strict JSON; comments and trailing commas are refused with a
+  message that says so.
+- D7: in audit lines every byte outside printable ASCII (0x20 to 0x7E) becomes `_`.

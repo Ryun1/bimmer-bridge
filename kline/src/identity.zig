@@ -112,6 +112,39 @@ fn readSysfsHex(dir: []const u8, file: []const u8) ?u16 {
     return parseSysfsHex(buf[0..@intCast(n)]) catch null;
 }
 
+/// The FTDI 0403:6001 serial devices in /dev: how many, and when exactly one, its path, written
+/// to buf (null when it does not fit). Opens nothing.
+pub fn findCable(buf: []u8) struct { count: usize, path: ?[]const u8 } {
+    const prefix = if (builtin.os.tag == .macos) "cu.usbserial-" else "ttyUSB";
+    var count: usize = 0;
+    var first: [std.fs.max_path_bytes]u8 = undefined;
+    var first_len: usize = 0;
+    const dir = std.c.opendir("/dev") orelse return .{ .count = 0, .path = null };
+    defer _ = std.c.closedir(dir);
+    while (std.c.readdir(dir)) |ent| {
+        const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ent.name)), 0);
+        if (!std.mem.startsWith(u8, name, prefix)) continue;
+        var full_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const full = std.fmt.bufPrint(&full_buf, "/dev/{s}", .{name}) catch continue;
+        const ids = lookup(full) catch continue;
+        if (ids.vid != ftdi_ft232r.vid or ids.pid != ftdi_ft232r.pid) continue;
+        if (count == 0) {
+            @memcpy(first[0..full.len], full);
+            first_len = full.len;
+        }
+        count += 1;
+    }
+    if (count != 1 or first_len > buf.len) return .{ .count = count, .path = null };
+    @memcpy(buf[0..first_len], first[0..first_len]);
+    return .{ .count = count, .path = buf[0..first_len] };
+}
+
+test "findCable with none present finds no path" {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const found = findCable(&buf);
+    if (found.count != 1) try std.testing.expect(found.path == null);
+}
+
 test "parseSysfsHex" {
     try std.testing.expectEqual(@as(u16, 0x0403), try parseSysfsHex("0403\n"));
     try std.testing.expectEqual(@as(u16, 0x6001), try parseSysfsHex("6001"));
