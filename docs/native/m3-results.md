@@ -26,6 +26,15 @@ file, one class (section 4), accepted as a documented difference (the ruling is 
 | .NET engine | `engine/ediabasd-net/bin/Release/net10.0/ediabasd`, .NET SDK 10.0.404, EdiabasLib at `third_party/ediabaslib` `5e9efc532` |
 | Tool | Node v24.16.0 |
 
+After the run, `470a16e` changed the tool again (tests and hardening only; what it compares did
+not change), and `69f2199` (the final review's fix wave) changed the Zig engine: a `describe` when
+the Ecu folder cannot be listed now answers `ecu_not_found`, as the .NET engine does; the
+description screen refuses text outside Windows-1252 (every description the engine reads is
+decoded from Windows-1252, so none is affected); a policy that never loaded cannot count as loaded;
+stderr messages append; audit lines say `zig-stdio` or `zig-cli`. No other commit since `71ce933`
+changed engine code. None of these changes touches an answer the run compared, but the comparison
+was not re-run.
+
 ```sh
 (cd ediabasd && zig build)
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec

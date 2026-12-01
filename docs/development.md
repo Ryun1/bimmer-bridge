@@ -104,6 +104,12 @@ engine), build it with `(cd ediabasd && zig build)` and add
 `"describeEnginePath": "<repo>/ediabasd/zig-out/bin/ediabasd"` to `config.local.json` (or set
 `EDIABASD_DESCRIBE_PATH`), then restart Claude. `bridge_health` shows a `Describe engine:` line;
 both engines read the same `ediabasdConfig` and must carry this checkout's `policy/policy.json`.
+The Zig engine reads that config as strict JSON (decision D6): a comment or a trailing comma stops
+it while the .NET engine carries on. It then exits 78 at start, with the reason in
+`engine_unavailable`, or, while running, keeps its previous `reviewedJobs`. `bridge_health` warns
+when the describe engine's approved jobs are not the job engine's or it could not re-read them,
+and `ediabas_describe` and `ediabas_list_ecus` then start with a `WARNING` line: the review states
+they show may not be what a run applies. Keep `ediabasdConfig` strict JSON.
 
 A frame-gate refusal latches until the owner runs `ediabasd unlatch` in a terminal, with
 `XDG_STATE_HOME` and `HOME` as the server's child has them (they choose the state directory;

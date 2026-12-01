@@ -626,7 +626,8 @@ header up to `0xA0` and every later byte XOR `0xF7`. At `0x88` the offset of the
 plain int32 count, then 0x44-byte entries: the name in 0x40 bytes, the code's offset); at
 `0x90` the info section (a plain int32 length, then Windows-1252 text, one `KEY:value` a line:
 the file's own lines, then `JOBNAME:`, `JOBCOMMENT:`, `ARG:`/`ARGTYPE:`/`ARGCOMMENT:`,
-`RESULT:`/`RESULTTYPE:`/`RESULTCOMMENT:`); at `0x84` the table index (an int32 count, XORed,
+`RESULT:`/`RESULTTYPE:`/`RESULTCOMMENT:`; a negative offset there means the file has no info
+section, and its jobs have no descriptions); at `0x84` the table index (an int32 count, XORed,
 then 0x50-byte entries: name, cell offset, unused, columns, rows; the cells are NUL-terminated
 strings, column names first). Empty comment lines are dropped, as the agent drops empty values
 of `_JOBCOMMENTS`. Checked on 2026-11-29 against seven of the E61's files, a group file among
@@ -831,11 +832,16 @@ no cable. It differs from the .NET engine in these ways:
 - D6: `config.json` must be strict JSON; comments and trailing commas are refused with a message
   that says so.
 - D7: in audit lines every character outside printable ASCII becomes `_`.
-- `describe` of a file that is not an SGBD file answers `sgbd_unreadable` (reason as
-  `describeFile` gives it), where the .NET engine answers `ediabas_error` (EdiabasLib's error 90).
-  Both refuse; the Zig answer is the one both engines' `describeFile` give. It is the one
-  difference in `describe`'s answers the M3 comparison found ([m3-results.md](native/m3-results.md),
-  section 4); accepted 2026-12-01.
+- Its audit lines give `zig-stdio` or `zig-cli` as the remote address, so that the log both
+  engines append to tells them apart.
+- `describe` of a file the Ecu folder's listing shows but that cannot be read or cannot be
+  parsed as an SGBD file answers `sgbd_unreadable` (reason as `describeFile` gives it), where the
+  .NET engine answers `ediabas_error` (EdiabasLib's error 90 for a file that is not an SGBD). Both refuse; the Zig
+  answer is the one both engines' `describeFile` give. The not-an-SGBD case is the one difference
+  in `describe`'s answers the M3 comparison found ([m3-results.md](native/m3-results.md),
+  section 4); accepted 2026-12-01. An Ecu folder that cannot be listed is `ecu_not_found` from
+  `describe` and `sgbd_unreadable` ("the file could not be read") from `describeFile`, as from
+  the .NET engine.
 
 **What differs from the VM.**
 - **Describe never touches the cable.** `_` jobs (`_JOBS`, `_JOBCOMMENTS`, `_ARGUMENTS`,
@@ -898,7 +904,8 @@ approval added or removed applies without a restart; nothing else is taken from 
 The whole file must still be valid: if it is not (an `ecuPath` that does not exist, say), the
 previous list stays in force, with a warning on stderr, until the file validates. The audit log is
 `$XDG_STATE_HOME/bimmer-bridge/audit.log` (default `~/.local/state/…`), in the format below,
-with `stdio` or `cli` as the remote address and the method as the request. The state directory
+with `stdio` or `cli` as the remote address (`zig-stdio` or `zig-cli` from the Zig engine)
+and the method as the request. The state directory
 is created 0700 and `audit.log`, `variants.json` and `latch.json` 0600. A state directory or
 `audit.log` from an older build keeps its mode; the other two are replaced whole at each write.
 
