@@ -90,6 +90,8 @@ export interface NativeClientOptions {
   env?: Record<string, string> | undefined;
   /** For tests. */
   spawn?: SpawnFn | undefined;
+  /** What engine_unavailable tells the user to check; default the job engine's settings (ediabasdPath). */
+  unavailableHint?: string | undefined;
   /** How long one request may take before the child is killed; default 75 s, as the VM client's. */
   requestTimeoutMs?: number | undefined;
   /** How long a request may wait for the ones before it before it is ediabas_busy; default 120 s, as the VM client's. */
@@ -210,7 +212,7 @@ export class NativeClient implements EdiabasBackend {
         this.opts.log(`ediabasd ${what} failed: ${why}${child.stderr ? `; stderr: ${child.stderr.slice(-300)}` : ""}`);
         this.drop(child);
         if (runsJob) throw engineRequestLost();
-        throw engineUnavailable(this.opts.binary, why);
+        throw engineUnavailable(this.opts.binary, why, this.opts.unavailableHint);
       }
       if (!outcome.ok) {
         const err = outcome.error;
@@ -237,7 +239,7 @@ export class NativeClient implements EdiabasBackend {
     try {
       proc = this.spawnFn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: childEnv(this.opts.env) });
     } catch (e) {
-      return Promise.reject(engineUnavailable(binary, e instanceof Error ? e.message : String(e)));
+      return Promise.reject(engineUnavailable(binary, e instanceof Error ? e.message : String(e), this.opts.unavailableHint));
     }
 
     let markGone!: (why: string) => void;
@@ -277,7 +279,7 @@ export class NativeClient implements EdiabasBackend {
       proc.once("error", (e) => {
         markGone(`ediabasd failed: ${e.message}`);
         if (this.child === child) this.child = null;
-        reject(engineUnavailable(binary, e.message));
+        reject(engineUnavailable(binary, e.message, this.opts.unavailableHint));
       });
     });
   }

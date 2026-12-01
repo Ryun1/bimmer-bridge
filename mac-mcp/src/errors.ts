@@ -138,12 +138,22 @@ export function engineRequestLost(): BridgeError {
   return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
 }
 
-/** The native engine could not be started, or failed a request that cannot reach the car. */
-export function engineUnavailable(binary: string, detail?: string): BridgeError {
+/** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
+export const ENGINE_UNAVAILABLE_HINT = "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built;";
+
+/** The same, for the describe engine (describeEnginePath, the Zig ediabasd). */
+export const DESCRIBE_ENGINE_UNAVAILABLE_HINT =
+  "Check describeEnginePath in config.local.json (or EDIABASD_DESCRIBE_PATH) and that the Zig ediabasd is built (cd ediabasd && zig build), or remove the key;";
+
+/**
+ * The native engine could not be started, or failed a request that cannot reach the car. `hint`
+ * says which settings to check; it ends in ";" and is followed by "run bridge_health".
+ */
+export function engineUnavailable(binary: string, detail?: string, hint: string = ENGINE_UNAVAILABLE_HINT): BridgeError {
   return new BridgeError(
     "engine_unavailable",
     `The native engine (ediabasd at ${cleanText(binary, 200)}) is not available${detail ? `: ${cleanText(detail, 300)}` : ""}. ` +
-      "Nothing reached the car. Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built; " +
+      `Nothing reached the car. ${hint} ` +
       "run bridge_health. Do not retry in a loop.",
   );
 }
@@ -161,7 +171,10 @@ export function engineError(code: string | undefined, message: string | undefine
   const safeCode = (code ? cleanText(code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") : "") || "engine_error";
   const known = describeEngineError(safeCode, message, details) ?? describeAgentError(safeCode, message, details, run);
   if (known) {
-    const e = new BridgeError(safeCode, known.replace(/\bThe agent said\b/, "The engine said").replace(/\bThe agent refused\b/, "The engine refused"));
+    const e = new BridgeError(safeCode, known
+        .replace(/\bThe agent said\b/, "The engine said")
+        .replace(/\bThe agent refused\b/, "The engine refused")
+        .replace(/\bThe agent could not read\b/, "The engine could not read"));
     const rule = detailString(details, "rule");
     if (rule) e.rule = cleanText(rule, 80);
     return e;

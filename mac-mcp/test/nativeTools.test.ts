@@ -11,12 +11,12 @@ import { describe, expect, it } from "vitest";
 import type { JobResult, JobsResponse } from "../src/agentClient.js";
 import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { BridgeError, engineError } from "../src/errors.js";
+import { BridgeError, describeAgentError, engineError } from "../src/errors.js";
 import { loadConfig } from "../src/config.js";
 import type { KeepAwake } from "../src/keepAwake.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
-import { NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
+import { DESCRIBE_ENGINE_TIMEOUT_MS, NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
 import { jobResult, phase2Health } from "./stubAgent.js";
 
 const policy = PolicyGuard.load();
@@ -374,6 +374,27 @@ describe("native preflight", () => {
     expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toMatch(/^\[gate_mismatch\]/);
   });
 
+  it("a describe engine that cannot be asked is logged once per distinct failure, and the job tools go on", async () => {
+    const logged: string[] = [];
+    const failures = ["gone A", "gone A", "gone B", "gone B"];
+    let n = 0;
+    const backend = new StubBackend();
+    const { call } = await connect({
+      ediabas: backend,
+      log: (m) => logged.push(m),
+      nativeHealth: async () => nativeHealth(),
+      describeHealth: async () => {
+        throw new BridgeError("engine_unavailable", failures[n++]!);
+      },
+    });
+    for (let i = 0; i < failures.length; i++) expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+    expect(backend.jobs).toHaveLength(4);
+    expect(logged).toEqual([
+      "describe engine not available; the job tools go on without it: gone A",
+      "describe engine not available; the job tools go on without it: gone B",
+    ]);
+  });
+
   it("a describe engine with the Mac's policy lets every tool through", async () => {
     const backend = new StubBackend();
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), describeHealth: async () => zigHealth() });
@@ -490,6 +511,20 @@ describe("what the model is told on native", () => {
     expect(line.endsWith(`… ${VARIANT_END}`)).toBe(true);
     expect(r.text).toContain("NVE_65");
     expect(backend.batches.flat().map((i) => i.ecu)).toEqual(expect.arrayContaining(["NVE_65", "D_MOTOR"]));
+  });
+
+  it("sgbd_unreadable on native says the engine could not read the file; the VM's text is unchanged", async () => {
+    const backend = new StubBackend();
+    backend.describeJobs = async () => {
+      throw engineError("sgbd_unreadable", "not an SGBD", { ecu: "NVE_65", reason: "not an EDIABAS object file" });
+    };
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    expect((await call("ediabas_describe", { ecu: "NVE_65" })).text).toBe(
+      "[sgbd_unreadable] The engine could not read NVE_65's SGBD file (not an EDIABAS object file). Nothing was sent. Tell the user; do not retry.",
+    );
+    expect(describeAgentError("sgbd_unreadable", "x", { ecu: "NVE_65", reason: "not an EDIABAS object file" })).toBe(
+      "The agent could not read NVE_65's SGBD file (not an EDIABAS object file). Nothing was sent. Tell the user; do not retry.",
+    );
   });
 
   it("telegram_check_unavailable on native says to rebuild ediabasd", async () => {
@@ -615,7 +650,7 @@ describe("createAppServer", () => {
     env: Record<string, string>,
     local: Record<string, unknown>,
     script: unknown[],
-    extra: { keepAwake?: KeepAwake; describeScript?: unknown[] } = {},
+    extra: { keepAwake?: KeepAwake; describeScript?: unknown[]; describeEngineTimeoutMs?: number } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), "native-app-"));
     const logPath = join(dir, "log.jsonl");
@@ -740,11 +775,48 @@ describe("createAppServer", () => {
           const r = await a.call(tool, args);
           expect(r.isError, tool).toBe(true);
           expect(r.text, tool).toMatch(/^\[engine_unavailable\] The native engine \(ediabasd at \/zig\/ediabasd\) is not available/);
+          expect(r.text, tool).toContain(
+            "Nothing reached the car. Check describeEnginePath in config.local.json (or EDIABASD_DESCRIBE_PATH) and that the Zig ediabasd is built (cd ediabasd && zig build), " +
+              "or remove the key; run bridge_health. Do not retry in a loop.",
+          );
+          expect(r.text, tool).not.toMatch(/dotnetRoot|EDIABASD_PATH/);
         }
         const j = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
         expect(j.isError).toBeFalsy();
         expect(a.methods(a.log())).toEqual(["health", "health", "health", "job"]);
         expect(a.methods(a.describeLog())).toEqual(["health", "health", "health"]);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("the job engine's unavailable text is unchanged", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd", describeEnginePath: ZIG }, [{ exit: 1 }], { describeScript: [] });
+      try {
+        expect((await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toMatch(
+          /^\[engine_unavailable\] The native engine \(ediabasd at \/opt\/eb\/ediabasd\) is not available: ediabasd exited with code 1\. Nothing reached the car\. Check ediabasdPath and dotnetRoot in config\.local\.json \(or EDIABASD_PATH\), and that ediabasd is built; run bridge_health\. Do not retry in a loop\./,
+        );
+      } finally {
+        a.close();
+      }
+    });
+
+    it("a describe engine that never answers holds a job tool no longer than its own request timeout, 10 s by default", async () => {
+      expect(DESCRIBE_ENGINE_TIMEOUT_MS).toBe(10_000);
+      const health = { answer: { ok: true, result: nativeHealth() } };
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }], {
+        describeScript: [{ hang: true }],
+        describeEngineTimeoutMs: 300,
+      });
+      try {
+        const started = performance.now();
+        const j = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+        const waited = performance.now() - started;
+        expect(j.isError).toBeFalsy();
+        expect(a.methods(a.log())).toEqual(["health", "job"]);
+        expect(a.methods(a.describeLog())).toEqual(["health"]);
+        expect(waited).toBeGreaterThanOrEqual(290);
+        expect(waited).toBeLessThan(3_000);
       } finally {
         a.close();
       }

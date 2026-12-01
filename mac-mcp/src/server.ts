@@ -7,7 +7,7 @@ import type { EdiabasBackend } from "./backend.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
-import { BridgeError, configError, describePolicyMismatch, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
+import { BridgeError, DESCRIBE_ENGINE_UNAVAILABLE_HINT, configError, describePolicyMismatch, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { HistoryStore } from "./historyStore.js";
 import { type DescribeEngineStatus, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
@@ -190,6 +190,8 @@ export function buildServer(parts: ServerParts): McpServer {
   };
   const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
   const watch = new ApprovalWatch(native ? "in ediabasd's config on this Mac" : undefined);
+  /** The describe engine's last failure the job tools went on without, so each is logged once. */
+  let describeFailure: string | null = null;
 
   const noticeOf = (h: Health): string | null => {
     const a = h.approvals;
@@ -220,9 +222,13 @@ export function buildServer(parts: ServerParts): McpServer {
         let d: NativeHealth | undefined;
         try {
           d = await parts.describeHealth();
+          describeFailure = null;
         } catch (e) {
           // The job tools never reach the describe engine, so they go on without it.
           if (describes) throw e;
+          const why = toBridgeError(e).message;
+          if (why !== describeFailure) parts.log(parts.redact(`describe engine not available; the job tools go on without it: ${why}`));
+          describeFailure = why;
         }
         // A describe engine whose policy did not load gives verdicts by no file: a mismatch.
         if (d && macSha && (!d.policySha256 || d.policySha256.toLowerCase() !== macSha)) {
@@ -692,6 +698,12 @@ async function describeEngineStatus(describeHealth: () => Promise<NativeHealth>)
   }
 }
 
+/**
+ * How long the describe engine may take over one request. It only reads files, and every job tool
+ * reads its health first, so one that has stopped answering must not hold a job for long.
+ */
+export const DESCRIBE_ENGINE_TIMEOUT_MS = 10_000;
+
 export interface AppDeps extends DiscoverySources {
   log: (message: string) => void;
   fetch?: typeof fetch;
@@ -706,6 +718,8 @@ export interface AppDeps extends DiscoverySources {
   now?: () => number;
   /** For tests: how the native backend starts ediabasd. */
   spawnEdiabasd?: SpawnFn;
+  /** For tests: the describe engine's request timeout; default DESCRIBE_ENGINE_TIMEOUT_MS. */
+  describeEngineTimeoutMs?: number;
   /** Keeps the Mac awake during a car session; default none. */
   keepAwake?: KeepAwake;
 }
@@ -746,7 +760,14 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     // Opt-in: ecus and describe go to a second engine (the Zig ediabasd), with the same config so
     // both read one reviewedJobs, and without DOTNET_ROOT, which it does not need.
     const describeEngine = config.describeEnginePath
-      ? new NativeClient({ binary: config.describeEnginePath, configPath: config.ediabasdConfig, spawn: deps.spawnEdiabasd, log })
+      ? new NativeClient({
+          binary: config.describeEnginePath,
+          configPath: config.ediabasdConfig,
+          spawn: deps.spawnEdiabasd,
+          requestTimeoutMs: deps.describeEngineTimeoutMs ?? DESCRIBE_ENGINE_TIMEOUT_MS,
+          unavailableHint: DESCRIBE_ENGINE_UNAVAILABLE_HINT,
+          log,
+        })
       : undefined;
     if (describeEngine) log(`describe engine: ${config.describeEnginePath} (ediabas_list_ecus and ediabas_describe)`);
     // The same binary and config as the child, or unlatch would clear another state directory's latch.
