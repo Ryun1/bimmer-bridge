@@ -29,12 +29,37 @@ pub fn status(code: []const u8) u16 {
     return 500;
 }
 
-/// D7: `s` with every byte outside 0x20 to 0x7E made `_`, one `_` per byte, so a request cannot
-/// forge or split a line, nor make it read differently from what it holds. No length limit.
+/// AuditLine.Neutralise, for a name quoted in a message: control characters, U+2028, U+2029 and
+/// format characters become `_`, everything else is kept, so the text is the reference's. .NET
+/// tests UTF-16 units, so only format characters below U+10000 count. No length limit. Not D7:
+/// that is the audit line's own (appendField).
 pub fn neutralise(arena: Allocator, s: []const u8) Allocator.Error![]u8 {
-    const out = try arena.alloc(u8, s.len);
-    for (s, out) |b, *o| o.* = if (isPrintable(b)) b else '_';
-    return out;
+    var out: std.ArrayList(u8) = .empty;
+    // std.json gives names as valid UTF-8; were one not, each byte outside printable ASCII
+    // would become `_`.
+    const view = std.unicode.Utf8View.init(s) catch {
+        for (s) |b| try out.append(arena, if (isPrintable(b)) b else '_');
+        return out.items;
+    };
+    var it = view.iterator();
+    while (it.nextCodepointSlice()) |slice| {
+        const cp = std.unicode.utf8Decode(slice) catch '_';
+        if (isUnsafe(cp)) try out.append(arena, '_') else try out.appendSlice(arena, slice);
+    }
+    return out.items;
+}
+
+/// AuditLine.Unsafe: a character that could forge a line, or make it read differently from what
+/// it holds.
+fn isUnsafe(cp: u21) bool {
+    return switch (cp) {
+        // Control (Cc), and the line and paragraph separators.
+        0x00...0x1F, 0x7F...0x9F, 0x2028, 0x2029 => true,
+        // Format (Cf) in the Basic Multilingual Plane.
+        0x00AD, 0x0600...0x0605, 0x061C, 0x06DD, 0x070F, 0x0890, 0x0891, 0x08E2, 0x180E => true,
+        0x200B...0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x206F, 0xFEFF, 0xFFF9...0xFFFB => true,
+        else => false,
+    };
 }
 
 fn isPrintable(b: u8) bool {
@@ -154,10 +179,22 @@ test "D7: every byte outside printable ASCII becomes _" {
     const line = try formatLine(a, 0, "zig-stdio", "job", 200, null, 1, "A\tB\nC", "\xC3\x84", "\x7F~ ");
     defer a.free(line);
     try testing.expectEqualStrings("1970-01-01T00:00:00.000Z\tzig-stdio\tjob\tjob\t200\t-\t1\tA_B_C\t__\t_~ \t-\t-", line);
+}
 
-    const n = try neutralise(a, "a\r\nb\x00\xE2\x80\xAEc");
-    defer a.free(n);
-    try testing.expectEqualStrings("a__b____c", n);
+test "neutralise is AuditLine.Neutralise: control and format characters become _, the rest is kept" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // AuditLineTests.Neutralise_ForLogText's cases.
+    try testing.expectEqualStrings("GET /x_y", try neutralise(a, "GET /x\u{202E}y"));
+    try testing.expectEqualStrings("GET /x_y_", try neutralise(a, "GET /x\u{200B}y\n"));
+    try testing.expectEqualStrings("GET /x_y_", try neutralise(a, "GET /x\u{2028}y\u{2029}"));
+    try testing.expectEqualStrings("GET /plain", try neutralise(a, "GET /plain"));
+    // One `_` per character, not per byte; printable text outside ASCII stays, astral included.
+    try testing.expectEqualStrings("a__b__c", try neutralise(a, "a\r\nb\x00\u{202E}c"));
+    try testing.expectEqualStrings("caf\u{E9} \u{1F697}_", try neutralise(a, "caf\u{E9} \u{1F697}\x7F"));
+    // Not UTF-8: each byte outside printable ASCII.
+    try testing.expectEqualStrings("a__~", try neutralise(a, "a\xC3\xFF~"));
 }
 
 test "a field is cut at 512 characters with ..." {

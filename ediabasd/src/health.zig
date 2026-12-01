@@ -166,8 +166,8 @@ fn ownRuleVersion(arena: Allocator, json: []const u8) ?i64 {
     return if (n == .integer) n.integer else null;
 }
 
-/// LatchInfo's fields, in its order.
-fn latchValue(arena: Allocator, l: latch.Info) !Value {
+/// LatchInfo's fields, in its order: `latch` in health, and what `unlatch` prints.
+pub fn latchValue(arena: Allocator, l: latch.Info) !Value {
     return object(arena, &.{
         .{ "at", str(l.at) },
         .{ "ecu", optStr(l.ecu) },
@@ -191,11 +191,6 @@ fn approvalsValue(arena: Allocator, approvals: *const screen.ApprovalList) !Valu
         .{ "entries", .{ .array = entries } },
         .{ "hash", str(try arena.dupe(u8, &hash)) },
     });
-}
-
-/// The JSON value of a latch, for `unlatch` to print.
-pub fn latchJson(arena: Allocator, l: latch.Info) !Value {
-    return latchValue(arena, l);
 }
 
 const Field = struct { []const u8, Value };

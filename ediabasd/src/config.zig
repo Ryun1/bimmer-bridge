@@ -4,6 +4,7 @@
 //! with a message that says so.
 
 const std = @import("std");
+const neutralise = @import("audit.zig").neutralise;
 const Allocator = std.mem.Allocator;
 const Scanner = std.json.Scanner;
 
@@ -376,35 +377,6 @@ const KeyReader = struct {
         return error.WrongType;
     }
 };
-
-/// AuditLine.Neutralise: control characters, U+2028, U+2029 and format characters become `_`.
-/// .NET tests UTF-16 units, so only format characters below U+10000 count.
-fn neutralise(arena: Allocator, name: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    // std.json gives keys as valid UTF-8; were one not, each byte outside printable ASCII
-    // would become `_`.
-    const view = std.unicode.Utf8View.init(name) catch {
-        for (name) |b| try out.append(arena, if (b >= 0x20 and b <= 0x7E) b else '_');
-        return out.items;
-    };
-    var it = view.iterator();
-    while (it.nextCodepointSlice()) |slice| {
-        const cp = std.unicode.utf8Decode(slice) catch '_';
-        if (isUnsafe(cp)) try out.append(arena, '_') else try out.appendSlice(arena, slice);
-    }
-    return out.items;
-}
-
-fn isUnsafe(cp: u21) bool {
-    return switch (cp) {
-        // Control (Cc), and the line and paragraph separators.
-        0x00...0x1F, 0x7F...0x9F, 0x2028, 0x2029 => true,
-        // Format (Cf) in the Basic Multilingual Plane.
-        0x00AD, 0x0600...0x0605, 0x061C, 0x06DD, 0x070F, 0x0890, 0x0891, 0x08E2, 0x180E => true,
-        0x200B...0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x206F, 0xFEFF, 0xFFF9...0xFFFB => true,
-        else => false,
-    };
-}
 
 /// .NET string.IsNullOrWhiteSpace on valid UTF-8 (char.IsWhiteSpace over the whole of Unicode).
 fn isBlank(text: []const u8) bool {

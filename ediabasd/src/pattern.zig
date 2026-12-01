@@ -8,8 +8,8 @@
 //!
 //! Everything else is `error.Unsupported` (the caller then fails closed): a missing anchor,
 //! escapes, `.`, `|`, groups, negated or empty classes, non-ASCII bytes, a quantifier with
-//! nothing before it or after another quantifier, an empty pattern. Matching compares bytes,
-//! so a byte >= 0x80 never matches.
+//! nothing before it or after another quantifier. No items at all (`^$`) is a pattern: it
+//! matches the empty string only. Matching compares bytes, so a byte >= 0x80 never matches.
 //!
 //! Each item is expanded into positions (`x{2,4}` is two required and two optional `x`),
 //! and matching simulates the set of live positions once per input byte: time is
@@ -279,6 +279,8 @@ test "quantifiers" {
     try testing.expect(try check("^A{2,}$", "AAAAA"));
     try testing.expect(!try check("^A{2,}$", "A"));
     try testing.expect(try check("^A{0}$", ""));
+    try testing.expect(try check("^$", ""));
+    try testing.expect(!try check("^$", "A"));
     try testing.expect(try check("^A*B$", "B"));
     try testing.expect(try check("^A*B$", "AAB"));
     try testing.expect(try check("^A?B$", "AB"));

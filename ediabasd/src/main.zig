@@ -177,7 +177,7 @@ fn unlatch(io: std.Io, arena: Allocator, path: []const u8, out: *std.Io.Writer, 
         try out.flush();
         return exit_ok;
     };
-    try printIndented(out, try ediabasd.health.latchJson(arena, info));
+    try printIndented(out, try ediabasd.health.latchValue(arena, info));
     _ = latch.clear(io, path) catch |e| {
         try err.print("ediabasd: cannot remove {s}: {s}\n", .{ path, @errorName(e) });
         try err.flush();

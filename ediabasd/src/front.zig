@@ -85,8 +85,10 @@ pub const Front = struct {
     }
 
     /// Re-reads reviewedJobs, dispatches, appends the audit line. Everything the answer holds
-    /// is allocated in `arena`. A failure inside is answered `internal_error`, as the
-    /// reference's catch does; only running out of memory is returned.
+    /// is allocated in `arena`. A failure inside is said on stderr and answered
+    /// `internal_error`, as the reference's catch does, and the server carries on; today the
+    /// only one there can be is running out of memory. An error is returned only when the
+    /// audit line itself cannot be allocated.
     pub fn handle(self: *Front, arena: Allocator, method: ?[]const u8, params: ?Value) Allocator.Error!Response {
         const start = std.Io.Timestamp.now(self.io, .awake);
         var a: describe.Audit = .{};
@@ -506,6 +508,9 @@ test "params are checked as the reference checks them, with its texts" {
     try expectBad("method", "unknown method \"frob\"; use ecus, describe, describeFile, job, jobs or health.", try f.call("frob", null));
     try expectBad("method", "unknown method \"\"; use ecus, describe, describeFile, job, jobs or health.", try f.call(null, null));
     try expectBad("method", "unknown method \"a_b\"; use ecus, describe, describeFile, job, jobs or health.", try f.call("a\nb", null));
+    // A name is quoted as the reference quotes it: printable text outside ASCII is kept.
+    try expectBad("method", "unknown method \"caf\u{E9}\"; use ecus, describe, describeFile, job, jobs or health.", try f.call("caf\u{E9}", null));
+    try expectBad("caf\u{E9}", "unknown parameter \"caf\u{E9}\".", try f.call("health", "{\"caf\\u00e9\": 1}"));
     try expectBad("params", "params must be an object.", try f.call("ecus", "[]"));
     try expectBad("params", "params must be an object.", try f.call("health", "\"x\""));
     try expectBad("verbose", "unknown parameter \"verbose\".", try f.call("health", "{\"verbose\": true}"));
