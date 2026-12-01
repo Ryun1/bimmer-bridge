@@ -14,7 +14,8 @@
  *     --zig ediabasd/zig-out/bin/ediabasd --config CONFIG.json --out FILE.jsonl \
  *     [--only NAME]… [--limit N] [--jobs N] [--tables N] [--dotnet-root DIR] [--timeout SECONDS]
  *
- * Per file `ecus` lists (both engines must list the same first): the `describeFile` list and
+ * Per name `ecus` lists (both engines must list the same first; a .prg and a .grp of one name are
+ * compared once, as the .prg the engines read; a truncated listing is warned of): the `describeFile` list and
  * the `describe` list, each compared whole; for N jobs spread over the file (`--jobs`, names from
  * the `describeFile` list) `describe` and `describeFile` of that job; for N tables (`--tables`)
  * `describeFile` of that table. `durationMs` is not compared. One JSON line per ECU goes to
@@ -27,7 +28,7 @@
 import { existsSync, appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compareAnswers, Engine, pathClass, spread, type Answer, type ReadOnlyMethod } from "./engine-diff-lib.ts";
+import { compareAnswers, Engine, pathClass, spread, uniqueEcus, type Answer, type ReadOnlyMethod } from "./engine-diff-lib.ts";
 
 interface Args {
   net: string;
@@ -200,7 +201,9 @@ async function main(): Promise<number> {
       return 2;
     }
     const done = new Set(readRows(args.out).map((r) => r.ecu));
-    const listed = ((la.result as { files?: { name: string; type: string }[] }).files ?? []).map((f) => ({ ecu: f.name.toUpperCase(), type: f.type }));
+    const list = la.result as { truncated?: boolean; files?: { name: string; type: string }[] };
+    if (list.truncated) console.error(`warning: ecus lists only the first ${list.files?.length ?? 0} files of the Ecu folder; the rest are not compared`);
+    const listed = uniqueEcus((list.files ?? []).map((f) => ({ ecu: f.name.toUpperCase(), type: f.type })));
     for (const name of args.only) if (!listed.some((f) => f.ecu === name)) console.error(`warning: --only ${name}: no such file in the listing`);
     const files = listed.filter((f) => args.only.length === 0 || args.only.includes(f.ecu));
     let count = 0;

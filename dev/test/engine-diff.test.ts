@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { compareAnswers, diffValues, Engine, pathClass, spread, type Answer, type ReadOnlyMethod } from "../engine-diff-lib.ts";
+import { compareAnswers, diffValues, Engine, pathClass, spread, uniqueEcus, type Answer, type ReadOnlyMethod } from "../engine-diff-lib.ts";
 
 const DEV = new URL("..", import.meta.url).pathname;
 
@@ -52,6 +52,14 @@ describe("spread", () => {
 
   it("0 gives none", () => {
     expect(spread([1, 2, 3], 0)).toEqual([]);
+  });
+});
+
+describe("uniqueEcus", () => {
+  it("a .prg and a .grp of one name are one ECU, the .prg, whichever comes first", () => {
+    const [grp, prg, other] = [{ ecu: "X", type: "grp" }, { ecu: "X", type: "prg" }, { ecu: "Y", type: "grp" }];
+    expect(uniqueEcus([grp, prg, other])).toEqual([prg, other]);
+    expect(uniqueEcus([prg, grp, other])).toEqual([prg, other]);
   });
 });
 
@@ -217,6 +225,15 @@ describe("engine-diff.ts against two fake engines", () => {
     const [row] = rows(out);
     expect(row).toMatchObject({ ecu: "SYN", same: false });
     expect((row as unknown as { compared: { describe: { different: number } } }).compared.describe.different).toBe(1);
+  });
+
+  it("warns when the listing is truncated, and compares what it lists", () => {
+    const [net, zig] = [fake("net", { FAKE_ENGINE_TRUNCATED: "1" }), fake("zig", { FAKE_ENGINE_TRUNCATED: "1" })];
+    const out = join(dir, "out.jsonl");
+    const r = run(net, zig, out);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain("warning: ecus lists only the first 2 files of the Ecu folder; the rest are not compared");
+    expect(rows(out).map((x) => x.ecu)).toEqual(["SYN", "SYNG"]);
   });
 
   it("warns about an --only name the listing does not have", () => {

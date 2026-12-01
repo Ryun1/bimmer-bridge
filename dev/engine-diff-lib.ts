@@ -51,6 +51,16 @@ export function spread<T>(items: readonly T[], n: number): T[] {
   return Array.from({ length: n }, (_, i) => items[Math.round((i * (items.length - 1)) / (n - 1))] as T);
 }
 
+/**
+ * One entry per name, in the order given: a .prg and a .grp of one name are one ECU to the
+ * engines, which read the .prg, so that is the entry kept.
+ */
+export function uniqueEcus<T extends { ecu: string; type: string }>(files: readonly T[]): T[] {
+  const byName = new Map<string, T>();
+  for (const f of files) if (f.type === "prg" || !byName.has(f.ecu)) byName.set(f.ecu, f);
+  return [...byName.values()];
+}
+
 /** One engine's answer to one request, as its JSON line gave it (without the id). */
 export type Answer = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string; details: unknown } };
 

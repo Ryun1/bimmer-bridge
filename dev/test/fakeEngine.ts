@@ -9,6 +9,7 @@
  * FAKE_ENGINE_HANG: a method this engine never answers.
  * FAKE_ENGINE_EXIT: a method on which this engine exits (code 3) without answering.
  * FAKE_ENGINE_EXIT_AT_START: when set, the engine exits (code 78) before reading anything.
+ * FAKE_ENGINE_TRUNCATED: when set, `ecus` says its listing is truncated.
  * Every value here is synthetic.
  */
 import { appendFileSync } from "node:fs";
@@ -31,7 +32,7 @@ const fail = (code: string, message: string, details: unknown = null): Answer =>
 function answer(method: string, p: Record<string, unknown>): Answer {
   const ecu = String(p.ecu ?? "").toUpperCase();
   if (method === "ecus") {
-    return { ok: true, result: { ecuPath: "/synthetic", count: 2, truncated: false, files: [{ name: "syn", type: "prg" }, { name: "syng", type: "grp" }] } };
+    return { ok: true, result: { ecuPath: "/synthetic", count: 2, truncated: process.env.FAKE_ENGINE_TRUNCATED !== undefined, files: [{ name: "syn", type: "prg" }, { name: "syng", type: "grp" }] } };
   }
   if (method !== "describe" && method !== "describeFile") return fail("bad_request", `unknown method ${method}`);
   if (ecu === "SYNG") {
