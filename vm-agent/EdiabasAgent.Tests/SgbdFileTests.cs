@@ -9,6 +9,7 @@ public sealed class SgbdBuilder
     private readonly List<(string Name, byte[]? Code, string? Of)> _jobs = [];
     private readonly List<(string Name, string[][] Cells)> _tables = [];
     private readonly StringBuilder _info = new();
+    private bool _noInfo;
 
     public SgbdBuilder Info(string text)
     {
@@ -34,6 +35,13 @@ public sealed class SgbdBuilder
     public SgbdBuilder Alias(string name, string of)
     {
         _jobs.Add((name, null, of));
+        return this;
+    }
+
+    /// <summary>No info section: the header's info offset is -1, as in upstream's test files.</summary>
+    public SgbdBuilder NoInfo()
+    {
+        _noInfo = true;
         return this;
     }
 
@@ -96,10 +104,14 @@ public sealed class SgbdBuilder
             XorInt(_tables[i].Cells.Length - 1);
         }
 
-        var infoAt = Here();
-        var info = Encoding.Latin1.GetBytes(_info.ToString());
-        PlainInt(info.Length);
-        Xor(info);
+        var infoAt = -1;
+        if (!_noInfo)
+        {
+            infoAt = Here();
+            var info = Encoding.Latin1.GetBytes(_info.ToString());
+            PlainInt(info.Length);
+            Xor(info);
+        }
 
         var header = new byte[SgbdFile.PlainHeader];
         Encoding.ASCII.GetBytes(SgbdFile.Magic).CopyTo(header, 0);
@@ -248,6 +260,50 @@ public class SgbdFileTests
         BitConverter.GetBytes(1_000_000 ^ unchecked((int)0xF7F7F7F7)).CopyTo(bytes, at);
         var f = SgbdFile.Parse(bytes);
         Assert.Throws<SgbdFormatException>(() => f.Table("T"));
+    }
+
+    [Fact]
+    public void ANegativeInfoOffset_IsAFileWithNoInfoSection()
+    {
+        var f = SgbdFile.Parse(new SgbdBuilder()
+            .Info("ECU:X\n")
+            .Job("A", "JOBCOMMENT:a\nARG:N\n")
+            .BareJob("B")
+            .Table("T", ["C"], ["v"])
+            .NoInfo()
+            .Build());
+
+        Assert.Empty(f.Info);
+        Assert.Equal(["A", "B"], f.Jobs.Select(j => j.Name));
+        Assert.All(f.Jobs, j =>
+        {
+            Assert.Empty(j.Comment);
+            Assert.Empty(j.Arguments);
+            Assert.Empty(j.Results);
+        });
+        Assert.Equal(["v"], f.Table("T")!.Rows[0]);
+    }
+
+    [Theory]
+    [InlineData(0x40)]
+    [InlineData(0x7F)]
+    public void AnInfoOffsetInsideTheHeader_IsStillRefused(int offset)
+    {
+        var bytes = (byte[])Sample.Clone();
+        BitConverter.GetBytes(offset).CopyTo(bytes, 0x90);
+        var e = Assert.Throws<SgbdFormatException>(() => SgbdFile.Parse(bytes));
+        Assert.Equal($"the info section offset {offset} is outside the file", e.Message);
+    }
+
+    [Fact]
+    public void ATableWithNoColumnsAndHugelyManyRows_IsRefused()
+    {
+        var bytes = new SgbdBuilder().Job("INFO").Table("T", ["A"], ["x"]).Build();
+        var e = BitConverter.ToInt32(bytes, 0x84) + 4 + 0x40;
+        BitConverter.GetBytes(0 ^ unchecked((int)0xF7F7F7F7)).CopyTo(bytes, e + 8);
+        BitConverter.GetBytes(0x7FFFFFFF ^ unchecked((int)0xF7F7F7F7)).CopyTo(bytes, e + 12);
+        var ex = Assert.Throws<SgbdFormatException>(() => SgbdFile.Parse(bytes));
+        Assert.Equal("table index entry 0 is not a table", ex.Message);
     }
 
     /// <summary>
