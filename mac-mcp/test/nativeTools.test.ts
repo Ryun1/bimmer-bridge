@@ -390,7 +390,7 @@ describe("what the model is told on native", () => {
   const REFUSED =
     "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
     'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
-    "Do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows.";
+    "Do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself.";
 
   it("frame_refused says the bridge has stopped and that earlier jobs may have run", async () => {
     const details = { what: "send", reason: "service", concept: "6", frame: "83 57 F1 2E 01 02 2D", latched: false };

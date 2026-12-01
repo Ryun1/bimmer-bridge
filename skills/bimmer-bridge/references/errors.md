@@ -43,8 +43,8 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[frame_refused]`**: the cable layer refused a telegram that could write. It is a refusal,
   and it ends the session: the bridge is latched from then on, and every job is refused until the
   owner runs `ediabasd unlatch` in a terminal (`bridge_health` shows the latch and the exact
-  command). Earlier jobs in the same request may already have run. Say so and stop; do not look
-  for another job, ECU or tool. In `ediabas_vehicle_status` it shows against one voltage source
+  command). Never run that command yourself. Earlier jobs in the same request may already have
+  run. Say so and stop; do not look for another job, ECU or tool. In `ediabas_vehicle_status` it shows against one voltage source
   only; the other readings are good.
 - **`[frame_refused]` when the bridge was already latched** (the message starts "The bridge
   stopped using the cable"): an earlier refusal latched it, and this call was refused for that.

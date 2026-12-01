@@ -178,7 +178,7 @@ function describeEngineError(code: string, message: string | undefined, details:
       return (
         "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
         'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
-        "Do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows."
+        "Do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself."
       );
     case "variant_changed":
       return `${engineSaid(message, "The group's variant changed since it was screened, so the job was not run.")} This is not a refusal: run the same call once more.`;
