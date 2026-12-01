@@ -1,6 +1,31 @@
 {
-  "_comment": "Copy to config.local.json (git-ignored) and keep only the keys you need. Environment variables (EDIABAS_VM_NAME, EDIABAS_VM_MAC, EDIABAS_AGENT_PORT) win over this file. vmName is the VM's name in UTM (default Windows); its MAC is read from UTM's config for that VM. Add \"vmMac\": \"aa:bb:cc:dd:ee:ff\" only if that lookup fails. voltageSources: extra voltage readings for ediabas_vehicle_status, as {\"ecu\": ..., \"job\": ...} entries (at most 16), e.g. {\"ecu\": \"NVE_65\", \"job\": \"STATUS_BORDNETZSPANNUNG\"} on an E60/E61 with night vision; none by default. Keys starting with _ are comments.",
+  "_comment": "Copy to config.local.json (git-ignored) and keep only the keys you need. Environment variables (EDIABAS_VM_NAME, EDIABAS_VM_MAC, EDIABAS_AGENT_PORT) win over this file. vmName is the VM's name in UTM (default Windows); its MAC is read from UTM's config for that VM. Add \"vmMac\": \"aa:bb:cc:dd:ee:ff\" only if that lookup fails. voltageSources: extra voltage readings for ediabas_vehicle_status, as {\"ecu\": ..., \"job\": ...} entries (at most 16), e.g. {\"ecu\": \"NVE_65\", \"job\": \"STATUS_BORDNETZSPANNUNG\"} on an E60/E61 with night vision; none by default. Keys starting with _ are comments. The keys below are optional. EDIABAS_DATA_DIR sets the data directory (default ~/Library/Application Support/ediabas-bridge).",
   "vmName": "Windows",
   "agentPort": 8765,
-  "voltageSources": []
+  "voltageSources": [],
+  "_odometerOffsets": "odometerOffsets: whole km to add to the odometer an SGBD reports (negative allowed, at most 1000000 either way), keyed by SGBD name, e.g. after a cluster swap.",
+  "odometerOffsets": {
+    "DME_N62": {
+      "km": 7718,
+      "note": "instrument cluster replaced"
+    }
+  },
+  "_battery": "battery: warnBelowVolts (10 to 14) is the resting voltage below which the battery is flagged; ignitionOnAmps (0.1 to 100) is the current at which the car counts as awake.",
+  "battery": {
+    "warnBelowVolts": 12.2,
+    "ignitionOnAmps": 5
+  },
+  "_expectedSilent": "expectedSilent: ECUs that are not meant to answer (at most 20), each with a reason of 1 to 120 characters.",
+  "expectedSilent": [
+    {
+      "ecu": "NVE_65",
+      "reason": "night vision not fitted"
+    }
+  ],
+  "_pinNotes": "pinNotes: a short note (1 to 120 characters, at most 50) shown against an ECU:JOB reading.",
+  "pinNotes": {
+    "KGM_60:STATUS_X": "reads high on this car; known"
+  },
+  "_capturesDir": "capturesDir: where captures are kept, absolute or starting with ~/. Default is the captures folder in the data directory.",
+  "capturesDir": "~/Documents/ediabas-captures"
 }
