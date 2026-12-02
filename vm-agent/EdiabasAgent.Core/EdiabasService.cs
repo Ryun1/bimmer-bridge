@@ -544,8 +544,10 @@ public sealed class EdiabasService
     /// EDIABAS is not loaded, nothing is sent and the cable is not used, so neither the conflict
     /// check nor the telegram check applies. The latch still does: a latched agent answers
     /// nothing on <c>/ediabas/*</c>. Verdicts are those a run would give, every description read.
+    /// With <paramref name="detail"/> each job also carries its arguments and results, as one job's
+    /// answer gives them.
     /// </summary>
-    public Outcome<FileDescribeListResponse> DescribeListFromFile(string? ecu, string? filter, RequestAudit audit, bool code = false)
+    public Outcome<FileDescribeListResponse> DescribeListFromFile(string? ecu, string? filter, RequestAudit audit, bool code = false, bool detail = false)
     {
         var start = _clock.ElapsedMs;
         var opened = OpenSgbd(ecu, "_JOBS", audit);
@@ -568,12 +570,17 @@ public sealed class EdiabasService
                 job.Name,
                 comment,
                 ToJobVerdict(_policy.Evaluate(name.Ecu, job.Name), DescriptionFetch.Read, comment),
-                code ? Convert.ToBase64String(sgbd.JobCode(job.Name)) : null));
+                code ? Convert.ToBase64String(sgbd.JobCode(job.Name)) : null,
+                detail ? ParameterInfo(job.Arguments) : null,
+                detail ? ParameterInfo(job.Results) : null));
         }
 
         return new FileDescribeListResponse(
             name.Ecu, name.Variant, name.File, SourceFile, InfoOf(sgbd), entries.Count, entries, sgbd.TableNames, _clock.ElapsedMs - start);
     }
+
+    private static List<JobParameterInfo> ParameterInfo(IReadOnlyList<SgbdParameter> list) =>
+        list.Select(p => new JobParameterInfo(p.Name, p.Type, NullIfBlank(string.Join("\n", p.Comment)))).ToList();
 
     /// <summary>One job, read from the SGBD file (see <see cref="DescribeListFromFile"/>). The job
     /// name passes the shape rules only; describing a denied job is allowed.</summary>
@@ -602,8 +609,6 @@ public sealed class EdiabasService
         }
 
         var comment = NullIfBlank(string.Join("\n", found.Comment));
-        static List<JobParameterInfo> Info(IReadOnlyList<SgbdParameter> list) =>
-            list.Select(p => new JobParameterInfo(p.Name, p.Type, NullIfBlank(string.Join("\n", p.Comment)))).ToList();
         return new FileDescribeJobResponse(
             name.Ecu,
             name.Variant,
@@ -613,8 +618,8 @@ public sealed class EdiabasService
             comment,
             comment is null ? null : CommentScreen.DescriptionHash(comment),
             ToJobVerdict(verdict, DescriptionFetch.Read, comment),
-            Info(found.Arguments),
-            Info(found.Results),
+            ParameterInfo(found.Arguments),
+            ParameterInfo(found.Results),
             _clock.ElapsedMs - start,
             code ? Convert.ToBase64String(sgbd.JobCode(found.Name)) : null);
     }

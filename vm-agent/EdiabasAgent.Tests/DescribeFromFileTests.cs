@@ -163,6 +163,34 @@ public class DescribeFromFileTests
     }
 
     [Fact]
+    public void Detail_AddsArgumentsAndResultsToEveryListedJob()
+    {
+        var r = Service().DescribeListFromFile("N62_TUE", null, _audit, detail: true).Value!;
+
+        Assert.All(r.Jobs, j => { Assert.NotNull(j.Arguments); Assert.NotNull(j.Results); });
+        var one = r.Jobs.Single(j => j.Name == "FS_LESEN_DETAIL");
+        Assert.Equal(new JobParameterInfo("F_CODE", "int", "gewaehlter Fehlercode"), Assert.Single(one.Arguments!));
+        Assert.Equal(new JobParameterInfo("F_UW_ANZ", "int", "Anzahl der Umweltbedingungen"), Assert.Single(one.Results!));
+        Assert.Empty(r.Jobs.Single(j => j.Name == "STATUS_LEER").Arguments!);
+        var single = Service().DescribeJobFromFile("N62_TUE", "FS_LESEN_DETAIL", _audit).Value!;
+        Assert.Equal(single.Arguments, one.Arguments);
+        Assert.Equal(single.Results, one.Results);
+    }
+
+    [Fact]
+    public void WithoutDetail_ArgumentsAndResultsAreAbsentFromTheJson()
+    {
+        var r = Service().DescribeListFromFile("N62_TUE", "LEER", _audit).Value!;
+        var plain = ApiJson.Serialize(r.Jobs.Single());
+        Assert.DoesNotContain("arguments", plain);
+        Assert.DoesNotContain("results", plain);
+
+        var detailed = ApiJson.Serialize(Service().DescribeListFromFile("N62_TUE", "LEER", _audit, detail: true).Value!.Jobs.Single());
+        Assert.Contains("\"arguments\":[]", detailed);
+        Assert.Contains("\"results\":[]", detailed);
+    }
+
+    [Fact]
     public void ACorruptJobOffset_IsSgbdUnreadable_WithOrWithoutCode()
     {
         Assert.Equal(ApiErrors.SgbdUnreadable, Service().DescribeListFromFile("BADOFFSET", null, _audit, code: true).Failure!.Error.Code);

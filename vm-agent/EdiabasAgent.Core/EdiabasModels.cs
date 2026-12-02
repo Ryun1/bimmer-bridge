@@ -85,8 +85,15 @@ public sealed record DescribeJobResponse(
 
 /// <summary>A job in <see cref="FileDescribeListResponse"/>: as <see cref="DescribeJobEntry"/>, plus
 /// <c>Code</c>, the base64 of the job's code bytes when the request had <c>code=true</c>, else
-/// <c>null</c>.</summary>
-public sealed record FileDescribeJobEntry(string Name, string? Comment, JobVerdict Verdict, string? Code);
+/// <c>null</c>. <c>Arguments</c> and <c>Results</c> are the job's parameters when the request had
+/// <c>detail=true</c>; otherwise they are left out of the JSON.</summary>
+public sealed record FileDescribeJobEntry(
+    string Name,
+    string? Comment,
+    JobVerdict Verdict,
+    string? Code,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<JobParameterInfo>? Arguments = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<JobParameterInfo>? Results = null);
 
 /// <summary><c>/ediabas/describe-file</c> without <c>job</c> or <c>table</c>: the job list read
 /// from the SGBD file itself. Verdicts as <see cref="DescribeListResponse"/> gives them, with
