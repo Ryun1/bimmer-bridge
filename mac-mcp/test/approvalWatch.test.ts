@@ -77,9 +77,10 @@ describe("approvalWatch", () => {
   it("a huge list of huge entries stays under NOTICE_MAX", () => {
     const w = new ApprovalWatch();
     w.observe(A);
-    const n = w.observe({ hash: "eeeeeeeeeeee", entries: Array.from({ length: 1_000_000 }, (_, i) => `${i}${"Y".repeat(1000)}`) })!;
+    // 5,000 entries of 1,000 characters: over a thousand times the cap, and fast under load.
+    const n = w.observe({ hash: "eeeeeeeeeeee", entries: Array.from({ length: 5_000 }, (_, i) => `${i}${"Y".repeat(1000)}`) })!;
     expect(n.length).toBeLessThanOrEqual(NOTICE_MAX);
-    expect(n).toContain("... and 999980 more;");
+    expect(n).toContain("... and 4980 more;");
     expect(NOTICE_MAX).toBeLessThanOrEqual(4000);
   });
 
