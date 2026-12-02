@@ -37,19 +37,26 @@ export interface SilentEcu {
 }
 
 /**
- * The line for a listed module that gave no answer (IFH-0009), or null: any other error, or an
- * unlisted module, prints as usual. `err.details` may be absent (a thrown job error keeps only
- * its message), so the EDIABAS number is also read from "EDIABAS reported error N".
+ * True when `err` is EDIABAS's "no answer from the module" (IFH-0009). `err.details` may be
+ * absent (a thrown job error keeps only its message), so the EDIABAS number is also read from
+ * "EDIABAS reported error N".
  */
-export function silentText(ecu: string, err: AgentErrorInfo | null | undefined, silent: readonly SilentEcu[]): string | null {
-  if (!err || err.code !== "ediabas_error") return null;
-  const entry = silent.find((s) => s.ecu.toUpperCase() === ecu.toUpperCase());
-  if (!entry) return null;
+export function isNoAnswerError(err: AgentErrorInfo | null | undefined): boolean {
+  if (!err || err.code !== "ediabas_error") return false;
   const d = (err.details ?? {}) as { errorCode?: unknown; errorText?: unknown; resultsUnread?: unknown };
-  if (d.resultsUnread === true) return null;
+  if (d.resultsUnread === true) return false;
   const n = typeof d.errorCode === "number" ? d.errorCode : Number(/\bEDIABAS reported error (\d+)/.exec(err.message)?.[1] ?? NaN);
   const text = typeof d.errorText === "string" ? d.errorText : err.message;
-  if (ediabasErrorId(Number.isFinite(n) ? n : null, text) !== "IFH-0009") return null;
+  return ediabasErrorId(Number.isFinite(n) ? n : null, text) === "IFH-0009";
+}
+
+/**
+ * The line for a listed module that gave no answer (IFH-0009), or null: any other error, or an
+ * unlisted module, prints as usual.
+ */
+export function silentText(ecu: string, err: AgentErrorInfo | null | undefined, silent: readonly SilentEcu[]): string | null {
+  const entry = silent.find((s) => s.ecu.toUpperCase() === ecu.toUpperCase());
+  if (!entry || !isNoAnswerError(err)) return null;
   return `not answering, as expected: ${cleanText(entry.reason, 200)} (expectedSilent in config.local.json)`;
 }
 
