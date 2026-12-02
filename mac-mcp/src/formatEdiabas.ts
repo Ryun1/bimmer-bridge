@@ -6,6 +6,7 @@ import type { ViewContext } from "./historyStore.js";
 import { cleanName, fieldLines, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
 import { formatBatteryResult, isBatteryResult } from "./formatBattery.js";
 import { formatHistoryResult, isHistoryResult } from "./formatHistory.js";
+import { formatRingBufferResult, isRingBufferResult } from "./formatRingBuffer.js";
 import { sendsText } from "./formatSends.js";
 import { faultStatus, STATUS_NOTE } from "./faultStatus.js";
 import type { Verdict } from "./policy.js";
@@ -307,6 +308,7 @@ export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
   if (r.job.toUpperCase() === "FS_LESEN_FUNKTIONAL" && r.sets.some((s) => "F_ANZ" in s)) return formatFunctionalFaults(r);
   if (isBatteryResult(r)) return formatBatteryResult(r, ctx);
   if (isHistoryResult(r)) return formatHistoryResult(r, ctx);
+  if (isRingBufferResult(r)) return formatRingBufferResult(r, ctx);
   const out = [jobHeader(r)];
   if (r.systemResults && Object.keys(r.systemResults).length) out.push(`System results: ${fieldsInline(r.systemResults)}`);
   r.sets.forEach((set, i) => {

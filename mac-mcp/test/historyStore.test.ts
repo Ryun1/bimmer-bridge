@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BatchItem, JobResult } from "../src/agentClient.js";
 import { runJobBatch } from "../src/faults.js";
 import * as formatEdiabas from "../src/formatEdiabas.js";
-import { HistoryStore, historyKey } from "../src/historyStore.js";
+import { comparesWithLastRead, HistoryStore, historyKey, isHistoryJobName } from "../src/historyStore.js";
 import { PolicyGuard } from "../src/policy.js";
 
 let dir: string;
@@ -285,5 +285,38 @@ describe("runJobBatch with the history store", () => {
     expect(out.text).toContain("1 of 1 ran.");
     expect(out.text).toContain("ROW=2");
     expect(log).toHaveBeenCalled();
+  });
+});
+
+describe("the CAS ring buffer: compared with the last stored read, even from the same car session", () => {
+  const policy = PolicyGuard.load();
+  const RING_KEY = "CAS:STATUS_ZVFH_RINGBUFFER";
+  const ring = (hex: string, p: number) => result("CAS", "STATUS_ZVFH_RINGBUFFER", [{ BUFFER_POINTER: p, ZVFH_RINGBUFFER: hex, JOB_STATUS: "OKAY" }]);
+  const deps = (r: JobResult, store: HistoryStore) => ({
+    client: { runJobs: async () => ({ items: [{ ok: true, result: r, error: null }] }) },
+    policy,
+    history: { store, sessionStart: () => DAY },
+  });
+  const req = { ecu: "CAS", job: "STATUS_ZVFH_RINGBUFFER" };
+
+  it("keys, is not refused by the watch, and says 'no earlier read' on the first read", async () => {
+    expect(historyKey(ring("00".repeat(64), 0), "CAS")).toBe(RING_KEY);
+    expect(comparesWithLastRead(RING_KEY)).toBe(true);
+    expect(comparesWithLastRead(KEY)).toBe(false);
+    expect(isHistoryJobName("status_zvfh_ringbuffer")).toBe(false);
+    expect(isHistoryJobName("STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3")).toBe(true);
+    const store = new HistoryStore(path, () => DAY + 1000);
+    const out = await runJobBatch(deps(ring("00".repeat(64), 0), store), [req]);
+    expect(out.text).toContain("Not compared with an earlier read: no earlier read stored");
+  });
+
+  it("a second read in the same car session is compared with the first", async () => {
+    let t = DAY + 1000;
+    const store = new HistoryStore(path, () => t);
+    await runJobBatch(deps(ring("00".repeat(64), 0), store), [req]);
+    t += 60_000;
+    const out = await runJobBatch(deps(ring("2301" + "00".repeat(62), 1), store), [req]);
+    expect(out.baselines[0]?.sets[0]).toMatchObject({ BUFFER_POINTER: 0 });
+    expect(out.text).toContain("1 slot changed (0); the pointer moved 1 slot (0x00 → 0x01)");
   });
 });

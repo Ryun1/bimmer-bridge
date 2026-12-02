@@ -2,7 +2,7 @@ import { lowVoltageWarning } from "./batteryGuard.js";
 import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
-import { historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
+import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
 import { measuredOffsetLine, type OdometerOffsets } from "./mileage.js";
 import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 
@@ -68,10 +68,10 @@ export function historyView(
     else if (!r.sets.length) ctx.notCompared = NOT_COMPARED_EMPTY;
     else {
       // Looked up before recording: the comparison point is from an earlier session either way.
-      if (!raw) previous = history.store.baseline(key, session);
+      if (!raw) previous = comparesWithLastRead(key) ? history.store.latest(key) : history.store.baseline(key, session);
       const stored = history.store.record(key, session, r.sets);
       if (previous) ctx.previous = previous;
-      else ctx.notCompared = stored ? NOT_COMPARED_FIRST : NOT_COMPARED_UNSTORED;
+      else ctx.notCompared = !stored ? NOT_COMPARED_UNSTORED : comparesWithLastRead(key) ? NOT_COMPARED_NONE : NOT_COMPARED_FIRST;
     }
   }
   if (raw) return { text: formatJobRaw(r) };
