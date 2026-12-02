@@ -94,6 +94,7 @@ describe("tool list", () => {
       [
         "ediabas_describe",
         "ediabas_fault_text",
+        "ediabas_find_jobs",
         "ediabas_job",
         "ediabas_jobs",
         "ediabas_list_ecus",
@@ -412,6 +413,14 @@ describe("ediabas_describe", () => {
   it("ediabas_fault_text refuses a denied ECU before sending anything", async () => {
     const { call } = await connect();
     const r = await call("ediabas_fault_text", { lookups: [{ ecu: "KGM_60", codes: ["944E"] }, { ecu: "bad name!", codes: ["944E"] }] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_not_allowed\]/);
+    expect(toolRequests()).toHaveLength(0);
+  });
+
+  it("ediabas_find_jobs refuses a denied ECU before sending", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_find_jobs", { ecus: ["KGM_60", "bad name!"], terms: ["FBD"] });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^\[job_not_allowed\]/);
     expect(toolRequests()).toHaveLength(0);

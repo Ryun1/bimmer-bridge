@@ -10,6 +10,7 @@ import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
 import { BridgeError, errorText, policyMismatch, toBridgeError } from "./errors.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
+import { findJobs } from "./findJobs.js";
 import { HistoryStore } from "./historyStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
@@ -133,6 +134,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_jobs: "Use results on the items, or ask for fewer items.",
   ediabas_read_faults: "Ask for fewer ECUs, or without details.",
   ediabas_fault_text: "Ask for fewer ECUs or fewer codes.",
+  ediabas_find_jobs: "Ask for fewer ECUs or add a term.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
@@ -461,6 +463,31 @@ export function buildServer(parts: ServerParts): McpServer {
         return lookupFaultTexts({ client, policy }, a.lookups);
       },
       { ecu: a.lookups.map((l) => l.ecu).join(","), job: "(fault text)" }),
+  );
+
+  server.registerTool(
+    "ediabas_find_jobs",
+    {
+      title: "Find jobs by keyword in SGBD files",
+      description:
+        "Searches the job names, descriptions, arguments and results of several SGBD files for keywords, ranked by how many of your terms a job matches. " +
+        "The agent reads the .prg files: no cable, no car and nothing sent. " +
+        "Terms are matched as case-insensitive substrings in the SGBD's own words, mostly German (e.g. SCHLUESSEL, FBD, FUNK, ANTENNE, OEL, NIVEAU, DEJUST, PUMPE): give several. " +
+        "Each job shows whether the policy allows it; `allowedOnly` hides refused jobs. Read-only.",
+      inputSchema: {
+        ecus: z.array(Name).min(1).max(10).describe("SGBD names, e.g. from ediabas_list_ecus."),
+        terms: z.array(z.string().min(2).max(40)).min(1).max(8).describe("Keywords, ideally German, e.g. SCHLUESSEL, FBD."),
+        allowedOnly: z.boolean().optional().describe("Hide jobs the policy refuses (jobs needing review stay, marked)."),
+      },
+      annotations: { title: "Find jobs by keyword in SGBD files", ...READ_ONLY },
+    },
+    async (a) =>
+      run("ediabas_find_jobs", async (ctx) => {
+        for (const e of a.ecus) policy.checkShape(e);
+        ctx.notice = (await preflight()).notice;
+        return findJobs({ client, policy }, a.ecus, a.terms, a.allowedOnly ?? false);
+      },
+      { ecu: a.ecus.join(","), job: "(find jobs)" }),
   );
 
   server.registerTool(

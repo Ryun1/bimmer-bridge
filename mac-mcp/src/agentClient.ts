@@ -207,7 +207,17 @@ const CodeField = z.string().nullable().optional();
 
 export const DescribeFileListSchema = DescribeListSchema.extend({
   ...FileSource,
-  jobs: z.array(z.object({ name: z.string(), comment: z.string().nullable().optional(), verdict: VerdictSchema, code: CodeField })),
+  // `arguments` and `results` come with `detail=true` (agent 0.12.0+).
+  jobs: z.array(
+    z.object({
+      name: z.string(),
+      comment: z.string().nullable().optional(),
+      verdict: VerdictSchema,
+      code: CodeField,
+      arguments: z.array(ParamSchema).optional(),
+      results: z.array(ParamSchema).optional(),
+    }),
+  ),
   info: z.record(z.string(), z.string()),
   tables: z.array(z.string()),
 });
@@ -493,8 +503,9 @@ export class AgentClient {
   }
 
   /** The SGBD file read by the agent itself: EDIABAS is not loaded and nothing is sent. */
-  describeFileJobs(q: { ecu: string; filter?: string | undefined }): Promise<DescribeFileList> {
-    return this.json({ method: "GET", path: "/ediabas/describe-file", query: { ...q, code: "true" }, ediabas: true }, DescribeFileListSchema);
+  describeFileJobs(q: { ecu: string; filter?: string | undefined; detail?: boolean | undefined }): Promise<DescribeFileList> {
+    const { detail, ...rest } = q;
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: { ...rest, ...(detail ? { detail: "true" } : {}), code: "true" }, ediabas: true }, DescribeFileListSchema);
   }
 
   describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {
