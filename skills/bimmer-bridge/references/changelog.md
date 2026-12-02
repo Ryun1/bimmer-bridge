@@ -4,7 +4,13 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
-- **Unreleased** (Mac server only; the agent and policy are unchanged). Fault tables give each
+- **0.13.0** (Mac server only; the agent and policy are unchanged). New tools `ediabas_sweep`
+  (`FS_LESEN` of every expected module, one at a time, in calls of about 35 s, stopping on a low
+  battery, at 10 min of car session or after a latch; a final stop needs `restart: true`),
+  `ediabas_fault_history` (a code's timeline across car sessions and a hand-kept seed) and
+  `ediabas_module_check` (expected modules, from `expectedModules` and `fa.trc`, against the ones
+  that answered); the last two send nothing to the car. New config key `expectedModules` and
+  `battery.sweepStopBelowVolts`. Fault tables give each
   fault's state from the module's own `F_VORHANDEN`/`F_READY`/`F_WARNUNG` texts (present now or
   stored, test conditions met, warning lamp), and `ediabas_changes` shows a present/stored change;
   the whole-car view no longer guesses from the status byte. `CAS` `STATUS_ZVFH_RINGBUFFER` prints

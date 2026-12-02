@@ -78,16 +78,25 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.12.0, job policy version 6, telegram rule version 2, sixteen MCP tools. The first session
+Version 0.13.0, job policy version 6, telegram rule version 2, nineteen MCP tools. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
-### Unreleased (Mac server only)
+### What changed in 0.13.0 (Mac server only)
 
-Wake and fault-state reads, for the next session at the car. **Update the Mac server only**
+Whole-car sweep, fault history and expected-module check, plus the wake and fault-state reads
+below. **Update the Mac server only**
 (`dev/update-mac.sh`, then quit Claude Desktop and reopen); the agent, the policy and the
 telegram rule are unchanged.
 
+- **New tools:** `ediabas_sweep` (`FS_LESEN` of each expected module, one at a time, never
+  `FS_LESEN_FUNKTIONAL`; stops at its time budget, at 10 min of car session, on a low battery or
+  after a latch, and is called again to continue; a final stop needs `restart: true`),
+  `ediabas_fault_history` (one timeline per fault code from the hand-kept seed and every car
+  session) and `ediabas_module_check` (the modules the car should have, from `expectedModules`
+  and `fa.trc`, against the ones that answered). The last two send nothing to the car.
+- **Config:** `expectedModules` and `battery.sweepStopBelowVolts` in `config.local.json`
+  ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-0130)).
 - **Fault state from the module's own fields:** each fault says present now or stored (or still
   debouncing), whether its test conditions were met, and the warning lamp, read from the module's
   `F_VORHANDEN`/`F_READY`/`F_WARNUNG` texts (the numbers differ between modules, so they are not

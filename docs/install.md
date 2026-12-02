@@ -326,7 +326,7 @@ prints what Claude Desktop must run. It never edits a config. Then quit Claude D
 and reopen it: `vm_health` shows the Mac server's version and warns, naming the older side, when
 it differs from the agent's or when a stale server process is still running.
 
-### Optional keys in `config.local.json` (0.12.0)
+### Optional keys in `config.local.json` (0.12.0, 0.13.0)
 
 All are optional; a mistyped value gives a start-up warning naming the key and is ignored, and
 every other key still loads. Restart Claude after editing. `config.local.example.json` shows each.
@@ -337,6 +337,8 @@ every other key still loads. Restart Claude after editing. `config.local.example
 | `battery` | `warnBelowVolts` (10 to 14): reads that carry the battery voltage start with a WARNING below it; `ignitionOnAmps` (0.1 to 100): the assumed current draw with the ignition on, used only for the Ah estimate on the car-session line |
 | `expectedSilent` | up to 20 `{ "ecu", "reason" }`: an `IFH-0009` from a listed module prints as expected, with the reason |
 | `pinNotes` | `{ "ECU:JOB": "note" }` (note 1 to 120 characters, at most 50): shown beside that pinned job in `vm_health` |
+| `expectedModules` | (0.13.0) `{ "always": [SGBD names], "byOption": { "<3-character option code>": [names] }, "note"?: "…" }`: the modules the car should have, for `ediabas_sweep` and `ediabas_module_check`; `byOption` entries count when the option is in `fa.trc`. At most 80 names and 100 option codes; the owner fills it, the bridge never guesses a mapping |
+| `battery.sweepStopBelowVolts` | (0.13.0, inside `battery`) 10 to 14: `ediabas_sweep` stops below this `N62_TUE` `STAT_UBATT_IBS_WERT`; the sweep refuses to run without it |
 | `capturesDir` | where `ediabas_session_report` saves (absolute or `~/…`); default `<data dir>/captures` |
 
 `EDIABAS_DATA_DIR` sets the data directory (snapshots, sessions, captures); a server using

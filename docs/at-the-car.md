@@ -168,6 +168,9 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
     verdicts); if so, their verdicts and result names are known. They still have to be described again in this session wherever a scenario
     records a describe (`nve-faults` needs `ediabas_describe` of `NVE_65`): running the eval
     prompts above does that by itself.
+- [ ] For a whole-car sweep: load the car in NCS Expert first so `C:\NCSEXPER\WORK\fa.trc` is
+      current (`ediabas_module_check` prints when it was written), and have `expectedModules` and
+      `battery.sweepStopBelowVolts` set in `config.local.json`.
 - [ ] Agree the plan: which ECUs and jobs, in how many calls, and a rough time. The first
       EDIABAS call after a pause takes 10–15 s longer while the agent loads EDIABAS again
       (desk, 2026-11-21); with the idle time at 90 s that should happen once, not after every
@@ -208,6 +211,12 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
       car (aim to finish within 10 min)." It counts from the first read, not from the
       ignition. At about 8 minutes Claude wraps up; at 10 it stops and asks before any further
       read. Stop even if reads are left; continue another day.
+- [ ] After the clear-down, to read every module: `ediabas_vehicle_status` (the sweep starts only in
+      a car session), then `ediabas_sweep`, and again until it says it is done. It stops at its
+      time budget, at 10 min of car session or on a low battery (call again, or ignition off); a
+      final stop (a latch, `cable_in_use`, a timeout) needs `restart: true` after the cause is
+      dealt with, and Claude does not retry it. When done it prints the module check. At the desk
+      afterwards, `ediabas_fault_history` and `ediabas_module_check` send nothing to the car.
 - [ ] Battery guard: with `battery.warnBelowVolts` set in `config.local.json`, a read that
       carries the battery voltage starts with a WARNING when it is below that. Treat it as a
       reason to put the charger on or stop, not as a diagnosis.

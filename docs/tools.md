@@ -21,9 +21,12 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
 | `ediabas_jobs` | `jobs` (1–20 of `{ecu, job, args?, results?}`), `raw?`, `timeoutSeconds?` (1–60, for each job) | `POST /ediabas/jobs` | header "N of M ran.", then one block per job in request order; a failed job as `ECU JOB: [code] …` |
 | `ediabas_watch` | `ecu`, `job`, `args?`, `results?`, `intervalSeconds?` (1–10, default 2), `durationSeconds?` (1–45, default 30) | `POST /ediabas/job`, once per run | the first read whole, then only the fields that changed, `+mm:ss FIELD old → new` (`set N` before the field when there are several result sets; `(none)` for a field that appears or goes), unchanged reads collapsed into `(N reads without change)`, then `Ran N times in S s.`. Runs start at 0, interval, 2·interval … (run start to run start, one at a time) while under the duration, at most 45 runs and 45 s. The first error ends it with `Stopped at +mm:ss: [code] …` after the lines it had; an error on the first run is the tool's error. A read whose job status is not `OKAY` (the first read included) is shown, then ends it with `Stopped at +mm:ss: job status <status>`; nothing more is sent. Each run sends `timeoutSeconds: 10`. Refuses (`invalid_arguments`, nothing sent) the stored-history jobs by name on any ECU (the `KGM_60` history blocks, `STATUS_SYSTEMCHECK_PM_INFO_1/2`; the `CAS` ring buffer logs as it happens and may be watched) and `TMODE`/`UTILITY`. Policy checked and `/health` read once; every run extends the car session; only the last read is saved to the session snapshot; a low battery in any read prints the warning once at the top |
 | `ediabas_read_faults` | `ecus` (1–20 names), `includeInfoMemory?`, `details?` | `POST /ediabas/jobs` | one fault table per ECU; with `details`, each fault's `FS_LESEN_DETAIL` under it, and with `includeInfoMemory` each info code's `IS_LESEN_DETAIL` |
+| `ediabas_sweep` | `details?`, `includeInfoMemory?`, `restart?`, `budgetSeconds?` (10–40, default 35) | `POST /ediabas/job`, one request per read | `FS_LESEN` of each module in the expected list (`expectedModules` in `config.local.json` with the option codes of NCS Expert's `fa.trc`), one module at a time, never the whole-car job. One line per module (`CAS: 2 faults (A0B4 present, A0C1 stored)`, `CDC_E65: no faults`, `MPM_60: silent (no answer)`, or its `[code]`), then `Swept N of M (K left). Stopped: …` or `Done`, the battery readings and the car-session line; when every module is done, the module check. Call it again to continue; the stop rules are under "Rules the server enforces". Full fault tables are in `ediabas_session_report`. Starts only in a car session and refuses (nothing sent) without `battery.sweepStopBelowVolts`, `expectedModules` or a data folder |
+| `ediabas_fault_history` | `ecu?`, `code?` (hex, `0x` optional), `includeInfoMemory?`; at least one of `ecu` and `code` | — (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the session snapshots) | One timeline per fault code, oldest first: `date time | source | state | frequency | dash miles | note`. A row is hand-kept (the seed file) or a bridge car session; a session where the module's `FS_LESEN` read OKAY and the code was not in it says `not in memory at this read` (and, after a row in memory, `gone since <date>; cleared or self-healed — the read does not say which`); a session where the module was not read is no row, only the count `not read in N sessions`. With only `ecu`, one block for every code that module ever had. A module counts by the variant that answered (a read through `D_MOTOR` counts for `N62_TUE`). A bad seed file is named in the first line and not used. Nothing sent to the car or the VM |
+| `ediabas_module_check` | `session?` (a session start as `ediabas_changes` takes it; default the current sweep, else the newest session) | `GET /logs/read` (`fa.trc`) | The expected modules against the ones that answered: `fa.trc` line (written time, chassis, type, option codes and how many are mapped), `Expected and answering`, `Expected but silent` (silent in the sweep only; the snapshots hold no failures), `Expected, not read in this session`, `Answering but not expected`, `expectedSilent`, `Option codes with no byOption entry`; an empty section is left out. The default for a sweep counts every car session the sweep read in. No `fa.trc`: says to load the car in NCS Expert and checks the `always` modules only. Nothing sent to the car |
 
 ## Rules the server enforces
-- **Policy first.** `ediabas_job`, `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults`, `ediabas_vehicle_status`
+- **Policy first.** `ediabas_job`, `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults`, `ediabas_sweep`, `ediabas_vehicle_status`
   (every reading) and `ediabas_describe` (its `ecu`, and `job` for shape only) are checked against `policy/policy.json` on the Mac
   before any request leaves it. A refusal never reaches the VM. If the policy file is missing or
   invalid (including unknown or duplicate keys, which the agent also refuses), every `ediabas_*`
@@ -45,6 +48,35 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
   `FS_LESEN_LANG` suggest it, but that is inferred). The mileage says "module odometer, 8 km
   steps" for `N62_TUE` and `KGM_60`. A fault text that is the SGBD's default "unbekannter
   Fehlerort" prints `(no text in <SGBD>.prg)` after it: the file has no row for that code.
+- **The sweep** (`ediabas_sweep`) sends `FS_LESEN` per module with `timeoutSeconds: 10`, one request
+  at a time, never `FS_LESEN_FUNKTIONAL`. Every job is policy-checked first; a refused module is
+  marked `error` with the refusal and skipped, and the others go on (unlike `ediabas_read_faults`).
+  It needs a car session already running (a read from the car in the last 5 minutes, normally
+  `ediabas_vehicle_status`), `battery.sweepStopBelowVolts`, a non-empty `expectedModules` and a
+  data folder, or it refuses and sends nothing. The state is `<data dir>/sweep.json`, written after
+  every module. A call resumes a sweep that is not final, started under 12 h ago and has the same
+  module list; a changed list is refused (`invalid_arguments`, with what changed) until
+  `restart: true`; a final or older sweep starts a new one. Modules that were silent in the
+  last sweep go last; `expectedSilent` modules are not sent.
+  The battery voltage (`N62_TUE STATUS_IBS_MESSWERTE`, `STAT_UBATT_IBS_WERT`) is read before the
+  first module and after every 6 modules sent. Stops, checked before every request (each counted
+  at its 10 s worst case): the call's `budgetSeconds` is used (call again); the car session is at
+  10 min (ignition off; resume another day or after charging); the voltage is below
+  `battery.sweepStopBelowVolts`, or a later gate read fails; a "not sent" error
+  (`vm_not_running`, `agent_not_answering`, `unauthorized`, `ediabas_busy`, `policy_mismatch`,
+  `policy_unavailable`, `agent_outdated`) pauses it without marking the module. These stops are
+  not final: call again. A **final** stop needs `restart: true` once the cause is dealt with:
+  `telegram_not_allowed`, `telegram_check_unavailable`, `ediabas_unavailable`, `cable_in_use`,
+  `ediabas_request_lost`, `job_timeout`, including on the first voltage read (any other failure of
+  that read refuses the call and sends nothing more). After a stop nothing more is sent. `IFH-0009` marks the module
+  `silent` and goes on; any other module error marks it `error` and goes on. With `details`
+  and `includeInfoMemory` it also sends `IS_LESEN` right after `FS_LESEN` and then the detail jobs
+  (`FS_LESEN_DETAIL` for fault codes, `IS_LESEN_DETAIL` for info codes); one cap of 20 details
+  (fault details first) is shared by a module's fault and info details, and the rest are listed as
+  not detailed. Every read is saved to the session snapshot and extends the car session.
+- **`ediabas_fault_history` and `ediabas_module_check`** send nothing to the car. The module
+  check reads `fa.trc` (`C:\NCSEXPER\WORK\fa.trc`, a default log root) through the agent's
+  `/logs/read`; the file's written time is printed with every use.
 - Timeouts: 15 s; 75 s for `ediabas_*` calls.
 - EDIABAS calls (every `ediabas_*` tool) are sent to the agent one at a time, in the order they
   were made. The 75 s timeout starts when a call is sent, not while it waits. A call that waits

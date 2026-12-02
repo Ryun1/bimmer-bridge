@@ -1,6 +1,24 @@
-# What changed in 0.3.0 to 0.11.0
+# What changed in 0.3.0 to 0.12.0
 
 > Historical record: the release notes of earlier versions, moved from the README. For the current state, see the [README's Status](../../README.md#status).
+
+## What changed in 0.12.0
+
+Open-faults tooling, from the 2026-12-01 read. **Deploy the Mac server and the agent together**
+(`ediabas_find_jobs` needs agent 0.12.0 for argument and result search): `dev/update-mac.sh` on the
+Mac, then quit Claude Desktop and reopen; the Update line in the VM
+([install.md "Updating"](../install.md#updating)). The policy and the telegram rule are unchanged.
+
+- **New tools:** `ediabas_fault_text` (fault and info texts from the SGBD files), `ediabas_find_jobs`
+  (keyword search over job names, arguments and results), `ediabas_changes` (this car session
+  against the one before), `ediabas_session_report` (a session as markdown, saved on request) and
+  `ediabas_watch` (one allowed status job every 1 to 10 s for at most 45 s, changes only).
+- **Config keys** in `config.local.json`: `odometerOffsets`, `battery`, `expectedSilent`,
+  `pinNotes`, `capturesDir`; `EDIABAS_DATA_DIR` moves the data directory.
+- **Mileage** prints the dash scale first with the module's own scale beside it. **Battery guard:**
+  a WARNING on reads below `battery.warnBelowVolts`.
+- **`vm_health`:** version warnings name the older side; pin notes; a notice of approvals added
+  or removed. `update.ps1` lists the pins it kept.
 
 ## What changed in 0.11.0
 

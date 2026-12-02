@@ -42,9 +42,12 @@ is a decision, not an obstacle. Report it.
 | `ediabas_find_jobs` | keyword search over the job names, descriptions, arguments and results of 1–10 SGBDs, from the files: no car, nothing sent. The SGBD's words are mostly German, so search in German (see below); it shows the policy verdict of each hit |
 | `ediabas_changes` | this car session against the one before it (at least 6 h earlier; sessions less than 6 h apart are one read and are merged): new, gone and still faults, new wake-ups and sleep cycles, battery and mileage. Reads the Mac's own snapshots; nothing is sent |
 | `ediabas_session_report` | a car session as markdown; `save: true` writes it to the captures folder. Nothing is sent |
+| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (never `FS_LESEN_FUNKTIONAL`), in calls of about 35 s; call `ediabas_vehicle_status` first, then repeat until it says it is done. It stops at its time budget, at 10 min of car session or on a low battery (call again, or ignition off), and prints the module check when done |
+| `ediabas_fault_history` | one fault code's (or one module's) timeline across the stored car sessions and the hand-kept seed: in memory with frequency and dash miles, or not in memory at that read; a session where the module was not read is no row. Nothing is sent to the car |
+| `ediabas_module_check` | the owner's expected modules against the ones that answered, with `fa.trc`'s option codes: missing, silent, answering but not expected. Nothing is sent to the car |
 | `ediabas_watch` | one allowed status job every 1–10 s for at most 45 s, printing only what changed: for a status while the user presses a key or button |
 
-Names are base names; the prefix differs between Claude Code and the desktop app. All sixteen
+Names are base names; the prefix differs between Claude Code and the desktop app. All nineteen
 are built. If a session offers fewer, Claude is running an old Mac server: ask the user to
 restart Claude. `[agent_outdated]` means the VM agent is older than the Mac server (`vm_health` shows
 both): it needs the Update line; say so and stop. Do not get the result another way.
@@ -129,6 +132,18 @@ refused by name. If it stops on a refusal, a latch (`[telegram_not_allowed]`), a
 job status other than OKAY, do not run it again; report the code or status. It is not a way to
 poll the car for a long time.
 
+**Sweeping the whole car (`ediabas_sweep`).** Use it for "read every module", after the clear-down
+or the recall work. Never use `FS_LESEN_FUNKTIONAL`: the sweep reads each module's own
+`FS_LESEN`. Run `ediabas_vehicle_status` first (the sweep starts only in a car session), then call
+`ediabas_sweep` again while it says "call again"; at a low-battery or 10-minute stop tell the user
+and suggest ignition off and the charger. After a **final** stop (a latch, `cable_in_use`, a
+timeout, `ediabas_request_lost`) do not retry: tell the user the cause, and that `restart: true`
+starts over once it is dealt with. It needs `expectedModules` and `battery.sweepStopBelowVolts`
+in `config.local.json` (the owner's; never guess the list). `ediabas_fault_history` and
+`ediabas_module_check` send nothing to the car: use them at the desk, for "when did this code
+first appear" and "is a module missing". A history row "not in memory" does not say whether the
+code was cleared or healed.
+
 **After each drain read, run `ediabas_changes`.** It compares the read with the previous car
 session and sends nothing, so run it once the reads are done (not during the ignition-on time
 if the clock is near 10 minutes). It states differences, not causes. `ediabas_session_report`
@@ -144,7 +159,7 @@ keep the reads short. A module listed in `expectedSilent` that answers `IFH-0009
 with the reason printed; do not ask for a retry.
 
 **The car-session clock.** Every result of `ediabas_job`, `ediabas_jobs`, `ediabas_watch`,
-`ediabas_read_faults` and `ediabas_vehicle_status` ends with "Car session: … since the first
+`ediabas_read_faults`, `ediabas_sweep` and `ediabas_vehicle_status` ends with "Car session: … since the first
 read from the car (aim to finish within 10 min)." It counts from the first read from a module (not `TMODE` or `UTILITY`), not from the
 ignition, and the clock resets after 5 minutes without such a read. At about 8 minutes, wrap up: finish the call in hand, add no new reads, and report.
 At 10 minutes, stop and ask the user before any further read; offer to continue another time.
