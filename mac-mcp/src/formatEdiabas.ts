@@ -1,3 +1,4 @@
+import { lowVoltageWarning } from "./batteryGuard.js";
 import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
 import { cleanText, describeAgentError, ediabasErrorId, errorText } from "./errors.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
@@ -597,10 +598,11 @@ const CABLE_NOTE =
   "Battery: STAT_UBATT and the cable's KL30 read the same with and without the car (STAT_UBATT=1, KL30 E02E0000), so they show only that the cable is powered. Only a module reading (a voltage source) shows the car's supply voltage.";
 
 /** `r` answers `vehicleBatch(sources)`, one item per item sent. */
-export function formatVehicle(r: Pick<JobsResponse, "items">, sources: { ecu: string; job: string }[], silent: readonly SilentEcu[] = []): string {
+export function formatVehicle(r: Pick<JobsResponse, "items">, sources: { ecu: string; job: string }[], silent: readonly SilentEcu[] = [], warnBelowVolts?: number): string {
   const it = r.items;
   const n = sources.length;
-  const out = ["Vehicle status (result fields as returned):"];
+  const warning = lowVoltageWarning(it.flatMap((x) => (x.ok && x.result ? [x.result] : [])), warnBelowVolts);
+  const out = [...(warning ? [warning] : []), "Vehicle status (result fields as returned):"];
   out.push(`Ignition (UTILITY STATUS_ZUENDUNG): ${readingText(it[0]!)}`);
   out.push(`Cable supply (UTILITY STATUS_UBATT; from the cable, not a battery reading): ${readingText(it[1]!)}`);
   sources.forEach((s, i) => out.push(`Voltage (${cleanName(s.ecu)} ${cleanName(s.job)}): ${readingText(it[2 + i]!, s.ecu, silent)}`));

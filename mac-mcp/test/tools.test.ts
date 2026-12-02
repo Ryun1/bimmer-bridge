@@ -35,6 +35,7 @@ interface Setup {
   voltageSources?: { ecu: string; job: string }[];
   keepAwake?: KeepAwake;
   expectedSilent?: { ecu: string; reason: string }[];
+  battery?: { warnBelowVolts?: number; ignitionOnAmps?: number };
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -43,7 +44,7 @@ async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
   const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [] };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {} };
   const logs: string[] = [];
   const execFile = vi.fn<ExecFileFn>(async (file) => {
     if (file === "/usr/bin/security") return AGENT_TOKEN + "\n";
@@ -1801,5 +1802,35 @@ describe("expectedSilent modules", () => {
     expect(j.text).toContain(`PGS_65_2 STATUS_X: ${line}`);
     const v = await call("ediabas_vehicle_status");
     expect(v.text).toContain(`Voltage (PGS_65_2 STATUS_X): ${line}`);
+  });
+});
+
+describe("battery guard", () => {
+  const low = (r: Parameters<Responder>[0]) => {
+    const base = jobsResponder()(r) as { status: number; body: { items: unknown[] } };
+    const items = (r.body as { items: { ecu: string }[] }).items;
+    const lowItem = { ok: true, result: jobResult("NVE_65", "STATUS_BORDNETZSPANNUNG", [{ STAT_BORDNETZSPANNUNG_WERT: 11.94 }]), error: null };
+    return { status: 200, body: { items: base.body.items.map((x, i) => (items[i]!.ecu === "NVE_65" ? lowItem : x)) } };
+  };
+  const warning = "WARNING: battery 11.94 V (NVE_65 STATUS_BORDNETZSPANNUNG) is below 12.2 V";
+
+  it("ediabas_vehicle_status and ediabas_jobs start with the warning; the session line carries the Ah estimate", async () => {
+    override("POST /ediabas/jobs", low);
+    const { call } = await connect({ voltageSources: NVE_VOLTAGE, battery: { warnBelowVolts: 12.2, ignitionOnAmps: 15 } });
+    const v = await call("ediabas_vehicle_status");
+    expect(v.text.startsWith(warning)).toBe(true);
+    expect(v.text).toMatch(/Ah used at an assumed 15 A with the ignition on \(battery.ignitionOnAmps\)\.$/);
+    const j = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }] });
+    expect(j.text.startsWith(warning)).toBe(true);
+  });
+
+  it("ediabas_job starts with the warning; without battery settings there is none", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "STATUS_BORDNETZSPANNUNG", [{ STAT_BORDNETZSPANNUNG_WERT: 11.94 }]) }));
+    const a = await connect({ battery: { warnBelowVolts: 12.2 } });
+    expect((await a.call("ediabas_job", { ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" })).text.startsWith(warning)).toBe(true);
+    const b = await connect();
+    const r = await b.call("ediabas_job", { ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" });
+    expect(r.text).not.toContain("WARNING: battery");
+    expect(r.text).not.toContain("Ah used");
   });
 });

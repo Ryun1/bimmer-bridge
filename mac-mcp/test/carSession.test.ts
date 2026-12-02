@@ -62,4 +62,15 @@ describe("CarSession.startedAt", () => {
     c.advance(1);
     expect(s.startedAt()).toBeNull();
   });
+
+  it("adds an Ah estimate when an amp figure is given", () => {
+    const c = clock();
+    const s = new CarSession(c.now);
+    s.record("NVE_65");
+    c.advance(3 * 60_000);
+    expect(s.line()).toBe("Car session: 3 min 0 s since the first read from the car (aim to finish within 10 min).");
+    expect(s.line(15)).toBe(
+      "Car session: 3 min 0 s since the first read from the car (aim to finish within 10 min); about 0.8 Ah used at an assumed 15 A with the ignition on (battery.ignitionOnAmps).",
+    );
+  });
 });

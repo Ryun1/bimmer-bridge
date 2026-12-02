@@ -1,3 +1,4 @@
+import { lowVoltageWarning } from "./batteryGuard.js";
 import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
@@ -30,6 +31,8 @@ export interface BatchDeps {
   expectedSilent?: readonly SilentEcu[] | undefined;
   /** Module odometer offsets (config.local.json odometerOffsets); default none. */
   odometerOffsets?: OdometerOffsets | undefined;
+  /** Battery voltage under which a read carries a warning (config.local.json battery.warnBelowVolts); default none. */
+  warnBelowVolts?: number | undefined;
 }
 
 export interface History {
@@ -218,5 +221,6 @@ export async function runJobBatch(
     return `${name}: ${it.ok ? "no result returned" : (silentText(items[i]!.ecu, it.error, deps.expectedSilent ?? []) ?? itemErrorText(it.error))}`;
   });
   const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
-  return { text: [`${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
+  const warning = lowVoltageWarning(batch, deps.warnBelowVolts);
+  return { text: [...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
 }

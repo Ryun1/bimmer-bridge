@@ -1,3 +1,4 @@
+import { lowVoltageWarning } from "./batteryGuard.js";
 import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
@@ -111,6 +112,8 @@ export interface ServerParts {
   expectedSilent?: { ecu: string; reason: string }[] | undefined;
   /** Module odometer offsets, km module minus dash, by upper-case SGBD (config.local.json odometerOffsets); default none. */
   odometerOffsets?: OdometerOffsets | undefined;
+  /** Battery thresholds (config.local.json battery); default none. */
+  battery?: { warnBelowVolts?: number | undefined; ignitionOnAmps?: number | undefined } | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -163,6 +166,7 @@ export function buildServer(parts: ServerParts): McpServer {
   const voltageSources = parts.voltageSources ?? [];
   const expectedSilent = parts.expectedSilent ?? [];
   const odometerOffsets = parts.odometerOffsets ?? {};
+  const warnBelowVolts = parts.battery?.warnBelowVolts;
   const car = new CarSession(parts.now);
   const mac = { version: SERVER_VERSION, startedAt: new Date((parts.now ?? Date.now)()) };
   const onOk = (ecu: string) => {
@@ -213,7 +217,7 @@ export function buildServer(parts: ServerParts): McpServer {
     };
     try {
       const out = await body(ctx);
-      if (CAR_TOOLS.has(tool)) footer = car.line();
+      if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       if (typeof out === "string") {
         result = { content: [{ type: "text", text: fit(out) }] };
       } else {
@@ -229,7 +233,7 @@ export function buildServer(parts: ServerParts): McpServer {
       outcome = err.code;
       rule = err.rule;
       if (err.code === "internal_error") parts.log(parts.redact(`${tool}: ${err.message}`));
-      if (CAR_TOOLS.has(tool)) footer = car.line();
+      if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       result = { isError: true, content: [{ type: "text", text: fit(errorText(err.code, err.message), true) }] };
     }
     try {
@@ -521,7 +525,7 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           // TMODE and UTILITY read the cable; only a voltage source starts the car session.
-          return formatVehicle(await runBatch({ client, policy, onOk, beforeSend, expectedSilent }, items), voltageSources, expectedSilent);
+          return formatVehicle(await runBatch({ client, policy, onOk, beforeSend, expectedSilent }, items), voltageSources, expectedSilent, warnBelowVolts);
         },
         { ecu: items.map((i) => i.ecu).join(","), job: items.map((i) => i.job).join(",") },
       );
@@ -565,7 +569,9 @@ export function buildServer(parts: ServerParts): McpServer {
             throw e;
           }
           onOk(a.ecu);
-          return historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets).text;
+          const warning = lowVoltageWarning([r], warnBelowVolts);
+          const text = historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets).text;
+          return warning ? `${warning}\n\n${text}` : text;
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -604,7 +610,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client, policy, onOk, beforeSend, history, expectedSilent, odometerOffsets }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          return (await runJobBatch({ client, policy, onOk, beforeSend, history, expectedSilent, odometerOffsets, warnBelowVolts }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -686,5 +692,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) });
 }
