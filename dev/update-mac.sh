@@ -14,7 +14,7 @@ case "${1:-}" in
 esac
 
 if [ "$pull" = 1 ]; then
-  if [ -n "$(git -C "$repo" status --porcelain)" ]; then
+  if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
     echo "Refusing to pull: the working tree has uncommitted changes. Commit or stash them, or run with --no-pull." >&2
     exit 1
   fi
