@@ -1349,9 +1349,23 @@ describe("ediabas_session_report", () => {
     const { call } = await connect({ env: withDir() });
     const a = await call("ediabas_session_report", { save: true });
     const b = await call("ediabas_session_report", { save: true });
-    expect(a.text).toMatch(/Saved to .*captures\/bridge-session-2026-12-02-\d{4}\.md\.$/);
-    expect(b.text).toMatch(/bridge-session-2026-12-02-\d{4}-2\.md\.$/);
+    expect(a.text).toMatch(/^Saved to .*captures\/bridge-session-2026-12-02-\d{4}\.md\.\n\n# Bridge session/);
+    expect(b.text).toMatch(/^Saved to .*bridge-session-2026-12-02-\d{4}-2\.md\./);
     expect(await readdir(join(dir, "data", "captures"))).toHaveLength(2);
+  });
+
+  it("a report over the text budget: the path comes first and the file holds all of it", async () => {
+    await mkdir(sessionsDir(), { recursive: true });
+    const sets = Array.from({ length: 1500 }, (_, i) => ({ F_ORT_NR: i + 1, F_ORT_TEXT: `Fault number ${i + 1} with some text to make the row long` }));
+    await writeFile(join(sessionsDir(), "2026-12-02T09-00-00Z.json"), JSON.stringify({ reads: { "N62_TUE:FS_LESEN": { ecu: "N62_TUE", job: "FS_LESEN", args: "", at: "2026-12-02T09:00:00Z", variant: null, sets } } }));
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_session_report", { save: true });
+    expect(r.text).toMatch(/^Saved to .*bridge-session-2026-12-02-\d{4}\.md\.\n\n/);
+    const [file] = await readdir(join(dir, "data", "captures"));
+    const saved = await readFile(join(dir, "data", "captures", file!), "utf8");
+    expect(saved.length).toBeGreaterThan(60_000);
+    expect(saved).toContain("Fault number 1500 ");
+    expect(r.text).not.toContain("Fault number 1500 ");
   });
 
   it("no captures folder (dev server): save is refused, nothing written", async () => {

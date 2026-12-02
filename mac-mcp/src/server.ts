@@ -567,14 +567,13 @@ export function buildServer(parts: ServerParts): McpServer {
           const store = parts.snapshots;
           if (!store) return "This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is nothing to report.";
           const sessions = store.sessions();
-          const start = a.session === undefined ? sessions[0]?.start : sessions.find((s) => s.start === a.session!.trim())?.start;
-          if (start === undefined) {
-            const none = pickPair(sessions, a.session);
-            return "error" in none ? none.error : "No car session is stored on this Mac yet.";
-          }
+          const pair = pickPair(sessions, a.session);
+          // pickPair also errors for a real session with nothing to compare; its text is the changes section then.
+          const known = "cur" in pair ? pair.cur : sessions.find((s) => s.start === (a.session ?? sessions[0]?.start)?.trim())?.start;
+          if (known === undefined) return "error" in pair ? pair.error : "No car session is stored on this Mac yet.";
+          const start = known;
           const cur = store.load(start);
           if (!cur) return `The session file of ${start} could not be read or holds no reads.`;
-          const pair = pickPair(sessions, start);
           let diff: string;
           let prevStart: string | undefined;
           if ("error" in pair) diff = pair.error;
@@ -584,7 +583,8 @@ export function buildServer(parts: ServerParts): McpServer {
             if (prev) prevStart = pair.prev;
           }
           const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart);
-          return a.save ? `${text}\nSaved to ${saveReport(parts.capturesDir!, new Date(start), text)}.` : text;
+          // First: a report over the text budget is cut at its tail, and the path must survive.
+          return a.save ? `Saved to ${saveReport(parts.capturesDir!, new Date(start), text)}.\n\n${text}` : text;
         },
         { job: "(session report)" },
       ),
