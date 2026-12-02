@@ -352,7 +352,7 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
           if (forced) {
             stop = forced;
             notes.push(`info memory: ${errorText(e.code, cleanText(e.message, 200))}`);
-          } else if (e.code === "ediabas_error") notes.push("no info memory (IS_LESEN not answered)");
+          } else if (isNoAnswer(e)) notes.push("no info memory (IS_LESEN not answered)");
           else notes.push(`info memory: ${errorText(e.code, cleanText(e.message, 200))}`);
         } else if (out.result.jobStatus !== "OKAY") notes.push(`info memory: IS_LESEN ended with ${jobStatusText(out.result.jobStatus)}`);
         else {

@@ -237,6 +237,28 @@ describe("sweepCall", () => {
     });
   }
 
+  it("a final error at a later voltage gate stops for good; nothing more is sent", async () => {
+    const r = rig({ [VOLT_KEY]: (n) => (n === 1 ? volts(12.4) : err("job_timeout", "timed out", { timeoutSeconds: 10 })) });
+    const out = await sweepCall(r.deps, fresh(mods(10)), opts());
+    expect(r.calls).toEqual([VOLT_KEY, ...Array.from({ length: 6 }, (_, i) => `M${i + 1}:FS_LESEN`), VOLT_KEY]);
+    expect(out.stop?.final).toBe(true);
+    expect(out.state.stopped).toMatchObject({ final: true });
+    expect(r.saves.at(-1)?.stopped).toMatchObject({ final: true });
+    expect(Object.keys(out.state.done)).toHaveLength(6);
+    expect(out.lines.join("\n")).toContain("final: the sweep must be restarted (restart: true) once the cause is dealt with.");
+  });
+
+  it("a final error on IS_LESEN stops for good after recording the module; nothing more is sent", async () => {
+    const r = rig({ "M1:IS_LESEN": err("telegram_not_allowed", "latched") });
+    const out = await sweepCall(r.deps, fresh(mods(3)), opts({ includeInfoMemory: true, details: true }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:IS_LESEN"]);
+    expect(out.stop?.final).toBe(true);
+    expect(out.state.stopped).toMatchObject({ final: true });
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    expect(out.state.done.M2).toBeUndefined();
+    expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("info memory: [telegram_not_allowed] latched");
+  });
+
   it("a final error in a detail read stops for good after recording the module", async () => {
     const r = rig({ "M1:FS_LESEN": faults("M1", fault(0xa0b4), fault(0xa0c1)), "M1:FS_LESEN_DETAIL:41140": err("cable_in_use", "busy") });
     const out = await sweepCall(r.deps, fresh(), opts({ details: true }));
@@ -336,12 +358,22 @@ describe("sweepCall", () => {
     expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("not detailed (more than 20): 0x0015, 0x0016");
   });
 
-  it("with includeInfoMemory, reads IS_LESEN; an ediabas_error there is not an error", async () => {
-    const r = rig({ "M1:IS_LESEN": err("ediabas_error", "EDIABAS reported error 30") });
+  it("with includeInfoMemory, reads IS_LESEN; no answer (IFH-0009) there is no info memory, not an error", async () => {
+    const r = rig({ "M1:IS_LESEN": noAnswer() });
     const out = await sweepCall(r.deps, fresh(mods(2)), opts({ includeInfoMemory: true }));
     expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:IS_LESEN", "M2:FS_LESEN", "M2:IS_LESEN"]);
     expect(out.state.done.M1).toMatchObject({ outcome: "read" });
-    expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("no info memory");
+    expect(out.lines.find((l) => l.startsWith("M1:"))).toBe("M1: no faults; no info memory (IS_LESEN not answered)");
+  });
+
+  it("with includeInfoMemory, any other ediabas_error from IS_LESEN prints its real text", async () => {
+    const r = rig({ "M1:IS_LESEN": err("ediabas_error", "EDIABAS reported error 30", { errorCode: 30, errorText: "SYS-0005: OBJECT NOT FOUND" }) });
+    const out = await sweepCall(r.deps, fresh(mods(2)), opts({ includeInfoMemory: true }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:IS_LESEN", "M2:FS_LESEN", "M2:IS_LESEN"]);
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    const line = out.lines.find((l) => l.startsWith("M1:"));
+    expect(line).not.toContain("no info memory");
+    expect(line).toContain("info memory: [ediabas_error] EDIABAS reported error 30");
   });
 
   it("finishes: final, reason done, finished true", async () => {
