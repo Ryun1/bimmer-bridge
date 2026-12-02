@@ -5,6 +5,7 @@ import {
   formatDescribeJob,
   formatEcus,
   formatFaultReport,
+  statusByte,
   formatFaultTable,
   type FaultReport,
   formatJobRaw,
@@ -17,10 +18,10 @@ import {
   itemErrorText,
   silentText,
   jobStatusText,
-  storageState,
   vehicleBatch,
 } from "../src/formatEdiabas.js";
 import { faultSets, jobResult, phase2Health } from "./stubAgent.js";
+import { STATUS_NOTE } from "../src/faultStatus.js";
 
 const result = (sets: Record<string, unknown>[], o: Record<string, unknown> = {}) =>
   JobResultSchema.parse(jobResult("NVE_65", "FS_LESEN", sets, o));
@@ -73,12 +74,12 @@ describe("fault tables", () => {
     const t = formatFaultTable(result(faultSets()), "Fault memory").join("\n");
     expect(t).toContain("  Fault memory: 2 entries");
     expect(t).toContain("  1. 0xA752  Synthetic fault A");
-    expect(t).toContain("present/stored: Fault currently present | frequency: 3 | logged at (module odometer): 100,000 mi (160,935 km)");
+    expect(t).toContain('present/stored: "Fault currently present" (F_VORHANDEN 0x01, the module\'s words, not translated) | symptom: "Signal too low" (F_SYMPTOM 0x02) | frequency: 3 | logged at (module odometer): 100,000 mi (160,935 km)');
     // F_Uw2_WERT: one SGBD spells it that way
     expect(t).toContain("conditions: Engine speed = 820 1/min; Coolant temperature = 90 degC");
-    expect(t).toContain('other: F_VERSION=2 F_SYMPTOM_NR=2 F_SYMPTOM_TEXT="Signal too low" F_VORHANDEN_NR=1 F_UW_ANZ=2 F_UW1_NR=1 JOB_STATUS=OKAY');
+    expect(t).toContain("other: F_VERSION=2 F_UW_ANZ=2 F_UW1_NR=1 JOB_STATUS=OKAY");
     expect(t).toContain("  2. 0x002F  Synthetic fault B");
-    expect(t).toContain("present/stored: Fault stored | frequency: not counted");
+    expect(t).toContain('present/stored: "Fault stored" (F_VORHANDEN, the module\'s words, not translated) | frequency: not counted');
     expect(t).toContain("other: MYSTERY_FIELD=kept");
   });
 
@@ -89,6 +90,9 @@ describe("fault tables", () => {
       F_ORT_NR: "0xA752",
       F_ORT_TEXT: "Synthetic fault A",
       F_VORHANDEN_TEXT: "Fault currently present",
+      F_VORHANDEN_NR: "F_VORHANDEN 0x01",
+      F_SYMPTOM_NR: "F_SYMPTOM 0x02",
+      F_SYMPTOM_TEXT: "Signal too low",
       F_HFK: "frequency: 3",
       F_UW_KM: "100,000 mi",
       F_UW1_TEXT: "Engine speed",
@@ -99,6 +103,26 @@ describe("fault tables", () => {
       F_UW2_EINH: "degC",
     };
     for (const k of Object.keys(sets[0]!)) expect(t).toContain(shown[k] ?? `${k}=`);
+  });
+
+  it("translates the module's own state texts (a DME fault as N62_TUE gives it)", () => {
+    const set = {
+      F_ORT_NR: 0x2ef4,
+      F_ORT_TEXT: "CDKTHM - Kennfeldthermostat, Mechanik",
+      F_VORHANDEN_NR: 0x23,
+      F_VORHANDEN_TEXT: "Fehler momentan vorhanden und bereits gespeichert",
+      F_READY_NR: 0x10,
+      F_READY_TEXT: "Testbedingungen erfüllt",
+      F_WARNUNG_NR: 0x30,
+      F_WARNUNG_TEXT: "Fehler würde kein Aufleuchten einer Warnlampe verursachen",
+      F_HFK: 2,
+    };
+    const t = formatFaultTable(result([set]), "Fault memory").join("\n");
+    expect(t).toContain("  1. 0x2EF4  CDKTHM - Kennfeldthermostat, Mechanik");
+    expect(t).toContain("present now, stored (F_VORHANDEN 0x23) | test conditions met (F_READY 0x10) | would not light a warning lamp (F_WARNUNG 0x30) | frequency: 2");
+    expect(t).not.toContain("other:");
+    const report = formatFaultReport([{ ecu: "N62_TUE", faults: { ok: true, result: result([set]) } as never }], false);
+    expect(report).toContain(STATUS_NOTE);
   });
 
   it("passes through fields of an SGBD that uses other names", () => {
@@ -517,19 +541,21 @@ describe("whole-car jobs", () => {
 
   it("summarises and lists one line per module", () => {
     expect(t).toContain("3 modules with faults (4 codes), 1 without, 1 could not be read.");
-    expect(t).toContain("ZGM (address 0x00): 0x93CC present now (F_ART 0x61); 0x93B2 stored, not present (F_ART 0x21)");
-    expect(t).toContain("ALBV_FA (address 0x59): 0xA719 stored, not present (F_ART 0x28)");
-    expect(t).toContain("SINE (address 0x50): 0x9D12 status not decoded (F_ART 0x01)");
+    expect(t).toContain("ZGM (address 0x00): 0x93CC (status byte 0x61); 0x93B2 (status byte 0x21)");
+    expect(t).toContain("ALBV_FA (address 0x59): 0xA719 (status byte 0x28)");
+    expect(t).toContain("SINE (address 0x50): 0x9D12 (status byte 0x01)");
+    expect(t).not.toMatch(/0x[0-9A-F]{4} (present|stored)/);
     expect(t).toContain("Without faults: CAS");
     expect(t).toContain("VVT (address unknown): job status ERROR_ECU_SERVICE_NOT_SUPPORTED (the module answered that it does not support this job");
     expect(t).toContain("(set 6) SOMETHING_ELSE=1");
-    expect(t).toContain("Present/stored is inferred from the F_ART status byte (KWP2000); ediabas_read_faults on the module gives its own wording. raw: true shows every field.");
+    expect(t).toContain("ediabas_read_faults on the module gives both from the module's own fields.");
     expect(t).not.toContain("_TEL_ANTWORT");
     expect(t).toContain("E60 FS_LESEN_FUNKTIONAL: job status");
   });
-  it("storageState", () => {
-    expect(storageState("x")).toBe("status not decoded (F_ART x)");
-    expect(storageState(undefined)).toBe("status not decoded (F_ART null)");
+  it("statusByte", () => {
+    expect(statusByte("x")).toBe("(status byte x)");
+    expect(statusByte(undefined)).toBe("(status byte null)");
+    expect(statusByte(0x61)).toBe("(status byte 0x61)");
   });
   it("omits a trailing set whose only field is JOB_STATUS=OKAY", () => {
     const f = formatJobResult(JobResultSchema.parse(jobResult("E60", "FS_LESEN_FUNKTIONAL", [sets[3]!, { JOB_STATUS: "OKAY" }, { SOMETHING_ELSE: 1 }])));

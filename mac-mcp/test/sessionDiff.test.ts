@@ -91,6 +91,18 @@ describe("diffSessions", () => {
     expect(text).toContain("Info memory\n  not compared: no IS_LESEN read in either session");
   });
 
+  it("a fault's present/stored change, from the module's own words", () => {
+    const now = { F_VORHANDEN_NR: 0x23, F_VORHANDEN_TEXT: "Fehler momentan vorhanden und bereits gespeichert" };
+    const was = { F_VORHANDEN_NR: 0x21, F_VORHANDEN_TEXT: "Fehler momentan nicht vorhanden, aber bereits gespeichert" };
+    const prev = snap(PREV, [read("ZGM_E65", "FS_LESEN", [fault(0x93b2, "Bus", was), fault(0x93cc, "Wake", now), fault(0xa3a0, "Tele", now)], at(PREV, 1))]);
+    const cur = snap(CUR, [read("ZGM_E65", "FS_LESEN", [fault(0x93b2, "Bus", now), fault(0x93cc, "Wake", now), fault(0x2ef4, "Thermostat", was)], at(CUR, 1))]);
+    const text = diffSessions(cur, prev, {});
+    expect(text).toContain("    still: 0x93B2 Bus; not present now, stored → present now, stored");
+    expect(text).toContain("    still: 0x93CC Wake (present now, stored)");
+    expect(text).toContain("    new: 0x2EF4 Thermostat (not present now, stored)");
+    expect(text).toContain("    gone: 0xA3A0 Tele (present now, stored)");
+  });
+
   it("info frequency change", () => {
     const prev = snap(PREV, [read("KGM_60", "IS_LESEN", [fault(0x9300, "Bus wake", { F_HFK: 2 }), fault(0x9301, "Sleep", { F_HFK: 1 })], at(PREV, 3))]);
     const cur = snap(CUR, [read("KGM_60", "IS_LESEN", [fault(0x9300, "Bus wake", { F_HFK: 9 }), fault(0x9301, "Sleep", { F_HFK: 1 })], at(CUR, 3))]);

@@ -1,6 +1,7 @@
 import { completedCycleValues, cycleShiftText } from "./formatBattery.js";
 import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { faultCode, faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
+import { faultStatus } from "./faultStatus.js";
 import { addressNames, causerAddress, moduleGroup, parseBlock, rowKey } from "./formatHistory.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
@@ -112,6 +113,8 @@ interface Entry {
   text: string;
   code: number | undefined;
   freq: unknown;
+  /** Present/stored in the module's own words, translated (faultStatus.ts); undefined when the set has none. */
+  presence: string | undefined;
 }
 
 function entries(r: SnapshotRead): Entry[] {
@@ -124,7 +127,7 @@ function entries(r: SnapshotRead): Entry[] {
     const text = textKey !== undefined ? valueText(set[textKey]) : "(no text)";
     const id = codeKey !== undefined ? faultCode(set[codeKey]) : `(no code) ${text}`;
     if (out.some((e) => e.id === id)) continue;
-    out.push({ id, text, code: faultCodeOf(set), freq: freqKey === undefined ? undefined : set[freqKey] });
+    out.push({ id, text, code: faultCodeOf(set), freq: freqKey === undefined ? undefined : set[freqKey], presence: faultStatus(set).presence });
   }
   return out;
 }
@@ -156,8 +159,9 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
     const before = entries(pair.prev);
     const now = entries(pair.cur);
     const lines: string[] = [];
-    for (const e of now) if (!before.some((b) => b.id === e.id)) lines.push(`    new: ${e.id} ${e.text}`);
-    for (const b of before) if (!now.some((e) => e.id === b.id)) lines.push(`    gone: ${b.id} ${b.text}`);
+    const state = (e: Entry): string => (e.presence ? ` (${e.presence})` : "");
+    for (const e of now) if (!before.some((b) => b.id === e.id)) lines.push(`    new: ${e.id} ${e.text}${state(e)}`);
+    for (const b of before) if (!now.some((e) => e.id === b.id)) lines.push(`    gone: ${b.id} ${b.text}${state(b)}`);
     for (const e of now) {
       const b = before.find((x) => x.id === e.id);
       if (!b) continue;
@@ -168,6 +172,8 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
       const was = fromDetail ? dWas.value : b.freq;
       const is = fromDetail ? dIs.value : e.freq;
       let line = `    still: ${e.id} ${e.text}`;
+      if (b.presence !== undefined && e.presence !== undefined && b.presence !== e.presence) line += `; ${b.presence} → ${e.presence}`;
+      else if (e.presence !== undefined) line += ` (${e.presence})`;
       if (was !== undefined && is !== undefined && valueText(was) !== valueText(is)) {
         line += `; frequency ${freqText(was)} → ${freqText(is)}`;
         // A frequency from the detail reads names them.

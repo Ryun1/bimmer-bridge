@@ -1556,7 +1556,7 @@ describe("ediabas_read_faults", () => {
     expect(JSON.parse(reqs[0]!.body)).toEqual({ items: [{ ecu: "NVE_65", job: "FS_LESEN" }, { ecu: "D_MOTOR", job: "FS_LESEN" }] });
     expect(r.text).toMatch(/^Fault memory for 2 ECUs \(FS_LESEN\):/);
     expect(r.text).toContain("\nNVE_65\n  Fault memory: 2 entries\n  1. 0xA752  Synthetic fault A");
-    expect(r.text).toContain("present/stored: Fault currently present | frequency: 3 | logged at (module odometer): 100,000 mi (160,935 km)");
+    expect(r.text).toContain('present/stored: "Fault currently present" (F_VORHANDEN 0x01, the module\'s words, not translated) | symptom: "Signal too low" (F_SYMPTOM 0x02) | frequency: 3 | logged at (module odometer): 100,000 mi (160,935 km)');
     expect(r.text).toContain("conditions: Engine speed = 820 1/min; Coolant temperature = 90 degC");
     expect(r.text).toContain("\n\nD_MOTOR\n  Fault memory: 2 entries");
     expect((await auditLines())[0]).toMatch(/\tediabas_read_faults\tok\t\d+\tecu=NVE_65,D_MOTOR\tjob=FS_LESEN$/);

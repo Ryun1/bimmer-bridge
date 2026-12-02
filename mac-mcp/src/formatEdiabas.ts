@@ -7,6 +7,7 @@ import { cleanName, fieldLines, fieldsInline, formatKm, jobHeader, jobStatusText
 import { formatBatteryResult, isBatteryResult } from "./formatBattery.js";
 import { formatHistoryResult, isHistoryResult } from "./formatHistory.js";
 import { sendsText } from "./formatSends.js";
+import { faultStatus, STATUS_NOTE } from "./faultStatus.js";
 import type { Verdict } from "./policy.js";
 
 /**
@@ -138,8 +139,10 @@ export function faultRow(set: ResultSet, n: number, ecu?: string, fmt: KmFormat 
   const head = `  ${n}. ${code ? faultCode(code.value) : "(no code)"}  ${textShown}`;
 
   const details: string[] = [];
-  const present = take("F_VORHANDEN_TEXT");
-  if (present) details.push(`present/stored: ${valueText(present.value)}`);
+  // Present/stored, test conditions, warning lamp, symptom: from the module's own texts (faultStatus.ts).
+  const status = faultStatus(set);
+  for (const k of status.used) used.add(k);
+  details.push(...status.parts);
   const freq = take("F_HFK");
   if (freq) details.push(freq.value === -1 ? "frequency: not counted" : `frequency: ${valueText(freq.value)}`);
   // Each module stamps its own odometer, which need not match the dash: on the E61 the DME and
@@ -284,6 +287,7 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, 
     if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults), r.infoDetails, silent, offsets));
     if (r.infoNotDetailed?.length) out.push(`  Info not detailed (over ${MAX_DETAILS} in one call): ${r.infoNotDetailed.map(faultCode).join(", ")}`);
   }
+  if (out.some((l) => / \(F_(VORHANDEN|READY|WARNUNG) 0x/.test(l))) out.push("", STATUS_NOTE);
   if (reports.some((r) => r.details?.length || r.infoDetails?.length)) {
     const ex = reports.flatMap((r) => [...(r.details ?? []), ...(r.infoDetails ?? [])])[0]!.code;
     out.push("", `F_CODE was sent as the decimal of the code (${ex} for ${faultCode(ex)}); if an SGBD wants it in hex, the detail says so as an error.`);
@@ -320,11 +324,14 @@ export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
 // Whole-car jobs (E60 group SGBD: one result set per module)
 // ---------------------------------------------------------------------------
 
-/** KWP2000 storage-state bits of an F_ART byte; inferred, so the view says so. */
-export function storageState(fArt: unknown): string {
-  if (typeof fArt !== "number" || !Number.isInteger(fArt) || fArt < 0) return `status not decoded (F_ART ${valueText(fArt, 20)})`;
-  const state = (fArt & 0x60) === 0x60 ? "present now" : (fArt & 0x60) === 0x20 ? "stored, not present" : "status not decoded";
-  return `${state} (F_ART 0x${fArt.toString(16).toUpperCase().padStart(2, "0")})`;
+/**
+ * The raw status byte a whole-car read gives for one code. It is not decoded: modules code their
+ * fault states differently (faultStatus.ts), and E60.PRG does not describe the byte, so
+ * present/stored comes only from the module's own FS_LESEN.
+ */
+export function statusByte(fArt: unknown): string {
+  if (typeof fArt !== "number" || !Number.isInteger(fArt) || fArt < 0) return `(status byte ${valueText(fArt, 20)})`;
+  return `(status byte 0x${fArt.toString(16).toUpperCase().padStart(2, "0")})`;
 }
 
 function moduleLabel(set: ResultSet): string {
@@ -357,7 +364,7 @@ export function formatFunctionalFaults(r: JobResult): string {
       const items: string[] = [];
       for (let k = 1; k <= n; k++) {
         if (!(`F_ORT${k}_NR` in set)) continue;
-        items.push(`${faultCode(set[`F_ORT${k}_NR`])} ${storageState(set[`F_ART${k}_NR`])}`);
+        items.push(`${faultCode(set[`F_ORT${k}_NR`])} ${statusByte(set[`F_ART${k}_NR`])}`);
       }
       codes += items.length;
       faulted.push(`  ${moduleLabel(set)}: ${items.join("; ")}`);
@@ -373,7 +380,9 @@ export function formatFunctionalFaults(r: JobResult): string {
   out.push(...faulted, ...unread);
   if (clean.length) out.push(`Without faults: ${clean.join(", ")}`);
   out.push(...other);
-  out.push("Present/stored is inferred from the F_ART status byte (KWP2000); ediabas_read_faults on the module gives its own wording. raw: true shows every field.");
+  out.push(
+    "This whole-car read does not say whether a fault is present now or stored, or whether its test conditions were met: the status byte is not decoded (modules code it differently). ediabas_read_faults on the module gives both from the module's own fields. raw: true shows every field.",
+  );
   return out.join("\n");
 }
 

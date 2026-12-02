@@ -149,7 +149,7 @@ describe("real MCP server against the replay agent", () => {
     const faults = await tool(client, "ediabas_job", { ecu: "E60", job: "FS_LESEN_FUNKTIONAL", timeoutSeconds: 60 });
     expect(faults.isError).toBe(false);
     expect(faults.text).toContain("15 modules with faults (24 codes)");
-    expect(faults.text).toContain("PGS (address 0x27): 0xA0B7 present now (F_ART 0x60)");
+    expect(faults.text).toContain("PGS (address 0x27): 0xA0B7 (status byte 0x60)");
     expect(faults.text).not.toContain("… cut at");
 
     const rec = JSON.parse(readFileSync(join(fixtures, "battery", "20261123T194644919Z-0016-POST-ediabas_jobs-12items.json"), "utf8"));
