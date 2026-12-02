@@ -51,7 +51,7 @@ export const INSTRUCTIONS = [
   "[agent_outdated]: that tool is not installed in the VM yet; say so.",
   "[ediabas_request_lost]: the job may have run; do not repeat it unless the user asks.",
   "If the VM or agent is unreachable, relay the message's fix rather than retrying.",
-  "ediabas_fault_text and ediabas_find_jobs read files only and work without the car; ediabas_changes compares the newest car session with the one before, so run it after a car read.",
+  "ediabas_fault_text and ediabas_find_jobs read files only, no car needed; run ediabas_changes after a car read.",
 ].join(" ");
 
 const READ_ONLY: ToolAnnotations = {

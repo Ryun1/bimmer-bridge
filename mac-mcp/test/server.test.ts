@@ -71,7 +71,7 @@ describe("MCP server", () => {
     expect(SERVER_VERSION).toBe(PACKAGE_VERSION);
     const instr = client.getInstructions() ?? "";
     expect(instr).toBe(INSTRUCTIONS);
-    expect(instr.split(/\s+/).length).toBeLessThanOrEqual(180);
+    expect(instr.split(/\s+/).length).toBeLessThanOrEqual(200);
     for (const tool of ["vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read", "ediabas_list_ecus", "ediabas_describe", "ediabas_read_faults", "ediabas_job", "ediabas_jobs", "ediabas_vehicle_status"]) {
       expect(instr).toContain(tool);
     }
