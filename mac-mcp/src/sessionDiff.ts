@@ -108,7 +108,8 @@ function delta(n: number): string {
 // Fault and info memory
 // ---------------------------------------------------------------------------
 
-interface Entry {
+/** One fault of a stored FS_LESEN/IS_LESEN read. */
+export interface Entry {
   id: string;
   text: string;
   code: number | undefined;
@@ -117,7 +118,8 @@ interface Entry {
   presence: string | undefined;
 }
 
-function entries(r: SnapshotRead): Entry[] {
+/** The faults of a stored list read, each code once. */
+export function entries(r: SnapshotRead): Entry[] {
   const out: Entry[] = [];
   for (const set of r.sets) {
     if (!isFaultSet(set)) continue;
