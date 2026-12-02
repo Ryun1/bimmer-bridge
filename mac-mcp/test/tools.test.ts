@@ -1277,11 +1277,11 @@ describe("the snapshot store", () => {
 describe("ediabas_changes", () => {
   const sessionsDir = () => join(dir, "data", "sessions");
   const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
-  const writeSession = async (file: string, faults: number[]) => {
+  const writeSession = async (file: string, faults: number[], ecu = "N62_TUE") => {
     await mkdir(sessionsDir(), { recursive: true });
     const at = `${file.slice(0, 13)}:${file.slice(14, 16)}:${file.slice(17, 19)}Z`;
     const sets = faults.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}` }));
-    await writeFile(join(sessionsDir(), `${file}.json`), JSON.stringify({ reads: { "N62_TUE:FS_LESEN": { ecu: "N62_TUE", job: "FS_LESEN", args: "", at, variant: null, sets } } }));
+    await writeFile(join(sessionsDir(), `${file}.json`), JSON.stringify({ reads: { [`${ecu}:FS_LESEN`]: { ecu, job: "FS_LESEN", args: "", at, variant: null, sets } } }));
   };
 
   it("compares the stored sessions without sending anything", async () => {
@@ -1291,7 +1291,7 @@ describe("ediabas_changes", () => {
     const { call, auditLines } = await connect({ env: withDir() });
     const r = await call("ediabas_changes");
     expect(r.isError).toBeFalsy();
-    expect(r.text).toMatch(/^Comparing the car session of 2026-12-02 \d\d:\d\d:00 with 2026-11-29 \d\d:\d\d:00 \(1 session between, less than 6 h apart, not used\)\./);
+    expect(r.text).toMatch(/^Comparing the read of 2026-12-02 \d\d:50:00 \(2 car sessions merged\) with 2026-11-29 \d\d:00:00\./);
     expect(r.text).toContain("    new: 0x0003 Fault 3");
     expect(r.text).toContain("    gone: 0x0001 Fault 1");
     expect(r.text).toContain("    still: 0x0002 Fault 2");
@@ -1302,6 +1302,21 @@ describe("ediabas_changes", () => {
 
     const chosen = await call("ediabas_changes", { session: "2026-12-02T08:50:00Z" });
     expect(chosen.text).toMatch(/^Comparing the car session of 2026-12-02 \d\d:50:00 with 2026-11-29 \d\d:00:00\./);
+  });
+
+  it("a read split by a pause: both halves are compared, on each side; never with each other", async () => {
+    // The previous read: FS_LESEN of N62_TUE, then KGM_60 20 min later after a pause.
+    await writeSession("2026-11-29T09-40-00Z", [1]);
+    await writeSession("2026-11-29T10-00-00Z", [7], "KGM_60");
+    // This read: N62_TUE only in the earlier half, KGM_60 only in the later one.
+    await writeSession("2026-12-02T08-50-00Z", [1, 2]);
+    await writeSession("2026-12-02T09-00-00Z", [7, 8], "KGM_60");
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_changes");
+    expect(r.text).toMatch(/^Comparing the read of 2026-12-02 \d\d:50:00 \(2 car sessions merged\) with the read of 2026-11-29 \d\d:40:00 \(2 car sessions merged\)\./);
+    expect(r.text).toMatch(/ {2}KGM_60 FS_LESEN \(2026-11-29 \d\d:00:00 → 2026-12-02 \d\d:00:00\):\n {4}new: 0x0008 Fault 8\n {4}still: 0x0007 Fault 7/);
+    expect(r.text).toMatch(/ {2}N62_TUE FS_LESEN \(2026-11-29 \d\d:40:00 → 2026-12-02 \d\d:50:00\):\n {4}new: 0x0002 Fault 2\n {4}still: 0x0001 Fault 1/);
+    expect(r.text).not.toMatch(/FS_LESEN not read in/);
   });
 
   it("fewer than two usable sessions: says so", async () => {
@@ -1324,11 +1339,11 @@ describe("ediabas_changes", () => {
 describe("ediabas_session_report", () => {
   const sessionsDir = () => join(dir, "data", "sessions");
   const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
-  const writeSession = async (file: string, faults: number[]) => {
+  const writeSession = async (file: string, faults: number[], ecu = "N62_TUE") => {
     await mkdir(sessionsDir(), { recursive: true });
     const at = `${file.slice(0, 13)}:${file.slice(14, 16)}:${file.slice(17, 19)}Z`;
     const sets = faults.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}` }));
-    await writeFile(join(sessionsDir(), `${file}.json`), JSON.stringify({ reads: { "N62_TUE:FS_LESEN": { ecu: "N62_TUE", job: "FS_LESEN", args: "", at, variant: null, sets } } }));
+    await writeFile(join(sessionsDir(), `${file}.json`), JSON.stringify({ reads: { [`${ecu}:FS_LESEN`]: { ecu, job: "FS_LESEN", args: "", at, variant: null, sets } } }));
   };
 
   it("returns the markdown without saving; sends nothing", async () => {
@@ -1376,6 +1391,25 @@ describe("ediabas_session_report", () => {
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^\[invalid_arguments\]/);
     expect(agent.requests).toHaveLength(0);
+  });
+
+  it("a read split by a pause: the report shows the reads of both halves", async () => {
+    await writeSession("2026-11-29T10-00-00Z", [1]);
+    await writeSession("2026-12-02T08-50-00Z", [1, 2]);
+    await writeSession("2026-12-02T09-00-00Z", [7], "KGM_60");
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_session_report");
+    expect(r.text).toMatch(/^# Bridge session 2026-12-02 \d\d:00:00\n\nOne read with the car sessions of 2026-12-02 \d\d:50:00 \(started less than 6 h before it\)/);
+    expect(r.text).toContain("### N62_TUE");
+    expect(r.text).toContain("### KGM_60");
+    expect(r.text).toContain("Fault 2");
+    expect(r.text).toContain("Fault 7");
+    expect(r.text).toMatch(/Comparing the read of 2026-12-02 \d\d:50:00 \(2 car sessions merged\) with 2026-11-29/);
+    // With no earlier read to compare, both halves still show.
+    await rm(join(sessionsDir(), "2026-11-29T10-00-00Z.json"));
+    const alone = await call("ediabas_session_report");
+    expect(alone.text).toContain("Fault 2");
+    expect(alone.text).toContain("Fault 7");
   });
 
   it("no session stored, or an unknown one: says so", async () => {

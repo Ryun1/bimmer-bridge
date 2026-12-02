@@ -15,7 +15,7 @@ import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History
 import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
 import { HistoryStore, isHistoryJobName } from "./historyStore.js";
-import { diffSessions, pickPair } from "./sessionDiff.js";
+import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { SnapshotStore } from "./snapshotStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
@@ -159,6 +159,16 @@ const DEFAULT_HINT = "Ask for less.";
 
 /** Tools whose results end with the car-session line. */
 const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch"]);
+
+/**
+ * The snapshot of a read: its first session (the one asked for) merged with the others of `starts`
+ * (`sameRead`); a session file that cannot be read is left out. Null when the first cannot be read.
+ */
+function loadRead(store: SnapshotStore, starts: string[]): MergedSnapshot | null {
+  const first = store.load(starts[0]!);
+  if (!first) return null;
+  return mergeSessions([first, ...starts.slice(1).flatMap((st) => store.load(st) ?? [])]);
+}
 
 function invalidArguments(message: string): BridgeError {
   return new BridgeError("invalid_arguments", message);
@@ -538,10 +548,10 @@ export function buildServer(parts: ServerParts): McpServer {
           if (!store) return "This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is nothing to compare.";
           const pair = pickPair(store.sessions(), a.session);
           if ("error" in pair) return pair.error;
-          const cur = store.load(pair.cur);
-          const prev = store.load(pair.prev);
+          const cur = loadRead(store, pair.curRead);
+          const prev = loadRead(store, pair.prevRead);
           if (!cur || !prev) return `The session file of ${!cur ? pair.cur : pair.prev} could not be read or holds no reads; nothing to compare.`;
-          return diffSessions(cur, prev, odometerOffsets, pair.between);
+          return diffSessions(cur, prev, odometerOffsets);
         },
         { job: "(changes)" },
       ),
@@ -575,14 +585,15 @@ export function buildServer(parts: ServerParts): McpServer {
           const known = "cur" in pair ? pair.cur : sessions.find((s) => s.start === (a.session ?? sessions[0]?.start)?.trim())?.start;
           if (known === undefined) return "error" in pair ? pair.error : "No car session is stored on this Mac yet.";
           const start = known;
-          const cur = store.load(start);
+          // The sessions of the same read (less than 6 h before it) are part of the report.
+          const cur = loadRead(store, "cur" in pair ? pair.curRead : sameRead(sessions, start));
           if (!cur) return `The session file of ${start} could not be read or holds no reads.`;
           let diff: string;
           let prevStart: string | undefined;
           if ("error" in pair) diff = pair.error;
           else {
-            const prev = store.load(pair.prev);
-            diff = prev ? diffSessions(cur, prev, odometerOffsets, pair.between) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
+            const prev = loadRead(store, pair.prevRead);
+            diff = prev ? diffSessions(cur, prev, odometerOffsets) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
             if (prev) prevStart = pair.prev;
           }
           const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart);

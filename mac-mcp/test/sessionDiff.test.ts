@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { localTime } from "../src/formatCommon.js";
-import { diffSessions, MIN_SESSION_GAP_MS, pickPair } from "../src/sessionDiff.js";
+import { diffSessions, mergeSessions, MIN_SESSION_GAP_MS, pickPair } from "../src/sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
 
 const CUR = "2026-12-02T09:00:00Z";
@@ -23,14 +23,40 @@ describe("pickPair", () => {
     expect(MIN_SESSION_GAP_MS).toBe(6 * 3_600_000);
     // A drain read split by a pause: two sessions 10 min apart, then one 5 h earlier, then three days.
     const sessions = [{ start: CUR }, { start: "2026-12-02T08:50:00Z" }, { start: "2026-12-02T04:00:00Z" }, { start: PREV }, { start: "2026-11-26T10:00:00Z" }];
-    expect(pickPair(sessions)).toEqual({ cur: CUR, prev: PREV, between: 2 });
-    expect(pickPair(sessions, "2026-12-02T08:50:00Z")).toEqual({ cur: "2026-12-02T08:50:00Z", prev: PREV, between: 1 });
+    expect(pickPair(sessions)).toEqual({ cur: CUR, prev: PREV, curRead: [CUR, "2026-12-02T08:50:00Z", "2026-12-02T04:00:00Z"], prevRead: [PREV] });
+    expect(pickPair(sessions, "2026-12-02T08:50:00Z")).toEqual({ cur: "2026-12-02T08:50:00Z", prev: PREV, curRead: ["2026-12-02T08:50:00Z", "2026-12-02T04:00:00Z"], prevRead: [PREV] });
     // Exactly 6 h is far enough.
-    expect(pickPair([{ start: CUR }, { start: "2026-12-02T03:00:00Z" }])).toEqual({ cur: CUR, prev: "2026-12-02T03:00:00Z", between: 0 });
+    expect(pickPair([{ start: CUR }, { start: "2026-12-02T03:00:00Z" }])).toEqual({ cur: CUR, prev: "2026-12-02T03:00:00Z", curRead: [CUR], prevRead: ["2026-12-02T03:00:00Z"] });
+    // The previous read split by a pause too: its earlier half joins it.
+    const split = [{ start: CUR }, { start: PREV }, { start: "2026-11-29T09:40:00Z" }, { start: "2026-11-29T03:00:00Z" }];
+    expect(pickPair(split)).toEqual({ cur: CUR, prev: PREV, curRead: [CUR], prevRead: [PREV, "2026-11-29T09:40:00Z"] });
 
-    const text = diffSessions(snap(CUR, []), snap(PREV, []), {}, 2);
-    expect(text.split("\n")[0]).toBe(`Comparing the car session of ${local(CUR)} with ${local(PREV)} (2 sessions between, less than 6 h apart, not used).`);
     expect(diffSessions(snap(CUR, []), snap(PREV, []), {}).split("\n")[0]).toBe(`Comparing the car session of ${local(CUR)} with ${local(PREV)}.`);
+  });
+
+  it("a read split by a pause is merged on each side, the halves never compared with each other", () => {
+    const EARLY = "2026-12-02T08:50:00Z";
+    const PREV_EARLY = "2026-11-29T09:40:00Z";
+    // This read: faults only in the earlier half, KGM only in the later one.
+    const curRead = [
+      snap(CUR, [read("KGM_60", "FS_LESEN", [fault(0x9c, "Wake-up")], at(CUR, 1))]),
+      snap(EARLY, [read("N62_TUE", "FS_LESEN", [fault(0x1234, "Coolant")], at(EARLY, 1)), read("KGM_60", "FS_LESEN", [fault(0x01, "Old")], at(EARLY, 2))]),
+    ];
+    const prevRead = [snap(PREV, [read("KGM_60", "FS_LESEN", [], at(PREV, 1))]), snap(PREV_EARLY, [read("N62_TUE", "FS_LESEN", [], at(PREV_EARLY, 1))])];
+    const cur = mergeSessions(curRead);
+    const prev = mergeSessions(prevRead);
+    expect(cur.start).toBe(CUR);
+    expect(cur.merged).toEqual([CUR, EARLY]);
+    // Newest read per key wins: the later half's KGM_60 FS_LESEN.
+    expect(cur.reads["KGM_60:FS_LESEN"]!.at).toBe(at(CUR, 1));
+    const text = diffSessions(cur, prev, {});
+    expect(text.split("\n")[0]).toBe(`Comparing the read of ${local(EARLY)} (2 car sessions merged) with the read of ${local(PREV_EARLY)} (2 car sessions merged).`);
+    expect(text).toContain(`  N62_TUE FS_LESEN (${local(at(PREV_EARLY, 1))} → ${local(at(EARLY, 1))}):\n    new: 0x1234 Coolant`);
+    expect(text).toContain(`  KGM_60 FS_LESEN (${local(at(PREV, 1))} → ${local(at(CUR, 1))}):\n    new: 0x009C Wake-up`);
+    expect(text).not.toContain("0x0001 Old");
+    // A newer read of a key wins whatever order the snapshots come in.
+    expect(mergeSessions([curRead[1]!, curRead[0]!]).reads["KGM_60:FS_LESEN"]!.at).toBe(at(CUR, 1));
+    expect(mergeSessions([curRead[0]!]).merged).toBeUndefined();
   });
 
   it("fewer than two usable sessions: says so", () => {
@@ -38,7 +64,7 @@ describe("pickPair", () => {
     expect(pickPair([{ start: CUR }])).toEqual({ error: expect.stringMatching(/^Only one car session is stored/) });
     const near = pickPair([{ start: CUR }, { start: "2026-12-02T08:50:00Z" }]);
     expect("error" in near && near.error).toContain(`No car session started at least 6 h before the session of ${local(CUR)}`);
-    expect("error" in near && near.error).toContain("(1 session less than 6 h before it, not used).");
+    expect("error" in near && near.error).toContain("(1 session less than 6 h before it, part of the same read).");
     const unknown = pickPair([{ start: CUR }, { start: PREV }], "2026-01-01T00:00:00Z");
     expect("error" in unknown && unknown.error).toContain("No car session started at 2026-01-01T00:00:00Z");
     expect("error" in unknown && unknown.error).toContain(`${CUR} (${local(CUR)})`);

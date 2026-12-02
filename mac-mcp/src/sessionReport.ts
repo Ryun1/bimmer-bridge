@@ -4,6 +4,7 @@ import type { JobResult } from "./agentClient.js";
 import { cleanName, localTime, storedTime, type ResultSet } from "./formatCommon.js";
 import { detailLines, formatFaultTable, formatJobResult, type KmFormat } from "./formatEdiabas.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
+import type { MergedSnapshot } from "./sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 
 /**
@@ -40,11 +41,16 @@ function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detai
 }
 
 /**
- * The session as markdown. `diff` is the text of ediabas_changes, or the reason there is none;
+ * The session as markdown (merged with the sessions of its read, if any). `diff` is the text of
+ * ediabas_changes, or the reason there is none;
  * `prev` the start (ISO) of the session it compares with, for the heading.
  */
-export function sessionMarkdown(cur: SessionSnapshot, diff: string | null, offsets: OdometerOffsets = {}, prev?: string): string {
+export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offsets: OdometerOffsets = {}, prev?: string): string {
   const out = [`# Bridge session ${storedTime(cur.start)}`, ""];
+  if (cur.merged && cur.merged.length > 1) {
+    const others = cur.merged.slice(1).reverse().map(storedTime).join(", ");
+    out.push(`One read with the car sessions of ${others} (started less than 6 h before it): the newest read of each job is shown.`, "");
+  }
   const section = (title: string, reads: SnapshotRead[], label: string, detailJob: string, none: string) => {
     out.push(`## ${title}`, "");
     if (!reads.length) out.push(none, "");

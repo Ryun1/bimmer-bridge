@@ -11,17 +11,40 @@ import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
  * (local times, earlier first), and says why when it cannot compare.
  */
 
-/** Sessions that started less than this before the chosen one are not used as the read before (a drain read split by a pause). */
+/**
+ * Sessions that started less than this before a session are part of the same read (a drain read
+ * split by a pause): they are merged into it, and never used as the read before it.
+ */
 export const MIN_SESSION_GAP_MS = 6 * 3_600_000;
 
 const local = (iso: string): string => localTime(new Date(iso));
 
+/** A session's snapshot with the sessions of the same read merged in. */
+export interface MergedSnapshot extends SessionSnapshot {
+  /** The starts of the sessions merged, newest first (the session's own first); absent for one session. */
+  merged?: string[];
+}
+
+/** `start` and the sessions that started less than MIN_SESSION_GAP_MS before it, newest first. `sessions` newest first. */
+export function sameRead(sessions: { start: string }[], start: string): string[] {
+  const ms = Date.parse(start);
+  return sessions.filter((s) => s.start === start || (s.start < start && ms - Date.parse(s.start) < MIN_SESSION_GAP_MS)).map((s) => s.start);
+}
+
+/** One snapshot from several (the first's start): the newest read of each key wins. */
+export function mergeSessions(snaps: SessionSnapshot[]): MergedSnapshot {
+  const reads: Record<string, SnapshotRead> = {};
+  for (const s of snaps) for (const [k, r] of Object.entries(s.reads)) if (!(k in reads) || Date.parse(r.at) > Date.parse(reads[k]!.at)) reads[k] = r;
+  return snaps.length > 1 ? { start: snaps[0]!.start, reads, merged: snaps.map((s) => s.start) } : { start: snaps[0]!.start, reads };
+}
+
 /**
  * The session to show (`chosen`, else the newest) and the newest stored session that started at
- * least MIN_SESSION_GAP_MS before it; `between` counts the sessions skipped for starting too close.
- * `sessions` newest first, as `SnapshotStore.sessions()` gives them.
+ * least MIN_SESSION_GAP_MS before it, each with the sessions of its read (`sameRead`): `curRead`
+ * and `prevRead`, newest first, the session itself first. `sessions` newest first, as
+ * `SnapshotStore.sessions()` gives them.
  */
-export function pickPair(sessions: { start: string }[], chosen?: string): { cur: string; prev: string; between: number } | { error: string } {
+export function pickPair(sessions: { start: string }[], chosen?: string): { cur: string; prev: string; curRead: string[]; prevRead: string[] } | { error: string } {
   if (!sessions.length) return { error: "No car session is stored on this Mac yet: a session is stored when a read from a car module runs." };
   const i = chosen === undefined ? 0 : sessions.findIndex((s) => s.start === chosen.trim());
   if (i < 0) {
@@ -35,10 +58,11 @@ export function pickPair(sessions: { start: string }[], chosen?: string): { cur:
   const j = older.findIndex((s) => curMs - Date.parse(s.start) >= MIN_SESSION_GAP_MS);
   if (j < 0) {
     return {
-      error: `No car session started at least 6 h before the session of ${local(cur)} (${plural(older.length, "session")} less than 6 h before it, not used).`,
+      error: `No car session started at least 6 h before the session of ${local(cur)} (${plural(older.length, "session")} less than 6 h before it, part of the same read).`,
     };
   }
-  return { cur, prev: older[j]!.start, between: j };
+  const prev = older[j]!.start;
+  return { cur, prev, curRead: sameRead(sessions, cur), prevRead: sameRead(sessions, prev) };
 }
 
 // ---------------------------------------------------------------------------
@@ -247,14 +271,19 @@ function mileageLine(label: string, sgbd: string, job: string, field: string, cu
   return `${head}: ${mileageText(a.value, sgbd, offsets)} → ${mileageText(b.value, sgbd, offsets)}${scale}; ${driven}`;
 }
 
+/** `<time>`, or `the read of <first start> (N car sessions merged)` for a merged snapshot. */
+function readName(s: MergedSnapshot): string {
+  return s.merged && s.merged.length > 1 ? `the read of ${local(s.merged.at(-1)!)} (${s.merged.length} car sessions merged)` : local(s.start);
+}
+
 /**
- * What changed from session `prev` to session `cur`: faults, info memory, KGM wake-ups, sleep
- * cycles, battery and mileage. `between`: the sessions skipped for starting less than 6 h before `cur`.
+ * What changed from session `prev` to session `cur` (either merged with the sessions of its read):
+ * faults, info memory, KGM wake-ups, sleep cycles, battery and mileage.
  */
-export function diffSessions(cur: SessionSnapshot, prev: SessionSnapshot, offsets: OdometerOffsets, between = 0): string {
-  const skipped = between ? ` (${plural(between, "session")} between, less than 6 h apart, not used)` : "";
+export function diffSessions(cur: MergedSnapshot, prev: MergedSnapshot, offsets: OdometerOffsets): string {
+  const curName = cur.merged && cur.merged.length > 1 ? readName(cur) : `the car session of ${local(cur.start)}`;
   return [
-    `Comparing the car session of ${local(cur.start)} with ${local(prev.start)}${skipped}.`,
+    `Comparing ${curName} with ${readName(prev)}.`,
     memorySection("Faults", "FS_LESEN", "FS_LESEN_DETAIL", cur, prev),
     memorySection("Info memory", "IS_LESEN", "IS_LESEN_DETAIL", cur, prev),
     wakeUpSection(cur, prev),
