@@ -68,7 +68,7 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
   not final: call again. A **final** stop needs `restart: true` once the cause is dealt with:
   `telegram_not_allowed`, `telegram_check_unavailable`, `ediabas_unavailable`, `cable_in_use`,
   `ediabas_request_lost`, `job_timeout`, including on the first voltage read (any other failure of
-  that read refuses the call and sends nothing more). After a stop nothing more is sent. `IFH-0009` marks the module
+  that read refuses the call and sends nothing more). After a stop nothing more is sent. A call while another `ediabas_sweep` call is still running (Claude Desktop gave up waiting and called again) is refused (`invalid_arguments`, nothing sent). `IFH-0009` marks the module
   `silent` and goes on; any other module error marks it `error` and goes on. With `details`
   and `includeInfoMemory` it also sends `IS_LESEN` right after `FS_LESEN` and then the detail jobs
   (`FS_LESEN_DETAIL` for fault codes, `IS_LESEN_DETAIL` for info codes); one cap of 20 details

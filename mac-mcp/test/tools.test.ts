@@ -2302,6 +2302,49 @@ describe("ediabas_sweep", () => {
     expect(jobPosts().filter((p) => p.job === "FS_LESEN")).toHaveLength(4);
   });
 
+  it("refuses a second call while one is still running (nothing sent), and runs again once it has finished", async () => {
+    car();
+    let entered!: () => void;
+    const reached = new Promise<void>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    // The first sweep's CAS FS_LESEN waits until released: the call is still running.
+    const slow: typeof fetch = async (input, init) => {
+      if (typeof init?.body === "string" && init.body.includes('"FS_LESEN"') && init.body.includes('"CAS"')) {
+        entered();
+        await held;
+      }
+      return fetch(input, init);
+    };
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, fetch: slow });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = call("ediabas_sweep");
+    await reached;
+    const posted = jobPosts().length;
+    const second = await call("ediabas_sweep", { restart: true });
+    expect(second.isError).toBe(true);
+    expect(second.text).toMatch(/^\[invalid_arguments\] a sweep call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(jobPosts()).toHaveLength(posted);
+    release();
+    const r = await first;
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Swept 2 of 2 (0 left).");
+    // Only the first call's reads: voltage, CAS, CDC_E65 after IDENT.
+    expect(jobPosts().map((p) => `${p.ecu} ${p.job}`)).toEqual(["NVE_65 IDENT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+    const third = await call("ediabas_sweep");
+    expect(third.isError).toBeFalsy();
+    expect(third.text).toContain("Swept 2 of 2 (0 left).");
+  });
+
+  it("releases the lock when a call fails", async () => {
+    car();
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    const a = await call("ediabas_sweep");
+    expect(a.text).toMatch(/^\[invalid_arguments\] The sweep starts only during a car session/);
+    const b = await call("ediabas_sweep");
+    expect(b.text).toMatch(/^\[invalid_arguments\] The sweep starts only during a car session/);
+  });
+
   it("refuses budgetSeconds above 30; nothing is sent", async () => {
     car();
     const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });

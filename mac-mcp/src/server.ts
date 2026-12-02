@@ -847,6 +847,9 @@ export function buildServer(parts: ServerParts): McpServer {
   // The whole-car sweep, the fault history and the expected-module check
   // -------------------------------------------------------------------------
 
+  /** True while an ediabas_sweep call runs (this process only). */
+  let sweepRunning = false;
+
   /** The stored sessions with these starts; one that cannot be read is left out. */
   const loadSessions = (starts: string[]): SessionSnapshot[] => (parts.snapshots ? starts.flatMap((st) => parts.snapshots!.load(st) ?? []) : []);
 
@@ -874,79 +877,87 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           // The budget runs from here, so the fa.trc read and preflight count.
           const startedAt = (parts.now ?? Date.now)();
-          policy.require();
-          const dataDir = parts.dataDir;
-          if (dataDir === undefined) {
-            throw configError("This server has no data folder (EDIABAS_DATA_DIR is not set), so the sweep cannot keep its place between calls. Nothing was sent.");
-          }
-          const stopBelowVolts = parts.battery?.sweepStopBelowVolts;
-          if (stopBelowVolts === undefined) {
-            throw configError("battery.sweepStopBelowVolts is not set in config.local.json: the sweep needs it to stop on a low battery. Set it on the Mac and restart the MCP server (restart Claude). Nothing was sent.");
-          }
-          const cfg = parts.expectedModules;
-          if (!cfg || (cfg.always.length === 0 && Object.keys(cfg.byOption).length === 0)) throw configError(EMPTY_EXPECTED);
+          // One sweep call at a time: a second (Claude Desktop gave up waiting and called again) would
+          // send after the first one's stop and overwrite its state.
+          if (sweepRunning) throw invalidArguments("a sweep call is still running; wait for it to finish, then call again. Nothing was sent.");
+          sweepRunning = true;
+          try {
+            policy.require();
+            const dataDir = parts.dataDir;
+            if (dataDir === undefined) {
+              throw configError("This server has no data folder (EDIABAS_DATA_DIR is not set), so the sweep cannot keep its place between calls. Nothing was sent.");
+            }
+            const stopBelowVolts = parts.battery?.sweepStopBelowVolts;
+            if (stopBelowVolts === undefined) {
+              throw configError("battery.sweepStopBelowVolts is not set in config.local.json: the sweep needs it to stop on a low battery. Set it on the Mac and restart the MCP server (restart Claude). Nothing was sent.");
+            }
+            const cfg = parts.expectedModules;
+            if (!cfg || (cfg.always.length === 0 && Object.keys(cfg.byOption).length === 0)) throw configError(EMPTY_EXPECTED);
 
-          const store = new SweepStore(join(dataDir, "sweep.json"), parts.log);
-          const now = (parts.now ?? Date.now)();
-          const restart = a.restart === true;
-          const fa = await readVehicleOrder(client);
-          const stored = store.load();
-          const notes: string[] = [];
-          let list: ExpectedModule[] | null;
-          if ("order" in fa) list = expectedList(fa.order, cfg);
-          else if (isResumable(stored, now, restart)) list = null;
-          else {
-            list = expectedList(null, cfg);
-            notes.push(orderLine(fa, 0));
-          }
-          if (list !== null && list.length === 0) throw configError(EMPTY_EXPECTED);
+            const store = new SweepStore(join(dataDir, "sweep.json"), parts.log);
+            const now = (parts.now ?? Date.now)();
+            const restart = a.restart === true;
+            const fa = await readVehicleOrder(client);
+            const stored = store.load();
+            const notes: string[] = [];
+            let list: ExpectedModule[] | null;
+            if ("order" in fa) list = expectedList(fa.order, cfg);
+            else if (isResumable(stored, now, restart)) list = null;
+            else {
+              list = expectedList(null, cfg);
+              notes.push(orderLine(fa, 0));
+            }
+            if (list !== null && list.length === 0) throw configError(EMPTY_EXPECTED);
 
-          const d = decide(stored, list, now, restart);
-          if (d.kind === "differs") {
-            const changes = [d.added.length ? `added: ${d.added.join(", ")}` : null, d.removed.length ? `removed: ${d.removed.join(", ")}` : null].filter((x) => x !== null).join("; ");
-            throw invalidArguments(`The expected module list changed since this sweep started (${changes}). Call with restart: true to start over. Nothing was sent.`);
-          }
-          if (d.kind === "final") {
-            const stop = d.state.stopped!;
-            throw invalidArguments(
-              `The last sweep stopped for good at ${storedTime(stop.at)}: ${cleanText(stop.reason, 400)}; call ediabas_sweep with restart: true once the cause is dealt with. Nothing was sent.`,
+            const d = decide(stored, list, now, restart);
+            if (d.kind === "differs") {
+              const changes = [d.added.length ? `added: ${d.added.join(", ")}` : null, d.removed.length ? `removed: ${d.removed.join(", ")}` : null].filter((x) => x !== null).join("; ");
+              throw invalidArguments(`The expected module list changed since this sweep started (${changes}). Call with restart: true to start over. Nothing was sent.`);
+            }
+            if (d.kind === "final") {
+              const stop = d.state.stopped!;
+              throw invalidArguments(
+                `The last sweep stopped for good at ${storedTime(stop.at)}: ${cleanText(stop.reason, 400)}; call ediabas_sweep with restart: true once the cause is dealt with. Nothing was sent.`,
+              );
+            }
+            if (d.kind === "resume" && d.note) notes.push(d.note);
+
+            ctx.notice = (await preflight()).notice;
+            const res = await sweepCall(
+              {
+                runJob: async (req) => {
+                  const r = await client.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS });
+                  onOk(req.ecu);
+                  onResult(req, r);
+                  return r;
+                },
+                allowed: (req) => {
+                  const v = policy.evaluate(req);
+                  return v.allowed ? null : v.rule;
+                },
+                now: parts.now ?? Date.now,
+                sessionStartedAt: () => car.startedAt(),
+                sessionStart: () => {
+                  const start = car.startedAt();
+                  return start === null ? null : sessionStartText(start);
+                },
+                store,
+                expectedSilent,
+                stopBelowVolts,
+              },
+              d.state,
+              { details: a.details === true, includeInfoMemory: a.includeInfoMemory === true, budgetSeconds: a.budgetSeconds ?? 25, startedAt },
             );
+            const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
+            if (res.finished) {
+              out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent }));
+            }
+            const warning = lowVoltageWarning(res.reads, warnBelowVolts);
+            const text = out.join("\n");
+            return warning ? `${warning}\n\n${text}` : text;
+          } finally {
+            sweepRunning = false;
           }
-          if (d.kind === "resume" && d.note) notes.push(d.note);
-
-          ctx.notice = (await preflight()).notice;
-          const res = await sweepCall(
-            {
-              runJob: async (req) => {
-                const r = await client.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS });
-                onOk(req.ecu);
-                onResult(req, r);
-                return r;
-              },
-              allowed: (req) => {
-                const v = policy.evaluate(req);
-                return v.allowed ? null : v.rule;
-              },
-              now: parts.now ?? Date.now,
-              sessionStartedAt: () => car.startedAt(),
-              sessionStart: () => {
-                const start = car.startedAt();
-                return start === null ? null : sessionStartText(start);
-              },
-              store,
-              expectedSilent,
-              stopBelowVolts,
-            },
-            d.state,
-            { details: a.details === true, includeInfoMemory: a.includeInfoMemory === true, budgetSeconds: a.budgetSeconds ?? 25, startedAt },
-          );
-          const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
-          if (res.finished) {
-            out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent }));
-          }
-          const warning = lowVoltageWarning(res.reads, warnBelowVolts);
-          const text = out.join("\n");
-          return warning ? `${warning}\n\n${text}` : text;
         },
         { job: "(sweep)" },
       ),
