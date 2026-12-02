@@ -55,21 +55,22 @@ export function silentText(ecu: string, err: AgentErrorInfo | null | undefined, 
 // Fault tables
 // ---------------------------------------------------------------------------
 
-function faultCode(v: unknown): string {
+/** A fault code as the tables print it (`0x2DED`), or the value as given. */
+export function faultCode(v: unknown): string {
   if (typeof v === "number" && Number.isInteger(v) && v >= 0) return `0x${v.toString(16).toUpperCase().padStart(4, "0")}`;
   return valueText(v, 40);
 }
 
-function findKey(set: ResultSet, name: string): string | undefined {
+export function findKey(set: ResultSet, name: string): string | undefined {
   return Object.keys(set).find((k) => k.toUpperCase() === name);
 }
 
-function isFaultSet(set: ResultSet): boolean {
+export function isFaultSet(set: ResultSet): boolean {
   return findKey(set, "F_ORT_NR") !== undefined || findKey(set, "F_ORT_TEXT") !== undefined;
 }
 
 /** The F_ORT_NR of a fault set when it is a non-negative integer. */
-function faultCodeOf(set: ResultSet): number | undefined {
+export function faultCodeOf(set: ResultSet): number | undefined {
   const key = findKey(set, "F_ORT_NR");
   const v = key === undefined ? undefined : set[key];
   return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined;

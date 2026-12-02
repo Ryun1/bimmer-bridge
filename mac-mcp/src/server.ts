@@ -15,6 +15,7 @@ import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History
 import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
 import { HistoryStore } from "./historyStore.js";
+import { diffSessions, pickPair } from "./sessionDiff.js";
 import { SnapshotStore } from "./snapshotStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
@@ -145,6 +146,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_read_faults: "Ask for fewer ECUs, or without details.",
   ediabas_fault_text: "Ask for fewer ECUs or fewer codes.",
   ediabas_find_jobs: "Ask for fewer ECUs or add a term.",
+  ediabas_changes: "It compares every module read in both sessions; use ediabas_read_faults for one module in full.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
@@ -505,6 +507,37 @@ export function buildServer(parts: ServerParts): McpServer {
         return findJobs({ client, policy }, a.ecus, a.terms, a.allowedOnly ?? false);
       },
       { ecu: a.ecus.join(","), job: "(find jobs)" }),
+  );
+
+  server.registerTool(
+    "ediabas_changes",
+    {
+      title: "What changed since the previous car session",
+      description:
+        "Compares a car session's stored reads with the previous session's: faults and info memory new / gone / still per ECU (frequency changes), KGM wake-up rows new by module, " +
+        "sleep cycles new, SOC and IBS voltage, and mileage. The previous session is the newest that started at least 6 h earlier (a read split by a pause is one read). " +
+        "Reads the Mac's own session files: no cable, no car and nothing sent. `session` picks another session (its start as the error lists it, e.g. 2026-12-01T09:05:07Z). Read-only.",
+      inputSchema: {
+        session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the newest session)."),
+      },
+      annotations: { title: "What changed since the previous car session", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_changes",
+        async () => {
+          policy.require();
+          const store = parts.snapshots;
+          if (!store) return "This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is nothing to compare.";
+          const pair = pickPair(store.sessions(), a.session);
+          if ("error" in pair) return pair.error;
+          const cur = store.load(pair.cur);
+          const prev = store.load(pair.prev);
+          if (!cur || !prev) return `The session file of ${!cur ? pair.cur : pair.prev} could not be read or holds no reads; nothing to compare.`;
+          return diffSessions(cur, prev, odometerOffsets, pair.between);
+        },
+        { job: "(changes)" },
+      ),
   );
 
   server.registerTool(

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -93,6 +93,7 @@ describe("tool list", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        "ediabas_changes",
         "ediabas_describe",
         "ediabas_fault_text",
         "ediabas_find_jobs",
@@ -904,6 +905,7 @@ describe("ediabas_job", () => {
       ["ediabas_vehicle_status", {}],
       ["ediabas_job", { ecu: "NVE_65", job: "IDENT" }],
       ["ediabas_read_faults", { ecus: ["NVE_65"] }],
+      ["ediabas_changes", {}],
     ] as const) {
       const r = await call(tool, args);
       expect(r.isError, tool).toBe(true);
@@ -1265,6 +1267,53 @@ describe("the snapshot store", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     await expect(readdir(sessionsDir())).rejects.toThrow();
     await expect(readdir(join(dir, "Library", "Application Support", "ediabas-bridge", "sessions"))).rejects.toThrow();
+  });
+});
+
+describe("ediabas_changes", () => {
+  const sessionsDir = () => join(dir, "data", "sessions");
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+  const writeSession = async (file: string, faults: number[]) => {
+    await mkdir(sessionsDir(), { recursive: true });
+    const at = `${file.slice(0, 13)}:${file.slice(14, 16)}:${file.slice(17, 19)}Z`;
+    const sets = faults.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}` }));
+    await writeFile(join(sessionsDir(), `${file}.json`), JSON.stringify({ reads: { "N62_TUE:FS_LESEN": { ecu: "N62_TUE", job: "FS_LESEN", args: "", at, variant: null, sets } } }));
+  };
+
+  it("compares the stored sessions without sending anything", async () => {
+    await writeSession("2026-11-29T10-00-00Z", [1, 2]);
+    await writeSession("2026-12-02T08-50-00Z", [2]);
+    await writeSession("2026-12-02T09-00-00Z", [2, 3]);
+    const { call, auditLines } = await connect({ env: withDir() });
+    const r = await call("ediabas_changes");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^Comparing the car session of 2026-12-02 \d\d:\d\d:00 with 2026-11-29 \d\d:\d\d:00 \(1 session between, less than 6 h apart, not used\)\./);
+    expect(r.text).toContain("    new: 0x0003 Fault 3");
+    expect(r.text).toContain("    gone: 0x0001 Fault 1");
+    expect(r.text).toContain("    still: 0x0002 Fault 2");
+    // Not a car tool: no car-session line.
+    expect(r.text).not.toContain("Car session:");
+    expect(agent.requests).toHaveLength(0);
+    expect((await auditLines())[0]).toMatch(/\tediabas_changes\tok\t\d+\tjob=\(changes\)$/);
+
+    const chosen = await call("ediabas_changes", { session: "2026-12-02T08:50:00Z" });
+    expect(chosen.text).toMatch(/^Comparing the car session of 2026-12-02 \d\d:50:00 with 2026-11-29 \d\d:00:00\./);
+  });
+
+  it("fewer than two usable sessions: says so", async () => {
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_changes");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^Only one car session is stored/);
+  });
+
+  it("a server that stores no sessions says so", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_changes");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^This server stores no car sessions/);
+    expect(agent.requests).toHaveLength(0);
   });
 });
 

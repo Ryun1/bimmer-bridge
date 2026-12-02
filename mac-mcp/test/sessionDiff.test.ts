@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+import { localTime } from "../src/formatCommon.js";
+import { diffSessions, MIN_SESSION_GAP_MS, pickPair } from "../src/sessionDiff.js";
+import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
+
+const CUR = "2026-12-02T09:00:00Z";
+const PREV = "2026-11-29T10:00:00Z";
+const local = (iso: string) => localTime(new Date(iso));
+
+function read(ecu: string, job: string, sets: Record<string, unknown>[], at: string, args = ""): SnapshotRead {
+  return { ecu, job, args, at, variant: null, sets };
+}
+
+function snap(start: string, reads: SnapshotRead[]): SessionSnapshot {
+  return { start, reads: Object.fromEntries(reads.map((r) => [r.args ? `${r.ecu}:${r.job}:${r.args}` : `${r.ecu}:${r.job}`, r])) };
+}
+
+const fault = (code: number, text: string, extra: Record<string, unknown> = {}) => ({ F_ORT_NR: code, F_ORT_TEXT: text, ...extra });
+const at = (start: string, min: number) => new Date(Date.parse(start) + min * 60_000).toISOString();
+
+describe("pickPair", () => {
+  it("compares with the newest session that started at least 6 h earlier", () => {
+    expect(MIN_SESSION_GAP_MS).toBe(6 * 3_600_000);
+    // A drain read split by a pause: two sessions 10 min apart, then one 5 h earlier, then three days.
+    const sessions = [{ start: CUR }, { start: "2026-12-02T08:50:00Z" }, { start: "2026-12-02T04:00:00Z" }, { start: PREV }, { start: "2026-11-26T10:00:00Z" }];
+    expect(pickPair(sessions)).toEqual({ cur: CUR, prev: PREV, between: 2 });
+    expect(pickPair(sessions, "2026-12-02T08:50:00Z")).toEqual({ cur: "2026-12-02T08:50:00Z", prev: PREV, between: 1 });
+    // Exactly 6 h is far enough.
+    expect(pickPair([{ start: CUR }, { start: "2026-12-02T03:00:00Z" }])).toEqual({ cur: CUR, prev: "2026-12-02T03:00:00Z", between: 0 });
+
+    const text = diffSessions(snap(CUR, []), snap(PREV, []), {}, 2);
+    expect(text.split("\n")[0]).toBe(`Comparing the car session of ${local(CUR)} with ${local(PREV)} (2 sessions between, less than 6 h apart, not used).`);
+    expect(diffSessions(snap(CUR, []), snap(PREV, []), {}).split("\n")[0]).toBe(`Comparing the car session of ${local(CUR)} with ${local(PREV)}.`);
+  });
+
+  it("fewer than two usable sessions: says so", () => {
+    expect(pickPair([])).toEqual({ error: expect.stringMatching(/^No car session is stored/) });
+    expect(pickPair([{ start: CUR }])).toEqual({ error: expect.stringMatching(/^Only one car session is stored/) });
+    const near = pickPair([{ start: CUR }, { start: "2026-12-02T08:50:00Z" }]);
+    expect("error" in near && near.error).toContain(`No car session started at least 6 h before the session of ${local(CUR)}`);
+    expect("error" in near && near.error).toContain("1 session less than 6 h before it, not used");
+    const unknown = pickPair([{ start: CUR }, { start: PREV }], "2026-01-01T00:00:00Z");
+    expect("error" in unknown && unknown.error).toContain("No car session started at 2026-01-01T00:00:00Z");
+    expect("error" in unknown && unknown.error).toContain(`${CUR} (${local(CUR)})`);
+  });
+});
+
+describe("diffSessions", () => {
+  it("faults new, gone, still", () => {
+    const prev = snap(PREV, [
+      read("N62_TUE", "FS_LESEN", [fault(0x2ded, "Lambda"), fault(0x2ef4, "Throttle"), { JOB_STATUS: "OKAY" }], at(PREV, 1)),
+      read("N62_TUE", "FS_LESEN_DETAIL", [fault(0x2ded, "Lambda", { F_HFK: 3 })], at(PREV, 2), "11757"),
+    ]);
+    const cur = snap(CUR, [
+      read("N62_TUE", "FS_LESEN", [fault(0x2ded, "Lambda"), fault(0x1234, "Coolant")], at(CUR, 1)),
+      read("N62_TUE", "FS_LESEN_DETAIL", [fault(0x2ded, "Lambda", { F_HFK: 5 })], at(CUR, 2), "11757"),
+    ]);
+    const text = diffSessions(cur, prev, {});
+    expect(text).toContain(`  N62_TUE FS_LESEN (${local(at(PREV, 1))} → ${local(at(CUR, 1))}):`);
+    expect(text).toContain("    new: 0x1234 Coolant");
+    expect(text).toContain("    gone: 0x2EF4 Throttle");
+    expect(text).toContain(`    still: 0x2DED Lambda; frequency 3 → 5 (FS_LESEN_DETAIL ${local(at(PREV, 2))} → ${local(at(CUR, 2))})`);
+    // Faults come before info memory, which was not read in either session.
+    expect(text.indexOf("Faults")).toBeLessThan(text.indexOf("Info memory"));
+    expect(text).toContain("Info memory\n  not compared: no IS_LESEN read in either session");
+  });
+
+  it("info frequency change", () => {
+    const prev = snap(PREV, [read("KGM_60", "IS_LESEN", [fault(0x9300, "Bus wake", { F_HFK: 2 }), fault(0x9301, "Sleep", { F_HFK: 1 })], at(PREV, 3))]);
+    const cur = snap(CUR, [read("KGM_60", "IS_LESEN", [fault(0x9300, "Bus wake", { F_HFK: 9 }), fault(0x9301, "Sleep", { F_HFK: 1 })], at(CUR, 3))]);
+    const text = diffSessions(cur, prev, {});
+    expect(text).toContain(`  KGM_60 IS_LESEN (${local(at(PREV, 3))} → ${local(at(CUR, 3))}):`);
+    expect(text).toContain("    still: 0x9300 Bus wake; frequency 2 → 9");
+    expect(text).toContain("    still: 0x9301 Sleep\n");
+  });
+
+  it("KGM new rows by module", () => {
+    const b3 = (rows: [number, number, string][]) => [
+      Object.fromEntries(
+        rows.flatMap(([rel, km, name], i) => [
+          [`STAT_WECKER_CAN_ID_${i + 1}`, 0x100 + i],
+          [`STAT_RELATIVZEIT_BEGINN_WERT_${i + 1}`, rel],
+          [`STAT_KM_STAND_WERT_${i + 1}`, km],
+          [`STAT_WECKER_SG_ANZAHL_${i + 1}`, 1],
+          [`STAT_WECKER_SG_ID_${i + 1}_1`, 0x40],
+          [`STAT_WECKER_SG_NAME_${i + 1}_1`, name],
+        ]),
+      ),
+    ];
+    const prev = snap(PREV, [read("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3", b3([[100, 1000, "CAS"]]), at(PREV, 4))]);
+    const cur = snap(CUR, [
+      read("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3", b3([[100, 1000, "CAS"], [200, 1008, "CAS"], [300, 1008, "DWA"]]), at(CUR, 4)),
+    ]);
+    const text = diffSessions(cur, prev, {});
+    expect(text).toContain(`  Block 3 (KGM_60, ${local(at(PREV, 4))} → ${local(at(CUR, 4))}): 2 new rows: CAS 1, DWA 1`);
+    expect(text).toContain("  not compared: KGM_60 STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1 not read in either session");
+  });
+
+  it("sleep cycles new count", () => {
+    const cycles = (values: number[]) => [
+      Object.fromEntries([["STAT_RUHESTROM_AKTUELL_WERT", 0], ...values.map((v, i) => [i === 0 ? "STAT_RUHESTROM_VOR_1_ZYKLUS_WERT" : `STAT_RUHESTROM_VOR_${i + 1}_ZYKLEN_WERT`, v])]),
+    ];
+    const old = [0, 1, 0, 2, 0, 0, 1, 0, 3, 0, 1, 2];
+    const prev = snap(PREV, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles(old), at(PREV, 5))]);
+    const cur = snap(CUR, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles([2, 1, ...old.slice(0, -2)]), at(CUR, 5))]);
+    const text = diffSessions(cur, prev, {});
+    expect(text).toContain(`Sleep cycles\n  N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): 2 new (newest first: 200–1000 mA, no standing consumer; 80–200 mA, no standing consumer)`);
+  });
+
+  it("SOC and IBS delta", () => {
+    const prev = snap(PREV, [
+      read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_2", [{ STAT_Q_SOC_AKTUELL_WERT: 62.5, STAT_Q_SOC_AKTUELL_EINH: "%" }], at(PREV, 6)),
+      read("N62_TUE", "STATUS_IBS_MESSWERTE", [{ STAT_UBATT_IBS_WERT: 12.61, STAT_UBATT_IBS_EINH: "V" }], at(PREV, 7)),
+      read("KOMB60", "STATUS_GWSZ_ANZEIGE", [{ STAT_GWSZ_ANZEIGE_WERT: 196_900 }], at(PREV, 8)),
+    ]);
+    const cur = snap(CUR, [
+      read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_2", [{ STAT_Q_SOC_AKTUELL_WERT: 55, STAT_Q_SOC_AKTUELL_EINH: "%" }], at(CUR, 6)),
+      read("N62_TUE", "STATUS_IBS_MESSWERTE", [{ STAT_UBATT_IBS_WERT: 12.4, STAT_UBATT_IBS_EINH: "V" }], at(CUR, 7)),
+      read("KOMB60", "STATUS_GWSZ_ANZEIGE", [{ STAT_GWSZ_ANZEIGE_WERT: 196_988 }], at(CUR, 8)),
+    ]);
+    const text = diffSessions(cur, prev, {});
+    expect(text).toContain(`  SOC, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2 (${local(at(PREV, 6))} → ${local(at(CUR, 6))}): 62.5 → 55 % (-7.5)`);
+    expect(text).toContain(`  IBS voltage, N62_TUE STATUS_IBS_MESSWERTE (${local(at(PREV, 7))} → ${local(at(CUR, 7))}): 12.61 → 12.4 V (-0.21)`);
+    expect(text).toContain(`  Dash, KOMB60 STATUS_GWSZ_ANZEIGE (${local(at(PREV, 8))} → ${local(at(CUR, 8))}): 122,347 mi (196,900 km) → 122,402 mi (196,988 km); driven 54 mi (88 km)`);
+  });
+
+  it("a read missing on one side says not compared", () => {
+    const prev = snap(PREV, [read("N62_TUE", "FS_LESEN", [fault(0x2ded, "Lambda")], at(PREV, 1)), read("N62_TUE", "STATUS_IBS_MESSWERTE", [{ STAT_UBATT_IBS_WERT: 12.6 }], at(PREV, 7))]);
+    const cur = snap(CUR, [read("NVE_65", "FS_LESEN", [], at(CUR, 1)), read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_2", [{ STAT_Q_SOC_AKTUELL_WERT: 55 }], at(CUR, 6))]);
+    const text = diffSessions(cur, prev, {});
+    expect(text).toContain("  not compared: N62_TUE FS_LESEN not read in this session");
+    expect(text).toContain("  not compared: NVE_65 FS_LESEN not read in the previous session");
+    expect(text).toContain("  not compared: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2 not read in the previous session");
+    expect(text).toContain("  not compared: N62_TUE STATUS_IBS_MESSWERTE not read in this session");
+    expect(text).toContain("  not compared: KOMB60 STATUS_GWSZ_ANZEIGE not read in either session");
+  });
+
+  it("mileage on the dash scale for a module with an offset", () => {
+    const pm1 = (km: number, at: string) => read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ STAT_KM_STAND_AKTUELL_WERT: km, STAT_KM_STAND_AKTUELL_EINH: "km" }], at);
+    const text = diffSessions(snap(CUR, [pm1(204_706, at(CUR, 5))]), snap(PREV, [pm1(204_618, at(PREV, 5))]), { N62_TUE: { km: 7718 } });
+    expect(text).toContain(
+      `  DME, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): dash 122,347 mi (196,900 km); module 127,143 mi (offset 7,718 km from config.local.json) → dash 122,402 mi (196,988 km); module 127,198 mi (offset 7,718 km from config.local.json); driven 54 mi (88 km)`,
+    );
+  });
+});

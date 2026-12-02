@@ -178,7 +178,7 @@ const CYCLE_KEY = /^STAT_RUHESTROM_(AKTUELL|VOR_\d+_ZYKL(US|EN))(_WERT)?$/;
 const cycleNo = (k: string): number => (/AKTUELL/.test(k) ? 0 : Number(/VOR_(\d+)_/.exec(k)![1]));
 
 /** The completed-cycle values (VOR_1 … VOR_31; not AKTUELL) of a result's sets, newest first, as given. */
-function completedCycleValues(sets: ResultSet[]): unknown[] {
+export function completedCycleValues(sets: ResultSet[]): unknown[] {
   const found: [number, unknown][] = [];
   for (const set of sets) {
     for (const [k, v] of Object.entries(set)) {
@@ -198,13 +198,22 @@ function cycleLine(prev: StoredRead, all: Entry[]): string {
   const head = `Sleep cycles since the read of ${at}:`;
   const cur = all.filter((e) => cycleNo(e.key.toUpperCase()) > 0);
   if (!cur.length) return "Sleep cycles: not compared: this read has no completed-cycle values (VOR_1 … VOR_31).";
-  const before = completedCycleValues(prev.sets).map((v) => valueText(v));
+  const before = completedCycleValues(prev.sets);
   if (before.length !== cur.length) return `Sleep cycles: not compared: the earlier read (${at}) had ${plural(before.length, "completed-cycle value")}, this one ${cur.length}.`;
-  const shift = cyclesShift(before, cur.map((e) => valueText(e.value)));
-  if (!shift) return `${head} more than ${cur.length - MIN_OVERLAP} new cycles, or the record was reset`;
-  if (shift.ambiguous) return `${head} ${shift.shift} or more new cycles (the record repeats, so the count cannot be told)`;
-  if (shift.shift === 0) return `${head} 0 new`;
-  return `${head} ${shift.shift} new (newest first: ${cur.slice(0, shift.shift).map((e) => ruhestromText(e.value)).join("; ")})`;
+  return `${head} ${cycleShiftText(before, cur.map((e) => e.value))}`;
+}
+
+/**
+ * How many completed sleep cycles are new in `cur` since `before` (both completed-cycle values,
+ * newest first, the same count), and the new ones decoded: `0 new`, `2 new (newest first: …)`,
+ * or why the count cannot be told.
+ */
+export function cycleShiftText(before: unknown[], cur: unknown[]): string {
+  const shift = cyclesShift(before.map((v) => valueText(v)), cur.map((v) => valueText(v)));
+  if (!shift) return `more than ${cur.length - MIN_OVERLAP} new cycles, or the record was reset`;
+  if (shift.ambiguous) return `${shift.shift} or more new cycles (the record repeats, so the count cannot be told)`;
+  if (shift.shift === 0) return "0 new";
+  return `${shift.shift} new (newest first: ${cur.slice(0, shift.shift).map((v) => ruhestromText(v)).join("; ")})`;
 }
 
 /** The "now" fields of an earlier PM_INFO_2 read: the battery line and the AKTUELL of each series. */
