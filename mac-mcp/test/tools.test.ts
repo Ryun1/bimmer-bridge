@@ -431,6 +431,16 @@ describe("ediabas_describe", () => {
     expect(toolRequests()).toHaveLength(0);
   });
 
+  it("ediabas_find_jobs does not ask for job code; ediabas_describe does", async () => {
+    const { call } = await connect();
+    await call("ediabas_find_jobs", { ecus: ["N62_TUE"], terms: ["FBD"] });
+    const find = toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file"));
+    expect(find.length).toBeGreaterThan(0);
+    for (const q of find) expect(q.path).not.toContain("code=");
+    await call("ediabas_describe", { ecu: "N62_TUE" });
+    expect(toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file")).at(-1)!.path).toContain("code=true");
+  });
+
   it("refuses a malformed name without a request", async () => {
     const { call, auditLines } = await connect();
     const r = await call("ediabas_describe", { ecu: "../TMODE" });

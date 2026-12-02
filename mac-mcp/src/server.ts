@@ -439,7 +439,7 @@ export function buildServer(parts: ServerParts): McpServer {
               const d = await client.describeFileJob({ ecu: a.ecu, job: a.job });
               return formatDescribeFileJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
             }
-            const d = await client.describeFileJobs({ ecu: a.ecu, filter: a.filter });
+            const d = await client.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true });
             const text = formatDescribeFileList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
             if (a.namesOnly !== true) return text;
             const [head, ...rest] = text.split("\n");

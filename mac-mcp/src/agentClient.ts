@@ -502,10 +502,10 @@ export class AgentClient {
     return this.json({ method: "GET", path: "/ediabas/describe", query: q, ediabas: true, runsJob: true }, DescribeJobSchema);
   }
 
-  /** The SGBD file read by the agent itself: EDIABAS is not loaded and nothing is sent. */
-  describeFileJobs(q: { ecu: string; filter?: string | undefined; detail?: boolean | undefined }): Promise<DescribeFileList> {
-    const { detail, ...rest } = q;
-    return this.json({ method: "GET", path: "/ediabas/describe-file", query: { ...rest, ...(detail ? { detail: "true" } : {}), code: "true" }, ediabas: true }, DescribeFileListSchema);
+  /** The SGBD file read by the agent itself: EDIABAS is not loaded and nothing is sent. `code` asks for each job's code too. */
+  describeFileJobs(q: { ecu: string; filter?: string | undefined; detail?: boolean | undefined; code?: boolean | undefined }): Promise<DescribeFileList> {
+    const { detail, code, ...rest } = q;
+    return this.json({ method: "GET", path: "/ediabas/describe-file", query: { ...rest, ...(detail ? { detail: "true" } : {}), ...(code ? { code: "true" } : {}) }, ediabas: true }, DescribeFileListSchema);
   }
 
   describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {

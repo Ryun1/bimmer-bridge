@@ -170,6 +170,11 @@ describe("AgentClient with EDIABAS_AGENT_URL", () => {
     const urls = calledUrls(fetchFn).filter((u) => u.includes("describe-file"));
     expect(urls[0]).toContain("detail=true");
     expect(urls[1]).not.toContain("detail");
+    // Job code only when asked.
+    expect(urls[0]).not.toContain("code=");
+    expect(urls[1]).not.toContain("code=");
+    await client.describeFileJobs({ ecu: "CAS_4", code: true });
+    expect(calledUrls(fetchFn).filter((u) => u.includes("describe-file"))[2]).toContain("code=true");
   });
 
   it("caches the accepted base URL, and proves it again before each call", async () => {
