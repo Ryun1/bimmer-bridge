@@ -163,7 +163,7 @@ describe("config.local.json", () => {
     expect(config.vmMac).toBeUndefined();
     expect(config.agentPort).toBe(8765);
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules).`,
       `${path}: vmMac must be a non-empty string; it is ignored.`,
       `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
     ]);
@@ -280,6 +280,71 @@ describe("new config.local.json keys", () => {
     expect(warnings).toHaveLength(7);
     write({ pinNotes: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`E${i}:J`, "n"])) });
     expect(loadConfig({}, "/h", path).config.pinNotes).toEqual({});
+  });
+});
+
+describe("expectedModules and battery.sweepStopBelowVolts", () => {
+  let dir: string;
+  let path: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ediabas-local-config-"));
+    path = join(dir, "config.local.json");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (value: unknown) => writeFileSync(path, JSON.stringify(value));
+
+  it("reads expectedModules, upper-casing names and option keys", () => {
+    write({ expectedModules: { always: ["kgm_60"], byOption: { "8sa": ["cdc_e65"] }, note: "E61" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(warnings).toEqual([]);
+    expect(config.expectedModules).toEqual({ always: ["KGM_60"], byOption: { "8SA": ["CDC_E65"] }, note: "E61" });
+    write({});
+    expect(loadConfig({}, "/h", path).config.expectedModules).toBeUndefined();
+  });
+
+  it("drops a bad option key with a warning", () => {
+    write({ expectedModules: { always: ["A"], byOption: { "67": ["X"], "6nx": ["Y"] } } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.expectedModules).toEqual({ always: ["A"], byOption: { "6NX": ["Y"] } });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("expectedModules");
+    expect(warnings[0]).toContain('"67"');
+  });
+
+  it("refuses more than 80 names", () => {
+    write({
+      expectedModules: {
+        always: Array.from({ length: 40 }, (_, i) => `A${i}`),
+        byOption: { "8SA": Array.from({ length: 41 }, (_, i) => `B${i}`) },
+      },
+    });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.expectedModules).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("expectedModules");
+  });
+
+  it("refuses more than 100 option keys and a bad note", () => {
+    write({ expectedModules: { byOption: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`${String(i).padStart(3, "0")}`, ["A"]])) } });
+    let r = loadConfig({}, "/h", path);
+    expect(r.config.expectedModules).toBeUndefined();
+    expect(r.warnings).toHaveLength(1);
+    write({ expectedModules: { always: ["A"], note: "x".repeat(121) } });
+    r = loadConfig({}, "/h", path);
+    expect(r.config.expectedModules).toEqual({ always: ["A"], byOption: {} });
+    expect(r.warnings).toHaveLength(1);
+  });
+
+  it("reads battery.sweepStopBelowVolts 10-14", () => {
+    write({ battery: { sweepStopBelowVolts: 11.8 } });
+    let r = loadConfig({}, "/h", path);
+    expect(r.warnings).toEqual([]);
+    expect(r.config.battery).toEqual({ sweepStopBelowVolts: 11.8 });
+    write({ battery: { sweepStopBelowVolts: 9.5 } });
+    r = loadConfig({}, "/h", path);
+    expect(r.config.battery).toEqual({});
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toContain("sweepStopBelowVolts");
   });
 });
 

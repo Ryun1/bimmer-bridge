@@ -19,6 +19,7 @@ const LOCAL_KEYS = [
   "expectedSilent",
   "pinNotes",
   "capturesDir",
+  "expectedModules",
 ] as const;
 
 /** One extra voltage reading for ediabas_vehicle_status (config.local.json `voltageSources`). */
@@ -35,6 +36,8 @@ export const ODOMETER_OFFSET_MAX_KM = 1_000_000;
 export const EXPECTED_SILENT_MAX = 20;
 export const PIN_NOTES_MAX = 50;
 export const NOTE_MAX_CHARS = 120;
+export const EXPECTED_MODULES_MAX_NAMES = 80;
+export const EXPECTED_MODULES_MAX_OPTIONS = 100;
 
 /** Odometer correction for one SGBD (config.local.json `odometerOffsets`). */
 export interface OdometerOffset {
@@ -46,6 +49,14 @@ export interface OdometerOffset {
 export interface BatterySettings {
   warnBelowVolts?: number;
   ignitionOnAmps?: number;
+  sweepStopBelowVolts?: number;
+}
+
+/** Modules the car should have (config.local.json `expectedModules`), names upper-cased. */
+export interface ExpectedModules {
+  always: string[];
+  byOption: Record<string, string[]>;
+  note?: string;
 }
 
 /** An ECU that is expected to give no answer, and why (config.local.json `expectedSilent`). */
@@ -92,6 +103,8 @@ export interface Config {
   battery: BatterySettings;
   /** ECUs expected to be silent, ECU names upper-cased (config.local.json only). */
   expectedSilent: ExpectedSilent[];
+  /** Modules the car should have, by option code (config.local.json only). */
+  expectedModules: ExpectedModules | undefined;
   /** One-line notes by upper-cased `ECU:JOB` (config.local.json only). */
   pinNotes: Record<string, string>;
   /** Keychain generic-password item. */
@@ -136,6 +149,7 @@ interface LocalConfig {
   expectedSilent?: ExpectedSilent[];
   pinNotes?: Record<string, string>;
   capturesDir?: string;
+  expectedModules?: ExpectedModules;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -177,14 +191,14 @@ function readOdometerOffsets(path: string, value: unknown, warnings: string[]): 
 
 function readBattery(path: string, value: unknown, warnings: string[]): BatterySettings {
   if (!isPlainObject(value)) {
-    warnings.push(`${path}: battery must be an object with warnBelowVolts and/or ignitionOnAmps; it is ignored.`);
+    warnings.push(`${path}: battery must be an object with warnBelowVolts, ignitionOnAmps and/or sweepStopBelowVolts; it is ignored.`);
     return {};
   }
   const out: BatterySettings = {};
-  const ranges = { warnBelowVolts: [10, 14], ignitionOnAmps: [0.1, 100] } as const;
+  const ranges = { warnBelowVolts: [10, 14], ignitionOnAmps: [0.1, 100], sweepStopBelowVolts: [10, 14] } as const;
   for (const [k, v] of Object.entries(value)) {
-    if (k !== "warnBelowVolts" && k !== "ignitionOnAmps") {
-      warnings.push(`${path}: battery.${k} is not a known setting (warnBelowVolts, ignitionOnAmps); it is ignored.`);
+    if (k !== "warnBelowVolts" && k !== "ignitionOnAmps" && k !== "sweepStopBelowVolts") {
+      warnings.push(`${path}: battery.${k} is not a known setting (warnBelowVolts, ignitionOnAmps, sweepStopBelowVolts); it is ignored.`);
       continue;
     }
     const [lo, hi] = ranges[k];
@@ -210,6 +224,62 @@ function readExpectedSilent(path: string, value: unknown, warnings: string[]): E
     }
   });
   return out;
+}
+
+function readModuleNames(where: string, value: unknown, path: string, warnings: string[]): string[] | undefined {
+  if (!Array.isArray(value)) {
+    warnings.push(`${path}: ${where} must be an array of module names; it is ignored.`);
+    return undefined;
+  }
+  const out: string[] = [];
+  value.forEach((n: unknown, i) => {
+    const t = typeof n === "string" ? n.trim() : "";
+    if (t !== "") out.push(t.toUpperCase());
+    else warnings.push(`${path}: ${where}[${i}] must be a non-empty module name; it is ignored.`);
+  });
+  return out;
+}
+
+function readExpectedModules(path: string, value: unknown, warnings: string[]): ExpectedModules | undefined {
+  const usage = `expectedModules must be an object with "always" (module names), "byOption" (option code to module names, at most ${EXPECTED_MODULES_MAX_OPTIONS}) and "note", at most ${EXPECTED_MODULES_MAX_NAMES} names in all`;
+  if (!isPlainObject(value) || !Object.keys(value).every((k) => k === "always" || k === "byOption" || k === "note")) {
+    warnings.push(`${path}: ${usage}; it is ignored.`);
+    return undefined;
+  }
+  if (value.byOption !== undefined && !isPlainObject(value.byOption)) {
+    warnings.push(`${path}: expectedModules.byOption must be an object of option code to module names; expectedModules is ignored.`);
+    return undefined;
+  }
+  const optionEntries = Object.entries(value.byOption ?? {});
+  if (optionEntries.length > EXPECTED_MODULES_MAX_OPTIONS) {
+    warnings.push(`${path}: ${usage}; it is ignored.`);
+    return undefined;
+  }
+  const always = value.always === undefined ? [] : readModuleNames("expectedModules.always", value.always, path, warnings);
+  if (always === undefined) return undefined;
+  const byOption: Record<string, string[]> = {};
+  for (const [key, names] of optionEntries) {
+    const code = key.trim().toUpperCase();
+    if (!/^[0-9A-Z]{3}$/.test(code)) {
+      warnings.push(`${path}: expectedModules.byOption["${key}"] is not a three-character option code (digits and letters); it is ignored.`);
+      continue;
+    }
+    const list = readModuleNames(`expectedModules.byOption["${key}"]`, names, path, warnings);
+    if (list === undefined) return undefined;
+    byOption[code] = [...(byOption[code] ?? []), ...list];
+  }
+  const total = always.length + Object.values(byOption).reduce((n, l) => n + l.length, 0);
+  if (total > EXPECTED_MODULES_MAX_NAMES) {
+    warnings.push(`${path}: ${usage}; it is ignored.`);
+    return undefined;
+  }
+  const out: ExpectedModules = { always, byOption };
+  if (value.note !== undefined) {
+    const note = shortText(value.note);
+    if (note !== undefined) out.note = note;
+    else warnings.push(`${path}: expectedModules.note must be text of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+  }
+  return out.always.length === 0 && Object.keys(out.byOption).length === 0 && out.note === undefined ? undefined : out;
 }
 
 function readPinNotes(path: string, value: unknown, warnings: string[]): Record<string, string> {
@@ -318,6 +388,11 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       out.expectedSilent = readExpectedSilent(path, value, warnings);
       continue;
     }
+    if (key === "expectedModules") {
+      const em = readExpectedModules(path, value, warnings);
+      if (em !== undefined) out.expectedModules = em;
+      continue;
+    }
     if (key === "pinNotes") {
       out.pinNotes = readPinNotes(path, value, warnings);
       continue;
@@ -421,6 +496,7 @@ export function loadConfig(
       odometerOffsets: local.odometerOffsets ?? {},
       battery: local.battery ?? {},
       expectedSilent: local.expectedSilent ?? [],
+      expectedModules: local.expectedModules,
       pinNotes: local.pinNotes ?? {},
       keychainService: DEFAULTS.keychainService,
       keychainAccount: DEFAULTS.keychainAccount,
