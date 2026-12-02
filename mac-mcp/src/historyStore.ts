@@ -49,6 +49,11 @@ const HISTORY_JOBS: Record<string, readonly string[]> = {
   N62_TUE: ["STATUS_SYSTEMCHECK_PM_INFO_1", "STATUS_SYSTEMCHECK_PM_INFO_2"],
 };
 
+/** True for a stored-history job asked for by its SGBD name (any case): its values change only between car sessions. */
+export function isHistoryJob(ecu: string, job: string): boolean {
+  return HISTORY_JOBS[ecu.toUpperCase()]?.includes(job.toUpperCase()) ?? false;
+}
+
 /** `"SGBD:JOB"` (upper case; SGBD is the variant that answered, else the name asked for) for a history job, else null. */
 export function historyKey(r: JobResult, requestedEcu: string): string | null {
   const sgbd = (r.variant ?? requestedEcu).toUpperCase();

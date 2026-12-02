@@ -10,9 +10,10 @@ import { createAppServer } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
 import { wrongService } from "../src/errors.js";
 import { PolicyGuard } from "../src/policy.js";
+import { SnapshotStore } from "../src/snapshotStore.js";
 import type { ExecFileFn } from "../src/vmAddress.js";
 import { AGENT_TOKEN, LOOPBACK_BRIDGE, healthBody, startFakeAgent, type FakeAgent } from "./fixtures.js";
-import { agentErr, jobResult, jobsResponder, phase2Health, stubHandler, type Responder } from "./stubAgent.js";
+import { agentErr, jobResult, jobsResponder, phase2Health, stubHandler, type Reply, type Responder } from "./stubAgent.js";
 
 let dir: string;
 let agent: FakeAgent;
@@ -103,6 +104,7 @@ describe("tool list", () => {
         "ediabas_list_ecus",
         "ediabas_read_faults",
         "ediabas_vehicle_status",
+        "ediabas_watch",
         "vm_health",
         "vm_list_windows",
         "vm_logs_list",
@@ -1987,5 +1989,98 @@ describe("battery guard", () => {
     const r = await b.call("ediabas_job", { ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" });
     expect(r.text).not.toContain("WARNING: battery");
     expect(r.text).not.toContain("Ah used");
+  });
+});
+
+describe("ediabas_watch", () => {
+  const sessionsDir = () => join(dir, "data", "sessions");
+  const jobPosts = () => toolRequests().filter((r) => r.path === "/ediabas/job");
+  /** Each job answer moves the fake clock by a second, so a 1 s interval needs no real waiting. */
+  const ticking = (clock: { t: number }, sets: (i: number) => Reply) => {
+    let i = 0;
+    return () => {
+      clock.t += 1_000;
+      return sets(i++);
+    };
+  };
+  const ok = (sets: Record<string, unknown>[]): Reply => ({ status: 200, body: jobResult("NVE_65", "STATUS_TASTE", sets) });
+
+  it("each run extends the car session; only the last read is snapshotted", async () => {
+    const clock = { t: 0 };
+    override("POST /ediabas/job", ticking(clock, (i) => ok([{ STAT_TASTE: i < 2 ? 0 : 1, JOB_STATUS: "OKAY" }])));
+    const record = vi.spyOn(SnapshotStore.prototype, "record");
+    const spawned: string[] = [];
+    const keepAwake = new KeepAwake((cmd) => (spawned.push(cmd), { kill() {} }), () => {}, () => clock.t);
+    const { call, auditLines } = await connect({ now: () => clock.t, keepAwake, env: { EDIABAS_DATA_DIR: join(dir, "data") } });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts()).toHaveLength(3);
+    expect(r.text).toMatch(/^NVE_65 STATUS_TASTE: job status OKAY/);
+    expect(r.text).toContain("  STAT_TASTE=0\n");
+    expect(r.text).toContain("(1 read without change)\n+00:02 STAT_TASTE 0 → 1\nRan 3 times in 3 s.\n\nCar session: 2 s since the first read from the car");
+    // Only the last read is saved, with its value.
+    expect(record).toHaveBeenCalledTimes(1);
+    const files = await readdir(sessionsDir());
+    const snap = JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { sets: unknown[] }> };
+    expect(snap.reads["NVE_65:STATUS_TASTE"]!.sets).toEqual([{ STAT_TASTE: 1, JOB_STATUS: "OKAY" }]);
+    expect(spawned.length).toBeGreaterThan(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tok\t\d+\tecu=NVE_65\tjob=STATUS_TASTE$/);
+  });
+
+  it("stops at the first error midway: what it had, the [code], and no further send", async () => {
+    const clock = { t: 0 };
+    override(
+      "POST /ediabas/job",
+      ticking(clock, (i) => (i === 1 ? agentErr(409, "cable_in_use", "INPA holds the cable.") : ok([{ STAT_TASTE: 0 }]))),
+    );
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 10 });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts()).toHaveLength(2);
+    expect(r.text).toMatch(/\nStopped at \+00:01: \[cable_in_use\] [^\n]*\nRan 2 times in 2 s\.\n\nCar session: /);
+  });
+
+  it("an error on the first run is the tool's error", async () => {
+    override("POST /ediabas/job", () => agentErr(409, "cable_in_use", "INPA holds the cable."));
+    const { call } = await connect();
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 10 });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[cable_in_use\]/);
+    expect(jobPosts()).toHaveLength(1);
+  });
+
+  it("refuses a history job and TMODE before sending", async () => {
+    const { call } = await connect();
+    for (const [ecu, job] of [
+      ["KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1"],
+      ["n62_tue", "status_systemcheck_pm_info_2"],
+      ["TMODE", "LESE_SPANNUNG_KL30"],
+      ["UTILITY", "STATUS_UBATT"],
+    ] as const) {
+      const r = await call("ediabas_watch", { ecu, job });
+      expect(r.isError, `${ecu} ${job}`).toBe(true);
+      expect(r.text).toMatch(/^\[invalid_arguments\]/);
+    }
+    expect(agent.requests.filter((r) => r.path === "/health")).toHaveLength(0);
+    expect(toolRequests()).toHaveLength(0);
+  });
+
+  it("refused by the policy: nothing sent", async () => {
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "FS_LOESCHEN" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_not_allowed\]/);
+    expect(agent.requests.filter((r) => r.path === "/health")).toHaveLength(0);
+    expect(toolRequests()).toHaveLength(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tjob_not_allowed\t/);
+  });
+
+  it("a low battery in any read: the warning once, at the top", async () => {
+    const clock = { t: 0 };
+    override("POST /ediabas/job", ticking(clock, (i) => ok([{ STAT_BORDNETZSPANNUNG_WERT: i === 1 ? 11.9 : 12.4 }])));
+    const { call } = await connect({ now: () => clock.t, battery: { warnBelowVolts: 12.2 } });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.text.startsWith("WARNING: battery 11.9 V (NVE_65 STATUS_TASTE) is below 12.2 V")).toBe(true);
+    expect(r.text.match(/WARNING: battery/g)).toHaveLength(1);
   });
 });

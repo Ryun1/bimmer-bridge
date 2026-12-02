@@ -14,18 +14,19 @@ import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
-import { HistoryStore } from "./historyStore.js";
+import { HistoryStore, isHistoryJob } from "./historyStore.js";
 import { diffSessions, pickPair } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { SnapshotStore } from "./snapshotStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
-import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
+import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { TokenProvider } from "./token.js";
 import type { DiscoverySources } from "./vmAddress.js";
+import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, watchJob } from "./watch.js";
 
 export const SERVER_NAME = "bimmer-bridge";
 
@@ -146,6 +147,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_describe: "Use filter, or job to describe one job.",
   ediabas_job: "Use results to ask for fewer result fields.",
   ediabas_jobs: "Use results on the items, or ask for fewer items.",
+  ediabas_watch: "Use results to watch fewer result fields.",
   ediabas_read_faults: "Ask for fewer ECUs, or without details.",
   ediabas_fault_text: "Ask for fewer ECUs or fewer codes.",
   ediabas_find_jobs: "Ask for fewer ECUs or add a term.",
@@ -155,7 +157,7 @@ const NARROW_HINT: Record<string, string> = {
 const DEFAULT_HINT = "Ask for less.";
 
 /** Tools whose results end with the car-session line. */
-const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status"]);
+const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch"]);
 
 function invalidArguments(message: string): BridgeError {
   return new BridgeError("invalid_arguments", message);
@@ -664,6 +666,63 @@ export function buildServer(parts: ServerParts): McpServer {
           onResult(req, r);
           const warning = lowVoltageWarning([r], warnBelowVolts);
           const text = historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets).text;
+          return warning ? `${warning}\n\n${text}` : text;
+        },
+        { ecu: a.ecu, job: a.job },
+      ),
+  );
+
+  server.registerTool(
+    "ediabas_watch",
+    {
+      title: "Watch one EDIABAS status job",
+      description:
+        "Run one allowed read job again and again, every `intervalSeconds` (1-10, default 2) for `durationSeconds` (1-45, default 30), for watching a status while the user presses a key or a button at the car. " +
+        "Prints the first read whole, then only the fields that changed, each stamped +mm:ss, and `Ran N times in S s.`. " +
+        `At most ${WATCH_MAX_SECONDS} s and ${WATCH_MAX_RUNS} runs, one at a time; every run counts toward the ignition-on time. ` +
+        "The first error stops it (`Stopped at +mm:ss: [code] …`); never run it again after a refusal or a telegram-check latch. " +
+        "Stored-history jobs (KGM_60 history blocks, PM_INFO_1/2: they change only between car sessions) and TMODE/UTILITY are refused. Read-only.",
+      inputSchema: {
+        ecu: Name.describe("SGBD name of a module in the car."),
+        job: Name.describe("Job name, from ediabas_describe."),
+        args: z.string().max(1000).optional().describe("Job arguments, semicolon-separated."),
+        results: z.string().max(1000).optional().describe("Result names to return, semicolon-separated."),
+        intervalSeconds: z.number().int().min(1).max(10).optional().describe("Seconds from one run's start to the next, 1-10 (default 2)."),
+        durationSeconds: z.number().int().min(1).max(WATCH_MAX_SECONDS).optional().describe(`How long to watch, 1-${WATCH_MAX_SECONDS} s (default 30).`),
+      },
+      annotations: { title: "Watch one EDIABAS status job", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_watch",
+        async (ctx) => {
+          const req = { ecu: a.ecu, job: a.job, args: a.args, results: a.results };
+          policy.check(req);
+          if (isHistoryJob(a.ecu, a.job)) {
+            throw invalidArguments(`${a.ecu} ${a.job} is a stored-history job: it changes only between car sessions, so it is not watched. Read it once with ediabas_job. Nothing was sent.`);
+          }
+          if (!car.isCarEcu(a.ecu)) throw invalidArguments(`${a.ecu} reads the diagnostic interface (the cable), not a module in the car, so it is not watched. Nothing was sent.`);
+          ctx.notice = (await preflight()).notice;
+          const reads: JobResult[] = [];
+          const w = await watchJob(
+            {
+              runOnce: async () => {
+                const r = await client.runJob(req);
+                onOk(a.ecu);
+                reads.push(r);
+                return r;
+              },
+              sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+              now: parts.now ?? Date.now,
+              format: (r) => formatJobResult(r, { offsets: odometerOffsets }),
+            },
+            { intervalSeconds: a.intervalSeconds ?? 2, durationSeconds: a.durationSeconds ?? 30 },
+          );
+          // One snapshot per watch: the last read stands for the session.
+          const last = reads.at(-1);
+          if (last) onResult(req, last);
+          const warning = lowVoltageWarning(reads, warnBelowVolts);
+          const text = w.lines.join("\n");
           return warning ? `${warning}\n\n${text}` : text;
         },
         { ecu: a.ecu, job: a.job },
