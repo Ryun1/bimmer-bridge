@@ -9,7 +9,7 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
-import { BridgeError, errorText, policyMismatch, toBridgeError } from "./errors.js";
+import { BridgeError, cleanText, configError, errorText, policyMismatch, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
@@ -598,7 +598,18 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart);
           // First: a report over the text budget is cut at its tail, and the path must survive.
-          return a.save ? `Saved to ${saveReport(parts.capturesDir!, new Date(start), text)}.\n\n${text}` : text;
+          if (!a.save) return text;
+          const dir = parts.capturesDir!;
+          let path: string;
+          try {
+            path = saveReport(dir, new Date(start), text);
+          } catch (e) {
+            throw configError(
+              `The report could not be saved in the captures folder ${dir} (capturesDir in config.local.json): ${cleanText((e as Error).message, 300)}. ` +
+                "Fix capturesDir or the folder's permissions on the Mac, or ask again without save.",
+            );
+          }
+          return `Saved to ${path}.\n\n${text}`;
         },
         { job: "(session report)" },
       ),

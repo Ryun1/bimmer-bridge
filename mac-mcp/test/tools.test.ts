@@ -1395,6 +1395,18 @@ describe("ediabas_session_report", () => {
     expect(r.text).not.toContain("Fault number 1500 ");
   });
 
+  it("a captures folder that cannot be written: a config_error naming the folder and the path", async () => {
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    // A file where the folder should be.
+    await writeFile(join(dir, "data", "captures"), "not a folder");
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_session_report", { save: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[config_error\] The report could not be saved in the captures folder \S*data\/captures \(capturesDir in config\.local\.json\): /);
+    expect(r.text).toContain(join(dir, "data", "captures"));
+    expect(r.text).not.toContain("internal_error");
+  });
+
   it("no captures folder (dev server): save is refused, nothing written", async () => {
     const { call } = await connect();
     const r = await call("ediabas_session_report", { save: true });
