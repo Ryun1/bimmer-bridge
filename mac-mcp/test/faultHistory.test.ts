@@ -48,6 +48,20 @@ describe("readSeed", () => {
 });
 
 describe("faultHistory", () => {
+  it("ecu only, read but never a fault: says how often it was read and not read", () => {
+    const s1 = session(T1, [list("CAS", "CAS", [])]);
+    const s2 = session(T2, [list("N62_TUE", "N62_TUE", [])]);
+    const s3 = session(T3, [list("CAS", "CAS", [{ JOB_STATUS: "OKAY" }])]);
+    expect(faultHistory({ ecu: "cas", includeInfoMemory: false }, null, "p", [s3, s1, s2], none)).toBe(`CAS: read in 2 sessions, no faults stored; not read in 1 session (${dayOf(T2)})`);
+    expect(faultHistory({ ecu: "CAS", includeInfoMemory: false }, null, "p", [s1, s3], none)).toBe("CAS: read in 2 sessions, no faults stored");
+  });
+
+  it("ecu only, never read: not read in any stored session", () => {
+    const s1 = session(T1, [list("N62_TUE", "N62_TUE", [])]);
+    expect(faultHistory({ ecu: "CAS", includeInfoMemory: false }, null, "p", [s1], none)).toBe("CAS: not read in any stored session");
+    expect(faultHistory({ ecu: "CAS", includeInfoMemory: false }, null, "p", [], none)).toBe("CAS: not read in any stored session");
+  });
+
   it("throws without ecu and code", () => {
     expect(() => faultHistory({ includeInfoMemory: false }, null, "p", [], none)).toThrow(/ecu, a code/);
   });

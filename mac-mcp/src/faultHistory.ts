@@ -210,6 +210,14 @@ function memory(q: HistoryQuery, code: number | undefined, jobs: { list: string;
   return blocks.flatMap((b, i) => (i ? ["", ...b.lines] : b.lines));
 }
 
+/** For a module with no fault history: how many sessions read its fault memory, and which did not. `sessions` oldest first. */
+function readCount(ecu: string, sessions: SessionSnapshot[]): string {
+  const read = sessions.filter((s) => readOf(s, ecu, "FS_LESEN", "") !== undefined).length;
+  if (read === 0) return `${ecu}: not read in any stored session`;
+  const notRead = sessions.filter((s) => readOf(s, ecu, "FS_LESEN", "") === undefined).map((s) => day(s.start));
+  return `${ecu}: read in ${plural(read, "session")}, no faults stored${notRead.length ? `; not read in ${plural(notRead.length, "session")} (${notRead.join(", ")})` : ""}`;
+}
+
 /**
  * Per fault code, one timeline across the seed and every stored session. `seed` is readSeed's
  * answer for `seedPath`; an unusable seed is named on the first line and the bridge reads still print.
@@ -227,7 +235,7 @@ export function faultHistory(q: HistoryQuery, seed: ReturnType<typeof readSeed>,
   const seedRows = seed && "entries" in seed ? seed.entries : [];
   const ordered = [...sessions].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
   const fault = memory(query, code, { list: "FS_LESEN", detail: "FS_LESEN_DETAIL" }, seedRows, ordered, offsets);
-  out.push(...(fault.length ? fault : ["No fault history found for this ecu/code in the seed file or the stored car sessions."]));
+  out.push(...(fault.length ? fault : code === undefined && query.ecu ? [readCount(query.ecu.toUpperCase(), ordered)] : ["No fault history found for this ecu/code in the seed file or the stored car sessions."]));
   if (q.includeInfoMemory) {
     const info = memory(query, code, { list: "IS_LESEN", detail: "IS_LESEN_DETAIL" }, [], ordered, offsets);
     out.push("", "info memory", ...(info.length ? info : ["  none found"]));
