@@ -855,7 +855,7 @@ export function buildServer(parts: ServerParts): McpServer {
       title: "Sweep every expected module's fault memory",
       description:
         "Reads the fault memory (FS_LESEN) of each module in config expectedModules (with fa.trc's option codes), one module at a time, never the whole-car job; run ediabas_vehicle_status first, as it starts only in a car session. " +
-        "It stops at the time budget (budgetSeconds, default 35), at 10 min of car session, on a low battery (N62_TUE STAT_UBATT_IBS_WERT below battery.sweepStopBelowVolts) or after any latch or refusal of the cable or telegram check. " +
+        "It stops at the time budget (budgetSeconds, default 25, counted from the start of the call), at 10 min of car session, on a low battery (N62_TUE STAT_UBATT_IBS_WERT below battery.sweepStopBelowVolts) or after any latch or refusal of the cable or telegram check. " +
         "Call it again to continue where it stopped; a final stop needs restart: true once its cause is dealt with. " +
         "Prints one line per module and, when every module is done, the expected-module check. " +
         "Full fault tables are in ediabas_session_report. Read-only: it cannot clear faults.",
@@ -863,7 +863,7 @@ export function buildServer(parts: ServerParts): McpServer {
         details: z.boolean().optional().describe("Also run FS_LESEN_DETAIL for each fault found (more reads from the car)."),
         includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
         restart: z.boolean().optional().describe("Start a new sweep instead of continuing the stored one."),
-        budgetSeconds: z.number().int().min(10).max(40).optional().describe("Seconds this call may use, 10-40 (default 35)."),
+        budgetSeconds: z.number().int().min(10).max(30).optional().describe("Seconds this call may use, 10-30 (default 25)."),
       },
       annotations: { title: "Sweep every expected module's fault memory", ...READ_ONLY },
     },
@@ -871,6 +871,8 @@ export function buildServer(parts: ServerParts): McpServer {
       run(
         "ediabas_sweep",
         async (ctx) => {
+          // The budget runs from here, so the fa.trc read and preflight count.
+          const startedAt = (parts.now ?? Date.now)();
           policy.require();
           const dataDir = parts.dataDir;
           if (dataDir === undefined) {
@@ -929,7 +931,7 @@ export function buildServer(parts: ServerParts): McpServer {
               stopBelowVolts,
             },
             d.state,
-            { details: a.details === true, includeInfoMemory: a.includeInfoMemory === true, budgetSeconds: a.budgetSeconds ?? 35 },
+            { details: a.details === true, includeInfoMemory: a.includeInfoMemory === true, budgetSeconds: a.budgetSeconds ?? 25, startedAt },
           );
           const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
           if (res.finished) {

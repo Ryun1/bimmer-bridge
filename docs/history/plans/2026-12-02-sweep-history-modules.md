@@ -14,7 +14,7 @@
 
 - Nothing new is sent to the car except `FS_LESEN`, `IS_LESEN`, `FS_LESEN_DETAIL`, `IS_LESEN_DETAIL` (sweep) and `N62_TUE` `STATUS_IBS_MESSWERTE` (voltage gate), each policy-checked by `policy.check`/`checkAll` before sending. Never `FS_LESEN_FUNKTIONAL` / `IDENT_FUNKTIONAL`.
 - Every sweep request is a single `client.runJob({ ..., timeoutSeconds: 10 })`; one at a time.
-- Sweep budget: `budgetSeconds` 10–40, default 35; before each request, stop if `elapsed + 10 s > budget`.
+- Sweep budget: `budgetSeconds` 10–40, default 35 (final review: 10–30, default 25, counted from the handler's start); before each request, stop if `elapsed + 10 s > budget`.
 - Voltage gate: before the first module, then after every 6 modules; field `STAT_UBATT_IBS_WERT`; stop when `< battery.sweepStopBelowVolts` (10–14).
 - Sweep refuses (nothing sent) unless `car.startedAt() !== null` (a car read in the last 5 min).
 - Resume window 12 h; list must equal the stored list, else `invalid_arguments` until `restart: true`.

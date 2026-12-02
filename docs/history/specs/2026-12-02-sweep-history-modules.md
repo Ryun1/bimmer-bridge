@@ -102,6 +102,9 @@ absent → the check prints "no fa.trc: load the car in NCS Expert first, then r
 
 **Arguments:** `{ details?: boolean (default false), includeInfoMemory?: boolean (default false),
 restart?: boolean, budgetSeconds?: 10–40 (default 35) }`.
+*Changed in the final review:* `budgetSeconds` is 10–30 (default 25), counted from the start of the
+call (`fa.trc` and preflight included), to leave room for a `job_timeout` plus the agent's cancel wait
+under Claude Desktop's ~45 s.
 
 **State:** `<dataDir>/sweep.json`: `{ startedAt, list: [{ ecu, why }], sessions: [car-session
 starts the sweep read in], done: { ECU: { at, outcome: "read" | "silent" | "error" | "skipped",

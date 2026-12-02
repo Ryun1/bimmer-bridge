@@ -40,7 +40,10 @@ export interface SweepDeps {
 export interface SweepOptions {
   details: boolean;
   includeInfoMemory: boolean;
+  /** Seconds this call may use, 10–30. */
   budgetSeconds: number;
+  /** When the ediabas_sweep handler started (ms); the budget runs from here (default: now). */
+  startedAt?: number;
 }
 
 export interface SweepCallResult {
@@ -161,14 +164,14 @@ function faultList(r: JobResult): { code: string; state?: string }[] {
 /**
  * Runs the sweep in `state` (already chosen by `decide`) until it is done or a stop rule fires;
  * mutates and returns it, saving after every module and on the stop. Throws (nothing sent)
- * when budgetSeconds is not 10–40, no car session is running or the stop voltage is not set,
+ * when budgetSeconds is not 10–30, no car session is running or the stop voltage is not set,
  * and (nothing else sent) when the first voltage read is refused, fails or has no
  * STAT_UBATT_IBS_WERT; a final-class failure there also marks the sweep stopped for good.
  */
 export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOptions): Promise<SweepCallResult> {
-  const started = deps.now();
-  if (!Number.isFinite(o.budgetSeconds) || o.budgetSeconds < 10 || o.budgetSeconds > 40) {
-    throw new BridgeError("invalid_arguments", "budgetSeconds must be a number from 10 to 40. Nothing was sent.");
+  const started = o.startedAt ?? deps.now();
+  if (!Number.isFinite(o.budgetSeconds) || o.budgetSeconds < 10 || o.budgetSeconds > 30) {
+    throw new BridgeError("invalid_arguments", "budgetSeconds must be a number from 10 to 30. Nothing was sent.");
   }
   const budgetMs = o.budgetSeconds * 1000;
   const jobMs = SWEEP_JOB_TIMEOUT_SECONDS * 1000;

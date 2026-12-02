@@ -25,7 +25,7 @@ const noAnswer = () => err("ediabas_error", "EDIABAS reported error 19", { error
 
 const mods = (n: number) => Array.from({ length: n }, (_, i) => ({ ecu: `M${i + 1}`, why: ["always"] }));
 const fresh = (list = mods(3), over: Partial<SweepState> = {}): SweepState => ({ startedAt: new Date(T0).toISOString(), list, sessions: [], done: {}, previousSilent: [], ...over });
-const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: false, includeInfoMemory: false, budgetSeconds: 40, ...over });
+const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: false, includeInfoMemory: false, budgetSeconds: 30, ...over });
 
 interface Rig {
   deps: SweepDeps;
@@ -128,7 +128,7 @@ describe("sweepCall", () => {
     expect(b.saves).toEqual([]);
   });
 
-  for (const budgetSeconds of [Number.NaN, undefined as unknown as number, 9, 41, Infinity]) {
+  for (const budgetSeconds of [Number.NaN, undefined as unknown as number, 9, 31, 40, Infinity]) {
     it(`refuses budgetSeconds ${String(budgetSeconds)}, sending nothing`, async () => {
       const r = rig();
       await expect(sweepCall(r.deps, fresh(), opts({ budgetSeconds }))).rejects.toMatchObject({ code: "invalid_arguments" });
@@ -195,13 +195,26 @@ describe("sweepCall", () => {
   });
 
   it("stops before a request that would cross the budget", async () => {
-    const r = rig({}, { step: 8000 });
-    const out = await sweepCall(r.deps, fresh(mods(10)), opts({ budgetSeconds: 35 }));
-    // 0 s voltage, 8 s M1, 16 s M2, 24 s M3; at 32 s the next 10 s would cross 35 s.
+    const r = rig({}, { step: 5000 });
+    const out = await sweepCall(r.deps, fresh(mods(10)), opts({ budgetSeconds: 25 }));
+    // 0 s voltage, 5 s M1, 10 s M2, 15 s M3; at 20 s the next 10 s would cross 25 s.
     expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
     expect(out.stop).toEqual({ reason: "time budget", final: false });
     expect(out.lines).toContain("Stopped: time budget — call ediabas_sweep again.");
     expect(out.lines).toContain("Swept 3 of 10 (7 left).");
+  });
+
+  it("measures the budget from startedAt (the handler's start), not from sweepCall", async () => {
+    const r = rig({}, { step: 5000 });
+    // The handler started 10 s ago (fa.trc, preflight): 0+10 s voltage, 5+10 s M1; at 10+10 s the next would cross 25 s.
+    const out = await sweepCall(r.deps, fresh(mods(10)), opts({ budgetSeconds: 25, startedAt: T0 - 10_000 }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN"]);
+    expect(out.stop).toEqual({ reason: "time budget", final: false });
+
+    const late = rig();
+    const none = await sweepCall(late.deps, fresh(), opts({ budgetSeconds: 25, startedAt: T0 - 20_000 }));
+    expect(late.calls).toEqual([]);
+    expect(none.stop).toEqual({ reason: "time budget", final: false });
   });
 
   it("stops at 10 min of car session", async () => {
@@ -341,9 +354,9 @@ describe("sweepCall", () => {
   });
 
   it("with details, budget-checks each detail and lists the rest as not detailed (budget)", async () => {
-    const r = rig({ "M1:FS_LESEN": faults("M1", fault(1), fault(2), fault(3)) }, { step: 8000 });
-    // 0 voltage, 8 FS_LESEN, 16 detail 1, 24 detail 2, at 32 the next would cross 35.
-    const out = await sweepCall(r.deps, fresh(mods(2)), opts({ details: true, budgetSeconds: 35 }));
+    const r = rig({ "M1:FS_LESEN": faults("M1", fault(1), fault(2), fault(3)) }, { step: 5000 });
+    // 0 voltage, 5 FS_LESEN, 10 detail 1, 15 detail 2, at 20 the next would cross 25.
+    const out = await sweepCall(r.deps, fresh(mods(2)), opts({ details: true, budgetSeconds: 25 }));
     expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:FS_LESEN_DETAIL:1", "M1:FS_LESEN_DETAIL:2"]);
     expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("not detailed (budget): 0x0003");
     expect(out.state.done.M1).toMatchObject({ outcome: "read" });
@@ -352,7 +365,7 @@ describe("sweepCall", () => {
 
   it("with details, caps them at MAX_DETAILS per module", async () => {
     const many = Array.from({ length: 22 }, (_, i) => fault(i + 1));
-    const r = rig({ "M1:FS_LESEN": faults("M1", ...many) });
+    const r = rig({ "M1:FS_LESEN": faults("M1", ...many) }, { step: 100 });
     const out = await sweepCall(r.deps, fresh(mods(1)), opts({ details: true }));
     expect(r.calls.filter((c) => c.startsWith("M1:FS_LESEN_DETAIL"))).toHaveLength(20);
     expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("not detailed (more than 20): 0x0015, 0x0016");

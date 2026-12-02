@@ -2286,6 +2286,27 @@ describe("ediabas_sweep", () => {
     expect(second.text).toContain("Swept 2 of 2 (0 left).");
   });
 
+  it("refuses budgetSeconds above 30; nothing is sent", async () => {
+    car();
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep", { budgetSeconds: 31 });
+    expect(r.isError).toBe(true);
+    expect(jobPosts()).toHaveLength(1);
+  });
+
+  it("counts the handler's time (the fa.trc read) against the budget", async () => {
+    let t = NOW;
+    // Reading fa.trc takes 20 s: with a 25 s budget, the next 10 s request would cross it.
+    car(undefined, (r) => ((t += 20_000), faRead(r)));
+    const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep", { budgetSeconds: 25 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Stopped: time budget");
+    expect(jobPosts()).toHaveLength(1);
+  });
+
   it("refuses a changed list with invalid_arguments until restart: true", async () => {
     car();
     await mkdir(dataDir(), { recursive: true });
