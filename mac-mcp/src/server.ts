@@ -1,9 +1,10 @@
 import { lowVoltageWarning } from "./batteryGuard.js";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { AgentClient, type DescribeList, type Health } from "./agentClient.js";
+import { AgentClient, type DescribeList, type Health, type JobResult } from "./agentClient.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
@@ -14,9 +15,10 @@ import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History
 import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
 import { HistoryStore } from "./historyStore.js";
+import { SnapshotStore } from "./snapshotStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
-import { PolicyGuard, fileSha256 } from "./policy.js";
+import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
@@ -104,6 +106,8 @@ export interface ServerParts {
   keepAwake?: KeepAwake | undefined;
   /** The previous-read store for the history jobs; default none (nothing stored or compared). */
   history?: HistoryStore | undefined;
+  /** Where every full car read of a car session is saved; default none. */
+  snapshots?: SnapshotStore | undefined;
   /** The version in the server files on disk now (vm_health warns when it is not the running one); default re-reads package.json. */
   diskVersion?: (() => string | null) | undefined;
   /** Notes for pinned jobs, keyed by upper-case "ECU:JOB" (config.local.json pinNotes); vm_health prints them beside the entries. */
@@ -173,6 +177,11 @@ export function buildServer(parts: ServerParts): McpServer {
     car.record(ecu);
     // An interface read (TMODE/UTILITY) does not open or extend a session.
     if (car.isCarEcu(ecu)) parts.keepAwake?.touch();
+  };
+  // Called after onOk, so the first read of a session finds the session open.
+  const onResult = (req: JobRequest, r: JobResult) => {
+    const start = car.startedAt();
+    if (parts.snapshots && start !== null && car.isCarEcu(req.ecu)) parts.snapshots.record(start, req, r);
   };
   const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
   const watch = new ApprovalWatch();
@@ -525,7 +534,7 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           // TMODE and UTILITY read the cable; only a voltage source starts the car session.
-          return formatVehicle(await runBatch({ client, policy, onOk, beforeSend, expectedSilent }, items), voltageSources, expectedSilent, warnBelowVolts);
+          return formatVehicle(await runBatch({ client, policy, onOk, onResult, beforeSend, expectedSilent }, items), voltageSources, expectedSilent, warnBelowVolts);
         },
         { ecu: items.map((i) => i.ecu).join(","), job: items.map((i) => i.job).join(",") },
       );
@@ -569,6 +578,7 @@ export function buildServer(parts: ServerParts): McpServer {
             throw e;
           }
           onOk(a.ecu);
+          onResult(req, r);
           const warning = lowVoltageWarning([r], warnBelowVolts);
           const text = historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets).text;
           return warning ? `${warning}\n\n${text}` : text;
@@ -610,7 +620,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client, policy, onOk, beforeSend, history, expectedSilent, odometerOffsets, warnBelowVolts }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          return (await runJobBatch({ client, policy, onOk, onResult, beforeSend, history, expectedSilent, odometerOffsets, warnBelowVolts }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -639,7 +649,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
-          return readFaults({ client, policy, onOk, beforeSend, expectedSilent, odometerOffsets }, a.ecus, includeInfo, a.details === true);
+          return readFaults({ client, policy, onOk, onResult, beforeSend, expectedSilent, odometerOffsets }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
       );
@@ -692,5 +702,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log) });
 }

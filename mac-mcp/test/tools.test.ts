@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -1226,6 +1226,45 @@ describe("the previous-read store", () => {
     expect(r.isError).toBeFalsy();
     expect(r.text).toContain("1 of 1 ran.");
     expect(logs.some((l) => l.includes("/dev/null/x/last-reads.json"))).toBe(true);
+  });
+});
+
+describe("the snapshot store", () => {
+  const sessionsDir = () => join(dir, "data", "sessions");
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+  const bodies = () => toolRequests().map((r) => JSON.parse(r.body).items as Record<string, unknown>[]);
+  const snapshot = async () => {
+    const files = await readdir(sessionsDir());
+    expect(files).toHaveLength(1);
+    return JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { args: string }> };
+  };
+
+  it("read_faults with details records FS_LESEN and each FS_LESEN_DETAIL", async () => {
+    override("POST /ediabas/jobs", jobsResponder({ faults: { N62_TUE: [0x2ded, 0x2ef4] } }));
+    const { call } = await connect({ now: () => 1_000, env: withDir() });
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(r.isError).toBeFalsy();
+    expect(bodies()).toHaveLength(2);
+    // The first read of the session is recorded too.
+    expect(Object.keys((await snapshot()).reads).sort()).toEqual(["N62_TUE:FS_LESEN", "N62_TUE:FS_LESEN_DETAIL:11757", "N62_TUE:FS_LESEN_DETAIL:12020"]);
+  });
+
+  it("ediabas_job records a read, but not a trimmed one or an interface one", async () => {
+    const { call } = await connect({ now: () => 1_000, env: withDir() });
+    await call("ediabas_job", { ecu: "TMODE", job: "LESE_INTERFACE_TYP" });
+    await call("ediabas_job", { ecu: "UTILITY", job: "STATUS_UBATT" });
+    await expect(readdir(sessionsDir())).rejects.toThrow();
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT", results: "X" });
+    await expect(readdir(sessionsDir())).rejects.toThrow();
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(Object.keys((await snapshot()).reads)).toEqual(["NVE_65:IDENT"]);
+  });
+
+  it("an EDIABAS_AGENT_URL server without EDIABAS_DATA_DIR records nothing", async () => {
+    const { call } = await connect({ now: () => 1_000 });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    await expect(readdir(sessionsDir())).rejects.toThrow();
+    await expect(readdir(join(dir, "Library", "Application Support", "ediabas-bridge", "sessions"))).rejects.toThrow();
   });
 });
 

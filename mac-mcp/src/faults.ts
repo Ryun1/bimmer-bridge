@@ -23,6 +23,8 @@ export interface BatchDeps {
   policy: PolicyGuard;
   /** Called with the ECU of each item that ran. */
   onOk?: ((ecu: string) => void) | undefined;
+  /** Called with each item that ran (after `onOk`, so a first read's car session is already open). */
+  onResult?: ((req: JobRequest, r: JobResult) => void) | undefined;
   /** Awaited once the policy has passed every item, before the first request. */
   beforeSend?: (() => Promise<void>) | undefined;
   /** The previous-read store and the current car session's start (null when none). */
@@ -104,7 +106,10 @@ async function runChunk(deps: BatchDeps, chunk: JobRequest[], timeoutSeconds?: n
   const r = await deps.client.runJobs(chunk, timeoutSeconds);
   if (r.items.length !== chunk.length) throw badResponse("POST /ediabas/jobs");
   r.items.forEach((it, i) => {
-    if (it.ok && it.result) deps.onOk?.(chunk[i]!.ecu);
+    if (it.ok && it.result) {
+      deps.onOk?.(chunk[i]!.ecu);
+      deps.onResult?.(chunk[i]!, it.result);
+    }
   });
   return r;
 }
