@@ -333,8 +333,8 @@ every other key still loads. Restart Claude after editing. `config.local.example
 
 | Key | What it does |
 |---|---|
-| `odometerOffsets` | `{ "<SGBD>": { "km": n, "note"?: "…" } }`: whole km added to the odometer that SGBD reports (a cluster swap); mileage prints the dash scale first with the module's own beside it |
-| `battery` | `warnBelowVolts` (10 to 14): reads that carry the battery voltage start with a WARNING below it; `ignitionOnAmps` (0.1 to 100): adds an Ah estimate to the car-session line |
+| `odometerOffsets` | `{ "<SGBD>": { "km": n, "note"?: "…" } }`: module minus dash, in km (the module reads this much higher than the dash; negative allowed), e.g. after a cluster swap; mileage prints the dash scale first with the module's own beside it |
+| `battery` | `warnBelowVolts` (10 to 14): reads that carry the battery voltage start with a WARNING below it; `ignitionOnAmps` (0.1 to 100): the assumed current draw with the ignition on, used only for the Ah estimate on the car-session line |
 | `expectedSilent` | up to 20 `{ "ecu", "reason" }`: an `IFH-0009` from a listed module prints as expected, with the reason |
 | `pinNotes` | `{ "ECU:JOB": "note" }` (note 1 to 120 characters, at most 50): shown beside that pinned job in `vm_health` |
 | `capturesDir` | where `ediabas_session_report` saves (absolute or `~/…`); default `<data dir>/captures` |

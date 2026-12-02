@@ -30,6 +30,13 @@ describe("loadConfig", () => {
     expect(warnings).toEqual([]);
   });
 
+  it("config.local.example.json copied as is changes nothing", () => {
+    const example = join(import.meta.dirname, "..", "..", "config.local.example.json");
+    const { config, warnings } = loadConfig({}, "/Users/test", example);
+    expect(warnings).toEqual([]);
+    expect(config).toEqual(loadConfig({}, "/Users/test").config);
+  });
+
   it("reads every variable", () => {
     const { config } = loadConfig(
       {
