@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NOTICE_ENTRIES_MAX } from "../src/approvalWatch.js";
 import { KeepAwake } from "../src/keepAwake.js";
 import { createAppServer } from "../src/server.js";
-import { loadConfig } from "../src/config.js";
+import { loadConfig, type ExpectedModules } from "../src/config.js";
 import { wrongService } from "../src/errors.js";
 import { PolicyGuard } from "../src/policy.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
@@ -36,7 +37,8 @@ interface Setup {
   voltageSources?: { ecu: string; job: string }[];
   keepAwake?: KeepAwake;
   expectedSilent?: { ecu: string; reason: string }[];
-  battery?: { warnBelowVolts?: number; ignitionOnAmps?: number };
+  battery?: { warnBelowVolts?: number; ignitionOnAmps?: number; sweepStopBelowVolts?: number };
+  expectedModules?: ExpectedModules;
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -45,7 +47,7 @@ async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
   const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {} };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules };
   const logs: string[] = [];
   const execFile = vi.fn<ExecFileFn>(async (file) => {
     if (file === "/usr/bin/security") return AGENT_TOKEN + "\n";
@@ -96,13 +98,16 @@ describe("tool list", () => {
       [
         "ediabas_changes",
         "ediabas_describe",
+        "ediabas_fault_history",
         "ediabas_fault_text",
         "ediabas_find_jobs",
         "ediabas_job",
         "ediabas_session_report",
         "ediabas_jobs",
         "ediabas_list_ecus",
+        "ediabas_module_check",
         "ediabas_read_faults",
+        "ediabas_sweep",
         "ediabas_vehicle_status",
         "ediabas_watch",
         "vm_health",
@@ -123,6 +128,9 @@ describe("tool list", () => {
     expect(Object.keys(byName.ediabas_describe!.inputSchema.properties ?? {}).sort()).toEqual(["ecu", "filter", "fromFile", "job", "namesOnly", "table"]);
     expect(Object.keys(byName.vm_logs_read!.inputSchema.properties ?? {}).sort()).toEqual(["grep", "length", "offset", "path", "tailBytes"]);
     expect(Object.keys(byName.vm_screenshot!.inputSchema.properties ?? {}).sort()).toEqual(["maxEdge", "window"]);
+    expect(Object.keys(byName.ediabas_sweep!.inputSchema.properties ?? {}).sort()).toEqual(["budgetSeconds", "details", "includeInfoMemory", "restart"]);
+    expect(Object.keys(byName.ediabas_fault_history!.inputSchema.properties ?? {}).sort()).toEqual(["code", "ecu", "includeInfoMemory"]);
+    expect(Object.keys(byName.ediabas_module_check!.inputSchema.properties ?? {}).sort()).toEqual(["session"]);
   });
 });
 
@@ -2173,5 +2181,170 @@ describe("ediabas_watch", () => {
     const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG", intervalSeconds: 1, durationSeconds: 3 });
     expect(r.text.startsWith("WARNING: battery 11.9 V (NVE_65 STATUS_BORDNETZSPANNUNG) is below 12.2 V")).toBe(true);
     expect(r.text.match(/WARNING: battery/g)).toHaveLength(1);
+  });
+});
+
+describe("ediabas_sweep", () => {
+  const dataDir = () => join(dir, "data");
+  const withDir = () => ({ EDIABAS_DATA_DIR: dataDir() });
+  const NOW = Date.parse("2026-12-02T10:00:00Z");
+  const FA_TEXT = readFileSync(new URL("./data/fa.trc", import.meta.url), "utf8");
+  const modules: ExpectedModules = { always: ["CAS"], byOption: { "672": ["CDC_E65"] } };
+  const battery = { sweepStopBelowVolts: 11.8 };
+  const jobPosts = () => toolRequests().filter((r) => r.path === "/ediabas/job").map((r) => JSON.parse(r.body) as { ecu: string; job: string; timeoutSeconds?: number });
+  const faRead: Responder = (r) => ({
+    status: 200,
+    body: { path: r.query.get("path"), sizeBytes: FA_TEXT.length, modifiedAt: "2026-11-29T14:02:00Z", offset: 0, length: FA_TEXT.length, encoding: "utf-8", truncated: false, grep: null, text: FA_TEXT },
+  });
+  /** fa.trc, a 12.4 V battery, a fault on CAS, none on CDC_E65; `fsLesen` overrides the FS_LESEN answer. */
+  const car = (fsLesen?: (ecu: string) => Reply | null) => {
+    agent.setHandler(
+      stubHandler({
+        "GET /logs/read": faRead,
+        "POST /ediabas/job": (r) => {
+          const b = r.body as { ecu: string; job: string };
+          if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+          if (b.job === "FS_LESEN") {
+            const o = fsLesen?.(b.ecu);
+            if (o) return o;
+            const sets = b.ecu === "CAS" ? [{ F_ORT_NR: 0xa0b4, F_ORT_TEXT: "Synthetic", F_VORHANDEN_TEXT: "Fault currently present" }, { JOB_STATUS: "OKAY" }] : [{ JOB_STATUS: "OKAY" }];
+            return { status: 200, body: jobResult(b.ecu, b.job, sets) };
+          }
+          return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+        },
+      }),
+    );
+  };
+
+  it("refuses with config_error without battery.sweepStopBelowVolts; nothing is sent", async () => {
+    car();
+    const { call, auditLines } = await connect({ now: () => NOW, env: withDir(), expectedModules: modules });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[config_error\] battery\.sweepStopBelowVolts/);
+    expect(agent.requests).toHaveLength(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tconfig_error\t/);
+  });
+
+  it("refuses with config_error without a data folder or an expected list; nothing is sent", async () => {
+    car();
+    const a = await connect({ now: () => NOW, battery, expectedModules: modules });
+    const r = await a.call("ediabas_sweep");
+    expect(r.text).toMatch(/^\[config_error\] .*EDIABAS_DATA_DIR/);
+    const b = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: { always: [], byOption: {} } });
+    const e = await b.call("ediabas_sweep");
+    expect(e.text).toMatch(/^\[config_error\] .*expectedModules/);
+    expect(agent.requests).toHaveLength(0);
+  });
+
+  it("refuses with no car session: no job is sent", async () => {
+    car();
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[invalid_arguments\] The sweep starts only during a car session/);
+    expect(jobPosts()).toHaveLength(0);
+  });
+
+  it("sweeps both modules, records them in the session, and prints the module check", async () => {
+    car();
+    const { call, auditLines } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts().slice(1).map((p) => `${p.ecu} ${p.job} ${p.timeoutSeconds}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE 10", "CAS FS_LESEN 10", "CDC_E65 FS_LESEN 10"]);
+    expect(r.text).toContain("Battery (STAT_UBATT_IBS_WERT): 12.4 V");
+    expect(r.text).toContain('CAS: 1 fault (0xA0B4 "Fault currently present")');
+    expect(r.text).toContain("CDC_E65: no faults");
+    expect(r.text).toContain("Swept 2 of 2 (0 left).");
+    expect(r.text).toContain("ediabas_session_report");
+    expect(r.text).toContain("fa.trc from NCS Expert, written");
+    expect(r.text).toContain("Expected and answering (2): CAS (always), CDC_E65 ($672)");
+    expect(r.text).toMatch(/\n\nCar session: /);
+    const files = await readdir(join(dataDir(), "sessions"));
+    const snap = JSON.parse(await readFile(join(dataDir(), "sessions", files[0]!), "utf8")) as { reads: Record<string, unknown> };
+    expect(Object.keys(snap.reads).sort()).toEqual(["CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
+    const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { sessions: string[]; stopped: { final: boolean } };
+    expect(state.sessions).toEqual(["2026-12-02T10:00:00Z"]);
+    expect(state.stopped.final).toBe(true);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tok\t\d+\tjob=\(sweep\)$/);
+  });
+
+  it("after a final stop on job_timeout, a plain call starts a new sweep and reads both modules again", async () => {
+    car((ecu) => (ecu === "CAS" ? agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) : null));
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = await call("ediabas_sweep");
+    expect(first.isError).toBeFalsy();
+    expect(first.text).toMatch(/Stopped: .*job_timeout.*restart: true/);
+    expect(jobPosts().filter((p) => p.job === "FS_LESEN").map((p) => p.ecu)).toEqual(["CAS"]);
+    car();
+    const before = jobPosts().length;
+    const second = await call("ediabas_sweep");
+    expect(second.isError).toBeFalsy();
+    expect(jobPosts().slice(before).filter((p) => p.job === "FS_LESEN").map((p) => p.ecu)).toEqual(["CAS", "CDC_E65"]);
+    expect(second.text).toContain("Swept 2 of 2 (0 left).");
+  });
+
+  it("refuses a changed list with invalid_arguments until restart: true", async () => {
+    car();
+    await mkdir(dataDir(), { recursive: true });
+    const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: "x", reason: "time budget", final: false } };
+    await writeFile(join(dataDir(), "sweep.json"), JSON.stringify(stored));
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[invalid_arguments\] .*added: CDC_E65.*restart: true/);
+    expect(jobPosts()).toHaveLength(1);
+    const again = await call("ediabas_sweep", { restart: true });
+    expect(again.text).toContain("Swept 2 of 2 (0 left).");
+  });
+});
+
+describe("ediabas_fault_history", () => {
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+
+  it("needs an ecu or a code", async () => {
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_fault_history");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[invalid_arguments\]/);
+  });
+
+  it("reads the stored sessions only; nothing is sent", async () => {
+    const sessions = join(dir, "data", "sessions");
+    await mkdir(sessions, { recursive: true });
+    const sets = [{ F_ORT_NR: 0x9317, F_ORT_TEXT: "Synthetic 9317" }];
+    await writeFile(join(sessions, "2026-12-01T09-00-00Z.json"), JSON.stringify({ reads: { "N62_TUE:FS_LESEN": { ecu: "N62_TUE", job: "FS_LESEN", args: "", at: "2026-12-01T09:00:05Z", variant: null, sets } } }));
+    const { call, auditLines } = await connect({ env: withDir() });
+    const r = await call("ediabas_fault_history", { ecu: "N62_TUE", code: "9317" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("9317");
+    expect(r.text).not.toContain("Car session:");
+    expect(agent.requests).toHaveLength(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_fault_history\tok\t/);
+  });
+});
+
+describe("ediabas_module_check", () => {
+  it("reads fa.trc through /logs/read and nothing else", async () => {
+    const FA_TEXT = readFileSync(new URL("./data/fa.trc", import.meta.url), "utf8");
+    agent.setHandler(
+      stubHandler({
+        "GET /logs/read": (r) => ({
+          status: 200,
+          body: { path: r.query.get("path"), sizeBytes: FA_TEXT.length, modifiedAt: "2026-11-29T14:02:00Z", offset: 0, length: FA_TEXT.length, encoding: "utf-8", truncated: false, grep: null, text: FA_TEXT },
+        }),
+      }),
+    );
+    const { call, auditLines } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") }, expectedModules: { always: ["CAS"], byOption: { "672": ["CDC_E65"] } } });
+    const r = await call("ediabas_module_check");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("fa.trc from NCS Expert, written");
+    expect(r.text).toContain("Expected, not read in this session (2): CAS (always), CDC_E65 ($672)");
+    expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/logs/read"]);
+    expect(agent.requests.filter((q) => q.path === "/health")).toHaveLength(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_module_check\tok\t/);
   });
 });

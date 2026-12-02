@@ -7,7 +7,7 @@ import { z } from "zod";
 import { AgentClient, type DescribeList, type Health, type JobResult } from "./agentClient.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
-import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
+import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
 import { BridgeError, cleanText, configError, errorText, policyMismatch, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
@@ -15,9 +15,14 @@ import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History
 import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
 import { HistoryStore, isHistoryJobName } from "./historyStore.js";
+import { expectedList, orderLine, readVehicleOrder, type ExpectedModule } from "./faTrc.js";
+import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
+import { moduleCheck } from "./moduleCheck.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
-import { SnapshotStore } from "./snapshotStore.js";
+import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
+import { SWEEP_JOB_TIMEOUT_SECONDS, sweepCall } from "./sweep.js";
+import { decide, RESUME_WINDOW_MS, SweepStore } from "./sweepState.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
@@ -52,6 +57,7 @@ export const INSTRUCTIONS = [
   "[ediabas_request_lost]: the job may have run; do not repeat it unless the user asks.",
   "If the VM or agent is unreachable, relay the message's fix rather than retrying.",
   "ediabas_fault_text and ediabas_find_jobs read files only, no car needed; run ediabas_changes after a car read.",
+  "ediabas_sweep: after ediabas_vehicle_status, repeat until done.",
 ].join(" ");
 
 const READ_ONLY: ToolAnnotations = {
@@ -123,7 +129,11 @@ export interface ServerParts {
   /** Module odometer offsets, km module minus dash, by upper-case SGBD (config.local.json odometerOffsets); default none. */
   odometerOffsets?: OdometerOffsets | undefined;
   /** Battery thresholds (config.local.json battery); default none. */
-  battery?: { warnBelowVolts?: number | undefined; ignitionOnAmps?: number | undefined } | undefined;
+  battery?: { warnBelowVolts?: number | undefined; ignitionOnAmps?: number | undefined; sweepStopBelowVolts?: number | undefined } | undefined;
+  /** The modules the car should have (config.local.json expectedModules); default none. */
+  expectedModules?: ExpectedModules | undefined;
+  /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history seed live here; default none. */
+  dataDir?: string | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -154,11 +164,14 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_find_jobs: "Ask for fewer ECUs or add a term.",
   ediabas_session_report: "The saved file holds the whole report; use `session` for another session, or ediabas_read_faults for one module in full.",
   ediabas_changes: "It compares every module read in both sessions; use ediabas_read_faults for one module in full.",
+  ediabas_sweep: "Call again to continue; full tables are in ediabas_session_report.",
+  ediabas_fault_history: "Ask for one code, or one ECU.",
+  ediabas_module_check: "Use session for one session.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
 /** Tools whose results end with the car-session line. */
-const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch"]);
+const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_sweep"]);
 
 /**
  * The snapshot of a read: its first session (the one asked for) merged with the others of `starts`
@@ -169,6 +182,14 @@ function loadRead(store: SnapshotStore, starts: string[]): MergedSnapshot | null
   if (!first) return null;
   return mergeSessions([first, ...starts.slice(1).flatMap((st) => store.load(st) ?? [])]);
 }
+
+/** A car-session start as SnapshotStore names its files: `YYYY-MM-DDTHH:mm:ssZ`. */
+function sessionStartText(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+}
+
+const EMPTY_EXPECTED =
+  'expectedModules in config.local.json lists no module: fill "always" (and "byOption" for option codes) on the Mac and restart the MCP server (restart Claude). Nothing was sent.';
 
 function invalidArguments(message: string): BridgeError {
   return new BridgeError("invalid_arguments", message);
@@ -821,6 +842,181 @@ export function buildServer(parts: ServerParts): McpServer {
     },
   );
 
+  // -------------------------------------------------------------------------
+  // The whole-car sweep, the fault history and the expected-module check
+  // -------------------------------------------------------------------------
+
+  /** The stored sessions with these starts; one that cannot be read is left out. */
+  const loadSessions = (starts: string[]): SessionSnapshot[] => (parts.snapshots ? starts.flatMap((st) => parts.snapshots!.load(st) ?? []) : []);
+
+  server.registerTool(
+    "ediabas_sweep",
+    {
+      title: "Sweep every expected module's fault memory",
+      description:
+        "Reads the fault memory (FS_LESEN) of each module in config expectedModules (with fa.trc's option codes), one module at a time, never the whole-car job; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "It stops at the time budget (budgetSeconds, default 35), at 10 min of car session, on a low battery (N62_TUE STAT_UBATT_IBS_WERT below battery.sweepStopBelowVolts) or after any latch or refusal of the cable or telegram check. " +
+        "Call it again to continue where it stopped; a final stop needs restart: true once its cause is dealt with. " +
+        "Prints one line per module and, when every module is done, the expected-module check. " +
+        "Full fault tables are in ediabas_session_report. Read-only: it cannot clear faults.",
+      inputSchema: {
+        details: z.boolean().optional().describe("Also run FS_LESEN_DETAIL for each fault found (more reads from the car)."),
+        includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
+        restart: z.boolean().optional().describe("Start a new sweep instead of continuing the stored one."),
+        budgetSeconds: z.number().int().min(10).max(40).optional().describe("Seconds this call may use, 10-40 (default 35)."),
+      },
+      annotations: { title: "Sweep every expected module's fault memory", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_sweep",
+        async (ctx) => {
+          policy.require();
+          const dataDir = parts.dataDir;
+          if (dataDir === undefined) {
+            throw configError("This server has no data folder (EDIABAS_DATA_DIR is not set), so the sweep cannot keep its place between calls. Nothing was sent.");
+          }
+          const stopBelowVolts = parts.battery?.sweepStopBelowVolts;
+          if (stopBelowVolts === undefined) {
+            throw configError("battery.sweepStopBelowVolts is not set in config.local.json: the sweep needs it to stop on a low battery. Set it on the Mac and restart the MCP server (restart Claude). Nothing was sent.");
+          }
+          const cfg = parts.expectedModules;
+          if (!cfg || (cfg.always.length === 0 && Object.keys(cfg.byOption).length === 0)) throw configError(EMPTY_EXPECTED);
+
+          const store = new SweepStore(join(dataDir, "sweep.json"), parts.log);
+          const now = (parts.now ?? Date.now)();
+          const restart = a.restart === true;
+          const fa = await readVehicleOrder(client);
+          const stored = store.load();
+          const notes: string[] = [];
+          let list: ExpectedModule[] | null;
+          if ("order" in fa) list = expectedList(fa.order, cfg);
+          else if (stored !== null && !restart && stored.stopped?.final !== true && now - Date.parse(stored.startedAt) < RESUME_WINDOW_MS) list = null;
+          else {
+            list = expectedList(null, cfg);
+            notes.push(orderLine(fa, 0));
+          }
+          if (list !== null && list.length === 0) throw configError(EMPTY_EXPECTED);
+
+          const d = decide(stored, list, now, restart);
+          if (d.kind === "differs") {
+            const changes = [d.added.length ? `added: ${d.added.join(", ")}` : null, d.removed.length ? `removed: ${d.removed.join(", ")}` : null].filter((x) => x !== null).join("; ");
+            throw invalidArguments(`The expected module list changed since this sweep started (${changes}). Call with restart: true to start over. Nothing was sent.`);
+          }
+          if (d.kind === "resume" && d.note) notes.push(d.note);
+
+          ctx.notice = (await preflight()).notice;
+          const res = await sweepCall(
+            {
+              runJob: async (req) => {
+                const r = await client.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS });
+                onOk(req.ecu);
+                onResult(req, r);
+                return r;
+              },
+              allowed: (req) => {
+                const v = policy.evaluate(req);
+                return v.allowed ? null : v.rule;
+              },
+              now: parts.now ?? Date.now,
+              sessionStartedAt: () => car.startedAt(),
+              sessionStart: () => {
+                const start = car.startedAt();
+                return start === null ? null : sessionStartText(start);
+              },
+              store,
+              expectedSilent,
+              stopBelowVolts,
+            },
+            d.state,
+            { details: a.details === true, includeInfoMemory: a.includeInfoMemory === true, budgetSeconds: a.budgetSeconds ?? 35 },
+          );
+          const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
+          if (res.finished) {
+            out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent }));
+          }
+          const warning = lowVoltageWarning(res.reads, warnBelowVolts);
+          const text = out.join("\n");
+          return warning ? `${warning}\n\n${text}` : text;
+        },
+        { job: "(sweep)" },
+      ),
+  );
+
+  server.registerTool(
+    "ediabas_fault_history",
+    {
+      title: "One fault code's history across car sessions",
+      description:
+        "Shows a fault code's timeline: the hand-kept seed file (fault-history-seed.json in the data folder) and every stored car session where the module's fault memory was read, " +
+        "each row in memory (present/stored, frequency, dash miles from a detail read) or not in memory at that read. " +
+        "Give `ecu`, `code` (hex, e.g. 9317) or both; with only `ecu`, every code that module ever had. " +
+        "Reads the Mac's own files: no cable, no car and nothing sent. Read-only.",
+      inputSchema: {
+        ecu: Name.optional().describe("SGBD name, e.g. N62_TUE (a read through its group counts by the variant that answered)."),
+        code: z.string().regex(/^(0x)?[0-9A-Fa-f]{1,6}$/, "a hex fault code, e.g. 9317").optional().describe("Fault code in hex, e.g. 9317 or 0x9317."),
+        includeInfoMemory: z.boolean().optional().describe("Also show the info memory (IS_LESEN) codes."),
+      },
+      annotations: { title: "One fault code's history across car sessions", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_fault_history",
+        async () => {
+          if (!a.ecu?.trim() && !a.code?.trim()) throw invalidArguments("Give an ecu, a code, or both.");
+          const store = parts.snapshots;
+          if (!store || parts.dataDir === undefined) return "This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is no history.";
+          const seedPath = join(parts.dataDir, SEED_FILE);
+          const sessions = loadSessions(store.sessions().map((s) => s.start));
+          return faultHistory({ ecu: a.ecu, code: a.code, includeInfoMemory: a.includeInfoMemory === true }, readSeed(seedPath), seedPath, sessions, odometerOffsets);
+        },
+        { ecu: a.ecu, job: "(fault history)" },
+      ),
+  );
+
+  server.registerTool(
+    "ediabas_module_check",
+    {
+      title: "Expected modules against answering ones",
+      description:
+        "Compares the modules the car should have (config expectedModules: always, plus byOption for the option codes in NCS Expert's fa.trc) with the modules that answered: " +
+        "expected and answering, expected but silent, expected but not read, answering but not expected, and option codes with no entry. " +
+        "By default it checks the current sweep (all its car sessions) if there is one, else the newest car session; `session` picks one (its start as ediabas_changes lists it). " +
+        "Reads fa.trc through the agent and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only.",
+      inputSchema: {
+        session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the current sweep, else the newest session)."),
+      },
+      annotations: { title: "Expected modules against answering ones", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_module_check",
+        async () => {
+          const store = parts.snapshots;
+          const sweep = a.session === undefined && parts.dataDir !== undefined ? new SweepStore(join(parts.dataDir, "sweep.json"), parts.log).load() : null;
+          let snapshots: SessionSnapshot[] = [];
+          if (sweep) snapshots = loadSessions(sweep.sessions);
+          else if (store) {
+            const sessions = store.sessions();
+            const start = a.session?.trim() ?? sessions[0]?.start;
+            if (start !== undefined) {
+              if (!sessions.some((s) => s.start === start)) {
+                const list = sessions.slice(0, 10).map((s) => s.start);
+                throw invalidArguments(`No car session started at ${start}. Stored sessions, newest first: ${list.join(", ") || "none"}${sessions.length > 10 ? ", …" : ""}.`);
+              }
+              const read = loadRead(store, sameRead(sessions, start));
+              if (read) snapshots = [read];
+            }
+          } else if (a.session !== undefined) {
+            throw invalidArguments("This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is no session to check.");
+          }
+          const fa = await readVehicleOrder(client);
+          return moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent });
+        },
+        { job: "(module check)" },
+      ),
+  );
+
   return server;
 }
 
@@ -867,5 +1063,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, expectedModules: config.expectedModules, dataDir: config.dataDir, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
 }
