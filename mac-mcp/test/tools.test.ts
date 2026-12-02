@@ -2197,10 +2197,10 @@ describe("ediabas_sweep", () => {
     body: { path: r.query.get("path"), sizeBytes: FA_TEXT.length, modifiedAt: "2026-11-29T14:02:00Z", offset: 0, length: FA_TEXT.length, encoding: "utf-8", truncated: false, grep: null, text: FA_TEXT },
   });
   /** fa.trc, a 12.4 V battery, a fault on CAS, none on CDC_E65; `fsLesen` overrides the FS_LESEN answer. */
-  const car = (fsLesen?: (ecu: string) => Reply | null) => {
+  const car = (fsLesen?: (ecu: string) => Reply | null, logs: Responder = faRead) => {
     agent.setHandler(
       stubHandler({
-        "GET /logs/read": faRead,
+        "GET /logs/read": logs,
         "POST /ediabas/job": (r) => {
           const b = r.body as { ecu: string; job: string };
           if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
@@ -2299,6 +2299,63 @@ describe("ediabas_sweep", () => {
     expect(jobPosts()).toHaveLength(1);
     const again = await call("ediabas_sweep", { restart: true });
     expect(again.text).toContain("Swept 2 of 2 (0 left).");
+  });
+});
+
+describe("ediabas_sweep without fa.trc", () => {
+  const dataDir = () => join(dir, "data");
+  const withDir = () => ({ EDIABAS_DATA_DIR: dataDir() });
+  const NOW = Date.parse("2026-12-02T10:00:00Z");
+  const battery = { sweepStopBelowVolts: 11.8 };
+  const jobPosts = () => toolRequests().filter((r) => r.path === "/ediabas/job").map((r) => JSON.parse(r.body) as { ecu: string; job: string });
+  const noFa: Responder = () => agentErr(404, "file_not_found", "No such file.", null);
+  const car = () =>
+    agent.setHandler(
+      stubHandler({
+        "GET /logs/read": noFa,
+        "POST /ediabas/job": (r) => {
+          const b = r.body as { ecu: string; job: string };
+          const sets = b.job === "STATUS_IBS_MESSWERTE" ? [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }] : [{ JOB_STATUS: "OKAY" }];
+          return { status: 200, body: jobResult(b.ecu, b.job, sets) };
+        },
+      }),
+    );
+  const fsLesen = () => jobPosts().filter((p) => p.job === "FS_LESEN").map((p) => p.ecu);
+
+  it("resumes a stored, non-final sweep on its own list, and says so", async () => {
+    car();
+    await mkdir(dataDir(), { recursive: true });
+    const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }, { ecu: "CDC_E65", why: ["$672"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: "x", reason: "time budget", final: false } };
+    await writeFile(join(dataDir(), "sweep.json"), JSON.stringify(stored));
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: { always: ["CAS"], byOption: { "672": ["CDC_E65"] } } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("fa.trc could not be read; the sweep's own list is used");
+    expect(fsLesen()).toEqual(["CAS", "CDC_E65"]);
+    expect(r.text).toContain("Swept 2 of 2 (0 left).");
+  });
+
+  it("with no sweep to resume, sweeps the always-list only and says fa.trc is missing", async () => {
+    car();
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: { always: ["CAS"], byOption: { "672": ["CDC_E65"] } } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^no fa\.trc \(file_not_found: [^\n]*\): load the car in NCS Expert first/);
+    expect(fsLesen()).toEqual(["CAS"]);
+    expect(r.text).toContain("Swept 1 of 1 (0 left).");
+  });
+
+  it("an empty always-list (byOption only) is config_error; no job is sent", async () => {
+    car();
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: { always: [], byOption: { "672": ["CDC_E65"] } } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[config_error\] expectedModules/);
+    expect(jobPosts().map((p) => p.job)).toEqual(["IDENT"]);
+    expect(agent.requests.some((q) => q.path.startsWith("/logs/read"))).toBe(true);
   });
 });
 
