@@ -152,16 +152,9 @@ internal sealed class EdiabasEndpoints
             return;
         }
 
-        var detail = RequestParsing.ParseBool(values.Get("detail"), absent: false);
-        if (detail is null)
+        if (RequestParsing.ParseDetail(values.Get("detail"), job, table, out var detail) is { } badDetail)
         {
-            await Fail(http, audit, RequestParsing.Bad("detail", "detail must be true or false."));
-            return;
-        }
-
-        if (detail.Value && (job is not null || table is not null))
-        {
-            await Fail(http, audit, RequestParsing.Bad("detail", "detail applies to the job list, not one job or a table."));
+            await Fail(http, audit, badDetail);
             return;
         }
 
@@ -175,7 +168,7 @@ internal sealed class EdiabasEndpoints
         }
         else
         {
-            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeListFromFile(ecu, filter, audit, code.Value, detail.Value), http.RequestAborted));
+            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeListFromFile(ecu, filter, audit, code.Value, detail), http.RequestAborted));
         }
     }
 

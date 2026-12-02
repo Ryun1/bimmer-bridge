@@ -129,6 +129,27 @@ public class RequestParsingTests
     }
 
     [Fact]
+    public void ParseDetail_OnlyForTheJobList()
+    {
+        Assert.Null(RequestParsing.ParseDetail("true", null, null, out var on));
+        Assert.True(on);
+        Assert.Null(RequestParsing.ParseDetail(null, null, null, out var absent));
+        Assert.False(absent);
+        Assert.Null(RequestParsing.ParseDetail("false", "FS_LESEN", null, out var off));
+        Assert.False(off);
+
+        foreach (var (job, table) in new[] { ((string?)null, (string?)"FORTTEXTE"), ("FS_LESEN", null) })
+        {
+            var f = RequestParsing.ParseDetail("true", job, table, out var d)!;
+            Assert.Equal(ApiErrors.BadRequest, f.Error.Code);
+            Assert.Equal("detail", ((ParameterDetails)f.Error.Details!).Parameter);
+            Assert.False(d);
+        }
+
+        Assert.NotNull(RequestParsing.ParseDetail("yes", null, null, out _));
+    }
+
+    [Fact]
     public void Filter()
     {
         Assert.Null(RequestParsing.CheckFilter(null));
