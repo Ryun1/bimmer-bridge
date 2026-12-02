@@ -22,6 +22,11 @@ describe("lowVoltageWarning", () => {
     expect(w).toContain("battery 11.5 V (B J2)");
   });
 
+  it("names from the agent are cleaned; an empty variant falls back to the ECU", () => {
+    const w = lowVoltageWarning([{ ecu: "NVE_65", job: "STATUS\u001b[2JX\nY", variant: "", sets: [{ STAT_BORDNETZSPANNUNG_WERT: 11.5 }] }], 12.2);
+    expect(w).toMatch(/^WARNING: battery 11\.5 V \(NVE_65 STATUS[^\u001b\n]*\) is below/);
+  });
+
   it("non-numeric value ignored", () => {
     expect(lowVoltageWarning([read("A", "J", { STAT_BORDNETZSPANNUNG_WERT: "n/a" }), read("A", "J", { STAT_BORDNETZSPANNUNG_WERT: null })], 12.2)).toBeNull();
   });

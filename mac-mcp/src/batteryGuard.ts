@@ -1,5 +1,6 @@
 /** A low-voltage warning for reads that carry the battery voltage (there is no charger at the car). */
 import type { JobResult } from "./agentClient.js";
+import { cleanName } from "./formatCommon.js";
 
 /** Result fields that hold the battery voltage in volts. */
 export const VOLT_FIELDS = ["STAT_BORDNETZSPANNUNG_WERT", "STAT_UBATT_IBS_WERT"];
@@ -19,7 +20,7 @@ export function lowVoltageWarning(results: JobResult[], warnBelowVolts: number |
       for (const [field, value] of Object.entries(set)) {
         if (!VOLT_FIELDS.includes(field.toUpperCase())) continue;
         const v = volts(value);
-        if (v !== null && v < warnBelowVolts && (low === null || v < low.v)) low = { v, name: `${r.variant ?? r.ecu} ${r.job}` };
+        if (v !== null && v < warnBelowVolts && (low === null || v < low.v)) low = { v, name: `${cleanName(r.variant || r.ecu)} ${cleanName(r.job)}` };
       }
     }
   }
