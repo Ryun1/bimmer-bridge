@@ -73,7 +73,7 @@ has no `.git` and `release.sh` stops without one, then use the release's prebuil
 build only the Mac server:
 
 ```sh
-git clone --branch v0.11.0 https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge
+git clone --branch v0.12.0 https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge
 mkdir -p release   # put EdiabasAgent.zip and EdiabasAgent.zip.sha256 from the release here
 shasum -a 256 release/EdiabasAgent.zip; cat release/EdiabasAgent.zip.sha256   # must match
 (cd mac-mcp && npm ci && npm run build)
@@ -317,6 +317,30 @@ The next request loads the new DLL; no restart is needed. Check that `XGate.log`
 before the Update line: with `requireGate`, an agent whose telegram list differs from the loaded
 gate's latches on its first EDIABAS request (`gate_not_enforcing`), and `vm_health` warns
 (`WARNING: the loaded XGate32.dll reports mode=…, list …; the agent's telegram rule is …`).
+
+### Updating the Mac side
+
+`dev/update-mac.sh` brings the Mac server up to date in one step: it pulls (it refuses on a
+tree with uncommitted changes; `--no-pull` skips the pull), installs, checks and builds, and
+prints what Claude Desktop must run. It never edits a config. Then quit Claude Desktop (Cmd+Q)
+and reopen it: `vm_health` shows the Mac server's version and warns, naming the older side, when
+it differs from the agent's or when a stale server process is still running.
+
+### Optional keys in `config.local.json` (0.12.0)
+
+All are optional; a mistyped value gives a start-up warning naming the key and is ignored, and
+every other key still loads. Restart Claude after editing. `config.local.example.json` shows each.
+
+| Key | What it does |
+|---|---|
+| `odometerOffsets` | `{ "<SGBD>": { "km": n, "note"?: "…" } }`: whole km added to the odometer that SGBD reports (a cluster swap); mileage prints the dash scale first with the module's own beside it |
+| `battery` | `warnBelowVolts` (10 to 14): reads that carry the battery voltage start with a WARNING below it; `ignitionOnAmps` (0.1 to 100): adds an Ah estimate to the car-session line |
+| `expectedSilent` | up to 20 `{ "ecu", "reason" }`: an `IFH-0009` from a listed module prints as expected, with the reason |
+| `pinNotes` | `{ "ECU:JOB": "note" }` (note 1 to 120 characters, at most 50): shown beside that pinned job in `vm_health` |
+| `capturesDir` | where `ediabas_session_report` saves (absolute or `~/…`); default `<data dir>/captures` |
+
+`EDIABAS_DATA_DIR` sets the data directory (snapshots, sessions, captures); a server using
+`EDIABAS_AGENT_URL` writes none of them unless it is set.
 
 ## Upgrading to 0.6.0
 

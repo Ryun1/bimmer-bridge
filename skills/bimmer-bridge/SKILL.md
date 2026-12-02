@@ -38,8 +38,13 @@ is a decision, not an obstacle. Report it.
 | `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage: KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V and with no car (2026-11-29). On the E61 the car's voltage came from `NVE_65` `STATUS_BORDNETZSPANNUNG` (0.1 V steps) and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT` |
 | `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call; `details: true` also runs `FS_LESEN_DETAIL` for each fault found and prints it under the fault; with info memory it also runs `IS_LESEN_DETAIL` for each info code (together at most 20 details per call, fault details first) |
 | `ediabas_job`, `ediabas_jobs` | one allowed read-only job; or 1–20 of them in one call |
+| `ediabas_fault_text` | the text of fault codes (or info codes with `info: true`) from the SGBD file, several modules in one call: no car, no EDIABAS, nothing sent. Use it at the desk for a list of codes; a code with no row says `(no text in X.prg)` |
+| `ediabas_find_jobs` | keyword search over the job names, descriptions, arguments and results of 1–10 SGBDs, from the files: no car, nothing sent. The SGBD's words are mostly German, so search in German (see below); it shows the policy verdict of each hit |
+| `ediabas_changes` | this car session against the one before it (at least 6 h earlier): new, gone and still faults, new wake-ups and sleep cycles, battery and mileage. Reads the Mac's own snapshots; nothing is sent |
+| `ediabas_session_report` | a car session as markdown; `save: true` writes it to the captures folder. Nothing is sent |
+| `ediabas_watch` | one allowed status job every 1–10 s for at most 45 s, printing only what changed: for a status while the user presses a key or button |
 
-Names are base names; the prefix differs between Claude Code and the desktop app. All eleven
+Names are base names; the prefix differs between Claude Code and the desktop app. All sixteen
 are built. If a session offers fewer, Claude is running an old Mac server: ask the user to
 restart Claude. `[agent_outdated]` means the VM agent is older than the Mac server (`vm_health` shows
 both): it needs the Update line; say so and stop. Do not get the result another way.
@@ -108,6 +113,34 @@ turns it on.
 6. **Report**, then say "ignition off" plainly, and remind the user to unplug the cable from
    the car's OBD port when they have finished (general knowledge: a connected interface can keep the
    car from sleeping).
+
+**Searching the SGBDs (`ediabas_find_jobs`).** The job names, descriptions and results are
+German, so search with German stems, not English: `SCHLUESSEL` (key), `FBD`, `FUNK`, `ANTENNE`,
+`OEL`, `NIVEAU`, `DEJUST`, `PUMPE`. Use a few short terms at once and the 1–10 SGBDs likely to
+hold them (from `references/ecu-map.md`); a hit is a lead, not a permission: only a job shown
+allowed can be run, and `ediabas_describe ECU job=<JOB>` shows what it sends. An agent older
+than 0.12.0 cannot search arguments and results (`results not searched`).
+
+**Reading a status while the user presses something (`ediabas_watch`).** Use it for a status job
+that changes when the user presses a key, button or switch: pick one allowed status job from
+`ediabas_describe`, tell the user to press once it starts, and read the changes. It runs at most
+45 s, and that time counts toward ignition time and the car-session clock. History jobs are
+refused by name. If it stops on a refusal, a latch (`[telegram_not_allowed]`) or any error,
+do not run it again; report the code. It is not a way to poll the car for a long time.
+
+**After each drain read, run `ediabas_changes`.** It compares the read with the previous car
+session and sends nothing, so run it once the reads are done (not during the ignition-on time
+if the clock is near 10 minutes). It states differences, not causes. `ediabas_session_report`
+with `save: true` files the session.
+
+**Never re-pin `NVE_65` `STATUS_PAIRING`.** Its `31 FA` telegram is refused by the gate and
+latches the agent shut (`[telegram_not_allowed]`) until the agent restarts. The job is off the
+list: do not ask the user to approve it again, and do not describe it through EDIABAS.
+
+**Low battery.** A `WARNING` at the top of a read (from `battery.warnBelowVolts` in
+`config.local.json`) means the battery is low: tell the user first, suggest the charger, and
+keep the reads short. A module listed in `expectedSilent` that answers `IFH-0009` is expected,
+with the reason printed; do not ask for a retry.
 
 **The car-session clock.** Every result of `ediabas_job`, `ediabas_jobs`,
 `ediabas_read_faults` and `ediabas_vehicle_status` ends with "Car session: … since the first
