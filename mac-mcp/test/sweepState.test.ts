@@ -1,0 +1,88 @@
+import { mkdtempSync, readdirSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { RESUME_WINDOW_MS, SweepStore, decide, type SweepState } from "../src/sweepState.js";
+
+const NOW = Date.parse("2026-12-02T12:00:00Z");
+const mod = (ecu: string) => ({ ecu, why: [] as string[] });
+const stored = (over: Partial<SweepState> = {}): SweepState => ({
+  startedAt: new Date(NOW - 3_600_000).toISOString(),
+  list: [mod("DME"), mod("EGS")],
+  sessions: ["s1"],
+  done: { DME: { at: "x", outcome: "read" }, EGS: { at: "x", outcome: "silent" } },
+  previousSilent: [],
+  ...over,
+});
+
+describe("decide", () => {
+  it("starts new when nothing is stored", () => {
+    const d = decide(null, [mod("DME")], NOW, false);
+    expect(d.kind).toBe("new");
+    if (d.kind !== "new") return;
+    expect(d.state).toEqual({ startedAt: new Date(NOW).toISOString(), list: [mod("DME")], sessions: [], done: {}, previousSilent: [] });
+  });
+  it("resumes within 12 h with the same list", () => {
+    const s = stored();
+    const d = decide(s, [mod("egs"), mod("dme")], NOW, false);
+    expect(d).toEqual({ kind: "resume", state: s });
+  });
+  it("starts new after 12 h, carrying previousSilent", () => {
+    const d = decide(stored({ startedAt: new Date(NOW - RESUME_WINDOW_MS - 1).toISOString() }), [mod("DME")], NOW, false);
+    expect(d.kind === "new" && d.state.previousSilent).toEqual(["EGS"]);
+    expect(d.kind === "new" && d.state.done).toEqual({});
+  });
+  it("starts new when final", () => {
+    const d = decide(stored({ stopped: { at: "x", reason: "r", final: true } }), [mod("DME")], NOW, false);
+    expect(d.kind === "new" && d.state.previousSilent).toEqual(["EGS"]);
+  });
+  it("resumes a non-final stopped sweep", () => {
+    const d = decide(stored({ stopped: { at: "x", reason: "r", final: false } }), [mod("DME"), mod("EGS")], NOW, false);
+    expect(d.kind).toBe("resume");
+  });
+  it("starts new with restart", () => {
+    const d = decide(stored(), [mod("DME")], NOW, true);
+    expect(d.kind === "new" && d.state.previousSilent).toEqual(["EGS"]);
+  });
+  it("reports a different list", () => {
+    expect(decide(stored({ list: [mod("DME"), mod("Y")] }), [mod("DME"), mod("X")], NOW, false)).toEqual({ kind: "differs", added: ["X"], removed: ["Y"] });
+    expect(decide(stored({ list: [mod("DME"), mod("Y")] }), [mod("DME"), mod("X")], NOW, true).kind).toBe("new");
+  });
+  it("resumes with the stored list when the list is null", () => {
+    const s = stored();
+    expect(decide(s, null, NOW, false)).toEqual({ kind: "resume", state: s, note: "fa.trc could not be read; the sweep's own list is used" });
+  });
+  it("throws when no list can be built", () => {
+    expect(() => decide(null, null, NOW, false)).toThrow();
+  });
+});
+
+describe("SweepStore", () => {
+  it("round-trips and leaves no temp file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sweep-"));
+    const path = join(dir, "sweep.json");
+    const store = new SweepStore(path);
+    expect(store.load()).toBeNull();
+    const s = stored();
+    expect(store.save(s)).toBe(true);
+    expect(store.load()).toEqual(s);
+    expect(readdirSync(dir)).toEqual(["sweep.json"]);
+  });
+  it("loads invalid or misshapen files as null", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sweep-"));
+    const path = join(dir, "sweep.json");
+    writeFileSync(path, "{nope");
+    expect(new SweepStore(path).load()).toBeNull();
+    writeFileSync(path, JSON.stringify({ startedAt: "x", list: [] }));
+    expect(new SweepStore(path).load()).toBeNull();
+    expect(readFileSync(path, "utf8")).toContain("startedAt");
+  });
+  it("returns false and logs when it cannot write", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sweep-"));
+    const file = join(dir, "f");
+    writeFileSync(file, "");
+    const logs: string[] = [];
+    expect(new SweepStore(join(file, "sub", "sweep.json"), (m) => logs.push(m)).save(stored())).toBe(false);
+    expect(logs).toHaveLength(1);
+  });
+});
