@@ -77,6 +77,15 @@ describe("SweepStore", () => {
     expect(new SweepStore(path).load()).toBeNull();
     expect(readFileSync(path, "utf8")).toContain("startedAt");
   });
+  it("loads files with misshapen elements as null", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sweep-"));
+    const path = join(dir, "sweep.json");
+    const store = new SweepStore(path);
+    for (const bad of [{ list: [null] }, { list: [{ ecu: "A" }] }, { done: { A: null } }, { stopped: "x" }]) {
+      writeFileSync(path, JSON.stringify({ ...stored(), ...bad }));
+      expect(store.load()).toBeNull();
+    }
+  });
   it("returns false and logs when it cannot write", () => {
     const dir = mkdtempSync(join(tmpdir(), "sweep-"));
     const file = join(dir, "f");

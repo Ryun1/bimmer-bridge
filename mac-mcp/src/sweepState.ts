@@ -28,10 +28,17 @@ export const RESUME_WINDOW_MS = 12 * 3_600_000;
 
 const LIST_UNREADABLE_NOTE = "fa.trc could not be read; the sweep's own list is used";
 
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
 function isState(v: unknown): v is SweepState {
-  if (typeof v !== "object" || v === null) return false;
-  const e = v as Record<string, unknown>;
-  return typeof e.startedAt === "string" && Array.isArray(e.list) && typeof e.done === "object" && e.done !== null && !Array.isArray(e.done);
+  if (!isObject(v)) return false;
+  if (typeof v.startedAt !== "string" || !Array.isArray(v.list) || !isObject(v.done)) return false;
+  const listOk = v.list.every((m) => isObject(m) && typeof m.ecu === "string" && Array.isArray(m.why) && m.why.every((w) => typeof w === "string"));
+  const doneOk = Object.values(v.done).every((d) => isObject(d) && typeof d.outcome === "string");
+  const stoppedOk = v.stopped === undefined || (isObject(v.stopped) && typeof v.stopped.final === "boolean");
+  return listOk && doneOk && stoppedOk;
 }
 
 export class SweepStore {
