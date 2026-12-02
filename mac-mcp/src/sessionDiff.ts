@@ -2,7 +2,7 @@ import { completedCycleValues, cycleShiftText } from "./formatBattery.js";
 import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { faultCode, faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
 import { addressNames, causerAddress, moduleGroup, parseBlock, rowKey } from "./formatHistory.js";
-import { mileageText, type OdometerOffsets } from "./mileage.js";
+import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 
 /**
@@ -11,7 +11,7 @@ import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
  * (local times, earlier first), and says why when it cannot compare.
  */
 
-/** Sessions that started less than this before the chosen one are halves of the same drain read, not the read before. */
+/** Sessions that started less than this before the chosen one are not used as the read before (a drain read split by a pause). */
 export const MIN_SESSION_GAP_MS = 6 * 3_600_000;
 
 const local = (iso: string): string => localTime(new Date(iso));
@@ -35,7 +35,7 @@ export function pickPair(sessions: { start: string }[], chosen?: string): { cur:
   const j = older.findIndex((s) => curMs - Date.parse(s.start) >= MIN_SESSION_GAP_MS);
   if (j < 0) {
     return {
-      error: `No car session started at least 6 h before the session of ${local(cur)} (${plural(older.length, "session")} less than 6 h before it, not used: halves of the same read).`,
+      error: `No car session started at least 6 h before the session of ${local(cur)} (${plural(older.length, "session")} less than 6 h before it, not used).`,
     };
   }
   return { cur, prev: older[j]!.start, between: j };
@@ -105,15 +105,13 @@ function entries(r: SnapshotRead): Entry[] {
   return out;
 }
 
-/** The frequency of `code` from the session's detail read of it, else from the list read; with the read it came from. */
-function frequency(s: SessionSnapshot, list: SnapshotRead, detailJob: string, e: Entry): { value: unknown; read: SnapshotRead } | undefined {
-  if (e.code !== undefined) {
-    const detail = s.reads[`${list.ecu.toUpperCase()}:${detailJob}:${e.code}`];
-    const set = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
-    const k = set ? findKey(set, "F_HFK") : undefined;
-    if (detail && set && k !== undefined) return { value: set[k], read: detail };
-  }
-  return e.freq === undefined ? undefined : { value: e.freq, read: list };
+/** The frequency of `e` from the session's detail read of its code, with that read; undefined when there is none. */
+function detailFrequency(s: SessionSnapshot, list: SnapshotRead, detailJob: string, e: Entry): { value: unknown; read: SnapshotRead } | undefined {
+  if (e.code === undefined) return undefined;
+  const detail = s.reads[`${list.ecu.toUpperCase()}:${detailJob}:${e.code}`];
+  const set = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
+  const k = set ? findKey(set, "F_HFK") : undefined;
+  return detail && set && k !== undefined ? { value: set[k], read: detail } : undefined;
 }
 
 const freqText = (v: unknown): string => (v === -1 ? "not counted" : valueText(v, 20));
@@ -139,14 +137,17 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
     for (const e of now) {
       const b = before.find((x) => x.id === e.id);
       if (!b) continue;
-      const was = frequency(prev, pair.prev, detailJob, b);
-      const is = frequency(cur, pair.cur, detailJob, e);
+      // From the detail reads when both sessions have one, else from the list reads.
+      const dWas = detailFrequency(prev, pair.prev, detailJob, b);
+      const dIs = detailFrequency(cur, pair.cur, detailJob, e);
+      const fromDetail = dWas !== undefined && dIs !== undefined;
+      const was = fromDetail ? dWas.value : b.freq;
+      const is = fromDetail ? dIs.value : e.freq;
       let line = `    still: ${e.id} ${e.text}`;
-      if (was && is && valueText(was.value) !== valueText(is.value)) {
-        line += `; frequency ${freqText(was.value)} → ${freqText(is.value)}`;
-        // A frequency from a detail read names that read.
-        if (was.read.job === is.read.job && was.read.job !== job) line += ` (${was.read.job} ${times(was.read, is.read)})`;
-        else if (was.read.job !== is.read.job) line += ` (${was.read.job} ${storedTime(was.read.at)} → ${is.read.job} ${storedTime(is.read.at)})`;
+      if (was !== undefined && is !== undefined && valueText(was) !== valueText(is)) {
+        line += `; frequency ${freqText(was)} → ${freqText(is)}`;
+        // A frequency from the detail reads names them.
+        if (fromDetail) line += ` (${detailJob} ${times(dWas.read, dIs.read)})`;
       }
       lines.push(line);
     }
@@ -230,15 +231,20 @@ function valueLine(label: string, sgbd: string, job: string, field: string, cur:
   return `${head}: ${valueText(a.value)} → ${valueText(b.value)}${unit ? ` ${unit}` : ""} (${delta(b.value - a.value)})`;
 }
 
-/** `label, SGBD JOB (times): old → new; driven …`, distances on the dash scale when the SGBD has an offset. */
-function mileageLine(label: string, sgbd: string, job: string, field: string, cur: SessionSnapshot, prev: SessionSnapshot, offsets: OdometerOffsets): string {
+/**
+ * `label, SGBD JOB (times): old → new; driven …`, distances on the dash scale when the SGBD has an
+ * offset. A module's reading without one (`moduleScale`) says it is on the module's own scale.
+ */
+function mileageLine(label: string, sgbd: string, job: string, field: string, cur: SessionSnapshot, prev: SessionSnapshot, offsets: OdometerOffsets, moduleScale = false): string {
   const p = pairOf(findRead(prev, sgbd, job), findRead(cur, sgbd, job), `${sgbd} ${job}`);
   if (typeof p === "string") return p;
   const head = `  ${label}, ${sgbd} ${job} ${span(p.prev, p.cur)}`;
   const a = numberField(p.prev.sets, field);
   const b = numberField(p.cur.sets, field);
   if (!a || !b) return `${head}: not compared: no ${field} in the read of ${storedTime((a ? p.cur : p.prev).at)}`;
-  return `${head}: ${mileageText(a.value, sgbd, offsets)} → ${mileageText(b.value, sgbd, offsets)}; driven ${formatKm(b.value - a.value)}`;
+  const scale = moduleScale && !offsetFor(offsets, sgbd) ? " (module's own scale; no odometerOffsets entry)" : "";
+  const driven = b.value < a.value ? "lower than the earlier read" : `driven ${formatKm(b.value - a.value)}`;
+  return `${head}: ${mileageText(a.value, sgbd, offsets)} → ${mileageText(b.value, sgbd, offsets)}${scale}; ${driven}`;
 }
 
 /**
@@ -257,7 +263,7 @@ export function diffSessions(cur: SessionSnapshot, prev: SessionSnapshot, offset
     [
       "Mileage",
       mileageLine("Dash", "KOMB60", "STATUS_GWSZ_ANZEIGE", "STAT_GWSZ_ANZEIGE_WERT", cur, prev, offsets),
-      mileageLine("DME", DME, PM_INFO_1, "STAT_KM_STAND_AKTUELL_WERT", cur, prev, offsets),
+      mileageLine("DME", DME, PM_INFO_1, "STAT_KM_STAND_AKTUELL_WERT", cur, prev, offsets, true),
     ].join("\n"),
   ].join("\n\n");
 }

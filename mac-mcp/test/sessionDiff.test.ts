@@ -38,7 +38,7 @@ describe("pickPair", () => {
     expect(pickPair([{ start: CUR }])).toEqual({ error: expect.stringMatching(/^Only one car session is stored/) });
     const near = pickPair([{ start: CUR }, { start: "2026-12-02T08:50:00Z" }]);
     expect("error" in near && near.error).toContain(`No car session started at least 6 h before the session of ${local(CUR)}`);
-    expect("error" in near && near.error).toContain("1 session less than 6 h before it, not used");
+    expect("error" in near && near.error).toContain("(1 session less than 6 h before it, not used).");
     const unknown = pickPair([{ start: CUR }, { start: PREV }], "2026-01-01T00:00:00Z");
     expect("error" in unknown && unknown.error).toContain("No car session started at 2026-01-01T00:00:00Z");
     expect("error" in unknown && unknown.error).toContain(`${CUR} (${local(CUR)})`);
@@ -141,5 +141,20 @@ describe("diffSessions", () => {
     expect(text).toContain(
       `  DME, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): dash 122,347 mi (196,900 km); module 127,143 mi (offset 7,718 km from config.local.json) → dash 122,402 mi (196,988 km); module 127,198 mi (offset 7,718 km from config.local.json); driven 54 mi (88 km)`,
     );
+  });
+
+  it("a module mileage without an offset names its scale", () => {
+    const pm1 = (km: number, at: string) => read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ STAT_KM_STAND_AKTUELL_WERT: km }], at);
+    const text = diffSessions(snap(CUR, [pm1(204_706, at(CUR, 5))]), snap(PREV, [pm1(204_618, at(PREV, 5))]), {});
+    expect(text).toContain(
+      `  DME, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): 127,143 mi (204,618 km) → 127,198 mi (204,706 km) (module's own scale; no odometerOffsets entry); driven 54 mi (88 km)`,
+    );
+  });
+
+  it("a newer reading lower than the earlier one is not a distance driven", () => {
+    const dash = (km: number, at: string) => read("KOMB60", "STATUS_GWSZ_ANZEIGE", [{ STAT_GWSZ_ANZEIGE_WERT: km }], at);
+    const text = diffSessions(snap(CUR, [dash(196_900, at(CUR, 8))]), snap(PREV, [dash(196_988, at(PREV, 8))]), {});
+    expect(text).toContain(`: 122,402 mi (196,988 km) → 122,347 mi (196,900 km); lower than the earlier read`);
+    expect(text).not.toContain("driven -");
   });
 });
