@@ -98,6 +98,7 @@ describe("tool list", () => {
         "ediabas_fault_text",
         "ediabas_find_jobs",
         "ediabas_job",
+        "ediabas_session_report",
         "ediabas_jobs",
         "ediabas_list_ecus",
         "ediabas_read_faults",
@@ -906,6 +907,7 @@ describe("ediabas_job", () => {
       ["ediabas_job", { ecu: "NVE_65", job: "IDENT" }],
       ["ediabas_read_faults", { ecus: ["NVE_65"] }],
       ["ediabas_changes", {}],
+      ["ediabas_session_report", {}],
     ] as const) {
       const r = await call(tool, args);
       expect(r.isError, tool).toBe(true);
@@ -1314,6 +1316,57 @@ describe("ediabas_changes", () => {
     expect(r.isError).toBeFalsy();
     expect(r.text).toMatch(/^This server stores no car sessions/);
     expect(agent.requests).toHaveLength(0);
+  });
+});
+
+describe("ediabas_session_report", () => {
+  const sessionsDir = () => join(dir, "data", "sessions");
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+  const writeSession = async (file: string, faults: number[]) => {
+    await mkdir(sessionsDir(), { recursive: true });
+    const at = `${file.slice(0, 13)}:${file.slice(14, 16)}:${file.slice(17, 19)}Z`;
+    const sets = faults.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}` }));
+    await writeFile(join(sessionsDir(), `${file}.json`), JSON.stringify({ reads: { "N62_TUE:FS_LESEN": { ecu: "N62_TUE", job: "FS_LESEN", args: "", at, variant: null, sets } } }));
+  };
+
+  it("returns the markdown without saving; sends nothing", async () => {
+    await writeSession("2026-11-29T10-00-00Z", [1]);
+    await writeSession("2026-12-02T09-00-00Z", [1, 2]);
+    const { call, auditLines } = await connect({ env: withDir() });
+    const r = await call("ediabas_session_report");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^# Bridge session 2026-12-02 \d\d:00:00\n/);
+    expect(r.text).toContain("Fault 2");
+    expect(r.text).toMatch(/## Changes since 2026-11-29 \d\d:00:00\n/);
+    expect(r.text).not.toContain("Saved to");
+    await expect(readdir(join(dir, "data", "captures"))).rejects.toThrow();
+    expect(agent.requests).toHaveLength(0);
+    expect((await auditLines())[0]).toMatch(/\tediabas_session_report\tok\t\d+\tjob=\(session report\)$/);
+  });
+
+  it("save writes to the captures folder, twice without overwriting", async () => {
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    const { call } = await connect({ env: withDir() });
+    const a = await call("ediabas_session_report", { save: true });
+    const b = await call("ediabas_session_report", { save: true });
+    expect(a.text).toMatch(/Saved to .*captures\/bridge-session-2026-12-02-\d{4}\.md\.$/);
+    expect(b.text).toMatch(/bridge-session-2026-12-02-\d{4}-2\.md\.$/);
+    expect(await readdir(join(dir, "data", "captures"))).toHaveLength(2);
+  });
+
+  it("no captures folder (dev server): save is refused, nothing written", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_session_report", { save: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[invalid_arguments\]/);
+    expect(agent.requests).toHaveLength(0);
+  });
+
+  it("no session stored, or an unknown one: says so", async () => {
+    const { call } = await connect({ env: withDir() });
+    expect((await call("ediabas_session_report")).text).toMatch(/^No car session is stored/);
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    expect((await call("ediabas_session_report", { session: "2020-01-01T00:00:00Z" })).text).toMatch(/^No car session started at 2020/);
   });
 });
 

@@ -98,7 +98,7 @@ export const KM_STEP_8: ReadonlySet<string> = new Set(["N62_TUE", "KGM_60"]);
  * several environment sets, each with its own mileage: every one from the first fault set
  * onward is shown, numbered when there is more than one.
  */
-function detailLines(outcome: BatchItem | { error: string }, ecu?: string, fmt: KmFormat = formatKm): string[] {
+export function detailLines(outcome: BatchItem | { error: string }, ecu?: string, fmt: KmFormat = formatKm): string[] {
   if (!("ok" in outcome)) return [`     detail: error: ${outcome.error}`];
   if (!outcome.ok) return [`     detail: error: ${itemErrorText(outcome.error)}`];
   if (!outcome.result) return ["     detail: no result returned"];

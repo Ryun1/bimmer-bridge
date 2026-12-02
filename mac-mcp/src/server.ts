@@ -16,6 +16,7 @@ import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
 import { HistoryStore } from "./historyStore.js";
 import { diffSessions, pickPair } from "./sessionDiff.js";
+import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { SnapshotStore } from "./snapshotStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
@@ -109,6 +110,8 @@ export interface ServerParts {
   history?: HistoryStore | undefined;
   /** Where every full car read of a car session is saved; default none. */
   snapshots?: SnapshotStore | undefined;
+  /** Where ediabas_session_report saves reports (config capturesDir); default none (saving is refused). */
+  capturesDir?: string | undefined;
   /** The version in the server files on disk now (vm_health warns when it is not the running one); default re-reads package.json. */
   diskVersion?: (() => string | null) | undefined;
   /** Notes for pinned jobs, keyed by upper-case "ECU:JOB" (config.local.json pinNotes); vm_health prints them beside the entries. */
@@ -146,6 +149,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_read_faults: "Ask for fewer ECUs, or without details.",
   ediabas_fault_text: "Ask for fewer ECUs or fewer codes.",
   ediabas_find_jobs: "Ask for fewer ECUs or add a term.",
+  ediabas_session_report: "The saved file holds the whole report; use `session` for another session, or ediabas_read_faults for one module in full.",
   ediabas_changes: "It compares every module read in both sessions; use ediabas_read_faults for one module in full.",
 };
 const DEFAULT_HINT = "Ask for less.";
@@ -541,6 +545,52 @@ export function buildServer(parts: ServerParts): McpServer {
   );
 
   server.registerTool(
+    "ediabas_session_report",
+    {
+      title: "A car session as a markdown report",
+      description:
+        "Renders a stored car session as markdown: faults per ECU with their details, info memory, every other read in its usual view, and what changed since the previous session. " +
+        "Reads the Mac's own session files: no cable, no car and nothing sent. `session` picks a session (its start as ediabas_changes lists it; default the newest). " +
+        "With `save: true` the report is also written to the captures folder as bridge-session-YYYY-MM-DD-HHmm.md (never overwriting an existing file) and the result ends with its path. Read-only.",
+      inputSchema: {
+        session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the newest session)."),
+        save: z.boolean().optional().describe("Also save the report to the captures folder."),
+      },
+      annotations: { title: "A car session as a markdown report", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_session_report",
+        async () => {
+          policy.require();
+          if (a.save && parts.capturesDir === undefined) throw invalidArguments("This server has no captures folder (EDIABAS_DATA_DIR is not set), so the report cannot be saved. Ask again without save.");
+          const store = parts.snapshots;
+          if (!store) return "This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is nothing to report.";
+          const sessions = store.sessions();
+          const start = a.session === undefined ? sessions[0]?.start : sessions.find((s) => s.start === a.session!.trim())?.start;
+          if (start === undefined) {
+            const none = pickPair(sessions, a.session);
+            return "error" in none ? none.error : "No car session is stored on this Mac yet.";
+          }
+          const cur = store.load(start);
+          if (!cur) return `The session file of ${start} could not be read or holds no reads.`;
+          const pair = pickPair(sessions, start);
+          let diff: string;
+          let prevStart: string | undefined;
+          if ("error" in pair) diff = pair.error;
+          else {
+            const prev = store.load(pair.prev);
+            diff = prev ? diffSessions(cur, prev, odometerOffsets, pair.between) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
+            if (prev) prevStart = pair.prev;
+          }
+          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart);
+          return a.save ? `${text}\nSaved to ${saveReport(parts.capturesDir!, new Date(start), text)}.` : text;
+        },
+        { job: "(session report)" },
+      ),
+  );
+
+  server.registerTool(
     "ediabas_vehicle_status",
     {
       title: "Vehicle status",
@@ -735,5 +785,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log) });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
 }
