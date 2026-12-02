@@ -1004,7 +1004,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "By default it checks the sweep (all its car sessions) while it is not finished or its newest session is the newest stored, else the newest car session; `session` picks one (its start as ediabas_changes lists it). The first line says what was checked. " +
         "Reads fa.trc through the agent and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only.",
       inputSchema: {
-        session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the current sweep, else the newest session)."),
+        session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the sweep while it is not finished or still the newest read, else the newest session)."),
       },
       annotations: { title: "Expected modules against answering ones", ...READ_ONLY },
     },
