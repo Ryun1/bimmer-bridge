@@ -4,6 +4,12 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
+- **Unreleased** (Mac server only; the agent and policy are unchanged). Fault tables give each
+  fault's state from the module's own `F_VORHANDEN`/`F_READY`/`F_WARNUNG` texts (present now or
+  stored, test conditions met, warning lamp), and `ediabas_changes` shows a present/stored change;
+  the whole-car view no longer guesses from the status byte. `CAS` `STATUS_ZVFH_RINGBUFFER` prints
+  newest first and compares with the last read (`playbooks/wake-cause.md`); `KGM_60` block 3 names
+  the row with the highest relative time.
 - **0.12.0** (from the open-faults read, 2026-12-01; deploy Mac server and agent together: the
   agent's `describe-file` job list carries arguments and results for `ediabas_find_jobs`; the
   policy is unchanged). New tools `ediabas_fault_text`, `ediabas_find_jobs` (search in German

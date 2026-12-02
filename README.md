@@ -82,6 +82,24 @@ Version 0.12.0, job policy version 6, telegram rule version 2, sixteen MCP tools
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
+### Unreleased (Mac server only)
+
+Wake and fault-state reads, for the next session at the car. **Update the Mac server only**
+(`dev/update-mac.sh`, then quit Claude Desktop and reopen); the agent, the policy and the
+telegram rule are unchanged.
+
+- **Fault state from the module's own fields:** each fault says present now or stored (or still
+  debouncing), whether its test conditions were met, and the warning lamp, read from the module's
+  `F_VORHANDEN`/`F_READY`/`F_WARNUNG` texts (the numbers differ between modules, so they are not
+  used). `ediabas_changes` shows a fault that moved between present and stored. The whole-car
+  `FS_LESEN_FUNKTIONAL` view prints the raw status byte and no longer guesses.
+- **`CAS` `STATUS_ZVFH_RINGBUFFER`** (the lock, window and Comfort Access log): 32 entries newest
+  first, compared with the last stored read even in the same car session, so a read before the
+  car sleeps and one after a wake show whether the CAS logged the remote. The codes are not
+  decoded (`CAS.PRG` has no table for them). `ediabas_watch` may watch it.
+- **`KGM_60` block 3** names the row with the highest relative time.
+- Skill: `playbooks/wake-cause.md`, the read to run straight after a wake.
+
 ### What changed in 0.12.0
 
 Open-faults tooling, from the 2026-12-01 read. **Deploy the Mac server and the agent together**

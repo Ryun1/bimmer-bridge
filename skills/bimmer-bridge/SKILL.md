@@ -216,7 +216,7 @@ Never fill in a result that was not returned; say what could not be read and why
 
 ## Reporting
 
-- Fault tables as the tool returned them: code, text, present or stored, frequency, conditions.
+- Fault tables as the tool returned them: code, text, state (present now or stored, test conditions met, from the module's own fields), frequency, conditions. For present/stored on a code from a whole-car read, read that module's faults: the whole-car read does not say.
   An ECU with no faults says so; an ECU that errored says why. Do not drop either.
 - Distances in miles first, km in brackets: `100,000 mi (160,935 km)`.
 - A fault detail's mileage is the module's own odometer (0.9.1 prints "logged at (module
@@ -255,7 +255,7 @@ Expert by hand from a screenshot, use the `bmw-standard-tools` skill. `vm_logs_l
 
 `references/errors.md` (errors that need judgement), `references/ecu-map.md` (SGBD names seen
 on the 2005 E61's install), `references/job-cookbook.md` (jobs, arguments and result names), and
-`references/playbooks/` (`full-fault-sweep.md`, `battery-drain.md`, `remote-locking.md`: what is specific to each;
+`references/playbooks/` (`full-fault-sweep.md`, `battery-drain.md`, `remote-locking.md`, `wake-cause.md`: what is specific to each;
 the routine above still applies), and `references/changelog.md` (what changed in each bridge
 version, for "what changed" questions). The files about the car hold only what a real session on
 that E61 returned; another car's ECUs and jobs differ, so check them with `ediabas_list_ecus`

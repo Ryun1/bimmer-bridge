@@ -797,7 +797,7 @@ export function buildServer(parts: ServerParts): McpServer {
       title: "Read fault memory",
       description:
         "Read the fault memory (FS_LESEN) of 1-20 ECUs, plus the info memory (IS_LESEN) with includeInfoMemory, and show " +
-        "one fault table per ECU: code, text, present or stored, frequency, logged conditions, mileage in miles and km. " +
+        "one fault table per ECU: code, text, state from the module's own fields (present now or stored, test conditions met, warning lamp), frequency, logged conditions, mileage in miles and km. " +
         "An error for one ECU is shown in its place. With details, it also runs FS_LESEN_DETAIL for each fault found, and IS_LESEN_DETAIL for each info code with includeInfoMemory " +
         "(up to 20 in all, faults first, one extra request), and shows each under its row. Read-only: it cannot clear faults.",
       inputSchema: {

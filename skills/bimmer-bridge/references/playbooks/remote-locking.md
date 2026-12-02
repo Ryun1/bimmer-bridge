@@ -29,7 +29,9 @@ INPA's remote-control screen calls is open (the owner can confirm by watching IN
    `$21` reads (`../job-cookbook.md`, "Drain-test read, 2026-11-30"):
    - `STATUS_FBD_FELDSTAERKE` (`21 5E`): source of the last key telegram, key id, field strength of
      the last telegram, min/max.
-   - `STATUS_ZVFH_RINGBUFFER` (`21 0B`): last 32 user actions.
+   - `STATUS_ZVFH_RINGBUFFER` (`21 0B`): last 32 user actions. The bridge lists them newest first
+     and marks what changed since the last stored read (codes not decoded: `CAS.PRG` has no table
+     for them). For "did the CAS log the remote while the car slept", follow `wake-cause.md`.
    - `STATUS_FBD_UBAT` (`21 5C`), `STATUS_HS_UBAT` (`21 5D`), `STATUS_SCHLUESSEL_BATTERIEZUSTAND` (`21 22`).
    Report what is returned and that these names are unconfirmed; say which fields printed.
 3. `STATUS_WUP` (`21 5F`) is a stored setting (the wake-up pattern that `STEUERN_WUP` writes), **not** a

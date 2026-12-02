@@ -182,7 +182,11 @@ those labels; the bridge does not say so.
 **`CAS` remote reception** (SGBD `CAS.PRG` covers CAS1, CAS2, CAS2(PL2), CAS3; rev 17.014). Plain `$21`
 reads **matched by name, not from INPA's script; describe at the car before use**:
 `STATUS_FBD_FELDSTAERKE` (`21 5E`: source of the last key telegram, key id, field strength of the
-last telegram, min/max), `STATUS_ZVFH_RINGBUFFER` (`21 0B`: last 32 user actions), `STATUS_FBD_UBAT`
+last telegram, min/max), `STATUS_ZVFH_RINGBUFFER` (`21 0B`: last 32 user actions; results
+`BUFFER_POINTER` (1 byte, "points at the next entry to be written") and `ZVFH_RINGBUFFER` (64 bytes,
+32 entries of 2 bytes "in coded form"); no table in `CAS.PRG` decodes the entries and they carry no
+time; the bridge lists them newest first and compares with the last stored read; see
+`playbooks/wake-cause.md`), `STATUS_FBD_UBAT`
 (`21 5C`), `STATUS_HS_UBAT` (`21 5D`), `STATUS_SCHLUESSEL_BATTERIEZUSTAND` (`21 22`). None has been run.
 See `playbooks/remote-locking.md`.
 - `STATUS_FBD_TELEGRAMM` (`21 0C`: last FBD telegram, 20 bytes) is **refused by the policy (deny
