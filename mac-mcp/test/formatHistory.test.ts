@@ -374,3 +374,11 @@ describe("unknown names", () => {
     expect(t).toContain("0x27 PGS (name from block 3)");
   });
 });
+
+describe("history km with an odometer offset", () => {
+  it("block 1 prints the dash scale first when the SGBD has an offset", () => {
+    const t = formatHistoryResult(block1([0x27]), { offsets: { KGM_60: { km: 100 } } });
+    expect(t).toContain("dash 99,420 mi (160,001 km); module 99,482 mi (offset 100 km from config.local.json)");
+    expect(formatHistoryResult(block1([0x27]))).not.toContain("dash ");
+  });
+});

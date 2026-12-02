@@ -1,5 +1,6 @@
 import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
 import { cleanText, describeAgentError, ediabasErrorId, errorText } from "./errors.js";
+import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { ViewContext } from "./historyStore.js";
 import { cleanName, fieldLines, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
 import { formatBatteryResult, isBatteryResult } from "./formatBattery.js";
@@ -84,6 +85,9 @@ export function detailCodes(item: BatchItem | { error: string }): number[] {
   return codes;
 }
 
+/** How a module's own km reading prints (formatKm, or mileageText with an odometer offset). */
+export type KmFormat = (km: number) => string;
+
 /** SGBDs whose module odometer counts in 8 km steps (seen on the E61 DME and KGM). */
 export const KM_STEP_8: ReadonlySet<string> = new Set(["N62_TUE", "KGM_60"]);
 
@@ -92,7 +96,7 @@ export const KM_STEP_8: ReadonlySet<string> = new Set(["N62_TUE", "KGM_60"]);
  * several environment sets, each with its own mileage: every one from the first fault set
  * onward is shown, numbered when there is more than one.
  */
-function detailLines(outcome: BatchItem | { error: string }, ecu?: string): string[] {
+function detailLines(outcome: BatchItem | { error: string }, ecu?: string, fmt: KmFormat = formatKm): string[] {
   if (!("ok" in outcome)) return [`     detail: error: ${outcome.error}`];
   if (!outcome.ok) return [`     detail: error: ${itemErrorText(outcome.error)}`];
   if (!outcome.result) return ["     detail: no result returned"];
@@ -103,17 +107,17 @@ function detailLines(outcome: BatchItem | { error: string }, ecu?: string): stri
   // The first fault set always prints; a later set prints when it carries
   // any field beyond its job status, so no field is dropped.
   const envs = sets.slice(start).filter((set, i) => i === 0 || Object.keys(set).some((k) => k.toUpperCase() !== "JOB_STATUS" && !k.toUpperCase().startsWith("_TEL_")));
-  if (envs.length <= 1) return ["     detail:", ...faultRow(first, 1, ecu).slice(1).map((l) => `  ${l}`)];
+  if (envs.length <= 1) return ["     detail:", ...faultRow(first, 1, ecu, fmt).slice(1).map((l) => `  ${l}`)];
   const out = ["     detail:"];
   envs.forEach((set, i) => {
     out.push(`       set ${i + 1} of ${envs.length}:`);
-    out.push(...faultRow(set, 1, ecu).slice(1).map((l) => `    ${l}`));
+    out.push(...faultRow(set, 1, ecu, fmt).slice(1).map((l) => `    ${l}`));
   });
   return out;
 }
 
 /** One fault row. Mapped fields are consumed only when they are shown. */
-export function faultRow(set: ResultSet, n: number, ecu?: string): string[] {
+export function faultRow(set: ResultSet, n: number, ecu?: string, fmt: KmFormat = formatKm): string[] {
   const used = new Set<string>();
   const take = (name: string): { key: string; value: unknown } | undefined => {
     const key = findKey(set, name);
@@ -142,7 +146,7 @@ export function faultRow(set: ResultSet, n: number, ecu?: string): string[] {
   if (km !== undefined && typeof set[km] === "number") {
     used.add(km);
     const step = ecu && KM_STEP_8.has(ecu.toUpperCase()) ? ", 8 km steps" : "";
-    details.push(`logged at (module odometer${step}): ${formatKm(set[km] as number)}`);
+    details.push(`logged at (module odometer${step}): ${fmt(set[km] as number)}`);
   }
 
   // Logged conditions F_UWi_TEXT / _WERT / _EINH (one SGBD spells it F_Uwi_WERT).
@@ -166,7 +170,7 @@ export function faultRow(set: ResultSet, n: number, ecu?: string): string[] {
     used.add(c.wert);
     const unit = c.einh !== undefined ? valueText(set[c.einh], 20) : "";
     if (c.einh !== undefined) used.add(c.einh);
-    const value = unit.toLowerCase() === "km" && typeof set[c.wert] === "number" ? formatKm(set[c.wert] as number) : `${valueText(set[c.wert], 60)}${unit ? ` ${unit}` : ""}`;
+    const value = unit.toLowerCase() === "km" && typeof set[c.wert] === "number" ? fmt(set[c.wert] as number) : `${valueText(set[c.wert], 60)}${unit ? ` ${unit}` : ""}`;
     condTexts.push(`${valueText(set[c.text], 80)} = ${value}`);
   }
 
@@ -179,7 +183,7 @@ export function faultRow(set: ResultSet, n: number, ecu?: string): string[] {
 }
 
 /** The fault table for one job result (FS_LESEN or IS_LESEN). */
-export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined, ecu?: string): string[] {
+export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined, ecu?: string, fmt: KmFormat = formatKm): string[] {
   const sets = result.sets;
   const faults = sets.filter(isFaultSet);
   const status = result.jobStatus ? valueText(result.jobStatus, 60) : null;
@@ -194,7 +198,7 @@ export function formatFaultTable(result: JobResult, label: string, detailFor?: (
   let n = 0;
   sets.forEach((set, i) => {
     if (isFaultSet(set)) {
-      lines.push(...faultRow(set, ++n, ecu));
+      lines.push(...faultRow(set, ++n, ecu, fmt));
       const code = faultCodeOf(set);
       if (detailFor && code !== undefined) lines.push(...(detailFor(code) ?? []));
       return;
@@ -233,16 +237,19 @@ function readOk(item: BatchItem | { error: string }): boolean {
  * `infoAfterFaults`: this is the info memory item, and the same ECU's fault memory read
  * succeeded (see below).
  */
-function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false, details?: FaultReport["details"], silent: readonly SilentEcu[] = []): string[] {
+function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false, details?: FaultReport["details"], silent: readonly SilentEcu[] = [], offsets: OdometerOffsets = {}): string[] {
   if ("ok" in item) {
     if (item.ok && item.result) {
       // The variant names the file that holds the texts (D_MOTOR answers as N62_TUE).
       const sgbd = item.result.variant ? valueText(item.result.variant, 64) : ecu;
+      // The offset of the variant that answered, else of the ECU asked.
+      const offsetEcu = offsetFor(offsets, item.result.variant ?? undefined, ecu)?.name ?? sgbd;
+      const fmt: KmFormat = (km) => mileageText(km, offsetEcu, offsets);
       const detailFor = details && ((code: number) => {
         const d = details.find((x) => x.code === code);
-        return d && detailLines(d.outcome, sgbd);
+        return d && detailLines(d.outcome, sgbd, fmt);
       });
-      return formatFaultTable(item.result, label, detailFor, sgbd);
+      return formatFaultTable(item.result, label, detailFor, sgbd, fmt);
     }
     // Not every module has an info memory; its SGBD then has no IS_LESEN, which EDIABAS reports as an
     // ordinary job error. The agent does not tell the two apart, so say what may be the case, but
@@ -262,16 +269,17 @@ function itemSection(item: BatchItem | { error: string }, label: string, ecu: st
   return [`  ${label}: error: ${item.error}`];
 }
 
-export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, silent: readonly SilentEcu[] = []): string {
+export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, silent: readonly SilentEcu[] = [], opts: { offsets?: OdometerOffsets | undefined } = {}): string {
+  const offsets = opts.offsets ?? {};
   const jobs = includeInfo ? "FS_LESEN and IS_LESEN" : "FS_LESEN";
   const out = [`Fault memory for ${plural(reports.length, "ECU")} (${jobs}):`];
   for (const r of reports) {
     const variant = "ok" in r.faults && r.faults.result?.variant ? valueText(r.faults.result.variant, 64) : null;
     out.push("");
     out.push(`${cleanName(r.ecu)}${variant && variant !== r.ecu.toUpperCase() ? ` (variant ${variant})` : ""}`);
-    out.push(...itemSection(r.faults, "Fault memory", r.ecu, false, r.details, silent));
+    out.push(...itemSection(r.faults, "Fault memory", r.ecu, false, r.details, silent, offsets));
     if (r.notDetailed?.length) out.push(`  Not detailed (over ${MAX_DETAILS} in one call): ${r.notDetailed.map(faultCode).join(", ")}`);
-    if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults), r.infoDetails, silent));
+    if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults), r.infoDetails, silent, offsets));
     if (r.infoNotDetailed?.length) out.push(`  Info not detailed (over ${MAX_DETAILS} in one call): ${r.infoNotDetailed.map(faultCode).join(", ")}`);
   }
   if (reports.some((r) => r.details?.length || r.infoDetails?.length)) {

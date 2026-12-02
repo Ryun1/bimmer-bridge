@@ -8,6 +8,7 @@ import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
 import { BridgeError, errorText, policyMismatch, toBridgeError } from "./errors.js";
+import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
@@ -108,6 +109,8 @@ export interface ServerParts {
   pinNotes?: Record<string, string> | undefined;
   /** Modules that are meant to give no answer (config.local.json expectedSilent); default none. */
   expectedSilent?: { ecu: string; reason: string }[] | undefined;
+  /** Module odometer offsets, km module minus dash, by upper-case SGBD (config.local.json odometerOffsets); default none. */
+  odometerOffsets?: OdometerOffsets | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -159,6 +162,7 @@ export function buildServer(parts: ServerParts): McpServer {
   const { client, policy } = parts;
   const voltageSources = parts.voltageSources ?? [];
   const expectedSilent = parts.expectedSilent ?? [];
+  const odometerOffsets = parts.odometerOffsets ?? {};
   const car = new CarSession(parts.now);
   const mac = { version: SERVER_VERSION, startedAt: new Date((parts.now ?? Date.now)()) };
   const onOk = (ecu: string) => {
@@ -561,7 +565,7 @@ export function buildServer(parts: ServerParts): McpServer {
             throw e;
           }
           onOk(a.ecu);
-          return historyView(history, a.ecu, a.results, r, a.raw).text;
+          return historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets).text;
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -600,7 +604,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client, policy, onOk, beforeSend, history, expectedSilent }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          return (await runJobBatch({ client, policy, onOk, beforeSend, history, expectedSilent, odometerOffsets }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -629,7 +633,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
-          return readFaults({ client, policy, onOk, beforeSend, expectedSilent }, a.ecus, includeInfo, a.details === true);
+          return readFaults({ client, policy, onOk, beforeSend, expectedSilent, odometerOffsets }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
       );
@@ -682,5 +686,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) });
 }

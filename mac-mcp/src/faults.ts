@@ -2,6 +2,7 @@ import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentCli
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
 import { historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
+import { measuredOffsetLine, type OdometerOffsets } from "./mileage.js";
 import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 
 /**
@@ -27,6 +28,8 @@ export interface BatchDeps {
   history?: History | undefined;
   /** Modules that are meant to give no answer (config.local.json expectedSilent); default none. */
   expectedSilent?: readonly SilentEcu[] | undefined;
+  /** Module odometer offsets (config.local.json odometerOffsets); default none. */
+  odometerOffsets?: OdometerOffsets | undefined;
 }
 
 export interface History {
@@ -47,10 +50,12 @@ export function historyView(
   r: JobResult,
   raw: boolean | undefined,
   batch?: JobResult[],
+  offsets?: OdometerOffsets,
 ): { text: string; previous?: StoredRead } {
   const key = history ? historyKey(r, requestedEcu) : null;
   const session = history?.sessionStart() ?? null;
   const ctx: ViewContext = batch ? { batch } : {};
+  if (offsets) ctx.offsets = offsets;
   let previous: StoredRead | undefined;
   if (history && key && session !== null) {
     if (results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;
@@ -183,7 +188,7 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
       }
     }
   }
-  return formatFaultReport(reports, includeInfo, deps.expectedSilent);
+  return formatFaultReport(reports, includeInfo, deps.expectedSilent, { offsets: deps.odometerOffsets });
 }
 
 /** 1 to BATCH_MAX items in one request: the policy on every item, then `beforeSend`, then the request. */
@@ -205,12 +210,13 @@ export async function runJobBatch(
   const baselines: (StoredRead | undefined)[] = r.items.map(() => undefined);
   const blocks = r.items.map((it, i) => {
     if (it.ok && it.result) {
-      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch);
+      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch, deps.odometerOffsets);
       baselines[i] = v.previous;
       return v.text;
     }
     const name = `${cleanText(items[i]!.ecu, 80)} ${cleanText(items[i]!.job, 80)}`;
     return `${name}: ${it.ok ? "no result returned" : (silentText(items[i]!.ecu, it.error, deps.expectedSilent ?? []) ?? itemErrorText(it.error))}`;
   });
-  return { text: [`${ran} of ${items.length} ran.`, ...blocks].join("\n\n"), items: r.items, baselines };
+  const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
+  return { text: [`${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
 }

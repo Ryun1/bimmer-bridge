@@ -592,3 +592,31 @@ describe("silentText", () => {
     expect(formatFaultReport([bad], false, silent)).toBe(formatFaultReport([bad], false));
   });
 });
+
+describe("module odometer offsets", () => {
+  const report = (variant: string | undefined, offsets: Record<string, { km: number }>): string =>
+    formatFaultReport(
+      [
+        {
+          ecu: "D_MOTOR",
+          faults: {
+            ok: true,
+            result: { ecu: "D_MOTOR", job: "FS_LESEN", jobStatus: "OKAY", sets: [{ F_ORT_NR: 0x29dd, F_ORT_TEXT: "Fault", F_UW_KM: 204627, JOB_STATUS: "OKAY" }], durationMs: 5, ...(variant ? { variant } : {}) },
+            error: null,
+          },
+        },
+      ],
+      false,
+      [],
+      { offsets },
+    );
+
+  it("prints the dash scale first, then the module's, under the variant's offset", () => {
+    expect(report("N62_TUE", { N62_TUE: { km: 7718 } })).toContain("logged at (module odometer, 8 km steps): dash 122,353 mi (196,909 km); module 127,149 mi (offset 7,718 km from config.local.json)");
+  });
+
+  it("falls back to the requested ECU's offset, and prints as before with none", () => {
+    expect(report("N62_TUE", { D_MOTOR: { km: 7718 } })).toContain("dash 122,353 mi (196,909 km); module");
+    expect(report("N62_TUE", {})).toContain("logged at (module odometer, 8 km steps): 127,149 mi (204,627 km)");
+  });
+});

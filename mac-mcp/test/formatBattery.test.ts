@@ -257,3 +257,12 @@ describe("against the previous car read", () => {
     expect(cyclesShift(a, a.map((_, i) => `y${i}`))).toBeNull();
   });
 });
+
+describe("PM_INFO_1 with an odometer offset", () => {
+  it("prints the mileage history dash first", () => {
+    const r = result("STATUS_SYSTEMCHECK_PM_INFO_1", { STAT_KM_STAND_AKTUELL_WERT: 204627, STAT_KM_STAND_AKTUELL_EINH: "km" });
+    const t = formatBatteryResult(r, { offsets: { N62_TUE: { km: 7718 } } });
+    expect(t).toContain("Mileage (now, -1 … -5 days):\n  dash 122,353 mi (196,909 km); module 127,149 mi (offset 7,718 km from config.local.json)");
+    expect(formatBatteryResult(r)).toContain("  127,149 mi (204,627 km)");
+  });
+});

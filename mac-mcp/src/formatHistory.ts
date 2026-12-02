@@ -1,5 +1,6 @@
 import type { JobResult } from "./agentClient.js";
-import { cleanName, fieldsInline, formatKm, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
+import { mileageText, offsetFor } from "./mileage.js";
+import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import type { ViewContext } from "./historyStore.js";
 
 /**
@@ -232,12 +233,12 @@ function unitText(rec: Rec, role: string): string {
   return valueText(u.value, 20).trim();
 }
 
-function kmCell(rec: Rec): string {
+function kmCell(rec: Rec, fmt: (km: number) => string): string {
   const e = rec.f.get("km");
   const unit = unitText(rec, "kmUnit");
   if (!e) return "–";
   e.used = true;
-  if (typeof e.value === "number" && Number.isFinite(e.value) && (unit === "" || unit.toLowerCase() === "km")) return formatKm(e.value);
+  if (typeof e.value === "number" && Number.isFinite(e.value) && (unit === "" || unit.toLowerCase() === "km")) return fmt(e.value);
   return unit ? `${valueText(e.value, 40)} ${unit}` : valueText(e.value, 40);
 }
 
@@ -356,6 +357,9 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   for (const e of entries) if (e.key.toUpperCase() === "JOB_STATUS" && typeof e.value === "string" && e.value.toUpperCase() === "OKAY") e.used = true;
 
   const before = ctx.previous ? new Set(parse({ ...r, systemResults: null, sets: ctx.previous.sets }, block).recs.filter((x) => !isEmpty(x, block)).map(rowKey)) : undefined;
+  const offsets = ctx.offsets ?? {};
+  const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.ecu)?.name;
+  const km = (v: number): string => mileageText(v, offsetEcu, offsets);
   const names = block === 1 ? addressNames(ctx.batch ?? []) : new Map<number, string>();
 
   const rows: string[] = [];
@@ -381,9 +385,9 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
       const id = idNumber(f, "id", "idHex");
       const name = id !== undefined ? names.get(id) : undefined;
       const addr = idCell(f, "id", "idHex", 2);
-      rows.push(tableRow([no, name ? `${addr} ${cleanName(name)} (name from block 3)` : addr, kmCell(rec), relCell(rec)]));
+      rows.push(tableRow([no, name ? `${addr} ${cleanName(name)} (name from block 3)` : addr, kmCell(rec, km), relCell(rec)]));
     } else if (block === 2) {
-      rows.push(tableRow([no, plainCell(f, "id"), kmCell(rec), plainCell(f, "t0"), plainCell(f, "t5"), plainCell(f, "t20"), plainCell(f, "t100"), relCell(rec)]));
+      rows.push(tableRow([no, plainCell(f, "id"), kmCell(rec, km), plainCell(f, "t0"), plainCell(f, "t5"), plainCell(f, "t20"), plainCell(f, "t100"), relCell(rec)]));
     } else {
       const { shown, unused } = senderSlots(rec);
       for (const s of unused) for (const e of s.values()) e.used = true;
@@ -403,7 +407,7 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
       const diag = shown.length ? shown.map((s) => idCell(s, "sgId", "sgHex", 2)).join(" / ") : "–";
       const group = modNames.length ? modNames.join(" / ") : "(no module named)";
       byModule.set(group, (byModule.get(group) ?? 0) + 1);
-      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmCell(rec), relCell(rec)]));
+      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmCell(rec, km), relCell(rec)]));
     }
   }
 

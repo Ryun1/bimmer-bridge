@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import type { JobResult } from "./agentClient.js";
+import type { OdometerOffsets } from "./mileage.js";
 import type { ResultSet } from "./formatCommon.js";
 
 /**
@@ -32,6 +33,8 @@ export interface ViewContext {
   notCompared?: string;
   /** Every result of the same ediabas_jobs call, in order (a view may use a sibling's data). */
   batch?: JobResult[];
+  /** The module odometer offsets from config.local.json (odometerOffsets); default none. */
+  offsets?: OdometerOffsets;
 }
 
 export const NOT_COMPARED_TRIMMED = "trimmed with results";
