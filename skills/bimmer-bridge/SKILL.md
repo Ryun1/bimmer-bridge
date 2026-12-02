@@ -125,8 +125,8 @@ than 0.12.0 cannot search arguments and results (`results not searched`).
 that changes when the user presses a key, button or switch: pick one allowed status job from
 `ediabas_describe`, tell the user to press once it starts, and read the changes. It runs at most
 45 s, and that time counts toward ignition time and the car-session clock. History jobs are
-refused by name. If it stops on a refusal, a latch (`[telegram_not_allowed]`) or any error,
-do not run it again; report the code. It is not a way to poll the car for a long time.
+refused by name. If it stops on a refusal, a latch (`[telegram_not_allowed]`), any error or a
+job status other than OKAY, do not run it again; report the code or status. It is not a way to poll the car for a long time.
 
 **After each drain read, run `ediabas_changes`.** It compares the read with the previous car
 session and sends nothing, so run it once the reads are done (not during the ignition-on time

@@ -1,7 +1,8 @@
 /**
  * ediabas_watch: one status job run again and again for a short while, printing only what
  * changed. The only tool that sends repeatedly to the car, so it is bounded: at most
- * WATCH_MAX_SECONDS and WATCH_MAX_RUNS, one run at a time, and the first error ends it.
+ * WATCH_MAX_SECONDS and WATCH_MAX_RUNS, one run at a time, and the first error or non-OKAY
+ * job status ends it.
  */
 import type { JobResult } from "./agentClient.js";
 import { errorText, toBridgeError } from "./errors.js";
@@ -27,7 +28,7 @@ export interface WatchResult {
   lines: string[];
   /** Runs started, the failed one included. */
   runs: number;
-  /** The stop line when an error ended the watch; null when it ran to the end. */
+  /** The stop line when an error or a non-OKAY job status ended the watch; null when it ran to the end. */
   stopped: string | null;
 }
 
@@ -68,7 +69,8 @@ function changes(prev: JobResult, cur: JobResult): string[] {
  * than the interval is followed at once, never overlapped) while t < duration and fewer than
  * WATCH_MAX_RUNS have run. The first read prints whole; later reads print only their changes,
  * stamped `+mm:ss`, unchanged reads collapsed. The first error ends the watch with a stop line;
- * an error on the first run is thrown, as there is nothing to show.
+ * an error on the first run is thrown, as there is nothing to show. A read whose job status is
+ * not OKAY is shown, then ends the watch with a stop line naming the status.
  */
 export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; durationSeconds: number }): Promise<WatchResult> {
   const intervalMs = Math.min(Math.max(o.intervalSeconds, 1), 10) * 1000;
@@ -113,6 +115,13 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
       }
     }
     prev = r;
+    // A job that did not end OKAY (the module refused or failed it) ends the watch after its read is shown.
+    if (r.jobStatus != null && r.jobStatus !== "OKAY") {
+      flush();
+      stopped = `Stopped at ${stamp(start - t0)}: job status ${inlineValue(r.jobStatus)}`;
+      lines.push(stopped);
+      break;
+    }
   }
   flush();
   lines.push(`Ran ${plural(runs, "time")} in ${Math.round((deps.now() - t0) / 1000)} s.`);

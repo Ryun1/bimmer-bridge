@@ -554,7 +554,7 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "Renders a stored car session as markdown: faults per ECU with their details, info memory, every other read in its usual view, and what changed since the previous session. " +
         "Reads the Mac's own session files: no cable, no car and nothing sent. `session` picks a session (its start as ediabas_changes lists it; default the newest). " +
-        "With `save: true` the report is also written to the captures folder as bridge-session-YYYY-MM-DD-HHmm.md (never overwriting an existing file) and the result ends with its path. Read-only.",
+        "With `save: true` the report is also written to the captures folder as bridge-session-YYYY-MM-DD-HHmm.md (never overwriting an existing file) and the result starts with its path. Read-only.",
       inputSchema: {
         session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the newest session)."),
         save: z.boolean().optional().describe("Also save the report to the captures folder."),
@@ -681,7 +681,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "Run one allowed read job again and again, every `intervalSeconds` (1-10, default 2) for `durationSeconds` (1-45, default 30), for watching a status while the user presses a key or a button at the car. " +
         "Prints the first read whole, then only the fields that changed, each stamped +mm:ss, and `Ran N times in S s.`. " +
         `At most ${WATCH_MAX_SECONDS} s and ${WATCH_MAX_RUNS} runs, one at a time; every run counts toward the ignition-on time. ` +
-        "The first error stops it (`Stopped at +mm:ss: [code] …`); never run it again after a refusal or a telegram-check latch. " +
+        "The first error or a job status other than OKAY stops it (`Stopped at +mm:ss: [code] …` or `… job status X`); never run it again after a refusal or a telegram-check latch. " +
         "Stored-history jobs (KGM_60 history blocks, PM_INFO_1/2: they change only between car sessions) and TMODE/UTILITY are refused. Read-only.",
       inputSchema: {
         ecu: Name.describe("SGBD name of a module in the car."),

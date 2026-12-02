@@ -4,8 +4,8 @@ import { BridgeError } from "../src/errors.js";
 import { isHistoryJobName } from "../src/historyStore.js";
 import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, watchJob } from "../src/watch.js";
 
-function result(sets: Record<string, unknown>[]): JobResult {
-  return { ecu: "NVE_65", job: "STATUS_LESEN", variant: "NVE_65", jobStatus: "OKAY", sets, durationMs: 100 } as JobResult;
+function result(sets: Record<string, unknown>[], jobStatus: string | null = "OKAY"): JobResult {
+  return { ecu: "NVE_65", job: "STATUS_LESEN", variant: "NVE_65", jobStatus, sets, durationMs: 100 } as JobResult;
 }
 
 /** A fake clock: sleep moves it; each run takes `runMs`. */
@@ -112,6 +112,38 @@ describe("watchJob", () => {
     expect(w.lines.slice(1)).toEqual(["+00:02 A 0 → 1", w.stopped, "Ran 3 times in 4 s."]);
     // Nothing more was waited for after the error.
     expect(f.sleeps).toHaveLength(2);
+  });
+
+  it("stops after a read whose job status is not OKAY, showing it", async () => {
+    const f = fakeTime();
+    const w = await watchJob(
+      { runOnce: f.timed((i) => result([{ A: i }], i === 2 ? "ERROR_ECU_NACK" : "OKAY")), sleep: f.sleep, now: f.now },
+      { intervalSeconds: 2, durationSeconds: 30 },
+    );
+    expect(f.starts).toHaveLength(3);
+    expect(w.runs).toBe(3);
+    expect(w.stopped).toBe("Stopped at +00:04: job status ERROR_ECU_NACK");
+    expect(w.lines.slice(1)).toEqual(["+00:02 A 0 → 1", "+00:04 job status OKAY → ERROR_ECU_NACK", "+00:04 A 1 → 2", w.stopped, "Ran 3 times in 4 s."]);
+    expect(f.sleeps).toHaveLength(2);
+  });
+
+  it("a first read whose job status is not OKAY is shown whole, then stops", async () => {
+    const f = fakeTime();
+    const w = await watchJob(
+      { runOnce: f.timed(() => result([{ A: 1 }], "ERROR_ARGUMENT")), sleep: f.sleep, now: f.now },
+      { intervalSeconds: 2, durationSeconds: 30 },
+    );
+    expect(f.starts).toHaveLength(1);
+    expect(w.lines[0]).toMatch(/^NVE_65 STATUS_LESEN: job status ERROR_ARGUMENT/);
+    expect(w.lines.slice(1)).toEqual(["Stopped at +00:00: job status ERROR_ARGUMENT", "Ran 1 time in 0 s."]);
+    expect(f.sleeps).toEqual([]);
+  });
+
+  it("a null job status does not stop the watch", async () => {
+    const f = fakeTime();
+    const w = await watchJob({ runOnce: f.timed(() => result([{ A: 1 }], null)), sleep: f.sleep, now: f.now }, { intervalSeconds: 2, durationSeconds: 6 });
+    expect(w.runs).toBe(3);
+    expect(w.stopped).toBeNull();
   });
 
   it("an error on the first run is thrown: there is nothing to show", async () => {

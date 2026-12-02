@@ -2003,7 +2003,7 @@ describe("ediabas_watch", () => {
       return sets(i++);
     };
   };
-  const ok = (sets: Record<string, unknown>[]): Reply => ({ status: 200, body: jobResult("NVE_65", "STATUS_TASTE", sets) });
+  const ok = (sets: Record<string, unknown>[], job = "STATUS_TASTE"): Reply => ({ status: 200, body: jobResult("NVE_65", job, sets) });
 
   it("each run extends the car session; only the last read is snapshotted", async () => {
     const clock = { t: 0 };
@@ -2040,6 +2040,29 @@ describe("ediabas_watch", () => {
     expect(r.isError).toBeFalsy();
     expect(jobPosts()).toHaveLength(2);
     expect(r.text).toMatch(/\nStopped at \+00:01: \[cable_in_use\] [^\n]*\nRan 2 times in 2 s\.\n\nCar session: /);
+  });
+
+  it("stops at a non-OKAY job status: the reads so far, the stop line, no further send", async () => {
+    const clock = { t: 0 };
+    const nack = (i: number): Reply => ({ status: 200, body: jobResult("NVE_65", "STATUS_TASTE", [{ STAT_TASTE: i }], { jobStatus: "ERROR_ECU_NACK" }) });
+    override("POST /ediabas/job", ticking(clock, (i) => (i === 2 ? nack(i) : ok([{ STAT_TASTE: i }]))));
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 10 });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts()).toHaveLength(3);
+    expect(r.text).toContain("+00:02 job status OKAY → ERROR_ECU_NACK\n");
+    expect(r.text).toMatch(/\nStopped at \+00:02: job status ERROR_ECU_NACK\nRan 3 times in 3 s\./);
+  });
+
+  it("a non-OKAY job status on the first read: the read and the stop line, not an error", async () => {
+    const clock = { t: 0 };
+    override("POST /ediabas/job", ticking(clock, () => ({ status: 200, body: jobResult("NVE_65", "STATUS_TASTE", [{ STAT_TASTE: 0 }], { jobStatus: "ERROR_ARGUMENT" }) })));
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 10 });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts()).toHaveLength(1);
+    expect(r.text).toMatch(/^NVE_65 STATUS_TASTE: job status ERROR_ARGUMENT/);
+    expect(r.text).toMatch(/\nStopped at \+00:00: job status ERROR_ARGUMENT\nRan 1 time in 1 s\./);
   });
 
   it("an error on the first run is the tool's error", async () => {
@@ -2081,10 +2104,10 @@ describe("ediabas_watch", () => {
 
   it("a low battery in any read: the warning once, at the top", async () => {
     const clock = { t: 0 };
-    override("POST /ediabas/job", ticking(clock, (i) => ok([{ STAT_BORDNETZSPANNUNG_WERT: i === 1 ? 11.9 : 12.4 }])));
+    override("POST /ediabas/job", ticking(clock, (i) => ok([{ STAT_BORDNETZSPANNUNG_WERT: i === 1 ? 11.9 : 12.4 }], "STATUS_BORDNETZSPANNUNG")));
     const { call } = await connect({ now: () => clock.t, battery: { warnBelowVolts: 12.2 } });
     const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG", intervalSeconds: 1, durationSeconds: 3 });
-    expect(r.text.startsWith("WARNING: battery 11.9 V (NVE_65 STATUS_TASTE) is below 12.2 V")).toBe(true);
+    expect(r.text.startsWith("WARNING: battery 11.9 V (NVE_65 STATUS_BORDNETZSPANNUNG) is below 12.2 V")).toBe(true);
     expect(r.text.match(/WARNING: battery/g)).toHaveLength(1);
   });
 });
