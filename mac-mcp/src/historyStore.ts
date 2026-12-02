@@ -49,9 +49,13 @@ const HISTORY_JOBS: Record<string, readonly string[]> = {
   N62_TUE: ["STATUS_SYSTEMCHECK_PM_INFO_1", "STATUS_SYSTEMCHECK_PM_INFO_2"],
 };
 
-/** True for a stored-history job asked for by its SGBD name (any case): its values change only between car sessions. */
-export function isHistoryJob(ecu: string, job: string): boolean {
-  return HISTORY_JOBS[ecu.toUpperCase()]?.includes(job.toUpperCase()) ?? false;
+/**
+ * True for a stored-history job name (any case), whatever SGBD it is asked of: a group name can
+ * resolve to KGM_60 or N62_TUE, and the names are distinctive. Their values change only between car sessions.
+ */
+export function isHistoryJobName(job: string): boolean {
+  const name = job.toUpperCase();
+  return Object.values(HISTORY_JOBS).some((jobs) => jobs.includes(name));
 }
 
 /** `"SGBD:JOB"` (upper case; SGBD is the variant that answered, else the name asked for) for a history job, else null. */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/agentClient.js";
 import { BridgeError } from "../src/errors.js";
-import { isHistoryJob } from "../src/historyStore.js";
+import { isHistoryJobName } from "../src/historyStore.js";
 import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, watchJob } from "../src/watch.js";
 
 function result(sets: Record<string, unknown>[]): JobResult {
@@ -135,11 +135,11 @@ describe("watchJob", () => {
   });
 });
 
-describe("isHistoryJob", () => {
-  it("knows the stored-history jobs by SGBD and job, any case", () => {
-    expect(isHistoryJob("kgm_60", "status_historienspeicher_lesen_block_3")).toBe(true);
-    expect(isHistoryJob("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1")).toBe(true);
-    expect(isHistoryJob("N62_TUE", "STATUS_IBS_MESSWERTE")).toBe(false);
-    expect(isHistoryJob("NVE_65", "STATUS_SYSTEMCHECK_PM_INFO_1")).toBe(false);
+describe("isHistoryJobName", () => {
+  it("knows the stored-history jobs by name alone, any case", () => {
+    expect(isHistoryJobName("status_historienspeicher_lesen_block_3")).toBe(true);
+    expect(isHistoryJobName("STATUS_SYSTEMCHECK_PM_INFO_1")).toBe(true);
+    expect(isHistoryJobName("STATUS_IBS_MESSWERTE")).toBe(false);
+    expect(isHistoryJobName("STATUS_TASTE")).toBe(false);
   });
 });

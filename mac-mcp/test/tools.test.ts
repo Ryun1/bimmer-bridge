@@ -2015,6 +2015,8 @@ describe("ediabas_watch", () => {
     const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 3 });
     expect(r.isError).toBeFalsy();
     expect(jobPosts()).toHaveLength(3);
+    // Each run carries its own short job timeout.
+    expect(jobPosts().map((p) => (JSON.parse(p.body) as { timeoutSeconds?: number }).timeoutSeconds)).toEqual([10, 10, 10]);
     expect(r.text).toMatch(/^NVE_65 STATUS_TASTE: job status OKAY/);
     expect(r.text).toContain("  STAT_TASTE=0\n");
     expect(r.text).toContain("(1 read without change)\n+00:02 STAT_TASTE 0 → 1\nRan 3 times in 3 s.\n\nCar session: 2 s since the first read from the car");
@@ -2054,6 +2056,8 @@ describe("ediabas_watch", () => {
     for (const [ecu, job] of [
       ["KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1"],
       ["n62_tue", "status_systemcheck_pm_info_2"],
+      // A group name that resolves to N62_TUE does not slip through.
+      ["D_MOTOR", "STATUS_SYSTEMCHECK_PM_INFO_1"],
       ["TMODE", "LESE_SPANNUNG_KL30"],
       ["UTILITY", "STATUS_UBATT"],
     ] as const) {

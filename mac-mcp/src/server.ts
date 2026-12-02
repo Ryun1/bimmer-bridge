@@ -14,7 +14,7 @@ import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
-import { HistoryStore, isHistoryJob } from "./historyStore.js";
+import { HistoryStore, isHistoryJobName } from "./historyStore.js";
 import { diffSessions, pickPair } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { SnapshotStore } from "./snapshotStore.js";
@@ -26,7 +26,7 @@ import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { TokenProvider } from "./token.js";
 import type { DiscoverySources } from "./vmAddress.js";
-import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, watchJob } from "./watch.js";
+import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, WATCH_RUN_TIMEOUT_SECONDS, watchJob } from "./watch.js";
 
 export const SERVER_NAME = "bimmer-bridge";
 
@@ -698,7 +698,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const req = { ecu: a.ecu, job: a.job, args: a.args, results: a.results };
           policy.check(req);
-          if (isHistoryJob(a.ecu, a.job)) {
+          if (isHistoryJobName(a.job)) {
             throw invalidArguments(`${a.ecu} ${a.job} is a stored-history job: it changes only between car sessions, so it is not watched. Read it once with ediabas_job. Nothing was sent.`);
           }
           if (!car.isCarEcu(a.ecu)) throw invalidArguments(`${a.ecu} reads the diagnostic interface (the cable), not a module in the car, so it is not watched. Nothing was sent.`);
@@ -707,7 +707,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const w = await watchJob(
             {
               runOnce: async () => {
-                const r = await client.runJob(req);
+                const r = await client.runJob({ ...req, timeoutSeconds: WATCH_RUN_TIMEOUT_SECONDS });
                 onOk(a.ecu);
                 reads.push(r);
                 return r;

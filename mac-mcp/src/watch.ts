@@ -10,6 +10,8 @@ import { formatJobResult } from "./formatEdiabas.js";
 
 export const WATCH_MAX_SECONDS = 45;
 export const WATCH_MAX_RUNS = 45;
+/** Each run's job timeout, so a slow last run cannot hold the call long past WATCH_MAX_SECONDS. */
+export const WATCH_RUN_TIMEOUT_SECONDS = 10;
 
 export interface WatchDeps {
   /** One run of the job; throws on any error. */
