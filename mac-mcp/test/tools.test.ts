@@ -10,6 +10,7 @@ import { KeepAwake } from "../src/keepAwake.js";
 import { createAppServer } from "../src/server.js";
 import { loadConfig, type ExpectedModules } from "../src/config.js";
 import { wrongService } from "../src/errors.js";
+import { localTime } from "../src/formatCommon.js";
 import { PolicyGuard } from "../src/policy.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
 import type { ExecFileFn } from "../src/vmAddress.js";
@@ -2270,7 +2271,7 @@ describe("ediabas_sweep", () => {
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tok\t\d+\tjob=\(sweep\)$/);
   });
 
-  it("after a final stop on job_timeout, a plain call starts a new sweep and reads both modules again", async () => {
+  it("after a final stop on job_timeout, a plain call is refused (nothing sent); restart: true starts a new sweep", async () => {
     car((ecu) => (ecu === "CAS" ? agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) : null));
     const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
@@ -2281,9 +2282,24 @@ describe("ediabas_sweep", () => {
     car();
     const before = jobPosts().length;
     const second = await call("ediabas_sweep");
-    expect(second.isError).toBeFalsy();
+    expect(second.isError).toBe(true);
+    expect(second.text).toMatch(/^\[invalid_arguments\] .*job_timeout.*call ediabas_sweep with restart: true once the cause is dealt with\. Nothing was sent\./s);
+    expect(second.text).toContain(localTime(new Date(NOW)));
+    expect(jobPosts()).toHaveLength(before);
+    const third = await call("ediabas_sweep", { restart: true });
+    expect(third.isError).toBeFalsy();
     expect(jobPosts().slice(before).filter((p) => p.job === "FS_LESEN").map((p) => p.ecu)).toEqual(["CAS", "CDC_E65"]);
-    expect(second.text).toContain("Swept 2 of 2 (0 left).");
+    expect(third.text).toContain("Swept 2 of 2 (0 left).");
+  });
+
+  it("after a finished sweep, a plain call starts a new one", async () => {
+    car();
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect((await call("ediabas_sweep")).text).toContain("Swept 2 of 2 (0 left).");
+    const again = await call("ediabas_sweep");
+    expect(again.isError).toBeFalsy();
+    expect(jobPosts().filter((p) => p.job === "FS_LESEN")).toHaveLength(4);
   });
 
   it("refuses budgetSeconds above 30; nothing is sent", async () => {

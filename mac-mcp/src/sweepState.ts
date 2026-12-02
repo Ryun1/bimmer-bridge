@@ -93,17 +93,24 @@ export class SweepStore {
 export type Decision =
   | { kind: "resume"; state: SweepState; note?: string }
   | { kind: "new"; state: SweepState }
-  | { kind: "differs"; added: string[]; removed: string[] };
+  | { kind: "differs"; added: string[]; removed: string[] }
+  /** The stored sweep stopped for good (not done): only restart: true starts another. */
+  | { kind: "final"; state: SweepState };
+
+/** True when `stored` is resumed rather than replaced: not final, started under 12 h ago, no restart. */
+export function isResumable(stored: SweepState | null, now: number, restart: boolean): boolean {
+  return stored !== null && !restart && stored.stopped?.final !== true && now - Date.parse(stored.startedAt) < RESUME_WINDOW_MS;
+}
 
 /**
- * Resume the stored sweep, start a new one, or report that the expected list changed. `list` is
- * null when fa.trc could not be read; a resumable sweep then keeps its own list, and with none
- * `decide` throws (the caller builds a list from the always-list first).
+ * Resume the stored sweep, start a new one, report that the expected list changed, or (a final
+ * stop that is not "done", without restart) refuse to go on. `list` is null when fa.trc could not
+ * be read; a resumable sweep then keeps its own list, and with none `decide` throws (the caller
+ * builds a list from the always-list first).
  */
 export function decide(stored: SweepState | null, list: ExpectedModule[] | null, now: number, restart: boolean): Decision {
-  const resumable =
-    stored !== null && !restart && stored.stopped?.final !== true && now - Date.parse(stored.startedAt) < RESUME_WINDOW_MS;
-  if (resumable) {
+  if (stored !== null && !restart && stored.stopped?.final === true && stored.stopped.reason !== "done") return { kind: "final", state: stored };
+  if (stored !== null && isResumable(stored, now, restart)) {
     if (list === null) return { kind: "resume", state: stored, note: LIST_UNREADABLE_NOTE };
     const have = new Set(stored.list.map((m) => m.ecu.toUpperCase()));
     const want = new Set(list.map((m) => m.ecu.toUpperCase()));

@@ -121,6 +121,9 @@ server without `EDIABAS_DATA_DIR`) → `config_error`, nothing sent.
    list: resume. (If `fa.trc` cannot be read on a resume, the stored list is used and a line
    says so; that is not a "different list".) If the list differs: refuse with `invalid_arguments`, printing what changed,
    until `restart: true`. If `final`, older than 12 h, or `restart: true`: start a new sweep.
+   *Final review ruling:* a `final` stop whose reason is not `done` is refused (nothing sent, its
+   reason and time quoted) until `restart: true`, as step 5 and the anti-goal say; a `done` sweep
+   starts a new one.
 3. **Voltage gate** before the first module and then after every 6 modules: one request,
    `N62_TUE` `STATUS_IBS_MESSWERTE`, field `STAT_UBATT_IBS_WERT` (the DME's battery sensor,
    decimal volts; owner's decision 2026-12-02, over `NVE_65`'s whole volts). Stop (not final)

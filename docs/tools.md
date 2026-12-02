@@ -56,7 +56,7 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
   data folder, or it refuses and sends nothing. The state is `<data dir>/sweep.json`, written after
   every module. A call resumes a sweep that is not final, started under 12 h ago and has the same
   module list; a changed list is refused (`invalid_arguments`, with what changed) until
-  `restart: true`; a final or older sweep starts a new one. Modules that were silent in the
+  `restart: true`; a sweep that stopped for good (final, not done) is refused, nothing sent, with its reason and time until `restart: true`; a done or older sweep starts a new one. Modules that were silent in the
   last sweep go last; `expectedSilent` modules are not sent.
   The battery voltage (`N62_TUE STATUS_IBS_MESSWERTE`, `STAT_UBATT_IBS_WERT`) is read before the
   first module and after every 6 modules sent. Stops, checked before every request (each counted

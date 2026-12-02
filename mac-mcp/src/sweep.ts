@@ -230,7 +230,7 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
     if ("error" in out) {
       const e = out.error;
       if (first) {
-        // A final-class error ends this sweep, so the next call starts a new one rather than repeat it.
+        // A final-class error ends this sweep: the next call is refused until restart: true.
         if (FINAL_CODES.has(e.code)) {
           state.stopped = { at: iso(), reason: finalStop(e, VOLTAGE).reason, final: true };
           deps.store.save(state);

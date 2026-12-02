@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { RESUME_WINDOW_MS, SweepStore, decide, type SweepState } from "../src/sweepState.js";
+import { RESUME_WINDOW_MS, SweepStore, decide, isResumable, type SweepState } from "../src/sweepState.js";
 
 const NOW = Date.parse("2026-12-02T12:00:00Z");
 const mod = (ecu: string) => ({ ecu, why: [] as string[] });
@@ -32,9 +32,28 @@ describe("decide", () => {
     expect(d.kind === "new" && d.state.previousSilent).toEqual(["EGS"]);
     expect(d.kind === "new" && d.state.done).toEqual({});
   });
-  it("starts new when final", () => {
-    const d = decide(stored({ stopped: { at: "x", reason: "r", final: true } }), [mod("DME")], NOW, false);
+  it("starts new when the stored sweep is done", () => {
+    const d = decide(stored({ stopped: { at: "x", reason: "done", final: true } }), [mod("DME")], NOW, false);
     expect(d.kind === "new" && d.state.previousSilent).toEqual(["EGS"]);
+  });
+  it("a final stop (not done) is not resumed or replaced without restart, at any age and with no list", () => {
+    const s = stored({ stopped: { at: "x", reason: "job_timeout", final: true } });
+    expect(decide(s, [mod("DME"), mod("EGS")], NOW, false)).toEqual({ kind: "final", state: s });
+    expect(decide(s, [mod("X")], NOW, false)).toEqual({ kind: "final", state: s });
+    expect(decide(s, null, NOW, false)).toEqual({ kind: "final", state: s });
+    const old = stored({ startedAt: new Date(NOW - RESUME_WINDOW_MS - 1).toISOString(), stopped: { at: "x", reason: "cable_in_use", final: true } });
+    expect(decide(old, [mod("DME")], NOW, false).kind).toBe("final");
+  });
+  it("a final stop starts new with restart", () => {
+    const d = decide(stored({ stopped: { at: "x", reason: "job_timeout", final: true } }), [mod("DME")], NOW, true);
+    expect(d.kind === "new" && d.state.previousSilent).toEqual(["EGS"]);
+  });
+  it("isResumable: not final, under 12 h, no restart", () => {
+    expect(isResumable(stored(), NOW, false)).toBe(true);
+    expect(isResumable(stored(), NOW, true)).toBe(false);
+    expect(isResumable(null, NOW, false)).toBe(false);
+    expect(isResumable(stored({ stopped: { at: "x", reason: "done", final: true } }), NOW, false)).toBe(false);
+    expect(isResumable(stored({ startedAt: new Date(NOW - RESUME_WINDOW_MS).toISOString() }), NOW, false)).toBe(false);
   });
   it("resumes a non-final stopped sweep", () => {
     const d = decide(stored({ stopped: { at: "x", reason: "r", final: false } }), [mod("DME"), mod("EGS")], NOW, false);

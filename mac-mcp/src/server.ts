@@ -17,12 +17,13 @@ import { findJobs } from "./findJobs.js";
 import { HistoryStore, isHistoryJobName } from "./historyStore.js";
 import { expectedList, orderLine, readVehicleOrder, type ExpectedModule } from "./faTrc.js";
 import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
+import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
 import { SWEEP_JOB_TIMEOUT_SECONDS, sweepCall } from "./sweep.js";
-import { decide, RESUME_WINDOW_MS, SweepStore } from "./sweepState.js";
+import { decide, isResumable, SweepStore } from "./sweepState.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
@@ -893,7 +894,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const notes: string[] = [];
           let list: ExpectedModule[] | null;
           if ("order" in fa) list = expectedList(fa.order, cfg);
-          else if (stored !== null && !restart && stored.stopped?.final !== true && now - Date.parse(stored.startedAt) < RESUME_WINDOW_MS) list = null;
+          else if (isResumable(stored, now, restart)) list = null;
           else {
             list = expectedList(null, cfg);
             notes.push(orderLine(fa, 0));
@@ -904,6 +905,12 @@ export function buildServer(parts: ServerParts): McpServer {
           if (d.kind === "differs") {
             const changes = [d.added.length ? `added: ${d.added.join(", ")}` : null, d.removed.length ? `removed: ${d.removed.join(", ")}` : null].filter((x) => x !== null).join("; ");
             throw invalidArguments(`The expected module list changed since this sweep started (${changes}). Call with restart: true to start over. Nothing was sent.`);
+          }
+          if (d.kind === "final") {
+            const stop = d.state.stopped!;
+            throw invalidArguments(
+              `The last sweep stopped for good at ${storedTime(stop.at)}: ${cleanText(stop.reason, 400)}; call ediabas_sweep with restart: true once the cause is dealt with. Nothing was sent.`,
+            );
           }
           if (d.kind === "resume" && d.note) notes.push(d.note);
 
