@@ -42,7 +42,7 @@ describe("formatHealth", () => {
 
   it("warns when the Mac server and the agent are different versions", () => {
     const t = formatHealth(health({ version: "0.2.2" }), null, { version: "0.3.0", startedAt: new Date() });
-    expect(t.split("\n")[2]).toBe("WARNING: The Mac server and the agent are different versions; restart Claude or update the agent.");
+    expect(t.split("\n")[2]).toMatch(/^WARNING: the Mac server \(0\.3\.0\) and the agent \(0\.2\.2\) are different versions\. The agent in the VM is the older side\./);
   });
 
   it("warns that screenshots will not work in session 0", () => {
@@ -136,6 +136,15 @@ describe("formatHealth", () => {
         "  A:B@b8ae0dd9d242",
         "  C:D@7b69322a754f",
       ]);
+    });
+
+    it("pin lines carry their note", () => {
+      const lines = formatHealth(
+        health({ policyVersion: 3, capabilities: [], approvals: { pinned: 2, ignored: 0, entries: ["CAS:STATUS_WUP@f6249b42e439", "C:D@7b69322a754f"], hash: "0123456789ab" } }),
+        3, undefined, null, null, null, { "CAS:STATUS_WUP": "wake-up reasons for the drain" },
+      ).split("\n");
+      expect(lines).toContain("  CAS:STATUS_WUP@f6249b42e439 — wake-up reasons for the drain");
+      expect(lines).toContain("  C:D@7b69322a754f");
     });
 
     it("a 0.4.0 agent's {pinned, unpinned}: still read, and says unpinned stops working in 0.5.0", () => {
@@ -354,5 +363,36 @@ describe("formatWindows", () => {
     });
     expect(t).not.toContain("A".repeat(100));
     expect(t.split("\n").every((l) => !/[\u0000-\u0008\u000b-\u001f]/.test(l))).toBe(true);
+  });
+});
+
+describe("formatHealth: the warning names the older side", () => {
+  const stale = () => health({ version: "0.11.0", policyVersion: 6, policySha256: "a".repeat(64), capabilities: [] });
+  const mac = { version: "0.9.1", startedAt: new Date("2026-12-01T09:00:00Z") };
+
+  it("a Mac on policy 5 against an agent on 6 says the Mac is older in all three warnings, never the Update line", () => {
+    const t = formatHealth(stale(), 5, mac, "b".repeat(64));
+    const warnings = t.split("\n").filter((l) => l.startsWith("WARNING"));
+    expect(warnings).toHaveLength(3);
+    for (const w of warnings) {
+      expect(w).toContain("The Mac server is the older side. Quit Claude completely (Cmd+Q)");
+      expect(w).toContain("dev/update-mac.sh");
+    }
+    expect(t).not.toContain("Update line");
+    expect(t).toContain("the Mac server (0.9.1) and the agent (0.11.0) are different versions");
+  });
+
+  it("an older agent gets the agent hint", () => {
+    const t = formatHealth(stale(), 6, { ...mac, version: "0.12.0" }, "b".repeat(64));
+    expect(t).toContain("The agent in the VM is the older side.");
+    expect(t).toContain("Update line");
+  });
+
+  it("warns when the files on disk are not the running version", () => {
+    expect(formatHealth(health(), null, { ...mac, diskVersion: "0.12.0" })).toContain(
+      "WARNING: this Mac server is running 0.9.1, but the server files on disk are 0.12.0: quit Claude completely (Cmd+Q) and open it again.",
+    );
+    expect(formatHealth(health(), null, { ...mac, diskVersion: "0.9.1" })).not.toContain("on disk");
+    expect(formatHealth(health(), null, { ...mac, diskVersion: null })).not.toContain("on disk");
   });
 });

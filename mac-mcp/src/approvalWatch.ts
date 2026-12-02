@@ -1,3 +1,5 @@
+import { localTime } from "./formatCommon.js";
+
 /** Strips control characters from entries that came from the VM. */
 function clean(s: string): string {
   // eslint-disable-next-line no-control-regex
@@ -8,11 +10,11 @@ function clean(s: string): string {
  * The notice's caps. The list comes from the VM (the notice exists because any program there can
  * edit it), so its length is not trusted: at most NOTICE_ENTRIES_MAX entries are shown, each cut
  * to NOTICE_ENTRY_MAX characters, then "... and N more". With the fixed words around them that
- * bounds the whole notice under NOTICE_MAX (about 1,800 characters at most).
+ * bounds the whole notice under NOTICE_MAX (about 3,500 characters at most: two lists).
  */
 export const NOTICE_ENTRIES_MAX = 20;
 export const NOTICE_ENTRY_MAX = 80;
-export const NOTICE_MAX = 2000;
+export const NOTICE_MAX = 4000;
 
 /** One entry, cleaned and cut to NOTICE_ENTRY_MAX characters ("..." marks a cut). */
 function entry(s: string): string {
@@ -20,23 +22,47 @@ function entry(s: string): string {
   return c.length <= NOTICE_ENTRY_MAX ? c : `${c.slice(0, NOTICE_ENTRY_MAX - 3)}...`;
 }
 
+/** A list of entries, capped (NOTICE_ENTRIES_MAX shown, then "... and N more"), or "none". */
+function listOf(entries: string[]): string {
+  if (entries.length === 0) return "none";
+  const shown = entries.slice(0, NOTICE_ENTRIES_MAX).map(entry).join(", ");
+  const more = entries.length - NOTICE_ENTRIES_MAX;
+  return more > 0 ? `${shown} ... and ${more} more` : shown;
+}
+
+/** A pinned entry ends in @ and 12 hex digits; anything else is ignored by the agent. */
+function isPinned(e: string): boolean {
+  return /@[0-9a-f]{12}$/i.test(e.trim());
+}
+
 /**
  * Notices when the agent's approved-jobs list (`reviewedJobs`) changes while this server runs.
- * With UAC off any program in the VM can edit it, so the Mac says so. In memory only: the first
- * observation after a start is the baseline.
+ * With UAC off any program in the VM can edit it, so the Mac says so, and names what was added
+ * and removed. In memory only: the first observation after a start is the baseline.
  */
 export class ApprovalWatch {
   private hash: string | undefined;
+  private entries: string[] = [];
+  private seenAt: Date | undefined;
 
-  /** The agent's /health `approvals.hash` and `entries`, or undefined from an older agent. */
-  observe(a: { hash: string; entries: string[] } | undefined): string | null {
+  /**
+   * The agent's /health `approvals.hash` and `entries`, or undefined from an older agent; `at` is
+   * the time of this look, which the next notice quotes as the last time the old list was seen.
+   */
+  observe(a: { hash: string; entries: string[] } | undefined, at: Date = new Date()): string | null {
     if (a === undefined) return null;
     const previous = this.hash;
+    const before = this.entries;
+    const since = this.seenAt;
     this.hash = a.hash;
-    if (previous === undefined || previous === a.hash) return null;
-    const shown = a.entries.slice(0, NOTICE_ENTRIES_MAX).map(entry).join(", ");
-    const more = a.entries.length - NOTICE_ENTRIES_MAX;
-    const now = a.entries.length ? `${shown}${more > 0 ? ` ... and ${more} more` : ""}` : "none";
-    return `[approvals changed] reviewedJobs in the VM changed since this server started: now ${now}. Only the owner should change it.`;
+    this.entries = a.entries;
+    this.seenAt = at;
+    if (previous === undefined || previous === a.hash || since === undefined) return null;
+    const had = new Set(before.map(clean));
+    const has = new Set(a.entries.map(clean));
+    const added = [...has].filter((e) => !had.has(e));
+    const removed = [...had].filter((e) => !has.has(e));
+    const pinned = a.entries.filter(isPinned).length;
+    return `[approvals changed] reviewedJobs in the VM changed since ${localTime(since)}: added ${listOf(added)}; removed ${listOf(removed)}; now ${pinned} pinned. Only the owner should change it.`;
   }
 }

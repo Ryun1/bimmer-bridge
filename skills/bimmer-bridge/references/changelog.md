@@ -4,6 +4,14 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
+- **0.12.0** (from the open-faults read, 2026-12-01; deploy Mac server and agent together: the
+  agent's `describe-file` job list carries arguments and results for `ediabas_find_jobs`; the
+  policy is unchanged). New tools `ediabas_fault_text`, `ediabas_find_jobs` (search in German
+  words), `ediabas_changes`, `ediabas_session_report` and `ediabas_watch` (one allowed status job
+  every 1 to 10 s, at most 45 s, changes only). New `config.local.json` keys `odometerOffsets`,
+  `battery`, `expectedSilent`, `pinNotes`, `capturesDir`. Mileage prints the dash scale first;
+  a low-battery WARNING on reads that carry the voltage. Version warnings name the older side.
+  `NVE_65` `STATUS_PAIRING` (`31 FA`) must never be pinned again.
 - **0.11.0** (from the drain-test read, 2026-11-30; deploy Mac server and agent together: policy
   version 6 changes both the version and the file's hash; 0.10.0's gate DLL desk install comes
   first if it is not done). `ediabas_read_faults` `details` also covers info codes

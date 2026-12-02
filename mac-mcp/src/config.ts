@@ -9,7 +9,17 @@ import type { PolicyGuard } from "./policy.js";
 export const DEFAULT_LOCAL_CONFIG_PATH = fileURLToPath(new URL("../../config.local.json", import.meta.url));
 
 /** Keys config.local.json may set. Keys starting with "_" are comments and ignored. */
-const LOCAL_KEYS = ["vmName", "vmMac", "agentPort", "voltageSources"] as const;
+const LOCAL_KEYS = [
+  "vmName",
+  "vmMac",
+  "agentPort",
+  "voltageSources",
+  "odometerOffsets",
+  "battery",
+  "expectedSilent",
+  "pinNotes",
+  "capturesDir",
+] as const;
 
 /** One extra voltage reading for ediabas_vehicle_status (config.local.json `voltageSources`). */
 export interface VoltageSource {
@@ -19,6 +29,30 @@ export interface VoltageSource {
 
 /** The most voltage sources: with the four fixed readings they fill one /ediabas/jobs batch (20). */
 export const VOLTAGE_SOURCES_MAX = 16;
+
+/** Limits for the new config.local.json keys. */
+export const ODOMETER_OFFSET_MAX_KM = 1_000_000;
+export const EXPECTED_SILENT_MAX = 20;
+export const PIN_NOTES_MAX = 50;
+export const NOTE_MAX_CHARS = 120;
+
+/** Odometer correction for one SGBD (config.local.json `odometerOffsets`). */
+export interface OdometerOffset {
+  km: number;
+  note?: string;
+}
+
+/** Battery thresholds (config.local.json `battery`). */
+export interface BatterySettings {
+  warnBelowVolts?: number;
+  ignitionOnAmps?: number;
+}
+
+/** An ECU that is expected to give no answer, and why (config.local.json `expectedSilent`). */
+export interface ExpectedSilent {
+  ecu: string;
+  reason: string;
+}
 
 /** All runtime configuration, read once from the environment. */
 export interface Config {
@@ -45,6 +79,21 @@ export interface Config {
    * replay server) and EDIABAS_HISTORY_FILE is not set: such a server never writes the owner's store.
    */
   historyPath: string | undefined;
+  /**
+   * Absolute path of the data directory (snapshots, sessions, captures). Undefined when the agent
+   * URL comes from EDIABAS_AGENT_URL and EDIABAS_DATA_DIR is not set, as for `historyPath`.
+   */
+  dataDir: string | undefined;
+  /** Where captures are stored: config.local.json `capturesDir`, else `<dataDir>/captures`. Undefined when `dataDir` is. */
+  capturesDir: string | undefined;
+  /** Odometer corrections by upper-cased SGBD name (config.local.json only). */
+  odometerOffsets: Record<string, OdometerOffset>;
+  /** Battery thresholds (config.local.json only). */
+  battery: BatterySettings;
+  /** ECUs expected to be silent, ECU names upper-cased (config.local.json only). */
+  expectedSilent: ExpectedSilent[];
+  /** One-line notes by upper-cased `ECU:JOB` (config.local.json only). */
+  pinNotes: Record<string, string>;
   /** Keychain generic-password item. */
   keychainService: string;
   keychainAccount: string;
@@ -82,6 +131,100 @@ interface LocalConfig {
   vmMac?: string;
   agentPort?: number;
   voltageSources?: VoltageSource[];
+  odometerOffsets?: Record<string, OdometerOffset>;
+  battery?: BatterySettings;
+  expectedSilent?: ExpectedSilent[];
+  pinNotes?: Record<string, string>;
+  capturesDir?: string;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** A trimmed string of 1..NOTE_MAX_CHARS characters, else undefined. */
+function shortText(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const t = v.trim();
+  return t.length >= 1 && t.length <= NOTE_MAX_CHARS ? t : undefined;
+}
+
+function readOdometerOffsets(path: string, value: unknown, warnings: string[]): Record<string, OdometerOffset> {
+  if (!isPlainObject(value)) {
+    warnings.push(`${path}: odometerOffsets must be an object of SGBD name to {"km", "note"}; it is ignored.`);
+    return {};
+  }
+  const out: Record<string, OdometerOffset> = {};
+  for (const [name, entry] of Object.entries(value)) {
+    const ok =
+      name.trim() !== "" &&
+      isPlainObject(entry) &&
+      Object.keys(entry).every((k) => k === "km" || k === "note") &&
+      typeof entry.km === "number" &&
+      Number.isInteger(entry.km) &&
+      Math.abs(entry.km) <= ODOMETER_OFFSET_MAX_KM &&
+      (entry.note === undefined || typeof entry.note === "string");
+    if (!ok) {
+      warnings.push(`${path}: odometerOffsets["${name}"] must be {"km": whole number, |km| at most ${ODOMETER_OFFSET_MAX_KM}, "note": optional text}; it is ignored.`);
+      continue;
+    }
+    const e = entry as { km: number; note?: string };
+    const note = e.note?.trim();
+    out[name.trim().toUpperCase()] = note ? { km: e.km, note } : { km: e.km };
+  }
+  return out;
+}
+
+function readBattery(path: string, value: unknown, warnings: string[]): BatterySettings {
+  if (!isPlainObject(value)) {
+    warnings.push(`${path}: battery must be an object with warnBelowVolts and/or ignitionOnAmps; it is ignored.`);
+    return {};
+  }
+  const out: BatterySettings = {};
+  const ranges = { warnBelowVolts: [10, 14], ignitionOnAmps: [0.1, 100] } as const;
+  for (const [k, v] of Object.entries(value)) {
+    if (k !== "warnBelowVolts" && k !== "ignitionOnAmps") {
+      warnings.push(`${path}: battery.${k} is not a known setting (warnBelowVolts, ignitionOnAmps); it is ignored.`);
+      continue;
+    }
+    const [lo, hi] = ranges[k];
+    if (typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi) out[k] = v;
+    else warnings.push(`${path}: battery.${k} must be a number from ${lo} to ${hi}; it is ignored.`);
+  }
+  return out;
+}
+
+function readExpectedSilent(path: string, value: unknown, warnings: string[]): ExpectedSilent[] {
+  if (!Array.isArray(value) || value.length > EXPECTED_SILENT_MAX) {
+    warnings.push(`${path}: expectedSilent must be an array of at most ${EXPECTED_SILENT_MAX} {"ecu", "reason"} entries; it is ignored.`);
+    return [];
+  }
+  const out: ExpectedSilent[] = [];
+  value.forEach((entry: unknown, i) => {
+    const ecu = isPlainObject(entry) && typeof entry.ecu === "string" ? entry.ecu.trim() : "";
+    const reason = isPlainObject(entry) ? shortText(entry.reason) : undefined;
+    if (isPlainObject(entry) && Object.keys(entry).every((k) => k === "ecu" || k === "reason") && ecu !== "" && reason !== undefined) {
+      out.push({ ecu: ecu.toUpperCase(), reason });
+    } else {
+      warnings.push(`${path}: expectedSilent[${i}] must be an object with only a non-empty "ecu" and a "reason" of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+    }
+  });
+  return out;
+}
+
+function readPinNotes(path: string, value: unknown, warnings: string[]): Record<string, string> {
+  if (!isPlainObject(value) || Object.keys(value).length > PIN_NOTES_MAX) {
+    warnings.push(`${path}: pinNotes must be an object of at most ${PIN_NOTES_MAX} "ECU:JOB" notes; it is ignored.`);
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [key, v] of Object.entries(value)) {
+    const k = key.trim().toUpperCase();
+    const note = shortText(v);
+    if (/^[^:\s]+:[^:\s]+$/.test(k) && note !== undefined) out[k] = note;
+    else warnings.push(`${path}: pinNotes["${key}"] must be an "ECU:JOB" key with text of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+  }
+  return out;
 }
 
 function readVoltageSources(path: string, value: unknown, warnings: string[]): VoltageSource[] {
@@ -163,12 +306,33 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       out.voltageSources = readVoltageSources(path, value, warnings);
       continue;
     }
+    if (key === "odometerOffsets") {
+      out.odometerOffsets = readOdometerOffsets(path, value, warnings);
+      continue;
+    }
+    if (key === "battery") {
+      out.battery = readBattery(path, value, warnings);
+      continue;
+    }
+    if (key === "expectedSilent") {
+      out.expectedSilent = readExpectedSilent(path, value, warnings);
+      continue;
+    }
+    if (key === "pinNotes") {
+      out.pinNotes = readPinNotes(path, value, warnings);
+      continue;
+    }
     const text = typeof value === "string" ? value.trim() : "";
+    if (key === "capturesDir" && text && !text.startsWith("/") && text !== "~" && !text.startsWith("~/")) {
+      warnings.push(`${path}: capturesDir must be an absolute path or start with ~/; it is ignored.`);
+      continue;
+    }
     if (!text) {
       warnings.push(`${path}: ${key} must be a non-empty string; it is ignored.`);
       continue;
     }
     if (key === "vmName") out.vmName = text;
+    else if (key === "capturesDir") out.capturesDir = text;
     else out.vmMac = text;
   }
   return out;
@@ -228,6 +392,18 @@ export function loadConfig(
         ? undefined
         : join(home, "Library", "Application Support", "ediabas-bridge", "last-reads.json");
 
+  // The data directory follows the same rule as historyPath: a dev or replay agent writes nothing
+  // there unless EDIABAS_DATA_DIR names a directory.
+  const dataDirEnv = nonEmpty(env.EDIABAS_DATA_DIR);
+  const dataDir =
+    dataDirEnv !== undefined
+      ? expandHome(dataDirEnv, home)
+      : agentUrl !== undefined
+        ? undefined
+        : join(home, "Library", "Application Support", "ediabas-bridge");
+  const capturesDir =
+    dataDir === undefined ? undefined : local.capturesDir !== undefined ? expandHome(local.capturesDir, home) : join(dataDir, "captures");
+
   const vmName = nonEmpty(env.EDIABAS_VM_NAME) ?? local.vmName ?? DEFAULTS.vmName;
 
   return {
@@ -240,6 +416,12 @@ export function loadConfig(
       envToken: nonEmpty(env.EDIABAS_AGENT_TOKEN),
       auditLogPath,
       historyPath,
+      dataDir,
+      capturesDir,
+      odometerOffsets: local.odometerOffsets ?? {},
+      battery: local.battery ?? {},
+      expectedSilent: local.expectedSilent ?? [],
+      pinNotes: local.pinNotes ?? {},
       keychainService: DEFAULTS.keychainService,
       keychainAccount: DEFAULTS.keychainAccount,
       voltageSources: local.voltageSources ?? [],

@@ -1,22 +1,32 @@
+import { lowVoltageWarning } from "./batteryGuard.js";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { AgentClient, type DescribeList, type Health } from "./agentClient.js";
+import { AgentClient, type DescribeList, type Health, type JobResult } from "./agentClient.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type VoltageSource, voltageSourceErrors } from "./config.js";
-import { BridgeError, errorText, policyMismatch, toBridgeError } from "./errors.js";
+import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
+import { BridgeError, cleanText, configError, errorText, policyMismatch, toBridgeError } from "./errors.js";
+import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, type History } from "./faults.js";
-import { HistoryStore } from "./historyStore.js";
+import { lookupFaultTexts } from "./faultText.js";
+import { findJobs } from "./findJobs.js";
+import { HistoryStore, isHistoryJobName } from "./historyStore.js";
+import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
+import { saveReport, sessionMarkdown } from "./sessionReport.js";
+import { SnapshotStore } from "./snapshotStore.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
-import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatVehicle, vehicleBatch } from "./formatEdiabas.js";
-import { PolicyGuard, fileSha256 } from "./policy.js";
+import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
+import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { TokenProvider } from "./token.js";
 import type { DiscoverySources } from "./vmAddress.js";
+import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, WATCH_RUN_TIMEOUT_SECONDS, watchJob } from "./watch.js";
 
 export const SERVER_NAME = "bimmer-bridge";
 
@@ -41,6 +51,7 @@ export const INSTRUCTIONS = [
   "[agent_outdated]: that tool is not installed in the VM yet; say so.",
   "[ediabas_request_lost]: the job may have run; do not repeat it unless the user asks.",
   "If the VM or agent is unreachable, relay the message's fix rather than retrying.",
+  "ediabas_fault_text and ediabas_find_jobs read files only, no car needed; run ediabas_changes after a car read.",
 ].join(" ");
 
 const READ_ONLY: ToolAnnotations = {
@@ -99,6 +110,20 @@ export interface ServerParts {
   keepAwake?: KeepAwake | undefined;
   /** The previous-read store for the history jobs; default none (nothing stored or compared). */
   history?: HistoryStore | undefined;
+  /** Where every full car read of a car session is saved; default none. */
+  snapshots?: SnapshotStore | undefined;
+  /** Where ediabas_session_report saves reports (config capturesDir); default none (saving is refused). */
+  capturesDir?: string | undefined;
+  /** The version in the server files on disk now (vm_health warns when it is not the running one); default re-reads package.json. */
+  diskVersion?: (() => string | null) | undefined;
+  /** Notes for pinned jobs, keyed by upper-case "ECU:JOB" (config.local.json pinNotes); vm_health prints them beside the entries. */
+  pinNotes?: Record<string, string> | undefined;
+  /** Modules that are meant to give no answer (config.local.json expectedSilent); default none. */
+  expectedSilent?: { ecu: string; reason: string }[] | undefined;
+  /** Module odometer offsets, km module minus dash, by upper-case SGBD (config.local.json odometerOffsets); default none. */
+  odometerOffsets?: OdometerOffsets | undefined;
+  /** Battery thresholds (config.local.json battery); default none. */
+  battery?: { warnBelowVolts?: number | undefined; ignitionOnAmps?: number | undefined } | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -123,12 +148,27 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_describe: "Use filter, or job to describe one job.",
   ediabas_job: "Use results to ask for fewer result fields.",
   ediabas_jobs: "Use results on the items, or ask for fewer items.",
+  ediabas_watch: "Use results to watch fewer result fields.",
   ediabas_read_faults: "Ask for fewer ECUs, or without details.",
+  ediabas_fault_text: "Ask for fewer ECUs or fewer codes.",
+  ediabas_find_jobs: "Ask for fewer ECUs or add a term.",
+  ediabas_session_report: "The saved file holds the whole report; use `session` for another session, or ediabas_read_faults for one module in full.",
+  ediabas_changes: "It compares every module read in both sessions; use ediabas_read_faults for one module in full.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
 /** Tools whose results end with the car-session line. */
-const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status"]);
+const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch"]);
+
+/**
+ * The snapshot of a read: its first session (the one asked for) merged with the others of `starts`
+ * (`sameRead`); a session file that cannot be read is left out. Null when the first cannot be read.
+ */
+function loadRead(store: SnapshotStore, starts: string[]): MergedSnapshot | null {
+  const first = store.load(starts[0]!);
+  if (!first) return null;
+  return mergeSessions([first, ...starts.slice(1).flatMap((st) => store.load(st) ?? [])]);
+}
 
 function invalidArguments(message: string): BridgeError {
   return new BridgeError("invalid_arguments", message);
@@ -147,6 +187,9 @@ export function buildServer(parts: ServerParts): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
   const { client, policy } = parts;
   const voltageSources = parts.voltageSources ?? [];
+  const expectedSilent = parts.expectedSilent ?? [];
+  const odometerOffsets = parts.odometerOffsets ?? {};
+  const warnBelowVolts = parts.battery?.warnBelowVolts;
   const car = new CarSession(parts.now);
   const mac = { version: SERVER_VERSION, startedAt: new Date((parts.now ?? Date.now)()) };
   const onOk = (ecu: string) => {
@@ -154,12 +197,17 @@ export function buildServer(parts: ServerParts): McpServer {
     // An interface read (TMODE/UTILITY) does not open or extend a session.
     if (car.isCarEcu(ecu)) parts.keepAwake?.touch();
   };
+  // Called after onOk, so the first read of a session finds the session open.
+  const onResult = (req: JobRequest, r: JobResult) => {
+    const start = car.startedAt();
+    if (parts.snapshots && start !== null && car.isCarEcu(req.ecu)) parts.snapshots.record(start, req, r);
+  };
   const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
   const watch = new ApprovalWatch();
 
   const noticeOf = (h: Health): string | null => {
     const a = h.approvals;
-    return watch.observe(a && "entries" in a && a.entries !== undefined && a.hash !== undefined ? { hash: a.hash, entries: a.entries } : undefined);
+    return watch.observe(a && "entries" in a && a.entries !== undefined && a.hash !== undefined ? { hash: a.hash, entries: a.entries } : undefined, new Date((parts.now ?? Date.now)()));
   };
 
   /**
@@ -171,7 +219,10 @@ export function buildServer(parts: ServerParts): McpServer {
     const h = await client.health();
     // Compared whole, not by version: two files with the same version can still differ.
     const macSha = policy.sha256;
-    if (h.policySha256 && macSha && h.policySha256.toLowerCase() !== macSha) throw policyMismatch(h.policySha256.toLowerCase(), macSha);
+    if (h.policySha256 && macSha && h.policySha256.toLowerCase() !== macSha) {
+      const side = olderSide({ macVersion: SERVER_VERSION, agentVersion: h.version, macPolicyVersion: policy.version, agentPolicyVersion: h.policyVersion ?? null });
+      throw policyMismatch(h.policySha256.toLowerCase(), macSha, side);
+    }
     return { notice: noticeOf(h) };
   }
 
@@ -194,7 +245,7 @@ export function buildServer(parts: ServerParts): McpServer {
     };
     try {
       const out = await body(ctx);
-      if (CAR_TOOLS.has(tool)) footer = car.line();
+      if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       if (typeof out === "string") {
         result = { content: [{ type: "text", text: fit(out) }] };
       } else {
@@ -210,7 +261,7 @@ export function buildServer(parts: ServerParts): McpServer {
       outcome = err.code;
       rule = err.rule;
       if (err.code === "internal_error") parts.log(parts.redact(`${tool}: ${err.message}`));
-      if (CAR_TOOLS.has(tool)) footer = car.line();
+      if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       result = { isError: true, content: [{ type: "text", text: fit(errorText(err.code, err.message), true) }] };
     }
     try {
@@ -241,7 +292,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run("vm_health", async (ctx) => {
         const h = await client.health();
         ctx.notice = noticeOf(h);
-        return formatHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, policy.revision);
+        return formatHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, policy.revision, parts.pinNotes);
       }),
   );
 
@@ -388,7 +439,7 @@ export function buildServer(parts: ServerParts): McpServer {
               const d = await client.describeFileJob({ ecu: a.ecu, job: a.job });
               return formatDescribeFileJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
             }
-            const d = await client.describeFileJobs({ ecu: a.ecu, filter: a.filter });
+            const d = await client.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true });
             const text = formatDescribeFileList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
             if (a.namesOnly !== true) return text;
             const [head, ...rest] = text.split("\n");
@@ -419,6 +470,152 @@ export function buildServer(parts: ServerParts): McpServer {
   );
 
   server.registerTool(
+    "ediabas_fault_text",
+    {
+      title: "Fault and info texts from the SGBD files",
+      description:
+        "Looks up the texts of fault codes (FORTTEXTE) in the SGBD files, for several modules in one call. " +
+        "The agent reads the .prg files: no cable, no car and nothing sent; works at the desk while a BMW tool is open. " +
+        "Codes are hex, as the fault tables print them (944E or 0x944E, any case). `info: true` looks up info memory codes (IORTTEXTE) instead. " +
+        "A code with no text says so; a group file or unknown name tries up to 3 .prg files whose name contains it, labelled as candidates. Read-only.",
+      inputSchema: {
+        lookups: z
+          .array(
+            z.object({
+              ecu: Name.describe("SGBD name, e.g. from ediabas_list_ecus."),
+              codes: z.array(z.string().max(12)).min(1).max(50).describe("Fault codes in hex, e.g. 944E or 0x944E."),
+              info: z.boolean().optional().describe("Look up info memory codes (IORTTEXTE) instead of fault codes."),
+            }),
+          )
+          .min(1)
+          .max(20),
+      },
+      annotations: { title: "Fault and info texts from the SGBD files", ...READ_ONLY },
+    },
+    async (a) =>
+      run("ediabas_fault_text", async (ctx) => {
+        for (const l of a.lookups) policy.checkShape(l.ecu);
+        ctx.notice = (await preflight()).notice;
+        return lookupFaultTexts({ client, policy }, a.lookups);
+      },
+      { ecu: a.lookups.map((l) => l.ecu).join(","), job: "(fault text)" }),
+  );
+
+  server.registerTool(
+    "ediabas_find_jobs",
+    {
+      title: "Find jobs by keyword in SGBD files",
+      description:
+        "Searches the job names, descriptions, arguments and results of several SGBD files for keywords, ranked by how many of your terms a job matches. " +
+        "The agent reads the .prg files: no cable, no car and nothing sent. " +
+        "Terms are matched as case-insensitive substrings in the SGBD's own words, mostly German (e.g. SCHLUESSEL, FBD, FUNK, ANTENNE, OEL, NIVEAU, DEJUST, PUMPE): give several. " +
+        "Each job shows whether the policy allows it; `allowedOnly` hides refused jobs. Read-only.",
+      inputSchema: {
+        ecus: z.array(Name).min(1).max(10).describe("SGBD names, e.g. from ediabas_list_ecus."),
+        terms: z.array(z.string().min(2).max(40)).min(1).max(8).describe("Keywords, ideally German, e.g. SCHLUESSEL, FBD."),
+        allowedOnly: z.boolean().optional().describe("Hide jobs the policy refuses (jobs needing review stay, marked)."),
+      },
+      annotations: { title: "Find jobs by keyword in SGBD files", ...READ_ONLY },
+    },
+    async (a) =>
+      run("ediabas_find_jobs", async (ctx) => {
+        for (const e of a.ecus) policy.checkShape(e);
+        ctx.notice = (await preflight()).notice;
+        return findJobs({ client, policy }, a.ecus, a.terms, a.allowedOnly ?? false);
+      },
+      { ecu: a.ecus.join(","), job: "(find jobs)" }),
+  );
+
+  server.registerTool(
+    "ediabas_changes",
+    {
+      title: "What changed since the previous car session",
+      description:
+        "Compares a car session's stored reads with the previous session's: faults and info memory new / gone / still per ECU (frequency changes), KGM wake-up rows new by module, " +
+        "sleep cycles new, SOC and IBS voltage, and mileage. The previous session is the newest that started at least 6 h earlier (a read split by a pause is one read). " +
+        "Reads the Mac's own session files: no cable, no car and nothing sent. `session` picks another session (its start as the error lists it, e.g. 2026-12-01T09:05:07Z). Read-only.",
+      inputSchema: {
+        session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the newest session)."),
+      },
+      annotations: { title: "What changed since the previous car session", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_changes",
+        async () => {
+          policy.require();
+          const store = parts.snapshots;
+          if (!store) return "This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is nothing to compare.";
+          const pair = pickPair(store.sessions(), a.session);
+          if ("error" in pair) return pair.error;
+          const cur = loadRead(store, pair.curRead);
+          const prev = loadRead(store, pair.prevRead);
+          if (!cur || !prev) return `The session file of ${!cur ? pair.cur : pair.prev} could not be read or holds no reads; nothing to compare.`;
+          return diffSessions(cur, prev, odometerOffsets);
+        },
+        { job: "(changes)" },
+      ),
+  );
+
+  server.registerTool(
+    "ediabas_session_report",
+    {
+      title: "A car session as a markdown report",
+      description:
+        "Renders a stored car session as markdown: faults per ECU with their details, info memory, every other read in its usual view, and what changed since the previous session. " +
+        "Reads the Mac's own session files: no cable, no car and nothing sent. `session` picks a session (its start as ediabas_changes lists it; default the newest). " +
+        "With `save: true` the report is also written to the captures folder as bridge-session-YYYY-MM-DD-HHmm.md (never overwriting an existing file) and the result starts with its path. Read-only.",
+      inputSchema: {
+        session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the newest session)."),
+        save: z.boolean().optional().describe("Also save the report to the captures folder."),
+      },
+      annotations: { title: "A car session as a markdown report", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_session_report",
+        async () => {
+          policy.require();
+          if (a.save && parts.capturesDir === undefined) throw invalidArguments("This server has no captures folder (EDIABAS_DATA_DIR is not set), so the report cannot be saved. Ask again without save.");
+          const store = parts.snapshots;
+          if (!store) return "This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is nothing to report.";
+          const sessions = store.sessions();
+          const pair = pickPair(sessions, a.session);
+          // pickPair also errors for a real session with nothing to compare; its text is the changes section then.
+          const known = "cur" in pair ? pair.cur : sessions.find((s) => s.start === (a.session ?? sessions[0]?.start)?.trim())?.start;
+          if (known === undefined) return "error" in pair ? pair.error : "No car session is stored on this Mac yet.";
+          const start = known;
+          // The sessions of the same read (less than 6 h before it) are part of the report.
+          const cur = loadRead(store, "cur" in pair ? pair.curRead : sameRead(sessions, start));
+          if (!cur) return `The session file of ${start} could not be read or holds no reads.`;
+          let diff: string;
+          let prevStart: string | undefined;
+          if ("error" in pair) diff = pair.error;
+          else {
+            const prev = loadRead(store, pair.prevRead);
+            diff = prev ? diffSessions(cur, prev, odometerOffsets) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
+            if (prev) prevStart = pair.prev;
+          }
+          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart);
+          // First: a report over the text budget is cut at its tail, and the path must survive.
+          if (!a.save) return text;
+          const dir = parts.capturesDir!;
+          let path: string;
+          try {
+            path = saveReport(dir, new Date(start), text);
+          } catch (e) {
+            throw configError(
+              `The report could not be saved in the captures folder ${dir} (capturesDir in config.local.json): ${cleanText((e as Error).message, 300)}. ` +
+                "Fix capturesDir or the folder's permissions on the Mac, or ask again without save.",
+            );
+          }
+          return `Saved to ${path}.\n\n${text}`;
+        },
+        { job: "(session report)" },
+      ),
+  );
+
+  server.registerTool(
     "ediabas_vehicle_status",
     {
       title: "Vehicle status",
@@ -445,7 +642,7 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           // TMODE and UTILITY read the cable; only a voltage source starts the car session.
-          return formatVehicle(await runBatch({ client, policy, onOk, beforeSend }, items), voltageSources);
+          return formatVehicle(await runBatch({ client, policy, onOk, onResult, beforeSend, expectedSilent }, items), voltageSources, expectedSilent, warnBelowVolts);
         },
         { ecu: items.map((i) => i.ecu).join(","), job: items.map((i) => i.job).join(",") },
       );
@@ -478,9 +675,78 @@ export function buildServer(parts: ServerParts): McpServer {
           const req = { ecu: a.ecu, job: a.job, args: a.args, results: a.results };
           policy.check(req);
           ctx.notice = (await preflight()).notice;
-          const r = await client.runJob({ ...req, timeoutSeconds: a.timeoutSeconds });
+          let r;
+          try {
+            r = await client.runJob({ ...req, timeoutSeconds: a.timeoutSeconds });
+          } catch (e) {
+            // A listed module that does not answer is an expected result, not a failed call.
+            const err = toBridgeError(e);
+            const quiet = silentText(a.ecu, { code: err.code, message: err.message, details: err.details }, expectedSilent);
+            if (quiet) return quiet;
+            throw e;
+          }
           onOk(a.ecu);
-          return historyView(history, a.ecu, a.results, r, a.raw).text;
+          onResult(req, r);
+          const warning = lowVoltageWarning([r], warnBelowVolts);
+          const text = historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets).text;
+          return warning ? `${warning}\n\n${text}` : text;
+        },
+        { ecu: a.ecu, job: a.job },
+      ),
+  );
+
+  server.registerTool(
+    "ediabas_watch",
+    {
+      title: "Watch one EDIABAS status job",
+      description:
+        "Run one allowed read job again and again, every `intervalSeconds` (1-10, default 2) for `durationSeconds` (1-45, default 30), for watching a status while the user presses a key or a button at the car. " +
+        "Prints the first read whole, then only the fields that changed, each stamped +mm:ss, and `Ran N times in S s.`. " +
+        `At most ${WATCH_MAX_SECONDS} s and ${WATCH_MAX_RUNS} runs, one at a time; every run counts toward the ignition-on time. ` +
+        "The first error or a job status other than OKAY stops it (`Stopped at +mm:ss: [code] …` or `… job status X`); never run it again after a refusal or a telegram-check latch. " +
+        "Stored-history jobs (KGM_60 history blocks, PM_INFO_1/2: they change only between car sessions) and TMODE/UTILITY are refused. Read-only.",
+      inputSchema: {
+        ecu: Name.describe("SGBD name of a module in the car."),
+        job: Name.describe("Job name, from ediabas_describe."),
+        args: z.string().max(1000).optional().describe("Job arguments, semicolon-separated."),
+        results: z.string().max(1000).optional().describe("Result names to return, semicolon-separated."),
+        intervalSeconds: z.number().int().min(1).max(10).optional().describe("Seconds from one run's start to the next, 1-10 (default 2)."),
+        durationSeconds: z.number().int().min(1).max(WATCH_MAX_SECONDS).optional().describe(`How long to watch, 1-${WATCH_MAX_SECONDS} s (default 30).`),
+      },
+      annotations: { title: "Watch one EDIABAS status job", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_watch",
+        async (ctx) => {
+          const req = { ecu: a.ecu, job: a.job, args: a.args, results: a.results };
+          policy.check(req);
+          if (isHistoryJobName(a.job)) {
+            throw invalidArguments(`${a.ecu} ${a.job} is a stored-history job: it changes only between car sessions, so it is not watched. Read it once with ediabas_job. Nothing was sent.`);
+          }
+          if (!car.isCarEcu(a.ecu)) throw invalidArguments(`${a.ecu} reads the diagnostic interface (the cable), not a module in the car, so it is not watched. Nothing was sent.`);
+          ctx.notice = (await preflight()).notice;
+          const reads: JobResult[] = [];
+          const w = await watchJob(
+            {
+              runOnce: async () => {
+                const r = await client.runJob({ ...req, timeoutSeconds: WATCH_RUN_TIMEOUT_SECONDS });
+                onOk(a.ecu);
+                reads.push(r);
+                return r;
+              },
+              sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+              now: parts.now ?? Date.now,
+              format: (r) => formatJobResult(r, { offsets: odometerOffsets }),
+            },
+            { intervalSeconds: a.intervalSeconds ?? 2, durationSeconds: a.durationSeconds ?? 30 },
+          );
+          // One snapshot per watch: the last read stands for the session.
+          const last = reads.at(-1);
+          if (last) onResult(req, last);
+          const warning = lowVoltageWarning(reads, warnBelowVolts);
+          const text = w.lines.join("\n");
+          return warning ? `${warning}\n\n${text}` : text;
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -519,7 +785,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client, policy, onOk, beforeSend, history }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          return (await runJobBatch({ client, policy, onOk, onResult, beforeSend, history, expectedSilent, odometerOffsets, warnBelowVolts }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -548,7 +814,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
-          return readFaults({ client, policy, onOk, beforeSend }, a.ecus, includeInfo, a.details === true);
+          return readFaults({ client, policy, onOk, onResult, beforeSend, expectedSilent, odometerOffsets }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
       );
@@ -601,5 +867,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log) });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
 }

@@ -15,6 +15,7 @@ import {
   formatVehicle,
   isKmName,
   itemErrorText,
+  silentText,
   jobStatusText,
   storageState,
   vehicleBatch,
@@ -564,5 +565,58 @@ describe("whole-car jobs", () => {
       expect(u).not.toContain("JOB_STATUS=OKAY");
       expect(u).not.toContain("_TEL_ANTWORT");
     });
+  });
+});
+
+describe("silentText", () => {
+  const silent = [{ ecu: "PGS_65_2", reason: "fuse F36 pulled" }];
+  const err = (code: number, text: string) => ({ code: "ediabas_error", message: "x", details: { errorCode: code, errorText: text } });
+  const line = "not answering, as expected: fuse F36 pulled (expectedSilent in config.local.json)";
+
+  it("PGS_65_2 IFH-0009 prints as expected-silent", () => {
+    expect(silentText("pgs_65_2", err(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT"), silent)).toBe(line);
+    const report = formatFaultReport([{ ecu: "PGS_65_2", faults: { ok: false, result: null, error: err(19, "IFH-0009: X") } }], false, silent);
+    expect(report).toContain(`PGS_65_2\n  Fault memory: ${line}`);
+    expect(report).not.toContain("ignition is on");
+  });
+
+  it("PGS_65_2 IFH-0006 still prints the cable hint", () => {
+    expect(silentText("PGS_65_2", err(16, "IFH-0006: X"), silent)).toBeNull();
+    const report = formatFaultReport([{ ecu: "PGS_65_2", faults: { ok: false, result: null, error: err(16, "IFH-0006: X") } }], false, silent);
+    expect(report).toContain("cable may not be attached");
+  });
+
+  it("an unlisted ECU's IFH-0009 is unchanged", () => {
+    expect(silentText("KGM_60", err(19, "IFH-0009: X"), silent)).toBeNull();
+    const bad = { ecu: "KGM_60", faults: { ok: false as const, result: null, error: err(19, "IFH-0009: X") } };
+    expect(formatFaultReport([bad], false, silent)).toBe(formatFaultReport([bad], false));
+  });
+});
+
+describe("module odometer offsets", () => {
+  const report = (variant: string | undefined, offsets: Record<string, { km: number }>): string =>
+    formatFaultReport(
+      [
+        {
+          ecu: "D_MOTOR",
+          faults: {
+            ok: true,
+            result: { ecu: "D_MOTOR", job: "FS_LESEN", jobStatus: "OKAY", sets: [{ F_ORT_NR: 0x29dd, F_ORT_TEXT: "Fault", F_UW_KM: 204627, JOB_STATUS: "OKAY" }], durationMs: 5, ...(variant ? { variant } : {}) },
+            error: null,
+          },
+        },
+      ],
+      false,
+      [],
+      { offsets },
+    );
+
+  it("prints the dash scale first, then the module's, under the variant's offset", () => {
+    expect(report("N62_TUE", { N62_TUE: { km: 7718 } })).toContain("logged at (module odometer, 8 km steps): dash 122,353 mi (196,909 km); module 127,149 mi (offset 7,718 km from config.local.json)");
+  });
+
+  it("falls back to the requested ECU's offset, and prints as before with none", () => {
+    expect(report("N62_TUE", { D_MOTOR: { km: 7718 } })).toContain("dash 122,353 mi (196,909 km); module");
+    expect(report("N62_TUE", {})).toContain("logged at (module odometer, 8 km steps): 127,149 mi (204,627 km)");
   });
 });

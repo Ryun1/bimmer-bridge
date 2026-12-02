@@ -577,7 +577,7 @@ With `job` — one job. The job name passes shape rules only; describing a denie
 `descriptionHash` is the hash a pinned approval holds (see "Approvals"); `null` when the
 description is empty or could not be read.
 
-### `GET /ediabas/describe-file?ecu=<name>[&job=<name>|&table=<name>][&filter=<substr>][&code=true]`
+### `GET /ediabas/describe-file?ecu=<name>[&job=<name>|&table=<name>][&filter=<substr>][&code=true][&detail=true]`
 Describe from the file (agent 0.8.0). The agent reads the SGBD file (`<ecu>.prg` in the Ecu
 folder) itself and answers as `/ediabas/describe` would, without EDIABAS: nothing is loaded,
 nothing is sent, and neither the cable nor the car is needed. So it has no conflict check (a
@@ -606,6 +606,10 @@ telegram is refused by the gate as `no_concept` and latches the agent (desk, 202
   `code`, the base64 of its decoded code bytes (the list: only the jobs in the answer; else
   `null`). A full list with code can be a few MB (`N62_TUE`: about 1.3 MB of code). `code` with
   `table` is `bad_request`.
+- `detail=true` (agent 0.12.0; an older agent answers `bad_request` for the unknown
+  parameter) (default false; the job list only): each listed job also carries `arguments` and
+  `results`, as `?job=` gives them (`[ { name, type, comment } ]`); without `detail` both are
+  left out of the JSON. `detail` with `job` or `table` is `bad_request`.
 - With `table`: that table, the rows where any cell contains `filter` (case-insensitive), at most
   500. `rowCount` counts the table's rows, `matched` those that matched, `truncated` says
   whether more matched than were returned.

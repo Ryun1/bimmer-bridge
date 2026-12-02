@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -10,9 +10,10 @@ import { createAppServer } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
 import { wrongService } from "../src/errors.js";
 import { PolicyGuard } from "../src/policy.js";
+import { SnapshotStore } from "../src/snapshotStore.js";
 import type { ExecFileFn } from "../src/vmAddress.js";
 import { AGENT_TOKEN, LOOPBACK_BRIDGE, healthBody, startFakeAgent, type FakeAgent } from "./fixtures.js";
-import { agentErr, jobResult, jobsResponder, phase2Health, stubHandler, type Responder } from "./stubAgent.js";
+import { agentErr, jobResult, jobsResponder, phase2Health, stubHandler, type Reply, type Responder } from "./stubAgent.js";
 
 let dir: string;
 let agent: FakeAgent;
@@ -34,6 +35,8 @@ interface Setup {
   now?: () => number;
   voltageSources?: { ecu: string; job: string }[];
   keepAwake?: KeepAwake;
+  expectedSilent?: { ecu: string; reason: string }[];
+  battery?: { warnBelowVolts?: number; ignitionOnAmps?: number };
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -42,7 +45,7 @@ async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
   const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [] };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {} };
   const logs: string[] = [];
   const execFile = vi.fn<ExecFileFn>(async (file) => {
     if (file === "/usr/bin/security") return AGENT_TOKEN + "\n";
@@ -91,12 +94,17 @@ describe("tool list", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        "ediabas_changes",
         "ediabas_describe",
+        "ediabas_fault_text",
+        "ediabas_find_jobs",
         "ediabas_job",
+        "ediabas_session_report",
         "ediabas_jobs",
         "ediabas_list_ecus",
         "ediabas_read_faults",
         "ediabas_vehicle_status",
+        "ediabas_watch",
         "vm_health",
         "vm_list_windows",
         "vm_logs_list",
@@ -167,7 +175,7 @@ describe("vm_health", () => {
     const r = await call("vm_health");
     expect(r.text.split("\n")[0]).toBe(`Mac server ${pkg.version}, started 2026-11-22 09:05:07`);
     // The stub agent reports 0.1.0.
-    expect(r.text).toContain("The Mac server and the agent are different versions; restart Claude or update the agent.");
+    expect(r.text).toContain(`the Mac server (${pkg.version}) and the agent (0.1.0) are different versions. The agent in the VM is the older side.`);
   });
 
   it("warns when the agent's policy version differs", async () => {
@@ -405,6 +413,32 @@ describe("ediabas_describe", () => {
     expect(r.text).toMatch(/^NVE_65 FS_LOESCHEN: not allowed \(Mac policy rule deny.substring:LOESCH\)/);
     expect(r.text).toContain("Arguments: none");
     expect(r.text).toContain("F_ORT_NR (long) — Index des Fehlerorts");
+  });
+
+  it("ediabas_fault_text refuses a denied ECU before sending anything", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_fault_text", { lookups: [{ ecu: "KGM_60", codes: ["944E"] }, { ecu: "bad name!", codes: ["944E"] }] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_not_allowed\]/);
+    expect(toolRequests()).toHaveLength(0);
+  });
+
+  it("ediabas_find_jobs refuses a denied ECU before sending", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_find_jobs", { ecus: ["KGM_60", "bad name!"], terms: ["FBD"] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_not_allowed\]/);
+    expect(toolRequests()).toHaveLength(0);
+  });
+
+  it("ediabas_find_jobs does not ask for job code; ediabas_describe does", async () => {
+    const { call } = await connect();
+    await call("ediabas_find_jobs", { ecus: ["N62_TUE"], terms: ["FBD"] });
+    const find = toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file"));
+    expect(find.length).toBeGreaterThan(0);
+    for (const q of find) expect(q.path).not.toContain("code=");
+    await call("ediabas_describe", { ecu: "N62_TUE" });
+    expect(toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file")).at(-1)!.path).toContain("code=true");
   });
 
   it("refuses a malformed name without a request", async () => {
@@ -736,7 +770,7 @@ describe("approval changes", () => {
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.text.startsWith("[approvals changed] reviewedJobs in the VM changed")).toBe(true);
     expect(r.text).toContain("NVE_65:STATUS_00000@b8ae0dd9d242");
-    expect(r.text).toContain(`... and ${3000 - NOTICE_ENTRIES_MAX} more.`);
+    expect(r.text).toContain(`... and ${3000 - NOTICE_ENTRIES_MAX} more;`);
     expect(r.text).not.toContain("NVE_65:STATUS_02999@b8ae0dd9d242");
     expect(r.text).toContain("NVE_65 IDENT: job status OKAY");
     expect(r.text).not.toContain("… cut at");
@@ -748,7 +782,7 @@ describe("approval changes", () => {
     });
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/^\[cable_in_use\] [^\n]+\n\n\[approvals changed\] reviewedJobs in the VM changed since this server started: now D_MOTOR:IDENT@7b69322a754f\. Only the owner should change it\.\n\nCar session: /);
+    expect(r.text).toMatch(/^\[cable_in_use\] [^\n]+\n\n\[approvals changed\] reviewedJobs in the VM changed since [^:]+:[^:]+:[^:]+: added D_MOTOR:IDENT@7b69322a754f; removed NVE_65:STATUS_X@b8ae0dd9d242; now 1 pinned\. Only the owner should change it\.\n\nCar session: /);
   });
 
   it("on a success result the notice stays first", async () => {
@@ -783,7 +817,7 @@ describe("approval changes", () => {
     const { call, auditLines } = await connect();
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/^\[policy_mismatch\] The agent's job policy \(sha256 000000000000\) differs from this Mac's \([0-9a-f]{12}\)\. Update the agent or the Mac server so both carry the same policy\/policy\.json\./);
+    expect(r.text).toMatch(/^\[policy_mismatch\] The agent's job policy \(sha256 000000000000\) differs from this Mac's \([0-9a-f]{12}\)\. They must carry the same policy\/policy\.json\. The agent in the VM is the older side\. /);
     for (const [tool, args] of [
       ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
       ["ediabas_read_faults", { ecus: ["NVE_65"] }],
@@ -795,6 +829,16 @@ describe("approval changes", () => {
     }
     expect(agent.requests.filter((q) => q.path.startsWith("/ediabas/"))).toEqual([]);
     expect((await auditLines())[0]).toMatch(/\tediabas_job\tpolicy_mismatch\t/);
+  });
+
+  it("names the Mac server as the older side when the agent's policy version is newer", async () => {
+    override("GET /health", () => ({ status: 200, body: phase2Health({ policySha256: "0".repeat(64), policyVersion: 99 }) }));
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.text).toMatch(/^\[policy_mismatch\]/);
+    expect(r.text).toContain("The Mac server is the older side. Quit Claude completely (Cmd+Q)");
+    expect(r.text).toContain("dev/update-mac.sh");
+    expect(r.text).not.toContain("Update line");
   });
 
   it("runs the job when the agent reports no policy hash, or the same one", async () => {
@@ -874,6 +918,8 @@ describe("ediabas_job", () => {
       ["ediabas_vehicle_status", {}],
       ["ediabas_job", { ecu: "NVE_65", job: "IDENT" }],
       ["ediabas_read_faults", { ecus: ["NVE_65"] }],
+      ["ediabas_changes", {}],
+      ["ediabas_session_report", {}],
     ] as const) {
       const r = await call(tool, args);
       expect(r.isError, tool).toBe(true);
@@ -1196,6 +1242,203 @@ describe("the previous-read store", () => {
     expect(r.isError).toBeFalsy();
     expect(r.text).toContain("1 of 1 ran.");
     expect(logs.some((l) => l.includes("/dev/null/x/last-reads.json"))).toBe(true);
+  });
+});
+
+describe("the snapshot store", () => {
+  const sessionsDir = () => join(dir, "data", "sessions");
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+  const bodies = () => toolRequests().map((r) => JSON.parse(r.body).items as Record<string, unknown>[]);
+  const snapshot = async () => {
+    const files = await readdir(sessionsDir());
+    expect(files).toHaveLength(1);
+    return JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { args: string }> };
+  };
+
+  it("read_faults with details records FS_LESEN and each FS_LESEN_DETAIL", async () => {
+    override("POST /ediabas/jobs", jobsResponder({ faults: { N62_TUE: [0x2ded, 0x2ef4] } }));
+    const { call } = await connect({ now: () => 1_000, env: withDir() });
+    const r = await call("ediabas_read_faults", { ecus: ["N62_TUE"], details: true });
+    expect(r.isError).toBeFalsy();
+    expect(bodies()).toHaveLength(2);
+    // The first read of the session is recorded too.
+    expect(Object.keys((await snapshot()).reads).sort()).toEqual(["N62_TUE:FS_LESEN", "N62_TUE:FS_LESEN_DETAIL:11757", "N62_TUE:FS_LESEN_DETAIL:12020"]);
+  });
+
+  it("ediabas_job records a read, but not a trimmed one or an interface one", async () => {
+    const { call } = await connect({ now: () => 1_000, env: withDir() });
+    await call("ediabas_job", { ecu: "TMODE", job: "LESE_INTERFACE_TYP" });
+    await call("ediabas_job", { ecu: "UTILITY", job: "STATUS_UBATT" });
+    await expect(readdir(sessionsDir())).rejects.toThrow();
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT", results: "X" });
+    await expect(readdir(sessionsDir())).rejects.toThrow();
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(Object.keys((await snapshot()).reads)).toEqual(["NVE_65:IDENT"]);
+  });
+
+  it("an EDIABAS_AGENT_URL server without EDIABAS_DATA_DIR records nothing", async () => {
+    const { call } = await connect({ now: () => 1_000 });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    await expect(readdir(sessionsDir())).rejects.toThrow();
+    await expect(readdir(join(dir, "Library", "Application Support", "ediabas-bridge", "sessions"))).rejects.toThrow();
+  });
+});
+
+describe("ediabas_changes", () => {
+  const sessionsDir = () => join(dir, "data", "sessions");
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+  const writeSession = async (file: string, faults: number[], ecu = "N62_TUE") => {
+    await mkdir(sessionsDir(), { recursive: true });
+    const at = `${file.slice(0, 13)}:${file.slice(14, 16)}:${file.slice(17, 19)}Z`;
+    const sets = faults.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}` }));
+    await writeFile(join(sessionsDir(), `${file}.json`), JSON.stringify({ reads: { [`${ecu}:FS_LESEN`]: { ecu, job: "FS_LESEN", args: "", at, variant: null, sets } } }));
+  };
+
+  it("compares the stored sessions without sending anything", async () => {
+    await writeSession("2026-11-29T10-00-00Z", [1, 2]);
+    await writeSession("2026-12-02T08-50-00Z", [2]);
+    await writeSession("2026-12-02T09-00-00Z", [2, 3]);
+    const { call, auditLines } = await connect({ env: withDir() });
+    const r = await call("ediabas_changes");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^Comparing the read of 2026-12-02 \d\d:50:00 \(2 car sessions merged\) with 2026-11-29 \d\d:00:00\./);
+    expect(r.text).toContain("    new: 0x0003 Fault 3");
+    expect(r.text).toContain("    gone: 0x0001 Fault 1");
+    expect(r.text).toContain("    still: 0x0002 Fault 2");
+    // Not a car tool: no car-session line.
+    expect(r.text).not.toContain("Car session:");
+    expect(agent.requests).toHaveLength(0);
+    expect((await auditLines())[0]).toMatch(/\tediabas_changes\tok\t\d+\tjob=\(changes\)$/);
+
+    const chosen = await call("ediabas_changes", { session: "2026-12-02T08:50:00Z" });
+    expect(chosen.text).toMatch(/^Comparing the car session of 2026-12-02 \d\d:50:00 with 2026-11-29 \d\d:00:00\./);
+  });
+
+  it("a read split by a pause: both halves are compared, on each side; never with each other", async () => {
+    // The previous read: FS_LESEN of N62_TUE, then KGM_60 20 min later after a pause.
+    await writeSession("2026-11-29T09-40-00Z", [1]);
+    await writeSession("2026-11-29T10-00-00Z", [7], "KGM_60");
+    // This read: N62_TUE only in the earlier half, KGM_60 only in the later one.
+    await writeSession("2026-12-02T08-50-00Z", [1, 2]);
+    await writeSession("2026-12-02T09-00-00Z", [7, 8], "KGM_60");
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_changes");
+    expect(r.text).toMatch(/^Comparing the read of 2026-12-02 \d\d:50:00 \(2 car sessions merged\) with the read of 2026-11-29 \d\d:40:00 \(2 car sessions merged\)\./);
+    expect(r.text).toMatch(/ {2}KGM_60 FS_LESEN \(2026-11-29 \d\d:00:00 → 2026-12-02 \d\d:00:00\):\n {4}new: 0x0008 Fault 8\n {4}still: 0x0007 Fault 7/);
+    expect(r.text).toMatch(/ {2}N62_TUE FS_LESEN \(2026-11-29 \d\d:40:00 → 2026-12-02 \d\d:50:00\):\n {4}new: 0x0002 Fault 2\n {4}still: 0x0001 Fault 1/);
+    expect(r.text).not.toMatch(/FS_LESEN not read in/);
+  });
+
+  it("fewer than two usable sessions: says so", async () => {
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_changes");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^Only one car session is stored/);
+  });
+
+  it("a server that stores no sessions says so", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_changes");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^This server stores no car sessions/);
+    expect(agent.requests).toHaveLength(0);
+  });
+});
+
+describe("ediabas_session_report", () => {
+  const sessionsDir = () => join(dir, "data", "sessions");
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+  const writeSession = async (file: string, faults: number[], ecu = "N62_TUE") => {
+    await mkdir(sessionsDir(), { recursive: true });
+    const at = `${file.slice(0, 13)}:${file.slice(14, 16)}:${file.slice(17, 19)}Z`;
+    const sets = faults.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}` }));
+    await writeFile(join(sessionsDir(), `${file}.json`), JSON.stringify({ reads: { [`${ecu}:FS_LESEN`]: { ecu, job: "FS_LESEN", args: "", at, variant: null, sets } } }));
+  };
+
+  it("returns the markdown without saving; sends nothing", async () => {
+    await writeSession("2026-11-29T10-00-00Z", [1]);
+    await writeSession("2026-12-02T09-00-00Z", [1, 2]);
+    const { call, auditLines } = await connect({ env: withDir() });
+    const r = await call("ediabas_session_report");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^# Bridge session 2026-12-02 \d\d:00:00\n/);
+    expect(r.text).toContain("Fault 2");
+    expect(r.text).toMatch(/## Changes since 2026-11-29 \d\d:00:00\n/);
+    expect(r.text).not.toContain("Saved to");
+    await expect(readdir(join(dir, "data", "captures"))).rejects.toThrow();
+    expect(agent.requests).toHaveLength(0);
+    expect((await auditLines())[0]).toMatch(/\tediabas_session_report\tok\t\d+\tjob=\(session report\)$/);
+  });
+
+  it("save writes to the captures folder, twice without overwriting", async () => {
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    const { call } = await connect({ env: withDir() });
+    const a = await call("ediabas_session_report", { save: true });
+    const b = await call("ediabas_session_report", { save: true });
+    expect(a.text).toMatch(/^Saved to .*captures\/bridge-session-2026-12-02-\d{4}\.md\.\n\n# Bridge session/);
+    expect(b.text).toMatch(/^Saved to .*bridge-session-2026-12-02-\d{4}-2\.md\./);
+    expect(await readdir(join(dir, "data", "captures"))).toHaveLength(2);
+  });
+
+  it("a report over the text budget: the path comes first and the file holds all of it", async () => {
+    await mkdir(sessionsDir(), { recursive: true });
+    const sets = Array.from({ length: 1500 }, (_, i) => ({ F_ORT_NR: i + 1, F_ORT_TEXT: `Fault number ${i + 1} with some text to make the row long` }));
+    await writeFile(join(sessionsDir(), "2026-12-02T09-00-00Z.json"), JSON.stringify({ reads: { "N62_TUE:FS_LESEN": { ecu: "N62_TUE", job: "FS_LESEN", args: "", at: "2026-12-02T09:00:00Z", variant: null, sets } } }));
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_session_report", { save: true });
+    expect(r.text).toMatch(/^Saved to .*bridge-session-2026-12-02-\d{4}\.md\.\n\n/);
+    const [file] = await readdir(join(dir, "data", "captures"));
+    const saved = await readFile(join(dir, "data", "captures", file!), "utf8");
+    expect(saved.length).toBeGreaterThan(60_000);
+    expect(saved).toContain("Fault number 1500 ");
+    expect(r.text).not.toContain("Fault number 1500 ");
+  });
+
+  it("a captures folder that cannot be written: a config_error naming the folder and the path", async () => {
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    // A file where the folder should be.
+    await writeFile(join(dir, "data", "captures"), "not a folder");
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_session_report", { save: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[config_error\] The report could not be saved in the captures folder \S*data\/captures \(capturesDir in config\.local\.json\): /);
+    expect(r.text).toContain(join(dir, "data", "captures"));
+    expect(r.text).not.toContain("internal_error");
+  });
+
+  it("no captures folder (dev server): save is refused, nothing written", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_session_report", { save: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[invalid_arguments\]/);
+    expect(agent.requests).toHaveLength(0);
+  });
+
+  it("a read split by a pause: the report shows the reads of both halves", async () => {
+    await writeSession("2026-11-29T10-00-00Z", [1]);
+    await writeSession("2026-12-02T08-50-00Z", [1, 2]);
+    await writeSession("2026-12-02T09-00-00Z", [7], "KGM_60");
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_session_report");
+    expect(r.text).toMatch(/^# Bridge session 2026-12-02 \d\d:00:00\n\nOne read with the car sessions of 2026-12-02 \d\d:50:00 \(started less than 6 h before it\)/);
+    expect(r.text).toContain("### N62_TUE");
+    expect(r.text).toContain("### KGM_60");
+    expect(r.text).toContain("Fault 2");
+    expect(r.text).toContain("Fault 7");
+    expect(r.text).toMatch(/Comparing the read of 2026-12-02 \d\d:50:00 \(2 car sessions merged\) with 2026-11-29/);
+    // With no earlier read to compare, both halves still show.
+    await rm(join(sessionsDir(), "2026-11-29T10-00-00Z.json"));
+    const alone = await call("ediabas_session_report");
+    expect(alone.text).toContain("Fault 2");
+    expect(alone.text).toContain("Fault 7");
+  });
+
+  it("no session stored, or an unknown one: says so", async () => {
+    const { call } = await connect({ env: withDir() });
+    expect((await call("ediabas_session_report")).text).toMatch(/^No car session is stored/);
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    expect((await call("ediabas_session_report", { session: "2020-01-01T00:00:00Z" })).text).toMatch(/^No car session started at 2020/);
   });
 });
 
@@ -1722,5 +1965,213 @@ describe("ediabas_read_faults details", () => {
     expect(r.text).toContain("0x2DED  Fault 11757");
     expect(r.text).toContain("0x2EF4  Fault 12020");
     expect((r.text.match(/detail: error:/g) ?? []).length).toBe(2);
+  });
+});
+
+describe("expectedSilent modules", () => {
+  const silent = [{ ecu: "PGS_65_2", reason: "fuse F36 pulled for the drain test" }];
+  const line = "not answering, as expected: fuse F36 pulled for the drain test (expectedSilent in config.local.json)";
+  const noAnswer = (code: number, text: string) => ({ ok: false, result: null, error: { code: "ediabas_error", message: "x", details: { errorCode: code, errorText: text } } });
+  const answer = (ecu: string, item: unknown) => (r: Parameters<Responder>[0]) => {
+    const items = (r.body as { items: { ecu: string; job: string }[] }).items;
+    const base = jobsResponder()(r) as { status: number; body: { items: unknown[] } };
+    return { status: 200, body: { items: base.body.items.map((x, i) => (items[i]!.ecu === ecu ? item : x)) } };
+  };
+
+  it("ediabas_read_faults prints the line for PGS_65_2 and still the table for KGM_60", async () => {
+    override("POST /ediabas/jobs", answer("PGS_65_2", noAnswer(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT")));
+    const { call } = await connect({ expectedSilent: silent });
+    const r = await call("ediabas_read_faults", { ecus: ["PGS_65_2", "KGM_60"] });
+    expect(r.text).toContain(`PGS_65_2\n  Fault memory: ${line}`);
+    expect(r.text).not.toContain("ignition is on");
+    expect(r.text).toContain("KGM_60\n  Fault memory: ");
+    expect(r.text).toContain("Synthetic fault A");
+  });
+
+  it("ediabas_job returns the line as ordinary text with the car-session footer", async () => {
+    const { call } = await connect({ expectedSilent: silent });
+    await call("ediabas_job", { ecu: "KGM_60", job: "FS_LESEN" });
+    override("POST /ediabas/job", () => agentErr(502, "ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }));
+    const r = await call("ediabas_job", { ecu: "pgs_65_2", job: "FS_LESEN" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text.startsWith(line)).toBe(true);
+    expect(r.text).toContain("Car session:");
+  });
+
+  it("ediabas_job keeps the error for another code and for an unlisted module", async () => {
+    override("POST /ediabas/job", () => agentErr(502, "ediabas_error", "x", { errorCode: 16, errorText: "IFH-0006: X" }));
+    const { call } = await connect({ expectedSilent: silent });
+    const r = await call("ediabas_job", { ecu: "PGS_65_2", job: "FS_LESEN" });
+    expect(r.isError).toBe(true);
+    override("POST /ediabas/job", () => agentErr(502, "ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: X" }));
+    const r2 = await call("ediabas_job", { ecu: "NVE_65", job: "FS_LESEN" });
+    expect(r2.isError).toBe(true);
+  });
+
+  it("ediabas_job keeps the error when the agent says the results were not read", async () => {
+    override("POST /ediabas/job", () => agentErr(502, "ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT", resultsUnread: true }));
+    const { call } = await connect({ expectedSilent: silent });
+    const r = await call("ediabas_job", { ecu: "PGS_65_2", job: "FS_LESEN" });
+    expect(r.isError).toBe(true);
+    expect(r.text).not.toContain("as expected");
+  });
+
+  it("ediabas_jobs and a voltage source print the line too", async () => {
+    override("POST /ediabas/jobs", answer("PGS_65_2", noAnswer(19, "IFH-0009: NO RESPONSE")));
+    const { call } = await connect({ expectedSilent: silent, voltageSources: [{ ecu: "PGS_65_2", job: "STATUS_X" }] });
+    const j = await call("ediabas_jobs", { jobs: [{ ecu: "PGS_65_2", job: "STATUS_X" }] });
+    expect(j.text).toContain(`PGS_65_2 STATUS_X: ${line}`);
+    const v = await call("ediabas_vehicle_status");
+    expect(v.text).toContain(`Voltage (PGS_65_2 STATUS_X): ${line}`);
+  });
+});
+
+describe("battery guard", () => {
+  const low = (r: Parameters<Responder>[0]) => {
+    const base = jobsResponder()(r) as { status: number; body: { items: unknown[] } };
+    const items = (r.body as { items: { ecu: string }[] }).items;
+    const lowItem = { ok: true, result: jobResult("NVE_65", "STATUS_BORDNETZSPANNUNG", [{ STAT_BORDNETZSPANNUNG_WERT: 11.94 }]), error: null };
+    return { status: 200, body: { items: base.body.items.map((x, i) => (items[i]!.ecu === "NVE_65" ? lowItem : x)) } };
+  };
+  const warning = "WARNING: battery 11.94 V (NVE_65 STATUS_BORDNETZSPANNUNG) is below 12.2 V";
+
+  it("ediabas_vehicle_status and ediabas_jobs start with the warning; the session line carries the Ah estimate", async () => {
+    override("POST /ediabas/jobs", low);
+    const { call } = await connect({ voltageSources: NVE_VOLTAGE, battery: { warnBelowVolts: 12.2, ignitionOnAmps: 15 } });
+    const v = await call("ediabas_vehicle_status");
+    expect(v.text.startsWith(warning)).toBe(true);
+    expect(v.text).toMatch(/Ah used at an assumed 15 A with the ignition on \(battery.ignitionOnAmps\)\.$/);
+    const j = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }] });
+    expect(j.text.startsWith(warning)).toBe(true);
+  });
+
+  it("ediabas_job starts with the warning; without battery settings there is none", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "STATUS_BORDNETZSPANNUNG", [{ STAT_BORDNETZSPANNUNG_WERT: 11.94 }]) }));
+    const a = await connect({ battery: { warnBelowVolts: 12.2 } });
+    expect((await a.call("ediabas_job", { ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" })).text.startsWith(warning)).toBe(true);
+    const b = await connect();
+    const r = await b.call("ediabas_job", { ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" });
+    expect(r.text).not.toContain("WARNING: battery");
+    expect(r.text).not.toContain("Ah used");
+  });
+});
+
+describe("ediabas_watch", () => {
+  const sessionsDir = () => join(dir, "data", "sessions");
+  const jobPosts = () => toolRequests().filter((r) => r.path === "/ediabas/job");
+  /** Each job answer moves the fake clock by a second, so a 1 s interval needs no real waiting. */
+  const ticking = (clock: { t: number }, sets: (i: number) => Reply) => {
+    let i = 0;
+    return () => {
+      clock.t += 1_000;
+      return sets(i++);
+    };
+  };
+  const ok = (sets: Record<string, unknown>[], job = "STATUS_TASTE"): Reply => ({ status: 200, body: jobResult("NVE_65", job, sets) });
+
+  it("each run extends the car session; only the last read is snapshotted", async () => {
+    const clock = { t: 0 };
+    override("POST /ediabas/job", ticking(clock, (i) => ok([{ STAT_TASTE: i < 2 ? 0 : 1, JOB_STATUS: "OKAY" }])));
+    const record = vi.spyOn(SnapshotStore.prototype, "record");
+    const spawned: string[] = [];
+    const keepAwake = new KeepAwake((cmd) => (spawned.push(cmd), { kill() {} }), () => {}, () => clock.t);
+    const { call, auditLines } = await connect({ now: () => clock.t, keepAwake, env: { EDIABAS_DATA_DIR: join(dir, "data") } });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts()).toHaveLength(3);
+    // Each run carries its own short job timeout.
+    expect(jobPosts().map((p) => (JSON.parse(p.body) as { timeoutSeconds?: number }).timeoutSeconds)).toEqual([10, 10, 10]);
+    expect(r.text).toMatch(/^NVE_65 STATUS_TASTE: job status OKAY/);
+    expect(r.text).toContain("  STAT_TASTE=0\n");
+    expect(r.text).toContain("(1 read without change)\n+00:02 STAT_TASTE 0 → 1\nRan 3 times in 3 s.\n\nCar session: 2 s since the first read from the car");
+    // Only the last read is saved, with its value.
+    expect(record).toHaveBeenCalledTimes(1);
+    const files = await readdir(sessionsDir());
+    const snap = JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { sets: unknown[] }> };
+    expect(snap.reads["NVE_65:STATUS_TASTE"]!.sets).toEqual([{ STAT_TASTE: 1, JOB_STATUS: "OKAY" }]);
+    expect(spawned.length).toBeGreaterThan(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tok\t\d+\tecu=NVE_65\tjob=STATUS_TASTE$/);
+  });
+
+  it("stops at the first error midway: what it had, the [code], and no further send", async () => {
+    const clock = { t: 0 };
+    override(
+      "POST /ediabas/job",
+      ticking(clock, (i) => (i === 1 ? agentErr(409, "cable_in_use", "INPA holds the cable.") : ok([{ STAT_TASTE: 0 }]))),
+    );
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 10 });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts()).toHaveLength(2);
+    expect(r.text).toMatch(/\nStopped at \+00:01: \[cable_in_use\] [^\n]*\nRan 2 times in 2 s\.\n\nCar session: /);
+  });
+
+  it("stops at a non-OKAY job status: the reads so far, the stop line, no further send", async () => {
+    const clock = { t: 0 };
+    const nack = (i: number): Reply => ({ status: 200, body: jobResult("NVE_65", "STATUS_TASTE", [{ STAT_TASTE: i }], { jobStatus: "ERROR_ECU_NACK" }) });
+    override("POST /ediabas/job", ticking(clock, (i) => (i === 2 ? nack(i) : ok([{ STAT_TASTE: i }]))));
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 10 });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts()).toHaveLength(3);
+    expect(r.text).toContain("+00:02 job status OKAY → ERROR_ECU_NACK\n");
+    expect(r.text).toMatch(/\nStopped at \+00:02: job status ERROR_ECU_NACK\nRan 3 times in 3 s\./);
+  });
+
+  it("a non-OKAY job status on the first read: the read and the stop line, not an error", async () => {
+    const clock = { t: 0 };
+    override("POST /ediabas/job", ticking(clock, () => ({ status: 200, body: jobResult("NVE_65", "STATUS_TASTE", [{ STAT_TASTE: 0 }], { jobStatus: "ERROR_ARGUMENT" }) })));
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 10 });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts()).toHaveLength(1);
+    expect(r.text).toMatch(/^NVE_65 STATUS_TASTE: job status ERROR_ARGUMENT/);
+    expect(r.text).toMatch(/\nStopped at \+00:00: job status ERROR_ARGUMENT\nRan 1 time in 1 s\./);
+  });
+
+  it("an error on the first run is the tool's error", async () => {
+    override("POST /ediabas/job", () => agentErr(409, "cable_in_use", "INPA holds the cable."));
+    const { call } = await connect();
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 10 });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[cable_in_use\]/);
+    expect(jobPosts()).toHaveLength(1);
+  });
+
+  it("refuses a history job and TMODE before sending", async () => {
+    const { call } = await connect();
+    for (const [ecu, job] of [
+      ["KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1"],
+      ["n62_tue", "status_systemcheck_pm_info_2"],
+      // A group name that resolves to N62_TUE does not slip through.
+      ["D_MOTOR", "STATUS_SYSTEMCHECK_PM_INFO_1"],
+      ["TMODE", "LESE_SPANNUNG_KL30"],
+      ["UTILITY", "STATUS_UBATT"],
+    ] as const) {
+      const r = await call("ediabas_watch", { ecu, job });
+      expect(r.isError, `${ecu} ${job}`).toBe(true);
+      expect(r.text).toMatch(/^\[invalid_arguments\]/);
+    }
+    expect(agent.requests.filter((r) => r.path === "/health")).toHaveLength(0);
+    expect(toolRequests()).toHaveLength(0);
+  });
+
+  it("refused by the policy: nothing sent", async () => {
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "FS_LOESCHEN" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_not_allowed\]/);
+    expect(agent.requests.filter((r) => r.path === "/health")).toHaveLength(0);
+    expect(toolRequests()).toHaveLength(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tjob_not_allowed\t/);
+  });
+
+  it("a low battery in any read: the warning once, at the top", async () => {
+    const clock = { t: 0 };
+    override("POST /ediabas/job", ticking(clock, (i) => ok([{ STAT_BORDNETZSPANNUNG_WERT: i === 1 ? 11.9 : 12.4 }], "STATUS_BORDNETZSPANNUNG")));
+    const { call } = await connect({ now: () => clock.t, battery: { warnBelowVolts: 12.2 } });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.text.startsWith("WARNING: battery 11.9 V (NVE_65 STATUS_BORDNETZSPANNUNG) is below 12.2 V")).toBe(true);
+    expect(r.text.match(/WARNING: battery/g)).toHaveLength(1);
   });
 });

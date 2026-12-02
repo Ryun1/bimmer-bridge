@@ -117,6 +117,25 @@ public static class RequestParsing
             : Bad("filter", $"filter must be at most {MaxFilterLength} printable ASCII characters.");
     }
 
+    /// <summary><c>detail</c> of <c>describe-file</c>: <c>true</c> or <c>false</c> (absent is false), and
+    /// only for the job list, so not with <paramref name="job"/> or <paramref name="table"/>.</summary>
+    public static ApiFailure? ParseDetail(string? raw, string? job, string? table, out bool detail)
+    {
+        detail = false;
+        if (ParseBool(raw, absent: false) is not { } value)
+        {
+            return Bad("detail", "detail must be true or false.");
+        }
+
+        if (value && (job is not null || table is not null))
+        {
+            return Bad("detail", "detail applies to the job list, not one job or a table.");
+        }
+
+        detail = value;
+        return null;
+    }
+
     /// <summary><c>nonce</c> for <c>GET /hello</c>: required, exactly 32 characters of <c>[0-9a-f]</c>.</summary>
     public static ApiFailure? CheckNonce(string? nonce) =>
         nonce is { Length: NonceLength } && nonce.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')

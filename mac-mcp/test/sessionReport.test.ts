@@ -1,0 +1,64 @@
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { localTime } from "../src/formatCommon.js";
+import { saveReport, sessionMarkdown } from "../src/sessionReport.js";
+import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
+
+const START = "2026-12-02T09:00:00Z";
+
+function read(ecu: string, job: string, sets: Record<string, unknown>[], args = ""): SnapshotRead {
+  return { ecu, job, args, at: START, variant: null, sets };
+}
+const snap = (reads: SnapshotRead[]): SessionSnapshot => ({ start: START, reads: Object.fromEntries(reads.map((r) => [r.args ? `${r.ecu}:${r.job}:${r.args}` : `${r.ecu}:${r.job}`, r])) });
+const fault = (code: number, text: string) => ({ F_ORT_NR: code, F_ORT_TEXT: text });
+
+describe("sessionMarkdown", () => {
+  it("sections in order, one per ECU", () => {
+    const s = snap([
+      read("N62_TUE", "FS_LESEN", [fault(0x2dee, "Injector")]),
+      read("N62_TUE", "FS_LESEN_DETAIL", [fault(0x2dee, "Injector"), { F_UW_ZEIT: 42 }], String(0x2dee)),
+      read("KGM_60", "FS_LESEN", [fault(0x9, "Wake")]),
+      read("KGM_60", "IS_LESEN", [fault(0x7, "Info seven")]),
+      read("NVE_65", "IDENT", [{ ID_BMW_NR: "1234567" }]),
+    ]);
+    const md = sessionMarkdown(s, "Comparing the car session of A with B.", {}, "2026-11-29T10:00:00Z");
+    const at = (t: string) => md.indexOf(t);
+    expect(md.startsWith(`# Bridge session ${localTime(new Date(START))}\n`)).toBe(true);
+    expect([at("## Faults"), at("### N62_TUE"), at("### KGM_60"), at("## Info memory"), at("## Readings"), at("### NVE_65 IDENT"), at("## Changes since ")].every((i) => i >= 0)).toBe(true);
+    expect(at("## Faults")).toBeLessThan(at("### N62_TUE"));
+    expect(at("### N62_TUE")).toBeLessThan(at("### KGM_60"));
+    expect(at("### KGM_60")).toBeLessThan(at("## Info memory"));
+    expect(at("## Info memory")).toBeLessThan(at("## Readings"));
+    expect(at("## Readings")).toBeLessThan(at("## Changes since "));
+    // Details sit under their fault row, inside the fence; the detail read is not a reading of its own.
+    expect(md).toMatch(/```\n[\s\S]*Injector[\s\S]*detail:[\s\S]*```/);
+    expect(md).not.toContain("FS_LESEN_DETAIL");
+    expect(md).toContain("Info seven");
+    expect(md).toContain("Comparing the car session of A with B.");
+  });
+
+  it("without a comparison the changes section says why", () => {
+    const md = sessionMarkdown(snap([read("N62_TUE", "FS_LESEN", [])]), "Only one car session is stored.");
+    expect(md).toContain("## Changes\n\nOnly one car session is stored.");
+    expect(sessionMarkdown(snap([]), null)).toContain("No comparison is available");
+  });
+});
+
+describe("saveReport", () => {
+  let dir: string;
+  beforeEach(async () => void (dir = await mkdtemp(join(tmpdir(), "report-"))));
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  it("save never overwrites (-2 suffix), and creates the folder", async () => {
+    const folder = join(dir, "a", "captures");
+    const start = new Date(2026, 11, 2, 9, 5);
+    const one = saveReport(folder, start, "one");
+    const two = saveReport(folder, start, "two");
+    const three = saveReport(folder, start, "three");
+    expect([one, two, three].map((p) => p.slice(folder.length + 1))).toEqual(["bridge-session-2026-12-02-0905.md", "bridge-session-2026-12-02-0905-2.md", "bridge-session-2026-12-02-0905-3.md"]);
+    expect(await readFile(one, "utf8")).toBe("one");
+    expect(await readdir(folder)).toHaveLength(3);
+  });
+});

@@ -19,9 +19,22 @@ describe("loadConfig", () => {
       historyPath: "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
       keychainService: "ediabas-bridge",
       keychainAccount: "agent",
+      dataDir: "/Users/test/Library/Application Support/ediabas-bridge",
+      capturesDir: "/Users/test/Library/Application Support/ediabas-bridge/captures",
+      odometerOffsets: {},
+      battery: {},
+      expectedSilent: [],
+      pinNotes: {},
       voltageSources: [],
     });
     expect(warnings).toEqual([]);
+  });
+
+  it("config.local.example.json copied as is changes nothing", () => {
+    const example = join(import.meta.dirname, "..", "..", "config.local.example.json");
+    const { config, warnings } = loadConfig({}, "/Users/test", example);
+    expect(warnings).toEqual([]);
+    expect(config).toEqual(loadConfig({}, "/Users/test").config);
   });
 
   it("reads every variable", () => {
@@ -150,7 +163,7 @@ describe("config.local.json", () => {
     expect(config.vmMac).toBeUndefined();
     expect(config.agentPort).toBe(8765);
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir).`,
       `${path}: vmMac must be a non-empty string; it is ignored.`,
       `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
     ]);
@@ -181,6 +194,92 @@ describe("config.local.json", () => {
     r = loadConfig({}, "/h", path);
     expect(r.config.voltageSources).toEqual([]);
     expect(r.warnings).toHaveLength(1);
+  });
+});
+
+describe("new config.local.json keys", () => {
+  let dir: string;
+  let path: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ediabas-local-config-"));
+    path = join(dir, "config.local.json");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (value: unknown) => writeFileSync(path, JSON.stringify(value));
+
+  it("loads every new key", () => {
+    write({
+      odometerOffsets: { dme_n62: { km: 7718, note: "cluster swap" }, EWS: { km: -500 } },
+      battery: { warnBelowVolts: 12.2, ignitionOnAmps: 5 },
+      expectedSilent: [{ ecu: "nve_65", reason: "night vision not fitted" }],
+      pinNotes: { "kgm_60:status_x": "known quirk" },
+      capturesDir: "~/caps",
+    });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(warnings).toEqual([]);
+    expect(config.odometerOffsets).toEqual({ DME_N62: { km: 7718, note: "cluster swap" }, EWS: { km: -500 } });
+    expect(config.battery).toEqual({ warnBelowVolts: 12.2, ignitionOnAmps: 5 });
+    expect(config.expectedSilent).toEqual([{ ecu: "NVE_65", reason: "night vision not fitted" }]);
+    expect(config.pinNotes).toEqual({ "KGM_60:STATUS_X": "known quirk" });
+    expect(config.capturesDir).toBe("/h/caps");
+  });
+
+  it("dataDir follows EDIABAS_DATA_DIR and is undefined for an EDIABAS_AGENT_URL server", () => {
+    expect(loadConfig({}, "/h").config.dataDir).toBe("/h/Library/Application Support/ediabas-bridge");
+    expect(loadConfig({ EDIABAS_DATA_DIR: "~/data" }, "/h").config.dataDir).toBe("/h/data");
+    const dev = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" }, "/h").config;
+    expect(dev.dataDir).toBeUndefined();
+    expect(dev.capturesDir).toBeUndefined();
+    const devWithDir = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_DATA_DIR: "/d" }, "/h").config;
+    expect(devWithDir.dataDir).toBe("/d");
+    expect(devWithDir.capturesDir).toBe("/d/captures");
+  });
+
+  it("capturesDir defaults under dataDir and expands ~", () => {
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/d" }, "/h").config.capturesDir).toBe("/d/captures");
+    write({ capturesDir: "~/caps" });
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/d" }, "/h", path).config.capturesDir).toBe("/h/caps");
+    write({ capturesDir: "/abs/caps" });
+    expect(loadConfig({}, "/h", path).config.capturesDir).toBe("/abs/caps");
+    write({ capturesDir: "relative/caps" });
+    const r = loadConfig({ EDIABAS_DATA_DIR: "/d" }, "/h", path);
+    expect(r.config.capturesDir).toBe("/d/captures");
+    expect(r.warnings).toHaveLength(1);
+  });
+
+  it("bad values warn and are ignored, others load", () => {
+    write({
+      voltageSources: [{ ecu: "A", job: "B" }],
+      odometerOffsets: { GOOD: { km: 10 }, BAD: { km: "7718" } },
+      battery: { warnBelowVolts: -1, ignitionOnAmps: 2 },
+      expectedSilent: [{ ecu: "NVE_65", reason: "fine" }, { ecu: "KOMBI" }],
+    });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.odometerOffsets).toEqual({ GOOD: { km: 10 } });
+    expect(config.battery).toEqual({ ignitionOnAmps: 2 });
+    expect(config.expectedSilent).toEqual([{ ecu: "NVE_65", reason: "fine" }]);
+    expect(config.voltageSources).toEqual([{ ecu: "A", job: "B" }]);
+    expect(warnings).toHaveLength(3);
+    expect(warnings[0]).toMatch(/odometerOffsets\["BAD"\].*; it is ignored\.$/);
+    expect(warnings[1]).toMatch(/battery\.warnBelowVolts.*; it is ignored\.$/);
+    expect(warnings[2]).toMatch(/expectedSilent\[1\].*; it is ignored\.$/);
+  });
+
+  it("enforces the limits", () => {
+    write({
+      odometerOffsets: { A: { km: 1_000_001 }, B: { km: 1.5 }, C: { km: -1_000_000 } },
+      battery: { warnBelowVolts: 9.9, ignitionOnAmps: 100.5 },
+      expectedSilent: Array.from({ length: 21 }, () => ({ ecu: "A", reason: "r" })),
+      pinNotes: { "A:B": "x".repeat(121), "NOCOLON": "x", "C:D": "ok" },
+    });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.odometerOffsets).toEqual({ C: { km: -1_000_000 } });
+    expect(config.battery).toEqual({});
+    expect(config.expectedSilent).toEqual([]);
+    expect(config.pinNotes).toEqual({ "C:D": "ok" });
+    expect(warnings).toHaveLength(7);
+    write({ pinNotes: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`E${i}:J`, "n"])) });
+    expect(loadConfig({}, "/h", path).config.pinNotes).toEqual({});
   });
 });
 

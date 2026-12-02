@@ -1,7 +1,9 @@
+import { lowVoltageWarning } from "./batteryGuard.js";
 import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
-import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, type FaultReport } from "./formatEdiabas.js";
+import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
 import { historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
+import { measuredOffsetLine, type OdometerOffsets } from "./mileage.js";
 import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 
 /**
@@ -21,10 +23,18 @@ export interface BatchDeps {
   policy: PolicyGuard;
   /** Called with the ECU of each item that ran. */
   onOk?: ((ecu: string) => void) | undefined;
+  /** Called with each item that ran (after `onOk`, so a first read's car session is already open). */
+  onResult?: ((req: JobRequest, r: JobResult) => void) | undefined;
   /** Awaited once the policy has passed every item, before the first request. */
   beforeSend?: (() => Promise<void>) | undefined;
   /** The previous-read store and the current car session's start (null when none). */
   history?: History | undefined;
+  /** Modules that are meant to give no answer (config.local.json expectedSilent); default none. */
+  expectedSilent?: readonly SilentEcu[] | undefined;
+  /** Module odometer offsets (config.local.json odometerOffsets); default none. */
+  odometerOffsets?: OdometerOffsets | undefined;
+  /** Battery voltage under which a read carries a warning (config.local.json battery.warnBelowVolts); default none. */
+  warnBelowVolts?: number | undefined;
 }
 
 export interface History {
@@ -45,10 +55,12 @@ export function historyView(
   r: JobResult,
   raw: boolean | undefined,
   batch?: JobResult[],
+  offsets?: OdometerOffsets,
 ): { text: string; previous?: StoredRead } {
   const key = history ? historyKey(r, requestedEcu) : null;
   const session = history?.sessionStart() ?? null;
   const ctx: ViewContext = batch ? { batch } : {};
+  if (offsets) ctx.offsets = offsets;
   let previous: StoredRead | undefined;
   if (history && key && session !== null) {
     if (results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;
@@ -94,7 +106,10 @@ async function runChunk(deps: BatchDeps, chunk: JobRequest[], timeoutSeconds?: n
   const r = await deps.client.runJobs(chunk, timeoutSeconds);
   if (r.items.length !== chunk.length) throw badResponse("POST /ediabas/jobs");
   r.items.forEach((it, i) => {
-    if (it.ok && it.result) deps.onOk?.(chunk[i]!.ecu);
+    if (it.ok && it.result) {
+      deps.onOk?.(chunk[i]!.ecu);
+      deps.onResult?.(chunk[i]!, it.result);
+    }
   });
   return r;
 }
@@ -181,7 +196,7 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
       }
     }
   }
-  return formatFaultReport(reports, includeInfo);
+  return formatFaultReport(reports, includeInfo, deps.expectedSilent, { offsets: deps.odometerOffsets });
 }
 
 /** 1 to BATCH_MAX items in one request: the policy on every item, then `beforeSend`, then the request. */
@@ -203,12 +218,14 @@ export async function runJobBatch(
   const baselines: (StoredRead | undefined)[] = r.items.map(() => undefined);
   const blocks = r.items.map((it, i) => {
     if (it.ok && it.result) {
-      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch);
+      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch, deps.odometerOffsets);
       baselines[i] = v.previous;
       return v.text;
     }
     const name = `${cleanText(items[i]!.ecu, 80)} ${cleanText(items[i]!.job, 80)}`;
-    return `${name}: ${it.ok ? "no result returned" : itemErrorText(it.error)}`;
+    return `${name}: ${it.ok ? "no result returned" : (silentText(items[i]!.ecu, it.error, deps.expectedSilent ?? []) ?? itemErrorText(it.error))}`;
   });
-  return { text: [`${ran} of ${items.length} ran.`, ...blocks].join("\n\n"), items: r.items, baselines };
+  const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
+  const warning = lowVoltageWarning(batch, deps.warnBelowVolts);
+  return { text: [...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
 }

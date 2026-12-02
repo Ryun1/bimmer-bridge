@@ -208,6 +208,19 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
       car (aim to finish within 10 min)." It counts from the first read, not from the
       ignition. At about 8 minutes Claude wraps up; at 10 it stops and asks before any further
       read. Stop even if reads are left; continue another day.
+- [ ] Battery guard: with `battery.warnBelowVolts` set in `config.local.json`, a read that
+      carries the battery voltage starts with a WARNING when it is below that. Treat it as a
+      reason to put the charger on or stop, not as a diagnosis.
+- [ ] To see a status change while the user presses a key or button, `ediabas_watch` runs one
+      allowed status job every 1 to 10 s for at most 45 s and prints only the changes. It counts
+      toward ignition time. Ask the user to press when it starts. After any refusal, latch or
+      error it stops: do not run it again.
+- [ ] After the drain read, `ediabas_changes` compares this car session with the one at least
+      6 h before it (faults, info memory, wake-ups, sleep cycles, battery, mileage; it sends
+      nothing to the car), and `ediabas_session_report` writes the session as markdown
+      (`save: true` into `capturesDir`) for the e61 project's `captures/`.
+      `ediabas_fault_text` and `ediabas_find_jobs` read the SGBD files only and can be run at
+      the desk afterwards.
 - [ ] If a job is refused with `job_needs_review`, note the quoted description. Approving it
       is the owner's decision and never routine: `ediabas_describe` on the job prints the line to
       add to `reviewedJobs`, and the agent picks it up at the next call, no restart

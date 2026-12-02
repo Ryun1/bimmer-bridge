@@ -19,14 +19,19 @@ export function storedTime(iso: string): string {
   return Number.isNaN(d.getTime()) ? cleanText(iso, 40) : localTime(d);
 }
 
-function group(n: number): string {
+export function group(n: number): string {
   const s = String(Math.abs(Math.trunc(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return n < 0 ? `-${s}` : s;
 }
 
 /** `100,000 mi (160,935 km)`. Miles are whole miles covered, as an odometer shows them. */
 export function formatKm(km: number): string {
-  return `${group(Math.floor(km / 1.609344))} mi (${group(Math.round(km))} km)`;
+  return `${miles(km)} (${group(Math.round(km))} km)`;
+}
+
+/** `100,000 mi`: whole miles covered. */
+export function miles(km: number): string {
+  return `${group(Math.floor(km / 1.609344))} mi`;
 }
 
 /**
