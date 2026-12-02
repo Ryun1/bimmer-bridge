@@ -606,7 +606,7 @@ telegram is refused by the gate as `no_concept` and latches the agent (desk, 202
   `code`, the base64 of its decoded code bytes (the list: only the jobs in the answer; else
   `null`). A full list with code can be a few MB (`N62_TUE`: about 1.3 MB of code). `code` with
   `table` is `bad_request`.
-- `detail=true` (agent version of this change; an older agent answers `bad_request` for the unknown
+- `detail=true` (not yet versioned; an older agent answers `bad_request` for the unknown
   parameter) (default false; the job list only): each listed job also carries `arguments` and
   `results`, as `?job=` gives them (`[ { name, type, comment } ]`); without `detail` both are
   left out of the JSON. `detail` with `job` or `table` is `bad_request`.
