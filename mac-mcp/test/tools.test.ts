@@ -2465,6 +2465,86 @@ describe("ediabas_fault_history", () => {
 });
 
 describe("ediabas_module_check", () => {
+  const FA = readFileSync(new URL("./data/fa.trc", import.meta.url), "utf8");
+  const dataDir = () => join(dir, "data");
+  const modules: ExpectedModules = { always: ["CAS"], byOption: { "672": ["CDC_E65"] } };
+  const withFa = () =>
+    agent.setHandler(
+      stubHandler({
+        "GET /logs/read": (r) => ({
+          status: 200,
+          body: { path: r.query.get("path"), sizeBytes: FA.length, modifiedAt: "2026-11-29T14:02:00Z", offset: 0, length: FA.length, encoding: "utf-8", truncated: false, grep: null, text: FA },
+        }),
+      }),
+    );
+  /** A stored session (start like 2026-12-01T09:00:00Z) in which `ecu` answered FS_LESEN. */
+  const session = async (start: string, ecu: string) => {
+    await mkdir(join(dataDir(), "sessions"), { recursive: true });
+    const read = { ecu, job: "FS_LESEN", args: "", at: start, variant: ecu, sets: [{ JOB_STATUS: "OKAY" }] };
+    await writeFile(join(dataDir(), "sessions", `${start.replace(/:/g, "-")}.json`), JSON.stringify({ reads: { [`${ecu}:FS_LESEN`]: read } }));
+  };
+  const sweep = async (sessions: string[], stopped: { reason: string; final: boolean }) => {
+    await mkdir(dataDir(), { recursive: true });
+    const state = { startedAt: sessions[0] ?? "2026-12-02T09:00:00Z", list: [{ ecu: "CAS", why: ["always"] }, { ecu: "CDC_E65", why: ["$672"] }], sessions, done: { CAS: { at: "x", outcome: "read", variant: "CAS" } }, previousSilent: [], stopped: { at: "x", ...stopped } };
+    await writeFile(join(dataDir(), "sweep.json"), JSON.stringify(state));
+  };
+  const local = (iso: string) => localTime(new Date(iso));
+
+  it("ignores a finished sweep when a newer car session is stored, and says what it checked", async () => {
+    withFa();
+    await session("2026-11-01T09:00:00Z", "CAS");
+    await sweep(["2026-11-01T09:00:00Z"], { reason: "done", final: true });
+    await session("2026-12-01T09:00:00Z", "CDC_E65");
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: dataDir() }, expectedModules: modules });
+    const r = await call("ediabas_module_check");
+    expect(r.isError).toBeFalsy();
+    expect(r.text.split("\n")[0]).toBe(`Checked: car session ${local("2026-12-01T09:00:00Z")}`);
+    expect(r.text).toContain("Expected and answering (1): CDC_E65 ($672)");
+    expect(r.text).toContain("Expected, not read in this session (1): CAS (always)");
+  });
+
+  it("uses a sweep that is not finished, with its sessions on the Checked line", async () => {
+    withFa();
+    await session("2026-11-01T09:00:00Z", "CAS");
+    await sweep(["2026-11-01T09:00:00Z"], { reason: "time budget", final: false });
+    await session("2026-12-01T09:00:00Z", "CDC_E65");
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: dataDir() }, expectedModules: modules });
+    const r = await call("ediabas_module_check");
+    expect(r.text.split("\n")[0]).toBe(`Checked: sweep started ${local("2026-11-01T09:00:00Z")} (sessions ${local("2026-11-01T09:00:00Z")})`);
+    expect(r.text).toContain("Expected and answering (1): CAS (always)");
+  });
+
+  it("uses a finished sweep whose newest session is the newest stored", async () => {
+    withFa();
+    await session("2026-11-01T09:00:00Z", "CDC_E65");
+    await session("2026-12-01T09:00:00Z", "CAS");
+    await sweep(["2026-11-01T09:00:00Z", "2026-12-01T09:00:00Z"], { reason: "done", final: true });
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: dataDir() }, expectedModules: modules });
+    const r = await call("ediabas_module_check");
+    expect(r.text.split("\n")[0]).toBe(`Checked: sweep started ${local("2026-11-01T09:00:00Z")} (sessions ${local("2026-11-01T09:00:00Z")}, ${local("2026-12-01T09:00:00Z")})`);
+    expect(r.text).toContain("Expected and answering (2): CAS (always), CDC_E65 ($672)");
+  });
+
+  it("treats a blank session as not given", async () => {
+    withFa();
+    await session("2026-12-01T09:00:00Z", "CAS");
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: dataDir() }, expectedModules: modules });
+    const r = await call("ediabas_module_check", { session: "   " });
+    expect(r.isError).toBeFalsy();
+    expect(r.text.split("\n")[0]).toBe(`Checked: car session ${local("2026-12-01T09:00:00Z")}`);
+    expect(r.text).toContain("Expected and answering (1): CAS (always)");
+  });
+
+  it("with session, checks that session and not the sweep", async () => {
+    withFa();
+    await session("2026-11-01T09:00:00Z", "CDC_E65");
+    await sweep(["2026-12-01T09:00:00Z"], { reason: "time budget", final: false });
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: dataDir() }, expectedModules: modules });
+    const r = await call("ediabas_module_check", { session: " 2026-11-01T09:00:00Z " });
+    expect(r.text.split("\n")[0]).toBe(`Checked: car session ${local("2026-11-01T09:00:00Z")}`);
+    expect(r.text).toContain("Expected and answering (1): CDC_E65 ($672)");
+  });
+
   it("reads fa.trc through /logs/read and nothing else", async () => {
     const FA_TEXT = readFileSync(new URL("./data/fa.trc", import.meta.url), "utf8");
     agent.setHandler(
@@ -2478,6 +2558,7 @@ describe("ediabas_module_check", () => {
     const { call, auditLines } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") }, expectedModules: { always: ["CAS"], byOption: { "672": ["CDC_E65"] } } });
     const r = await call("ediabas_module_check");
     expect(r.isError).toBeFalsy();
+    expect(r.text.split("\n")[0]).toBe("Checked: no stored car session");
     expect(r.text).toContain("fa.trc from NCS Expert, written");
     expect(r.text).toContain("Expected, not read in this session (2): CAS (always), CDC_E65 ($672)");
     expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/logs/read"]);

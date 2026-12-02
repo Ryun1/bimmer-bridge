@@ -1001,7 +1001,7 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "Compares the modules the car should have (config expectedModules: always, plus byOption for the option codes in NCS Expert's fa.trc) with the modules that answered: " +
         "expected and answering, expected but silent, expected but not read, answering but not expected, and option codes with no entry. " +
-        "By default it checks the current sweep (all its car sessions) if there is one, else the newest car session; `session` picks one (its start as ediabas_changes lists it). " +
+        "By default it checks the sweep (all its car sessions) while it is not finished or its newest session is the newest stored, else the newest car session; `session` picks one (its start as ediabas_changes lists it). The first line says what was checked. " +
         "Reads fa.trc through the agent and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only.",
       inputSchema: {
         session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the current sweep, else the newest session)."),
@@ -1013,12 +1013,21 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_module_check",
         async () => {
           const store = parts.snapshots;
-          const sweep = a.session === undefined && parts.dataDir !== undefined ? new SweepStore(join(parts.dataDir, "sweep.json"), parts.log).load() : null;
+          const given = a.session?.trim() || undefined;
+          const sessions = store?.sessions() ?? [];
+          // Without `session`: the sweep while it is not finished, or while its newest session is in the newest read.
+          let sweep = given === undefined && parts.dataDir !== undefined ? new SweepStore(join(parts.dataDir, "sweep.json"), parts.log).load() : null;
+          if (sweep && sweep.stopped?.final === true) {
+            const newest = sessions[0] ? sameRead(sessions, sessions[0].start).map(Date.parse) : [];
+            if (!sweep.sessions.some((st) => newest.includes(Date.parse(st)))) sweep = null;
+          }
           let snapshots: SessionSnapshot[] = [];
-          if (sweep) snapshots = loadSessions(sweep.sessions);
-          else if (store) {
-            const sessions = store.sessions();
-            const start = a.session?.trim() ?? sessions[0]?.start;
+          let checked = "Checked: no stored car session";
+          if (sweep) {
+            snapshots = loadSessions(sweep.sessions);
+            checked = `Checked: sweep started ${storedTime(sweep.startedAt)} (sessions ${sweep.sessions.map(storedTime).join(", ") || "none yet"})`;
+          } else if (store) {
+            const start = given ?? sessions[0]?.start;
             if (start !== undefined) {
               if (!sessions.some((s) => s.start === start)) {
                 const list = sessions.slice(0, 10).map((s) => s.start);
@@ -1026,12 +1035,13 @@ export function buildServer(parts: ServerParts): McpServer {
               }
               const read = loadRead(store, sameRead(sessions, start));
               if (read) snapshots = [read];
+              checked = `Checked: car session ${storedTime(start)}`;
             }
-          } else if (a.session !== undefined) {
+          } else if (given !== undefined) {
             throw invalidArguments("This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is no session to check.");
           }
           const fa = await readVehicleOrder(client);
-          return moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent });
+          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent })}`;
         },
         { job: "(module check)" },
       ),
