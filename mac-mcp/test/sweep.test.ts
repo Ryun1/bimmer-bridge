@@ -25,7 +25,7 @@ const noAnswer = () => err("ediabas_error", "EDIABAS reported error 19", { error
 
 const mods = (n: number) => Array.from({ length: n }, (_, i) => ({ ecu: `M${i + 1}`, why: ["always"] }));
 const fresh = (list = mods(3), over: Partial<SweepState> = {}): SweepState => ({ startedAt: new Date(T0).toISOString(), list, sessions: [], done: {}, previousSilent: [], ...over });
-const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: false, includeInfoMemory: false, budgetSeconds: 1000, ...over });
+const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: false, includeInfoMemory: false, budgetSeconds: 40, ...over });
 
 interface Rig {
   deps: SweepDeps;
@@ -127,6 +127,45 @@ describe("sweepCall", () => {
     expect(b.calls).toEqual([VOLT_KEY]);
     expect(b.saves).toEqual([]);
   });
+
+  for (const budgetSeconds of [Number.NaN, undefined as unknown as number, 9, 41, Infinity]) {
+    it(`refuses budgetSeconds ${String(budgetSeconds)}, sending nothing`, async () => {
+      const r = rig();
+      await expect(sweepCall(r.deps, fresh(), opts({ budgetSeconds }))).rejects.toMatchObject({ code: "invalid_arguments" });
+      expect(r.calls).toEqual([]);
+    });
+  }
+
+  it("marks the sweep final and saves when the first voltage read fails with a final code", async () => {
+    const r = rig({ [VOLT_KEY]: err("cable_in_use", "INPA holds the cable") });
+    const state = fresh();
+    await expect(sweepCall(r.deps, state, opts())).rejects.toMatchObject({ code: "cable_in_use" });
+    expect(r.calls).toEqual([VOLT_KEY]);
+    expect(state.stopped).toMatchObject({ final: true });
+    expect(r.saves.at(-1)?.stopped).toMatchObject({ final: true });
+    expect(r.saves.at(-1)?.done).toEqual({});
+  });
+
+  it("leaves sessions unchanged when the first gate throws", async () => {
+    const r = rig({ [VOLT_KEY]: err("ediabas_error", "EDIABAS reported error 16") });
+    const state = fresh(mods(3), { sessions: ["2026-12-01T09:00:00.000Z"] });
+    await expect(sweepCall(r.deps, state, opts())).rejects.toThrow();
+    expect(state.sessions).toEqual(["2026-12-01T09:00:00.000Z"]);
+    expect(r.saves).toEqual([]);
+  });
+
+  for (const code of ["vm_not_running", "agent_not_answering", "unauthorized", "ediabas_busy", "policy_mismatch", "policy_unavailable", "agent_outdated"]) {
+    it(`stops (not final) when a request did not reach the car: ${code}`, async () => {
+      const r = rig({ "M2:FS_LESEN": err(code, "not sent") });
+      const out = await sweepCall(r.deps, fresh(mods(4)), opts());
+      expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+      expect(out.state.done.M2).toBeUndefined();
+      expect(out.stop?.final).toBe(false);
+      expect(out.stop?.reason).toContain(code);
+      expect(out.state.stopped).toMatchObject({ final: false });
+      expect(out.lines).toContain("Swept 1 of 4 (3 left).");
+    });
+  }
 
   it("refuses when the voltage job is not allowed, sending nothing", async () => {
     const r = rig({}, { allowed: (q) => (q.job === "STATUS_IBS_MESSWERTE" ? "R7" : null) });

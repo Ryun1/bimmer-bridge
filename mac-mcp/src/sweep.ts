@@ -68,6 +68,20 @@ const FINAL_CODES: ReadonlySet<string> = new Set([
   "job_timeout",
 ]);
 
+/**
+ * These mean the request never reached the car (VM, agent or this Mac's side): the sweep stops,
+ * not final, and the module stays to do.
+ */
+const NOT_SENT_CODES: ReadonlySet<string> = new Set([
+  "vm_not_running",
+  "agent_not_answering",
+  "unauthorized",
+  "ediabas_busy",
+  "policy_mismatch",
+  "policy_unavailable",
+  "agent_outdated",
+]);
+
 const CALL_AGAIN = "call ediabas_sweep again.";
 const IGNITION_OFF = "ignition off; resume another day or after charging.";
 const RESTART = "final: the sweep must be restarted (restart: true) once the cause is dealt with.";
@@ -90,6 +104,15 @@ const up = (s: string) => s.toUpperCase();
 
 function finalStop(e: BridgeError, req: Request): Stop {
   return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job})`, final: true, advice: RESTART, label: "stopped" };
+}
+
+/** The stop an error forces (final, or not-sent), or null when the sweep carries on. */
+function errorStop(e: BridgeError, req: Request): Stop | null {
+  if (FINAL_CODES.has(e.code)) return finalStop(e, req);
+  if (NOT_SENT_CODES.has(e.code)) {
+    return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job}; it did not reach the car)`, final: false, advice: `deal with the cause (vm_health), then ${CALL_AGAIN}`, label: "stopped" };
+  }
+  return null;
 }
 
 /** STAT_UBATT_IBS_WERT from a read that ended OKAY, or null. */
@@ -131,11 +154,15 @@ function faultList(r: JobResult): { code: string; state?: string }[] {
 /**
  * Runs the sweep in `state` (already chosen by `decide`) until it is done or a stop rule fires;
  * mutates and returns it, saving after every module and on the stop. Throws (nothing sent)
- * when no car session is running, when the stop voltage is not set, and when the first voltage
- * read is refused, fails or has no STAT_UBATT_IBS_WERT.
+ * when budgetSeconds is not 10–40, no car session is running or the stop voltage is not set,
+ * and (nothing else sent) when the first voltage read is refused, fails or has no
+ * STAT_UBATT_IBS_WERT; a final-class failure there also marks the sweep stopped for good.
  */
 export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOptions): Promise<SweepCallResult> {
   const started = deps.now();
+  if (!Number.isFinite(o.budgetSeconds) || o.budgetSeconds < 10 || o.budgetSeconds > 40) {
+    throw new BridgeError("invalid_arguments", "budgetSeconds must be a number from 10 to 40. Nothing was sent.");
+  }
   const budgetMs = o.budgetSeconds * 1000;
   const jobMs = SWEEP_JOB_TIMEOUT_SECONDS * 1000;
   if (!Number.isFinite(deps.stopBelowVolts)) {
@@ -150,7 +177,6 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
 
   const lines: string[] = [];
   const reads: JobResult[] = [];
-  let sessionRecorded = false;
   let sinceVoltage = 0;
   let stop: Stop | null = null;
   const iso = () => new Date(deps.now()).toISOString();
@@ -169,11 +195,6 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
   const send = async (req: Request): Promise<Sent> => {
     const s = check();
     if (s) return { stop: s };
-    if (!sessionRecorded) {
-      const start = deps.sessionStart();
-      if (start !== null && !state.sessions.includes(start)) state.sessions.push(start);
-      sessionRecorded = true;
-    }
     try {
       const r = await deps.runJob(req);
       reads.push(r);
@@ -199,12 +220,18 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
     if ("error" in out) {
       const e = out.error;
       if (first) {
+        // A final-class error ends this sweep, so the next call starts a new one rather than repeat it.
+        if (FINAL_CODES.has(e.code)) {
+          state.stopped = { at: iso(), reason: finalStop(e, VOLTAGE).reason, final: true };
+          deps.store.save(state);
+        }
         const t = new BridgeError(e.code, `The sweep did not start: ${VOLTAGE_NAME} failed: ${cleanText(e.message, 300)} Nothing else was sent.`);
         t.details = e.details;
         t.rule = e.rule;
         throw t;
       }
-      if (FINAL_CODES.has(e.code)) return finalStop(e, VOLTAGE);
+      const forced = errorStop(e, VOLTAGE);
+      if (forced) return forced;
       return { reason: `${VOLTAGE_NAME} failed: ${errorText(e.code, cleanText(e.message, 300))}`, final: false, advice: IGNITION_OFF, label: "stopped" };
     }
     const v = voltsOf(out.result);
@@ -240,7 +267,12 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
     return { m, refused: deps.allowed({ ecu: m.ecu, job: "FS_LESEN" }) };
   });
 
-  if (plan.some((p) => p.skip === undefined && p.refused === null)) stop = await gate(true);
+  if (plan.some((p) => p.skip === undefined && p.refused === null)) {
+    stop = await gate(true);
+    // The sweep has read in this car session once the first gate has passed.
+    const start = stop === null ? deps.sessionStart() : null;
+    if (start !== null && !state.sessions.includes(start)) state.sessions.push(start);
+  }
 
   for (const p of plan) {
     if (stop) break;
@@ -275,9 +307,15 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
         mark(ecu, "silent", { code: e.code });
         continue;
       }
+      const forced = errorStop(e, fsReq);
+      if (forced && !forced.final) {
+        // Nothing reached the car: the module stays to do.
+        stop = forced;
+        break;
+      }
       lines.push(`${name}: ${errorText(e.code, cleanText(e.message, 300))}`);
       mark(ecu, "error", { code: e.code });
-      if (FINAL_CODES.has(e.code)) stop = finalStop(e, fsReq);
+      stop = forced;
       continue;
     }
     const r = fs.result;
@@ -303,8 +341,9 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
           notes.push(`info memory not read (${out.stop.label})`);
         } else if ("error" in out) {
           const e = out.error;
-          if (FINAL_CODES.has(e.code)) {
-            stop = finalStop(e, isReq);
+          const forced = errorStop(e, isReq);
+          if (forced) {
+            stop = forced;
             notes.push(`info memory: ${errorText(e.code, cleanText(e.message, 200))}`);
           } else if (e.code === "ediabas_error") notes.push("no info memory (IS_LESEN not answered)");
           else notes.push(`info memory: ${errorText(e.code, cleanText(e.message, 200))}`);
@@ -342,7 +381,7 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
           leave(stop.label, code);
         } else if ("error" in out) {
           notes.push(`detail ${faultCode(code)}: ${errorText(out.error.code, cleanText(out.error.message, 200))}`);
-          if (FINAL_CODES.has(out.error.code)) stop = finalStop(out.error, req);
+          stop = errorStop(out.error, req);
         }
       }
       for (const [label, codes] of left) notes.push(`not detailed (${label}): ${codes.map(faultCode).join(", ")}`);
