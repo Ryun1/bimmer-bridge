@@ -4,7 +4,9 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
-- **0.13.0** (Mac server only; the agent and policy are unchanged). New tools `ediabas_sweep`
+- **0.13.0** (update the Mac server and the agent: the agent's code and the policy are unchanged,
+  but its version is 0.13.0, so run the usual Update line in the VM too, or `vm_health` warns the
+  versions differ). New tools `ediabas_sweep`
   (`FS_LESEN` of every expected module, one at a time, in calls of about 25 s, stopping on a low
   battery, at 10 min of car session or after a latch; a final stop needs `restart: true`),
   `ediabas_fault_history` (a code's timeline across car sessions and a hand-kept seed) and

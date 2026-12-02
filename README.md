@@ -82,12 +82,13 @@ Version 0.13.0, job policy version 6, telegram rule version 2, nineteen MCP tool
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
-### What changed in 0.13.0 (Mac server only)
+### What changed in 0.13.0
 
 Whole-car sweep, fault history and expected-module check, plus the wake and fault-state reads
-below. **Update the Mac server only**
-(`dev/update-mac.sh`, then quit Claude Desktop and reopen); the agent, the policy and the
-telegram rule are unchanged.
+below. **Update the Mac server and the agent:** `dev/update-mac.sh` on the Mac, then quit Claude
+Desktop and reopen; the Update line in the VM ([install.md "Updating"](docs/install.md#updating)).
+The agent's code is unchanged, but its version is 0.13.0, so without the Update line `vm_health`
+warns that the versions differ. The policy and the telegram rule are unchanged.
 
 - **New tools:** `ediabas_sweep` (`FS_LESEN` of each expected module, one at a time, never
   `FS_LESEN_FUNKTIONAL`; stops at its time budget, at 10 min of car session, on a low battery or
