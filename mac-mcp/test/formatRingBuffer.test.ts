@@ -72,8 +72,21 @@ describe("the ring buffer view", () => {
     expect(formatJobResult(res([set(3, hex({ 9: "FFFF" }))]), { previous: { at: AT, sets: [set(3)] } })).toContain("1 slot changed (9). The pointer is the same, so a full lap (32 or more actions) was logged.");
   });
 
+  it("both reads placed the same way: one pointer of 32 or more makes both byte offsets", () => {
+    // 0x1E then 0x22: as bytes, slot 15 → 17, 2 slots (not 30 → 17).
+    const t = formatJobResult(res([set(0x22)]), { previous: { at: AT, sets: [set(0x1e)] } });
+    expect(t).toContain("the pointer moved 2 slots (0x1E → 0x22)");
+    expect(t).toContain("a byte offset (32 or more): next write at slot 17");
+    // Now below 32, the earlier read at 32 or more: this read is a byte offset too.
+    const u = formatJobResult(res([set(0x02)]), { previous: { at: AT, sets: [set(0x3e)] } });
+    expect(u).toContain("BUFFER_POINTER 0x02, read as a byte offset (the read it is compared with had 32 or more): next write at slot 1");
+    expect(u).toContain("the pointer moved 2 slots (0x3E → 0x02)");
+  });
+
   it("not compared: an earlier read of a different length, or none", () => {
-    expect(formatJobResult(res([set(3)]), { previous: { at: AT, sets: [set(3, "1234")] } })).toContain("it had 1 entries, this one 32");
+    const d = formatJobResult(res([set(3)]), { previous: { at: AT, sets: [set(3, "1234")] } });
+    expect(d).toContain("it had 1 entries, this one 32");
+    expect(d).not.toContain("* changed since");
     expect(formatJobResult(res([set(3)]), { notCompared: "no earlier read stored" })).toContain("Not compared with an earlier read: no earlier read stored");
   });
 });

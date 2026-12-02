@@ -40,7 +40,11 @@ interface Ring {
 const hex2 = (n: number): string => `0x${n.toString(16).toUpperCase().padStart(2, "0")}`;
 const keyOf = (set: ResultSet, name: string): string | undefined => Object.keys(set).find((k) => k.toUpperCase() === name);
 
-function parse(sets: ResultSet[]): Ring | undefined {
+/**
+ * `asBytes`: read the pointer as a byte offset even below 32, because the other read being
+ * compared had one of 32 or more (two reads are always placed the same way).
+ */
+function parse(sets: ResultSet[], asBytes = false): Ring | undefined {
   for (const set of sets) {
     const bk = keyOf(set, "ZVFH_RINGBUFFER");
     if (bk === undefined) continue;
@@ -57,7 +61,10 @@ function parse(sets: ResultSet[]): Ring | undefined {
     const ph = pointer === undefined ? valueText(p, 20) : hex2(pointer);
     if (pointer === undefined) pointerNote = `BUFFER_POINTER ${pk === undefined ? "not returned" : ph}: entries in buffer order, newest not known`;
     else if (entries.length !== ENTRIES) pointerNote = `BUFFER_POINTER ${ph}: entries in buffer order (not the 32 the file describes, so the pointer is not placed)`;
-    else if (pointer < ENTRIES) {
+    else if (asBytes && pointer < ENTRIES && pointer % 2 === 0) {
+      next = pointer / 2;
+      pointerNote = `BUFFER_POINTER ${ph}, read as a byte offset (the read it is compared with had 32 or more): next write at slot ${next}`;
+    } else if (pointer < ENTRIES && !asBytes) {
       next = pointer;
       pointerNote = `BUFFER_POINTER ${ph}, read as an entry count: next write at slot ${pointer} (if it counts bytes, the order below is wrong; a value of 32 or more would show that)`;
     } else if (pointer < 2 * ENTRIES && pointer % 2 === 0) {
@@ -77,10 +84,16 @@ function order(ring: Ring): number[] {
 }
 
 export function formatRingBufferResult(r: JobResult, ctx: ViewContext = {}): string {
-  const ring = parse(r.sets)!;
-  const before = ctx.previous ? parse(ctx.previous.sets) : undefined;
+  let ring = parse(r.sets)!;
+  let before = ctx.previous ? parse(ctx.previous.sets) : undefined;
+  // One pointer of 32 or more shows it counts bytes: place both reads that way.
+  if (before && [ring.pointer, before.pointer].some((p) => p !== undefined && p >= ENTRIES)) {
+    ring = parse(r.sets, true)!;
+    before = parse(ctx.previous!.sets, true);
+  }
+  const comparable = before !== undefined && before.entries.length === ring.entries.length;
   const changed = new Set<number>();
-  if (before && before.entries.length === ring.entries.length) ring.entries.forEach((e, i) => e !== before.entries[i] && changed.add(i));
+  if (comparable) ring.entries.forEach((e, i) => e !== before!.entries[i] && changed.add(i));
 
   const out = [jobHeader(r)];
   if (r.systemResults && Object.keys(r.systemResults).length) out.push(`System results: ${fieldsInline(r.systemResults)}`);
@@ -89,7 +102,7 @@ export function formatRingBufferResult(r: JobResult, ctx: ViewContext = {}): str
   );
   out.push(ring.pointerNote + ".");
   const slots = order(ring);
-  const mark = before ? " (* changed since the read of " + storedTime(ctx.previous!.at) + ")" : "";
+  const mark = comparable ? " (* changed since the read of " + storedTime(ctx.previous!.at) + ")" : "";
   out.push(`${ring.next === undefined ? "Buffer order" : "Newest first"}, slot:entry${mark}:`);
   for (let i = 0; i < slots.length; i += 16) {
     out.push("  " + slots.slice(i, i + 16).map((s) => `${s}:${ring.entries[s]}${changed.has(s) ? "*" : ""}`).join(" "));

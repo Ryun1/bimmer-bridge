@@ -17,6 +17,14 @@ describe("presenceText: from the module's own words", () => {
   it("knows nothing else", () => {
     expect(presenceText("Recovery aufgetreten")).toBeUndefined();
     expect(presenceText("Fault currently present")).toBeUndefined();
+    // Negations from other FARTTEXTE rows: not translated rather than read as "stored" / "present now".
+    expect(presenceText("Kein Fehlerspeicher gespeichert")).toBeUndefined();
+    expect(presenceText("kein EWS-Signal vorhanden")).toBeUndefined();
+    expect(presenceText("Keine Adaptionen und Abgleichwerte gespeichert")).toBeUndefined();
+    // A negation no rule reads is never turned into its positive.
+    expect(presenceText("Fehler momentan vorhanden, aber nicht gespeichert")).toBeUndefined();
+    expect(presenceText("Fehler nicht mehr vorhanden")).toBeUndefined();
+    expect(presenceText("Fehler nicht entprellt")).toBe("not yet stored (debouncing)");
   });
 });
 
@@ -30,6 +38,8 @@ describe("readyText and lampText", () => {
   it("warning lamp", () => {
     expect(lampText("Fehler würde kein Aufleuchten einer Warnlampe verursachen")).toBe("would not light a warning lamp");
     expect(lampText("Fehler wuerde das Aufleuchten einer Warnlampe verursachen")).toBe("would light a warning lamp");
+    expect(lampText("Fehler steuert MIL an")).toBe("would light a warning lamp");
+    expect(lampText("Fehler würde nicht zum Aufleuchten der Warnlampe führen")).toBeUndefined();
   });
 });
 
@@ -63,7 +73,8 @@ describe("faultStatus", () => {
   it("shows a text no rule knows as the module gave it", () => {
     const s = faultStatus({ F_VORHANDEN_NR: 1, F_VORHANDEN_TEXT: "Fault currently present" });
     expect(s.parts).toEqual(['present/stored: "Fault currently present" (F_VORHANDEN 0x01, the module\'s words, not translated)']);
-    expect(s.presence).toBe(s.parts[0]);
+    // For comparisons: the module's text alone, without the number.
+    expect(s.presence).toBe('"Fault currently present"');
   });
   it("a number with no text, and a set with neither", () => {
     expect(faultStatus({ F_READY_NR: 0x10 }).parts).toEqual(["test conditions: F_READY 0x10, no text"]);

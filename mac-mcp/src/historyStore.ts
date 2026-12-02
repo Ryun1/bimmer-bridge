@@ -74,8 +74,10 @@ export function isHistoryJobName(job: string): boolean {
 
 /** `"SGBD:JOB"` (upper case; SGBD is the variant that answered, else the name asked for) for a history job, else null. */
 export function historyKey(r: JobResult, requestedEcu: string): string | null {
-  const sgbd = (r.variant ?? requestedEcu).toUpperCase();
+  let sgbd = (r.variant ?? requestedEcu).toUpperCase();
   const job = r.job.toUpperCase();
+  // Every CAS variant's ring buffer is one key, as the view (formatRingBuffer.ts) takes any CAS*.
+  if (job === "STATUS_ZVFH_RINGBUFFER" && sgbd.startsWith("CAS")) sgbd = "CAS";
   return HISTORY_JOBS[sgbd]?.includes(job) ? `${sgbd}:${job}` : null;
 }
 

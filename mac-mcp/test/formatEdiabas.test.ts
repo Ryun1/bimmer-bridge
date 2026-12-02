@@ -123,6 +123,10 @@ describe("fault tables", () => {
     expect(t).not.toContain("other:");
     const report = formatFaultReport([{ ecu: "N62_TUE", faults: { ok: true, result: result([set]) } as never }], false);
     expect(report).toContain(STATUS_NOTE);
+    // A text with no number still gets the note.
+    const noNr = formatFaultReport([{ ecu: "X", faults: { ok: true, result: result([{ F_ORT_NR: 1, F_VORHANDEN_TEXT: "Fehler gespeichert" }]) } as never }], false);
+    expect(noNr).toContain("stored (F_VORHANDEN)");
+    expect(noNr).toContain(STATUS_NOTE);
   });
 
   it("passes through fields of an SGBD that uses other names", () => {

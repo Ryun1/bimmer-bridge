@@ -275,6 +275,11 @@ function itemSection(item: BatchItem | { error: string }, label: string, ecu: st
   return [`  ${label}: error: ${item.error}`];
 }
 
+/** True for a fault-table line that shows a state from F_VORHANDEN/F_READY/F_WARNUNG (faultStatus.ts). */
+export function hasStatusPart(line: string): boolean {
+  return /\(F_(VORHANDEN|READY|WARNUNG)[ ,)]/.test(line);
+}
+
 export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, silent: readonly SilentEcu[] = [], opts: { offsets?: OdometerOffsets | undefined } = {}): string {
   const offsets = opts.offsets ?? {};
   const jobs = includeInfo ? "FS_LESEN and IS_LESEN" : "FS_LESEN";
@@ -288,7 +293,7 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, 
     if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults), r.infoDetails, silent, offsets));
     if (r.infoNotDetailed?.length) out.push(`  Info not detailed (over ${MAX_DETAILS} in one call): ${r.infoNotDetailed.map(faultCode).join(", ")}`);
   }
-  if (out.some((l) => / \(F_(VORHANDEN|READY|WARNUNG) 0x/.test(l))) out.push("", STATUS_NOTE);
+  if (out.some(hasStatusPart)) out.push("", STATUS_NOTE);
   if (reports.some((r) => r.details?.length || r.infoDetails?.length)) {
     const ex = reports.flatMap((r) => [...(r.details ?? []), ...(r.infoDetails ?? [])])[0]!.code;
     out.push("", `F_CODE was sent as the decimal of the code (${ex} for ${faultCode(ex)}); if an SGBD wants it in hex, the detail says so as an error.`);

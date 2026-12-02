@@ -375,6 +375,8 @@ const REL_TIME_NOTE = "Rel. time: the instrument cluster's seconds counter; the 
 
 const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
 
+const PLACEHOLDERS = new Set([0xff, 0xffff, 0xffffff, 0xffffffff]);
+
 export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string {
   const block = JOBS[r.job.toUpperCase()] ?? 3;
   const { entries, recs } = parse(r, block);
@@ -398,7 +400,7 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   let unusedSlots = 0;
   let newRows = 0;
   /** Block 3: the rows with the highest rel. time. */
-  let latest: { rel: number; rows: string[] } | undefined;
+  let latest: { rel: number; unit: string; rows: string[] } | undefined;
   for (const rec of recs) {
     const reason = emptyReason(rec, block);
     if (reason !== undefined) {
@@ -438,8 +440,12 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
       byModule.set(group, (byModule.get(group) ?? 0) + 1);
       const rel = num(f.get("rel")?.value);
       const kmText = kmCell(rec, km);
-      if (rel !== undefined) {
-        if (!latest || rel > latest.rel) latest = { rel, rows: [] };
+      // An all-ones value (0xFF…) is a placeholder, not a time.
+      if (rel !== undefined && !PLACEHOLDERS.has(rel)) {
+        if (!latest || rel > latest.rel) {
+          const unit = unitText(rec, "relUnit");
+          latest = { rel, unit: unit && !SECONDS.has(unit.toLowerCase()) ? ` ${unit}` : "", rows: [] };
+        }
         if (rel === latest.rel) latest.rows.push(`row ${no} ${group}, ${kmText}`);
       }
       rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmText, relCell(rec)]));
@@ -453,7 +459,7 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
     const counts = [...byModule.entries()].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${m} ${n}`);
     out.push(`Wake-ups by module: ${counts.join(", ")}`);
   }
-  if (latest) out.push(`Highest rel. time (${latest.rel}): ${latest.rows.join("; ")}. That is the most recent wake-up if the counter only counts up.`);
+  if (latest) out.push(`Highest rel. time (${latest.rel}${latest.unit}): ${latest.rows.join("; ")}. That is the most recent wake-up if the counter only counts up.`);
   for (const [reason, n] of empty) out.push(`${plural(n, block === 2 ? "unused record" : "empty record")} not shown (${reason}).`);
   if (emptyTemplate) out.push(`The unnumbered fields (${emptyTemplate}: the SGBD's template) are not shown.`);
   if (unusedSlots) out.push(`${plural(unusedSlots, "unused module slot")} not shown (diag id 0).`);

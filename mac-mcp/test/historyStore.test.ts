@@ -301,6 +301,9 @@ describe("the CAS ring buffer: compared with the last stored read, even from the
 
   it("keys, is not refused by the watch, and says 'no earlier read' on the first read", async () => {
     expect(historyKey(ring("00".repeat(64), 0), "CAS")).toBe(RING_KEY);
+    // Any CAS variant the view takes is stored under the one key.
+    expect(historyKey({ ...ring("00".repeat(64), 0), variant: "CAS3" }, "D_CAS")).toBe(RING_KEY);
+    expect(historyKey({ ...ring("00".repeat(64), 0), variant: null }, "cas")).toBe(RING_KEY);
     expect(comparesWithLastRead(RING_KEY)).toBe(true);
     expect(comparesWithLastRead(KEY)).toBe(false);
     expect(isHistoryJobName("status_zvfh_ringbuffer")).toBe(false);

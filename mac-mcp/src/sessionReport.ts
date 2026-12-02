@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JobResult } from "./agentClient.js";
 import { cleanName, localTime, storedTime, type ResultSet } from "./formatCommon.js";
-import { detailLines, formatFaultTable, formatJobResult, type KmFormat } from "./formatEdiabas.js";
+import { detailLines, formatFaultTable, formatJobResult, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
+import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { MergedSnapshot } from "./sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
@@ -58,6 +59,7 @@ export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offset
   };
   section("Faults", withJob(cur, "FS_LESEN"), "Fault memory", "FS_LESEN_DETAIL", "No fault memory was read in this session.");
   section("Info memory", withJob(cur, "IS_LESEN"), "Info memory", "IS_LESEN_DETAIL", "No info memory was read in this session.");
+  if (out.some((block) => block.split("\n").some(hasStatusPart))) out.push(STATUS_NOTE, "");
 
   out.push("## Readings", "");
   const others = Object.values(cur.reads).filter((r) => !(r.args === "" && (r.job === "FS_LESEN" || r.job === "IS_LESEN")) && !/^[FI]S_LESEN_DETAIL$/.test(r.job));

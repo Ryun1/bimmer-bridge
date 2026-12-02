@@ -219,6 +219,9 @@ describe("the layout in the car recording (dev/fixtures/battery, 2026-11-23)", (
     expect(t).toContain("| 8 | KBM | 0x72 | 0x0FD | 122,350 mi (196,904 km) | 381469 |");
     expect(t).toContain("Wake-ups by module: KGM 1, PGS 1, KBM 1");
     expect(t).toContain("Highest rel. time (549895): row 1 KGM, 122,350 mi (196,904 km). That is the most recent wake-up if the counter only counts up.");
+    // An all-ones relative time is a placeholder, never the most recent.
+    const ph = formatHistoryResult(result(B3, [{ JOB_STATUS: "OKAY", ...template, ...rec(1, "0", "0x0", "KGM", 1152, "0x0480", 196904, 549895), ...rec(2, "39", "0x27", "PGS", 600, "0x0258", 196904, 0xffffffff) }]));
+    expect(ph).toContain("Highest rel. time (549895): row 1 KGM");
     expect(t).toContain("The unnumbered fields (CAN id, km and rel. time all 0: the SGBD's template) are not shown.");
     expect(t).not.toContain("SEKUNDEN");
     expect(t).not.toContain("other:");

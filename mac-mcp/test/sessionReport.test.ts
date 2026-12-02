@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { localTime } from "../src/formatCommon.js";
 import { saveReport, sessionMarkdown } from "../src/sessionReport.js";
+import { STATUS_NOTE } from "../src/faultStatus.js";
 import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
 
 const START = "2026-12-02T09:00:00Z";
@@ -37,6 +38,13 @@ describe("sessionMarkdown", () => {
     expect(md).not.toContain("FS_LESEN_DETAIL");
     expect(md).toContain("Info seven");
     expect(md).toContain("Comparing the car session of A with B.");
+  });
+
+  it("translated fault states carry the note; a report without any does not", () => {
+    const withState = sessionMarkdown(snap([read("ZGM_E65", "FS_LESEN", [{ ...fault(0x93cc, "Wake"), F_VORHANDEN_NR: 0x23, F_VORHANDEN_TEXT: "Fehler momentan vorhanden und bereits gespeichert" }])]), null);
+    expect(withState).toContain("present now, stored (F_VORHANDEN 0x23)");
+    expect(withState).toContain(STATUS_NOTE);
+    expect(sessionMarkdown(snap([read("N62_TUE", "FS_LESEN", [fault(1, "x")])]), null)).not.toContain(STATUS_NOTE);
   });
 
   it("without a comparison the changes section says why", () => {
