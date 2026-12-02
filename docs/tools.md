@@ -115,12 +115,12 @@ are written against this file. Every tool has `readOnlyHint: true`; none is dest
   characters, then `... and N more`), and the Mac audit line gets the field `approvals_changed=1`. The agent re-reads
   `config.json` before answering `/health`, so the first call after an edit is the one flagged.
   The first call after the server starts only sets the baseline. An agent that does not report `hash` is never flagged.
-- **Car session.** The results of `ediabas_job`, `ediabas_jobs`, `ediabas_read_faults` and
+- **Car session.** The results of `ediabas_job`, `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults` and
   `ediabas_vehicle_status` (errors too) end with "Car session: X min Y s since the first read
   from the car (aim to finish within 10 min)." The session starts at the first successful read
   from a module other than `TMODE` or `UTILITY`, and ends after 5 minutes without one. It
   measures time since that first read, not since the ignition was switched on. No line is
-  printed when no session is running. With `battery.ignitionOnAmps` set the line adds an Ah estimate, and with `battery.warnBelowVolts` set `ediabas_vehicle_status`, `ediabas_job` and `ediabas_jobs` start with a WARNING when a `STAT_BORDNETZSPANNUNG_WERT` or `STAT_UBATT_IBS_WERT` reading is below it. While a session is open the Mac server holds `caffeinate -i`
+  printed when no session is running. With `battery.ignitionOnAmps` set the line adds an Ah estimate, and with `battery.warnBelowVolts` set `ediabas_vehicle_status`, `ediabas_job`, `ediabas_jobs` and `ediabas_watch` (once, for the lowest of its reads) start with a WARNING when a `STAT_BORDNETZSPANNUNG_WERT` or `STAT_UBATT_IBS_WERT` reading is below it. While a session is open the Mac server holds `caffeinate -i`
   (no idle sleep; it cannot stop the lid closing), renewed by a read at most every 30 s (the new
   `caffeinate` starts before the old one is stopped) and ending with the session, up to 30 s early
   (a missing `caffeinate` is logged once). The Mac also needs to be on power and the Claude app open: see [at-the-car.md](at-the-car.md#at-the-car-ignition-still-off).

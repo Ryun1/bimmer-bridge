@@ -126,7 +126,8 @@ that changes when the user presses a key, button or switch: pick one allowed sta
 `ediabas_describe`, tell the user to press once it starts, and read the changes. It runs at most
 45 s, and that time counts toward ignition time and the car-session clock. History jobs are
 refused by name. If it stops on a refusal, a latch (`[telegram_not_allowed]`), any error or a
-job status other than OKAY, do not run it again; report the code or status. It is not a way to poll the car for a long time.
+job status other than OKAY, do not run it again; report the code or status. It is not a way to
+poll the car for a long time.
 
 **After each drain read, run `ediabas_changes`.** It compares the read with the previous car
 session and sends nothing, so run it once the reads are done (not during the ignition-on time
@@ -142,7 +143,7 @@ list: do not ask the user to approve it again, and do not describe it through ED
 keep the reads short. A module listed in `expectedSilent` that answers `IFH-0009` is expected,
 with the reason printed; do not ask for a retry.
 
-**The car-session clock.** Every result of `ediabas_job`, `ediabas_jobs`,
+**The car-session clock.** Every result of `ediabas_job`, `ediabas_jobs`, `ediabas_watch`,
 `ediabas_read_faults` and `ediabas_vehicle_status` ends with "Car session: … since the first
 read from the car (aim to finish within 10 min)." It counts from the first read from a module (not `TMODE` or `UTILITY`), not from the
 ignition, and the clock resets after 5 minutes without such a read. At about 8 minutes, wrap up: finish the call in hand, add no new reads, and report.
