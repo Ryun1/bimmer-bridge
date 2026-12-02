@@ -670,7 +670,7 @@ export function buildServer(parts: ServerParts): McpServer {
           } catch (e) {
             // A listed module that does not answer is an expected result, not a failed call.
             const err = toBridgeError(e);
-            const quiet = silentText(a.ecu, { code: err.code, message: err.message }, expectedSilent);
+            const quiet = silentText(a.ecu, { code: err.code, message: err.message, details: err.details }, expectedSilent);
             if (quiet) return quiet;
             throw e;
           }

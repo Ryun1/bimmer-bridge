@@ -1996,6 +1996,14 @@ describe("expectedSilent modules", () => {
     expect(r2.isError).toBe(true);
   });
 
+  it("ediabas_job keeps the error when the agent says the results were not read", async () => {
+    override("POST /ediabas/job", () => agentErr(502, "ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT", resultsUnread: true }));
+    const { call } = await connect({ expectedSilent: silent });
+    const r = await call("ediabas_job", { ecu: "PGS_65_2", job: "FS_LESEN" });
+    expect(r.isError).toBe(true);
+    expect(r.text).not.toContain("as expected");
+  });
+
   it("ediabas_jobs and a voltage source print the line too", async () => {
     override("POST /ediabas/jobs", answer("PGS_65_2", noAnswer(19, "IFH-0009: NO RESPONSE")));
     const { call } = await connect({ expectedSilent: silent, voltageSources: [{ ecu: "PGS_65_2", job: "STATUS_X" }] });
