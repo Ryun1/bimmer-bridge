@@ -397,6 +397,8 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   let emptyTemplate: string | undefined;
   let unusedSlots = 0;
   let newRows = 0;
+  /** Block 3: the rows with the highest rel. time. */
+  let latest: { rel: number; rows: string[] } | undefined;
   for (const rec of recs) {
     const reason = emptyReason(rec, block);
     if (reason !== undefined) {
@@ -434,7 +436,13 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
       const diag = shown.length ? shown.map((s) => idCell(s, "sgId", "sgHex", 2)).join(" / ") : "–";
       const group = modNames.length ? modNames.join(" / ") : "(no module named)";
       byModule.set(group, (byModule.get(group) ?? 0) + 1);
-      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmCell(rec, km), relCell(rec)]));
+      const rel = num(f.get("rel")?.value);
+      const kmText = kmCell(rec, km);
+      if (rel !== undefined) {
+        if (!latest || rel > latest.rel) latest = { rel, rows: [] };
+        if (rel === latest.rel) latest.rows.push(`row ${no} ${group}, ${kmText}`);
+      }
+      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmText, relCell(rec)]));
     }
   }
 
@@ -445,6 +453,7 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
     const counts = [...byModule.entries()].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${m} ${n}`);
     out.push(`Wake-ups by module: ${counts.join(", ")}`);
   }
+  if (latest) out.push(`Highest rel. time (${latest.rel}): ${latest.rows.join("; ")}. That is the most recent wake-up if the counter only counts up.`);
   for (const [reason, n] of empty) out.push(`${plural(n, block === 2 ? "unused record" : "empty record")} not shown (${reason}).`);
   if (emptyTemplate) out.push(`The unnumbered fields (${emptyTemplate}: the SGBD's template) are not shown.`);
   if (unusedSlots) out.push(`${plural(unusedSlots, "unused module slot")} not shown (diag id 0).`);
