@@ -154,7 +154,7 @@ describe("sweepCall", () => {
     expect(r.saves).toEqual([]);
   });
 
-  for (const code of ["vm_not_running", "agent_not_answering", "unauthorized", "ediabas_busy", "policy_mismatch", "policy_unavailable", "agent_outdated"]) {
+  for (const code of ["vm_not_running", "agent_not_answering", "unauthorized", "ediabas_busy", "policy_mismatch", "policy_unavailable", "agent_outdated", "local_network_blocked", "forbidden", "no_token", "wrong_service", "config_error", "cable_not_found"]) {
     it(`stops (not final) when a request did not reach the car: ${code}`, async () => {
       const r = rig({ "M2:FS_LESEN": err(code, "not sent") });
       const out = await sweepCall(r.deps, fresh(mods(4)), opts());

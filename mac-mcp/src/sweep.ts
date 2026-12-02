@@ -80,6 +80,13 @@ const NOT_SENT_CODES: ReadonlySet<string> = new Set([
   "policy_mismatch",
   "policy_unavailable",
   "agent_outdated",
+  "local_network_blocked",
+  "forbidden",
+  "no_token",
+  "wrong_service",
+  "config_error",
+  // EDIABAS could not open the interface (IFH-0018): nothing went out on the cable.
+  "cable_not_found",
 ]);
 
 const CALL_AGAIN = "call ediabas_sweep again.";
