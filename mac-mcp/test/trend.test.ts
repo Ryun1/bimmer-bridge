@@ -1,0 +1,159 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { localTime } from "../src/formatCommon.js";
+import { mergeSessions, type MergedSnapshot } from "../src/sessionDiff.js";
+import type { SessionSnapshot } from "../src/snapshotStore.js";
+import { readTrendSeed, saveTrend, trendTable, type TrendCode } from "../src/trend.js";
+import { earlierRead } from "./kgmBlock3Fixture.js";
+
+/** The stored car session of 2026-12-02 (the reads the trend uses, `_TEL_*` fields left out). */
+const session = (): SessionSnapshot => JSON.parse(readFileSync(new URL("./data/session-2026-12-02.json", import.meta.url), "utf8"));
+
+const CODES: TrendCode[] = [
+  { ecu: "N62_TUE", code: "2DED", label: "2DED" },
+  { ecu: "KGM_60", code: "9448", info: true, label: "MPM AUS" },
+];
+
+/** The table's rows (lines starting `| ` after the header and its rule), split into trimmed cells. */
+function rows(text: string): string[][] {
+  const lines = text.split("\n").filter((l) => l.startsWith("| "));
+  return lines.slice(1).map((l) => l.slice(2, -2).split(" | ").map((c) => c.trim()));
+}
+const header = (text: string): string[] => text.split("\n").find((l) => l.startsWith("| Date"))!.slice(2, -2).split(" | ").map((c) => c.trim());
+const cell = (text: string, row: number, col: string): string => rows(text)[row]![header(text).indexOf(col)]!;
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "ediabas-trend-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const seedFile = (value: unknown): string => {
+  const p = join(dir, "trend-seed.json");
+  writeFileSync(p, typeof value === "string" ? value : JSON.stringify(value));
+  return p;
+};
+
+describe("readTrendSeed", () => {
+  it("no file is null", () => {
+    expect(readTrendSeed(join(dir, "none.json"))).toBeNull();
+  });
+
+  it("reads rows with date and source", () => {
+    const p = seedFile([{ date: "2026-11-30", dashMi: 122300, soc: 78, restingV: 12.4, ibsV: 12.3, note: "after a week parked", source: "owner's notes" }]);
+    expect(readTrendSeed(p)).toEqual({ rows: [{ date: "2026-11-30", dashMi: 122300, soc: 78, restingV: 12.4, ibsV: 12.3, note: "after a week parked", source: "owner's notes" }] });
+  });
+
+  it("date and source are required, numbers must be finite", () => {
+    expect(readTrendSeed(seedFile([{ source: "x" }]))).toEqual({ error: expect.stringMatching(/row 0: date/) });
+    expect(readTrendSeed(seedFile([{ date: "2026-02-30", source: "x" }]))).toEqual({ error: expect.stringMatching(/row 0: date/) });
+    expect(readTrendSeed(seedFile([{ date: "2026-11-30" }]))).toEqual({ error: expect.stringMatching(/row 0: source/) });
+    expect(readTrendSeed(seedFile([{ date: "2026-11-30", source: "x", soc: "78" }]))).toEqual({ error: expect.stringMatching(/row 0: soc/) });
+    expect(readTrendSeed(seedFile('[{"date": "2026-11-30", "source": "x", "restingV": 1e999}]'))).toEqual({ error: expect.stringMatching(/row 0: restingV/) });
+    expect(readTrendSeed(seedFile("{not json"))).toEqual({ error: "not valid JSON" });
+    expect(readTrendSeed(seedFile({ rows: [] }))).toEqual({ error: expect.stringMatching(/list/) });
+  });
+});
+
+describe("trendTable", () => {
+  const read = (): MergedSnapshot => mergeSessions([session()]);
+  const seed = () => ({ rows: [{ date: "2026-11-30", soc: 78, restingV: 12.4, note: "after a week parked", source: "owner's notes" }] });
+
+  it("the columns, in order", () => {
+    const t = trendTable([read()], null, CODES, {});
+    expect(header(t)).toEqual(["Date", "Source", "Car-on", "Dash mi", "SOC %", "SOC fit", "Sleep (newest 3)", "IBS V", "Resting V", "Wake rows new", "2DED", "MPM AUS", "Notes"]);
+  });
+
+  it("one bridge read of 02/12 and a seed row for 30/11: two rows, oldest first, the seed marked hand", () => {
+    const t = trendTable([read()], seed(), CODES, {});
+    const r = rows(t);
+    expect(r).toHaveLength(2);
+    expect(cell(t, 0, "Date")).toBe("2026-11-30");
+    expect(cell(t, 0, "Source")).toBe("hand: owner's notes");
+    expect(cell(t, 0, "SOC %")).toBe("78 %");
+    expect(cell(t, 0, "Resting V")).toBe("12.4 V");
+    expect(cell(t, 0, "Notes")).toBe("after a week parked");
+    expect(cell(t, 0, "IBS V")).toBe("–");
+    expect(cell(t, 1, "Date")).toBe(localTime(new Date("2026-12-02T20:57:28Z")).slice(0, 16));
+    expect(cell(t, 1, "Source")).toBe("bridge 2026-12-02T20:57:28Z");
+    // PM_INFO_2: STAT_Q_SOC_AKTUELL_WERT (Ah in this module) and STAT_SOC_FIT_WERT.
+    expect(cell(t, 1, "SOC %")).toBe("0 Ah");
+    expect(cell(t, 1, "SOC fit")).toBe("69.922 %");
+    expect(cell(t, 1, "IBS V")).toBe("12.068 V");
+    expect(cell(t, 1, "Sleep (newest 3)")).toBe("0 / 0 / 0");
+    expect(cell(t, 1, "Resting V")).toBe("");
+    // No KOMB60 STATUS_GWSZ_ANZEIGE in that session: not read.
+    expect(cell(t, 1, "Dash mi")).toBe("–");
+    // No read before it: the new rows cannot be told.
+    expect(cell(t, 1, "Wake rows new")).toBe("?");
+    expect(cell(t, 1, "Car-on")).toBe(`${localTime(new Date("2026-12-02T20:57:34.345Z")).slice(11, 16)}–${localTime(new Date("2026-12-02T21:01:17.623Z")).slice(11, 16)}`);
+    expect(t).toContain("Notes: session notes are not stored yet (N2)");
+  });
+
+  it("watched codes: present, absent, not read; an info code adds its detail's frequency", () => {
+    const t = trendTable([read()], null, [...CODES, { ecu: "IHKA60", code: "1234", label: "IHKA" }], {});
+    // 2DED is not in N62_TUE's fault memory of that read.
+    expect(cell(t, 0, "2DED")).toBe("absent");
+    expect(cell(t, 0, "MPM AUS")).toBe("present, frequency 5");
+    expect(cell(t, 0, "IHKA")).toBe("not read");
+  });
+
+  it("a stored, not present code is stored", () => {
+    const t = trendTable([read()], null, [{ ecu: "KGM_60", code: "9445", info: true, label: "RES SVA" }], {});
+    expect(cell(t, 0, "RES SVA")).toBe("stored");
+  });
+
+  it("a bad seed keeps the bridge rows and says why in one line", () => {
+    const t = trendTable([read()], { error: "row 0: source missing" }, CODES, {}, { seedPath: "/d/trend-seed.json" });
+    expect(rows(t)).toHaveLength(1);
+    expect(cell(t, 0, "Source")).toBe("bridge 2026-12-02T20:57:28Z");
+    expect(t.split("\n").filter((l) => l.includes("trend-seed.json") && l.includes("row 0: source missing"))).toHaveLength(1);
+  });
+
+  it("wake rows new: counted by module against the previous bridge read", () => {
+    const cur = session();
+    const prev: SessionSnapshot = JSON.parse(JSON.stringify(cur));
+    prev.start = "2026-11-28T10:00:00Z";
+    const b3 = prev.reads["KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3"]!;
+    b3.sets = earlierRead(b3.sets as Record<string, unknown>[], 2, false) as typeof b3.sets;
+    const t = trendTable([mergeSessions([prev]), mergeSessions([cur])], null, [], {});
+    expect(cell(t, 0, "Wake rows new")).toBe("?");
+    expect(cell(t, 1, "Wake rows new")).toMatch(/^2: /);
+  });
+
+  it("a read without the job prints – (never 0)", () => {
+    const s = session();
+    delete s.reads["N62_TUE:STATUS_IBS_MESSWERTE"];
+    delete s.reads["N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_2"];
+    const t = trendTable([mergeSessions([s])], null, [], {});
+    expect(cell(t, 0, "IBS V")).toBe("–");
+    expect(cell(t, 0, "SOC %")).toBe("–");
+    expect(cell(t, 0, "SOC fit")).toBe("–");
+  });
+
+  it("a blank (all-ones) dash value is no stamp, not a mileage", () => {
+    const s = session();
+    s.reads["KOMB60:STATUS_GWSZ_ANZEIGE"] = { ecu: "KOMB60", job: "STATUS_GWSZ_ANZEIGE", args: "", at: "2026-12-02T20:58:00Z", variant: "KOMB60", sets: [{ STAT_GWSZ_ANZEIGE_WERT: 655350, STAT_GWSZ_ANZEIGE_EINH: "km" }] };
+    expect(cell(trendTable([mergeSessions([s])], null, [], {}), 0, "Dash mi")).toBe("no stamp");
+    s.reads["KOMB60:STATUS_GWSZ_ANZEIGE"]!.sets = [{ STAT_GWSZ_ANZEIGE_WERT: 196909, STAT_GWSZ_ANZEIGE_EINH: "km" }];
+    expect(cell(trendTable([mergeSessions([s])], null, [], {}), 0, "Dash mi")).toBe("122,353");
+  });
+
+  it("footer: one source line per column", () => {
+    const t = trendTable([read()], null, CODES, {});
+    for (const col of header(t)) expect(t).toMatch(new RegExp(`^- ${col.replace(/[()]/g, "\\$&")}: `, "m"));
+  });
+});
+
+describe("saveTrend", () => {
+  it("writes bridge-trend-<local time>.md, never overwriting", () => {
+    const at = new Date(2026, 11, 3, 9, 5);
+    const one = saveTrend(dir, at, "a");
+    const two = saveTrend(dir, at, "b");
+    expect([one, two].map((p) => p.slice(dir.length + 1))).toEqual(["bridge-trend-2026-12-03-0905.md", "bridge-trend-2026-12-03-0905-2.md"]);
+    expect(readdirSync(dir).sort()).toEqual(["bridge-trend-2026-12-03-0905-2.md", "bridge-trend-2026-12-03-0905.md"]);
+    expect(readFileSync(one, "utf8")).toBe("a");
+  });
+});

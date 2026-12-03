@@ -77,13 +77,13 @@ export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offset
 const pad = (n: number): string => String(n).padStart(2, "0");
 
 /**
- * Writes the report to `dir` as `bridge-session-YYYY-MM-DD-HHmm.md` (the session start in local
- * time), then `-2`, `-3` … when the name is taken; an existing file is never overwritten. Creates
- * the folder. Returns the path.
+ * Writes the report to `dir` as `<prefix>-YYYY-MM-DD-HHmm.md` (`start` in local time; prefix
+ * `bridge-session`), then `-2`, `-3` … when the name is taken; an existing file is never
+ * overwritten. Creates the folder. Returns the path.
  */
-export function saveReport(dir: string, start: Date, text: string): string {
+export function saveReport(dir: string, start: Date, text: string, prefix = "bridge-session"): string {
   mkdirSync(dir, { recursive: true });
-  const base = `bridge-session-${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}-${pad(start.getHours())}${pad(start.getMinutes())}`;
+  const base = `${prefix}-${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}-${pad(start.getHours())}${pad(start.getMinutes())}`;
   for (let n = 1; n < 10_000; n++) {
     const path = join(dir, n === 1 ? `${base}.md` : `${base}-${n}.md`);
     try {

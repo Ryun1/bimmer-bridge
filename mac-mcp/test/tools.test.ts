@@ -42,6 +42,7 @@ interface Setup {
   expectedModules?: ExpectedModules;
   preflight?: "enforce" | "warn";
   preflightExceptions?: { job: string; reason: string }[];
+  trendCodes?: { ecu: string; code: string; info?: boolean; label: string }[];
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -50,7 +51,7 @@ async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
   const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes };
   const logs: string[] = [];
   const execFile = vi.fn<ExecFileFn>(async (file) => {
     if (file === "/usr/bin/security") return AGENT_TOKEN + "\n";
@@ -114,6 +115,7 @@ describe("tool list", () => {
         "ediabas_module_check",
         "ediabas_read_faults",
         "ediabas_sweep",
+        "ediabas_trend",
         "ediabas_vehicle_status",
         "ediabas_watch",
         "vm_health",
@@ -137,6 +139,7 @@ describe("tool list", () => {
     expect(Object.keys(byName.ediabas_sweep!.inputSchema.properties ?? {}).sort()).toEqual(["budgetSeconds", "details", "includeInfoMemory", "restart"]);
     expect(Object.keys(byName.ediabas_fault_history!.inputSchema.properties ?? {}).sort()).toEqual(["code", "ecu", "includeInfoMemory"]);
     expect(Object.keys(byName.ediabas_module_check!.inputSchema.properties ?? {}).sort()).toEqual(["session"]);
+    expect(Object.keys(byName.ediabas_trend!.inputSchema.properties ?? {}).sort()).toEqual(["last", "save"]);
   });
 });
 
@@ -2466,6 +2469,56 @@ describe("ediabas_fault_history", () => {
     expect(r.text).not.toContain("Car session:");
     expect(agent.requests).toHaveLength(0);
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_fault_history\tok\t/);
+  });
+});
+
+describe("ediabas_trend", () => {
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+  const SESSION = readFileSync(new URL("./data/session-2026-12-02.json", import.meta.url), "utf8");
+  const store = async () => {
+    const sessions = join(dir, "data", "sessions");
+    await mkdir(sessions, { recursive: true });
+    await writeFile(join(sessions, "2026-12-02T20-57-28Z.json"), SESSION);
+  };
+
+  it("reads the stored sessions and the seed only; nothing is sent to the agent", async () => {
+    await store();
+    await writeFile(join(dir, "data", "trend-seed.json"), JSON.stringify([{ date: "2026-11-30", soc: 78, source: "owner's notes" }]));
+    const { call, auditLines } = await connect({ env: withDir(), trendCodes: [{ ecu: "KGM_60", code: "9448", info: true, label: "MPM AUS" }] });
+    const r = await call("ediabas_trend");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("| hand: owner's notes |");
+    expect(r.text).toContain("| bridge 2026-12-02T20:57:28Z |");
+    expect(r.text).toContain("| present, frequency 5 |");
+    expect(r.text).not.toContain("Car session:");
+    expect(agent.requests).toHaveLength(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_trend\tok\t/);
+  });
+
+  it("save: true writes bridge-trend-*.md to the captures folder without overwriting", async () => {
+    await store();
+    const NOW = new Date(2026, 11, 3, 9, 5).getTime();
+    const { call } = await connect({ env: withDir(), now: () => NOW });
+    const a = await call("ediabas_trend", { save: true });
+    const b = await call("ediabas_trend", { save: true });
+    const captures = join(dir, "data", "captures");
+    expect((await readdir(captures)).sort()).toEqual(["bridge-trend-2026-12-03-0905-2.md", "bridge-trend-2026-12-03-0905.md"]);
+    expect(a.text.startsWith(`Saved to ${join(captures, "bridge-trend-2026-12-03-0905.md")}.`)).toBe(true);
+    expect(b.text.startsWith(`Saved to ${join(captures, "bridge-trend-2026-12-03-0905-2.md")}.`)).toBe(true);
+    expect(agent.requests).toHaveLength(0);
+  });
+
+  it("last is 1 to 30", async () => {
+    const { call } = await connect({ env: withDir() });
+    expect((await call("ediabas_trend", { last: 0 })).isError).toBe(true);
+    expect((await call("ediabas_trend", { last: 31 })).isError).toBe(true);
+  });
+
+  it("with no data folder it says there is nothing to show", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_trend");
+    expect(r.text).toMatch(/stores no car sessions/);
+    expect(agent.requests).toHaveLength(0);
   });
 });
 

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { TrendCode } from "./trend.js";
 import { fileURLToPath } from "node:url";
 import { cleanText } from "./errors.js";
 import type { PolicyGuard } from "./policy.js";
@@ -22,6 +23,7 @@ const LOCAL_KEYS = [
   "expectedModules",
   "preflight",
   "preflightExceptions",
+  "trend",
 ] as const;
 
 /** One extra voltage reading for ediabas_vehicle_status (config.local.json `voltageSources`). */
@@ -41,6 +43,9 @@ export const NOTE_MAX_CHARS = 120;
 export const EXPECTED_MODULES_MAX_NAMES = 80;
 export const EXPECTED_MODULES_MAX_OPTIONS = 100;
 export const PREFLIGHT_EXCEPTIONS_MAX = 50;
+/** At most this many watched codes (columns) in ediabas_trend. */
+export const TREND_CODES_MAX = 8;
+export const TREND_LABEL_MAX = 20;
 
 /** What the pre-flight telegram check does with a job it finds would latch the agent's gate. */
 export type PreflightMode = "enforce" | "warn";
@@ -129,6 +134,8 @@ export interface Config {
   preflight: PreflightMode;
   /** Jobs the pre-flight would block that run anyway, each with why (config.local.json only). */
   preflightExceptions: PreflightException[];
+  /** Codes ediabas_trend shows a column for, ECU and hex code upper-cased (config.local.json trend.codes only). */
+  trendCodes: TrendCode[];
 }
 
 export const DEFAULTS = {
@@ -169,6 +176,7 @@ interface LocalConfig {
   expectedModules?: ExpectedModules;
   preflight?: PreflightMode;
   preflightExceptions?: PreflightException[];
+  trendCodes?: TrendCode[];
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -334,6 +342,36 @@ function readPreflightExceptions(path: string, value: unknown, warnings: string[
   return out;
 }
 
+function readTrend(path: string, value: unknown, warnings: string[]): TrendCode[] {
+  const codes = isPlainObject(value) ? value.codes : undefined;
+  if (!isPlainObject(value) || !Object.keys(value).every((k) => k === "codes") || !Array.isArray(codes) || codes.length > TREND_CODES_MAX) {
+    warnings.push(`${path}: trend must be an object with "codes", a list of at most ${TREND_CODES_MAX} {"ecu", "code", "info", "label"} entries; it is ignored.`);
+    return [];
+  }
+  const out: TrendCode[] = [];
+  codes.forEach((entry: unknown, i) => {
+    const e = isPlainObject(entry) ? entry : {};
+    const ecu = typeof e.ecu === "string" ? e.ecu.trim().toUpperCase() : "";
+    const code = typeof e.code === "string" ? e.code.trim().replace(/^0x/i, "").toUpperCase() : "";
+    const label = typeof e.label === "string" ? e.label.trim() : "";
+    const ok =
+      isPlainObject(entry) &&
+      Object.keys(e).every((k) => k === "ecu" || k === "code" || k === "info" || k === "label") &&
+      ecu !== "" &&
+      /^[0-9A-F]{1,6}$/.test(code) &&
+      (e.info === undefined || typeof e.info === "boolean") &&
+      label.length >= 1 &&
+      label.length <= TREND_LABEL_MAX &&
+      !/[|\r\n]/.test(label);
+    if (ok) out.push(e.info === true ? { ecu, code, info: true, label } : { ecu, code, label });
+    else
+      warnings.push(
+        `${path}: trend.codes[${i}] must be an object with only a non-empty "ecu", a hex "code" (1-6 digits), an optional true/false "info" and a "label" of 1 to ${TREND_LABEL_MAX} characters without |; it is ignored.`,
+      );
+  });
+  return out;
+}
+
 function readVoltageSources(path: string, value: unknown, warnings: string[]): VoltageSource[] {
   if (!Array.isArray(value) || value.length > VOLTAGE_SOURCES_MAX) {
     warnings.push(`${path}: voltageSources must be an array of at most ${VOLTAGE_SOURCES_MAX} {"ecu", "job"} entries; it is ignored.`);
@@ -437,6 +475,10 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
     }
     if (key === "preflightExceptions") {
       out.preflightExceptions = readPreflightExceptions(path, value, warnings);
+      continue;
+    }
+    if (key === "trend") {
+      out.trendCodes = readTrend(path, value, warnings);
       continue;
     }
     if (key === "pinNotes") {
@@ -549,6 +591,7 @@ export function loadConfig(
       voltageSources: local.voltageSources ?? [],
       preflight: local.preflight ?? "enforce",
       preflightExceptions: local.preflightExceptions ?? [],
+      trendCodes: local.trendCodes ?? [],
     },
     warnings,
   };

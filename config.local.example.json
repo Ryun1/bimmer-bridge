@@ -13,5 +13,7 @@
   "pinNotes": {},
   "_expectedModules": "expectedModules: the modules this car should have, for the expected-module check. {\"always\": [names], \"byOption\": {\"6NX\": [names]}, \"note\": \"1 to 120 characters\"}: always are modules every build has, byOption lists modules fitted only with that three-character option code (as fa.trc writes them); names are upper-cased, at most 80 names in all and 100 option codes. The owner fills it; none by default.",
   "expectedModules": {},
+  "_trend": "trend: codes are the fault or info codes ediabas_trend gives a column, at most 8, each {\"ecu\": SGBD, \"code\": hex, \"info\": true for an info-memory code (IS_LESEN), \"label\": column heading of 1 to 20 characters}, e.g. {\"codes\": [{\"ecu\": \"N62_TUE\", \"code\": \"2DED\", \"label\": \"2DED\"}, {\"ecu\": \"KGM_60\", \"code\": \"9448\", \"info\": true, \"label\": \"MPM AUS\"}]}; none by default.",
+  "trend": { "codes": [] },
   "_capturesDir": "capturesDir: where ediabas_session_report saves with save: true, absolute or starting with ~/, e.g. \"~/Documents/ediabas-captures\". Default is the captures folder in the data directory."
 }

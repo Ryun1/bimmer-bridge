@@ -28,6 +28,7 @@ describe("loadConfig", () => {
       voltageSources: [],
       preflight: "enforce",
       preflightExceptions: [],
+      trendCodes: [],
     });
     expect(warnings).toEqual([]);
   });
@@ -165,7 +166,7 @@ describe("config.local.json", () => {
     expect(config.vmMac).toBeUndefined();
     expect(config.agentPort).toBe(8765);
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend).`,
       `${path}: vmMac must be a non-empty string; it is ignored.`,
       `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
     ]);
@@ -289,6 +290,42 @@ describe("new config.local.json keys", () => {
     expect(warnings).toHaveLength(7);
     write({ pinNotes: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`E${i}:J`, "n"])) });
     expect(loadConfig({}, "/h", path).config.pinNotes).toEqual({});
+  });
+});
+
+describe("trend.codes", () => {
+  let dir: string;
+  let path: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ediabas-local-config-"));
+    path = join(dir, "config.local.json");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (value: unknown) => writeFileSync(path, JSON.stringify(value));
+
+  it("reads the watched codes, ECU and code upper-cased, 0x dropped; default none", () => {
+    write({ trend: { codes: [{ ecu: "n62_tue", code: "2ded", label: "2DED" }, { ecu: "KGM_60", code: "0x9448", info: true, label: "MPM AUS" }] } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(warnings).toEqual([]);
+    expect(config.trendCodes).toEqual([
+      { ecu: "N62_TUE", code: "2DED", label: "2DED" },
+      { ecu: "KGM_60", code: "9448", info: true, label: "MPM AUS" },
+    ]);
+    write({});
+    expect(loadConfig({}, "/h", path).config.trendCodes).toEqual([]);
+  });
+
+  it("a bad entry is a warning naming it and is not used; a bad trend is ignored whole", () => {
+    write({ trend: { codes: [{ ecu: "A", code: "12", label: "ok" }, { ecu: "A", code: "xyz", label: "bad code" }, { ecu: "A", code: "12", label: "" }, { ecu: "A", code: "12", label: "a|b" }, { ecu: "A", code: "12", label: "x", info: "yes" }, { ecu: "A", code: "12", label: "x", extra: 1 }] } });
+    let r = loadConfig({}, "/h", path);
+    expect(r.config.trendCodes).toEqual([{ ecu: "A", code: "12", label: "ok" }]);
+    expect(r.warnings).toEqual([1, 2, 3, 4, 5].map((i) => expect.stringContaining(`trend.codes[${i}]`)));
+    write({ trend: { codes: Array.from({ length: 9 }, (_, i) => ({ ecu: "A", code: "1", label: `c${i}` })) } });
+    r = loadConfig({}, "/h", path);
+    expect(r.config.trendCodes).toEqual([]);
+    expect(r.warnings).toEqual([expect.stringMatching(/trend must be an object with "codes".*at most 8.*; it is ignored\.$/)]);
+    write({ trend: { codes: [], other: 1 } });
+    expect(loadConfig({}, "/h", path).warnings).toHaveLength(1);
   });
 });
 

@@ -21,6 +21,7 @@ import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
+import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
 import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
 import { SWEEP_JOB_TIMEOUT_SECONDS, sweepCall } from "./sweep.js";
 import { decide, isResumable, SweepStore } from "./sweepState.js";
@@ -136,7 +137,9 @@ export interface ServerParts {
   battery?: { warnBelowVolts?: number | undefined; ignitionOnAmps?: number | undefined; sweepStopBelowVolts?: number | undefined } | undefined;
   /** The modules the car should have (config.local.json expectedModules); default none. */
   expectedModules?: ExpectedModules | undefined;
-  /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history seed live here; default none. */
+  /** Codes ediabas_trend gives a column (config.local.json trend.codes); default none. */
+  trendCodes?: TrendCode[] | undefined;
+  /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history and trend seeds live here; default none. */
   dataDir?: string | undefined;
   /** The pre-flight telegram check's mode and exceptions (config.local.json preflight, preflightExceptions); default enforce, none. */
   preflight?: PreflightConfig | undefined;
@@ -175,6 +178,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_sweep: "Call again to continue; full tables are in ediabas_session_report.",
   ediabas_fault_history: "Ask for one code, or one ECU.",
   ediabas_module_check: "Use session for one session.",
+  ediabas_trend: "Use a smaller last.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
@@ -1061,6 +1065,61 @@ export function buildServer(parts: ServerParts): McpServer {
   );
 
   server.registerTool(
+    "ediabas_trend",
+    {
+      title: "Chosen values across stored car sessions",
+      description:
+        "One row per stored read (sessions under 6 h apart merged, as ediabas_changes does), oldest first, with hand-kept rows from trend-seed.json in the data folder marked hand: " +
+        "dash miles, SOC, sleep cycles, IBS voltage, KGM wake-up rows new, and the codes in config.local.json trend.codes. A value not read prints –. " +
+        "Reads the Mac's own files: no cable, no car and nothing sent. `last` (1-30, default 10) is how many stored reads; " +
+        "with `save: true` the table is also written to the captures folder as bridge-trend-YYYY-MM-DD-HHmm.md (never overwriting). Read-only.",
+      inputSchema: {
+        last: z.number().int().min(1).max(30).optional().describe("How many of the newest stored reads to show, 1-30 (default 10)."),
+        save: z.boolean().optional().describe("Also save the table to the captures folder."),
+      },
+      annotations: { title: "Chosen values across stored car sessions", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_trend",
+        async () => {
+          policy.require();
+          if (a.save && parts.capturesDir === undefined) throw invalidArguments("This server has no captures folder (EDIABAS_DATA_DIR is not set), so the trend cannot be saved. Ask again without save.");
+          const store = parts.snapshots;
+          if (!store || parts.dataDir === undefined) return "This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is no trend.";
+          // Group the sessions into reads, newest first: a session and those less than 6 h before it.
+          const sessions = store.sessions();
+          const groups: string[][] = [];
+          for (let rest = sessions; rest.length; ) {
+            const read = sameRead(rest, rest[0]!.start);
+            groups.push(read);
+            rest = rest.filter((x) => !read.includes(x.start));
+          }
+          const last = a.last ?? 10;
+          // One more than shown: the oldest shown row's wake-up rows compare with the read before it.
+          const loaded = groups.slice(0, last + 1).map((g) => loadRead(store, g));
+          const shown = loaded.slice(0, last).filter((x): x is MergedSnapshot => x !== null).reverse();
+          const before = loaded.length > last ? (loaded[last] ?? undefined) : undefined;
+          const seedPath = join(parts.dataDir, TREND_SEED_FILE);
+          const text = trendTable(shown, readTrendSeed(seedPath), parts.trendCodes ?? [], odometerOffsets, { before, olderReads: Math.max(0, groups.length - last), seedPath });
+          if (!a.save) return text;
+          const dir = parts.capturesDir!;
+          let path: string;
+          try {
+            path = saveTrend(dir, new Date((parts.now ?? Date.now)()), text);
+          } catch (e) {
+            throw configError(
+              `The trend could not be saved in the captures folder ${dir} (capturesDir in config.local.json): ${cleanText((e as Error).message, 300)}. ` +
+                "Fix capturesDir or the folder's permissions on the Mac, or ask again without save.",
+            );
+          }
+          return `Saved to ${path}.\n\n${text}`;
+        },
+        { job: "(trend)" },
+      ),
+  );
+
+  server.registerTool(
     "ediabas_module_check",
     {
       title: "Expected modules against answering ones",
@@ -1159,5 +1218,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, expectedModules: config.expectedModules, dataDir: config.dataDir, preflight: { mode: config.preflight, exceptions: config.preflightExceptions }, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, expectedModules: config.expectedModules, dataDir: config.dataDir, trendCodes: config.trendCodes, preflight: { mode: config.preflight, exceptions: config.preflightExceptions }, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
 }
