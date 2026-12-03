@@ -33,4 +33,16 @@ describe("analyseJob and worstKind", () => {
     expect(t.known).toEqual([true, true, true, true, true, false]);
     expect(t.hex).toBe("83 12 F1 22 F1 00");
   });
+
+  it("marks a send whose request has a string of unknown length appended", () => {
+    // move S0, "84 57 F1 30 91 01 01"; S1 written by an opcode the replay does not follow; scat S0, S1; xsend S2, S0
+    const head = moveImm([0x84, 0x57, 0xf1, 0x30, 0x91, 0x01, 0x01]).map((b, i) => (i === 2 ? 0x1c : b));
+    const taintS1 = [0x30, 0x10, 0x1d];
+    const a = analyseJob(Buffer.from([...head, ...taintS1, 0x21, 0x11, 0x1c, 0x1d, 0x2a, 0x11, 0x1e, 0x1c, ...filler]));
+    expect(a.sent).toHaveLength(1);
+    expect(a.sent[0]!.hex).toBe("84 57 F1 30 91 01 01");
+    expect(a.sent[0]!.tailUnknown).toBe(true);
+    // The same request without the appended string has a known length.
+    expect(analyseJob(Buffer.from([...head, 0x2a, 0x11, 0x1e, 0x1c, ...filler])).sent[0]!.tailUnknown).toBe(false);
+  });
 });

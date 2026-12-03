@@ -83,6 +83,41 @@ describe("judgeCode", () => {
     expect(v).toEqual({ verdict: "not_checked", detail: "2 sends could not be read" });
   });
 
+  describe("a send whose header length the job completes at run time (lengthOk false)", () => {
+    it("a $22 read is not_checked", () => {
+      const v = judgeCode(rule, code(send([0x83, 0x12, 0xf1, 0x22])));
+      expect(v.verdict).toBe("not_checked");
+    });
+
+    it("a $1A, a $21 (B8 form) and a $22 with an unknown byte are not_checked", () => {
+      expect(judgeCode(rule, code(send([0x83, 0x12, 0xf1, 0x1a, 0x80]))).verdict).toBe("not_checked");
+      expect(judgeCode(rule, code(send([0xb8, 0x12, 0xf1, 0x03, 0x21, 0x01]))).verdict).toBe("not_checked");
+      expect(judgeCode(rule, code(send([0x84, 0x12, 0xf1, 0x22, 0xf1], 1))).verdict).toBe("not_checked");
+    });
+
+    it("30 91 01 01 to 57 under an 85 header is not_checked, not would_latch", () => {
+      expect(judgeCode(rule, code(send([0x85, 0x57, 0xf1, 0x30, 0x91, 0x01, 0x01]))).verdict).toBe("not_checked");
+      expect(judgeCode(rule, code(send([0x84, 0x57, 0xf1, 0x30, 0x91, 0x01]))).verdict).toBe("not_checked");
+    });
+
+    it("$31 is would_latch, and 30 01 01 to 40 is still would_latch", () => {
+      const v = judgeCode(rule, code(send([0x85, 0x12, 0xf1, 0x31, 0x2a])));
+      expect(v.verdict).toBe("would_latch");
+      expect(v.detail).toBe("sends $31 2A (StartRoutineByLocalIdentifier); the telegram gate refuses it");
+      expect(judgeCode(rule, code(send([0x85, 0x40, 0xf1, 0x30, 0x01, 0x01]))).verdict).toBe("would_latch");
+    });
+  });
+
+  it("an argument string of unknown length appended to 30 91 01 01 is not_checked, never clear", () => {
+    // move S0, "84 57 F1 30 91 01 01"; S1 written by an opcode the replay does not follow; scat S0, S1; xsend S1, S0
+    const taintS1 = [0x30, 0x10, 0x1d];
+    const scatS1 = [0x21, 0x11, 0x1c, 0x1d];
+    const v = judgeCode(rule, Buffer.from([...moveS0(NVE_BORDNETZ), ...taintS1, ...scatS1, ...xsend, ...filler]));
+    expect(v.verdict).toBe("not_checked");
+    // Appended to 30 01 01, no reviewed entry can start that way: still would_latch.
+    expect(judgeCode(rule, Buffer.from([...moveS0(CAS_DIAGNOSE), ...taintS1, ...scatS1, ...xsend, ...filler])).verdict).toBe("would_latch");
+  });
+
   it("a rule that did not load is not_checked, never clear or would_latch", () => {
     const broken = TelegramRule.parse("{");
     expect(judgeCode(broken, code(send(READ_IDENT))).verdict).toBe("not_checked");
@@ -138,10 +173,12 @@ describe("Preflight", () => {
     expect(calls).toEqual(["D_0057:STATUS_BORDNETZSPANNUNG", "NVE_65:STATUS_BORDNETZSPANNUNG"]);
   });
 
-  it("a describe that throws is logged and not_checked", async () => {
-    const p = make({ describe: async () => { throw new Error("agent down"); } });
-    expect((await p.check("CAS", "X")).verdict).toBe("not_checked");
+  it("a describe that throws is logged, not_checked, and asked again next time", async () => {
+    let n = 0;
+    const p = make({ describe: async (ecu, job) => { n++; if (n === 1) throw new Error("agent down"); return describeStub(ecu, job); } });
+    expect((await p.check("CAS", "STATUS_CAS_DIAGNOSE")).verdict).toBe("not_checked");
     expect(logs.join("\n")).toMatch(/agent down/);
+    expect((await p.check("CAS", "STATUS_CAS_DIAGNOSE")).verdict).toBe("would_latch");
   });
 
   it("check() calls describe once per ECU:JOB", async () => {

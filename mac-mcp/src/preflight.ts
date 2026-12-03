@@ -67,42 +67,72 @@ function describeSend(t: SentTelegram): string {
 
 type SendVerdict = "clear" | "would_latch" | "unknown_bytes";
 
+/** A well-formed BMW-FAST frame carrying `data`; null when it is too long for one. */
+function fastFrame(target: number, data: number[]): Uint8Array | null {
+  if (data.length === 0 || data.length > 0xff) return null;
+  return Uint8Array.from(data.length <= 0x3f ? [0x80 | data.length, target, TESTER, ...data] : [0x80, target, TESTER, data.length, ...data]);
+}
+
 /**
  * One exact send under the rule, as BMW-FAST. A target of 00 or one the replay could not follow
- * is a wildcard: any reviewed address, or an ordinary ECU. Other bytes the replay could not
- * follow are wildcards too, filled every way that could pass: from the stale value, with one
- * value throughout (0-255), or from a reviewed entry's data. If any fill passes the verdict is
- * `unknown_bytes` (not proven either way); if none does, `would_latch`.
+ * is a wildcard: any reviewed address, or an ordinary ECU.
+ *
+ * Seen whole (header length matches the bytes, no tail of unknown length): every byte known is
+ * compared exactly (`clear` or `would_latch`); bytes the replay could not follow are wildcards
+ * (`unknown_bytes` if a fill could pass, else `would_latch`).
+ *
+ * Not seen whole (the job completes the header length when it runs, or appends a string of
+ * unknown length): the length is never judged. The known data bytes are a prefix of what is sent;
+ * `unknown_bytes` if the service passes by itself (a read, the default session, an adapter read)
+ * or a reviewed entry's data could start with them, else `would_latch`. Never `clear`.
  */
 function judgeSend(rule: TelegramRule, t: SentTelegram): SendVerdict {
   const entries = rule.exactEntries();
   const n = t.bytes.length;
   const wildTarget = !t.known[1] || t.bytes[1] === 0;
   const targets = wildTarget ? [...new Set([ANY_ECU, ...entries.map((e) => e.address)])] : [t.bytes[1]!];
+  const allows = (frame: Uint8Array | null) => frame !== null && rule.evaluate(CONCEPT_BMW_FAST, frame).allowed;
+  const whole = t.lengthOk && !t.tailUnknown;
 
-  const build = (target: number, fill: (i: number) => number): Uint8Array => {
-    const f = Uint8Array.from(t.bytes);
-    f[1] = target;
-    if (!t.known[2]) f[2] = TESTER;
-    for (let i = 3; i < n; i++) if (!t.known[i]) f[i] = fill(i) & 0xff;
-    // A length byte the replay could not follow is whatever the frame needs.
-    if ((f[0]! & 0x3f) === 0 && n > 3 && !t.known[3]) f[3] = (n - 4) & 0xff;
-    return f;
-  };
-  const passes = (fill: (i: number) => number, only?: number[]) =>
-    (only ?? targets).some((target) => rule.evaluate(CONCEPT_BMW_FAST, build(target, fill)).allowed);
-
-  if (!t.known.slice(3).some((k) => !k) && t.known[2]) {
-    // Every byte but perhaps the target is known: compared exactly.
-    if (!passes((i) => t.bytes[i]!)) return "would_latch";
-    return t.known[1] ? "clear" : "unknown_bytes";
+  if (whole) {
+    const build = (target: number, fill: (i: number) => number): Uint8Array => {
+      const f = Uint8Array.from(t.bytes);
+      f[1] = target;
+      if (!t.known[2]) f[2] = TESTER;
+      for (let i = 3; i < n; i++) if (!t.known[i]) f[i] = fill(i) & 0xff;
+      return f;
+    };
+    const passes = (fill: (i: number) => number) => targets.some((target) => allows(build(target, fill)));
+    if (t.known.every((k, i) => k || i === 1)) {
+      // Every byte but perhaps the target is known: compared exactly.
+      if (!passes((i) => t.bytes[i]!)) return "would_latch";
+      return t.known[1] ? "clear" : "unknown_bytes";
+    }
+    if (passes((i) => t.bytes[i]!)) return "unknown_bytes";
+    for (let v = 0; v < 256; v++) if (passes(() => v)) return "unknown_bytes";
   }
-  if (passes((i) => t.bytes[i]!)) return "unknown_bytes";
-  for (let v = 0; v < 256; v++) if (passes(() => v)) return "unknown_bytes";
-  for (const e of entries) {
-    for (const start of [3, 4, 6]) {
-      const fill = (i: number) => (i - start >= 0 && i - start < e.data.length ? e.data[i - start]! : t.bytes[i]!);
-      if (passes(fill, wildTarget ? [e.address] : undefined)) return "unknown_bytes";
+
+  // The data as sent (or a prefix of it, when not seen whole), unknown bytes as wildcards.
+  const at = serviceAt(t);
+  const data = t.bytes.slice(at);
+  const known = t.known.slice(at);
+  const prefixes = [data.length];
+  // When the bytes run past the length the header declares, the request may end there.
+  const declared = (t.bytes[0]! & 0x3f) !== 0 ? t.bytes[0]! & 0x3f : at === 4 && t.known[3] ? t.bytes[3]! : 0;
+  if (!whole && declared > 0 && declared < data.length) prefixes.push(declared);
+
+  for (const len of prefixes) {
+    const p = data.slice(0, len);
+    const fits = (d: Uint8Array) => (whole ? d.length === len : d.length >= len) && p.every((b, i) => !known[i] || d[i] === b);
+    // A reviewed entry for a possible address whose data could be what is sent.
+    if (entries.some((e) => (wildTarget || e.address === t.bytes[1]) && fits(e.data))) return "unknown_bytes";
+    if (whole) continue;
+    // The service by itself: a read, the default session or an adapter read, whatever follows.
+    const fill = (v: number) => p.map((b, i) => (known[i] ? b : v));
+    for (let v = 0; v < 256; v++) {
+      for (const d of [fill(v), [...fill(v), v]]) {
+        if (targets.some((target) => allows(fastFrame(target, d)))) return "unknown_bytes";
+      }
     }
   }
   return "would_latch";
@@ -180,9 +210,15 @@ export class Preflight {
     const miss = this.misses.get(key);
     if (miss && miss.variant === stored) return miss.verdict;
 
-    let described = await this.describe(ecu, job);
+    let threw = false;
+    const read = async (name: string): Promise<DescribedJob | null> => {
+      const r = await this.describe(name, job);
+      if (r === "threw") threw = true;
+      return r === "threw" ? null : r;
+    };
+    let described = await read(ecu);
     if ((described === null || described.code === null) && stored !== null && stored.toUpperCase() !== ecu.toUpperCase()) {
-      described = await this.describe(stored, job);
+      described = await read(stored);
     }
     if (described === null || described.code === null) {
       const verdict: PreflightVerdict = {
@@ -191,7 +227,8 @@ export class Preflight {
         variant: "",
         results: [],
       };
-      this.misses.set(key, { variant: stored, verdict });
+      // A failed call (agent unreachable for a moment) is asked again next time; an answer without code is remembered.
+      if (!threw) this.misses.set(key, { variant: stored, verdict });
       return verdict;
     }
     const judged = judgeCode(this.deps.rule, Buffer.from(described.code, "base64"));
@@ -220,12 +257,12 @@ export class Preflight {
     }
   }
 
-  private async describe(ecu: string, job: string): Promise<DescribedJob | null> {
+  private async describe(ecu: string, job: string): Promise<DescribedJob | null | "threw"> {
     try {
       return await this.deps.describe(ecu, job);
     } catch (e) {
       this.deps.log(`warning: pre-flight could not read ${cleanText(ecu, 80)} ${cleanText(job, 80)} from its SGBD file (${(e as Error).message}).`);
-      return null;
+      return "threw";
     }
   }
 
@@ -236,7 +273,8 @@ export class Preflight {
     try {
       text = readFileSync(path, "utf8");
     } catch (e) {
-      this.deps.log(`pre-flight: ${path} could not be read (${(e as Error).message}); starting with an empty cache.`);
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") this.deps.log(`pre-flight: no cache yet at ${path}; starting with an empty cache.`);
+      else this.deps.log(`pre-flight: ${path} could not be read (${(e as Error).message}); starting with an empty cache.`);
       return;
     }
     let file: unknown;
