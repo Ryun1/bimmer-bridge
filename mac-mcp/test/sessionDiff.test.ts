@@ -210,7 +210,7 @@ describe("KGM block 3 wrap warning in ediabas_changes", () => {
     expect(t).toContain("rows cannot be dated: rel. time is the cluster's own counter");
   });
 
-  it("every row new", () => expect(run(allNew(sets))).toContain("every row is new: the buffer wrapped at least once; how many rows were lost is unknown"));
+  it("every earlier row replaced: the gone line", () => expect(run(allNew(sets))).toContain("buffer wrapped since the earlier read: 26 of its rows are gone (oldest first: "));
 
   it("no change: neither line", () => {
     const t = run(sets);

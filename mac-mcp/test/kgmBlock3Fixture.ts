@@ -5,7 +5,10 @@ export const BLOCK3_JOB = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
 export const block3Sets = (): Record<string, unknown>[] =>
   JSON.parse(readFileSync(new URL("./data/kgm-block3-2026-12-02.json", import.meta.url), "utf8"));
 
-const slotOf = (key: string): number | undefined => /_(\d+)(?:_\d+)?$/.exec(key)?.[1] !== undefined ? Number(/_(\d+)(?:_\d+)?$/.exec(key)![1]) : undefined;
+const slotOf = (key: string): number | undefined => {
+  const m = /_(\d+)(?:_\d+)?$/.exec(key);
+  return m ? Number(m[1]) : undefined;
+};
 
 /**
  * The same buffer `k` writes earlier: slot i of the result is slot i+k of `sets`, and the last k
@@ -32,5 +35,5 @@ export function earlierRead(sets: Record<string, unknown>[], k: number, lost = t
 
 /** Every row replaced: other rel. times and km. */
 export function allNew(sets: Record<string, unknown>[]): Record<string, unknown>[] {
-  return [Object.fromEntries(Object.entries(sets[0]!).map(([k, v]) => [k, /RELATIVZEIT_BEGINN_WERT/.test(k) ? Number(v) + 7 : /KM_STAND_WERT/.test(k) ? Number(v) - 16 : v]))];
+  return [Object.fromEntries(Object.entries(sets[0]!).map(([k, v]) => [k, slotOf(k) === undefined ? v : /RELATIVZEIT_BEGINN_WERT/.test(k) ? Number(v) + 7 : /KM_STAND_WERT/.test(k) ? Number(v) - 16 : v]))];
 }

@@ -392,6 +392,12 @@ describe("block 3 wrap warning (2026-12-02 read)", () => {
   const sets = block3Sets();
   const rows = (s: Record<string, unknown>[]) => parseBlock(result(BLOCK3_JOB, s)).records;
   const cur = rows(sets);
+  /** An unused slot: the record with id, km and rel. time all 0. */
+  const zeroed = (rec: ReturnType<typeof rows>[number]) => {
+    const f = new Map(rec.f);
+    for (const k of ["id", "idHex", "km", "rel"]) if (f.has(k)) f.set(k, { ...f.get(k)!, value: 0 });
+    return { ...rec, f };
+  };
 
   it("the fixture is a full buffer", () => expect(cur).toHaveLength(BLOCK3_CAPACITY));
 
@@ -402,15 +408,27 @@ describe("block 3 wrap warning (2026-12-02 read)", () => {
     expect(lines[0]).toContain("; rows written and pushed out in between are lost too");
   });
 
-  it("every row new", () => {
-    expect(wrapLines(rows(allNew(sets)), cur, BLOCK3_CAPACITY)).toEqual([
-      "every row is new: the buffer wrapped at least once; how many rows were lost is unknown",
-    ]);
+  it("every earlier row replaced: the gone rule applies, listing all of them", () => {
+    const earlier = rows(allNew(sets));
+    const lines = wrapLines(earlier, cur, BLOCK3_CAPACITY);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`buffer wrapped since the earlier read: ${earlier.length} of its rows are gone (oldest first: `);
   });
 
-  it("no change, or a side missing: no wrap line", () => {
+  it("every row is new: the earlier read has no used row, the later one is full", () => {
+    expect(wrapLines([], cur, BLOCK3_CAPACITY)).toEqual([
+      "every row is new: the buffer wrapped at least once; how many rows were lost is unknown",
+    ]);
+    expect(wrapLines(cur.slice(0, 20).map(zeroed), cur, BLOCK3_CAPACITY)).toHaveLength(1);
+  });
+
+  it("unused all-zero slots in the earlier read are not lost rows", () => {
+    const earlier = [...cur.slice(3), ...cur.slice(0, 3).map(zeroed)];
+    expect(wrapLines(earlier, cur, BLOCK3_CAPACITY)).toEqual([]);
+  });
+
+  it("no change, or no row in the later read: no wrap line", () => {
     expect(wrapLines(cur, cur, BLOCK3_CAPACITY)).toEqual([]);
-    expect(wrapLines([], cur, BLOCK3_CAPACITY)).toEqual([]);
     expect(wrapLines(cur, [], BLOCK3_CAPACITY)).toEqual([]);
   });
 
@@ -424,7 +442,7 @@ describe("block 3 wrap warning (2026-12-02 read)", () => {
     const t = formatHistoryResult(result(BLOCK3_JOB, sets), { previous: { at, sets: earlierRead(sets, 3) } });
     expect(t).toContain("buffer wrapped since the earlier read: 3 of its rows are gone");
     expect(t).toContain("rows cannot be dated: rel. time is the cluster's own counter, and no job here reads its current value (checked in KGM_60, KOMB60, CAS)");
-    // Newest earlier row has rel 860076 (the made-up lost PGS row); the new rows are all lower: no hours claim.
+    // Newest earlier row has rel 860075 (the made-up lost PGS row); the new rows are all lower: no hours claim.
     expect(t).not.toContain("h of cluster time");
   });
 

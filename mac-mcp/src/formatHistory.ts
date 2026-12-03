@@ -315,25 +315,32 @@ function rowText(rec: Rec): string {
   return [moduleGroup(rec), km !== undefined ? `${km} km` : "", rel !== undefined ? `rel ${rel} s` : ""].filter(Boolean).join(" ");
 }
 
+/** A row that holds data: not an unused slot and with a real (not placeholder) rel. time. */
+const used = (rec: Rec): boolean => !isEmpty(rec, 3) && relOf(rec) !== undefined;
+
 /**
- * Block 3 is a rolling buffer (rows past `capacity` push the oldest out). Compared with an earlier
- * read: some rows gone and new ones present means it wrapped, and rows written and pushed out in
- * between are lost too; no earlier row left at all means at least one full wrap. Rows are in slot
- * order, slot 1 the newest (km falls with the slot number), so the gone rows are listed from the
- * highest slot. Nothing is said when a side has no rows or no row is new.
+ * Block 3 is a rolling buffer of `capacity` rows. Over the used rows of both reads (unused slots
+ * and placeholder rel. times left out): any earlier row absent from the later read is gone, which
+ * means the buffer wrapped and rows written and pushed out in between are lost too. With none gone,
+ * a full later read in which every row is new says the earlier read had no used row to compare.
+ * Rows are in slot order, slot 1 the newest (km falls with the slot number), so gone rows are
+ * listed from the highest slot.
  */
 export function wrapLines(prev: Rec[], cur: Rec[], capacity: number): string[] {
-  if (!prev.length || !cur.length) return [];
-  const before = new Set(prev.map(rowKey));
-  const now = new Set(cur.map(rowKey));
-  const added = cur.filter((r) => !before.has(rowKey(r))).length;
-  if (!added) return [];
-  if (!cur.some((r) => before.has(rowKey(r)))) return ["every row is new: the buffer wrapped at least once; how many rows were lost is unknown"];
-  const gone = prev.filter((r) => !now.has(rowKey(r)));
-  // Rows that fit in the free slots did not push anything out.
-  if (!gone.length || prev.length + added <= capacity) return [];
-  const oldest = [...gone].reverse().map(rowText).join(", ");
-  return [`buffer wrapped since the earlier read: ${gone.length} of its rows are gone (oldest first: ${oldest}); rows written and pushed out in between are lost too`];
+  const before = prev.filter(used);
+  const now = cur.filter(used);
+  const nowKeys = new Set(now.map(rowKey));
+  const gone = before.filter((r) => !nowKeys.has(rowKey(r)));
+  // A later read with no used row says nothing about a wrap.
+  if (gone.length && now.length) {
+    const oldest = [...gone].reverse().map(rowText).join(", ");
+    return [`buffer wrapped since the earlier read: ${gone.length} of its rows are gone (oldest first: ${oldest}); rows written and pushed out in between are lost too`];
+  }
+  const beforeKeys = new Set(before.map(rowKey));
+  if (now.length >= capacity && now.every((r) => !beforeKeys.has(rowKey(r)))) {
+    return ["every row is new: the buffer wrapped at least once; how many rows were lost is unknown"];
+  }
+  return [];
 }
 
 /** Hours of cluster time between the newest earlier row (highest rel. time) and `rec`, when later. */
