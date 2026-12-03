@@ -27,6 +27,7 @@ import { decide, isResumable, SweepStore } from "./sweepState.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
+import { meaningsFor, type Meaning } from "./valueMeanings.js";
 import { Preflight, createPreflight, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
 import { CarSession } from "./carSession.js";
@@ -256,6 +257,23 @@ export function buildServer(parts: ServerParts): McpServer {
   };
   /** The pre-flight of the jobs a call sends, after the policy and /health: throws job_would_latch, or returns the warning lines. */
   const checkJobs = (items: { ecu: string; job: string }[]): Promise<string[]> => preflightOrThrow(preflightOf(), preflightCfg, items, parts.log);
+  // Value meanings (spec Part 4): from the SGBD descriptions the pre-flight holds; a table an SGBD
+  // names is read once per ECU and table for the server's life. Any failure gives no meanings.
+  const tableCache = new Map<string, { columns: string[]; rows: string[][] }>();
+  const readTableOf = (ecu: string) => async (table: string): Promise<{ columns: string[]; rows: string[][] } | null> => {
+    const key = `${ecu.toUpperCase()}\u0000${table.toUpperCase()}`;
+    const hit = tableCache.get(key);
+    if (hit) return hit;
+    try {
+      const t = await client.describeFileTable({ ecu, table });
+      const v = { columns: t.columns, rows: t.rows };
+      if (!t.truncated) tableCache.set(key, v);
+      return t.truncated ? null : v;
+    } catch {
+      return null;
+    }
+  };
+  const meaningsOf = (ecu: string, job: string, cachedOnly = false): Promise<Map<string, Meaning>> => meaningsFor(preflightOf(), ecu, job, readTableOf(ecu), cachedOnly);
   const withWarnings = (warnings: string[], text: string): string => [...warnings, text].join("\n\n");
 
   /**
@@ -645,7 +663,14 @@ export function buildServer(parts: ServerParts): McpServer {
             diff = prev ? diffSessions(cur, prev, odometerOffsets) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
             if (prev) prevStart = pair.prev;
           }
-          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart);
+          // Descriptions the pre-flight already holds only: a stored session reads nothing new.
+          const meanings = new Map<string, Map<string, Meaning>>();
+          for (const r of Object.values(cur.reads)) {
+            if (/^[FI]S_LESEN/.test(r.job)) continue;
+            const m = await meaningsOf(r.ecu, r.job, true);
+            if (m.size) meanings.set(`${r.ecu}:${r.job}`, m);
+          }
+          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings);
           // First: a report over the text budget is cut at its tail, and the path must survive.
           if (!a.save) return text;
           const dir = parts.capturesDir!;
@@ -739,7 +764,8 @@ export function buildServer(parts: ServerParts): McpServer {
           onOk(a.ecu);
           onResult(req, r);
           const warning = lowVoltageWarning([r], warnBelowVolts);
-          const text = historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets).text;
+          const meanings = a.raw ? undefined : await meaningsOf(a.ecu, a.job);
+          const text = historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets, meanings).text;
           return withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
         },
         { ecu: a.ecu, job: a.job },
@@ -780,6 +806,8 @@ export function buildServer(parts: ServerParts): McpServer {
           // Once, before the first run: every run sends the same job.
           const warnings = await checkJobs([req]);
           const reads: JobResult[] = [];
+          // Before the first run (file reads only): the pre-flight above already holds the descriptions.
+          const meanings = await meaningsOf(a.ecu, a.job);
           const w = await watchJob(
             {
               runOnce: async () => {
@@ -790,7 +818,7 @@ export function buildServer(parts: ServerParts): McpServer {
               },
               sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
               now: parts.now ?? Date.now,
-              format: (r) => formatJobResult(r, { offsets: odometerOffsets }),
+              format: (r) => formatJobResult(r, meanings.size ? { offsets: odometerOffsets, meanings } : { offsets: odometerOffsets }),
             },
             { intervalSeconds: a.intervalSeconds ?? 2, durationSeconds: a.durationSeconds ?? 30 },
           );
@@ -838,7 +866,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          return (await runJobBatch({ client, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),

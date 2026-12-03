@@ -1,3 +1,4 @@
+import { parseMeaning } from "../src/valueMeanings.js";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,5 +69,16 @@ describe("saveReport", () => {
     expect([one, two, three].map((p) => p.slice(folder.length + 1))).toEqual(["bridge-session-2026-12-02-0905.md", "bridge-session-2026-12-02-0905-2.md", "bridge-session-2026-12-02-0905-3.md"]);
     expect(await readFile(one, "utf8")).toBe("one");
     expect(await readdir(folder)).toHaveLength(3);
+  });
+});
+
+describe("sessionMarkdown value meanings", () => {
+  it("shows the meanings of a read when given, and is unchanged without", () => {
+    const s = snap([read("CAS", "STATUS_X", [{ MODE: 1 }])]);
+    const meanings = new Map([["CAS:STATUS_X", new Map([["MODE", parseMeaning("Gültige Werte: 0=aus,1=an")]])]]);
+    const plain = sessionMarkdown(s, "d");
+    expect(plain).toContain("MODE=1\n");
+    expect(sessionMarkdown(s, "d", {}, undefined, meanings)).toContain("MODE=1 (= an; SGBD)");
+    expect(sessionMarkdown(s, "d", {}, undefined, new Map())).toBe(plain);
   });
 });

@@ -1,3 +1,5 @@
+import type { Preflight } from "./preflight.js";
+
 /**
  * Value meanings from an SGBD's result descriptions ("Gültige Werte: 0=freigeschaltet,1=gesperrt").
  * Nothing is invented: only meanings literally in the SGBD text, or in a table it names.
@@ -111,4 +113,27 @@ export async function resolveTables(
     if (n !== null && s) table.set(n, s);
   }
   return table.size > 0 ? { ...m, table } : m;
+}
+
+type ReadTable = (name: string) => Promise<{ columns: string[]; rows: string[][] } | null>;
+
+/**
+ * The meanings of a job's results, by RESULT name, from the SGBD descriptions the pre-flight holds.
+ * Never throws and never waits on anything but the agent's file reads: any failure (agent
+ * unreachable, no results, a group name) gives an empty map, and the output is then as without
+ * meanings. `cachedOnly` reads nothing for the results (a stored session's report).
+ */
+export async function meaningsFor(p: Pick<Preflight, "check" | "peek">, ecu: string, job: string, readTable: ReadTable, cachedOnly = false): Promise<Map<string, Meaning>> {
+  const out = new Map<string, Meaning>();
+  try {
+    const v = cachedOnly ? p.peek(ecu, job) : await p.check(ecu, job);
+    for (const r of v?.results ?? []) {
+      if (!r.name || !r.comment) continue;
+      const m = await resolveTables(parseMeaning(r.comment), readTable).catch(() => parseMeaning(r.comment));
+      out.set(r.name.toUpperCase(), m);
+    }
+  } catch {
+    return new Map();
+  }
+  return out;
 }

@@ -1,3 +1,4 @@
+import { meaningsFor } from "../src/valueMeanings.js";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -104,5 +105,28 @@ describe("real SGBD", () => {
     }
     expect(cas).toBeGreaterThan(0);
     expect(key1).toBe(true);
+  });
+});
+
+describe("meaningsFor", () => {
+  const verdict = (results: { name: string; comment: string }[]) => ({ verdict: "clear" as const, detail: "", variant: "CAS", results });
+  const none = async () => null;
+  it("maps each result name (upper-case) to its parsed meaning, resolving named tables", async () => {
+    const p = { check: async () => verdict([{ name: "Key1", comment: "Gültige Werte: 0=a,1=b" }, { name: "MODE", comment: "Gültige Werte: table TAB_MODE" }]), peek: () => undefined };
+    const m = await meaningsFor(p, "CAS", "J", async () => ({ columns: ["WERT", "TEXT"], rows: [["0", "aus"], ["1", "an"]] }));
+    expect(m.get("KEY1")?.table?.get(1)).toBe("b");
+    expect(m.get("MODE")?.table?.get(1)).toBe("an");
+  });
+  it("any failure gives no meanings", async () => {
+    expect((await meaningsFor({ check: async () => { throw new Error("agent down"); }, peek: () => undefined }, "CAS", "J", none)).size).toBe(0);
+    expect((await meaningsFor({ check: async () => verdict([]), peek: () => undefined }, "CAS", "J", none)).size).toBe(0);
+    const p = { check: async () => verdict([{ name: "X", comment: "Gültige Werte: table T" }]), peek: () => undefined };
+    expect((await meaningsFor(p, "CAS", "J", async () => { throw new Error("x"); })).get("X")?.table).toBeUndefined();
+  });
+  it("cachedOnly reads nothing new", async () => {
+    let checked = 0;
+    const p = { check: async () => { checked++; return verdict([{ name: "A", comment: "Gültige Werte: 0=a" }]); }, peek: () => undefined };
+    expect((await meaningsFor(p, "CAS", "J", none, true)).size).toBe(0);
+    expect(checked).toBe(0);
   });
 });

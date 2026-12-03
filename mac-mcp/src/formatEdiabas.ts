@@ -3,13 +3,14 @@ import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, Describe
 import { cleanText, describeAgentError, ediabasErrorId, errorText } from "./errors.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { ViewContext } from "./historyStore.js";
-import { cleanName, fieldLines, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
+import { cleanName, fieldLines, kmKeys, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
 import { formatBatteryResult, isBatteryResult } from "./formatBattery.js";
 import { formatHistoryResult, isHistoryResult } from "./formatHistory.js";
 import { formatRingBufferResult, isRingBufferResult } from "./formatRingBuffer.js";
 import { sendsText } from "./formatSends.js";
 import { faultStatus, STATUS_NOTE } from "./faultStatus.js";
 import type { Verdict } from "./policy.js";
+import { meaningText, type Meaning } from "./valueMeanings.js";
 
 /**
  * Text for the EDIABAS tools (docs/tools.md "Output"). Everything from the VM is cleaned and
@@ -314,6 +315,84 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, 
 
 export { formatKm, isKmName, jobStatusText, valueText } from "./formatCommon.js";
 
+const SLOT = /^(.*?)(\d{1,2})(_.*)?$/;
+const MIN_SLOTS = 10;
+
+/** The note beside a value: `(= text; SGBD)` or `(not in the SGBD's list)`; "" when the SGBD gives none. */
+function meaningNote(meanings: Map<string, Meaning>, key: string, v: unknown): string {
+  const m = meanings.get(key.toUpperCase());
+  const t = m ? meaningText(m, v) : null;
+  return t === null ? "" : ` (${cleanText(t, 200)})`;
+}
+
+/** A gloss with the slot number made a plain "n" (so slot 1 and slot 2 read alike). */
+function slotGloss(m: Meaning | undefined, num: string): string {
+  if (!m?.gloss) return "";
+  return m.gloss.replace(new RegExp(`(?<![0-9])0*${Number(num)}(?![0-9])`, "g"), "n");
+}
+
+/**
+ * A set's field lines with the SGBD's value meanings. Ten or more numbered siblings of one shape
+ * (KEY1…KEY10, FBD01_UBAT_STAT_CNTR…FBD10_…) that have a meaning become one table (slot, then each
+ * field), the gloss once in the header. Raw values are never replaced.
+ */
+export function meaningLines(set: ResultSet, meanings: Map<string, Meaning>): string[] {
+  const km = kmKeys(set);
+  const shapes = new Map<string, { prefix: string; suffix: string; slots: Map<string, string> }>();
+  for (const k of Object.keys(set)) {
+    const m = SLOT.exec(k);
+    if (!m || km.has(k)) continue;
+    const sh = shapes.get(`${m[1]}\u0000${m[3] ?? ""}`) ?? { prefix: m[1]!, suffix: m[3] ?? "", slots: new Map() };
+    sh.slots.set(m[2]!, k);
+    shapes.set(`${m[1]}\u0000${m[3] ?? ""}`, sh);
+  }
+  // Shapes of one prefix over the same slots share a table.
+  type Shape = { prefix: string; suffix: string; slots: Map<string, string> };
+  const tables = new Map<string, Shape[]>();
+  for (const sh of shapes.values()) {
+    if (sh.slots.size < MIN_SLOTS || ![...sh.slots.values()].some((k) => meanings.has(k.toUpperCase()))) continue;
+    const id = `${sh.prefix}\u0000${[...sh.slots.keys()].join(",")}`;
+    tables.set(id, [...(tables.get(id) ?? []), sh]);
+  }
+  const grouped = new Set<string>();
+  const first = new Map<string, string[]>();
+  for (const shs of tables.values()) {
+    const slots = [...shs[0]!.slots.keys()];
+    const out = [`  ${shs[0]!.prefix}${slots[0]}…${shs[0]!.prefix}${slots.at(-1)}:`];
+    // A lone field with no suffix (KEY1…KEY10): the gloss goes on the heading line.
+    const lone = shs.length === 1 && shs[0]!.suffix === "";
+    const heads = shs.map((sh) => sh.suffix.replace(/^_/, "") || sh.prefix);
+    const cells: string[][] = [];
+    for (const [i, sh] of shs.entries()) {
+      const names = slots.map((n) => sh.slots.get(n)!);
+      names.forEach((k) => grouped.add(k));
+      const glosses = [...new Set(names.map((k, j) => slotGloss(meanings.get(k.toUpperCase()), slots[j]!)).filter(Boolean))];
+      if (glosses.length === 1) {
+        if (lone) out[0] += ` ${cleanText(glosses[0]!, 120)}`;
+        else out.push(`    ${heads[i]}: ${cleanText(glosses[0]!, 120)}`);
+      }
+      cells.push(names.map((k) => `${valueText(set[k])}${meaningNote(meanings, k, set[k])}`));
+    }
+    const w0 = Math.max(4, ...slots.map((n) => n.length));
+    const widths = heads.map((h, i) => Math.max(h.length, ...cells[i]!.map((c) => c.length)));
+    out.push(`    ${"slot".padEnd(w0)}  ${heads.map((h, i) => h.padEnd(widths[i]!)).join("  ")}`.trimEnd());
+    slots.forEach((n, j) => out.push(`    ${n.padEnd(w0)}  ${cells.map((c, i) => c[j]!.padEnd(widths[i]!)).join("  ")}`.trimEnd()));
+    first.set(shs[0]!.slots.values().next().value!, out);
+    for (const sh of shs) for (const k of sh.slots.values()) if (!first.has(k)) first.set(k, []);
+  }
+  const lines: string[] = [];
+  for (const [k, v] of Object.entries(set)) {
+    const g = first.get(k);
+    if (g) {
+      lines.push(...g);
+      continue;
+    }
+    if (grouped.has(k)) continue;
+    lines.push(...fieldLines({ [k]: v }, "  ").map((l) => l + (km.has(k) ? "" : meaningNote(meanings, k, v))));
+  }
+  return lines;
+}
+
 /** `ctx`: the stored read to compare with and the rest of the batch, for the history views (historyStore.ts). */
 export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
   if (r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s)) return formatFunctionalIdent(r);
@@ -325,7 +404,7 @@ export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
   if (r.systemResults && Object.keys(r.systemResults).length) out.push(`System results: ${fieldsInline(r.systemResults)}`);
   r.sets.forEach((set, i) => {
     out.push(`Set ${i + 1}:`);
-    const lines = fieldLines(set, "  ");
+    const lines = ctx?.meanings?.size ? meaningLines(set, ctx.meanings) : fieldLines(set, "  ");
     out.push(...(lines.length ? lines : ["  (empty)"]));
   });
   // A history job that fell to this view (an error status, no sets, a trimmed read, fields the views do not know) still says it was not compared.

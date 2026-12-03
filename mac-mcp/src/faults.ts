@@ -1,3 +1,4 @@
+import type { Meaning } from "./valueMeanings.js";
 import { lowVoltageWarning } from "./batteryGuard.js";
 import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
@@ -39,6 +40,8 @@ export interface BatchDeps {
   expectedSilent?: readonly SilentEcu[] | undefined;
   /** Module odometer offsets (config.local.json odometerOffsets); default none. */
   odometerOffsets?: OdometerOffsets | undefined;
+  /** What the SGBD says each result's values mean (valueMeanings.ts meaningsFor); never throws. Default none. */
+  meanings?: ((ecu: string, job: string) => Promise<Map<string, Meaning>>) | undefined;
   /** Battery voltage under which a read carries a warning (config.local.json battery.warnBelowVolts); default none. */
   warnBelowVolts?: number | undefined;
 }
@@ -62,11 +65,13 @@ export function historyView(
   raw: boolean | undefined,
   batch?: JobResult[],
   offsets?: OdometerOffsets,
+  meanings?: Map<string, Meaning>,
 ): { text: string; previous?: StoredRead } {
   const key = history ? historyKey(r, requestedEcu) : null;
   const session = history?.sessionStart() ?? null;
   const ctx: ViewContext = batch ? { batch } : {};
   if (offsets) ctx.offsets = offsets;
+  if (meanings?.size) ctx.meanings = meanings;
   let previous: StoredRead | undefined;
   if (history && key && session !== null) {
     if (results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;
@@ -229,15 +234,16 @@ export async function runJobBatch(
   const ran = r.items.filter((it) => it.ok && it.result).length;
   const batch = r.items.flatMap((it) => (it.ok && it.result ? [it.result] : []));
   const baselines: (StoredRead | undefined)[] = r.items.map(() => undefined);
-  const blocks = r.items.map((it, i) => {
+  const blocks = await Promise.all(r.items.map(async (it, i) => {
     if (it.ok && it.result) {
-      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch, deps.odometerOffsets);
+      const meanings = deps.meanings && !opts.raw ? await deps.meanings(items[i]!.ecu, items[i]!.job).catch(() => undefined) : undefined;
+      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch, deps.odometerOffsets, meanings);
       baselines[i] = v.previous;
       return v.text;
     }
     const name = `${cleanText(items[i]!.ecu, 80)} ${cleanText(items[i]!.job, 80)}`;
     return `${name}: ${it.ok ? "no result returned" : (silentText(items[i]!.ecu, it.error, deps.expectedSilent ?? []) ?? itemErrorText(it.error))}`;
-  });
+  }));
   const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
   const warning = lowVoltageWarning(batch, deps.warnBelowVolts);
   return { text: [...r.warnings, ...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };

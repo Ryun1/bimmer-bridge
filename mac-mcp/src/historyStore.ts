@@ -1,3 +1,4 @@
+import type { Meaning } from "./valueMeanings.js";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
@@ -35,6 +36,8 @@ export interface ViewContext {
   batch?: JobResult[];
   /** The module odometer offsets from config.local.json (odometerOffsets); default none. */
   offsets?: OdometerOffsets;
+  /** What the SGBD says the values of each result (upper-case RESULT name) mean; none when it could not be read. */
+  meanings?: Map<string, Meaning>;
 }
 
 export const NOT_COMPARED_TRIMMED = "trimmed with results";
