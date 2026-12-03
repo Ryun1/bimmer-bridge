@@ -139,18 +139,22 @@ function dashCell(s: SessionSnapshot): string {
   return miles(f.value).replace(/ mi$/, "");
 }
 
-/** The leading code of a STAT_RUHESTROM value ("0 keine Ruhestromverletzung, …" → "0"), else the value, short. */
-function cycleCode(v: unknown): string {
-  if (typeof v === "number") return valueText(v);
-  const m = typeof v === "string" ? /^\s*(\d{1,3})\b/.exec(v) : null;
-  return m ? m[1]! : valueText(v, 20);
+/** The leading code of a STAT_RUHESTROM value ("0 keine Ruhestromverletzung, …" → "0") and the text after it, else the value, short. */
+function cycleCode(v: unknown): { code: string; text?: string } {
+  if (typeof v === "number") return { code: valueText(v) };
+  const m = typeof v === "string" ? /^\s*(\d{1,3})\b\s*(.*)$/.exec(v) : null;
+  if (!m) return { code: valueText(v, 20) };
+  const text = valueText(m[2]!, 80).trim();
+  return text ? { code: m[1]!, text } : { code: m[1]! };
 }
 
-function sleepCell(s: SessionSnapshot): string {
+/** The newest 3 completed-cycle codes; `seen` collects each code's stored text. */
+function sleepCell(s: SessionSnapshot, seen: Map<string, string>): string {
   const r = findRead(s, DME, PM_INFO_1);
   if (!r) return NOT_READ;
-  const values = completedCycleValues(r.sets);
-  return values.length ? values.slice(0, 3).map(cycleCode).join(" / ") : "no values";
+  const values = completedCycleValues(r.sets).slice(0, 3).map(cycleCode);
+  for (const v of values) if (v.text !== undefined && !seen.has(v.code)) seen.set(v.code, v.text);
+  return values.length ? values.map((v) => v.code).join(" / ") : "no values";
 }
 
 const asJob = (r: SnapshotRead): JobResult => ({ ecu: r.ecu, job: r.job, jobStatus: "OKAY", variant: r.variant, systemResults: null, sets: r.sets });
@@ -172,14 +176,25 @@ function wakeCell(cur: SessionSnapshot, prev: SessionSnapshot | undefined): stri
   return `${fresh.length}: ${counted}${wrapped}`;
 }
 
-/** The newest read of `job` with `args` that counts for `ecu` (its variant, or the ECU sent to when none). */
+/** The newest read of `job` with `args` sent to `ecu` or answered by it (the variant). */
 function moduleRead(s: SessionSnapshot, ecu: string, job: string, args: string): SnapshotRead | undefined {
   let found: SnapshotRead | undefined;
   for (const r of Object.values(s.reads)) {
-    if (r.job.toUpperCase() !== job || r.args !== args || (r.variant ? r.variant : r.ecu).toUpperCase() !== ecu) continue;
+    if (r.job.toUpperCase() !== job || r.args !== args || ![r.ecu, r.variant].some((n) => n?.toUpperCase() === ecu)) continue;
     if (!found || Date.parse(r.at) > Date.parse(found.at)) found = r;
   }
   return found;
+}
+
+/**
+ * `present` (present now, stored or not), `stored` (not present now, stored), else the module's
+ * own phrase (faultStatus.ts), short; `in memory (no state)` when the set has none.
+ */
+function stateOf(p: string | undefined): string {
+  if (p === undefined) return "in memory (no state)";
+  if (/^present now\b/.test(p)) return "present";
+  if (/^not present now, (stored|OBD-debounced)$/.test(p)) return "stored";
+  return clean(valueText(p, 40));
 }
 
 /** `present` / `stored` / `absent` / `not read`; an info code adds its detail read's frequency. */
@@ -189,8 +204,7 @@ function codeCell(s: SessionSnapshot, c: TrendCode): string {
   const code = parseInt(c.code, 16);
   const e = entries(list).find((x) => x.code === code);
   if (!e) return "absent";
-  const p = e.presence;
-  const state = p === undefined ? "in memory" : /^present now/.test(p) ? "present" : /^not present now|stored/.test(p) ? "stored" : "in memory";
+  const state = stateOf(e.presence);
   if (!c.info) return state;
   const detail = moduleRead(s, c.ecu, "IS_LESEN_DETAIL", String(code));
   const set = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
@@ -237,8 +251,9 @@ export interface TrendOptions {
  * first (a seed row before a bridge row on the same date), then one source line per column.
  */
 export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], _offsets: OdometerOffsets, opts: TrendOptions = {}): string {
-  const head = ["Date", "Source", "Car-on", "Dash mi", "SOC %", "SOC fit", "Sleep (newest 3)", "IBS V", "Resting V", "Wake rows new", ...codes.map((c) => clean(c.label)), "Notes"];
+  const head = ["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "IBS V", "Resting V", "Wake rows new", ...codes.map((c) => clean(c.label)), "Notes"];
   const rows: Row[] = [];
+  const sleepCodes = new Map<string, string>();
   reads.forEach((s, i) => {
     const when = storedTime(s.start).slice(0, 16);
     rows.push({
@@ -250,8 +265,9 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
         carOn(s),
         dashCell(s),
         valueCell(s, DME, PM_INFO_2, "STAT_Q_SOC_AKTUELL_WERT"),
+        "",
         valueCell(s, DME, PM_INFO_2, "STAT_SOC_FIT_WERT"),
-        sleepCell(s),
+        sleepCell(s, sleepCodes),
         valueCell(s, DME, IBS, "STAT_UBATT_IBS_WERT"),
         "",
         wakeCell(s, i === 0 ? opts.before : reads[i - 1]),
@@ -272,6 +288,7 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
         `hand: ${r.source}`,
         NOT_READ,
         r.dashMi === undefined ? NOT_READ : group(r.dashMi),
+        NOT_READ,
         opt(r.soc, "%"),
         NOT_READ,
         NOT_READ,
@@ -294,13 +311,19 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
   out.push("");
   out.push(`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`);
   for (const r of rows) out.push(`| ${r.cells.map(clean).join(" | ")} |`);
-  out.push("", "Notes: session notes are not stored yet (N2)", "", "Sources:");
+  out.push("");
+  if (sleepCodes.size) {
+    const codes = [...sleepCodes.entries()].sort((a, b) => Number(a[0]) - Number(b[0]));
+    out.push(`Sleep codes: ${codes.map(([k, t]) => `${k} = ${t}`).join("; ")} (the module's own text, as stored).`, "");
+  }
+  out.push("Notes: session notes are not stored yet (N2)", "", "Sources:");
   out.push(
     "- Date: the car session's start (local); hand rows: the seed's date",
     `- Source: bridge = a stored car session (its start in UTC; sessions less than 6 h apart are one read, as in ediabas_changes); hand = ${TREND_SEED_FILE}, with its source`,
     "- Car-on: the first and last stored car read of the read (local)",
     "- Dash mi: KOMB60 STATUS_GWSZ_ANZEIGE STAT_GWSZ_ANZEIGE_WERT, km shown as miles; hand rows: dashMi",
-    `- SOC %: ${DME} ${PM_INFO_2} STAT_Q_SOC_AKTUELL_WERT, in the unit the module gives; hand rows: soc (%)`,
+    `- Q SOC (Ah): ${DME} ${PM_INFO_2} STAT_Q_SOC_AKTUELL_WERT, with the unit the module gives (Ah); bridge rows only`,
+    `- SOC % (hand): hand rows only (the seed's soc, %); never a module value`,
     `- SOC fit: ${DME} ${PM_INFO_2} STAT_SOC_FIT_WERT`,
     `- Sleep (newest 3): ${DME} ${PM_INFO_1} STAT_RUHESTROM codes of the newest 3 completed cycles (VOR_1 … VOR_3), newest first`,
     `- IBS V: ${DME} ${IBS} STAT_UBATT_IBS_WERT; hand rows: ibsV`,

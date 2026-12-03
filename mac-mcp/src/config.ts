@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { TrendCode } from "./trend.js";
 import { fileURLToPath } from "node:url";
 import { cleanText } from "./errors.js";
 import type { PolicyGuard } from "./policy.js";
+import type { TrendCode } from "./trend.js";
 
 /** config.local.json at the repo root (git-ignored): two levels above both src/ and dist/. */
 export const DEFAULT_LOCAL_CONFIG_PATH = fileURLToPath(new URL("../../config.local.json", import.meta.url));

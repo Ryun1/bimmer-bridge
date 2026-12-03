@@ -63,7 +63,7 @@ describe("trendTable", () => {
 
   it("the columns, in order", () => {
     const t = trendTable([read()], null, CODES, {});
-    expect(header(t)).toEqual(["Date", "Source", "Car-on", "Dash mi", "SOC %", "SOC fit", "Sleep (newest 3)", "IBS V", "Resting V", "Wake rows new", "2DED", "MPM AUS", "Notes"]);
+    expect(header(t)).toEqual(["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "IBS V", "Resting V", "Wake rows new", "2DED", "MPM AUS", "Notes"]);
   });
 
   it("one bridge read of 02/12 and a seed row for 30/11: two rows, oldest first, the seed marked hand", () => {
@@ -72,14 +72,17 @@ describe("trendTable", () => {
     expect(r).toHaveLength(2);
     expect(cell(t, 0, "Date")).toBe("2026-11-30");
     expect(cell(t, 0, "Source")).toBe("hand: owner's notes");
-    expect(cell(t, 0, "SOC %")).toBe("78 %");
+    expect(cell(t, 0, "SOC % (hand)")).toBe("78 %");
+    expect(cell(t, 0, "Q SOC (Ah)")).toBe("–");
+    expect(cell(t, 0, "SOC fit")).toBe("–");
     expect(cell(t, 0, "Resting V")).toBe("12.4 V");
     expect(cell(t, 0, "Notes")).toBe("after a week parked");
     expect(cell(t, 0, "IBS V")).toBe("–");
     expect(cell(t, 1, "Date")).toBe(localTime(new Date("2026-12-02T20:57:28Z")).slice(0, 16));
     expect(cell(t, 1, "Source")).toBe("bridge 2026-12-02T20:57:28Z");
     // PM_INFO_2: STAT_Q_SOC_AKTUELL_WERT (Ah in this module) and STAT_SOC_FIT_WERT.
-    expect(cell(t, 1, "SOC %")).toBe("0 Ah");
+    expect(cell(t, 1, "Q SOC (Ah)")).toBe("0 Ah");
+    expect(cell(t, 1, "SOC % (hand)")).toBe("");
     expect(cell(t, 1, "SOC fit")).toBe("69.922 %");
     expect(cell(t, 1, "IBS V")).toBe("12.068 V");
     expect(cell(t, 1, "Sleep (newest 3)")).toBe("0 / 0 / 0");
@@ -129,7 +132,7 @@ describe("trendTable", () => {
     delete s.reads["N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_2"];
     const t = trendTable([mergeSessions([s])], null, [], {});
     expect(cell(t, 0, "IBS V")).toBe("–");
-    expect(cell(t, 0, "SOC %")).toBe("–");
+    expect(cell(t, 0, "Q SOC (Ah)")).toBe("–");
     expect(cell(t, 0, "SOC fit")).toBe("–");
   });
 
@@ -139,6 +142,28 @@ describe("trendTable", () => {
     expect(cell(trendTable([mergeSessions([s])], null, [], {}), 0, "Dash mi")).toBe("no stamp");
     s.reads["KOMB60:STATUS_GWSZ_ANZEIGE"]!.sets = [{ STAT_GWSZ_ANZEIGE_WERT: 196909, STAT_GWSZ_ANZEIGE_EINH: "km" }];
     expect(cell(trendTable([mergeSessions([s])], null, [], {}), 0, "Dash mi")).toBe("122,353");
+  });
+
+  it("footer: each sleep code seen, with its stored text", () => {
+    const s = session();
+    const p1 = s.reads["N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1"]!.sets[0]!;
+    p1.STAT_RUHESTROM_VOR_2_ZYKLEN = "12 keine Ruhestromverletzung, Standverbraucher Sonstige aktiv";
+    const t = trendTable([mergeSessions([s])], null, [], {});
+    expect(cell(t, 0, "Sleep (newest 3)")).toBe("0 / 12 / 0");
+    expect(t).toContain("Sleep codes: 0 = keine Ruhestromverletzung, keine Standverbraucher aktiv; 12 = keine Ruhestromverletzung, Standverbraucher Sonstige aktiv");
+  });
+
+  it("watched code states: debouncing is not stored; the module's own phrase otherwise; a code read through a group name counts", () => {
+    const s = session();
+    // 944D: "Fehler bisher nicht aufgetreten" in the 02/12 IS_LESEN.
+    const t = trendTable([mergeSessions([s])], null, [{ ecu: "KGM_60", code: "944D", info: true, label: "944D" }, { ecu: "N62_TUE", code: "2EF4", label: "2EF4" }], {});
+    expect(cell(t, 0, "944D")).not.toBe("in memory");
+    expect(cell(t, 0, "944D")).not.toBe("stored");
+    expect(cell(t, 0, "2EF4")).toBe("present");
+    const fs = s.reads["N62_TUE:FS_LESEN"]!;
+    s.reads["N62_TUE:FS_LESEN"] = { ...fs, ecu: "D_MOTOR", variant: "N62_TUE" };
+    const g = trendTable([mergeSessions([s])], null, [{ ecu: "D_MOTOR", code: "29DD", label: "G" }], {});
+    expect(cell(g, 0, "G")).toBe("present");
   });
 
   it("footer: one source line per column", () => {
