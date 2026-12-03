@@ -20,7 +20,7 @@ import { AgentClient } from "../mac-mcp/src/agentClient.ts";
 import { DEFAULT_LOCAL_CONFIG_PATH, loadConfig } from "../mac-mcp/src/config.ts";
 import { defaultDeps } from "../mac-mcp/src/deps.ts";
 import { vehicleBatch } from "../mac-mcp/src/formatEdiabas.ts";
-import { Preflight } from "../mac-mcp/src/preflight.ts";
+import { createPreflight } from "../mac-mcp/src/preflight.ts";
 import { SnapshotStore } from "../mac-mcp/src/snapshotStore.ts";
 import { TelegramRule } from "../mac-mcp/src/telegramRule.ts";
 import { TokenProvider } from "../mac-mcp/src/token.ts";
@@ -35,13 +35,10 @@ const okay = (sets: { JOB_STATUS?: unknown }[] | undefined): boolean => Array.is
 const key = (ecu: string, job: string) => `${ecu.trim().toUpperCase()}:${job.trim().toUpperCase()}`;
 
 /**
- * Every `ECU:JOB` seen OKAY, upper-cased, once. Sessions: `reads` entries whose sets are all
- * OKAY. last-reads.json: `ECU:JOB` keys whose current read is OKAY. Audit log: lines with
- * outcome `ok` of the ediabas tools; `ediabas_read_faults` is ECUs x jobs, the others pair the
- * lists by position; an entry cut by the log's length limit (an ellipsis) or without a partner
- * is dropped.
+ * Every `ECU:JOB` seen OKAY, upper-cased, once: sessions' `reads` entries whose sets are all
+ * OKAY, and last-reads.json `ECU:JOB` keys whose current read is OKAY. These are the proof.
  */
-export function collectJobs(sessions: { reads?: Record<string, SeenRead> }[], lastReads: Record<string, { current?: { sets?: { JOB_STATUS?: unknown }[] } }>, auditLines: string[]): string[] {
+export function collectJobs(sessions: { reads?: Record<string, SeenRead | undefined> }[], lastReads: Record<string, { current?: { sets?: { JOB_STATUS?: unknown }[] } } | undefined>): string[] {
   const out = new Set<string>();
   for (const s of sessions) {
     for (const r of Object.values(s.reads ?? {})) {
@@ -51,6 +48,18 @@ export function collectJobs(sessions: { reads?: Record<string, SeenRead> }[], la
   for (const [k, v] of Object.entries(lastReads)) {
     if (k.includes(":") && okay(v?.current?.sets)) out.add(k.toUpperCase());
   }
+  return [...out];
+}
+
+/**
+ * `ECU:JOB` named by audit lines with outcome `ok` of the ediabas tools, not in `proven`.
+ * The audit's `ok` is call-level and carries no per-item result, so these are only jobs that
+ * were asked for in a call that returned: weaker than collectJobs, never counted toward the
+ * exit code. `ediabas_read_faults` is ECUs x jobs, the others pair the lists by position; an
+ * entry cut by the log's length limit (an ellipsis) or without a partner is dropped.
+ */
+export function collectAuditJobs(auditLines: string[], proven: string[] = []): string[] {
+  const out = new Set<string>();
   for (const line of auditLines) {
     const f = line.replace(/\r?\n$/, "").split("\t");
     const tool = f[1] ?? "";
@@ -69,7 +78,8 @@ export function collectJobs(sessions: { reads?: Record<string, SeenRead> }[], la
       }
     }
   }
-  return [...out];
+  const have = new Set(proven);
+  return [...out].filter((k) => !have.has(k));
 }
 
 /** The prg modules named in ecu-map.md's tables (not groups, the interface or UTILITY), once, in file order. */
@@ -107,28 +117,17 @@ async function main(): Promise<number> {
   const client = new AgentClient({ config, tokens, sources: { readFile: deps.readFile, execFile: deps.execFile, networkInterfaces: deps.networkInterfaces }, log });
   const health = await client.health();
   const rule = TelegramRule.load();
+  if (rule.loadError !== null) {
+    console.error(`error: the telegram rule did not load (${rule.loadError}); nothing can be judged.`);
+    return 2;
+  }
   const dataDir = config.dataDir;
   const snapshots = dataDir === undefined ? undefined : new SnapshotStore(join(dataDir, "sessions"), Date.now, log);
-  const noCode = new Set(["sgbd_unreadable", "job_not_found", "ecu_not_found", "bad_request", "agent_outdated", "not_found"]);
-  const preflight = new Preflight({
-    describe: async (ecu, job) => {
-      try {
-        const d = await client.describeFileJob({ ecu, job });
-        return { code: d.code ?? null, variant: d.variant ?? d.ecu, results: d.results.map((r) => ({ name: r.name, comment: r.comment ?? "" })) };
-      } catch (e) {
-        const code = (e as { code?: string }).code;
-        if (code !== undefined && noCode.has(code)) return null;
-        throw e;
-      }
-    },
-    storedVariant: (ecu) => snapshots?.newestVariant(ecu) ?? null,
-    rule,
-    cachePath: dataDir === undefined ? null : join(dataDir, "preflight-cache.json"),
-    stamp: `agent ${health.version}; telegrams ${health.telegramsSha256?.toLowerCase() ?? "unknown"}`,
-    log,
-  });
+  // The pre-flight mode and exceptions of config.local.json are ignored: stricter than the server.
+  const { preflight } = createPreflight({ client, snapshots, rule, dataDir, health, log });
 
   let jobs: string[];
+  let auditOnly: string[] = [];
   if (mode === "regression") {
     const sessionDir = dataDir === undefined ? null : join(dataDir, "sessions");
     const sessions = sessionDir === null ? [] : readdirSync(sessionDir).filter((n) => n.endsWith(".json")).map((n) => readJson(join(sessionDir, n)) as { reads?: Record<string, SeenRead> } | null).filter((s) => s !== null);
@@ -139,23 +138,34 @@ async function main(): Promise<number> {
     } catch {
       log(`warning: audit log ${config.auditLogPath} not readable`);
     }
-    const set = new Set(collectJobs(sessions, (last ?? {}) as never, audit));
+    const set = new Set(collectJobs(sessions, (last ?? {}) as Record<string, never>));
     // The vehicle_status batch exactly as server.ts sends it.
     for (const b of vehicleBatch(config.voltageSources)) set.add(key(b.ecu, b.job));
     jobs = [...set].sort();
+    auditOnly = collectAuditJobs(audit, jobs).sort();
   } else {
     const map = readFileSync(fileURLToPath(new URL("../skills/bimmer-bridge/references/ecu-map.md", import.meta.url)), "utf8");
     jobs = ecuMapModules(map).flatMap((e) => WARM_JOBS.map((j) => `${e}:${j}`));
   }
 
   const counts = { clear: 0, not_checked: 0, would_latch: 0 };
-  for (const k of jobs) {
+  const run = async (list: string[], label: string, count: boolean): Promise<void> => {
+  for (const k of list) {
     const i = k.indexOf(":");
     const ecu = k.slice(0, i);
     const job = k.slice(i + 1);
     const v = await preflight.check(ecu, job);
-    counts[v.verdict]++;
-    if (v.verdict !== "clear") console.log(`${v.verdict}\t${k}\tvariant=${v.variant || "-"}\t${v.detail}`);
+    if (count) counts[v.verdict]++;
+    else tally[v.verdict]++;
+    if (v.verdict !== "clear") console.log(`${label}${v.verdict}\t${k}\tvariant=${v.variant || "-"}\t${v.detail}`);
+  }
+  };
+  const tally = { clear: 0, not_checked: 0, would_latch: 0 };
+  await run(jobs, "", true);
+  if (auditOnly.length > 0) {
+    console.log("--- seen only in the audit log; call-level ok, item result unknown (not counted toward the exit code) ---");
+    await run(auditOnly, "audit-only ", false);
+    console.log(`audit-only: ${auditOnly.length} jobs: clear ${tally.clear}, not_checked ${tally.not_checked}, would_latch ${tally.would_latch}`);
   }
   console.log(`${mode}: ${jobs.length} jobs: clear ${counts.clear}, not_checked ${counts.not_checked}, would_latch ${counts.would_latch}`);
   return counts.would_latch > 0 ? 1 : 0;

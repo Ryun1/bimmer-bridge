@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { collectJobs, ecuMapModules } from "../preflight-check.ts";
+import { collectAuditJobs, collectJobs, ecuMapModules } from "../preflight-check.ts";
 
 type Sessions = Parameters<typeof collectJobs>[0];
 const set = (status: string) => ({ JOB_STATUS: status });
@@ -9,19 +9,21 @@ const line = (tool: string, outcome: string, ecu: string, job: string) => `2026-
 describe("collectJobs", () => {
   it("takes the jobs seen OKAY in the sessions, upper-cased and deduplicated", () => {
     const sessions: Sessions = [{ reads: { a: read("n62_tue", "fs_lesen", "OKAY"), b: read("N62_TUE", "FS_LESEN", "OKAY") } }, { reads: { c: read("CAS", "IDENT", "OKAY") } }];
-    expect(collectJobs(sessions, {}, []).sort()).toEqual(["CAS:IDENT", "N62_TUE:FS_LESEN"]);
+    expect(collectJobs(sessions, {}).sort()).toEqual(["CAS:IDENT", "N62_TUE:FS_LESEN"]);
   });
 
   it("leaves out a read whose sets are not all OKAY, or that has none", () => {
     const sessions: Sessions = [{ reads: { a: read("CAS", "IDENT", "ERROR_ECU_REJECTED"), b: { ecu: "CAS", job: "X", sets: [] }, c: { ecu: "CAS", job: "Y", sets: [set("OKAY"), set("ERROR")] } } }];
-    expect(collectJobs(sessions, {}, [])).toEqual([]);
+    expect(collectJobs(sessions, {})).toEqual([]);
   });
 
   it("takes last-reads.json by its ECU:JOB key, OKAY only", () => {
     const last = { "kgm_60:status_x": { current: { sets: [set("OKAY")] } }, "KGM_60:BAD": { current: { sets: [set("ERROR")] } } };
-    expect(collectJobs([], last, [])).toEqual(["KGM_60:STATUS_X"]);
+    expect(collectJobs([], last)).toEqual(["KGM_60:STATUS_X"]);
   });
+});
 
+describe("collectAuditJobs", () => {
   it("takes ok audit lines of the ediabas tools: paired for job(s), crossed for read_faults", () => {
     const lines = [
       line("ediabas_job", "ok", "CAS", "IDENT"),
@@ -31,12 +33,18 @@ describe("collectJobs", () => {
       line("vm_health", "ok", "x", "y"),
       line("ediabas_vehicle_status", "ok", "(vehicle)", "STATUS_ZUENDUNG,voltages"),
     ];
-    expect(collectJobs([], {}, lines).sort()).toEqual(["CAS:FS_LESEN", "CAS:IDENT", "CAS:IS_LESEN", "D_MOTOR:IDENT", "KGM_60:STATUS_WUP", "KOMB60:FS_LESEN", "KOMB60:IS_LESEN"]);
+    expect(collectAuditJobs(lines).sort()).toEqual(["CAS:FS_LESEN", "CAS:IDENT", "CAS:IS_LESEN", "D_MOTOR:IDENT", "KGM_60:STATUS_WUP", "KOMB60:FS_LESEN", "KOMB60:IS_LESEN"]);
   });
 
   it("drops the truncated tail of an audit line and unpaired entries", () => {
     const lines = [line("ediabas_jobs", "ok", "CAS,KGM_60,KOMB60", "IDENT,STATUS_WUP,STATUS_KL…"), line("ediabas_jobs", "ok", "CAS,KGM_60", "IDENT"), "garbage\n"];
-    expect(collectJobs([], {}, lines).sort()).toEqual(["CAS:IDENT", "KGM_60:STATUS_WUP"]);
+    expect(collectAuditJobs(lines).sort()).toEqual(["CAS:IDENT", "KGM_60:STATUS_WUP"]);
+  });
+
+  it("leaves out what a session or last read proved OKAY, so the audit-only set is only the unproven", () => {
+    const lines = [line("ediabas_jobs", "ok", "CAS,CAS", "IDENT,STATUS_WAKEUP_HISTORY")];
+    const proven = collectJobs([{ reads: { a: read("CAS", "IDENT", "OKAY") } }], {});
+    expect(collectAuditJobs(lines, proven)).toEqual(["CAS:STATUS_WAKEUP_HISTORY"]);
   });
 });
 

@@ -27,7 +27,7 @@ import { decide, isResumable, SweepStore } from "./sweepState.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
-import { Preflight, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
+import { Preflight, createPreflight, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
@@ -143,9 +143,6 @@ export interface ServerParts {
   telegramRule?: TelegramRule | undefined;
 }
 
-/** Agent errors that mean the SGBD file has no code to give (a group file, no such job, an agent before 0.9.0): no use asking again. */
-const NO_CODE_ERRORS: ReadonlySet<string> = new Set(["sgbd_unreadable", "job_not_found", "ecu_not_found", "bad_request", "agent_outdated", "not_found"]);
-
 /** Per call: what run() adds to the result besides the tool's own text. */
 interface CallContext {
   /** The approvals watch's message: first in a result, after the text of an error. */
@@ -249,27 +246,11 @@ export function buildServer(parts: ServerParts): McpServer {
   /** The newest /health answer (every ediabas_* handler asks before it sends). */
   let lastHealth: Health | null = null;
   const preflightOf = (): Preflight => {
-    const h = lastHealth;
-    const stamp = `agent ${h?.version ?? "unknown"}; telegrams ${h?.telegramsSha256?.toLowerCase() ?? "unknown"}`;
+    const stamp = preflightStamp(lastHealth);
     if (jobPreflight?.stamp === stamp) return jobPreflight.p;
     telegramRule ??= TelegramRule.load();
     if (telegramRule.loadError !== null) parts.log(`warning: the pre-flight's telegram rule did not load (${telegramRule.loadError}); every job is sent unchecked.`);
-    const p = new Preflight({
-      describe: async (ecu, job) => {
-        try {
-          const d = await client.describeFileJob({ ecu, job });
-          return { code: d.code ?? null, variant: d.variant ?? d.ecu, results: d.results.map((r) => ({ name: r.name, comment: r.comment ?? "" })) };
-        } catch (e) {
-          if (NO_CODE_ERRORS.has(toBridgeError(e).code)) return null;
-          throw e;
-        }
-      },
-      storedVariant: (ecu) => parts.snapshots?.newestVariant(ecu) ?? null,
-      rule: telegramRule,
-      cachePath: parts.dataDir === undefined ? null : join(parts.dataDir, "preflight-cache.json"),
-      stamp,
-      log: parts.log,
-    });
+    const { preflight: p } = createPreflight({ client, snapshots: parts.snapshots, rule: telegramRule, dataDir: parts.dataDir, health: lastHealth, log: parts.log });
     jobPreflight = { stamp, p };
     return p;
   };

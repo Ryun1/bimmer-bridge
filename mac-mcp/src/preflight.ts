@@ -5,9 +5,11 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { dirname } from "node:path";
-import { BridgeError, cleanText } from "./errors.js";
+import { dirname, join } from "node:path";
+import type { AgentClient } from "./agentClient.js";
+import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { analyseJob, type SentTelegram } from "./sgbdCode.js";
+import type { SnapshotStore } from "./snapshotStore.js";
 import { CONCEPT_BMW_FAST, type TelegramRule } from "./telegramRule.js";
 
 export type Verdict = "clear" | "would_latch" | "not_checked";
@@ -390,4 +392,44 @@ export async function preflightOrThrow(
   }
   if (blocked.length) throw wouldLatchError(blocked);
   return warnings;
+}
+
+/** Agent errors that mean the SGBD file has no code to give (a group file, no such job, an agent before 0.9.0): no use asking again. */
+const NO_CODE_ERRORS: ReadonlySet<string> = new Set(["sgbd_unreadable", "job_not_found", "ecu_not_found", "bad_request", "agent_outdated", "not_found"]);
+
+/**
+ * The Preflight the server and dev/preflight-check.ts both use: codes read through the agent's
+ * describe-file, the stored variant from the snapshots, the cache at `<dataDir>/preflight-cache.json`
+ * under the stamp of the agent version and telegrams.json hash from /health.
+ */
+export function createPreflight(o: {
+  client: Pick<AgentClient, "describeFileJob">;
+  snapshots: Pick<SnapshotStore, "newestVariant"> | undefined;
+  rule: TelegramRule;
+  dataDir: string | undefined;
+  health: { version?: string | undefined; telegramsSha256?: string | null | undefined } | null;
+  log: (m: string) => void;
+}): { preflight: Preflight; stamp: string } {
+  const stamp = preflightStamp(o.health);
+  const preflight = new Preflight({
+    describe: async (ecu, job) => {
+      try {
+        const d = await o.client.describeFileJob({ ecu, job });
+        return { code: d.code ?? null, variant: d.variant ?? d.ecu, results: d.results.map((r) => ({ name: r.name, comment: r.comment ?? "" })) };
+      } catch (e) {
+        if (NO_CODE_ERRORS.has(toBridgeError(e).code)) return null;
+        throw e;
+      }
+    },
+    storedVariant: (ecu) => o.snapshots?.newestVariant(ecu) ?? null,
+    rule: o.rule,
+    cachePath: o.dataDir === undefined ? null : join(o.dataDir, "preflight-cache.json"),
+    stamp,
+    log: o.log,
+  });
+  return { preflight, stamp };
+}
+
+export function preflightStamp(h: { version?: string | undefined; telegramsSha256?: string | null | undefined } | null): string {
+  return `agent ${h?.version ?? "unknown"}; telegrams ${h?.telegramsSha256?.toLowerCase() ?? "unknown"}`;
 }
