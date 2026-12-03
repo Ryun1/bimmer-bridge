@@ -81,7 +81,8 @@ export function parseMeaning(comment: string): Meaning {
 export function meaningText(m: Meaning, v: unknown): string | null {
   if (!m.table) return null;
   const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v) : NaN;
-  const t = Number.isInteger(n) ? m.table.get(n) : undefined;
+  if (!Number.isInteger(n)) return null;
+  const t = m.table.get(n);
   return t === undefined ? "not in the SGBD's list" : `= ${t}; SGBD`;
 }
 

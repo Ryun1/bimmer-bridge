@@ -15,7 +15,7 @@ import { PolicyGuard } from "../src/policy.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
 import type { ExecFileFn } from "../src/vmAddress.js";
 import { AGENT_TOKEN, LOOPBACK_BRIDGE, healthBody, startFakeAgent, type FakeAgent } from "./fixtures.js";
-import { agentErr, jobResult, jobsResponder, phase2Health, sendingCode, stubHandler, type Reply, type Responder } from "./stubAgent.js";
+import { agentErr, defaultResponders, jobResult, jobsResponder, phase2Health, sendingCode, stubHandler, type Reply, type Responder } from "./stubAgent.js";
 
 let dir: string;
 let agent: FakeAgent;
@@ -2727,5 +2727,63 @@ describe("pre-flight telegram check", () => {
     const cache = JSON.parse(await readFile(join(dir, "data", "preflight-cache.json"), "utf8")) as { stamp: string; entries: Record<string, { verdict: string }> };
     expect(cache.entries["NVE_65:IDENT"]!.verdict).toBe("clear");
     expect(cache.stamp).toContain("0.1.0");
+  });
+});
+
+describe("value meanings through the tools", () => {
+  const describeFile: Responder = (r) => {
+    const d = defaultResponders()["GET /ediabas/describe-file"]!(r);
+    if (!("body" in d) || !r.query.get("job")) return d;
+    return { ...d, body: { ...(d.body as object), results: [{ name: "STAT_MODE", type: "int", comment: "Beschreibung: Modus Gültige Werte: 0=aus,1=an Einheit: keine" }] } };
+  };
+  const run = (sets: Record<string, unknown>[]): Responder => (r) => {
+    const b = r.body as { ecu: string; job: string };
+    return { status: 200, body: jobResult(b.ecu, b.job, sets) };
+  };
+
+  const both = (describe: Responder, job: Responder) => agent.setHandler(stubHandler({ "GET /ediabas/describe-file": describe, "POST /ediabas/job": job }));
+
+  it("ediabas_job prints the SGBD's meaning beside the value", async () => {
+    both(describeFile, run([{ STAT_MODE: 1, JOB_STATUS: "OKAY" }]));
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("STAT_MODE=1 (= an; SGBD)");
+    const raw = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE", raw: true });
+    expect(raw.text).not.toContain("SGBD)");
+  });
+
+  it("a failing describe leaves ediabas_job output unchanged", async () => {
+    both(() => agentErr(500, "internal", "boom"), run([{ STAT_MODE: 1, JOB_STATUS: "OKAY" }]));
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("STAT_MODE=1\n");
+    expect(r.text).not.toContain("SGBD)");
+  });
+
+  it("ediabas_watch prints the meaning in the first read", async () => {
+    const clock = { t: 0 };
+    both(describeFile, (q) => {
+      clock.t += 1_000;
+      return run([{ STAT_MODE: 0, JOB_STATUS: "OKAY" }])(q);
+    });
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 2 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("STAT_MODE=0 (= aus; SGBD)");
+  });
+
+  it("a failing describe leaves ediabas_watch output unchanged", async () => {
+    const clock = { t: 0 };
+    both(() => agentErr(500, "internal", "boom"), (q) => {
+      clock.t += 1_000;
+      return run([{ STAT_MODE: 0, JOB_STATUS: "OKAY" }])(q);
+    });
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 2 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("STAT_MODE=0\n");
+    expect(r.text).not.toContain("SGBD)");
   });
 });

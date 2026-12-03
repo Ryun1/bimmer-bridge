@@ -64,7 +64,10 @@ describe("meaningText", () => {
   const m = parseMeaning("Gültige Werte: 0=freigeschaltet,1=gesperrt");
   it("known value", () => expect(meaningText(m, 1)).toBe("= gesperrt; SGBD"));
   it("value outside table", () => expect(meaningText(m, 7)).toBe("not in the SGBD's list"));
-  it("non-number outside table", () => expect(meaningText(m, "abc")).toBe("not in the SGBD's list"));
+  it("non-numeric values get no note", () => {
+    expect(meaningText(m, "abc")).toBeNull();
+    expect(meaningText(m, 1.5)).toBeNull();
+  });
   it("no table", () => expect(meaningText(parseMeaning("Beschreibung: x"), 1)).toBeNull());
 });
 
