@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { parseMeaning } from "../src/valueMeanings.js";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -80,5 +81,13 @@ describe("sessionMarkdown value meanings", () => {
     expect(plain).toContain("MODE=1\n");
     expect(sessionMarkdown(s, "d", {}, undefined, meanings)).toContain("MODE=1 (= an; SGBD)");
     expect(sessionMarkdown(s, "d", {}, undefined, new Map())).toBe(plain);
+  });
+});
+
+describe("list vs detail note (N14)", () => {
+  const fx = JSON.parse(readFileSync(new URL("./data/kgm-944d-2026-12-02.json", import.meta.url), "utf8")) as { list: { sets: Record<string, unknown>[] }; detail: { sets: Record<string, unknown>[] } };
+  it("the report's list line carries the note", () => {
+    const s = snap([read("KGM_60", "IS_LESEN", fx.list.sets), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, "37965")]);
+    expect(sessionMarkdown(s, "d")).toContain("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
   });
 });

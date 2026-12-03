@@ -544,7 +544,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "Looks up the texts of fault codes (FORTTEXTE) in the SGBD files, for several modules in one call. " +
         "The agent reads the .prg files: no cable, no car and nothing sent; works at the desk while a BMW tool is open. " +
         "Codes are hex, as the fault tables print them (944E or 0x944E, any case). `info: true` looks up info memory codes (IORTTEXTE) instead. " +
-        "A code with no text says so; a group file or unknown name tries up to 3 .prg files whose name contains it, labelled as candidates. Read-only.",
+        "A code with no row in the asked table is tried in the other table of the same file and in sibling SGBDs (KGM_60 then KGM_*), labelled with where the text came from; with none it says so. A group file or unknown name tries up to 3 .prg files whose name contains it, labelled as candidates. Read-only.",
       inputSchema: {
         lookups: z
           .array(

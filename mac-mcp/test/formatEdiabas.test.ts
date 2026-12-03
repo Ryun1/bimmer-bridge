@@ -10,6 +10,7 @@ import {
   formatFaultReport,
   statusByte,
   formatFaultTable,
+  listDetailNote,
   type FaultReport,
   formatJobRaw,
   formatJobResult,
@@ -712,5 +713,28 @@ describe("value meanings in job output", () => {
     const text = faultRow(set, 1, "KGM_60").join("\n");
     expect(text).toContain("no stamp (raw 524280 = all ones)");
     expect(text).not.toContain("524,280");
+  });
+});
+
+describe("listDetailNote (N14)", () => {
+  const fx = JSON.parse(readFileSync(new URL("./data/kgm-944d-2026-12-02.json", import.meta.url), "utf8")) as { list: { sets: Record<string, unknown>[] }; detail: { sets: Record<string, unknown>[] } };
+  const list = fx.list.sets[0]!;
+  const detail = fx.detail.sets[0]!;
+
+  it("944D from the 02/12 session: the detail's state and both status bytes", () => {
+    expect(listDetailNote(list, detail)).toBe("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
+  });
+
+  it("null when the states agree, or either side has no state", () => {
+    expect(listDetailNote(list, list)).toBeNull();
+    expect(listDetailNote(list, { F_ORT_NR: 37965 })).toBeNull();
+    expect(listDetailNote({ F_ORT_NR: 37965 }, detail)).toBeNull();
+  });
+
+  it("formatFaultTable puts the note on the list row when a detail set is given", () => {
+    const result = { ecu: "KGM_60", job: "IS_LESEN", variant: "KGM_60", jobStatus: "OKAY", sets: [list] } as unknown as JobResult;
+    const lines = formatFaultTable(result, "Info memory", undefined, "KGM_60", formatKm, (c) => (c === 37965 ? detail : undefined));
+    expect(lines[1]).toContain("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
+    expect(formatFaultTable(result, "Info memory", undefined, "KGM_60", formatKm).join("\n")).not.toContain("the detail read says");
   });
 });

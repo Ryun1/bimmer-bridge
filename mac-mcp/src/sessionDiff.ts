@@ -1,6 +1,6 @@
 import { completedCycleValues, cycleShiftText } from "./formatBattery.js";
 import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
-import { faultCode, faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
+import { faultCode, faultCodeOf, findKey, isFaultSet, listDetailNote } from "./formatEdiabas.js";
 import { faultStatus } from "./faultStatus.js";
 import { addressNames, BLOCK3_CAPACITY, causerAddress, DATING_NOTE, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
 import { isNoStamp, stampText, mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
@@ -143,6 +143,16 @@ function detailFrequency(s: SessionSnapshot, list: SnapshotRead, detailJob: stri
   return detail && set && k !== undefined ? { value: set[k], read: detail } : undefined;
 }
 
+/** The list-vs-detail note for `e` from the session's own list and detail reads, or "" (leading space). */
+function stateNote(s: SessionSnapshot, list: SnapshotRead, detailJob: string, e: Entry): string {
+  if (e.code === undefined) return "";
+  const detail = s.reads[`${list.ecu.toUpperCase()}:${detailJob}:${e.code}`];
+  const dset = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
+  const lset = list.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
+  const note = dset && lset ? listDetailNote(lset, dset) : null;
+  return note ? ` ${note}` : "";
+}
+
 const freqText = (v: unknown): string => (v === -1 ? "not counted" : valueText(v, 20));
 
 /** Per ECU: new, gone, still (code and text), a still code's frequency when it changed. */
@@ -162,7 +172,7 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
     const now = entries(pair.cur);
     const lines: string[] = [];
     const state = (e: Entry): string => (e.presence ? ` (${e.presence})` : "");
-    for (const e of now) if (!before.some((b) => b.id === e.id)) lines.push(`    new: ${e.id} ${e.text}${state(e)}`);
+    for (const e of now) if (!before.some((b) => b.id === e.id)) lines.push(`    new: ${e.id} ${e.text}${state(e)}${stateNote(cur, pair.cur, detailJob, e)}`);
     for (const b of before) if (!now.some((e) => e.id === b.id)) lines.push(`    gone: ${b.id} ${b.text}${state(b)}`);
     for (const e of now) {
       const b = before.find((x) => x.id === e.id);
@@ -181,7 +191,7 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
         // A frequency from the detail reads names them.
         if (fromDetail) line += ` (${detailJob} ${times(dWas.read, dIs.read)})`;
       }
-      lines.push(line);
+      lines.push(line + stateNote(cur, pair.cur, detailJob, e));
     }
     out.push(...(lines.length ? lines : ["    none stored in either read"]));
   }

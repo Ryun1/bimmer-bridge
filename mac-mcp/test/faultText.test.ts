@@ -76,7 +76,7 @@ describe("lookupFaultTexts", () => {
     expect(text).toContain("  0001  eins");
     expect(text).toContain("  944E  Gefunden");
     expect(text).toContain("  9450  (no text in KGM_60.prg)");
-    expect(s.reads.map((r) => r.filter)).toEqual([undefined, "944E", "9450", "37968"]);
+    expect(s.reads.filter((r) => r.table === "FORTTEXTE").map((r) => r.filter)).toEqual([undefined, "944E", "9450", "37968"]);
   });
 
   it("falls back to the decimal form when the table is truncated and ORT is decimal", async () => {
@@ -86,13 +86,13 @@ describe("lookupFaultTexts", () => {
     const text = await lookupFaultTexts(s.deps, [{ ecu: "N62_TUE", codes: ["2DED", "9450"] }]);
     expect(text).toContain("  2DED  Dezimal");
     expect(text).toContain("  9450  (no text in N62_TUE.prg)");
-    expect(s.reads.map((r) => r.filter)).toEqual([undefined, "2DED", "11757", "9450", "37968"]);
+    expect(s.reads.filter((r) => r.table === "FORTTEXTE").map((r) => r.filter)).toEqual([undefined, "2DED", "11757", "9450", "37968"]);
   });
 
   it("info reads IORTTEXTE", async () => {
     const s = stub((q) => table(q.ecu, []));
     await lookupFaultTexts(s.deps, [{ ecu: "A", codes: ["1"] }, { ecu: "B", codes: ["1"], info: true }]);
-    expect(s.reads.map((r) => `${r.ecu}:${r.table}`)).toEqual(["A:FORTTEXTE", "B:IORTTEXTE"]);
+    expect(s.reads.map((r) => `${r.ecu}:${r.table}`)).toEqual(["A:FORTTEXTE", "A:IORTTEXTE", "B:IORTTEXTE", "B:FORTTEXTE"]);
   });
 
   it("a group or unknown name looks up up to 3 .prg candidates, labelled", async () => {
@@ -137,5 +137,44 @@ describe("lookupFaultTexts", () => {
     const s = stub((q) => table(q.ecu, []));
     await expect(lookupFaultTexts(s.deps, [{ ecu: "KGM_60", codes: ["1"] }, { ecu: "bad!", codes: ["1"] }])).rejects.toThrow("refused");
     expect(s.reads).toEqual([]);
+  });
+
+  describe("codes with no row in the asked table (N14)", () => {
+    const ecuList = (names: string[]) => (): EcuList => ({ ecuPath: null, count: names.length, truncated: false, files: names.map((name) => ({ name, type: "prg" })) as EcuList["files"] });
+
+    it("IORTTEXTE miss, FORTTEXTE hit: the text, labelled with the other table", async () => {
+      const s = stub((q) => (q.table === "IORTTEXTE" ? table(q.ecu, [["0x9448", "MPM AUS CTR_CBR"]], { table: "IORTTEXTE" }) : table(q.ecu, [["0x944D", "Text from fault table"]])));
+      const text = await lookupFaultTexts(s.deps, [{ ecu: "KGM_60", codes: ["9448", "944D"], info: true }]);
+      expect(text.split("\n")).toEqual([`KGM_60.prg, IORTTEXTE ${HEADER}:`, "  9448  MPM AUS CTR_CBR", "  944D  Text from fault table (from FORTTEXTE)"]);
+      expect(s.reads.map((r) => r.table)).toEqual(["IORTTEXTE", "FORTTEXTE"]);
+    });
+
+    it("the reverse: a fault code found only in IORTTEXTE", async () => {
+      const s = stub((q) => (q.table === "FORTTEXTE" ? table(q.ecu, []) : table(q.ecu, [["0x944D", "Info text"]], { table: "IORTTEXTE" })));
+      expect(await lookupFaultTexts(s.deps, [{ ecu: "KGM_60", codes: ["944D"] }])).toContain("  944D  Info text (from IORTTEXTE)");
+    });
+
+    it("a sibling SGBD whose name starts with the base has the text; the file itself is not asked again", async () => {
+      const s = stub(
+        (q) => (q.ecu === "KGM_70" && q.table === "IORTTEXTE" ? table(q.ecu, [["0x944D", "Text in KGM_70"]], { table: "IORTTEXTE" }) : table(q.ecu, [])),
+        ecuList(["KGM_60.prg", "KGM_70.prg", "KGMX.grp", "N62_TUE.prg"]),
+      );
+      const text = await lookupFaultTexts(s.deps, [{ ecu: "KGM_60", codes: ["944D"], info: true }]);
+      expect(s.lists).toEqual(["KGM"]);
+      expect(text).toContain("  944D  Text in KGM_70 (from KGM_70.prg)");
+      expect(s.reads.filter((r) => r.ecu === "KGM_60").map((r) => r.table)).toEqual(["IORTTEXTE", "FORTTEXTE"]);
+    });
+
+    it("a miss everywhere with one KGM file says it is the only one", async () => {
+      const s = stub((q) => table(q.ecu, []), ecuList(["KGM_60.prg"]));
+      const text = await lookupFaultTexts(s.deps, [{ ecu: "KGM_60", codes: ["944D"], info: true }]);
+      expect(text).toContain("  944D  (no text in KGM_60.prg; it is the only KGM SGBD in the Ecu folder)");
+    });
+
+    it("a miss everywhere with other KGM files lists the files tried", async () => {
+      const s = stub((q) => table(q.ecu, []), ecuList(["KGM_60.prg", "KGM_61.prg"]));
+      const text = await lookupFaultTexts(s.deps, [{ ecu: "KGM_60", codes: ["944D"], info: true }]);
+      expect(text).toContain("  944D  (no text in KGM_60.prg, KGM_61.prg)");
+    });
   });
 });

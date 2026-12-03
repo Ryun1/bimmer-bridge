@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JobResult } from "./agentClient.js";
 import { cleanName, localTime, storedTime, type ResultSet } from "./formatCommon.js";
-import { detailLines, formatFaultTable, formatJobResult, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
+import { detailLines, faultCodeOf, formatFaultTable, isFaultSet, formatJobResult, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
 import type { Meaning } from "./valueMeanings.js";
 import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
@@ -39,7 +39,8 @@ function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detai
     const d = s.reads[`${r.ecu}:${detailJob}:${code}`];
     return d && detailLines({ ok: true, result: asResult(d) }, sgbd, fmt);
   };
-  return [`### ${cleanName(r.ecu)}${r.variant && r.variant !== r.ecu ? ` (variant ${cleanName(r.variant)})` : ""}`, "", ...fenced(formatFaultTable(asResult(r), label, detailFor, sgbd, fmt).join("\n")), ""];
+  const detailSetFor = (code: number): ResultSet | undefined => s.reads[`${r.ecu}:${detailJob}:${code}`]?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
+  return [`### ${cleanName(r.ecu)}${r.variant && r.variant !== r.ecu ? ` (variant ${cleanName(r.variant)})` : ""}`, "", ...fenced(formatFaultTable(asResult(r), label, detailFor, sgbd, fmt, detailSetFor).join("\n")), ""];
 }
 
 /**

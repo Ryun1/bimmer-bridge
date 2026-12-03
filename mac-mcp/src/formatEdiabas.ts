@@ -197,8 +197,38 @@ export function faultRow(set: ResultSet, n: number, ecu?: string, fmt: KmFormat 
   return lines;
 }
 
-/** The fault table for one job result (FS_LESEN or IS_LESEN). */
-export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined, ecu?: string, fmt: KmFormat = formatKm): string[] {
+const hexByte = (s: string | undefined): string | undefined => (s !== undefined && /^[0-9A-F]{2}$/i.test(s) ? s.toUpperCase() : undefined);
+
+/** The status byte a list entry carries: the last byte of F_HEX_CODE (`944D00` is `00`). */
+function listStatusByte(set: ResultSet): string | undefined {
+  const k = findKey(set, "F_HEX_CODE");
+  const v = k === undefined ? undefined : set[k];
+  return typeof v === "string" && /^[0-9A-F]{6}$/i.test(v.trim()) ? hexByte(v.trim().slice(4, 6)) : undefined;
+}
+
+/** The status byte a detail carries: the third byte of F_HEX_CODE (`944D211A…` is `21`). */
+function detailStatusByte(set: ResultSet): string | undefined {
+  const k = findKey(set, "F_HEX_CODE");
+  const v = k === undefined ? undefined : set[k];
+  return typeof v === "string" && /^[0-9A-F]{6,}$/i.test(v.trim()) ? hexByte(v.trim().slice(4, 6)) : undefined;
+}
+
+/**
+ * When the list entry and the detail of one code state different present/stored states: the note
+ * for the list line. Neither is called wrong. Null when they agree or either has no state.
+ */
+export function listDetailNote(list: ResultSet, detail: ResultSet): string | null {
+  const a = faultStatus(list).presence;
+  const b = faultStatus(detail).presence;
+  if (a === undefined || b === undefined || a === b) return null;
+  const sl = listStatusByte(list);
+  const sd = detailStatusByte(detail);
+  const bytes = sl !== undefined && sd !== undefined ? `; the module sent status ${sl} in the list and ${sd} in the detail` : "";
+  return `(the detail read says: ${b}${bytes})`;
+}
+
+/** The fault table for one job result (FS_LESEN or IS_LESEN). `detailSetFor`: the stored detail set of a code, for the list-vs-detail note. */
+export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined, ecu?: string, fmt: KmFormat = formatKm, detailSetFor?: (code: number) => ResultSet | undefined): string[] {
   const sets = result.sets;
   const faults = sets.filter(isFaultSet);
   const status = result.jobStatus ? valueText(result.jobStatus, 60) : null;
@@ -213,8 +243,12 @@ export function formatFaultTable(result: JobResult, label: string, detailFor?: (
   let n = 0;
   sets.forEach((set, i) => {
     if (isFaultSet(set)) {
-      lines.push(...faultRow(set, ++n, ecu, fmt));
+      const row = faultRow(set, ++n, ecu, fmt);
       const code = faultCodeOf(set);
+      const dset = detailSetFor && code !== undefined ? detailSetFor(code) : undefined;
+      const note = dset ? listDetailNote(set, dset) : null;
+      if (note) row[0] += ` ${note}`;
+      lines.push(...row);
       if (detailFor && code !== undefined) lines.push(...(detailFor(code) ?? []));
       return;
     }
@@ -264,7 +298,11 @@ function itemSection(item: BatchItem | { error: string }, label: string, ecu: st
         const d = details.find((x) => x.code === code);
         return d && detailLines(d.outcome, sgbd, fmt);
       });
-      return formatFaultTable(item.result, label, detailFor, sgbd, fmt);
+      const detailSetFor = details && ((code: number): ResultSet | undefined => {
+        const o = details.find((x) => x.code === code)?.outcome;
+        return o && "ok" in o && o.ok && o.result ? o.result.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code) : undefined;
+      });
+      return formatFaultTable(item.result, label, detailFor, sgbd, fmt, detailSetFor);
     }
     // Not every module has an info memory; its SGBD then has no IS_LESEN, which EDIABAS reports as an
     // ordinary job error. The agent does not tell the two apart, so say what may be the case, but
