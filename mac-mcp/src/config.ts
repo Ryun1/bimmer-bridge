@@ -20,6 +20,8 @@ const LOCAL_KEYS = [
   "pinNotes",
   "capturesDir",
   "expectedModules",
+  "preflight",
+  "preflightExceptions",
 ] as const;
 
 /** One extra voltage reading for ediabas_vehicle_status (config.local.json `voltageSources`). */
@@ -38,6 +40,17 @@ export const PIN_NOTES_MAX = 50;
 export const NOTE_MAX_CHARS = 120;
 export const EXPECTED_MODULES_MAX_NAMES = 80;
 export const EXPECTED_MODULES_MAX_OPTIONS = 100;
+export const PREFLIGHT_EXCEPTIONS_MAX = 50;
+
+/** What the pre-flight telegram check does with a job it finds would latch the agent's gate. */
+export type PreflightMode = "enforce" | "warn";
+
+/** A job the pre-flight would block that runs anyway (config.local.json `preflightExceptions`). */
+export interface PreflightException {
+  /** Upper-cased "ECU:JOB". */
+  job: string;
+  reason: string;
+}
 
 /** Odometer correction for one SGBD (config.local.json `odometerOffsets`). */
 export interface OdometerOffset {
@@ -112,6 +125,10 @@ export interface Config {
   keychainAccount: string;
   /** Extra voltage readings ediabas_vehicle_status runs, in order (config.local.json only). */
   voltageSources: VoltageSource[];
+  /** Pre-flight telegram check: "enforce" refuses a job that would latch the gate, "warn" runs it with a warning (config.local.json only). */
+  preflight: PreflightMode;
+  /** Jobs the pre-flight would block that run anyway, each with why (config.local.json only). */
+  preflightExceptions: PreflightException[];
 }
 
 export const DEFAULTS = {
@@ -150,6 +167,8 @@ interface LocalConfig {
   pinNotes?: Record<string, string>;
   capturesDir?: string;
   expectedModules?: ExpectedModules;
+  preflight?: PreflightMode;
+  preflightExceptions?: PreflightException[];
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -297,6 +316,24 @@ function readPinNotes(path: string, value: unknown, warnings: string[]): Record<
   return out;
 }
 
+function readPreflightExceptions(path: string, value: unknown, warnings: string[]): PreflightException[] {
+  if (!Array.isArray(value) || value.length > PREFLIGHT_EXCEPTIONS_MAX) {
+    warnings.push(`${path}: preflightExceptions must be an array of at most ${PREFLIGHT_EXCEPTIONS_MAX} {"job": "ECU:JOB", "reason"} entries; it is ignored.`);
+    return [];
+  }
+  const out: PreflightException[] = [];
+  value.forEach((entry: unknown, i) => {
+    const job = isPlainObject(entry) && typeof entry.job === "string" ? entry.job.trim().toUpperCase() : "";
+    const reason = isPlainObject(entry) ? shortText(entry.reason) : undefined;
+    if (isPlainObject(entry) && Object.keys(entry).every((k) => k === "job" || k === "reason") && /^[^:\s]+:[^:\s]+$/.test(job) && reason !== undefined) {
+      out.push({ job, reason });
+    } else {
+      warnings.push(`${path}: preflightExceptions[${i}] must be an object with only a "job" of the form "ECU:JOB" and a "reason" of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+    }
+  });
+  return out;
+}
+
 function readVoltageSources(path: string, value: unknown, warnings: string[]): VoltageSource[] {
   if (!Array.isArray(value) || value.length > VOLTAGE_SOURCES_MAX) {
     warnings.push(`${path}: voltageSources must be an array of at most ${VOLTAGE_SOURCES_MAX} {"ecu", "job"} entries; it is ignored.`);
@@ -391,6 +428,15 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
     if (key === "expectedModules") {
       const em = readExpectedModules(path, value, warnings);
       if (em !== undefined) out.expectedModules = em;
+      continue;
+    }
+    if (key === "preflight") {
+      if (value === "enforce" || value === "warn") out.preflight = value;
+      else warnings.push(`${path}: preflight must be "enforce" or "warn"; it is ignored.`);
+      continue;
+    }
+    if (key === "preflightExceptions") {
+      out.preflightExceptions = readPreflightExceptions(path, value, warnings);
       continue;
     }
     if (key === "pinNotes") {
@@ -501,6 +547,8 @@ export function loadConfig(
       keychainService: DEFAULTS.keychainService,
       keychainAccount: DEFAULTS.keychainAccount,
       voltageSources: local.voltageSources ?? [],
+      preflight: local.preflight ?? "enforce",
+      preflightExceptions: local.preflightExceptions ?? [],
     },
     warnings,
   };

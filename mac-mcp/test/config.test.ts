@@ -26,6 +26,8 @@ describe("loadConfig", () => {
       expectedSilent: [],
       pinNotes: {},
       voltageSources: [],
+      preflight: "enforce",
+      preflightExceptions: [],
     });
     expect(warnings).toEqual([]);
   });
@@ -163,7 +165,7 @@ describe("config.local.json", () => {
     expect(config.vmMac).toBeUndefined();
     expect(config.agentPort).toBe(8765);
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions).`,
       `${path}: vmMac must be a non-empty string; it is ignored.`,
       `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
     ]);
@@ -333,6 +335,37 @@ describe("expectedModules and battery.sweepStopBelowVolts", () => {
     r = loadConfig({}, "/h", path);
     expect(r.config.expectedModules).toEqual({ always: ["A"], byOption: {} });
     expect(r.warnings).toHaveLength(1);
+  });
+
+  it("reads preflight and preflightExceptions", () => {
+    write({ preflight: "warn", preflightExceptions: [{ job: "nve_65:steuern_x", reason: "checked at the car: a read" }] });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(warnings).toEqual([]);
+    expect(config.preflight).toBe("warn");
+    expect(config.preflightExceptions).toEqual([{ job: "NVE_65:STEUERN_X", reason: "checked at the car: a read" }]);
+  });
+
+  it('preflight: "off" warns and is ignored', () => {
+    write({ preflight: "off" });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.preflight).toBe("enforce");
+    expect(warnings).toEqual([`${path}: preflight must be "enforce" or "warn"; it is ignored.`]);
+  });
+
+  it("a preflightExceptions entry with a job lacking : warns and is not used", () => {
+    write({ preflightExceptions: [{ job: "NVE_65", reason: "x" }, { job: "CAS:A", reason: "fine" }, { job: "CAS:B" }] });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.preflightExceptions).toEqual([{ job: "CAS:A", reason: "fine" }]);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatch(/preflightExceptions\[0\] must be .*"ECU:JOB".*; it is ignored\.$/);
+    expect(warnings[1]).toMatch(/preflightExceptions\[2\]/);
+  });
+
+  it("preflightExceptions that is not an array warns and is not used", () => {
+    write({ preflightExceptions: { job: "CAS:A", reason: "x" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.preflightExceptions).toEqual([]);
+    expect(warnings).toHaveLength(1);
   });
 
   it("reads battery.sweepStopBelowVolts 10-14", () => {
