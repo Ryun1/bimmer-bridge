@@ -354,7 +354,10 @@ The job policy decides by name; the telegram rule decides by the bytes. `policy/
 is the single source, version 2. It is enforced in three places, all running
 `policy/telegram-cases.json`: the agent's check of the IFH trace after each request ("Telegram
 check"), the `XGate32.dll` interface handler in the VM (`gate/`), and the native engine's frame
-gate. A telegram is judged with the protocol (concept) last set for the interface:
+gate. The Mac server carries a TypeScript port (`mac-mcp/src/telegramRule.ts`), tested against
+the same cases, for its pre-flight: before it sends a job it judges the requests in the job's code
+(read with `describe-file` and `code=true`) and refuses one the gate would refuse
+(`job_would_latch`, nothing sent). A telegram is judged with the protocol (concept) last set for the interface:
 
 1. **Concept.** None set → refused (`no_concept`). BMW-FAST `0x010F` and D-CAN `0x0110` use
    BMW-FAST framing; KWP2000\* `0x010D` its own; KWP2000 BMW `0x010C` → refused

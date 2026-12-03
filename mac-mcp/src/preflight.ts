@@ -322,3 +322,72 @@ export function wouldLatchError(items: { ecu: string; job: string; detail: strin
     `not sent: ${what}. The agent's telegram gate would refuse this request and latch until restart.`,
   );
 }
+
+/** config.local.json `preflight` and `preflightExceptions` (jobs upper-cased "ECU:JOB"). */
+export interface PreflightConfig {
+  mode: "enforce" | "warn";
+  exceptions: { job: string; reason: string }[];
+}
+
+/**
+ * What to do with one verdict under the config: `block` for a would-latch job that must not be
+ * sent; `warning` (the line printed before its output) for one the config lets run. `name` goes
+ * before the detail in the warning, for a batch.
+ */
+export function preflightDecision(
+  v: { verdict: Verdict; detail: string },
+  cfg: PreflightConfig,
+  ecu: string,
+  job: string,
+  name = "",
+): { block: boolean; warning: string | null } {
+  if (v.verdict !== "would_latch") return { block: false, warning: null };
+  const key = keyOf(ecu, job);
+  const exception = cfg.exceptions.find((e) => e.job.toUpperCase() === key);
+  const detail = name ? `${name} ${v.detail}` : v.detail;
+  if (exception) return { block: false, warning: `WARNING: pre-flight would block this (${detail}); allowed by preflightExceptions: ${cleanText(exception.reason, 200)}` };
+  if (cfg.mode === "warn") return { block: false, warning: `WARNING: pre-flight: ${detail}` };
+  return { block: true, warning: null };
+}
+
+/** `check`, but a failure of the pre-flight itself is `not_checked` (logged), never a refusal. */
+export async function safeCheck(p: Preflight, ecu: string, job: string, log: (m: string) => void): Promise<PreflightVerdict> {
+  try {
+    return await p.check(ecu, job);
+  } catch (e) {
+    log(`warning: pre-flight of ${cleanText(ecu, 80)} ${cleanText(job, 80)} failed (${(e as Error).message}); the job is sent unchecked.`);
+    return { verdict: "not_checked", detail: "the pre-flight failed", variant: "", results: [] };
+  }
+}
+
+/**
+ * The pre-flight of every job a request would send (each `ECU:JOB` once), before anything is
+ * sent. Throws `job_would_latch` naming every would-latch job the config does not let run;
+ * otherwise returns the warning lines to print before the output (none for a clear or
+ * not-checked job). In a request of more than one item each warning names its job.
+ */
+export async function preflightOrThrow(
+  p: Preflight,
+  cfg: PreflightConfig,
+  items: { ecu: string; job: string }[],
+  log: (m: string) => void = () => {},
+): Promise<string[]> {
+  const seen = new Set<string>();
+  const unique = items.filter((i) => {
+    const k = keyOf(i.ecu, i.job);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  const named = unique.length > 1;
+  const blocked: { ecu: string; job: string; detail: string }[] = [];
+  const warnings: string[] = [];
+  for (const i of unique) {
+    const v = await safeCheck(p, i.ecu, i.job, log);
+    const d = preflightDecision(v, cfg, i.ecu, i.job, named ? `${cleanText(i.ecu, 80)} ${cleanText(i.job, 80)}` : "");
+    if (d.block) blocked.push({ ecu: i.ecu, job: i.job, detail: v.detail });
+    else if (d.warning !== null) warnings.push(d.warning);
+  }
+  if (blocked.length) throw wouldLatchError(blocked);
+  return warnings;
+}

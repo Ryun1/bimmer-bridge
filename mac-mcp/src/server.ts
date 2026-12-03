@@ -27,6 +27,8 @@ import { decide, isResumable, SweepStore } from "./sweepState.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
+import { Preflight, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
+import { TelegramRule } from "./telegramRule.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
@@ -53,7 +55,7 @@ export const INSTRUCTIONS = [
   "ediabas_list_ecus and ediabas_describe find ECU and job names: use them, never guess names.",
   "ediabas_read_faults reads fault memory, ediabas_job runs one allowed read job and ediabas_jobs several, ediabas_vehicle_status reads ignition and voltages; battery/KL30 are cable readings.",
   "Everything is read-only: you cannot click, type, clear faults, code or flash anything in the VM or car.",
-  "Errors start with a code in brackets. Never retry a refusal ([job_not_allowed], [job_needs_review]) or look for another way to do it.",
+  "Errors start with a code in brackets. Never retry a refusal ([job_not_allowed], [job_needs_review], [job_would_latch]) or look for another way.",
   "[agent_outdated]: that tool is not installed in the VM yet; say so.",
   "[ediabas_request_lost]: the job may have run; do not repeat it unless the user asks.",
   "If the VM or agent is unreachable, relay the message's fix rather than retrying.",
@@ -135,7 +137,14 @@ export interface ServerParts {
   expectedModules?: ExpectedModules | undefined;
   /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history seed live here; default none. */
   dataDir?: string | undefined;
+  /** The pre-flight telegram check's mode and exceptions (config.local.json preflight, preflightExceptions); default enforce, none. */
+  preflight?: PreflightConfig | undefined;
+  /** The telegram rule the pre-flight judges a job's code with; default policy/telegrams.json. */
+  telegramRule?: TelegramRule | undefined;
 }
+
+/** Agent errors that mean the SGBD file has no code to give (a group file, no such job, an agent before 0.9.0): no use asking again. */
+const NO_CODE_ERRORS: ReadonlySet<string> = new Set(["sgbd_unreadable", "job_not_found", "ecu_not_found", "bad_request", "agent_outdated", "not_found"]);
 
 /** Per call: what run() adds to the result besides the tool's own text. */
 interface CallContext {
@@ -232,6 +241,42 @@ export function buildServer(parts: ServerParts): McpServer {
     return watch.observe(a && "entries" in a && a.entries !== undefined && a.hash !== undefined ? { hash: a.hash, entries: a.entries } : undefined, new Date((parts.now ?? Date.now)()));
   };
 
+  // The pre-flight telegram check (spec 1.3): one Preflight per agent version and telegrams.json
+  // hash, as /health gives them, so its saved cache is dropped when either changes.
+  const preflightCfg: PreflightConfig = parts.preflight ?? { mode: "enforce", exceptions: [] };
+  let telegramRule: TelegramRule | undefined = parts.telegramRule;
+  let jobPreflight: { stamp: string; p: Preflight } | null = null;
+  /** The newest /health answer (every ediabas_* handler asks before it sends). */
+  let lastHealth: Health | null = null;
+  const preflightOf = (): Preflight => {
+    const h = lastHealth;
+    const stamp = `agent ${h?.version ?? "unknown"}; telegrams ${h?.telegramsSha256?.toLowerCase() ?? "unknown"}`;
+    if (jobPreflight?.stamp === stamp) return jobPreflight.p;
+    telegramRule ??= TelegramRule.load();
+    if (telegramRule.loadError !== null) parts.log(`warning: the pre-flight's telegram rule did not load (${telegramRule.loadError}); every job is sent unchecked.`);
+    const p = new Preflight({
+      describe: async (ecu, job) => {
+        try {
+          const d = await client.describeFileJob({ ecu, job });
+          return { code: d.code ?? null, variant: d.variant ?? d.ecu, results: d.results.map((r) => ({ name: r.name, comment: r.comment ?? "" })) };
+        } catch (e) {
+          if (NO_CODE_ERRORS.has(toBridgeError(e).code)) return null;
+          throw e;
+        }
+      },
+      storedVariant: (ecu) => parts.snapshots?.newestVariant(ecu) ?? null,
+      rule: telegramRule,
+      cachePath: parts.dataDir === undefined ? null : join(parts.dataDir, "preflight-cache.json"),
+      stamp,
+      log: parts.log,
+    });
+    jobPreflight = { stamp, p };
+    return p;
+  };
+  /** The pre-flight of the jobs a call sends, after the policy and /health: throws job_would_latch, or returns the warning lines. */
+  const checkJobs = (items: { ecu: string; job: string }[]): Promise<string[]> => preflightOrThrow(preflightOf(), preflightCfg, items, parts.log);
+  const withWarnings = (warnings: string[], text: string): string => [...warnings, text].join("\n\n");
+
   /**
    * Called by the ediabas_* handlers before their own request: one /health round trip (it never
    * loads the DLL) that feeds the approvals watch. A /health failure throws, as the tool's own
@@ -239,6 +284,7 @@ export function buildServer(parts: ServerParts): McpServer {
    */
   async function preflight(): Promise<{ notice: string | null }> {
     const h = await client.health();
+    lastHealth = h;
     // Compared whole, not by version: two files with the same version can still differ.
     const macSha = policy.sha256;
     if (h.policySha256 && macSha && h.policySha256.toLowerCase() !== macSha) {
@@ -664,7 +710,8 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           // TMODE and UTILITY read the cable; only a voltage source starts the car session.
-          return formatVehicle(await runBatch({ client, policy, onOk, onResult, beforeSend, expectedSilent }, items), voltageSources, expectedSilent, warnBelowVolts);
+          const r = await runBatch({ client, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent }, items);
+          return withWarnings(r.warnings, formatVehicle(r, voltageSources, expectedSilent, warnBelowVolts));
         },
         { ecu: items.map((i) => i.ecu).join(","), job: items.map((i) => i.job).join(",") },
       );
@@ -697,6 +744,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const req = { ecu: a.ecu, job: a.job, args: a.args, results: a.results };
           policy.check(req);
           ctx.notice = (await preflight()).notice;
+          const warnings = await checkJobs([req]);
           let r;
           try {
             r = await client.runJob({ ...req, timeoutSeconds: a.timeoutSeconds });
@@ -704,14 +752,14 @@ export function buildServer(parts: ServerParts): McpServer {
             // A listed module that does not answer is an expected result, not a failed call.
             const err = toBridgeError(e);
             const quiet = silentText(a.ecu, { code: err.code, message: err.message, details: err.details }, expectedSilent);
-            if (quiet) return quiet;
+            if (quiet) return withWarnings(warnings, quiet);
             throw e;
           }
           onOk(a.ecu);
           onResult(req, r);
           const warning = lowVoltageWarning([r], warnBelowVolts);
           const text = historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets).text;
-          return warning ? `${warning}\n\n${text}` : text;
+          return withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -748,6 +796,8 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           if (!car.isCarEcu(a.ecu)) throw invalidArguments(`${a.ecu} reads the diagnostic interface (the cable), not a module in the car, so it is not watched. Nothing was sent.`);
           ctx.notice = (await preflight()).notice;
+          // Once, before the first run: every run sends the same job.
+          const warnings = await checkJobs([req]);
           const reads: JobResult[] = [];
           const w = await watchJob(
             {
@@ -768,7 +818,7 @@ export function buildServer(parts: ServerParts): McpServer {
           if (last) onResult(req, last);
           const warning = lowVoltageWarning(reads, warnBelowVolts);
           const text = w.lines.join("\n");
-          return warning ? `${warning}\n\n${text}` : text;
+          return withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -807,7 +857,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client, policy, onOk, onResult, beforeSend, history, expectedSilent, odometerOffsets, warnBelowVolts }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          return (await runJobBatch({ client, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -836,7 +886,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
-          return readFaults({ client, policy, onOk, onResult, beforeSend, expectedSilent, odometerOffsets }, a.ecus, includeInfo, a.details === true);
+          return readFaults({ client, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent, odometerOffsets }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
       );
@@ -934,6 +984,13 @@ export function buildServer(parts: ServerParts): McpServer {
                 allowed: (req) => {
                   const v = policy.evaluate(req);
                   return v.allowed ? null : v.rule;
+                },
+                preflight: async (req) => {
+                  const v = await safeCheck(preflightOf(), req.ecu, req.job, parts.log);
+                  const d = preflightDecision(v, preflightCfg, req.ecu, req.job, `${cleanText(req.ecu, 80)} ${cleanText(req.job, 80)}`);
+                  if (d.block) return v;
+                  // A would-latch job the config lets run is sent, with its warning first.
+                  return d.warning === null ? v : { ...v, verdict: "not_checked", warning: d.warning };
                 },
                 now: parts.now ?? Date.now,
                 sessionStartedAt: () => car.startedAt(),
@@ -1093,5 +1150,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, expectedModules: config.expectedModules, dataDir: config.dataDir, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, expectedModules: config.expectedModules, dataDir: config.dataDir, preflight: { mode: config.preflight, exceptions: config.preflightExceptions }, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
 }

@@ -15,7 +15,7 @@ import { PolicyGuard } from "../src/policy.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
 import type { ExecFileFn } from "../src/vmAddress.js";
 import { AGENT_TOKEN, LOOPBACK_BRIDGE, healthBody, startFakeAgent, type FakeAgent } from "./fixtures.js";
-import { agentErr, jobResult, jobsResponder, phase2Health, stubHandler, type Reply, type Responder } from "./stubAgent.js";
+import { agentErr, jobResult, jobsResponder, phase2Health, sendingCode, stubHandler, type Reply, type Responder } from "./stubAgent.js";
 
 let dir: string;
 let agent: FakeAgent;
@@ -40,6 +40,8 @@ interface Setup {
   expectedSilent?: { ecu: string; reason: string }[];
   battery?: { warnBelowVolts?: number; ignitionOnAmps?: number; sweepStopBelowVolts?: number };
   expectedModules?: ExpectedModules;
+  preflight?: "enforce" | "warn";
+  preflightExceptions?: { job: string; reason: string }[];
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -48,7 +50,7 @@ async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
   const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions };
   const logs: string[] = [];
   const execFile = vi.fn<ExecFileFn>(async (file) => {
     if (file === "/usr/bin/security") return AGENT_TOKEN + "\n";
@@ -84,9 +86,12 @@ function override(key: string, r: Responder): void {
   agent.setHandler(stubHandler({ [key]: r }));
 }
 
-/** Requests other than discovery's /hello probe and /health. */
-function toolRequests(): FakeAgent["requests"] {
-  return agent.requests.filter((r) => r.path !== "/health" && !r.path.startsWith("/hello?"));
+/** The pre-flight's read of a job's code: describe-file of one job (ediabas_describe's job view asks the same). */
+const isJobFileRead = (r: { path: string }) => r.path.startsWith("/ediabas/describe-file?") && new URL(r.path, "http://stub").searchParams.has("job");
+
+/** Requests other than discovery's /hello probe and /health, with or without describe-file reads of one job (the pre-flight's). */
+function toolRequests(o: { jobFileReads?: boolean } = {}): FakeAgent["requests"] {
+  return agent.requests.filter((r) => r.path !== "/health" && !r.path.startsWith("/hello?") && (o.jobFileReads === true || !isJobFileRead(r)));
 }
 
 const brokenPolicy = () => PolicyGuard.load("/nonexistent/policy.json");
@@ -519,7 +524,7 @@ describe("ediabas_describe fromFile", () => {
     const lines = r.text.split("\n");
     expect(lines[2]).toMatch(/^Description: /);
     expect(lines[3]).toMatch(/^Sends: \$22 ReadDataByCommonIdentifier \(read\) \(sends: from the job's code/);
-    expect(toolRequests().find((q) => q.path.startsWith("/ediabas/describe-file"))!.path).toContain("code=true");
+    expect(toolRequests({ jobFileReads: true }).find((q) => q.path.startsWith("/ediabas/describe-file"))!.path).toContain("code=true");
   });
 
   it("reads a table, filtered", async () => {
@@ -2564,5 +2569,163 @@ describe("ediabas_module_check", () => {
     expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/logs/read"]);
     expect(agent.requests.filter((q) => q.path === "/health")).toHaveLength(0);
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_module_check\tok\t/);
+  });
+});
+
+describe("pre-flight telegram check", () => {
+  /** A job that sends $31 30 00 10 (StartRoutineByLocalIdentifier): the telegram gate refuses it. */
+  const LATCHING = sendingCode([0x84, 0x12, 0xf1, 0x31, 0x30, 0x00, 0x10]);
+  const READING = sendingCode([0x83, 0x12, 0xf1, 0x22, 0xf1, 0x90]);
+  /** describe-file answers: the code of the jobs in `latching` ("ECU:JOB") sends $31, every other job reads. */
+  const fileJobs =
+    (latching: string[]): Responder =>
+    (r) => {
+      const ecu = (r.query.get("ecu") ?? "").toUpperCase();
+      const job = (r.query.get("job") ?? "").toUpperCase();
+      return {
+        status: 200,
+        body: {
+          ecu,
+          variant: ecu,
+          file: `${ecu}.prg`,
+          source: "file",
+          job,
+          comment: "Synthetic",
+          descriptionHash: null,
+          verdict: { allowed: true, rule: "allow.global", review: "not_required" },
+          arguments: [],
+          results: [],
+          code: latching.includes(`${ecu}:${job}`) ? LATCHING : READING,
+          durationMs: 4,
+        },
+      };
+    };
+  const car = (latching: string[], o: Record<string, Responder> = {}) => agent.setHandler(stubHandler({ "GET /ediabas/describe-file": fileJobs(latching), ...o }));
+  const sends = () => agent.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs");
+  const preflightReads = () => agent.requests.filter((q) => q.path.startsWith("/ediabas/describe-file?"));
+
+  it("jobs: one would-latch item refuses the batch", async () => {
+    car(["NVE_65:STATUS_X", "KGM_60:STATUS_Y"]);
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_jobs", {
+      jobs: [
+        { ecu: "NVE_65", job: "IDENT" },
+        { ecu: "NVE_65", job: "STATUS_X" },
+        { ecu: "KGM_60", job: "STATUS_Y" },
+      ],
+    });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_would_latch\] not sent: /);
+    expect(r.text).toContain("NVE_65 STATUS_X sends $31 30 (StartRoutineByLocalIdentifier); the telegram gate refuses it");
+    expect(r.text).toContain("KGM_60 STATUS_Y sends $31 30");
+    expect(r.text).toContain("latch until restart");
+    expect(sends()).toHaveLength(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_jobs\tjob_would_latch\t/);
+  });
+
+  it("jobs: clear jobs run unchanged, each read once from its file", async () => {
+    car([]);
+    const { call } = await connect();
+    const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "NVE_65", job: "STATUS_X" }] });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^2 of 2 ran\./);
+    expect(r.text).not.toContain("WARNING");
+    const again = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+    expect(again.isError).toBeFalsy();
+    const query = (q: { path: string }) => new URL(q.path, "http://stub").searchParams;
+    expect(preflightReads().map((q) => query(q).get("job"))).toEqual(["IDENT", "STATUS_X"]);
+    expect(preflightReads().every((q) => query(q).get("code") === "true")).toBe(true);
+  });
+
+  it("job: enforce refuses a would-latch job; nothing is sent", async () => {
+    car(["NVE_65:STATUS_X"]);
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_X" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_would_latch\] not sent: NVE_65 STATUS_X sends \$31 30/);
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("job: a policy refusal comes first; the pre-flight reads nothing", async () => {
+    car(["NVE_65:STEUERN_X"]);
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STEUERN_X" });
+    expect(r.text).toMatch(/^\[job_not_allowed\]/);
+    expect(preflightReads()).toHaveLength(0);
+  });
+
+  it("job: warn mode runs and prefixes WARNING", async () => {
+    car(["NVE_65:STATUS_X"]);
+    const { call } = await connect({ preflight: "warn" });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_X" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^WARNING: pre-flight: sends \$31 30 \(StartRoutineByLocalIdentifier\); the telegram gate refuses it\n\nNVE_65 STATUS_X: job status OKAY/);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("job: preflightExceptions runs with the exception line", async () => {
+    car(["NVE_65:STATUS_X"]);
+    const { call } = await connect({ preflightExceptions: [{ job: "NVE_65:STATUS_X", reason: "ran OKAY at the car on 2026-11-30" }] });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_X" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(
+      /^WARNING: pre-flight would block this \(sends \$31 30 \(StartRoutineByLocalIdentifier\); the telegram gate refuses it\); allowed by preflightExceptions: ran OKAY at the car on 2026-11-30\n\nNVE_65 STATUS_X: job status OKAY/,
+    );
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("job: a pre-flight that cannot read the file does not block the job", async () => {
+    car([], { "GET /ediabas/describe-file": () => agentErr(500, "internal_error", "boom") });
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^NVE_65 IDENT: job status OKAY/);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("watch checks once before the first run", async () => {
+    let t = 0;
+    car([], { "POST /ediabas/job": (q) => ((t += 1_000), { status: 200, body: jobResult("NVE_65", (q.body as { job: string }).job, [{ STAT_TASTE: 0 }]) }) });
+    const { call } = await connect({ now: () => t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.isError).toBeFalsy();
+    expect(preflightReads()).toHaveLength(1);
+    const order = agent.requests.map((q) => q.path.split("?")[0]).filter((p) => p !== "/health" && p !== "/hello");
+    expect(order).toEqual(["/ediabas/describe-file", "/ediabas/job", "/ediabas/job", "/ediabas/job"]);
+  });
+
+  it("watch: a would-latch job is refused before the first run", async () => {
+    car(["NVE_65:STATUS_TASTE"]);
+    const { call } = await connect();
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.text).toMatch(/^\[job_would_latch\]/);
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("read_faults: a would-latch FS_LESEN_DETAIL with details refuses before the faults are read", async () => {
+    car(["D_MOTOR:FS_LESEN_DETAIL"]);
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["NVE_65", "D_MOTOR"], details: true });
+    expect(r.text).toMatch(/^\[job_would_latch\] not sent: D_MOTOR FS_LESEN_DETAIL sends \$31/);
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("vehicle_status: warn mode prints the warning first and reads", async () => {
+    car(["NVE_65:STATUS_BORDNETZSPANNUNG"]);
+    const { call } = await connect({ voltageSources: NVE_VOLTAGE, preflight: "warn" });
+    const r = await call("ediabas_vehicle_status");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^WARNING: pre-flight: NVE_65 STATUS_BORDNETZSPANNUNG sends \$31 30/);
+    expect(r.text).toContain("Voltage (NVE_65 STATUS_BORDNETZSPANNUNG): job status OKAY");
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("saves verdicts in <dataDir>/preflight-cache.json under the agent's version and telegrams hash", async () => {
+    car([]);
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const cache = JSON.parse(await readFile(join(dir, "data", "preflight-cache.json"), "utf8")) as { stamp: string; entries: Record<string, { verdict: string }> };
+    expect(cache.entries["NVE_65:IDENT"]!.verdict).toBe("clear");
+    expect(cache.stamp).toContain("0.1.0");
   });
 });

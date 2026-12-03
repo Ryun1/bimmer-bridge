@@ -27,6 +27,12 @@ export interface BatchDeps {
   onResult?: ((req: JobRequest, r: JobResult) => void) | undefined;
   /** Awaited once the policy has passed every item, before the first request. */
   beforeSend?: (() => Promise<void>) | undefined;
+  /**
+   * The pre-flight telegram check of every job the call would send, awaited after `beforeSend`
+   * and before the first request: it throws `job_would_latch` (nothing sent) or returns the
+   * warning lines printed first. Default none.
+   */
+  preflight?: ((items: { ecu: string; job: string }[]) => Promise<string[]>) | undefined;
   /** The previous-read store and the current car session's start (null when none). */
   history?: History | undefined;
   /** Modules that are meant to give no answer (config.local.json expectedSilent); default none. */
@@ -131,6 +137,8 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   const probes = details ? ecus.flatMap((ecu) => (includeInfo ? ["FS_LESEN_DETAIL", "IS_LESEN_DETAIL"] : ["FS_LESEN_DETAIL"]).map((job) => ({ ecu, job, args: "0" }))) : [];
   checkAll(deps.policy, [...items, ...probes]);
   await deps.beforeSend?.();
+  // The probes stand for every detail job a later request may send (one verdict per ECU:JOB).
+  const warnings = (await deps.preflight?.([...items, ...probes])) ?? [];
 
   const results: ItemOutcome[] = [];
   let failure: BridgeError | null = null;
@@ -196,14 +204,19 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
       }
     }
   }
-  return formatFaultReport(reports, includeInfo, deps.expectedSilent, { offsets: deps.odometerOffsets });
+  const text = formatFaultReport(reports, includeInfo, deps.expectedSilent, { offsets: deps.odometerOffsets });
+  return [...warnings, text].join("\n\n");
 }
 
-/** 1 to BATCH_MAX items in one request: the policy on every item, then `beforeSend`, then the request. */
-export async function runBatch(deps: BatchDeps, items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse> {
+/**
+ * 1 to BATCH_MAX items in one request: the policy on every item, then `beforeSend`, then the
+ * pre-flight, then the request. `warnings` are the pre-flight's lines, printed first.
+ */
+export async function runBatch(deps: BatchDeps, items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse & { warnings: string[] }> {
   checkAll(deps.policy, items);
   await deps.beforeSend?.();
-  return runChunk(deps, items, timeoutSeconds);
+  const warnings = (await deps.preflight?.(items)) ?? [];
+  return { ...(await runChunk(deps, items, timeoutSeconds)), warnings };
 }
 
 /** ediabas_jobs: 1 to BATCH_MAX items in one request, printed in request order. */
@@ -227,5 +240,5 @@ export async function runJobBatch(
   });
   const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
   const warning = lowVoltageWarning(batch, deps.warnBelowVolts);
-  return { text: [...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
+  return { text: [...r.warnings, ...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
 }

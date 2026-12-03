@@ -4,6 +4,7 @@ import type { ExpectedModule } from "./faTrc.js";
 import { faultStatus } from "./faultStatus.js";
 import { cleanName, jobStatusText, localTime, plural, type ResultSet } from "./formatCommon.js";
 import { detailCodes, faultCode, faultCodeOf, findKey, isFaultSet, isNoAnswerError, MAX_DETAILS, type SilentEcu } from "./formatEdiabas.js";
+import type { Verdict } from "./preflight.js";
 import type { Outcome, SweepState, SweepStore } from "./sweepState.js";
 
 /**
@@ -23,11 +24,24 @@ export const SWEEP_SESSION_LIMIT_MS = 10 * 60_000;
 
 type Request = { ecu: string; job: string; args?: string };
 
+/**
+ * The pre-flight telegram check of one job, under the config. `would_latch`: the job is not sent.
+ * Any other verdict sends it; `warning` (a would-latch job the config lets run) is printed first.
+ */
+export interface SweepPreflight {
+  verdict: Verdict;
+  detail: string;
+  variant: string;
+  warning?: string | undefined;
+}
+
 export interface SweepDeps {
   /** Runs one job; throws BridgeError. The caller adds timeoutSeconds, onOk and onResult. */
   runJob: (req: Request) => Promise<JobResult>;
   /** null = allowed, else the rule that refuses it. */
   allowed: (req: Request) => string | null;
+  /** The pre-flight of one job (ECU and job name; the arguments do not change it). Never throws. */
+  preflight: (req: { ecu: string; job: string }) => Promise<SweepPreflight>;
   now: () => number;
   sessionStartedAt: () => number | null;
   /** ISO start of the current car session, recorded in state.sessions. */
@@ -214,6 +228,20 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
     }
   };
 
+  /** The pre-flight of a job about to be sent: its detail when it would latch the gate (not to be sent), else null; prints a warning. */
+  const warned = new Set<string>();
+  const latches = async (req: Request): Promise<string | null> => {
+    const v = await deps.preflight({ ecu: req.ecu, job: req.job });
+    if (v.verdict === "would_latch") return cleanText(v.detail, 300);
+    // Once per job: the details of one module share it.
+    const key = `${up(req.ecu)}:${up(req.job)}`;
+    if (v.warning && !warned.has(key)) {
+      warned.add(key);
+      lines.push(v.warning);
+    }
+    return null;
+  };
+
   /** The voltage gate. At the first gate a refusal or a failed read throws; later ones stop. */
   const gate = async (first: boolean): Promise<Stop | null> => {
     const rule = deps.allowed(VOLTAGE);
@@ -224,6 +252,12 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
         throw e;
       }
       return { reason: `${VOLTAGE_NAME} is not allowed by the job policy (rule ${rule})`, final: false, advice: IGNITION_OFF, label: "stopped" };
+    }
+    const latch = await latches(VOLTAGE);
+    if (latch !== null) {
+      const why = `${VOLTAGE_NAME} would latch the agent's telegram gate: ${latch}`;
+      if (first) throw new BridgeError("job_would_latch", `The sweep did not start: ${why}. Nothing was sent.`);
+      return { reason: errorText("job_would_latch", why), final: false, advice: IGNITION_OFF, label: "stopped" };
     }
     const out = await send(VOLTAGE);
     if ("stop" in out) return out.stop;
@@ -304,6 +338,12 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
     }
 
     const fsReq = { ecu, job: "FS_LESEN" };
+    const fsLatch = await latches(fsReq);
+    if (fsLatch !== null) {
+      lines.push(`${name}: ${errorText("job_would_latch", fsLatch)}`);
+      mark(ecu, "error", { code: "job_would_latch" });
+      continue;
+    }
     const fs = await send(fsReq);
     if ("stop" in fs) {
       stop = fs.stop;
@@ -343,7 +383,9 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
     if (o.includeInfoMemory) {
       const isReq = { ecu, job: "IS_LESEN" };
       const rule = deps.allowed(isReq);
+      const latch = rule === null ? await latches(isReq) : null;
       if (rule !== null) notes.push(`info memory not read (IS_LESEN not allowed, rule ${cleanName(rule)})`);
+      else if (latch !== null) notes.push(`info memory not read (${errorText("job_would_latch", latch)})`);
       else {
         const out = await send(isReq);
         if ("stop" in out) {
@@ -383,6 +425,10 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
         const rule = deps.allowed(req);
         if (rule !== null) {
           leave(`${job} not allowed, rule ${cleanName(rule)}`, code);
+          continue;
+        }
+        if ((await latches(req)) !== null) {
+          leave(`${job}: [job_would_latch]`, code);
           continue;
         }
         const out = await send(req);

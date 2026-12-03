@@ -81,7 +81,7 @@ describe("MCP server", () => {
     expect(instr).toMatch(/\[agent_outdated\]: that tool is not installed in the VM yet; say so/);
     expect(instr).toMatch(/Errors start with a code in brackets/);
     expect(instr).toContain("[ediabas_request_lost]");
-    expect(instr).toMatch(/Never retry a refusal \(\[job_not_allowed\], \[job_needs_review\]\)/);
+    expect(instr).toMatch(/Never retry a refusal \(\[job_not_allowed\], \[job_needs_review\], \[job_would_latch\]\)/);
     expect(instr).toMatch(/never guess names/);
     expect(instr).toMatch(/read-only/i);
     expect(instr).toContain("vm_health");
