@@ -23,7 +23,9 @@ import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } 
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
 import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
-import { SWEEP_JOB_TIMEOUT_SECONDS, sweepCall } from "./sweep.js";
+import { SWEEP_JOB_TIMEOUT_SECONDS, sweepCall, type SweepDeps } from "./sweep.js";
+import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus } from "./census.js";
+import { SWEEP_WORDS, type LoopWords } from "./carLoop.js";
 import { decide, isResumable, SweepStore } from "./sweepState.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
@@ -62,7 +64,7 @@ export const INSTRUCTIONS = [
   "[ediabas_request_lost]: the job may have run; do not repeat it unless the user asks.",
   "If the VM or agent is unreachable, relay the message's fix rather than retrying.",
   "ediabas_fault_text and ediabas_find_jobs read files only, no car needed; run ediabas_changes after a car read.",
-  "ediabas_sweep: after ediabas_vehicle_status, repeat until done.",
+  "ediabas_sweep and ediabas_census: after ediabas_vehicle_status, repeat until done.",
 ].join(" ");
 
 const READ_ONLY: ToolAnnotations = {
@@ -139,6 +141,8 @@ export interface ServerParts {
   expectedModules?: ExpectedModules | undefined;
   /** Codes ediabas_trend gives a column (config.local.json trend.codes); default none. */
   trendCodes?: TrendCode[] | undefined;
+  /** Hand-kept labels by upper-case ECU (config.local.json moduleLabels), printed beside the census idents; default none. */
+  moduleLabels?: Record<string, string> | undefined;
   /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history and trend seeds live here; default none. */
   dataDir?: string | undefined;
   /** The pre-flight telegram check's mode and exceptions (config.local.json preflight, preflightExceptions); default enforce, none. */
@@ -176,6 +180,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_session_report: "The saved file holds the whole report; use `session` for another session, or ediabas_read_faults for one module in full.",
   ediabas_changes: "It compares every module read in both sessions; use ediabas_read_faults for one module in full.",
   ediabas_sweep: "Call again to continue; full tables are in ediabas_session_report.",
+  ediabas_census: "The whole census is in the stored file named on the Stored line.",
   ediabas_fault_history: "Ask for one code, or one ECU.",
   ediabas_module_check: "Use session for one session.",
   ediabas_trend: "Use a smaller last.",
@@ -183,7 +188,7 @@ const NARROW_HINT: Record<string, string> = {
 const DEFAULT_HINT = "Ask for less.";
 
 /** Tools whose results end with the car-session line. */
-const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_sweep"]);
+const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_sweep", "ediabas_census"]);
 
 /**
  * The snapshot of a read: its first session (the one asked for) merged with the others of `starts`
@@ -910,11 +915,102 @@ export function buildServer(parts: ServerParts): McpServer {
   // The whole-car sweep, the fault history and the expected-module check
   // -------------------------------------------------------------------------
 
-  /** True while an ediabas_sweep call runs (this process only). */
-  let sweepRunning = false;
+  /** Which car run (sweep or census) has a call running now (this process only); null when none. */
+  let carRun: "sweep" | "census" | null = null;
 
   /** The stored sessions with these starts; one that cannot be read is left out. */
   const loadSessions = (starts: string[]): SessionSnapshot[] => (parts.snapshots ? starts.flatMap((st) => parts.snapshots!.load(st) ?? []) : []);
+
+  /**
+   * What a sweep or census call does before it sends: the config checks, the expected list
+   * (fa.trc + expectedModules) and the resume-or-start decision on `<dataDir>/<w.noun>.json`.
+   * Throws (nothing sent) as the tool's refusals.
+   */
+  const startRun = async (w: LoopWords, restart: boolean) => {
+    policy.require();
+    const dataDir = parts.dataDir;
+    if (dataDir === undefined) {
+      throw configError(`This server has no data folder (EDIABAS_DATA_DIR is not set), so the ${w.noun} cannot keep its place between calls. Nothing was sent.`);
+    }
+    const stopBelowVolts = parts.battery?.sweepStopBelowVolts;
+    if (stopBelowVolts === undefined) {
+      throw configError(`battery.sweepStopBelowVolts is not set in config.local.json: the ${w.noun} needs it to stop on a low battery. Set it on the Mac and restart the MCP server (restart Claude). Nothing was sent.`);
+    }
+    const cfg = parts.expectedModules;
+    if (!cfg || (cfg.always.length === 0 && Object.keys(cfg.byOption).length === 0)) throw configError(EMPTY_EXPECTED);
+
+    const store = new SweepStore(join(dataDir, `${w.noun}.json`), parts.log);
+    const now = (parts.now ?? Date.now)();
+    const fa = await readVehicleOrder(client);
+    const stored = store.load();
+    const notes: string[] = [];
+    let list: ExpectedModule[] | null;
+    if ("order" in fa) list = expectedList(fa.order, cfg);
+    else if (isResumable(stored, now, restart)) list = null;
+    else {
+      list = expectedList(null, cfg);
+      notes.push(orderLine(fa, 0));
+    }
+    if (list !== null && list.length === 0) throw configError(EMPTY_EXPECTED);
+
+    const d = decide(stored, list, now, restart);
+    if (d.kind === "differs") {
+      const changes = [d.added.length ? `added: ${d.added.join(", ")}` : null, d.removed.length ? `removed: ${d.removed.join(", ")}` : null].filter((x) => x !== null).join("; ");
+      throw invalidArguments(`The expected module list changed since this ${w.noun} started (${changes}). Call with restart: true to start over. Nothing was sent.`);
+    }
+    if (d.kind === "final") {
+      const stop = d.state.stopped!;
+      throw invalidArguments(
+        `The last ${w.noun} stopped for good at ${storedTime(stop.at)}: ${cleanText(stop.reason, 400)}; call ${w.tool} with restart: true once the cause is dealt with. Nothing was sent.`,
+      );
+    }
+    if (d.kind === "resume" && d.note) notes.push(d.note.replace("the sweep's own list", `the ${w.noun}'s own list`));
+    return { cfg, fa, store, notes, state: d.state, stopBelowVolts, dataDir };
+  };
+
+  /** The car loop's dependencies for a sweep or census call: every job through the policy, the pre-flight and the session. */
+  const runDeps = (store: SweepStore, stopBelowVolts: number): SweepDeps => ({
+    runJob: async (req) => {
+      const r = await client.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS });
+      onOk(req.ecu);
+      onResult(req, r);
+      return r;
+    },
+    allowed: (req) => {
+      const v = policy.evaluate(req);
+      return v.allowed ? null : v.rule;
+    },
+    preflight: async (req) => {
+      const v = await safeCheck(preflightOf(), req.ecu, req.job, parts.log);
+      const d = preflightDecision(v, preflightCfg, req.ecu, req.job, `${cleanText(req.ecu, 80)} ${cleanText(req.job, 80)}`);
+      if (d.block) return v;
+      // A would-latch job the config lets run is sent, with its warning first.
+      return d.warning === null ? v : { ...v, verdict: "not_checked", warning: d.warning };
+    },
+    now: parts.now ?? Date.now,
+    sessionStartedAt: () => car.startedAt(),
+    sessionStart: () => {
+      const start = car.startedAt();
+      return start === null ? null : sessionStartText(start);
+    },
+    store,
+    expectedSilent,
+    stopBelowVolts,
+  });
+
+  /**
+   * One sweep or census call at a time: a second (Claude Desktop gave up waiting and called again)
+   * would send after the first one's stop and overwrite its state; the two share the car session.
+   */
+  const oneRun = async <T>(kind: "sweep" | "census", body: () => Promise<T>): Promise<T> => {
+    if (carRun !== null) throw invalidArguments(`a ${carRun} call is still running; wait for it to finish, then call again. Nothing was sent.`);
+    carRun = kind;
+    try {
+      return await body();
+    } finally {
+      carRun = null;
+    }
+  };
 
   server.registerTool(
     "ediabas_sweep",
@@ -940,84 +1036,15 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           // The budget runs from here, so the fa.trc read and preflight count.
           const startedAt = (parts.now ?? Date.now)();
-          // One sweep call at a time: a second (Claude Desktop gave up waiting and called again) would
-          // send after the first one's stop and overwrite its state.
-          if (sweepRunning) throw invalidArguments("a sweep call is still running; wait for it to finish, then call again. Nothing was sent.");
-          sweepRunning = true;
-          try {
-            policy.require();
-            const dataDir = parts.dataDir;
-            if (dataDir === undefined) {
-              throw configError("This server has no data folder (EDIABAS_DATA_DIR is not set), so the sweep cannot keep its place between calls. Nothing was sent.");
-            }
-            const stopBelowVolts = parts.battery?.sweepStopBelowVolts;
-            if (stopBelowVolts === undefined) {
-              throw configError("battery.sweepStopBelowVolts is not set in config.local.json: the sweep needs it to stop on a low battery. Set it on the Mac and restart the MCP server (restart Claude). Nothing was sent.");
-            }
-            const cfg = parts.expectedModules;
-            if (!cfg || (cfg.always.length === 0 && Object.keys(cfg.byOption).length === 0)) throw configError(EMPTY_EXPECTED);
-
-            const store = new SweepStore(join(dataDir, "sweep.json"), parts.log);
-            const now = (parts.now ?? Date.now)();
-            const restart = a.restart === true;
-            const fa = await readVehicleOrder(client);
-            const stored = store.load();
-            const notes: string[] = [];
-            let list: ExpectedModule[] | null;
-            if ("order" in fa) list = expectedList(fa.order, cfg);
-            else if (isResumable(stored, now, restart)) list = null;
-            else {
-              list = expectedList(null, cfg);
-              notes.push(orderLine(fa, 0));
-            }
-            if (list !== null && list.length === 0) throw configError(EMPTY_EXPECTED);
-
-            const d = decide(stored, list, now, restart);
-            if (d.kind === "differs") {
-              const changes = [d.added.length ? `added: ${d.added.join(", ")}` : null, d.removed.length ? `removed: ${d.removed.join(", ")}` : null].filter((x) => x !== null).join("; ");
-              throw invalidArguments(`The expected module list changed since this sweep started (${changes}). Call with restart: true to start over. Nothing was sent.`);
-            }
-            if (d.kind === "final") {
-              const stop = d.state.stopped!;
-              throw invalidArguments(
-                `The last sweep stopped for good at ${storedTime(stop.at)}: ${cleanText(stop.reason, 400)}; call ediabas_sweep with restart: true once the cause is dealt with. Nothing was sent.`,
-              );
-            }
-            if (d.kind === "resume" && d.note) notes.push(d.note);
-
+          return oneRun("sweep", async () => {
+            const { cfg, fa, store, notes, state, stopBelowVolts } = await startRun(SWEEP_WORDS, a.restart === true);
             ctx.notice = (await preflight()).notice;
-            const res = await sweepCall(
-              {
-                runJob: async (req) => {
-                  const r = await client.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS });
-                  onOk(req.ecu);
-                  onResult(req, r);
-                  return r;
-                },
-                allowed: (req) => {
-                  const v = policy.evaluate(req);
-                  return v.allowed ? null : v.rule;
-                },
-                preflight: async (req) => {
-                  const v = await safeCheck(preflightOf(), req.ecu, req.job, parts.log);
-                  const d = preflightDecision(v, preflightCfg, req.ecu, req.job, `${cleanText(req.ecu, 80)} ${cleanText(req.job, 80)}`);
-                  if (d.block) return v;
-                  // A would-latch job the config lets run is sent, with its warning first.
-                  return d.warning === null ? v : { ...v, verdict: "not_checked", warning: d.warning };
-                },
-                now: parts.now ?? Date.now,
-                sessionStartedAt: () => car.startedAt(),
-                sessionStart: () => {
-                  const start = car.startedAt();
-                  return start === null ? null : sessionStartText(start);
-                },
-                store,
-                expectedSilent,
-                stopBelowVolts,
-              },
-              d.state,
-              { details: a.details === true, includeInfoMemory: a.includeInfoMemory === true, budgetSeconds: a.budgetSeconds ?? 25, startedAt },
-            );
+            const res = await sweepCall(runDeps(store, stopBelowVolts), state, {
+              details: a.details === true,
+              includeInfoMemory: a.includeInfoMemory === true,
+              budgetSeconds: a.budgetSeconds ?? 25,
+              startedAt,
+            });
             const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
             if (res.finished) {
               out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent }));
@@ -1025,11 +1052,51 @@ export function buildServer(parts: ServerParts): McpServer {
             const warning = lowVoltageWarning(res.reads, warnBelowVolts);
             const text = out.join("\n");
             return warning ? `${warning}\n\n${text}` : text;
-          } finally {
-            sweepRunning = false;
-          }
+          });
         },
         { job: "(sweep)" },
+      ),
+  );
+
+  server.registerTool(
+    "ediabas_census",
+    {
+      title: "Ask each expected module for its ident",
+      description:
+        "Runs IDENT, and nothing else, on each module in config expectedModules (with fa.trc's option codes), one module at a time, to see which answer; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "Same stops as ediabas_sweep (time budget, 10 min of car session, low battery, latch or refusal); call it again to continue, and a final stop needs restart: true. " +
+        "When done: a table of each module's ID_* fields (part, hardware, software, date, supplier), with moduleLabels from config beside them, then what changed since the previous census. " +
+        "A module that does not answer is listed as no answer, not as missing. Read-only.",
+      inputSchema: {
+        restart: z.boolean().optional().describe("Start a new census instead of continuing the stored one."),
+        budgetSeconds: z.number().int().min(10).max(30).optional().describe("Seconds this call may use, 10-30 (default 25)."),
+      },
+      annotations: { title: "Ask each expected module for its ident", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_census",
+        async (ctx) => {
+          const startedAt = (parts.now ?? Date.now)();
+          return oneRun("census", async () => {
+            const { store, notes, state, stopBelowVolts, dataDir } = await startRun(CENSUS_WORDS, a.restart === true);
+            ctx.notice = (await preflight()).notice;
+            const res = await censusCall(runDeps(store, stopBelowVolts), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
+            const out = [...notes, ...res.lines];
+            if (res.finished) {
+              const finishedAt = res.state.stopped!.at;
+              const censuses = new CensusStore(join(dataDir, "census"), parts.log);
+              const record = censusRecord(res.state);
+              const prev = censuses.latest(finishedAt);
+              const path = censuses.save(finishedAt, record);
+              out.push("", formatCensus(record, prev, parts.moduleLabels ?? {}), "", path === null ? "This census could not be stored (see the server log); the next one is compared with an older one." : `Stored: ${path}`);
+            }
+            const warning = lowVoltageWarning(res.reads, warnBelowVolts);
+            const text = out.join("\n");
+            return warning ? `${warning}\n\n${text}` : text;
+          });
+        },
+        { job: "(census)" },
       ),
   );
 
@@ -1218,5 +1285,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, expectedModules: config.expectedModules, dataDir: config.dataDir, trendCodes: config.trendCodes, preflight: { mode: config.preflight, exceptions: config.preflightExceptions }, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, expectedModules: config.expectedModules, dataDir: config.dataDir, trendCodes: config.trendCodes, moduleLabels: config.moduleLabels, preflight: { mode: config.preflight, exceptions: config.preflightExceptions }, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
 }

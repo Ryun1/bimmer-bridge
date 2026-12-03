@@ -16,8 +16,8 @@ export interface SweepState {
   list: ExpectedModule[];
   /** Car sessions the sweep has run in. */
   sessions: string[];
-  /** Per ECU (upper case): what happened when it was read. */
-  done: Record<string, { at: string; outcome: Outcome; code?: string; variant?: string | null; faults?: string[] }>;
+  /** Per ECU (upper case): what happened when it was read (the census keeps the IDENT fields). */
+  done: Record<string, { at: string; outcome: Outcome; code?: string; variant?: string | null; faults?: string[]; fields?: Record<string, string> }>;
   stopped?: { at: string; reason: string; final: boolean };
   /** ECUs that were silent in the sweep this one replaced. */
   previousSilent: string[];

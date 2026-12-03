@@ -43,6 +43,7 @@ interface Setup {
   preflight?: "enforce" | "warn";
   preflightExceptions?: { job: string; reason: string }[];
   trendCodes?: { ecu: string; code: string; info?: boolean; label: string }[];
+  moduleLabels?: Record<string, string>;
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -51,7 +52,7 @@ async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
   const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes, moduleLabels: s.moduleLabels ?? loaded.moduleLabels };
   const logs: string[] = [];
   const execFile = vi.fn<ExecFileFn>(async (file) => {
     if (file === "/usr/bin/security") return AGENT_TOKEN + "\n";
@@ -103,6 +104,7 @@ describe("tool list", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        "ediabas_census",
         "ediabas_changes",
         "ediabas_describe",
         "ediabas_fault_history",
@@ -137,6 +139,7 @@ describe("tool list", () => {
     expect(Object.keys(byName.vm_logs_read!.inputSchema.properties ?? {}).sort()).toEqual(["grep", "length", "offset", "path", "tailBytes"]);
     expect(Object.keys(byName.vm_screenshot!.inputSchema.properties ?? {}).sort()).toEqual(["maxEdge", "window"]);
     expect(Object.keys(byName.ediabas_sweep!.inputSchema.properties ?? {}).sort()).toEqual(["budgetSeconds", "details", "includeInfoMemory", "restart"]);
+    expect(Object.keys(byName.ediabas_census!.inputSchema.properties ?? {}).sort()).toEqual(["budgetSeconds", "restart"]);
     expect(Object.keys(byName.ediabas_fault_history!.inputSchema.properties ?? {}).sort()).toEqual(["code", "ecu", "includeInfoMemory"]);
     expect(Object.keys(byName.ediabas_module_check!.inputSchema.properties ?? {}).sort()).toEqual(["session"]);
     expect(Object.keys(byName.ediabas_trend!.inputSchema.properties ?? {}).sort()).toEqual(["last", "save"]);
@@ -2444,6 +2447,144 @@ describe("ediabas_sweep without fa.trc", () => {
     expect(r.text).toMatch(/^\[config_error\] expectedModules/);
     expect(jobPosts().map((p) => p.job)).toEqual(["IDENT"]);
     expect(agent.requests.some((q) => q.path.startsWith("/logs/read"))).toBe(true);
+  });
+});
+
+describe("ediabas_census", () => {
+  const dataDir = () => join(dir, "data");
+  const withDir = () => ({ EDIABAS_DATA_DIR: dataDir() });
+  const NOW = Date.parse("2026-12-02T10:00:00Z");
+  const FA_TEXT = readFileSync(new URL("./data/fa.trc", import.meta.url), "utf8");
+  const modules: ExpectedModules = { always: ["CAS", "HKL_65_2"], byOption: { "672": ["CDC_E65"] } };
+  const battery = { sweepStopBelowVolts: 11.8 };
+  const jobPosts = () => toolRequests().filter((r) => r.path === "/ediabas/job").map((r) => JSON.parse(r.body) as { ecu: string; job: string; timeoutSeconds?: number });
+  const faRead: Responder = (r) => ({
+    status: 200,
+    body: { path: r.query.get("path"), sizeBytes: FA_TEXT.length, modifiedAt: "2026-11-29T14:02:00Z", offset: 0, length: FA_TEXT.length, encoding: "utf-8", truncated: false, grep: null, text: FA_TEXT },
+  });
+  /** fa.trc, a 12.4 V battery, IDENT answers with `bmwNr` for HKL_65_2; `onJob` runs on every job. */
+  const car = (o: { bmwNr?: () => string; onJob?: () => void } = {}) => {
+    agent.setHandler(
+      stubHandler({
+        "GET /logs/read": faRead,
+        "POST /ediabas/job": (r) => {
+          o.onJob?.();
+          const b = r.body as { ecu: string; job: string };
+          if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+          if (b.job === "IDENT" && b.ecu === "HKL_65_2") return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: o.bmwNr?.() ?? "7188110", ID_HW_NR: "02", JOB_STATUS: "OKAY" }]) };
+          if (b.job === "IDENT") return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "6943832", JOB_STATUS: "OKAY" }]) };
+          return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+        },
+      }),
+    );
+  };
+
+  it("sends nothing while the car sleeps (no car session)", async () => {
+    car();
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    const r = await call("ediabas_census");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[invalid_arguments\] The census starts only during a car session/);
+    expect(jobPosts()).toHaveLength(0);
+  });
+
+  it("a two-call census within the budget finishes and stores the record", async () => {
+    let t = NOW;
+    // Each job takes 6 s: a 20 s budget allows the voltage read and one module.
+    car({ onJob: () => void (t += 6000) });
+    const { call, auditLines } = await connect({ now: () => t, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = await call("ediabas_census", { budgetSeconds: 20 });
+    expect(first.isError).toBeFalsy();
+    expect(first.text).toContain("Stopped: time budget — call ediabas_census again.");
+    expect(jobPosts().slice(1).map((p) => `${p.ecu} ${p.job} ${p.timeoutSeconds}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE 10", "CAS IDENT 10"]);
+    await expect(readdir(join(dataDir(), "census"))).rejects.toThrow();
+    const second = await call("ediabas_census", { budgetSeconds: 30 });
+    expect(second.isError).toBeFalsy();
+    expect(jobPosts().slice(3).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "HKL_65_2 IDENT", "CDC_E65 IDENT"]);
+    expect(second.text).toContain("Census: 3 of 3 (0 left).");
+    expect(second.text).toContain("| HKL_65_2 | 7188110 | 02 |");
+    expect(second.text).toContain("no earlier census stored");
+    expect(second.text).toMatch(/\n\nCar session: /);
+    const files = await readdir(join(dataDir(), "census"));
+    expect(files).toHaveLength(1);
+    const rec = JSON.parse(await readFile(join(dataDir(), "census", files[0]!), "utf8")) as Record<string, { fields?: Record<string, string> }>;
+    expect(Object.keys(rec).sort()).toEqual(["CAS", "CDC_E65", "HKL_65_2"]);
+    expect(rec.HKL_65_2!.fields).toEqual({ ID_BMW_NR: "7188110", ID_HW_NR: "02" });
+    expect(second.text).toContain(`Stored: ${join(dataDir(), "census", files[0]!)}`);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tok\t\d+\tjob=\(census\)$/);
+  });
+
+  it("a changed ID_BMW_NR in the next census is listed field by field; the label prints beside the ident", async () => {
+    let nr = "7188110";
+    let t = NOW;
+    car({ bmwNr: () => nr, onJob: () => void (t += 1000) });
+    const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: modules, moduleLabels: { HKL_65_2: "6135 6983205-01 (sticker)" } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = await call("ediabas_census");
+    expect(first.text).toContain("Census finished: every module on the list is done.");
+    expect(first.text).toContain("label 6135 6983205-01 (sticker) (config.local.json)");
+    nr = "7188111";
+    t += 60_000;
+    const second = await call("ediabas_census");
+    expect(second.isError).toBeFalsy();
+    expect(second.text).toContain("HKL_65_2 ID_BMW_NR 7188110 → 7188111");
+    expect(second.text).not.toContain("no earlier census stored");
+    expect(await readdir(join(dataDir(), "census"))).toHaveLength(2);
+  });
+
+  it("refuses a second call while one is still running (nothing sent), and runs again once it has finished", async () => {
+    car();
+    let entered!: () => void;
+    const reached = new Promise<void>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    const slow: typeof fetch = async (input, init) => {
+      if (typeof init?.body === "string" && init.body.includes('"IDENT"') && init.body.includes('"CAS"')) {
+        entered();
+        await held;
+      }
+      return fetch(input, init);
+    };
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, fetch: slow });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = call("ediabas_census");
+    await reached;
+    const posted = jobPosts().length;
+    const second = await call("ediabas_census", { restart: true });
+    expect(second.isError).toBe(true);
+    expect(second.text).toMatch(/^\[invalid_arguments\] a census call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    const sweep = await call("ediabas_sweep");
+    expect(sweep.text).toMatch(/^\[invalid_arguments\] a census call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(jobPosts()).toHaveLength(posted);
+    release();
+    const r = await first;
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Census: 3 of 3 (0 left).");
+    const third = await call("ediabas_census");
+    expect(third.isError).toBeFalsy();
+  });
+
+  it("after a final stop, a plain call is refused (nothing sent) until restart: true", async () => {
+    agent.setHandler(
+      stubHandler({
+        "GET /logs/read": faRead,
+        "POST /ediabas/job": (r) => {
+          const b = r.body as { ecu: string; job: string };
+          if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+          if (b.ecu === "CAS") return agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 });
+          return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+        },
+      }),
+    );
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = await call("ediabas_census");
+    expect(first.text).toMatch(/Stopped: .*job_timeout.*final: the census must be restarted \(restart: true\)/s);
+    const before = jobPosts().length;
+    const second = await call("ediabas_census");
+    expect(second.text).toMatch(/^\[invalid_arguments\] The last census stopped for good at .*call ediabas_census with restart: true once the cause is dealt with\. Nothing was sent\./s);
+    expect(jobPosts()).toHaveLength(before);
   });
 });
 

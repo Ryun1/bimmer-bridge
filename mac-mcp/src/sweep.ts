@@ -91,6 +91,19 @@ function faultList(r: JobResult): { code: string; state?: string }[] {
   return out;
 }
 
+/** The modules not yet done, each once, in list order with the last run's silent ones last (sweep and census). */
+export function modulesLeft(state: SweepState): ExpectedModule[] {
+  const lastSilent = new Set(state.previousSilent.map(up));
+  const seen = new Set<string>();
+  const todo = state.list.filter((m) => {
+    const k = up(m.ecu);
+    if (state.done[k] !== undefined || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  return [...todo.filter((m) => !lastSilent.has(up(m.ecu))), ...todo.filter((m) => lastSilent.has(up(m.ecu)))];
+}
+
 /**
  * Runs the sweep in `state` (already chosen by `decide`) until it is done or a stop rule fires;
  * mutates and returns it, saving after every module and on the stop. Throws (nothing sent)
@@ -138,16 +151,7 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
   };
 
   // The modules left, in list order with last sweep's silent ones last, and what to do with each.
-  const lastSilent = new Set(state.previousSilent.map(up));
-  const seen = new Set<string>();
-  const todo = state.list.filter((m) => {
-    const k = up(m.ecu);
-    if (state.done[k] !== undefined || seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
-  const ordered = [...todo.filter((m) => !lastSilent.has(up(m.ecu))), ...todo.filter((m) => lastSilent.has(up(m.ecu)))];
-  const plan = ordered.map((m: ExpectedModule) => {
+  const plan = modulesLeft(state).map((m: ExpectedModule) => {
     const skip = deps.expectedSilent.find((s) => up(s.ecu) === up(m.ecu));
     if (skip) return { m, skip: skip.reason };
     return { m, refused: deps.allowed({ ecu: m.ecu, job: "FS_LESEN" }) };

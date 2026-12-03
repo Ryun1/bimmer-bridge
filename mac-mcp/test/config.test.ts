@@ -29,6 +29,7 @@ describe("loadConfig", () => {
       preflight: "enforce",
       preflightExceptions: [],
       trendCodes: [],
+      moduleLabels: {},
     });
     expect(warnings).toEqual([]);
   });
@@ -166,7 +167,7 @@ describe("config.local.json", () => {
     expect(config.vmMac).toBeUndefined();
     expect(config.agentPort).toBe(8765);
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels).`,
       `${path}: vmMac must be a non-empty string; it is ignored.`,
       `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
     ]);
@@ -225,6 +226,15 @@ describe("new config.local.json keys", () => {
     expect(config.expectedSilent).toEqual([{ ecu: "NVE_65", reason: "night vision not fitted" }]);
     expect(config.pinNotes).toEqual({ "KGM_60:STATUS_X": "known quirk" });
     expect(config.capturesDir).toBe("/h/caps");
+  });
+
+  it("loads moduleLabels with upper-cased ECU names; a bad entry is ignored with a warning", () => {
+    write({ moduleLabels: { hkl_65_2: "6135 6983205-01 (sticker)", "": "x", CAS: "y".repeat(121) } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.moduleLabels).toEqual({ HKL_65_2: "6135 6983205-01 (sticker)" });
+    expect(warnings).toHaveLength(2);
+    write({ moduleLabels: ["x"] });
+    expect(loadConfig({}, "/h", path).config.moduleLabels).toEqual({});
   });
 
   it("dataDir follows EDIABAS_DATA_DIR and is undefined for an EDIABAS_AGENT_URL server", () => {

@@ -35,7 +35,19 @@ export interface CarLoopDeps {
   stopBelowVolts: number;
 }
 
+/** How the loop's messages name the run and its tool (default: the sweep). */
+export interface LoopWords {
+  /** "sweep", "census". */
+  noun: string;
+  /** "ediabas_sweep", "ediabas_census". */
+  tool: string;
+}
+
+export const SWEEP_WORDS: LoopWords = { noun: "sweep", tool: "ediabas_sweep" };
+
 export interface CarLoopOptions {
+  /** The run's name in the messages; default SWEEP_WORDS. */
+  words?: LoopWords;
   budgetSeconds: number;
   /** When the handler started (ms); the budget runs from here. */
   startedAt: number;
@@ -70,6 +82,8 @@ export interface CarLoop {
   lines: string[];
   /** Every successful read, the voltage reads included. */
   reads: JobResult[];
+  /** errorStop in this loop's words. */
+  errorStop(e: BridgeError, req: Request): Stop | null;
 }
 
 /** After one of these, the sweep stops for good: it must be restarted once the cause is dealt with. */
@@ -103,9 +117,9 @@ const NOT_SENT_CODES: ReadonlySet<string> = new Set([
   "cable_not_found",
 ]);
 
-const CALL_AGAIN = "call ediabas_sweep again.";
+const callAgain = (w: LoopWords) => `call ${w.tool} again.`;
 const IGNITION_OFF = "ignition off; resume another day or after charging.";
-const RESTART = "final: the sweep must be restarted (restart: true) once the cause is dealt with.";
+const restartAdvice = (w: LoopWords) => `final: the ${w.noun} must be restarted (restart: true) once the cause is dealt with.`;
 
 const VOLTAGE: Request = { ecu: "N62_TUE", job: "STATUS_IBS_MESSWERTE" };
 const VOLT_FIELD = "STAT_UBATT_IBS_WERT";
@@ -113,15 +127,15 @@ const VOLTAGE_NAME = `the battery voltage read (${VOLTAGE.ecu} ${VOLTAGE.job})`;
 
 const up = (s: string) => s.toUpperCase();
 
-function finalStop(e: BridgeError, req: Request): Stop {
-  return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job})`, final: true, advice: RESTART, label: "stopped" };
+function finalStop(e: BridgeError, req: Request, w: LoopWords): Stop {
+  return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job})`, final: true, advice: restartAdvice(w), label: "stopped" };
 }
 
 /** The stop an error forces (final, or not-sent), or null when the loop carries on. */
-export function errorStop(e: BridgeError, req: Request): Stop | null {
-  if (FINAL_CODES.has(e.code)) return finalStop(e, req);
+export function errorStop(e: BridgeError, req: Request, w: LoopWords = SWEEP_WORDS): Stop | null {
+  if (FINAL_CODES.has(e.code)) return finalStop(e, req, w);
   if (NOT_SENT_CODES.has(e.code)) {
-    return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job}; it did not reach the car)`, final: false, advice: `deal with the cause (vm_health), then ${CALL_AGAIN}`, label: "stopped" };
+    return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job}; it did not reach the car)`, final: false, advice: `deal with the cause (vm_health), then ${callAgain(w)}`, label: "stopped" };
   }
   return null;
 }
@@ -139,6 +153,8 @@ function voltsOf(r: JobResult): number | null {
 }
 
 export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
+  const w = o.words ?? SWEEP_WORDS;
+  const notStarted = `The ${w.noun} did not start`;
   const budgetMs = o.budgetSeconds * 1000;
   const jobMs = o.jobTimeoutSeconds * 1000;
   const lines: string[] = [];
@@ -147,9 +163,9 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
   const check = (): Stop | null => {
     const t = deps.now();
     const s = deps.sessionStartedAt();
-    if (s === null) return { reason: "no car session (no read from the car in the last 5 min)", final: false, advice: `run ediabas_vehicle_status, then ${CALL_AGAIN}`, label: "no car session" };
+    if (s === null) return { reason: "no car session (no read from the car in the last 5 min)", final: false, advice: `run ediabas_vehicle_status, then ${callAgain(w)}`, label: "no car session" };
     if (t - s + jobMs > o.sessionLimitMs) return { reason: `car session at ${o.sessionLimitMs / 60_000} min`, final: false, advice: IGNITION_OFF, label: "car session limit" };
-    if (t - o.startedAt + jobMs > budgetMs) return { reason: "time budget", final: false, advice: CALL_AGAIN, label: "budget" };
+    if (t - o.startedAt + jobMs > budgetMs) return { reason: "time budget", final: false, advice: callAgain(w), label: "budget" };
     return null;
   };
 
@@ -185,7 +201,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     const rule = deps.allowed(VOLTAGE);
     if (rule !== null) {
       if (first) {
-        const e = new BridgeError("job_not_allowed", `The sweep did not start: ${VOLTAGE_NAME} is not allowed by the job policy (rule ${rule}). Nothing was sent.`);
+        const e = new BridgeError("job_not_allowed", `${notStarted}: ${VOLTAGE_NAME} is not allowed by the job policy (rule ${rule}). Nothing was sent.`);
         e.rule = rule;
         throw e;
       }
@@ -194,7 +210,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     const out = await send(VOLTAGE);
     if ("latched" in out) {
       const why = `${VOLTAGE_NAME} would latch the agent's telegram gate: ${out.latched}`;
-      if (first) throw new BridgeError("job_would_latch", `The sweep did not start: ${why}. Nothing was sent.`);
+      if (first) throw new BridgeError("job_would_latch", `${notStarted}: ${why}. Nothing was sent.`);
       return { reason: errorText("job_would_latch", why), final: false, advice: IGNITION_OFF, label: "stopped" };
     }
     if ("stop" in out) return out.stop;
@@ -202,20 +218,20 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
       const e = out.error;
       if (first) {
         // A final-class error ends this run: the next call is refused until restart: true.
-        if (FINAL_CODES.has(e.code)) onFinal(finalStop(e, VOLTAGE).reason);
-        const t = new BridgeError(e.code, `The sweep did not start: ${VOLTAGE_NAME} failed: ${cleanText(e.message, 300)} Nothing else was sent.`);
+        if (FINAL_CODES.has(e.code)) onFinal(finalStop(e, VOLTAGE, w).reason);
+        const t = new BridgeError(e.code, `${notStarted}: ${VOLTAGE_NAME} failed: ${cleanText(e.message, 300)} Nothing else was sent.`);
         t.details = e.details;
         t.rule = e.rule;
         throw t;
       }
-      const forced = errorStop(e, VOLTAGE);
+      const forced = errorStop(e, VOLTAGE, w);
       if (forced) return forced;
       return { reason: `${VOLTAGE_NAME} failed: ${errorText(e.code, cleanText(e.message, 300))}`, final: false, advice: IGNITION_OFF, label: "stopped" };
     }
     const v = voltsOf(out.result);
     if (v === null) {
       const why = `${VOLTAGE_NAME} gave no ${VOLT_FIELD} (${jobStatusText(out.result.jobStatus)})`;
-      if (first) throw new BridgeError("invalid_arguments", `The sweep did not start: ${why}. Nothing else was sent.`);
+      if (first) throw new BridgeError("invalid_arguments", `${notStarted}: ${why}. Nothing else was sent.`);
       return { reason: why, final: false, advice: IGNITION_OFF, label: "stopped" };
     }
     lines.push(`Battery (${VOLT_FIELD}): ${v} V at ${localTime(new Date(deps.now()))}`);
@@ -223,5 +239,5 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     return null;
   };
 
-  return { check, send, gate, lines, reads };
+  return { check, send, gate, lines, reads, errorStop: (e, req) => errorStop(e, req, w) };
 }

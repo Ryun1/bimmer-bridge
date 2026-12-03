@@ -24,6 +24,7 @@ const LOCAL_KEYS = [
   "preflight",
   "preflightExceptions",
   "trend",
+  "moduleLabels",
 ] as const;
 
 /** One extra voltage reading for ediabas_vehicle_status (config.local.json `voltageSources`). */
@@ -46,6 +47,8 @@ export const PREFLIGHT_EXCEPTIONS_MAX = 50;
 /** At most this many watched codes (columns) in ediabas_trend. */
 export const TREND_CODES_MAX = 8;
 export const TREND_LABEL_MAX = 20;
+/** At most this many module labels (config.local.json `moduleLabels`). */
+export const MODULE_LABELS_MAX = 80;
 
 /** What the pre-flight telegram check does with a job it finds would latch the agent's gate. */
 export type PreflightMode = "enforce" | "warn";
@@ -136,6 +139,8 @@ export interface Config {
   preflightExceptions: PreflightException[];
   /** Codes ediabas_trend shows a column for, ECU and hex code upper-cased (config.local.json trend.codes only). */
   trendCodes: TrendCode[];
+  /** Hand-kept labels (e.g. the part number on the sticker) by upper-cased ECU; ediabas_census prints them beside the ident, never compares them (config.local.json only). */
+  moduleLabels: Record<string, string>;
 }
 
 export const DEFAULTS = {
@@ -177,6 +182,7 @@ interface LocalConfig {
   preflight?: PreflightMode;
   preflightExceptions?: PreflightException[];
   trendCodes?: TrendCode[];
+  moduleLabels?: Record<string, string>;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -320,6 +326,21 @@ function readPinNotes(path: string, value: unknown, warnings: string[]): Record<
     const note = shortText(v);
     if (/^[^:\s]+:[^:\s]+$/.test(k) && note !== undefined) out[k] = note;
     else warnings.push(`${path}: pinNotes["${key}"] must be an "ECU:JOB" key with text of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+  }
+  return out;
+}
+
+function readModuleLabels(path: string, value: unknown, warnings: string[]): Record<string, string> {
+  if (!isPlainObject(value) || Object.keys(value).length > MODULE_LABELS_MAX) {
+    warnings.push(`${path}: moduleLabels must be an object of at most ${MODULE_LABELS_MAX} ECU names to text; it is ignored.`);
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [key, v] of Object.entries(value)) {
+    const k = key.trim().toUpperCase();
+    const label = shortText(v);
+    if (/^[^:\s]+$/.test(k) && label !== undefined) out[k] = label;
+    else warnings.push(`${path}: moduleLabels["${key}"] must be an ECU name with text of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
   }
   return out;
 }
@@ -485,6 +506,10 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       out.pinNotes = readPinNotes(path, value, warnings);
       continue;
     }
+    if (key === "moduleLabels") {
+      out.moduleLabels = readModuleLabels(path, value, warnings);
+      continue;
+    }
     const text = typeof value === "string" ? value.trim() : "";
     if (key === "capturesDir" && text && !text.startsWith("/") && text !== "~" && !text.startsWith("~/")) {
       warnings.push(`${path}: capturesDir must be an absolute path or start with ~/; it is ignored.`);
@@ -592,6 +617,7 @@ export function loadConfig(
       preflight: local.preflight ?? "enforce",
       preflightExceptions: local.preflightExceptions ?? [],
       trendCodes: local.trendCodes ?? [],
+      moduleLabels: local.moduleLabels ?? {},
     },
     warnings,
   };

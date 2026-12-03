@@ -15,5 +15,7 @@
   "expectedModules": {},
   "_trend": "trend: codes are the fault or info codes ediabas_trend gives a column, at most 8, each {\"ecu\": SGBD, \"code\": hex, \"info\": true for an info-memory code (IS_LESEN), \"label\": column heading of 1 to 20 characters}, e.g. {\"codes\": [{\"ecu\": \"N62_TUE\", \"code\": \"2DED\", \"label\": \"2DED\"}, {\"ecu\": \"KGM_60\", \"code\": \"9448\", \"info\": true, \"label\": \"MPM AUS\"}]}; none by default.",
   "trend": { "codes": [] },
+  "_moduleLabels": "moduleLabels: your own label per module (1 to 120 characters, at most 80), printed beside its ident in ediabas_census and never compared with it, e.g. {\"HKL_65_2\": \"6135 6983205-01 (sticker)\"}; none by default.",
+  "moduleLabels": {},
   "_capturesDir": "capturesDir: where ediabas_session_report saves with save: true, absolute or starting with ~/, e.g. \"~/Documents/ediabas-captures\". Default is the captures folder in the data directory."
 }

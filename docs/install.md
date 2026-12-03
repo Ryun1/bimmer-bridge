@@ -339,6 +339,7 @@ every other key still loads. Restart Claude after editing. `config.local.example
 | `pinNotes` | `{ "ECU:JOB": "note" }` (note 1 to 120 characters, at most 50): shown beside that pinned job in `vm_health` |
 | `expectedModules` | (0.13.0) `{ "always": [SGBD names], "byOption": { "<3-character option code>": [names] }, "note"?: "…" }`: the modules the car should have, for `ediabas_sweep` and `ediabas_module_check`; `byOption` entries count when the option is in `fa.trc`. At most 80 names and 100 option codes; the owner fills it, the bridge never guesses a mapping |
 | `battery.sweepStopBelowVolts` | (0.13.0, inside `battery`) 10 to 14: `ediabas_sweep` stops below this `N62_TUE` `STAT_UBATT_IBS_WERT`; the sweep refuses to run without it |
+| `moduleLabels` | (0.14.0) `{ "<SGBD>": "label" }` (label 1 to 120 characters, at most 80), e.g. `{ "HKL_65_2": "6135 6983205-01 (sticker)" }`: printed beside that module's ident in `ediabas_census` as `label <text> (config.local.json)`; never compared with the ident, as the two are different numbering schemes |
 | `capturesDir` | where `ediabas_session_report` saves (absolute or `~/…`); default `<data dir>/captures` |
 
 `EDIABAS_DATA_DIR` sets the data directory (snapshots, sessions, captures); a server using
