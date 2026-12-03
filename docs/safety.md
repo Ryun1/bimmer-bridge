@@ -154,9 +154,10 @@ on what its results return:
 PASSWORD, SCHLUESSELCODE or TRANSPONDER (`ediabas_find_jobs`, 2026-12-03).
 
 Four CAS jobs stay "needs review" (`STATUS_KLEMMENVERHINDERER`, `STATUS_ELV_HISTORY_AUS_BUFFER`,
-`STATUS_RDL`, `STATUS_RDU`): their code sends only `$21` or `$22`, and only a word in their
-description matches the screen. Nothing pins them automatically; the owner may pin one as with
-any job ([below](#approving-one-job)). The skill's job cookbook lists each with what it sends.
+`STATUS_RDL`, `STATUS_RDU`): the analyser finds only `$21` or `$22` in their code, and a word in
+their description matches the screen. Nothing pins them automatically. The owner may pin
+`STATUS_KLEMMENVERHINDERER` or `STATUS_ELV_HISTORY_AUS_BUFFER` as with any job
+([below](#approving-one-job)). `STATUS_RDL` and `STATUS_RDU`: do not pin yet: their SGBD descriptions mention a $31 date/time routine that the code analyser does not find; until that is explained, the pre-flight's clear verdict for them is not trusted. The skill's job cookbook lists each with what it sends.
 
 ## The pre-flight telegram check (Mac, 0.14.0)
 

@@ -216,20 +216,20 @@ nothing sent). A refusal prints the reason shown here.
 | `STATUS_CAS_DIAGNOSE` | `$30 01 01` (input/output control, report current state) | refused | see below |
 | `STATUS_KLEMMENVERHINDERER` | `$21` (read; local identifier `A0` per its description) | needs review (stays) | a plain read; "Einschalten"/"Ausschalten" in its description match the screen. The owner may pin it |
 | `STATUS_ELV_HISTORY_AUS_BUFFER` | `$21` (read; the description also names `$7E` and "ReadWriteDataByLocalIdentifier", but the code shows only `$21`) | needs review (stays) | a read by its code; the description's wording matches the screen. The owner may pin it |
-| `STATUS_RDL` | `$22` (read) | needs review (stays) | a read by its code. Its description also names `$31 StartRoutineByLocalIdentifier $29` for the entry's date and time, which the analyser did not find sent; if the car's CAS did send it, the gate would refuse it and latch. The owner decides with that in mind |
+| `STATUS_RDL` | `$22` (read) | needs review (stays) | a read by its code. Its description also names `$31 StartRoutineByLocalIdentifier $29` for the entry's date and time, which the analyser did not find sent; if the car's CAS did send it, the gate would refuse it and latch. Do not pin yet (below) |
 | `STATUS_RDU` | `$22` (read) | needs review (stays) | as `STATUS_RDL` (its description names `$31 $27`) |
 
-Nothing is pinned automatically. If the owner chooses to pin one of the four reads, the line
-`ediabas_describe CAS job=<JOB>` printed on 2026-12-03 is below. **Check the hash
-`ediabas_describe` prints today** and use that one: a changed description gives a different hash,
-and an old pin approves nothing.
+Nothing is pinned automatically. If the owner chooses to pin `STATUS_KLEMMENVERHINDERER` or
+`STATUS_ELV_HISTORY_AUS_BUFFER`, the line `ediabas_describe CAS job=<JOB>` printed on 2026-12-03 is
+below. **Check the hash `ediabas_describe` prints today** and use that one: a changed description
+gives a different hash, and an old pin approves nothing.
 
 ```
 CAS:STATUS_KLEMMENVERHINDERER@25403a239cb1
 CAS:STATUS_ELV_HISTORY_AUS_BUFFER@529758fed593
-CAS:STATUS_RDL@a00a496fa180
-CAS:STATUS_RDU@93eeb953a665
 ```
+
+`STATUS_RDL` and `STATUS_RDU`: do not pin yet: their SGBD descriptions mention a $31 date/time routine that the code analyser does not find; until that is explained, the pre-flight's clear verdict for them is not trusted.
 
 **Why `STATUS_CAS_DIAGNOSE` is refused although `$30 01 01` reads.** `ediabas_describe` showed it
 runnable (`allow.pattern`) with `! sends $30 … : more than a read`. `$30` is input/output control;
