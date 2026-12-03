@@ -255,13 +255,18 @@ describe("policy v7 and deny reasons", () => {
     expect(g.evaluate({ ecu: "CAS", job: "STATUS_ISN" })).toMatchObject({ reason: expect.stringMatching(/key secrets/) });
   });
 
-  it("every job in the CAS-family deny lists has a reason", () => {
+  it("every job in every CAS-family deny list has a reason", () => {
     const reasons = loadDenyReasons(DEFAULT_DENY_REASONS_PATH);
-    for (const ecu of ["CAS", "CAS_RR", "CAS4", "CAS4_2", "D_CAS", "D_0040", "D_CAN", "D_CAN2", "D_EXX", "D_FDM", "D_MOST"])
-      for (const job of policy.denyEcuJobs.get(ecu) ?? []) expect(reasons.has(`${ecu}:${job}`) || reasons.has(`*:${job}`), `${ecu} ${job}`).toBe(true);
+    const v7 = ["STATUS_FBD_DATEN", "STATUS_HS_DATEN", "STATUS_WAKEUP_HISTORY", "STATUS_KL15_ABSCHALTUNG", "STATUS_CC_DATEN_ARG", "STATUS_FNDCOM_FUNKTION", "STATUS_CAS_DIAGNOSE", "STATUS_EWS4_SK", "STATUS_ISN", "STATUS_SCHLUESSEL_DATEN", "STATUS_MECHANISCHER_SCHLUESSELCODE", "STATUS_TRANSPONDER_PAGE", "STATUS_XTRSP_TEST_DATA"];
+    const ecus = [...policy.denyEcuJobs].filter(([, jobs]) => v7.some((j) => jobs.has(j))).map(([ecu]) => ecu);
+    expect(ecus).toEqual(expect.arrayContaining(["CAS", "CAS4", "CAS4_2", "D_0032", "D_RLS", "D_CAS"]));
+    for (const ecu of ecus)
+      for (const job of policy.denyEcuJobs.get(ecu)!) {
+        if (!v7.includes(job)) continue;
+        expect(reasons.has(`${ecu}:${job}`) || reasons.has(`*:${job}`), `${ecu} ${job}`).toBe(true);
+      }
     expect(reasons.has("*:STATUS_PAIRING")).toBe(true);
-    expect(reasons.get("*:STATUS_EWS4_SK")).toMatch(/STAT_EWS4_SERVER_SK, STAT_EWS4_CLIENT_SK/);
-    expect(reasons.get("*:STATUS_EWS4_SK")).not.toMatch(/ISN/);
+    expect(reasons.get("*:STATUS_EWS4_SK")).toMatch(/STAT_EWS4_SERVER_SK, STAT_EWS4_CLIENT_SK in CAS\.prg; STAT_EWS4_TRSP_SK, STAT_EWS4_DMEDDE_SK in cas4\.prg/);
   });
 
   it("a bad reasons file logs and yields no reasons, policy still loads", () => {

@@ -6,7 +6,7 @@
     "*:STATUS_CC_DATEN_ARG": "sends $31 (start routine); the telegram gate refuses it and would latch the agent",
     "*:STATUS_FNDCOM_FUNKTION": "sends $31 (start routine); the telegram gate refuses it and would latch the agent",
     "*:STATUS_CAS_DIAGNOSE": "sends $30 01 01 (I/O control, report current state); the gate allows $30 only as reviewed exact telegrams, none for CAS, so it would latch the agent",
-    "*:STATUS_EWS4_SK": "returns immobiliser/key secrets (STAT_EWS4_SERVER_SK, STAT_EWS4_CLIENT_SK: the EWS4 secret keys)",
+    "*:STATUS_EWS4_SK": "returns immobiliser/key secrets (the EWS4 secret keys: STAT_EWS4_SERVER_SK, STAT_EWS4_CLIENT_SK in CAS.prg; STAT_EWS4_TRSP_SK, STAT_EWS4_DMEDDE_SK in cas4.prg)",
     "*:STATUS_ISN": "returns immobiliser/key secrets (DATEN: the ISN)",
     "*:STATUS_SCHLUESSEL_DATEN": "returns immobiliser/key secrets (SECRET_KEY, PASSWORD_TRANSPONDER)",
     "*:STATUS_MECHANISCHER_SCHLUESSELCODE": "returns immobiliser/key secrets (SCHLUESSELCODE: the mechanical key code)",
