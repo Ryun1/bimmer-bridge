@@ -90,6 +90,18 @@ describe("SnapshotStore", () => {
     expect(logs.length).toBeGreaterThan(0);
   });
 
+  it("newestVariant: the variant of the newest read sent to the name, from the newest session that has one", () => {
+    let t = 1_000;
+    const store = new SnapshotStore(sessions, () => (t += 1_000));
+    expect(store.newestVariant("D_MOTOR")).toBeNull();
+    store.record(T0, { ecu: "D_MOTOR", job: "FS_LESEN" }, result([{ A: 1 }], { variant: "ME9N62" }));
+    store.record(T0 + 7 * 3_600_000, { ecu: "d_motor", job: "IDENT" }, result([{ A: 1 }], { variant: "N62_TUE" }));
+    store.record(T0 + 8 * 3_600_000, { ecu: "D_MOTOR", job: "STATUS_X" }, result([{ A: 1 }], { variant: null }));
+    store.record(T0 + 8 * 3_600_000, { ecu: "NVE_65", job: "IDENT" }, result([{ A: 1 }], { variant: "NVE_65" }));
+    expect(store.newestVariant("D_Motor")).toBe("N62_TUE");
+    expect(store.newestVariant("KGM_60")).toBeNull();
+  });
+
   it("sessions() newest first", () => {
     const store = new SnapshotStore(sessions);
     expect(store.sessions()).toEqual([]);

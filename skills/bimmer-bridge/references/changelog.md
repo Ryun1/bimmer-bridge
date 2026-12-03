@@ -4,6 +4,19 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
+- **0.14.0** (update the Mac server **and the agent**: the agent's code is unchanged, but it
+  embeds policy version 7, so the Update line in the VM is needed or `vm_health` warns that the
+  policy versions differ). Policy 7 refuses the CAS jobs that would latch the gate (`$31`, `$30`:
+  `STATUS_WAKEUP_HISTORY`, `STATUS_CAS_DIAGNOSE`, …), the CAS key-material jobs (`STATUS_EWS4_SK`,
+  `STATUS_ISN`, …) and `NVE_65` `STATUS_PAIRING`, each with a reason in the refusal. A Mac
+  pre-flight checks each job's code against the telegram rule before sending
+  (`[job_would_latch]`, nothing sent; `preflight`, `preflightExceptions`). New tools
+  `ediabas_trend` (one row per stored read, plus hand rows from `trend-seed.json`; nothing sent)
+  and `ediabas_census` (`IDENT` per module, stored and compared). Value meanings from the SGBD
+  (`(= …; SGBD)`), the KGM block 3 wrap warning, `no stamp` mileages and the dash-scale label,
+  fault-text fallbacks, a list-vs-detail note, and `optionChecks` (vehicle order: "not in it" means
+  not ordered, not "not fitted"). Config keys `preflight`, `preflightExceptions`, `trend`,
+  `moduleLabels`, `optionChecks`.
 - **0.13.0** (update the Mac server and the agent: the agent's code and the policy are unchanged,
   but its version is 0.13.0, so run the usual Update line in the VM too, or `vm_health` warns the
   versions differ). New tools `ediabas_sweep`

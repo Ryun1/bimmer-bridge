@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { parseMeaning, type Meaning } from "../src/valueMeanings.js";
+import type { JobResult } from "../src/agentClient.js";
 import { describe, expect, it } from "vitest";
 import { DescribeJobSchema, EcusSchema, HealthSchema, JobResultSchema, LogReadSchema } from "../src/agentClient.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead } from "../src/format.js";
@@ -7,6 +10,7 @@ import {
   formatFaultReport,
   statusByte,
   formatFaultTable,
+  listDetailNote,
   type FaultReport,
   formatJobRaw,
   formatJobResult,
@@ -648,5 +652,96 @@ describe("module odometer offsets", () => {
   it("falls back to the requested ECU's offset, and prints as before with none", () => {
     expect(report("N62_TUE", { D_MOTOR: { km: 7718 } })).toContain("dash 122,353 mi (196,909 km); module");
     expect(report("N62_TUE", {})).toContain("logged at (module odometer, 8 km steps): 127,149 mi (204,627 km)");
+  });
+});
+
+describe("a refusal's reason in describe", () => {
+  it("shows the Mac verdict's reason after the rule", () => {
+    const mac = { allowed: false, rule: "deny.ecuJob", screen: false, reason: "sends $31 (start routine)" };
+    const t = formatDescribeJob(
+      DescribeJobSchema.parse({ ecu: "CAS", job: "STATUS_WAKEUP_HISTORY", comment: null, verdict: { allowed: true, rule: "allow.pattern", review: "passed" }, arguments: [], results: [], durationMs: 5 }),
+      mac,
+    );
+    expect(t).toContain("not allowed (Mac policy rule deny.ecuJob: sends $31 (start routine))");
+  });
+});
+
+describe("value meanings in job output", () => {
+  const reads = JSON.parse(readFileSync(new URL("./data/cas-key-fbd-2026-12-02.json", import.meta.url), "utf8")) as Record<string, { ecu: string; job: string; variant: string; sets: Record<string, unknown>[] }>;
+  const result = (k: string) => {
+    const r = reads[k]!;
+    return { ecu: r.ecu, job: r.job, variant: r.variant, jobStatus: "OKAY", sets: r.sets } as JobResult;
+  };
+  const meanings = (names: string[], comment: (n: number) => string, nums = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) =>
+    new Map<string, Meaning>(nums.flatMap((n) => names.map((nm) => [nm.replace("{n}", String(n).padStart(nm.includes("FBD") ? 2 : 0, "0")).toUpperCase(), parseMeaning(comment(n))] as [string, Meaning])));
+  const keyM = meanings(["KEY{n}"], () => "Beschreibung: Status Schlüssel n Datenlänge: 1 Byte Gültige Werte: 0=freigeschaltet,1=gesperrt Einheit: keine");
+  const fbdM = new Map<string, Meaning>([
+    ...meanings(["FBD{n}_UBAT_STAT_CNTR"], () => "Beschreibung: Zähler der LOW-/OK-Batteriestatusmeldungen des FBD-Schlüssels n Datenlänge:  Byte0, Bit0-2 Gültige Werte: 0-7 Einheit: keine"),
+    ...meanings(["FBD{n}_UBAT_STAT_FLAG"], () => "Beschreibung: Status der Batteriespannung des des FBD-Schlüssels n Datenlänge:  Byte0, Bit7 Gültige Werte: 0=Batteriespannung OK 1=Unterspannung sicher erkannt Einheit: keine"),
+  ]);
+
+  it("the ten key slots become one table with the meaning beside each value", () => {
+    const t = formatJobResult(result("CAS:STATUS_SCHLUESSEL_FREI_GESPERRT"), { meanings: keyM });
+    expect(t).toContain("KEY1…KEY10: Status Schlüssel n");
+    expect(t).toContain("Status Schlüssel n");
+    expect(t.match(/0 \(= freigeschaltet; SGBD\)/g)).toHaveLength(10);
+    expect(t).toContain("JOB_STATUS=OKAY");
+  });
+
+  it("FBD row 3 shows 5 and 1 with its meaning; the counter gloss is in the header", () => {
+    const t = formatJobResult(result("CAS:STATUS_FBD_UBAT"), { meanings: fbdM });
+    expect(t).toMatch(/\n    03 +5 +1 \(= Unterspannung sicher erkannt; SGBD\)/);
+    expect(t).toContain("UBAT_STAT_CNTR: Zähler der LOW-/OK-Batteriestatusmeldungen des FBD-Schlüssels n");
+    expect(t).toMatch(/\n    01 +0 +0 \(= Batteriespannung OK; SGBD\)/);
+  });
+
+  it("a value outside the table says so", () => {
+    const r = { ecu: "CAS", job: "J", variant: null, jobStatus: "OKAY", sets: [{ STATE: 7 }] } as unknown as JobResult;
+    const t = formatJobResult(r, { meanings: new Map([["STATE", parseMeaning("Gültige Werte: 0=aus,1=an")]]) });
+    expect(t).toContain("STATE=7 (not in the SGBD's list)");
+    expect(formatJobResult({ ...r, sets: [{ STATE: 1 }] } as unknown as JobResult, { meanings: new Map([["STATE", parseMeaning("Gültige Werte: 0=aus,1=an")]]) })).toContain("STATE=1 (= an; SGBD)");
+  });
+
+  it("without meanings the output is what it was", () => {
+    const r = result("CAS:STATUS_FBD_UBAT");
+    expect(formatJobResult(r, { meanings: new Map() })).toBe(formatJobResult(r));
+    expect(formatJobResult(r)).toContain("FBD03_UBAT_STAT_CNTR=5");
+  });
+
+  it("faultRow: a blank mileage stamp prints no stamp", () => {
+    const set = { F_ORT_NR: 1, F_UW_KM: 524280 };
+    const text = faultRow(set, 1, "KGM_60").join("\n");
+    expect(text).toContain("no stamp (raw 524280 = all ones)");
+    expect(text).not.toContain("524,280");
+  });
+});
+
+describe("listDetailNote (N14)", () => {
+  const fx = JSON.parse(readFileSync(new URL("./data/kgm-944d-2026-12-02.json", import.meta.url), "utf8")) as { list: { sets: Record<string, unknown>[] }; detail: { sets: Record<string, unknown>[] } };
+  const list = fx.list.sets[0]!;
+  const detail = fx.detail.sets[0]!;
+
+  it("944D from the 02/12 session: the detail's state and both status bytes", () => {
+    expect(listDetailNote(list, detail)).toBe("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
+  });
+
+  it("null when the states agree, or either side has no state", () => {
+    expect(listDetailNote(list, list)).toBeNull();
+    expect(listDetailNote(list, { F_ORT_NR: 37965 })).toBeNull();
+    expect(listDetailNote({ F_ORT_NR: 37965 }, detail)).toBeNull();
+  });
+
+  it("formatFaultTable puts the note on the list row when a detail set is given", () => {
+    const result = { ecu: "KGM_60", job: "IS_LESEN", variant: "KGM_60", jobStatus: "OKAY", sets: [list] } as unknown as JobResult;
+    const lines = formatFaultTable(result, "Info memory", undefined, "KGM_60", formatKm, (c) => (c === 37965 ? detail : undefined));
+    expect(lines[1]).toContain("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
+    expect(formatFaultTable(result, "Info memory", undefined, "KGM_60", formatKm).join("\n")).not.toContain("the detail read says");
+  });
+
+  it("formatFaultReport (read view) wires the detail set into the note", () => {
+    const faults = { ok: true, result: { ecu: "KGM_60", job: "IS_LESEN", variant: "KGM_60", jobStatus: "OKAY", sets: [list] } } as never;
+    const detailItem = { ok: true, result: { ecu: "KGM_60", job: "IS_LESEN_DETAIL", variant: "KGM_60", jobStatus: "OKAY", sets: [detail] } } as never;
+    const text = formatFaultReport([{ ecu: "KGM_60", faults, infoDetails: [{ code: 37965, outcome: detailItem }], info: faults }], true);
+    expect(text).toContain("the module sent status 00 in the list and 21 in the detail");
   });
 });

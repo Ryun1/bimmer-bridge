@@ -110,6 +110,21 @@ export class SnapshotStore {
       .sort((a, b) => (a.start < b.start ? 1 : a.start > b.start ? -1 : 0));
   }
 
+  /**
+   * The variant (the SGBD that answered) of the newest stored read sent to `ecu` (any case) that
+   * names one; null when none. Reads session files newest first until one has such a read.
+   */
+  newestVariant(ecu: string): string | null {
+    const name = ecu.toUpperCase();
+    for (const s of this.sessions()) {
+      const reads = Object.values(this.load(s.start)?.reads ?? {}).filter((r) => r.ecu.toUpperCase() === name && typeof r.variant === "string" && r.variant !== "");
+      if (!reads.length) continue;
+      reads.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+      return reads[0]!.variant;
+    }
+    return null;
+  }
+
   /** The snapshot of the session with this start (as `sessions()` gives it); null when missing or unreadable. */
   load(start: string): SessionSnapshot | null {
     const { snapshot } = this.read(join(this.dir, fileName(start)), start);

@@ -107,4 +107,10 @@ describe("findJobs", () => {
     expect(text).toContain("[ecu_not_found] no A");
     expect(text).toContain("STATUS_FBD  [1 term]");
   });
+
+  it("shows the reason after the Mac rule", async () => {
+    const s = stub(() => list("CAS", [job("STATUS_ISN")]), () => ({ allowed: false, rule: "deny.ecuJob", screen: false, reason: "returns keys" }));
+    const text = await findJobs(s.deps, ["CAS"], ["ISN"], false);
+    expect(text).toContain("refused (rule deny.ecuJob: returns keys)");
+  });
 });

@@ -13,5 +13,15 @@
   "pinNotes": {},
   "_expectedModules": "expectedModules: the modules this car should have, for the expected-module check. {\"always\": [names], \"byOption\": {\"6NX\": [names]}, \"note\": \"1 to 120 characters\"}: always are modules every build has, byOption lists modules fitted only with that three-character option code (as fa.trc writes them); names are upper-cased, at most 80 names in all and 100 option codes. The owner fills it; none by default.",
   "expectedModules": {},
+  "_trend": "trend: codes are the fault or info codes ediabas_trend gives a column, at most 8, each {\"ecu\": SGBD, \"code\": hex, \"info\": true for an info-memory code (IS_LESEN), \"label\": column heading of 1 to 20 characters}, e.g. {\"codes\": [{\"ecu\": \"N62_TUE\", \"code\": \"2DED\", \"label\": \"2DED\"}, {\"ecu\": \"KGM_60\", \"code\": \"9448\", \"info\": true, \"label\": \"MPM AUS\"}]}; none by default.",
+  "trend": { "codes": [] },
+  "_moduleLabels": "moduleLabels: your own label per module (1 to 120 characters, at most 80), printed beside its ident in ediabas_census and never compared with it, e.g. {\"HKL_65_2\": \"6135 6983205-01 (sticker)\"}; none by default.",
+  "moduleLabels": {},
+  "_preflight": "preflight: \"enforce\" (the default) refuses a job whose code the pre-flight finds would latch the agent's telegram gate (job_would_latch, nothing sent); \"warn\" runs it after a WARNING line. Use warn only for a confirmed false positive at the car, and set it back afterwards.",
+  "preflight": "enforce",
+  "_preflightExceptions": "preflightExceptions: jobs that run although the pre-flight would block them, at most 50, each {\"job\": \"ECU:JOB\", \"reason\": 1 to 120 characters}, e.g. {\"job\": \"ECU:JOB\", \"reason\": \"why it was confirmed a false alarm\"}; for a confirmed false alarm only; none by default.",
+  "preflightExceptions": [],
+  "_optionChecks": "optionChecks: option codes ediabas_module_check looks up in the vehicle order (fa.trc), at most 20, each {\"code\": 3 letters or digits, \"label\": 1 to 120 characters, your own}, e.g. [{\"code\": \"322\", \"label\": \"Comfort Access\"}]. 'not in the vehicle order' means not ordered, not 'not fitted'; the bridge never maps codes to meanings, so the code is yours to find; none by default.",
+  "optionChecks": [],
   "_capturesDir": "capturesDir: where ediabas_session_report saves with save: true, absolute or starting with ~/, e.g. \"~/Documents/ediabas-captures\". Default is the captures folder in the data directory."
 }

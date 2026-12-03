@@ -1,15 +1,16 @@
 import { lowVoltageWarning } from "./batteryGuard.js";
 import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
 import { cleanText, describeAgentError, ediabasErrorId, errorText } from "./errors.js";
-import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
+import { isNoStamp, stampText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { ViewContext } from "./historyStore.js";
-import { cleanName, fieldLines, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
+import { cleanName, fieldLines, kmKeys, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
 import { formatBatteryResult, isBatteryResult } from "./formatBattery.js";
 import { formatHistoryResult, isHistoryResult } from "./formatHistory.js";
 import { formatRingBufferResult, isRingBufferResult } from "./formatRingBuffer.js";
 import { sendsText } from "./formatSends.js";
 import { faultStatus, STATUS_NOTE } from "./faultStatus.js";
 import type { Verdict } from "./policy.js";
+import { meaningText, type Meaning } from "./valueMeanings.js";
 
 /**
  * Text for the EDIABAS tools (docs/tools.md "Output"). Everything from the VM is cleaned and
@@ -129,6 +130,7 @@ export function detailLines(outcome: BatchItem | { error: string }, ecu?: string
 
 /** One fault row. Mapped fields are consumed only when they are shown. */
 export function faultRow(set: ResultSet, n: number, ecu?: string, fmt: KmFormat = formatKm): string[] {
+  const stamp = (km: number): string => (isNoStamp(km) ? stampText(km, ecu, {}) : fmt(km));
   const used = new Set<string>();
   const take = (name: string): { key: string; value: unknown } | undefined => {
     const key = findKey(set, name);
@@ -159,7 +161,7 @@ export function faultRow(set: ResultSet, n: number, ecu?: string, fmt: KmFormat 
   if (km !== undefined && typeof set[km] === "number") {
     used.add(km);
     const step = ecu && KM_STEP_8.has(ecu.toUpperCase()) ? ", 8 km steps" : "";
-    details.push(`logged at (module odometer${step}): ${fmt(set[km] as number)}`);
+    details.push(`logged at (module odometer${step}): ${stamp(set[km] as number)}`);
   }
 
   // Logged conditions F_UWi_TEXT / _WERT / _EINH (one SGBD spells it F_Uwi_WERT).
@@ -183,7 +185,7 @@ export function faultRow(set: ResultSet, n: number, ecu?: string, fmt: KmFormat 
     used.add(c.wert);
     const unit = c.einh !== undefined ? valueText(set[c.einh], 20) : "";
     if (c.einh !== undefined) used.add(c.einh);
-    const value = unit.toLowerCase() === "km" && typeof set[c.wert] === "number" ? fmt(set[c.wert] as number) : `${valueText(set[c.wert], 60)}${unit ? ` ${unit}` : ""}`;
+    const value = unit.toLowerCase() === "km" && typeof set[c.wert] === "number" ? stamp(set[c.wert] as number) : `${valueText(set[c.wert], 60)}${unit ? ` ${unit}` : ""}`;
     condTexts.push(`${valueText(set[c.text], 80)} = ${value}`);
   }
 
@@ -195,8 +197,38 @@ export function faultRow(set: ResultSet, n: number, ecu?: string, fmt: KmFormat 
   return lines;
 }
 
-/** The fault table for one job result (FS_LESEN or IS_LESEN). */
-export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined, ecu?: string, fmt: KmFormat = formatKm): string[] {
+const hexByte = (s: string | undefined): string | undefined => (s !== undefined && /^[0-9A-F]{2}$/i.test(s) ? s.toUpperCase() : undefined);
+
+/** The status byte a list entry carries: the last byte of F_HEX_CODE (`944D00` is `00`). */
+function listStatusByte(set: ResultSet): string | undefined {
+  const k = findKey(set, "F_HEX_CODE");
+  const v = k === undefined ? undefined : set[k];
+  return typeof v === "string" && /^[0-9A-F]{6}$/i.test(v.trim()) ? hexByte(v.trim().slice(4, 6)) : undefined;
+}
+
+/** The status byte a detail carries: the third byte of F_HEX_CODE (`944D211A…` is `21`). */
+function detailStatusByte(set: ResultSet): string | undefined {
+  const k = findKey(set, "F_HEX_CODE");
+  const v = k === undefined ? undefined : set[k];
+  return typeof v === "string" && /^[0-9A-F]{6,}$/i.test(v.trim()) ? hexByte(v.trim().slice(4, 6)) : undefined;
+}
+
+/**
+ * When the list entry and the detail of one code state different present/stored states: the note
+ * for the list line. Neither is called wrong. Null when they agree or either has no state.
+ */
+export function listDetailNote(list: ResultSet, detail: ResultSet): string | null {
+  const a = faultStatus(list).presence;
+  const b = faultStatus(detail).presence;
+  if (a === undefined || b === undefined || a === b) return null;
+  const sl = listStatusByte(list);
+  const sd = detailStatusByte(detail);
+  const bytes = sl !== undefined && sd !== undefined ? `; the module sent status ${sl} in the list and ${sd} in the detail` : "";
+  return `(the detail read says: ${b}${bytes})`;
+}
+
+/** The fault table for one job result (FS_LESEN or IS_LESEN). `detailSetFor`: the stored detail set of a code, for the list-vs-detail note. */
+export function formatFaultTable(result: JobResult, label: string, detailFor?: (code: number) => string[] | undefined, ecu?: string, fmt: KmFormat = formatKm, detailSetFor?: (code: number) => ResultSet | undefined): string[] {
   const sets = result.sets;
   const faults = sets.filter(isFaultSet);
   const status = result.jobStatus ? valueText(result.jobStatus, 60) : null;
@@ -211,8 +243,12 @@ export function formatFaultTable(result: JobResult, label: string, detailFor?: (
   let n = 0;
   sets.forEach((set, i) => {
     if (isFaultSet(set)) {
-      lines.push(...faultRow(set, ++n, ecu, fmt));
+      const row = faultRow(set, ++n, ecu, fmt);
       const code = faultCodeOf(set);
+      const dset = detailSetFor && code !== undefined ? detailSetFor(code) : undefined;
+      const note = dset ? listDetailNote(set, dset) : null;
+      if (note) row[0] += ` ${note}`;
+      lines.push(...row);
       if (detailFor && code !== undefined) lines.push(...(detailFor(code) ?? []));
       return;
     }
@@ -250,19 +286,23 @@ function readOk(item: BatchItem | { error: string }): boolean {
  * `infoAfterFaults`: this is the info memory item, and the same ECU's fault memory read
  * succeeded (see below).
  */
-function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false, details?: FaultReport["details"], silent: readonly SilentEcu[] = [], offsets: OdometerOffsets = {}): string[] {
+function itemSection(item: BatchItem | { error: string }, label: string, ecu: string, infoAfterFaults = false, details?: FaultReport["details"], silent: readonly SilentEcu[] = [], offsets: OdometerOffsets = {}, dashKm?: number): string[] {
   if ("ok" in item) {
     if (item.ok && item.result) {
       // The variant names the file that holds the texts (D_MOTOR answers as N62_TUE).
       const sgbd = item.result.variant ? valueText(item.result.variant, 64) : ecu;
       // The offset of the variant that answered, else of the ECU asked.
       const offsetEcu = offsetFor(offsets, item.result.variant ?? undefined, ecu)?.name ?? sgbd;
-      const fmt: KmFormat = (km) => mileageText(km, offsetEcu, offsets);
+      const fmt: KmFormat = (km) => stampText(km, offsetEcu, offsets, dashKm);
       const detailFor = details && ((code: number) => {
         const d = details.find((x) => x.code === code);
         return d && detailLines(d.outcome, sgbd, fmt);
       });
-      return formatFaultTable(item.result, label, detailFor, sgbd, fmt);
+      const detailSetFor = details && ((code: number): ResultSet | undefined => {
+        const o = details.find((x) => x.code === code)?.outcome;
+        return o && "ok" in o && o.ok && o.result ? o.result.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code) : undefined;
+      });
+      return formatFaultTable(item.result, label, detailFor, sgbd, fmt, detailSetFor);
     }
     // Not every module has an info memory; its SGBD then has no IS_LESEN, which EDIABAS reports as an
     // ordinary job error. The agent does not tell the two apart, so say what may be the case, but
@@ -287,7 +327,7 @@ export function hasStatusPart(line: string): boolean {
   return /\(F_(VORHANDEN|READY|WARNUNG)[ ,)]/.test(line);
 }
 
-export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, silent: readonly SilentEcu[] = [], opts: { offsets?: OdometerOffsets | undefined } = {}): string {
+export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, silent: readonly SilentEcu[] = [], opts: { offsets?: OdometerOffsets | undefined; dashKm?: number | undefined } = {}): string {
   const offsets = opts.offsets ?? {};
   const jobs = includeInfo ? "FS_LESEN and IS_LESEN" : "FS_LESEN";
   const out = [`Fault memory for ${plural(reports.length, "ECU")} (${jobs}):`];
@@ -295,9 +335,9 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, 
     const variant = "ok" in r.faults && r.faults.result?.variant ? valueText(r.faults.result.variant, 64) : null;
     out.push("");
     out.push(`${cleanName(r.ecu)}${variant && variant !== r.ecu.toUpperCase() ? ` (variant ${variant})` : ""}`);
-    out.push(...itemSection(r.faults, "Fault memory", r.ecu, false, r.details, silent, offsets));
+    out.push(...itemSection(r.faults, "Fault memory", r.ecu, false, r.details, silent, offsets, opts.dashKm));
     if (r.notDetailed?.length) out.push(`  Not detailed (over ${MAX_DETAILS} in one call): ${r.notDetailed.map(faultCode).join(", ")}`);
-    if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults), r.infoDetails, silent, offsets));
+    if (includeInfo && r.info) out.push(...itemSection(r.info, "Info memory", r.ecu, readOk(r.faults), r.infoDetails, silent, offsets, opts.dashKm));
     if (r.infoNotDetailed?.length) out.push(`  Info not detailed (over ${MAX_DETAILS} in one call): ${r.infoNotDetailed.map(faultCode).join(", ")}`);
   }
   if (out.some(hasStatusPart)) out.push("", STATUS_NOTE);
@@ -314,6 +354,84 @@ export function formatFaultReport(reports: FaultReport[], includeInfo: boolean, 
 
 export { formatKm, isKmName, jobStatusText, valueText } from "./formatCommon.js";
 
+const SLOT = /^(.*?)(\d{1,2})(_.*)?$/;
+const MIN_SLOTS = 10;
+
+/** The note beside a value: `(= text; SGBD)` or `(not in the SGBD's list)`; "" when the SGBD gives none. */
+function meaningNote(meanings: Map<string, Meaning>, key: string, v: unknown): string {
+  const m = meanings.get(key.toUpperCase());
+  const t = m ? meaningText(m, v) : null;
+  return t === null ? "" : ` (${cleanText(t, 200)})`;
+}
+
+/** A gloss with the slot number made a plain "n" (so slot 1 and slot 2 read alike). */
+function slotGloss(m: Meaning | undefined, num: string): string {
+  if (!m?.gloss) return "";
+  return m.gloss.replace(new RegExp(`(?<![0-9])0*${Number(num)}(?![0-9])`, "g"), "n");
+}
+
+/**
+ * A set's field lines with the SGBD's value meanings. Ten or more numbered siblings of one shape
+ * (KEY1…KEY10, FBD01_UBAT_STAT_CNTR…FBD10_…) that have a meaning become one table (slot, then each
+ * field), the gloss once in the header. Raw values are never replaced.
+ */
+export function meaningLines(set: ResultSet, meanings: Map<string, Meaning>): string[] {
+  const km = kmKeys(set);
+  const shapes = new Map<string, { prefix: string; suffix: string; slots: Map<string, string> }>();
+  for (const k of Object.keys(set)) {
+    const m = SLOT.exec(k);
+    if (!m || km.has(k)) continue;
+    const sh = shapes.get(`${m[1]}\u0000${m[3] ?? ""}`) ?? { prefix: m[1]!, suffix: m[3] ?? "", slots: new Map() };
+    sh.slots.set(m[2]!, k);
+    shapes.set(`${m[1]}\u0000${m[3] ?? ""}`, sh);
+  }
+  // Shapes of one prefix over the same slots share a table.
+  type Shape = { prefix: string; suffix: string; slots: Map<string, string> };
+  const tables = new Map<string, Shape[]>();
+  for (const sh of shapes.values()) {
+    if (sh.slots.size < MIN_SLOTS || ![...sh.slots.values()].some((k) => meanings.has(k.toUpperCase()))) continue;
+    const id = `${sh.prefix}\u0000${[...sh.slots.keys()].join(",")}`;
+    tables.set(id, [...(tables.get(id) ?? []), sh]);
+  }
+  const grouped = new Set<string>();
+  const first = new Map<string, string[]>();
+  for (const shs of tables.values()) {
+    const slots = [...shs[0]!.slots.keys()];
+    const out = [`  ${shs[0]!.prefix}${slots[0]}…${shs[0]!.prefix}${slots.at(-1)}:`];
+    // A lone field with no suffix (KEY1…KEY10): the gloss goes on the heading line.
+    const lone = shs.length === 1 && shs[0]!.suffix === "";
+    const heads = shs.map((sh) => sh.suffix.replace(/^_/, "") || sh.prefix);
+    const cells: string[][] = [];
+    for (const [i, sh] of shs.entries()) {
+      const names = slots.map((n) => sh.slots.get(n)!);
+      names.forEach((k) => grouped.add(k));
+      const glosses = [...new Set(names.map((k, j) => slotGloss(meanings.get(k.toUpperCase()), slots[j]!)).filter(Boolean))];
+      if (glosses.length === 1) {
+        if (lone) out[0] += ` ${cleanText(glosses[0]!, 120)}`;
+        else out.push(`    ${heads[i]}: ${cleanText(glosses[0]!, 120)}`);
+      }
+      cells.push(names.map((k) => `${valueText(set[k])}${meaningNote(meanings, k, set[k])}`));
+    }
+    const w0 = Math.max(4, ...slots.map((n) => n.length));
+    const widths = heads.map((h, i) => Math.max(h.length, ...cells[i]!.map((c) => c.length)));
+    out.push(`    ${"slot".padEnd(w0)}  ${heads.map((h, i) => h.padEnd(widths[i]!)).join("  ")}`.trimEnd());
+    slots.forEach((n, j) => out.push(`    ${n.padEnd(w0)}  ${cells.map((c, i) => c[j]!.padEnd(widths[i]!)).join("  ")}`.trimEnd()));
+    first.set(shs[0]!.slots.values().next().value!, out);
+    for (const sh of shs) for (const k of sh.slots.values()) if (!first.has(k)) first.set(k, []);
+  }
+  const lines: string[] = [];
+  for (const [k, v] of Object.entries(set)) {
+    const g = first.get(k);
+    if (g) {
+      lines.push(...g);
+      continue;
+    }
+    if (grouped.has(k)) continue;
+    lines.push(...fieldLines({ [k]: v }, "  ").map((l) => l + (km.has(k) ? "" : meaningNote(meanings, k, v))));
+  }
+  return lines;
+}
+
 /** `ctx`: the stored read to compare with and the rest of the batch, for the history views (historyStore.ts). */
 export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
   if (r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s)) return formatFunctionalIdent(r);
@@ -325,7 +443,7 @@ export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
   if (r.systemResults && Object.keys(r.systemResults).length) out.push(`System results: ${fieldsInline(r.systemResults)}`);
   r.sets.forEach((set, i) => {
     out.push(`Set ${i + 1}:`);
-    const lines = fieldLines(set, "  ");
+    const lines = ctx?.meanings?.size ? meaningLines(set, ctx.meanings) : fieldLines(set, "  ");
     out.push(...(lines.length ? lines : ["  (empty)"]));
   });
   // A history job that fell to this view (an error status, no sets, a trimmed read, fields the views do not know) still says it was not compared.
@@ -450,7 +568,7 @@ const RUNNABLE_REVIEW = new Set(["not_required", "passed", "reviewed"]);
 
 /** Combine the agent's verdict with the Mac's own: a job is runnable only if both allow it. */
 function verdictText(agent: AgentVerdict, mac: Verdict | null): { runnable: boolean; text: string } {
-  if (mac && !mac.allowed) return { runnable: false, text: `not allowed (Mac policy rule ${mac.rule})` };
+  if (mac && !mac.allowed) return { runnable: false, text: `not allowed (Mac policy rule ${mac.rule}${mac.reason ? `: ${cleanText(mac.reason, 300)}` : ""})` };
   if (!agent.allowed) return { runnable: false, text: `not allowed (${cleanText(agent.rule, 60)})` };
   const review = cleanText(agent.review, 30);
   if (RUNNABLE_REVIEW.has(review)) return { runnable: true, text: "runnable" };

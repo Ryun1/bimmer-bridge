@@ -1,5 +1,6 @@
-import type { ExpectedModules } from "./config.js";
+import type { ExpectedModules, OptionCheck } from "./config.js";
 import { expectedList, orderLine, type ExpectedModule, type FaRead } from "./faTrc.js";
+import { storedTime } from "./formatCommon.js";
 import type { SessionSnapshot } from "./snapshotStore.js";
 import type { SweepState } from "./sweepState.js";
 
@@ -9,6 +10,18 @@ export interface CheckInput {
   snapshots: SessionSnapshot[];
   sweep: SweepState | null;
   expectedSilent: readonly { ecu: string; reason: string }[];
+  /** Options asked about in config.local.json; answered from fa.trc alone. */
+  optionChecks?: readonly OptionCheck[];
+}
+
+/** One line per option the owner asked about; the source is only fa.trc, and with none the answer is "not checked". */
+function optionLines(fa: FaRead, checks: readonly OptionCheck[] | undefined): string[] {
+  return (checks ?? []).map((c) => {
+    const head = `$${c.code} ${c.label}`;
+    if (!("order" in fa)) return `${head}: not checked (no fa.trc)`;
+    const when = fa.writtenAt ? storedTime(fa.writtenAt) : "at an unknown time";
+    return `${head}: ${fa.order.options.includes(c.code) ? "in" : "not in"} the vehicle order (fa.trc, written ${when})`;
+  });
 }
 
 /** Interface ECUs, not car modules: never listed. */
@@ -48,6 +61,7 @@ export function moduleCheck(i: CheckInput): string {
     return [
       'expectedModules in config.local.json is empty: fill "always" and "byOption" first.',
       ...section("Answering", answeringOnly),
+      ...optionLines(i.fa, i.optionChecks),
     ].join("\n");
   }
   const cfg = i.cfg as ExpectedModules;
@@ -88,5 +102,6 @@ export function moduleCheck(i: CheckInput): string {
       : []),
     ...(unmapped.length ? [`Option codes with no byOption entry (${unmapped.length}): ${unmapped.join(" ")}`] : []),
     ...(expectedNames.has("KGM_60") ? [KGM_LINE] : []),
+    ...optionLines(i.fa, i.optionChecks),
   ].join("\n");
 }

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { parseMeaning } from "../src/valueMeanings.js";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,5 +70,24 @@ describe("saveReport", () => {
     expect([one, two, three].map((p) => p.slice(folder.length + 1))).toEqual(["bridge-session-2026-12-02-0905.md", "bridge-session-2026-12-02-0905-2.md", "bridge-session-2026-12-02-0905-3.md"]);
     expect(await readFile(one, "utf8")).toBe("one");
     expect(await readdir(folder)).toHaveLength(3);
+  });
+});
+
+describe("sessionMarkdown value meanings", () => {
+  it("shows the meanings of a read when given, and is unchanged without", () => {
+    const s = snap([read("CAS", "STATUS_X", [{ MODE: 1 }])]);
+    const meanings = new Map([["CAS:STATUS_X", new Map([["MODE", parseMeaning("Gültige Werte: 0=aus,1=an")]])]]);
+    const plain = sessionMarkdown(s, "d");
+    expect(plain).toContain("MODE=1\n");
+    expect(sessionMarkdown(s, "d", {}, undefined, meanings)).toContain("MODE=1 (= an; SGBD)");
+    expect(sessionMarkdown(s, "d", {}, undefined, new Map())).toBe(plain);
+  });
+});
+
+describe("list vs detail note (N14)", () => {
+  const fx = JSON.parse(readFileSync(new URL("./data/kgm-944d-2026-12-02.json", import.meta.url), "utf8")) as { list: { sets: Record<string, unknown>[] }; detail: { sets: Record<string, unknown>[] } };
+  it("the report's list line carries the note", () => {
+    const s = snap([read("KGM_60", "IS_LESEN", fx.list.sets), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, "37965")]);
+    expect(sessionMarkdown(s, "d")).toContain("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
   });
 });

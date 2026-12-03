@@ -1,3 +1,4 @@
+import type { Meaning } from "./valueMeanings.js";
 import { lowVoltageWarning } from "./batteryGuard.js";
 import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
@@ -27,12 +28,20 @@ export interface BatchDeps {
   onResult?: ((req: JobRequest, r: JobResult) => void) | undefined;
   /** Awaited once the policy has passed every item, before the first request. */
   beforeSend?: (() => Promise<void>) | undefined;
+  /**
+   * The pre-flight telegram check of every job the call would send, awaited after `beforeSend`
+   * and before the first request: it throws `job_would_latch` (nothing sent) or returns the
+   * warning lines printed first. Default none.
+   */
+  preflight?: ((items: { ecu: string; job: string }[]) => Promise<string[]>) | undefined;
   /** The previous-read store and the current car session's start (null when none). */
   history?: History | undefined;
   /** Modules that are meant to give no answer (config.local.json expectedSilent); default none. */
   expectedSilent?: readonly SilentEcu[] | undefined;
   /** Module odometer offsets (config.local.json odometerOffsets); default none. */
   odometerOffsets?: OdometerOffsets | undefined;
+  /** What the SGBD says each result's values mean (valueMeanings.ts meaningsFor); never throws. Default none. */
+  meanings?: ((ecu: string, job: string) => Promise<Map<string, Meaning>>) | undefined;
   /** Battery voltage under which a read carries a warning (config.local.json battery.warnBelowVolts); default none. */
   warnBelowVolts?: number | undefined;
 }
@@ -56,11 +65,13 @@ export function historyView(
   raw: boolean | undefined,
   batch?: JobResult[],
   offsets?: OdometerOffsets,
+  meanings?: Map<string, Meaning>,
 ): { text: string; previous?: StoredRead } {
   const key = history ? historyKey(r, requestedEcu) : null;
   const session = history?.sessionStart() ?? null;
   const ctx: ViewContext = batch ? { batch } : {};
   if (offsets) ctx.offsets = offsets;
+  if (meanings?.size) ctx.meanings = meanings;
   let previous: StoredRead | undefined;
   if (history && key && session !== null) {
     if (results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;
@@ -84,14 +95,14 @@ export type ItemOutcome = BatchItem | { error: string };
 
 /** Throws `job_not_allowed` naming every refused item; nothing is sent then. */
 export function checkAll(policy: PolicyGuard, items: JobRequest[]): void {
-  const refused: { ecu: string; job: string; rule: string }[] = [];
+  const refused: { ecu: string; job: string; rule: string; reason?: string | undefined }[] = [];
   for (const item of items) {
     const v = policy.evaluate(item);
-    if (!v.allowed) refused.push({ ecu: item.ecu, job: item.job, rule: v.rule });
+    if (!v.allowed) refused.push({ ecu: item.ecu, job: item.job, rule: v.rule, reason: v.reason });
   }
-  if (refused.length === 1) throw jobNotAllowed(refused[0]!.ecu, refused[0]!.job, refused[0]!.rule);
+  if (refused.length === 1) throw jobNotAllowed(refused[0]!.ecu, refused[0]!.job, refused[0]!.rule, refused[0]!.reason);
   if (refused.length > 1) {
-    const list = refused.map((r) => `${cleanText(r.ecu, 80) || "(empty)"} ${cleanText(r.job, 80) || "(empty)"} (rule ${r.rule})`).join("; ");
+    const list = refused.map((r) => `${cleanText(r.ecu, 80) || "(empty)"} ${cleanText(r.job, 80) || "(empty)"} (rule ${r.rule}${r.reason ? `: ${cleanText(r.reason, 300)}` : ""})`).join("; ");
     const e = new BridgeError(
       "job_not_allowed",
       `Refused by the job policy: ${list}. Nothing was sent to the VM. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.`,
@@ -131,6 +142,8 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   const probes = details ? ecus.flatMap((ecu) => (includeInfo ? ["FS_LESEN_DETAIL", "IS_LESEN_DETAIL"] : ["FS_LESEN_DETAIL"]).map((job) => ({ ecu, job, args: "0" }))) : [];
   checkAll(deps.policy, [...items, ...probes]);
   await deps.beforeSend?.();
+  // The probes stand for every detail job a later request may send (one verdict per ECU:JOB).
+  const warnings = (await deps.preflight?.([...items, ...probes])) ?? [];
 
   const results: ItemOutcome[] = [];
   let failure: BridgeError | null = null;
@@ -196,14 +209,19 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
       }
     }
   }
-  return formatFaultReport(reports, includeInfo, deps.expectedSilent, { offsets: deps.odometerOffsets });
+  const text = formatFaultReport(reports, includeInfo, deps.expectedSilent, { offsets: deps.odometerOffsets });
+  return [...warnings, text].join("\n\n");
 }
 
-/** 1 to BATCH_MAX items in one request: the policy on every item, then `beforeSend`, then the request. */
-export async function runBatch(deps: BatchDeps, items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse> {
+/**
+ * 1 to BATCH_MAX items in one request: the policy on every item, then `beforeSend`, then the
+ * pre-flight, then the request. `warnings` are the pre-flight's lines, printed first.
+ */
+export async function runBatch(deps: BatchDeps, items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse & { warnings: string[] }> {
   checkAll(deps.policy, items);
   await deps.beforeSend?.();
-  return runChunk(deps, items, timeoutSeconds);
+  const warnings = (await deps.preflight?.(items)) ?? [];
+  return { ...(await runChunk(deps, items, timeoutSeconds)), warnings };
 }
 
 /** ediabas_jobs: 1 to BATCH_MAX items in one request, printed in request order. */
@@ -216,16 +234,17 @@ export async function runJobBatch(
   const ran = r.items.filter((it) => it.ok && it.result).length;
   const batch = r.items.flatMap((it) => (it.ok && it.result ? [it.result] : []));
   const baselines: (StoredRead | undefined)[] = r.items.map(() => undefined);
-  const blocks = r.items.map((it, i) => {
+  const blocks = await Promise.all(r.items.map(async (it, i) => {
     if (it.ok && it.result) {
-      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch, deps.odometerOffsets);
+      const meanings = deps.meanings && !opts.raw ? await deps.meanings(items[i]!.ecu, items[i]!.job).catch(() => undefined) : undefined;
+      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch, deps.odometerOffsets, meanings);
       baselines[i] = v.previous;
       return v.text;
     }
     const name = `${cleanText(items[i]!.ecu, 80)} ${cleanText(items[i]!.job, 80)}`;
     return `${name}: ${it.ok ? "no result returned" : (silentText(items[i]!.ecu, it.error, deps.expectedSilent ?? []) ?? itemErrorText(it.error))}`;
-  });
+  }));
   const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
   const warning = lowVoltageWarning(batch, deps.warnBelowVolts);
-  return { text: [...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
+  return { text: [...r.warnings, ...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
 }

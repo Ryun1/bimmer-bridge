@@ -60,6 +60,7 @@ function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, ove
       return result(req.ecu, req.job, [{ JOB_STATUS: "OKAY" }]);
     },
     allowed: () => null,
+    preflight: async () => ({ verdict: "clear", detail: "", variant: "" }),
     now: () => clock.t,
     sessionStartedAt: () => sessionStart,
     sessionStart: () => (sessionStart === null ? null : new Date(sessionStart).toISOString()),
@@ -297,6 +298,40 @@ describe("sweepCall", () => {
     expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M3:FS_LESEN"]);
     expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_not_allowed" });
     expect(out.lines.find((l) => l.startsWith("M2: [job_not_allowed]"))).toMatch(/\(rule R3\)$/);
+  });
+
+  it("sweep: a would-latch FS_LESEN marks the module error and continues", async () => {
+    const r = rig({}, { preflight: async (q) => (q.ecu === "M2" && q.job === "FS_LESEN" ? { verdict: "would_latch", detail: "sends $31 30 (StartRoutineByLocalIdentifier); the telegram gate refuses it", variant: "M2" } : { verdict: "clear", detail: "", variant: "" }) });
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M3:FS_LESEN"]);
+    expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_would_latch" });
+    expect(out.lines).toContain("M2: [job_would_latch] sends $31 30 (StartRoutineByLocalIdentifier); the telegram gate refuses it");
+    expect(out.finished).toBe(true);
+  });
+
+  it("sweep: a would-latch job the config lets run prints its warning before the module line", async () => {
+    const r = rig({}, { preflight: async (q) => (q.ecu === "M2" && q.job === "FS_LESEN" ? { verdict: "not_checked", detail: "x", variant: "M2", warning: "WARNING: pre-flight: M2 FS_LESEN sends $31" } : { verdict: "clear", detail: "", variant: "" }) });
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
+    const at = out.lines.indexOf("WARNING: pre-flight: M2 FS_LESEN sends $31");
+    expect(at).toBeGreaterThan(0);
+    expect(out.lines[at + 1]).toBe("M2: no faults");
+  });
+
+  it("sweep: a would-latch IS_LESEN or detail job is not sent; the module is still read", async () => {
+    const r = rig({ "M1:FS_LESEN": faults("M1", fault(0x2f)) }, { preflight: async (q) => (q.job !== "FS_LESEN" && q.job !== "STATUS_IBS_MESSWERTE" ? { verdict: "would_latch", detail: "sends $31 30 (X); the telegram gate refuses it", variant: "M1" } : { verdict: "clear", detail: "", variant: "" }) });
+    const out = await sweepCall(r.deps, fresh(mods(1)), opts({ includeInfoMemory: true, details: true }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN"]);
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    const line = out.lines.find((l) => l.startsWith("M1: 1 fault"))!;
+    expect(line).toContain("info memory not read ([job_would_latch] sends $31 30 (X); the telegram gate refuses it)");
+    expect(line).toContain("not detailed (FS_LESEN_DETAIL: [job_would_latch]): 0x002F");
+  });
+
+  it("sweep: a would-latch voltage job stops the sweep before anything is sent", async () => {
+    const r = rig({}, { preflight: async (q) => (q.job === "STATUS_IBS_MESSWERTE" ? { verdict: "would_latch", detail: "sends $31", variant: "N62_TUE" } : { verdict: "clear", detail: "", variant: "" }) });
+    await expect(sweepCall(r.deps, fresh(), opts())).rejects.toMatchObject({ code: "job_would_latch" });
+    expect(r.calls).toEqual([]);
   });
 
   it("skips expectedSilent modules without sending", async () => {

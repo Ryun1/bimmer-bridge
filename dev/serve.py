@@ -63,7 +63,8 @@ LOCAL_CONFIG_PATH = REPO_ROOT / "config.local.json"
 # Keys config.local.json may set (keys starting with "_" are comments). agentPort and
 # the keys after them are for the MCP server; serve.py accepts them without using them.
 LOCAL_KEYS = ("vmName", "vmMac", "agentPort", "voltageSources", "odometerOffsets", "battery",
-              "expectedSilent", "pinNotes", "capturesDir", "expectedModules")
+              "expectedSilent", "pinNotes", "capturesDir", "expectedModules", "preflight",
+              "preflightExceptions", "trend", "moduleLabels", "optionChecks")
 MCP_ONLY_KEYS = LOCAL_KEYS[3:]
 UTM_DOCUMENTS = Path.home() / "Library" / "Containers" / "com.utmapp.UTM" / "Data" / "Documents"
 

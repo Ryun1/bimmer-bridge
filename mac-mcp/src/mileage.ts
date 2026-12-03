@@ -25,6 +25,26 @@ export function mileageText(km: number, ecu: string | undefined, offsets: Odomet
   return `dash ${formatKm(km - o.km)}; module ${miles(km)} (offset ${group(o.km)} km from config.local.json)`;
 }
 
+/** All-ones raw km values (16, 19, 20 and 24 bits): a blank stamp, not a mileage. */
+export const NO_STAMP_KM: readonly number[] = [65535, 524280, 655350, 16777215];
+
+export function isNoStamp(km: number): boolean {
+  return NO_STAMP_KM.includes(km);
+}
+
+/**
+ * A fault's mileage stamp. A blank stamp says so; an offset entry with km 0 declares the module is on the
+ * dash scale; with no entry and the dash's reading known, a stamp above it is labelled. Nothing is guessed.
+ */
+export function stampText(km: number, ecu: string | undefined, offsets: OdometerOffsets, dashKm?: number): string {
+  if (isNoStamp(km)) return `no stamp (raw ${km} = all ones)`;
+  const o = offsetFor(offsets, ecu);
+  if (o?.km === 0) return `${formatKm(km)}; dash scale (config.local.json)`;
+  if (o) return mileageText(km, ecu, offsets);
+  if (dashKm !== undefined && km > dashKm) return `${formatKm(km)} (above the dash's current ${miles(dashKm).replace(/ mi$/, "")} mi: not on the dash scale)`;
+  return formatKm(km);
+}
+
 /** The number a result set holds under `key` (any case), when it is finite. */
 function numberIn(r: JobResult, key: string): number | undefined {
   for (const set of r.sets) {

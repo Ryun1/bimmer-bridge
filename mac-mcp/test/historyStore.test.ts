@@ -1,3 +1,4 @@
+import { parseMeaning } from "../src/valueMeanings.js";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -321,5 +322,34 @@ describe("the CAS ring buffer: compared with the last stored read, even from the
     const out = await runJobBatch(deps(ring("2301" + "00".repeat(62), 1), store), [req]);
     expect(out.baselines[0]?.sets[0]).toMatchObject({ BUFFER_POINTER: 0 });
     expect(out.text).toContain("1 slot changed (0); the pointer moved 1 slot (0x00 → 0x01)");
+  });
+});
+
+describe("runJobBatch value meanings", () => {
+  const policy = PolicyGuard.load();
+  const res = (): JobResult => result("CAS", "STATUS_X", [{ MODE: 1 }]);
+  const base = () => ({ client: { runJobs: async () => ({ items: [{ ok: true, result: res(), error: null } as BatchItem] }) }, policy });
+  const req = { ecu: "CAS", job: "STATUS_X" };
+  const meanings = (calls: string[]) => async (ecu: string, job: string) => (calls.push(`${ecu} ${job}`), new Map([["MODE", parseMeaning("Gültige Werte: 0=aus,1=an")]]));
+
+  it("meanings reach the printed text", async () => {
+    const calls: string[] = [];
+    const out = await runJobBatch({ ...base(), meanings: meanings(calls) }, [req]);
+    expect(out.text).toContain("MODE=1 (= an; SGBD)");
+    expect(calls).toEqual(["CAS STATUS_X"]);
+  });
+
+  it("a rejecting lookup leaves the result as without", async () => {
+    const plain = await runJobBatch(base(), [req]);
+    const out = await runJobBatch({ ...base(), meanings: async () => { throw new Error("agent down"); } }, [req]);
+    expect(out.text).toBe(plain.text);
+    expect(out.text).toContain("MODE=1");
+    expect(out.text).not.toContain("SGBD)");
+  });
+
+  it("raw skips the lookup", async () => {
+    const calls: string[] = [];
+    await runJobBatch({ ...base(), meanings: meanings(calls) }, [req], { raw: true });
+    expect(calls).toEqual([]);
   });
 });

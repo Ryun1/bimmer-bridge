@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { localTime } from "../src/formatCommon.js";
 import { diffSessions, mergeSessions, MIN_SESSION_GAP_MS, pickPair } from "../src/sessionDiff.js";
+import { allNew, BLOCK3_JOB, block3Sets, earlierRead } from "./kgmBlock3Fixture.js";
 import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
 
 const CUR = "2026-12-02T09:00:00Z";
@@ -194,5 +196,40 @@ describe("diffSessions", () => {
     const text = diffSessions(snap(CUR, [dash(196_900, at(CUR, 8))]), snap(PREV, [dash(196_988, at(PREV, 8))]), {});
     expect(text).toContain(`: 122,402 mi (196,988 km) → 122,347 mi (196,900 km); lower than the earlier read`);
     expect(text).not.toContain("driven -");
+  });
+});
+
+describe("KGM block 3 wrap warning in ediabas_changes", () => {
+  const sets = block3Sets();
+  const run = (earlier: Record<string, unknown>[], now = sets) =>
+    diffSessions(snap(CUR, [read("KGM_60", BLOCK3_JOB, now, at(CUR, 4))]), snap(PREV, [read("KGM_60", BLOCK3_JOB, earlier, at(PREV, 4))]), {});
+
+  it("3 rows lost: wrap line and dating note", () => {
+    const t = run(earlierRead(sets, 3));
+    expect(t).toContain("3 new rows");
+    expect(t).toContain("buffer wrapped since the earlier read: 3 of its rows are gone (oldest first: ");
+    expect(t).toContain("rows cannot be dated: rel. time is the cluster's own counter");
+  });
+
+  it("every earlier row replaced: the gone line", () => expect(run(allNew(sets))).toContain("buffer wrapped since the earlier read: 26 of its rows are gone (oldest first: "));
+
+  it("no change: neither line", () => {
+    const t = run(sets);
+    expect(t).toContain("no new row");
+    expect(t).not.toContain("wrapped");
+    expect(t).not.toContain("cannot be dated");
+  });
+});
+
+describe("list vs detail note in ediabas_changes (N14)", () => {
+  const fx = JSON.parse(readFileSync(new URL("./data/kgm-944d-2026-12-02.json", import.meta.url), "utf8")) as { list: { sets: Record<string, unknown>[] }; detail: { sets: Record<string, unknown>[] } };
+  const NOTE = "(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)";
+  it("a still code whose current list and detail disagree gets the note; new too", () => {
+    const prev = snap(PREV, [read("KGM_60", "IS_LESEN", fx.list.sets, at(PREV, 1))]);
+    const cur = snap(CUR, [read("KGM_60", "IS_LESEN", fx.list.sets, at(CUR, 1)), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, at(CUR, 2), "37965")]);
+    expect(diffSessions(cur, prev, {})).toMatch(new RegExp(`    still: 0x944D .*${NOTE.replace(/[()]/g, "\\$&")}`));
+    const prev2 = snap(PREV, [read("KGM_60", "IS_LESEN", [{ F_ORT_NR: 1, F_ORT_TEXT: "x" }], at(PREV, 1))]);
+    expect(diffSessions(cur, prev2, {})).toContain(`    new: 0x944D`);
+    expect(diffSessions(cur, prev2, {})).toContain(NOTE);
   });
 });

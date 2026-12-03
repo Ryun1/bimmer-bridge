@@ -138,6 +138,11 @@ describe("real MCP server against the replay agent", () => {
     // for these recordings, so they are allowed back on E60 here only.
     const policy = parsePolicy(readFileSync(DEFAULT_POLICY_PATH, "utf8"));
     policy.restrictedEcus.get("E60")!.add("IDENT_FUNKTIONAL").add("FS_LESEN_FUNKTIONAL");
+    // The battery batch was recorded before policy v7, which refuses CAS STATUS_WAKEUP_HISTORY and
+    // STATUS_KL15_ABSCHALTUNG (deny.ecuJobs; they send $31). The real policy still refuses them;
+    // they are allowed back on this copy only, so the batch's formatting stays covered.
+    policy.denyEcuJobs.get("CAS")!.delete("STATUS_WAKEUP_HISTORY");
+    policy.denyEcuJobs.get("CAS")!.delete("STATUS_KL15_ABSCHALTUNG");
     const client = await session("battery", fixtures, PolicyGuard.fromPolicy(policy));
 
     const ident = await tool(client, "ediabas_job", { ecu: "E60", job: "IDENT_FUNKTIONAL", timeoutSeconds: 60 });

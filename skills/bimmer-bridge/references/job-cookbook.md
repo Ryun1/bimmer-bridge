@@ -90,7 +90,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 ### `CAS` `STATUS_WUP`, `STATUS_PA_WUP`
 - **Result fields seen:** `STATUS_WUP` gave `WUP` (a hex string); `STATUS_PA_WUP` gave `WAKEUP_PATTERN` (a hex string). Both `OKAY`. What the bits mean is not recorded.
 - **Typical duration:** 1864 ms, 2171 ms. **Confirmed:** recording `0016`.
-- **Not supported on this CAS:** `STATUS_WAKEUP_HISTORY`, `STATUS_KLEMMENVERHINDERER`, `STATUS_KL15_ABSCHALTUNG` each answered `ERROR_ECU_SUBFUNCTION_NOT_SUPPORTED__INVALID_FORMAT` (a negative response from the module, not a bridge fault). Their owner approvals were removed from the VM's `reviewedJobs` on 2026-11-23, and so was the `MPM_60` approval (`MPM_60` did not answer: `IFH-0009`, both items). The three flagged jobs are refused with `job_needs_review` again; `STATUS_WUP` and `MPM_60` `STATUS_AD_WERTE_LESEN` match no screen term under version 4 and run without an approval.
+- **Not supported on this CAS:** `STATUS_WAKEUP_HISTORY`, `STATUS_KLEMMENVERHINDERER`, `STATUS_KL15_ABSCHALTUNG` each answered `ERROR_ECU_SUBFUNCTION_NOT_SUPPORTED__INVALID_FORMAT` (a negative response from the module, not a bridge fault). Their owner approvals were removed from the VM's `reviewedJobs` on 2026-11-23, and so was the `MPM_60` approval (`MPM_60` did not answer: `IFH-0009`, both items). The three flagged jobs are refused with `job_needs_review` again (since policy version 7 `STATUS_WAKEUP_HISTORY` and `STATUS_KL15_ABSCHALTUNG` are refused by name: they send `$31`); `STATUS_WUP` and `MPM_60` `STATUS_AD_WERTE_LESEN` match no screen term under version 4 and run without an approval.
 
 ### `NVE_65` `STATUS_BORDNETZSPANNUNG`, `FS_LESEN`, `IS_LESEN`
 - **`STATUS_BORDNETZSPANNUNG`:** `STAT_BORDNETZSPANNUNG_WERT` 12 with `_EINH` `Volt` on 2026-11-23, 581 ms (recording `0022`). At the car on 2026-11-29 it read 12.4: 0.1 V steps and tracked the car's voltage (see "At the car, 2026-11-29").
@@ -187,18 +187,87 @@ last telegram, min/max), `STATUS_ZVFH_RINGBUFFER` (`21 0B`: last 32 user actions
 32 entries of 2 bytes "in coded form"); no table in `CAS.PRG` decodes the entries and they carry no
 time; the bridge lists them newest first and compares with the last stored read; see
 `playbooks/wake-cause.md`), `STATUS_FBD_UBAT`
-(`21 5C`), `STATUS_HS_UBAT` (`21 5D`), `STATUS_SCHLUESSEL_BATTERIEZUSTAND` (`21 22`). None has been run.
+(`21 5C`), `STATUS_HS_UBAT` (`21 5D`), `STATUS_SCHLUESSEL_BATTERIEZUSTAND` (`21 22`). `STATUS_FBD_UBAT`
+and `STATUS_FBD_FELDSTAERKE` ran on 2026-12-02 (below); the others have not been run.
 See `playbooks/remote-locking.md`.
 - `STATUS_FBD_TELEGRAMM` (`21 0C`: last FBD telegram, 20 bytes) is **refused by the policy (deny
   substring TELEGR); not available through the bridge**. It is not a candidate; do not look for another way.
 - `STATUS_WUP` (`21 5F`, pinned) returns 3 raw bytes `WUP`, the "Wake-Up-Pattern" that `STEUERN_WUP` writes
-  with `$3B 5F`: a **stored setting**, not a wake-up record. `STATUS_WAKEUP_HISTORY` is `$31 2A` (a routine) and
-  was unsupported by this car's CAS (2026-11-23).
+  with `$3B 5F`: a **stored setting**, not a wake-up record. `STATUS_WAKEUP_HISTORY` is `$31 2A` (a routine),
+  was unsupported by this car's CAS (2026-11-23), and is refused by name since policy version 7.
 - **Refused since policy version 6: `STATUS_FBD_DATEN` (`$21 50` to `59`) and `STATUS_HS_DATEN` (`$21 5A`,
   `5B`).** They are plain reads that return `SECRET_KEY_HIGH/LOW` and `RANDOM_FBD`: key secrets, no
   diagnostic use through the bridge. The deny list covers `CAS`, `CAS_RR` and the groups `D_CAS`,
   `D_0040`, `D_CAN`, `D_CAN2`, `D_EXX`, `D_RLS`, `D_0032`, `D_FDM` and `D_MOST` (`job_not_allowed`). Do not
   look for another way.
+
+### CAS and KGM, 2026-12-02 read and 2026-12-03 rulings (bridge 0.14.0, policy version 7)
+
+**The CAS "needs review" jobs and the jobs that would latch.** What each job's code sends is the
+bridge's analyser reading `CAS.prg` (`ediabas_describe CAS job=…`, from the file, 2026-12-03;
+nothing sent). A refusal prints the reason shown here.
+
+| Job | Sends (from its code) | Ruling | Reason |
+|---|---|---|---|
+| `STATUS_WAKEUP_HISTORY` | `$31 2A` (start routine, "history trace of the LPM application") | refused (`deny.ecuJob`) | the gate refuses `$31` on the CAS and would latch the agent; unsupported by this CAS anyway (2026-11-23) |
+| `STATUS_KL15_ABSCHALTUNG` | `$31` (local identifier `2C` per its description) | refused | `$31`: would latch |
+| `STATUS_CC_DATEN_ARG` | `$31` | refused | `$31`: would latch |
+| `STATUS_FNDCOM_FUNKTION` | `$31` | refused | `$31`: would latch |
+| `STATUS_CAS_DIAGNOSE` | `$30 01 01` (input/output control, report current state) | refused | see below |
+| `STATUS_KLEMMENVERHINDERER` | `$21` (read; local identifier `A0` per its description) | needs review (stays) | a plain read; "Einschalten"/"Ausschalten" in its description match the screen. The owner may pin it |
+| `STATUS_ELV_HISTORY_AUS_BUFFER` | `$21` (read; the description also names `$7E` and "ReadWriteDataByLocalIdentifier", but the code shows only `$21`) | needs review (stays) | a read by its code; the description's wording matches the screen. The owner may pin it |
+| `STATUS_RDL` | `$22` (read) | needs review (stays) | a read by its code. Its description also names `$31 StartRoutineByLocalIdentifier $29` for the entry's date and time, which the analyser did not find sent; if the car's CAS did send it, the gate would refuse it and latch. Do not pin yet (below) |
+| `STATUS_RDU` | `$22` (read) | needs review (stays) | as `STATUS_RDL` (its description names `$31 $27`) |
+
+Nothing is pinned automatically. If the owner chooses to pin `STATUS_KLEMMENVERHINDERER` or
+`STATUS_ELV_HISTORY_AUS_BUFFER`, the line `ediabas_describe CAS job=<JOB>` printed on 2026-12-03 is
+below. **Check the hash `ediabas_describe` prints today** and use that one: a changed description
+gives a different hash, and an old pin approves nothing.
+
+```
+CAS:STATUS_KLEMMENVERHINDERER@25403a239cb1
+CAS:STATUS_ELV_HISTORY_AUS_BUFFER@529758fed593
+```
+
+`STATUS_RDL` and `STATUS_RDU`: do not pin yet: their SGBD descriptions mention a $31 date/time routine that the code analyser does not find; until that is explained, the pre-flight's clear verdict for them is not trusted.
+
+**Why `STATUS_CAS_DIAGNOSE` is refused although `$30 01 01` reads.** `ediabas_describe` showed it
+runnable (`allow.pattern`) with `! sends $30 … : more than a read`. `$30` is input/output control;
+with `01` ("report current state") it is read-like by content. But the telegram rule allows `$30`
+only as two reviewed exact telegrams, for `NVE_65` (address `57`) and `IHKA60` (`78`), and none for
+the CAS (address `40`). Sent, the gate would refuse it and the agent would latch until it
+restarts. So it is refused by name, the same decision as `STATUS_WAKEUP_HISTORY`; the telegram
+rule is unchanged. Since 0.14.0 the Mac's pre-flight would also stop it before sending
+(`[job_would_latch]`).
+
+**Key material: refused.** `STATUS_EWS4_SK`, `STATUS_ISN`, `STATUS_SCHLUESSEL_DATEN`,
+`STATUS_MECHANISCHER_SCHLUESSELCODE`, `STATUS_TRANSPONDER_PAGE` and `STATUS_XTRSP_TEST_DATA` return
+secret keys, the ISN, the mechanical key code or raw transponder data (the audit, with one result
+line each, is in the repo's `docs/safety.md`). `STATUS_TRSP_DATEN`, `STATUS_SET_PAGE_TRSP`,
+`STATUS_EWS` and `STATUS_FBD_PERSONALISIERUNG` return status only and stay runnable. Never suggest
+another way to read the refused ones.
+
+**`CAS` `STATUS_FBD_UBAT`** (`21 5C`), run 2026-12-02 (`OKAY`): `FBD01` … `FBD10`, each
+`FBDnn_UBAT_STAT_CNTR` ("Zähler der LOW-/OK-Batteriestatusmeldungen", 0 to 7) and
+`FBDnn_UBAT_STAT_FLAG` ("0=Batteriespannung OK 1=Unterspannung sicher erkannt"). Read: **key 3**
+counter 5, flag 1 (= "Unterspannung sicher erkannt"); every other key 0 and 0. What it means:
+key 3's remote reported a low battery, and the CAS latched the undervoltage flag for it. In the
+same read `STATUS_AKTUELL_SCHLUESSEL` gave `KEY_NUMBER` 3 (the key in the lock); that the two
+use the same numbering is likely but not stated in the SGBD. `STATUS_SCHLUESSEL_FREI_GESPERRT`
+gave `KEY1` … `KEY10` all 0 ("0=freigeschaltet,1=gesperrt": every key enabled). Since 0.14.0 the
+bridge prints these meanings beside the values and groups the ten slots as one table.
+
+**`KGM_60` `STATUS_LADERAUMABDECKUNG`** ("Status der Laderaumabdeckung", the load-cover status)
+is a runnable read (2026-12-03, from the file; not run on the car). It is the read for the
+load cover (LCPA) question beside the vehicle order: `fa.trc` lists `$322` (Comfort Access) and no
+option code in it is obviously the load cover. The vehicle order (`fa.trc`, the same order as the
+dealer's FA) says what was **ordered**: "not in the vehicle order" means not ordered, not "not
+fitted". Describe the job before the first run.
+
+**`KGM_60` info 944D, list vs detail (2026-12-02).** `IS_LESEN` gave `F_VORHANDEN_NR` 32 ("bisher
+nicht aufgetreten", status byte `00`); `IS_LESEN_DETAIL` for the same code gave 33 ("nicht
+vorhanden, aber bereits gespeichert", byte `21`, `F_HFK` 26). The module itself sent both;
+since 0.14.0 the list line carries `(the detail read says: …)`. Neither is wrong.
 
 ### For the next session
 - `KOMB60` `STATUS_KLEMMENSPANNUNG`: confirm its resolution (declared int, `_EINH` normally mV).
@@ -218,7 +287,7 @@ first line is quoted and the KWP2000 service line, if any, follows after " — "
 (`durationMs` 14745). Cable in the VM, not in the car. Under policy version 4 (2026-11-22,
 `durationMs` 16545): 22 allowed, 21 runnable; the one change is `STATUS_PAIRING`, below.
 
-**Allowed by the policy** (all runnable under version 4 except `STATUS_PAIRING`: flagged for review and approved by the owner on 2026-11-23; since 0.10.0 its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches: do not run it. The owner removes its pin from `reviewedJobs` so the job policy refuses it first, with `job_needs_review`):
+**Allowed by the policy** (all runnable under version 4 except `STATUS_PAIRING`: flagged for review and approved by the owner on 2026-11-23; since 0.10.0 its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches: do not run it. Since policy version 7 it is refused by name (`deny.ecuJob`), pinned or not):
 
 | Job | Rule (review) | Description as returned | *(gloss)* |
 |---|---|---|---|
@@ -241,7 +310,7 @@ first line is quoted and the KWP2000 service line, if any, follows after " — "
 | `STATUS_KLEMMEN` | `allow.pattern` (review passed) | `read clamp status` | (already English) |
 | `STATUS_BORDNETZSPANNUNG` | `allow.pattern` (review passed) | `Bordnetzspannung in Volt` | on-board supply voltage in volts |
 | `STATUS_ENERGIESPARMODUS` | `allow.pattern` (review passed) | `read out status of energy saving mode` | (already English) |
-| `STATUS_PAIRING` | `allow.pattern` (**do not run it since 0.10.0**: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches; the owner removes the pin `NVE_65:STATUS_PAIRING@f62e5f225aaf`, approved 2026-11-23, from `reviewedJobs` so the job policy refuses it first (`job_needs_review`); flagged under version 4 because `schaltet`, in `freigeschaltet`, matches the screen) | `Gibt den Pairing-Status aus zwischen ECU und CAM` (more lines below) | gives the pairing status between the ECU and the camera |
+| `STATUS_PAIRING` | `allow.pattern` under version 4; **`deny.ecuJob` since version 7** (**do not run it since 0.10.0**: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches; the owner removes the pin `NVE_65:STATUS_PAIRING@f62e5f225aaf`, approved 2026-11-23, from `reviewedJobs` so the job policy refuses it first (`job_needs_review`); flagged under version 4 because `schaltet`, in `freigeschaltet`, matches the screen) | `Gibt den Pairing-Status aus zwischen ECU und CAM` (more lines below) | gives the pairing status between the ECU and the camera |
 | `STATUS_NIVI` | `allow.pattern` (review passed) | `Liest den Status von NIVI` | reads the night-vision status |
 | `STATUS_FSC_LESEN` | `allow.pattern` (review passed) | `gibt den detaillierten Status des Freischaltcodes aus` | gives the detailed status of the enabling code (FSC) |
 
@@ -683,4 +752,5 @@ Described again: unchanged from the tables above. `KOMB60` `STATUS_KLEMMENSPANNU
 (`NVE_65:STATUS_PAIRING@f62e5f225aaf` in the VM's `reviewedJobs`); `ediabas_describe` then
 showed it as runnable. Not yet run on the car. Since 0.10.0 its telegram `31 FA` is not on the
 telegram list, so the gate refuses it and the agent latches: do not run it. The owner removes
-the pin from `reviewedJobs` so the job policy refuses it first (`job_needs_review`).
+the pin from `reviewedJobs` so the job policy refuses it first (`job_needs_review`); since policy
+version 7 the policy refuses it by name in any case.

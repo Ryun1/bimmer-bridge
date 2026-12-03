@@ -326,20 +326,31 @@ prints what Claude Desktop must run. It never edits a config. Then quit Claude D
 and reopen it: `vm_health` shows the Mac server's version and warns, naming the older side, when
 it differs from the agent's or when a stale server process is still running.
 
-### Optional keys in `config.local.json` (0.12.0, 0.13.0)
+### Optional keys in `config.local.json` (0.12.0 to 0.14.0)
 
 All are optional; a mistyped value gives a start-up warning naming the key and is ignored, and
 every other key still loads. Restart Claude after editing. `config.local.example.json` shows each.
 
 | Key | What it does |
 |---|---|
-| `odometerOffsets` | `{ "<SGBD>": { "km": n, "note"?: "…" } }`: module minus dash, in km (the module reads this much higher than the dash; negative allowed), e.g. after a cluster swap; mileage prints the dash scale first with the module's own beside it |
+| `odometerOffsets` | `{ "<SGBD>": { "km": n, "note"?: "…" } }`: module minus dash, in km (the module reads this much higher than the dash; negative allowed), e.g. after a cluster swap; mileage prints the dash scale first with the module's own beside it. (0.14.0) `km: 0` declares the module dash-scale: its stamps print `dash scale (config.local.json)` |
 | `battery` | `warnBelowVolts` (10 to 14): reads that carry the battery voltage start with a WARNING below it; `ignitionOnAmps` (0.1 to 100): the assumed current draw with the ignition on, used only for the Ah estimate on the car-session line |
 | `expectedSilent` | up to 20 `{ "ecu", "reason" }`: an `IFH-0009` from a listed module prints as expected, with the reason |
 | `pinNotes` | `{ "ECU:JOB": "note" }` (note 1 to 120 characters, at most 50): shown beside that pinned job in `vm_health` |
 | `expectedModules` | (0.13.0) `{ "always": [SGBD names], "byOption": { "<3-character option code>": [names] }, "note"?: "…" }`: the modules the car should have, for `ediabas_sweep` and `ediabas_module_check`; `byOption` entries count when the option is in `fa.trc`. At most 80 names and 100 option codes; the owner fills it, the bridge never guesses a mapping |
 | `battery.sweepStopBelowVolts` | (0.13.0, inside `battery`) 10 to 14: `ediabas_sweep` stops below this `N62_TUE` `STAT_UBATT_IBS_WERT`; the sweep refuses to run without it |
+| `moduleLabels` | (0.14.0) `{ "<SGBD>": "label" }` (label 1 to 120 characters, at most 80), e.g. `{ "HKL_65_2": "6135 6983205-01 (sticker)" }`: printed beside that module's ident in `ediabas_census` as `label <text> (config.local.json)`; never compared with the ident, as the two are different numbering schemes |
+| `preflight` | (0.14.0) `"enforce"` (the default) or `"warn"`: with `warn`, a job the pre-flight finds would latch the agent's gate runs after `WARNING: pre-flight: <detail>` instead of being refused (`job_would_latch`). Only for a false positive at the car; set it back afterwards ([safety.md](safety.md#the-pre-flight-telegram-check-mac-0140)) |
+| `preflightExceptions` | (0.14.0) up to 50 `{ "job": "ECU:JOB", "reason": "…" }` (reason 1 to 120 characters): that job runs although the pre-flight would block it, after `WARNING: pre-flight would block this (…); allowed by preflightExceptions: <reason>`. For one confirmed false alarm; none by default |
+| `trend` | (0.14.0) `{ "codes": [ { "ecu", "code" (hex), "info"?: true for an info-memory code, "label" (1 to 20 characters) } ] }`, at most 8: one `ediabas_trend` column per code (`present` / `stored` / `absent` / `not read`), e.g. `{ "ecu": "N62_TUE", "code": "2DED", "label": "2DED" }` |
+| `optionChecks` | (0.14.0) up to 20 `{ "code": "<3 letters or digits>", "label": "…" }`, e.g. `{ "code": "322", "label": "Comfort Access" }`: `ediabas_module_check` says whether each is in the vehicle order (`fa.trc`). "Not in the vehicle order" means not ordered, not "not fitted"; the code is the owner's to find, the bridge never maps codes to meanings |
 | `capturesDir` | where `ediabas_session_report` saves (absolute or `~/…`); default `<data dir>/captures` |
+
+Not a key: `ediabas_trend`'s hand-kept rows (readings from before the bridge, or from the
+owner's own notes) go in `<data dir>/trend-seed.json`, a JSON list of
+`{ "date": "YYYY-MM-DD", "dashMi"?, "soc"?, "restingV"?, "ibsV"?, "note"?, "source": "…" }`
+(date and source required). They print marked `hand: <source>` and are never merged with a
+bridge read; a bad file is one line in the trend and the bridge rows still print.
 
 `EDIABAS_DATA_DIR` sets the data directory (snapshots, sessions, captures); a server using
 `EDIABAS_AGENT_URL` writes none of them unless it is set.

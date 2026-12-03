@@ -92,4 +92,24 @@ describe("moduleCheck", () => {
     expect(out).not.toContain("EGS");
     expect(out).not.toContain("Option codes");
   });
+
+  describe("optionChecks", () => {
+    const oc = [{ code: "322", label: "Comfort Access" }, { code: "8SA", label: "LCPA load cover" }];
+    const faTrc = { order: { chassis: "E61", options: ["322", "205"] }, writtenAt: "2026-11-29T14:02:00Z" } as never as CheckInput["fa"];
+    it("says in or not in the vehicle order, with the fa.trc time", () => {
+      const out = check({ fa: faTrc, optionChecks: oc });
+      expect(out).toMatch(/^\$322 Comfort Access: in the vehicle order \(fa\.trc, written .+\)$/m);
+      expect(out).toMatch(/^\$8SA LCPA load cover: not in the vehicle order \(fa\.trc, written .+\)$/m);
+    });
+    it("says not checked without fa.trc, never present or absent", () => {
+      const out = check({ fa: { missing: "gone" }, optionChecks: oc });
+      expect(out).toContain("$322 Comfort Access: not checked (no fa.trc)");
+      expect(out).toContain("$8SA LCPA load cover: not checked (no fa.trc)");
+      expect(out).not.toContain("in the vehicle order");
+    });
+    it("is printed when expectedModules is not configured, and absent when none are asked about", () => {
+      expect(check({ fa: faTrc, cfg: undefined, optionChecks: oc })).toContain("$322 Comfort Access: in the vehicle order");
+      expect(check({ fa: faTrc })).not.toContain("Comfort Access");
+    });
+  });
 });

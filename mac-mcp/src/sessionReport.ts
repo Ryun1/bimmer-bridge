@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JobResult } from "./agentClient.js";
 import { cleanName, localTime, storedTime, type ResultSet } from "./formatCommon.js";
-import { detailLines, formatFaultTable, formatJobResult, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
+import { detailLines, faultCodeOf, formatFaultTable, isFaultSet, formatJobResult, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
+import type { Meaning } from "./valueMeanings.js";
 import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { MergedSnapshot } from "./sessionDiff.js";
@@ -38,7 +39,8 @@ function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detai
     const d = s.reads[`${r.ecu}:${detailJob}:${code}`];
     return d && detailLines({ ok: true, result: asResult(d) }, sgbd, fmt);
   };
-  return [`### ${cleanName(r.ecu)}${r.variant && r.variant !== r.ecu ? ` (variant ${cleanName(r.variant)})` : ""}`, "", ...fenced(formatFaultTable(asResult(r), label, detailFor, sgbd, fmt).join("\n")), ""];
+  const detailSetFor = (code: number): ResultSet | undefined => s.reads[`${r.ecu}:${detailJob}:${code}`]?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
+  return [`### ${cleanName(r.ecu)}${r.variant && r.variant !== r.ecu ? ` (variant ${cleanName(r.variant)})` : ""}`, "", ...fenced(formatFaultTable(asResult(r), label, detailFor, sgbd, fmt, detailSetFor).join("\n")), ""];
 }
 
 /**
@@ -46,7 +48,7 @@ function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detai
  * ediabas_changes, or the reason there is none;
  * `prev` the start (ISO) of the session it compares with, for the heading.
  */
-export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offsets: OdometerOffsets = {}, prev?: string): string {
+export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offsets: OdometerOffsets = {}, prev?: string, meanings?: ReadonlyMap<string, Map<string, Meaning>>): string {
   const out = [`# Bridge session ${storedTime(cur.start)}`, ""];
   if (cur.merged && cur.merged.length > 1) {
     const others = cur.merged.slice(1).reverse().map(storedTime).join(", ");
@@ -65,7 +67,7 @@ export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offset
   const others = Object.values(cur.reads).filter((r) => !(r.args === "" && (r.job === "FS_LESEN" || r.job === "IS_LESEN")) && !/^[FI]S_LESEN_DETAIL$/.test(r.job));
   if (!others.length) out.push("No other reads in this session.", "");
   for (const r of others) {
-    out.push(`### ${cleanName(r.ecu)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`, "", ...fenced(formatJobResult(asResult(r), { offsets })), "");
+    out.push(`### ${cleanName(r.ecu)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`, "", ...fenced(formatJobResult(asResult(r), meanings?.get(`${r.ecu}:${r.job}`) ? { offsets, meanings: meanings.get(`${r.ecu}:${r.job}`)! } : { offsets })), "");
   }
 
   out.push(prev ? `## Changes since ${localTime(new Date(prev))}` : "## Changes", "", diff ?? "No comparison is available for this session.");
@@ -75,13 +77,13 @@ export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offset
 const pad = (n: number): string => String(n).padStart(2, "0");
 
 /**
- * Writes the report to `dir` as `bridge-session-YYYY-MM-DD-HHmm.md` (the session start in local
- * time), then `-2`, `-3` … when the name is taken; an existing file is never overwritten. Creates
- * the folder. Returns the path.
+ * Writes the report to `dir` as `<prefix>-YYYY-MM-DD-HHmm.md` (`start` in local time; prefix
+ * `bridge-session`), then `-2`, `-3` … when the name is taken; an existing file is never
+ * overwritten. Creates the folder. Returns the path.
  */
-export function saveReport(dir: string, start: Date, text: string): string {
+export function saveReport(dir: string, start: Date, text: string, prefix = "bridge-session"): string {
   mkdirSync(dir, { recursive: true });
-  const base = `bridge-session-${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}-${pad(start.getHours())}${pad(start.getMinutes())}`;
+  const base = `${prefix}-${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}-${pad(start.getHours())}${pad(start.getMinutes())}`;
   for (let n = 1; n < 10_000; n++) {
     const path = join(dir, n === 1 ? `${base}.md` : `${base}-${n}.md`);
     try {

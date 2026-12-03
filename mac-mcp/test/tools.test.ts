@@ -15,7 +15,7 @@ import { PolicyGuard } from "../src/policy.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
 import type { ExecFileFn } from "../src/vmAddress.js";
 import { AGENT_TOKEN, LOOPBACK_BRIDGE, healthBody, startFakeAgent, type FakeAgent } from "./fixtures.js";
-import { agentErr, jobResult, jobsResponder, phase2Health, stubHandler, type Reply, type Responder } from "./stubAgent.js";
+import { agentErr, defaultResponders, jobResult, jobsResponder, phase2Health, sendingCode, stubHandler, type Reply, type Responder } from "./stubAgent.js";
 
 let dir: string;
 let agent: FakeAgent;
@@ -40,6 +40,11 @@ interface Setup {
   expectedSilent?: { ecu: string; reason: string }[];
   battery?: { warnBelowVolts?: number; ignitionOnAmps?: number; sweepStopBelowVolts?: number };
   expectedModules?: ExpectedModules;
+  preflight?: "enforce" | "warn";
+  preflightExceptions?: { job: string; reason: string }[];
+  trendCodes?: { ecu: string; code: string; info?: boolean; label: string }[];
+  moduleLabels?: Record<string, string>;
+  optionChecks?: { code: string; label: string }[];
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -48,7 +53,7 @@ async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
   const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes, moduleLabels: s.moduleLabels ?? loaded.moduleLabels, optionChecks: s.optionChecks ?? loaded.optionChecks };
   const logs: string[] = [];
   const execFile = vi.fn<ExecFileFn>(async (file) => {
     if (file === "/usr/bin/security") return AGENT_TOKEN + "\n";
@@ -84,9 +89,12 @@ function override(key: string, r: Responder): void {
   agent.setHandler(stubHandler({ [key]: r }));
 }
 
-/** Requests other than discovery's /hello probe and /health. */
-function toolRequests(): FakeAgent["requests"] {
-  return agent.requests.filter((r) => r.path !== "/health" && !r.path.startsWith("/hello?"));
+/** The pre-flight's read of a job's code: describe-file of one job (ediabas_describe's job view asks the same). */
+const isJobFileRead = (r: { path: string }) => r.path.startsWith("/ediabas/describe-file?") && new URL(r.path, "http://stub").searchParams.has("job");
+
+/** Requests other than discovery's /hello probe and /health, with or without describe-file reads of one job (the pre-flight's). */
+function toolRequests(o: { jobFileReads?: boolean } = {}): FakeAgent["requests"] {
+  return agent.requests.filter((r) => r.path !== "/health" && !r.path.startsWith("/hello?") && (o.jobFileReads === true || !isJobFileRead(r)));
 }
 
 const brokenPolicy = () => PolicyGuard.load("/nonexistent/policy.json");
@@ -97,6 +105,7 @@ describe("tool list", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        "ediabas_census",
         "ediabas_changes",
         "ediabas_describe",
         "ediabas_fault_history",
@@ -109,6 +118,7 @@ describe("tool list", () => {
         "ediabas_module_check",
         "ediabas_read_faults",
         "ediabas_sweep",
+        "ediabas_trend",
         "ediabas_vehicle_status",
         "ediabas_watch",
         "vm_health",
@@ -130,8 +140,10 @@ describe("tool list", () => {
     expect(Object.keys(byName.vm_logs_read!.inputSchema.properties ?? {}).sort()).toEqual(["grep", "length", "offset", "path", "tailBytes"]);
     expect(Object.keys(byName.vm_screenshot!.inputSchema.properties ?? {}).sort()).toEqual(["maxEdge", "window"]);
     expect(Object.keys(byName.ediabas_sweep!.inputSchema.properties ?? {}).sort()).toEqual(["budgetSeconds", "details", "includeInfoMemory", "restart"]);
+    expect(Object.keys(byName.ediabas_census!.inputSchema.properties ?? {}).sort()).toEqual(["budgetSeconds", "restart"]);
     expect(Object.keys(byName.ediabas_fault_history!.inputSchema.properties ?? {}).sort()).toEqual(["code", "ecu", "includeInfoMemory"]);
     expect(Object.keys(byName.ediabas_module_check!.inputSchema.properties ?? {}).sort()).toEqual(["session"]);
+    expect(Object.keys(byName.ediabas_trend!.inputSchema.properties ?? {}).sort()).toEqual(["last", "save"]);
   });
 });
 
@@ -173,9 +185,9 @@ describe("vm_health", () => {
     const r = await call("vm_health");
     expect(r.isError).toBeFalsy();
     expect(r.text).toContain("Agent features: ediabas, capture, logs");
-    expect(r.text).toMatch(/Job policy: agent version 6; Mac version 6 \(sha256 [0-9a-f]{12}\)\./);
+    expect(r.text).toMatch(/Job policy: agent version 7; Mac version 7 \(sha256 [0-9a-f]{12}\)\./);
     expect(r.text).not.toMatch(/WARNING: the agent's job policy/);
-    expect(r.text).toMatch(/Job policy: .*\nPolicy revision: 2026-11-30 \(0\.11\.0\): /);
+    expect(r.text).toMatch(/Job policy: .*\nPolicy revision: 2026-12-03 \(0\.14\.0\): /);
   });
 
   it("starts with this server's version from package.json and its start time", async () => {
@@ -191,7 +203,7 @@ describe("vm_health", () => {
     override("GET /health", () => ({ status: 200, body: healthBody({ policyVersion: 2, capabilities: ["ediabas"] }) }));
     const { call } = await connect();
     const r = await call("vm_health");
-    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 2\) differs from this Mac's \(version 6\)/);
+    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 2\) differs from this Mac's \(version 7\)/);
     expect(r.text).toMatch(/Update line/);
   });
 
@@ -199,7 +211,7 @@ describe("vm_health", () => {
     override("GET /health", () => ({ status: 200, body: healthBody({ policyVersion: 1, capabilities: ["ediabas"] }) }));
     const { call } = await connect();
     const r = await call("vm_health");
-    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 1\) differs from this Mac's \(version 6\)/);
+    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 1\) differs from this Mac's \(version 7\)/);
     expect(r.text).toMatch(/Update line/);
   });
 
@@ -519,7 +531,7 @@ describe("ediabas_describe fromFile", () => {
     const lines = r.text.split("\n");
     expect(lines[2]).toMatch(/^Description: /);
     expect(lines[3]).toMatch(/^Sends: \$22 ReadDataByCommonIdentifier \(read\) \(sends: from the job's code/);
-    expect(toolRequests().find((q) => q.path.startsWith("/ediabas/describe-file"))!.path).toContain("code=true");
+    expect(toolRequests({ jobFileReads: true }).find((q) => q.path.startsWith("/ediabas/describe-file"))!.path).toContain("code=true");
   });
 
   it("reads a table, filtered", async () => {
@@ -2439,6 +2451,173 @@ describe("ediabas_sweep without fa.trc", () => {
   });
 });
 
+describe("ediabas_census", () => {
+  const dataDir = () => join(dir, "data");
+  const withDir = () => ({ EDIABAS_DATA_DIR: dataDir() });
+  const NOW = Date.parse("2026-12-02T10:00:00Z");
+  const FA_TEXT = readFileSync(new URL("./data/fa.trc", import.meta.url), "utf8");
+  const modules: ExpectedModules = { always: ["CAS", "HKL_65_2"], byOption: { "672": ["CDC_E65"] } };
+  const battery = { sweepStopBelowVolts: 11.8 };
+  const jobPosts = () => toolRequests().filter((r) => r.path === "/ediabas/job").map((r) => JSON.parse(r.body) as { ecu: string; job: string; timeoutSeconds?: number });
+  const faRead: Responder = (r) => ({
+    status: 200,
+    body: { path: r.query.get("path"), sizeBytes: FA_TEXT.length, modifiedAt: "2026-11-29T14:02:00Z", offset: 0, length: FA_TEXT.length, encoding: "utf-8", truncated: false, grep: null, text: FA_TEXT },
+  });
+  /** fa.trc, a 12.4 V battery, IDENT answers with `bmwNr` for HKL_65_2; `onJob` runs on every job. */
+  const car = (o: { bmwNr?: () => string; onJob?: () => void } = {}) => {
+    agent.setHandler(
+      stubHandler({
+        "GET /logs/read": faRead,
+        "POST /ediabas/job": (r) => {
+          o.onJob?.();
+          const b = r.body as { ecu: string; job: string };
+          if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+          if (b.job === "IDENT" && b.ecu === "HKL_65_2") return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: o.bmwNr?.() ?? "7188110", ID_HW_NR: "02", JOB_STATUS: "OKAY" }]) };
+          if (b.job === "IDENT") return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "6943832", JOB_STATUS: "OKAY" }]) };
+          return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+        },
+      }),
+    );
+  };
+
+  it("sends nothing while the car sleeps (no car session)", async () => {
+    car();
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    const r = await call("ediabas_census");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[invalid_arguments\] The census starts only during a car session/);
+    expect(jobPosts()).toHaveLength(0);
+  });
+
+  it("a two-call census within the budget finishes and stores the record", async () => {
+    let t = NOW;
+    // Each job takes 6 s: a 20 s budget allows the voltage read and one module.
+    car({ onJob: () => void (t += 6000) });
+    const { call, auditLines } = await connect({ now: () => t, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = await call("ediabas_census", { budgetSeconds: 20 });
+    expect(first.isError).toBeFalsy();
+    expect(first.text).toContain("Stopped: time budget — call ediabas_census again.");
+    expect(jobPosts().slice(1).map((p) => `${p.ecu} ${p.job} ${p.timeoutSeconds}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE 10", "CAS IDENT 10"]);
+    await expect(readdir(join(dataDir(), "census"))).rejects.toThrow();
+    const second = await call("ediabas_census", { budgetSeconds: 30 });
+    expect(second.isError).toBeFalsy();
+    expect(jobPosts().slice(3).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "HKL_65_2 IDENT", "CDC_E65 IDENT"]);
+    expect(second.text).toContain("Census: 3 of 3 (0 left).");
+    expect(second.text).toContain("| HKL_65_2 | 7188110 | 02 |");
+    expect(second.text).toContain("no earlier census stored");
+    expect(second.text).toMatch(/\n\nCar session: /);
+    const files = await readdir(join(dataDir(), "census"));
+    expect(files).toHaveLength(1);
+    const rec = JSON.parse(await readFile(join(dataDir(), "census", files[0]!), "utf8")) as Record<string, { fields?: Record<string, string> }>;
+    expect(Object.keys(rec).sort()).toEqual(["CAS", "CDC_E65", "HKL_65_2"]);
+    expect(rec.HKL_65_2!.fields).toEqual({ ID_BMW_NR: "7188110", ID_HW_NR: "02" });
+    expect(second.text).toContain(`Stored: ${join(dataDir(), "census", files[0]!)}`);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tok\t\d+\tjob=\(census\)$/);
+  });
+
+  it("a changed ID_BMW_NR in the next census is listed field by field; the label prints beside the ident", async () => {
+    let nr = "7188110";
+    let t = NOW;
+    car({ bmwNr: () => nr, onJob: () => void (t += 1000) });
+    const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: modules, moduleLabels: { HKL_65_2: "6135 6983205-01 (sticker)" } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = await call("ediabas_census");
+    expect(first.text).toContain("Census finished: every module on the list is done.");
+    expect(first.text).toContain("label 6135 6983205-01 (sticker) (config.local.json)");
+    nr = "7188111";
+    t += 60_000;
+    const second = await call("ediabas_census");
+    expect(second.isError).toBeFalsy();
+    expect(second.text).toContain("HKL_65_2 ID_BMW_NR 7188110 → 7188111");
+    expect(second.text).not.toContain("no earlier census stored");
+    expect(await readdir(join(dataDir(), "census"))).toHaveLength(2);
+  });
+
+  it("refuses a second call while one is still running (nothing sent), and runs again once it has finished", async () => {
+    car();
+    let entered!: () => void;
+    const reached = new Promise<void>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    const slow: typeof fetch = async (input, init) => {
+      if (typeof init?.body === "string" && init.body.includes('"IDENT"') && init.body.includes('"CAS"')) {
+        entered();
+        await held;
+      }
+      return fetch(input, init);
+    };
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, fetch: slow });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = call("ediabas_census");
+    await reached;
+    const posted = jobPosts().length;
+    const second = await call("ediabas_census", { restart: true });
+    expect(second.isError).toBe(true);
+    expect(second.text).toMatch(/^\[invalid_arguments\] a census call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    const sweep = await call("ediabas_sweep");
+    expect(sweep.text).toMatch(/^\[invalid_arguments\] a census call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(jobPosts()).toHaveLength(posted);
+    release();
+    const r = await first;
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Census: 3 of 3 (0 left).");
+    const third = await call("ediabas_census");
+    expect(third.isError).toBeFalsy();
+  });
+
+  it("refuses a census call while a sweep is running, naming the sweep; nothing sent", async () => {
+    car();
+    let entered!: () => void;
+    const reached = new Promise<void>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    // The sweep's CAS FS_LESEN waits until released: the sweep call is still running.
+    const slow: typeof fetch = async (input, init) => {
+      if (typeof init?.body === "string" && init.body.includes('"FS_LESEN"') && init.body.includes('"CAS"')) {
+        entered();
+        await held;
+      }
+      return fetch(input, init);
+    };
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, fetch: slow });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const sweep = call("ediabas_sweep");
+    await reached;
+    const posted = jobPosts().length;
+    const census = await call("ediabas_census");
+    expect(census.isError).toBe(true);
+    expect(census.text).toMatch(/^\[invalid_arguments\] a sweep call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(jobPosts()).toHaveLength(posted);
+    expect(jobPosts().some((p) => p.job === "IDENT" && p.ecu !== "NVE_65")).toBe(false);
+    release();
+    expect((await sweep).text).toContain("Swept 3 of 3 (0 left).");
+    expect((await call("ediabas_census")).text).toContain("Census: 3 of 3 (0 left).");
+  });
+
+  it("after a final stop, a plain call is refused (nothing sent) until restart: true", async () => {
+    agent.setHandler(
+      stubHandler({
+        "GET /logs/read": faRead,
+        "POST /ediabas/job": (r) => {
+          const b = r.body as { ecu: string; job: string };
+          if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+          if (b.ecu === "CAS") return agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 });
+          return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+        },
+      }),
+    );
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = await call("ediabas_census");
+    expect(first.text).toMatch(/Stopped: .*job_timeout.*final: the census must be restarted \(restart: true\)/s);
+    const before = jobPosts().length;
+    const second = await call("ediabas_census");
+    expect(second.text).toMatch(/^\[invalid_arguments\] The last census stopped for good at .*call ediabas_census with restart: true once the cause is dealt with\. Nothing was sent\./s);
+    expect(jobPosts()).toHaveLength(before);
+  });
+});
+
 describe("ediabas_fault_history", () => {
   const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
 
@@ -2461,6 +2640,56 @@ describe("ediabas_fault_history", () => {
     expect(r.text).not.toContain("Car session:");
     expect(agent.requests).toHaveLength(0);
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_fault_history\tok\t/);
+  });
+});
+
+describe("ediabas_trend", () => {
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+  const SESSION = readFileSync(new URL("./data/session-2026-12-02.json", import.meta.url), "utf8");
+  const store = async () => {
+    const sessions = join(dir, "data", "sessions");
+    await mkdir(sessions, { recursive: true });
+    await writeFile(join(sessions, "2026-12-02T20-57-28Z.json"), SESSION);
+  };
+
+  it("reads the stored sessions and the seed only; nothing is sent to the agent", async () => {
+    await store();
+    await writeFile(join(dir, "data", "trend-seed.json"), JSON.stringify([{ date: "2026-11-30", soc: 78, source: "owner's notes" }]));
+    const { call, auditLines } = await connect({ env: withDir(), trendCodes: [{ ecu: "KGM_60", code: "9448", info: true, label: "MPM AUS" }] });
+    const r = await call("ediabas_trend");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("| hand: owner's notes |");
+    expect(r.text).toContain("| bridge 2026-12-02T20:57:28Z |");
+    expect(r.text).toContain("| present, frequency 5 |");
+    expect(r.text).not.toContain("Car session:");
+    expect(agent.requests).toHaveLength(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_trend\tok\t/);
+  });
+
+  it("save: true writes bridge-trend-*.md to the captures folder without overwriting", async () => {
+    await store();
+    const NOW = new Date(2026, 11, 3, 9, 5).getTime();
+    const { call } = await connect({ env: withDir(), now: () => NOW });
+    const a = await call("ediabas_trend", { save: true });
+    const b = await call("ediabas_trend", { save: true });
+    const captures = join(dir, "data", "captures");
+    expect((await readdir(captures)).sort()).toEqual(["bridge-trend-2026-12-03-0905-2.md", "bridge-trend-2026-12-03-0905.md"]);
+    expect(a.text.startsWith(`Saved to ${join(captures, "bridge-trend-2026-12-03-0905.md")}.`)).toBe(true);
+    expect(b.text.startsWith(`Saved to ${join(captures, "bridge-trend-2026-12-03-0905-2.md")}.`)).toBe(true);
+    expect(agent.requests).toHaveLength(0);
+  });
+
+  it("last is 1 to 30", async () => {
+    const { call } = await connect({ env: withDir() });
+    expect((await call("ediabas_trend", { last: 0 })).isError).toBe(true);
+    expect((await call("ediabas_trend", { last: 31 })).isError).toBe(true);
+  });
+
+  it("with no data folder it says there is nothing to show", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_trend");
+    expect(r.text).toMatch(/stores no car sessions/);
+    expect(agent.requests).toHaveLength(0);
   });
 });
 
@@ -2564,5 +2793,221 @@ describe("ediabas_module_check", () => {
     expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/logs/read"]);
     expect(agent.requests.filter((q) => q.path === "/health")).toHaveLength(0);
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_module_check\tok\t/);
+  });
+});
+
+describe("pre-flight telegram check", () => {
+  /** A job that sends $31 30 00 10 (StartRoutineByLocalIdentifier): the telegram gate refuses it. */
+  const LATCHING = sendingCode([0x84, 0x12, 0xf1, 0x31, 0x30, 0x00, 0x10]);
+  const READING = sendingCode([0x83, 0x12, 0xf1, 0x22, 0xf1, 0x90]);
+  /** describe-file answers: the code of the jobs in `latching` ("ECU:JOB") sends $31, every other job reads. */
+  const fileJobs =
+    (latching: string[]): Responder =>
+    (r) => {
+      const ecu = (r.query.get("ecu") ?? "").toUpperCase();
+      const job = (r.query.get("job") ?? "").toUpperCase();
+      return {
+        status: 200,
+        body: {
+          ecu,
+          variant: ecu,
+          file: `${ecu}.prg`,
+          source: "file",
+          job,
+          comment: "Synthetic",
+          descriptionHash: null,
+          verdict: { allowed: true, rule: "allow.global", review: "not_required" },
+          arguments: [],
+          results: [],
+          code: latching.includes(`${ecu}:${job}`) ? LATCHING : READING,
+          durationMs: 4,
+        },
+      };
+    };
+  const car = (latching: string[], o: Record<string, Responder> = {}) => agent.setHandler(stubHandler({ "GET /ediabas/describe-file": fileJobs(latching), ...o }));
+  const sends = () => agent.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs");
+  const preflightReads = () => agent.requests.filter((q) => q.path.startsWith("/ediabas/describe-file?"));
+
+  it("jobs: one would-latch item refuses the batch", async () => {
+    car(["NVE_65:STATUS_X", "KGM_60:STATUS_Y"]);
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_jobs", {
+      jobs: [
+        { ecu: "NVE_65", job: "IDENT" },
+        { ecu: "NVE_65", job: "STATUS_X" },
+        { ecu: "KGM_60", job: "STATUS_Y" },
+      ],
+    });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_would_latch\] not sent: /);
+    expect(r.text).toContain("NVE_65 STATUS_X sends $31 30 (StartRoutineByLocalIdentifier); the telegram gate refuses it");
+    expect(r.text).toContain("KGM_60 STATUS_Y sends $31 30");
+    expect(r.text).toContain("latch until restart");
+    expect(sends()).toHaveLength(0);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_jobs\tjob_would_latch\t/);
+  });
+
+  it("jobs: clear jobs run unchanged, each read once from its file", async () => {
+    car([]);
+    const { call } = await connect();
+    const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "NVE_65", job: "STATUS_X" }] });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^2 of 2 ran\./);
+    expect(r.text).not.toContain("WARNING");
+    const again = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+    expect(again.isError).toBeFalsy();
+    const query = (q: { path: string }) => new URL(q.path, "http://stub").searchParams;
+    expect(preflightReads().map((q) => query(q).get("job"))).toEqual(["IDENT", "STATUS_X"]);
+    expect(preflightReads().every((q) => query(q).get("code") === "true")).toBe(true);
+  });
+
+  it("job: enforce refuses a would-latch job; nothing is sent", async () => {
+    car(["NVE_65:STATUS_X"]);
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_X" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_would_latch\] not sent: NVE_65 STATUS_X sends \$31 30/);
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("job: a policy refusal comes first; the pre-flight reads nothing", async () => {
+    car(["NVE_65:STEUERN_X"]);
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STEUERN_X" });
+    expect(r.text).toMatch(/^\[job_not_allowed\]/);
+    expect(preflightReads()).toHaveLength(0);
+  });
+
+  it("job: warn mode runs and prefixes WARNING", async () => {
+    car(["NVE_65:STATUS_X"]);
+    const { call } = await connect({ preflight: "warn" });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_X" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^WARNING: pre-flight: sends \$31 30 \(StartRoutineByLocalIdentifier\); the telegram gate refuses it\n\nNVE_65 STATUS_X: job status OKAY/);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("job: preflightExceptions runs with the exception line", async () => {
+    car(["NVE_65:STATUS_X"]);
+    const { call } = await connect({ preflightExceptions: [{ job: "NVE_65:STATUS_X", reason: "ran OKAY at the car on 2026-11-30" }] });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_X" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(
+      /^WARNING: pre-flight would block this \(sends \$31 30 \(StartRoutineByLocalIdentifier\); the telegram gate refuses it\); allowed by preflightExceptions: ran OKAY at the car on 2026-11-30\n\nNVE_65 STATUS_X: job status OKAY/,
+    );
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("job: a pre-flight that cannot read the file does not block the job", async () => {
+    car([], { "GET /ediabas/describe-file": () => agentErr(500, "internal_error", "boom") });
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^NVE_65 IDENT: job status OKAY/);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("watch checks once before the first run", async () => {
+    let t = 0;
+    car([], { "POST /ediabas/job": (q) => ((t += 1_000), { status: 200, body: jobResult("NVE_65", (q.body as { job: string }).job, [{ STAT_TASTE: 0 }]) }) });
+    const { call } = await connect({ now: () => t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.isError).toBeFalsy();
+    expect(preflightReads()).toHaveLength(1);
+    const order = agent.requests.map((q) => q.path.split("?")[0]).filter((p) => p !== "/health" && p !== "/hello");
+    expect(order).toEqual(["/ediabas/describe-file", "/ediabas/job", "/ediabas/job", "/ediabas/job"]);
+  });
+
+  it("watch: a would-latch job is refused before the first run", async () => {
+    car(["NVE_65:STATUS_TASTE"]);
+    const { call } = await connect();
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.text).toMatch(/^\[job_would_latch\]/);
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("read_faults: a would-latch FS_LESEN_DETAIL with details refuses before the faults are read", async () => {
+    car(["D_MOTOR:FS_LESEN_DETAIL"]);
+    const { call } = await connect();
+    const r = await call("ediabas_read_faults", { ecus: ["NVE_65", "D_MOTOR"], details: true });
+    expect(r.text).toMatch(/^\[job_would_latch\] not sent: D_MOTOR FS_LESEN_DETAIL sends \$31/);
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("vehicle_status: warn mode prints the warning first and reads", async () => {
+    car(["NVE_65:STATUS_BORDNETZSPANNUNG"]);
+    const { call } = await connect({ voltageSources: NVE_VOLTAGE, preflight: "warn" });
+    const r = await call("ediabas_vehicle_status");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^WARNING: pre-flight: NVE_65 STATUS_BORDNETZSPANNUNG sends \$31 30/);
+    expect(r.text).toContain("Voltage (NVE_65 STATUS_BORDNETZSPANNUNG): job status OKAY");
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("saves verdicts in <dataDir>/preflight-cache.json under the agent's version and telegrams hash", async () => {
+    car([]);
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const cache = JSON.parse(await readFile(join(dir, "data", "preflight-cache.json"), "utf8")) as { stamp: string; entries: Record<string, { verdict: string }> };
+    expect(cache.entries["NVE_65:IDENT"]!.verdict).toBe("clear");
+    expect(cache.stamp).toContain("0.1.0");
+  });
+});
+
+describe("value meanings through the tools", () => {
+  const describeFile: Responder = (r) => {
+    const d = defaultResponders()["GET /ediabas/describe-file"]!(r);
+    if (!("body" in d) || !r.query.get("job")) return d;
+    return { ...d, body: { ...(d.body as object), results: [{ name: "STAT_MODE", type: "int", comment: "Beschreibung: Modus Gültige Werte: 0=aus,1=an Einheit: keine" }] } };
+  };
+  const run = (sets: Record<string, unknown>[]): Responder => (r) => {
+    const b = r.body as { ecu: string; job: string };
+    return { status: 200, body: jobResult(b.ecu, b.job, sets) };
+  };
+
+  const both = (describe: Responder, job: Responder) => agent.setHandler(stubHandler({ "GET /ediabas/describe-file": describe, "POST /ediabas/job": job }));
+
+  it("ediabas_job prints the SGBD's meaning beside the value", async () => {
+    both(describeFile, run([{ STAT_MODE: 1, JOB_STATUS: "OKAY" }]));
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("STAT_MODE=1 (= an; SGBD)");
+    const raw = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE", raw: true });
+    expect(raw.text).not.toContain("SGBD)");
+  });
+
+  it("a failing describe leaves ediabas_job output unchanged", async () => {
+    both(() => agentErr(500, "internal", "boom"), run([{ STAT_MODE: 1, JOB_STATUS: "OKAY" }]));
+    const { call } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("STAT_MODE=1\n");
+    expect(r.text).not.toContain("SGBD)");
+  });
+
+  it("ediabas_watch prints the meaning in the first read", async () => {
+    const clock = { t: 0 };
+    both(describeFile, (q) => {
+      clock.t += 1_000;
+      return run([{ STAT_MODE: 0, JOB_STATUS: "OKAY" }])(q);
+    });
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 2 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("STAT_MODE=0 (= aus; SGBD)");
+  });
+
+  it("a failing describe leaves ediabas_watch output unchanged", async () => {
+    const clock = { t: 0 };
+    both(() => agentErr(500, "internal", "boom"), (q) => {
+      clock.t += 1_000;
+      return run([{ STAT_MODE: 0, JOB_STATUS: "OKAY" }])(q);
+    });
+    const { call } = await connect({ now: () => clock.t });
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "STATUS_TASTE", intervalSeconds: 1, durationSeconds: 2 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("STAT_MODE=0\n");
+    expect(r.text).not.toContain("SGBD)");
   });
 });

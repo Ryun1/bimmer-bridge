@@ -2,7 +2,7 @@
 
 | File | What |
 |---|---|
-| `policy.json` | the default-deny job policy, version 6 (adds the optional `revision` text that `vm_health` prints). The agent embeds it at build time; the Mac server reads it at start-up |
+| `policy.json` | the default-deny job policy, version 7 (adds the optional `revision` text that `vm_health` prints). The agent embeds it at build time; the Mac server reads it at start-up |
 | `policy-cases.json` | ECU/job pairs with the expected verdict (`allowed`, `rule`, `screen`) |
 | `policy-parse-cases.json` | whole policy texts each parser must accept or refuse |
 | `telegrams.json` | the telegram rule, version 2: which bytes may be sent ([docs/api.md "Telegram rule"](../docs/api.md#telegram-rule)). The agent embeds it and checks every telegram in EDIABAS's interface trace with it; the Mac only compares its SHA-256 in `vm_health` |

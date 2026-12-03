@@ -18,7 +18,8 @@ The bridge only reads. The session routine in `../../SKILL.md` applies.
 
 **Not a wake record:** `CAS` `STATUS_WUP` (`21 5F`, pinned) is a stored setting, the wake-up
 pattern `STEUERN_WUP` writes. Do not read it as what woke the car. `STATUS_WAKEUP_HISTORY` is not
-supported by this car's CAS (2026-11-23).
+supported by this car's CAS (2026-11-23), and since policy version 7 it is refused by name: it
+sends `$31 2A`, which the telegram gate refuses, and would latch the agent.
 
 **Status: the ring buffer has not been run on the car.** `CAS.PRG` describes it as 64 bytes (32
 entries of 2 bytes, "the last 32 user actions in coded form") and a `BUFFER_POINTER` byte. No
@@ -43,6 +44,16 @@ right (a value of 32 or more means it counts bytes). Describe it at the car befo
      key itself may add an entry; count the presses against the change, and say so.
    - Block 3's `Highest rel. time` line names the most recent wake-up's module and km, and rows
      marked `*` are new since the last earlier car session.
+   - **Block 3 is a ring of 26 rows.** A line `buffer wrapped since the earlier read: <k> of its
+     rows are gone (oldest first: …); rows written and pushed out in between are lost too` means
+     more wake-ups happened than the new rows show: say rows were lost and how many of the
+     earlier rows are gone, never a total. `every row is new: the buffer wrapped at least once;
+     how many rows were lost is unknown` means the same with nothing to count. Both are
+     inferences from which rows are present, not records.
+   - **Rows cannot be dated.** The rel. time is the instrument cluster's own counter, and no job
+     in `KGM_60`, `KOMB60` or `CAS` reads its current value. `+N h of cluster time after the newest
+     earlier row` orders the new rows; it is not a clock time, so never turn it into "at 03:00"
+     or "N hours ago".
 
 Each read is short; keep the whole step 3 under a minute. Nothing here clears or changes the
 car's logs.
@@ -52,6 +63,12 @@ car's logs.
 After any unexplained wake (a flat battery, lights on in the night), the same one `ediabas_jobs`
 call as step 3 shows the most recent waker and whether the CAS logged actions since the last
 ring-buffer read. Without a ring-buffer read from before, the first read only seeds the store.
+
+## Across sessions
+
+`ediabas_trend` (no car) gives one row per stored read with a `Wake rows new` column: the new
+block 3 rows per module since the previous row's read, `(buffer wrapped)` when rows were lost
+(the count is then a lower bound), `?` when either read is missing.
 
 ## After
 

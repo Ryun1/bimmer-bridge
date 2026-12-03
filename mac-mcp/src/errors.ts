@@ -52,6 +52,7 @@ export const LOCAL_ERROR_CODES = [
   "policy_unavailable",
   "policy_mismatch",
   "job_not_allowed",
+  "job_would_latch",
   "internal_error",
 ] as const;
 

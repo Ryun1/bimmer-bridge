@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { BridgeError } from "./errors.js";
 import { faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
 import { group, kmKeys, localTime, plural, valueText } from "./formatCommon.js";
-import { mileageText, type OdometerOffsets } from "./mileage.js";
+import { isNoStamp, stampText, type OdometerOffsets } from "./mileage.js";
 import { entries } from "./sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 
@@ -112,8 +112,15 @@ function detailValues(detail: SnapshotRead | undefined, code: number): { freq?: 
   const set = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
   if (!set) return {};
   const fk = findKey(set, "F_HFK");
-  const km = [...kmKeys(set)].map((k) => set[k]).find((v): v is number => typeof v === "number");
+  const km = [...kmKeys(set)].map((k) => set[k]).find((v): v is number => typeof v === "number" && !isNoStamp(v));
   return { ...(fk !== undefined ? { freq: set[fk] } : {}), ...(km !== undefined ? { km } : {}) };
+}
+
+/** The dash's reading in the same session (KOMB60 STATUS_GWSZ_ANZEIGE), when it was read. */
+function dashOf(s: SessionSnapshot): number | undefined {
+  const r = Object.values(s.reads).find((x) => x.job.toUpperCase() === "STATUS_GWSZ_ANZEIGE" && x.args === "" && [x.ecu, x.variant].some((n) => n?.toUpperCase() === "KOMB60"));
+  for (const set of r?.sets ?? []) for (const [k, v] of Object.entries(set)) if (k.toUpperCase() === "STAT_GWSZ_ANZEIGE_WERT" && typeof v === "number" && Number.isFinite(v)) return v;
+  return undefined;
 }
 
 /** The codes of `ecu` in the seed and in the sessions' list reads of `listJob`. */
@@ -170,7 +177,7 @@ function block(
     const d = detailValues(readOf(s, ecu, jobs.detail, String(code)), code);
     const freq = d.freq ?? entry.freq;
     const present = entry.presence ?? "in memory";
-    const mileage = d.km !== undefined ? mileageText(d.km, ecu, offsets) : "—";
+    const mileage = d.km !== undefined ? stampText(d.km, ecu, offsets, dashOf(s)) : "—";
     rows.push({ date: day(s.start), seed: false, inMemory: true, text: `${head} | ${present} | frequency ${freq === undefined ? "—" : valueText(freq, 20)} | ${mileage}` });
   }
   // Stable: a seed row sorts before a bridge row on the same date.
