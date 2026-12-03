@@ -36,7 +36,7 @@ const has = (text: string | null | undefined, terms: string[]): Set<string> => {
 };
 
 function macState(v: Verdict): string {
-  return v.allowed ? `allowed (rule ${cleanText(v.rule, 60)})` : `refused (rule ${cleanText(v.rule, 60)})`;
+  return v.allowed ? `allowed (rule ${cleanText(v.rule, 60)})` : `refused (rule ${cleanText(v.rule, 60)}${v.reason ? `: ${cleanText(v.reason, 300)}` : ""})`;
 }
 
 function agentState(v: AgentVerdict): string {

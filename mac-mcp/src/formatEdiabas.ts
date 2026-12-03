@@ -450,7 +450,7 @@ const RUNNABLE_REVIEW = new Set(["not_required", "passed", "reviewed"]);
 
 /** Combine the agent's verdict with the Mac's own: a job is runnable only if both allow it. */
 function verdictText(agent: AgentVerdict, mac: Verdict | null): { runnable: boolean; text: string } {
-  if (mac && !mac.allowed) return { runnable: false, text: `not allowed (Mac policy rule ${mac.rule})` };
+  if (mac && !mac.allowed) return { runnable: false, text: `not allowed (Mac policy rule ${mac.rule}${mac.reason ? `: ${cleanText(mac.reason, 300)}` : ""})` };
   if (!agent.allowed) return { runnable: false, text: `not allowed (${cleanText(agent.rule, 60)})` };
   const review = cleanText(agent.review, 30);
   if (RUNNABLE_REVIEW.has(review)) return { runnable: true, text: "runnable" };

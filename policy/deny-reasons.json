@@ -1,0 +1,17 @@
+{
+  "comment": "Mac-only. Why each deny.ecuJobs entry in policy.json is refused, keyed ECU:JOB (upper-case) or *:JOB for every ECU that lists the job. Shown in refusals and in ediabas_describe / ediabas_find_jobs. The agent never reads this file, and it never changes a verdict.",
+  "reasons": {
+    "*:STATUS_WAKEUP_HISTORY": "sends $31 2A (start routine); the telegram gate refuses it and would latch the agent",
+    "*:STATUS_KL15_ABSCHALTUNG": "sends $31 (start routine); the telegram gate refuses it and would latch the agent",
+    "*:STATUS_CC_DATEN_ARG": "sends $31 (start routine); the telegram gate refuses it and would latch the agent",
+    "*:STATUS_FNDCOM_FUNKTION": "sends $31 (start routine); the telegram gate refuses it and would latch the agent",
+    "*:STATUS_CAS_DIAGNOSE": "sends $30 01 01 (I/O control, report current state); the gate allows $30 only as reviewed exact telegrams, none for CAS, so it would latch the agent",
+    "*:STATUS_EWS4_SK": "returns immobiliser/key secrets (the EWS4 secret keys and ISNs)",
+    "*:STATUS_ISN": "returns immobiliser/key secrets (the ISNs)",
+    "*:STATUS_SCHLUESSEL_DATEN": "returns immobiliser/key secrets (the key data)",
+    "*:STATUS_MECHANISCHER_SCHLUESSELCODE": "returns immobiliser/key secrets (the mechanical key code)",
+    "*:STATUS_TRANSPONDER_PAGE": "returns immobiliser/key secrets (the transponder pages)",
+    "*:STATUS_XTRSP_TEST_DATA": "returns immobiliser/key secrets (the transponder test data)",
+    "*:STATUS_PAIRING": "sends 31 FA; the gate refuses it and latches the agent (0.10.0)"
+  }
+}

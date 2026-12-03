@@ -650,3 +650,14 @@ describe("module odometer offsets", () => {
     expect(report("N62_TUE", {})).toContain("logged at (module odometer, 8 km steps): 127,149 mi (204,627 km)");
   });
 });
+
+describe("a refusal's reason in describe", () => {
+  it("shows the Mac verdict's reason after the rule", () => {
+    const mac = { allowed: false, rule: "deny.ecuJob", screen: false, reason: "sends $31 (start routine)" };
+    const t = formatDescribeJob(
+      DescribeJobSchema.parse({ ecu: "CAS", job: "STATUS_WAKEUP_HISTORY", comment: null, verdict: { allowed: true, rule: "allow.pattern", review: "passed" }, arguments: [], results: [], durationMs: 5 }),
+      mac,
+    );
+    expect(t).toContain("not allowed (Mac policy rule deny.ecuJob: sends $31 (start routine))");
+  });
+});
