@@ -71,6 +71,14 @@ function hasLoneSurrogate(s: string): boolean {
   return false;
 }
 
+/** True when any string value or object key of a parsed document holds a lone surrogate (a JSON escape such as "\\ud800"). */
+function hasEscapedLoneSurrogate(v: unknown): boolean {
+  if (typeof v === "string") return hasLoneSurrogate(v);
+  if (typeof v !== "object" || v === null) return false;
+  if (Array.isArray(v)) return v.some(hasEscapedLoneSurrogate);
+  return Object.entries(v).some(([k, x]) => hasLoneSurrogate(k) || hasEscapedLoneSurrogate(x));
+}
+
 function depthOf(v: unknown): number {
   if (typeof v !== "object" || v === null) return 0;
   let max = 0;
@@ -172,6 +180,7 @@ export class TelegramRule {
       return new TelegramRule(`telegrams.json is not valid JSON: ${(e as Error).message}`, null);
     }
     try {
+      if (hasEscapedLoneSurrogate(root)) throw new RuleFormatError("it has text that is not valid Unicode (a lone surrogate)");
       if (depthOf(root) > MAX_DEPTH) throw new RuleFormatError("it is nested too deeply");
       const dup = findDuplicateKey(json);
       if (dup !== null) throw new RuleFormatError(`it has a duplicate key '${dup}'`);
@@ -187,7 +196,7 @@ export class TelegramRule {
   static load(path: string = DEFAULT_TELEGRAMS_PATH): TelegramRule {
     let text: string;
     try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(path));
     } catch (e) {
       return new TelegramRule(`telegrams.json cannot be read: ${(e as Error).message}`, null);
     }

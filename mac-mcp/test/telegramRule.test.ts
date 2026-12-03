@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { TelegramRule, REASON_UNAVAILABLE, parseHex } from "../src/telegramRule.js";
@@ -60,6 +62,23 @@ describe("TelegramRule loading", () => {
     expect(TelegramRule.parse('{"version":2,"version":2}').loadError).not.toBeNull();
     expect(TelegramRule.parse("{").loadError).toContain("not valid JSON");
     expect(TelegramRule.parse('{"version":2.0}').loadError).not.toBeNull();
+  });
+  it("refuses an escaped lone surrogate in a note and in a key", () => {
+    const base = JSON.stringify(good);
+    const inNote = base.replace('"note":"n"', '"note":"n\\ud800"');
+    expect(inNote).not.toBe(base);
+    expect(TelegramRule.parse(inNote).loadError).toContain("lone surrogate");
+    const inKey = base.replace('"exact"', '"ex\\udc00act"');
+    expect(TelegramRule.parse(inKey).loadError).toContain("lone surrogate");
+    expect(TelegramRule.parse(base.replace('"note":"n"', '"note":"n\\ud83d\\ude00"')).loadError).toBeNull();
+  });
+  it("refuses a file with a UTF-8 BOM", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tg-"));
+    const p = join(dir, "t.json");
+    writeFileSync(p, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(good))]));
+    expect(TelegramRule.load(p).loadError).not.toBeNull();
+    writeFileSync(p, JSON.stringify(good));
+    expect(TelegramRule.load(p).loadError).toBeNull();
   });
   it("a missing file does not load and refuses", () => {
     const r = TelegramRule.load("/nonexistent/telegrams.json");
