@@ -255,9 +255,13 @@ describe("policy v7 and deny reasons", () => {
     expect(g.evaluate({ ecu: "CAS", job: "STATUS_ISN" })).toMatchObject({ reason: expect.stringMatching(/key secrets/) });
   });
 
-  it("every deny.ecuJobs entry added in v7 has a reason", () => {
+  it("every job in the CAS-family deny lists has a reason", () => {
     const reasons = loadDenyReasons(DEFAULT_DENY_REASONS_PATH);
-    for (const [ecu, jobs] of policy.denyEcuJobs) for (const job of jobs) if (job.startsWith("STATUS_WAKEUP") || job === "STATUS_PAIRING") expect(reasons.has(`${ecu}:${job}`) || reasons.has(`*:${job}`)).toBe(true);
+    for (const ecu of ["CAS", "CAS_RR", "CAS4", "CAS4_2", "D_CAS", "D_0040", "D_CAN", "D_CAN2", "D_EXX", "D_FDM", "D_MOST"])
+      for (const job of policy.denyEcuJobs.get(ecu) ?? []) expect(reasons.has(`${ecu}:${job}`) || reasons.has(`*:${job}`), `${ecu} ${job}`).toBe(true);
+    expect(reasons.has("*:STATUS_PAIRING")).toBe(true);
+    expect(reasons.get("*:STATUS_EWS4_SK")).toMatch(/STAT_EWS4_SERVER_SK, STAT_EWS4_CLIENT_SK/);
+    expect(reasons.get("*:STATUS_EWS4_SK")).not.toMatch(/ISN/);
   });
 
   it("a bad reasons file logs and yields no reasons, policy still loads", () => {
