@@ -150,15 +150,15 @@ async function main(): Promise<number> {
 
   const counts = { clear: 0, not_checked: 0, would_latch: 0 };
   const run = async (list: string[], label: string, count: boolean): Promise<void> => {
-  for (const k of list) {
-    const i = k.indexOf(":");
-    const ecu = k.slice(0, i);
-    const job = k.slice(i + 1);
-    const v = await preflight.check(ecu, job);
-    if (count) counts[v.verdict]++;
-    else tally[v.verdict]++;
-    if (v.verdict !== "clear") console.log(`${label}${v.verdict}\t${k}\tvariant=${v.variant || "-"}\t${v.detail}`);
-  }
+    for (const k of list) {
+      const i = k.indexOf(":");
+      const ecu = k.slice(0, i);
+      const job = k.slice(i + 1);
+      const v = await preflight.check(ecu, job);
+      if (count) counts[v.verdict]++;
+      else tally[v.verdict]++;
+      if (v.verdict !== "clear") console.log(`${label}${v.verdict}\t${k}\tvariant=${v.variant || "-"}\t${v.detail}`);
+    }
   };
   const tally = { clear: 0, not_checked: 0, would_latch: 0 };
   await run(jobs, "", true);

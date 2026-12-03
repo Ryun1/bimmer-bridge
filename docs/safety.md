@@ -195,7 +195,9 @@ Mac judges the code first (`mac-mcp/src/preflight.ts`).
 - **Cache.** Verdicts are kept in memory and in `<dataDir>/preflight-cache.json`, keyed `ECU:JOB`
   (verdict, detail, variant and the job's result descriptions, which the value meanings use). The
   whole file is dropped when the agent version or the `telegrams.json` hash in `/health` changes:
-  an SGBD file changes only with an agent or EDIABAS reinstall. A cold entry costs one file read,
+  an SGBD file changes only with an agent or EDIABAS reinstall. A running server reads the file
+  again before asking the agent on a miss, and merges what it holds under the same stamp when it
+  saves, so a warm done while Claude is open is used and kept. A cold entry costs one file read,
   which the sweep and census count against their budget and the car-session clock; warm the cache
   at the desk ([at-the-car.md](at-the-car.md#before-going-to-the-car)).
 - **Regression check (release step).** `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts

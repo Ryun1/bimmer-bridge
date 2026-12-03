@@ -191,6 +191,10 @@ const keyOf = (ecu: string, job: string) => `${ecu}:${job}`.toUpperCase();
  * Pre-flight verdicts per `ECU:JOB`, cached in memory and in `cachePath` (dropped when the stamp
  * changes). A verdict on code that could not be read is kept in memory only, and only while the
  * stored variant for the name stays the same.
+ *
+ * Another process (dev/preflight-check.ts warm) may write the same file while a server runs: a
+ * miss reads the file again before asking the agent, and a save merges what the file holds under
+ * the same stamp (this process's verdict wins for the same job), so neither drops the other's.
  */
 export class Preflight {
   private readonly entries = new Map<string, PreflightVerdict>();
@@ -211,6 +215,10 @@ export class Preflight {
     const stored = this.storedVariant(ecu);
     const miss = this.misses.get(key);
     if (miss && miss.variant === stored) return miss.verdict;
+    // Warmed by another process since this one loaded the file.
+    this.adopt(this.readFile(false));
+    const warmed = this.entries.get(key);
+    if (warmed) return warmed;
 
     let threw = false;
     const read = async (name: string): Promise<DescribedJob | null> => {
@@ -269,40 +277,59 @@ export class Preflight {
   }
 
   private load(): void {
+    this.adopt(this.readFile(true));
+  }
+
+  /** Entries of the file not already held in memory are taken; this process's own verdicts stay. */
+  private adopt(found: Map<string, PreflightVerdict>): void {
+    for (const [k, v] of found) if (!this.entries.has(k)) this.entries.set(k, v);
+  }
+
+  /**
+   * The verdicts the cache file holds under this stamp; empty when there is no file, it cannot be
+   * read or parsed, or it was saved under another stamp. `noisy` logs why (at load only).
+   */
+  private readFile(noisy: boolean): Map<string, PreflightVerdict> {
+    const found = new Map<string, PreflightVerdict>();
     const path = this.deps.cachePath;
-    if (path === null) return;
+    if (path === null) return found;
+    const log = noisy ? this.deps.log : () => {};
     let text: string;
     try {
       text = readFileSync(path, "utf8");
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") this.deps.log(`pre-flight: no cache yet at ${path}; starting with an empty cache.`);
-      else this.deps.log(`pre-flight: ${path} could not be read (${(e as Error).message}); starting with an empty cache.`);
-      return;
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") log(`pre-flight: no cache yet at ${path}; starting with an empty cache.`);
+      else log(`pre-flight: ${path} could not be read (${(e as Error).message}); starting with an empty cache.`);
+      return found;
     }
     let file: unknown;
     try {
       file = JSON.parse(text);
     } catch (e) {
-      this.deps.log(`pre-flight: ${path} is not valid JSON (${(e as Error).message}); starting with an empty cache.`);
-      return;
+      log(`pre-flight: ${path} is not valid JSON (${(e as Error).message}); starting with an empty cache.`);
+      return found;
     }
     const f = file as { stamp?: unknown; entries?: unknown };
     if (typeof file !== "object" || file === null || typeof f.entries !== "object" || f.entries === null || Array.isArray(f.entries)) {
-      this.deps.log(`pre-flight: ${path} is not a pre-flight cache; starting with an empty cache.`);
-      return;
+      log(`pre-flight: ${path} is not a pre-flight cache; starting with an empty cache.`);
+      return found;
     }
     if (f.stamp !== this.deps.stamp) {
-      this.deps.log(`pre-flight: ${path} was saved for another agent or telegram rule; starting with an empty cache.`);
-      return;
+      log(`pre-flight: ${path} was saved for another agent or telegram rule; starting with an empty cache.`);
+      return found;
     }
     for (const [k, v] of Object.entries(f.entries as Record<string, unknown>)) {
-      if (isVerdict(v)) this.entries.set(k.toUpperCase(), { verdict: v.verdict, detail: v.detail, variant: v.variant, results: v.results.map((r) => ({ name: r.name, comment: r.comment })) });
+      if (isVerdict(v)) found.set(k.toUpperCase(), { verdict: v.verdict, detail: v.detail, variant: v.variant, results: v.results.map((r) => ({ name: r.name, comment: r.comment })) });
     }
+    return found;
   }
 
   private save(): void {
     const path = this.deps.cachePath;
     if (path === null) return;
+    // What another process saved under this stamp since this one read the file is kept; this
+    // process's verdict wins for the same job. A file under another stamp is replaced.
+    this.adopt(this.readFile(false));
     const file = { stamp: this.deps.stamp, entries: Object.fromEntries(this.entries) };
     try {
       mkdirSync(dirname(path), { recursive: true });

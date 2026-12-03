@@ -221,6 +221,47 @@ describe("Preflight", () => {
     expect(JSON.parse(readFileSync(cachePath, "utf8")).stamp).toBe("0.14.1 abc");
   });
 
+  describe("another process writing the same cache (dev/preflight-check.ts warm)", () => {
+    const entriesOf = () => (JSON.parse(readFileSync(cachePath, "utf8")) as { entries: Record<string, PreflightVerdict> }).entries;
+
+    it("an entry the warm wrote survives the running server's save", async () => {
+      const server = make();
+      await make().check("CAS", "STATUS_CAS_DIAGNOSE");
+      await server.check("NVE_65", "STATUS_BORDNETZSPANNUNG");
+      expect(entriesOf()["CAS:STATUS_CAS_DIAGNOSE"]?.verdict).toBe("would_latch");
+      expect(entriesOf()["NVE_65:STATUS_BORDNETZSPANNUNG"]?.verdict).toBe("clear");
+    });
+
+    it("a warm done after the server loaded is used on a miss, without asking the agent", async () => {
+      const server = make();
+      await make().check("CAS", "STATUS_CAS_DIAGNOSE");
+      calls = [];
+      expect((await server.check("CAS", "STATUS_CAS_DIAGNOSE")).verdict).toBe("would_latch");
+      expect(calls).toEqual([]);
+    });
+
+    it("the server's own verdict wins over the file's for the same job", async () => {
+      const server = make();
+      await server.check("CAS", "STATUS_CAS_DIAGNOSE");
+      const other = { verdict: "not_checked", detail: "written by another process", variant: "CAS", results: [] };
+      writeFileSync(cachePath, JSON.stringify({ stamp: "0.14.0 abc", entries: { "CAS:STATUS_CAS_DIAGNOSE": other, "CAS:X": other } }));
+      await server.check("NVE_65", "STATUS_BORDNETZSPANNUNG");
+      expect(entriesOf()["CAS:STATUS_CAS_DIAGNOSE"]?.verdict).toBe("would_latch");
+      expect(entriesOf()["CAS:X"]?.detail).toBe("written by another process");
+    });
+
+    it("a file written under another stamp is still ignored on a miss and dropped on save", async () => {
+      const server = make();
+      const other = { verdict: "clear", detail: "another stamp", variant: "CAS", results: [] };
+      writeFileSync(cachePath, JSON.stringify({ stamp: "0.13.0 old", entries: { "CAS:STATUS_CAS_DIAGNOSE": other, "CAS:X": other } }));
+      expect((await server.check("CAS", "STATUS_CAS_DIAGNOSE")).verdict).toBe("would_latch");
+      expect(calls).toEqual(["CAS:STATUS_CAS_DIAGNOSE"]);
+      const file = JSON.parse(readFileSync(cachePath, "utf8")) as { stamp: string; entries: Record<string, PreflightVerdict> };
+      expect(file.stamp).toBe("0.14.0 abc");
+      expect(Object.keys(file.entries)).toEqual(["CAS:STATUS_CAS_DIAGNOSE"]);
+    });
+  });
+
   it("does not save a not_checked that had no code", async () => {
     await make().check("D_0012", "FS_LESEN");
     expect(make().peek("D_0012", "FS_LESEN")).toBeUndefined();
