@@ -2,8 +2,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { meaningText, parseMeaning, resolveTables } from "../src/valueMeanings.ts";
-import { readResultComments } from "./prgResults.ts";
+import { meaningText, parseMeaning, resolveTables } from "../src/valueMeanings.js";
+import { readResultComments } from "./prgResults.js";
 
 const ECU = join(homedir(), "ediabas-ecu", "Ecu");
 
@@ -63,17 +63,22 @@ describe("resolveTables", () => {
 describe("real SGBD", () => {
   it.skipIf(!existsSync(ECU))("parses every result comment of CAS, KGM_60, N62_TUE", () => {
     let cas = 0;
+    let key1 = false;
     for (const base of ["CAS", "KGM_60", "N62_TUE"]) {
       const f = readdirSync(ECU).find((x) => x.toLowerCase() === `${base.toLowerCase()}.prg`);
       expect(f).toBeDefined();
-      for (const [job, results] of readResultComments(join(ECU, f!))) {
+      for (const [, results] of readResultComments(join(ECU, f!))) {
         for (const r of results) {
           const t = parseMeaning(r.comment).table;
           if (base === "CAS" && t) cas++;
-          if (base === "CAS" && job === "STATUS_SCHLUESSEL" && r.name === "KEY1") expect(t?.get(1)).toBe("gesperrt");
+          if (base === "CAS" && r.name === "KEY1") {
+            expect(t?.get(1)).toBe("gesperrt");
+            key1 = true;
+          }
         }
       }
     }
     expect(cas).toBeGreaterThan(0);
+    expect(key1).toBe(true);
   });
 });
