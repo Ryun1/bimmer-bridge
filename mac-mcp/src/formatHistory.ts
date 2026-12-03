@@ -297,6 +297,54 @@ export function rowKey(rec: Rec): string {
   return `${raw("rel")}|${id ?? raw("id")}|${raw("km")}`;
 }
 
+/** KGM block 3 holds 26 wake-up rows; when it is full, a new row pushes the oldest out. */
+export const BLOCK3_CAPACITY = 26;
+
+export const DATING_NOTE =
+  "rows cannot be dated: rel. time is the cluster's own counter, and no job here reads its current value (checked in KGM_60, KOMB60, CAS)";
+
+const relOf = (rec: Rec): number | undefined => {
+  const v = num(rec.f.get("rel")?.value);
+  return v !== undefined && !PLACEHOLDERS.has(v) ? v : undefined;
+};
+
+/** `<module> <km> km rel <s> s`; a placeholder or missing rel. time is left out. */
+function rowText(rec: Rec): string {
+  const km = num(rec.f.get("km")?.value);
+  const rel = relOf(rec);
+  return [moduleGroup(rec), km !== undefined ? `${km} km` : "", rel !== undefined ? `rel ${rel} s` : ""].filter(Boolean).join(" ");
+}
+
+/**
+ * Block 3 is a rolling buffer (rows past `capacity` push the oldest out). Compared with an earlier
+ * read: some rows gone and new ones present means it wrapped, and rows written and pushed out in
+ * between are lost too; no earlier row left at all means at least one full wrap. Rows are in slot
+ * order, slot 1 the newest (km falls with the slot number), so the gone rows are listed from the
+ * highest slot. Nothing is said when a side has no rows or no row is new.
+ */
+export function wrapLines(prev: Rec[], cur: Rec[], capacity: number): string[] {
+  if (!prev.length || !cur.length) return [];
+  const before = new Set(prev.map(rowKey));
+  const now = new Set(cur.map(rowKey));
+  const added = cur.filter((r) => !before.has(rowKey(r))).length;
+  if (!added) return [];
+  if (!cur.some((r) => before.has(rowKey(r)))) return ["every row is new: the buffer wrapped at least once; how many rows were lost is unknown"];
+  const gone = prev.filter((r) => !now.has(rowKey(r)));
+  // Rows that fit in the free slots did not push anything out.
+  if (!gone.length || prev.length + added <= capacity) return [];
+  const oldest = [...gone].reverse().map(rowText).join(", ");
+  return [`buffer wrapped since the earlier read: ${gone.length} of its rows are gone (oldest first: ${oldest}); rows written and pushed out in between are lost too`];
+}
+
+/** Hours of cluster time between the newest earlier row (highest rel. time) and `rec`, when later. */
+function hoursAfterNewest(prev: Rec[], rec: Rec): number | undefined {
+  const rel = relOf(rec);
+  const rels = prev.map(relOf).filter((v): v is number => v !== undefined);
+  if (rel === undefined || !rels.length) return undefined;
+  const d = rel - Math.max(...rels);
+  return d > 0 ? d / 3600 : undefined;
+}
+
 /** Block 3's senders of a record: shown ones, and the unused slots (id 0 and no name, or past SG_ANZAHL with id 0). */
 function senderSlots(rec: Rec): { shown: Fields[]; unused: Fields[] } {
   const count = num(rec.f.get("count")?.value);
@@ -371,11 +419,11 @@ const EMPTY_FIELDS: Record<1 | 3, string> = {
   1: "address, km and rel. time all 0",
   3: "CAN id, km and rel. time all 0",
 };
+const PLACEHOLDERS = new Set([0xff, 0xffff, 0xffffff, 0xffffffff]);
 const REL_TIME_NOTE = "Rel. time: the instrument cluster's seconds counter; the SGBD does not say what it counts from.";
 
 const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
 
-const PLACEHOLDERS = new Set([0xff, 0xffff, 0xffffff, 0xffffffff]);
 
 export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string {
   const block = JOBS[r.job.toUpperCase()] ?? 3;
@@ -386,7 +434,8 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   // The header already says OKAY, so a JOB_STATUS=OKAY field is shown there.
   for (const e of entries) if (e.key.toUpperCase() === "JOB_STATUS" && typeof e.value === "string" && e.value.toUpperCase() === "OKAY") e.used = true;
 
-  const before = ctx.previous ? new Set(parseBlock({ ...r, systemResults: null, sets: ctx.previous.sets }).records.map(rowKey)) : undefined;
+  const prevRecs = ctx.previous ? parseBlock({ ...r, systemResults: null, sets: ctx.previous.sets }).records : undefined;
+  const before = prevRecs ? new Set(prevRecs.map(rowKey)) : undefined;
   const offsets = ctx.offsets ?? {};
   const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.ecu)?.name;
   const km = (v: number): string => mileageText(v, offsetEcu, offsets);
@@ -448,7 +497,9 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
         }
         if (rel === latest.rel) latest.rows.push(`row ${no} ${group}, ${kmText}`);
       }
-      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmText, relCell(rec)]));
+      const hours = isNew && prevRecs ? hoursAfterNewest(prevRecs, rec) : undefined;
+      const relText = hours !== undefined ? `${relCell(rec)} (+${hours.toFixed(1)} h of cluster time after the newest earlier row)` : relCell(rec);
+      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmText, relText]));
     }
   }
 
@@ -467,6 +518,10 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   if (ctx.previous) {
     const at = storedTime(ctx.previous.at);
     out.push(newRows ? `* not in the read of ${at}` : `No row new since the read of ${at}.`);
+    if (block === 3 && prevRecs && newRows) {
+      const cur = recs.filter((x) => emptyReason(x, 3) === undefined);
+      out.push(...wrapLines(prevRecs, cur, BLOCK3_CAPACITY), DATING_NOTE);
+    }
   }
   else if (ctx.notCompared) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
 

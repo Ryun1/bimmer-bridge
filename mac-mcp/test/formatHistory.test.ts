@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/agentClient.js";
 import { formatJobResult } from "../src/formatEdiabas.js";
-import { addressNames, formatHistoryResult, isHistoryResult } from "../src/formatHistory.js";
+import { addressNames, BLOCK3_CAPACITY, formatHistoryResult, isHistoryResult, parseBlock, wrapLines } from "../src/formatHistory.js";
+import { allNew, BLOCK3_JOB, block3Sets, earlierRead } from "./kgmBlock3Fixture.js";
 
 /**
  * Fixtures built from the result names decoded offline from KGM_60.prg (docs/history/specs/
@@ -384,5 +385,62 @@ describe("history km with an odometer offset", () => {
     const t = formatHistoryResult(block1([0x27]), { offsets: { KGM_60: { km: 100 } } });
     expect(t).toContain("dash 99,420 mi (160,001 km); module 99,482 mi (offset 100 km from config.local.json)");
     expect(formatHistoryResult(block1([0x27]))).not.toContain("dash ");
+  });
+});
+
+describe("block 3 wrap warning (2026-12-02 read)", () => {
+  const sets = block3Sets();
+  const rows = (s: Record<string, unknown>[]) => parseBlock(result(BLOCK3_JOB, s)).records;
+  const cur = rows(sets);
+
+  it("the fixture is a full buffer", () => expect(cur).toHaveLength(BLOCK3_CAPACITY));
+
+  it("3 oldest gone and 3 new: says 3 rows are gone, oldest first", () => {
+    const lines = wrapLines(rows(earlierRead(sets, 3)), cur, BLOCK3_CAPACITY);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^buffer wrapped since the earlier read: 3 of its rows are gone \(oldest first: PGS 196896 km rel 443649 s, /);
+    expect(lines[0]).toContain("; rows written and pushed out in between are lost too");
+  });
+
+  it("every row new", () => {
+    expect(wrapLines(rows(allNew(sets)), cur, BLOCK3_CAPACITY)).toEqual([
+      "every row is new: the buffer wrapped at least once; how many rows were lost is unknown",
+    ]);
+  });
+
+  it("no change, or a side missing: no wrap line", () => {
+    expect(wrapLines(cur, cur, BLOCK3_CAPACITY)).toEqual([]);
+    expect(wrapLines([], cur, BLOCK3_CAPACITY)).toEqual([]);
+    expect(wrapLines(cur, [], BLOCK3_CAPACITY)).toEqual([]);
+  });
+
+  it("rows added into free slots are not a wrap", () => {
+    const short = cur.slice(3);
+    expect(wrapLines(short, cur, BLOCK3_CAPACITY)).toEqual([]);
+  });
+
+  it("the view: wrap line, dating note and hours after the newest earlier row", () => {
+    const at = new Date(2026, 11, 1, 9, 0, 0).toISOString();
+    const t = formatHistoryResult(result(BLOCK3_JOB, sets), { previous: { at, sets: earlierRead(sets, 3) } });
+    expect(t).toContain("buffer wrapped since the earlier read: 3 of its rows are gone");
+    expect(t).toContain("rows cannot be dated: rel. time is the cluster's own counter, and no job here reads its current value (checked in KGM_60, KOMB60, CAS)");
+    // Newest earlier row has rel 860076 (the made-up lost PGS row); the new rows are all lower: no hours claim.
+    expect(t).not.toContain("h of cluster time");
+  });
+
+  it("a new row with a later rel. time gets the hours since the newest earlier row", () => {
+    const earlier = earlierRead(sets, 3);
+    const at = new Date(2026, 11, 1, 9, 0, 0).toISOString();
+    // Lower every earlier rel. time so the new rows (slots 1-3) are later: newest earlier = 199714 - 3600*2.
+    const lowered = [Object.fromEntries(Object.entries(earlier[0]!).map(([k, v]) => [k, /RELATIVZEIT_BEGINN_WERT/.test(k) && Number(v) > 199714 ? 1000 : v]))];
+    const t = formatHistoryResult(result(BLOCK3_JOB, sets), { previous: { at, sets: lowered } });
+    expect(t).toMatch(/\(\+\d+\.\d h of cluster time after the newest earlier row\)/);
+  });
+
+  it("no wrap or dating line when nothing is new", () => {
+    const at = new Date(2026, 11, 1, 9, 0, 0).toISOString();
+    const t = formatHistoryResult(result(BLOCK3_JOB, sets), { previous: { at, sets } });
+    expect(t).not.toContain("wrapped");
+    expect(t).not.toContain("cannot be dated");
   });
 });

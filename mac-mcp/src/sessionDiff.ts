@@ -2,7 +2,7 @@ import { completedCycleValues, cycleShiftText } from "./formatBattery.js";
 import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { faultCode, faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
 import { faultStatus } from "./faultStatus.js";
-import { addressNames, causerAddress, moduleGroup, parseBlock, rowKey } from "./formatHistory.js";
+import { addressNames, BLOCK3_CAPACITY, causerAddress, DATING_NOTE, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 
@@ -215,6 +215,10 @@ function wakeUpSection(cur: SessionSnapshot, prev: SessionSnapshot): string {
     const byModule = new Map<string, number>();
     for (const r of fresh) byModule.set(moduleGroup(r), (byModule.get(moduleGroup(r)) ?? 0) + 1);
     out.push(`  Block 3 (${KGM}, ${times(p3.prev, p3.cur)}): ${fresh.length ? `${plural(fresh.length, "new row")}: ${counted(byModule)}` : "no new row"}`);
+    if (fresh.length) {
+      out.push(...wrapLines(parseBlock(asJob(p3.prev)).records, parseBlock(asJob(p3.cur)).records, BLOCK3_CAPACITY).map((l) => `    ${l}`));
+      out.push(`    ${DATING_NOTE}`);
+    }
   }
   const p1 = pairOf(findRead(prev, KGM, BLOCK_1), findRead(cur, KGM, BLOCK_1), `${KGM} ${BLOCK_1}`);
   if (typeof p1 === "string") out.push(p1);
