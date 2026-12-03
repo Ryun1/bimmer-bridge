@@ -228,10 +228,8 @@ describe("list vs detail note in ediabas_changes (N14)", () => {
     const prev = snap(PREV, [read("KGM_60", "IS_LESEN", fx.list.sets, at(PREV, 1))]);
     const cur = snap(CUR, [read("KGM_60", "IS_LESEN", fx.list.sets, at(CUR, 1)), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, at(CUR, 2), "37965")]);
     expect(diffSessions(cur, prev, {})).toMatch(new RegExp(`    still: 0x944D .*${NOTE.replace(/[()]/g, "\\$&")}`));
-    const none = snap(PREV, []);
     const prev2 = snap(PREV, [read("KGM_60", "IS_LESEN", [{ F_ORT_NR: 1, F_ORT_TEXT: "x" }], at(PREV, 1))]);
     expect(diffSessions(cur, prev2, {})).toContain(`    new: 0x944D`);
     expect(diffSessions(cur, prev2, {})).toContain(NOTE);
-    void none;
   });
 });

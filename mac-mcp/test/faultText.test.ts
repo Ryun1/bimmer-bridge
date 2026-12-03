@@ -171,6 +171,13 @@ describe("lookupFaultTexts", () => {
       expect(text).toContain("  944D  (no text in KGM_60.prg; it is the only KGM SGBD in the Ecu folder)");
     });
 
+    it("a truncated Ecu listing proves nothing: no claim that it is the only file", async () => {
+      const s = stub((q) => table(q.ecu, []), () => ({ ...ecuList(["KGM_60.prg"])(), truncated: true }));
+      const text = await lookupFaultTexts(s.deps, [{ ecu: "KGM_60", codes: ["944D"], info: true }]);
+      expect(text).toContain("  944D  (no text in KGM_60.prg)");
+      expect(text).not.toContain("only");
+    });
+
     it("a miss everywhere with other KGM files lists the files tried", async () => {
       const s = stub((q) => table(q.ecu, []), ecuList(["KGM_60.prg", "KGM_61.prg"]));
       const text = await lookupFaultTexts(s.deps, [{ ecu: "KGM_60", codes: ["944D"], info: true }]);

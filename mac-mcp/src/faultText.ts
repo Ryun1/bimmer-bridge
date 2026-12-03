@@ -95,7 +95,7 @@ const SIBLINGS_MAX = 5;
  * then the sibling .prg files (same name up to the first `_`). `siblings`: those tried, or null when
  * the Ecu folder could not be listed (nothing can then be said about other files).
  */
-async function fallbacks(deps: FaultTextDeps, ecu: string, file: string, table: Table, missing: number[], found: Map<number, string>): Promise<{ tried: string[] | null; onlyFile: boolean }> {
+async function fallbacks(deps: FaultTextDeps, ecu: string, file: string, table: Table, missing: number[], found: Map<number, string>): Promise<{ tried: string[] | null; onlyFile: boolean; base: string }> {
   const put = (r: Map<number, string>, label: string): void => {
     for (const c of missing) {
       const t = r.get(c);
@@ -110,13 +110,16 @@ async function fallbacks(deps: FaultTextDeps, ecu: string, file: string, table: 
   const stem = file.replace(/\.prg$/i, "");
   const base = stem.split("_")[0]!;
   let names: string[];
+  let truncated = false;
   try {
-    const list = (await deps.client.listEcus(base)).files.filter((f) => f.type.toLowerCase() === "prg").map((f) => f.name.replace(/\.prg$/i, ""));
+    const listing = await deps.client.listEcus(base);
+    truncated = listing.truncated;
+    const list = listing.files.filter((f) => f.type.toLowerCase() === "prg").map((f) => f.name.replace(/\.prg$/i, ""));
     const own = list.some((n) => n.toUpperCase() === stem.toUpperCase());
     names = list.filter((n) => n.toUpperCase().startsWith(base.toUpperCase()) && n.toUpperCase() !== stem.toUpperCase());
-    if (!own && names.length === 0) return { tried: null, onlyFile: false };
+    if ((!own || truncated) && names.length === 0) return { tried: null, onlyFile: false, base };
   } catch {
-    return { tried: null, onlyFile: false };
+    return { tried: null, onlyFile: false, base };
   }
   const tried: string[] = [];
   for (const n of names.slice(0, SIBLINGS_MAX)) {
@@ -132,7 +135,7 @@ async function fallbacks(deps: FaultTextDeps, ecu: string, file: string, table: 
       // This sibling has no such table: it was tried.
     }
   }
-  return { tried, onlyFile: names.length === 0 };
+  return { tried, onlyFile: names.length === 0 && !truncated, base };
 }
 
 /** One module's section: header and a line per code, or the error in place of the lines. */
@@ -149,14 +152,14 @@ async function section(deps: FaultTextDeps, ecu: string, codes: number[], bad: s
   }
   const { file, found, failed } = r;
   const missing = codes.filter((c) => !found.has(c) && !failed.has(c));
-  const fb = missing.length ? await fallbacks(deps, ecu, file, table, missing, found) : { tried: null, onlyFile: false };
+  const fb = missing.length ? await fallbacks(deps, ecu, file, table, missing, found) : { tried: null, onlyFile: false, base: "" };
   const lines = [head(file)];
   for (const c of codes) {
     const text = found.get(c);
     if (text !== undefined) lines.push(`  ${hex4(c)}  ${text}`);
     else if (failed.has(c)) lines.push(`  ${hex4(c)}  ${errorLine(failed.get(c)).trim()}`);
     else if (fb.tried === null) lines.push(`  ${hex4(c)}  (no text in ${file})`);
-    else if (fb.onlyFile) lines.push(`  ${hex4(c)}  (no text in ${file}; it is the only ${file.split("_")[0]!.replace(/\.prg$/i, "")} SGBD in the Ecu folder)`);
+    else if (fb.onlyFile) lines.push(`  ${hex4(c)}  (no text in ${file}; it is the only ${fb.base} SGBD in the Ecu folder)`);
     else lines.push(`  ${hex4(c)}  (no text in ${[file, ...fb.tried].join(", ")})`);
   }
   return { lines: [...lines, ...badLines] };

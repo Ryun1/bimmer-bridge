@@ -737,4 +737,11 @@ describe("listDetailNote (N14)", () => {
     expect(lines[1]).toContain("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
     expect(formatFaultTable(result, "Info memory", undefined, "KGM_60", formatKm).join("\n")).not.toContain("the detail read says");
   });
+
+  it("formatFaultReport (read view) wires the detail set into the note", () => {
+    const faults = { ok: true, result: { ecu: "KGM_60", job: "IS_LESEN", variant: "KGM_60", jobStatus: "OKAY", sets: [list] } } as never;
+    const detailItem = { ok: true, result: { ecu: "KGM_60", job: "IS_LESEN_DETAIL", variant: "KGM_60", jobStatus: "OKAY", sets: [detail] } } as never;
+    const text = formatFaultReport([{ ecu: "KGM_60", faults, infoDetails: [{ code: 37965, outcome: detailItem }], info: faults }], true);
+    expect(text).toContain("the module sent status 00 in the list and 21 in the detail");
+  });
 });
