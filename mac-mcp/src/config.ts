@@ -25,6 +25,7 @@ const LOCAL_KEYS = [
   "preflightExceptions",
   "trend",
   "moduleLabels",
+  "optionChecks",
 ] as const;
 
 /** One extra voltage reading for ediabas_vehicle_status (config.local.json `voltageSources`). */
@@ -49,6 +50,15 @@ export const TREND_CODES_MAX = 8;
 export const TREND_LABEL_MAX = 20;
 /** At most this many module labels (config.local.json `moduleLabels`). */
 export const MODULE_LABELS_MAX = 80;
+/** At most this many option checks (config.local.json `optionChecks`). */
+export const OPTION_CHECKS_MAX = 20;
+
+/** An option code the owner wants checked against the vehicle order (fa.trc); the label is the owner's. */
+export interface OptionCheck {
+  /** Upper-cased, 3 characters. */
+  code: string;
+  label: string;
+}
 
 /** What the pre-flight telegram check does with a job it finds would latch the agent's gate. */
 export type PreflightMode = "enforce" | "warn";
@@ -141,6 +151,8 @@ export interface Config {
   trendCodes: TrendCode[];
   /** Hand-kept labels (e.g. the part number on the sticker) by upper-cased ECU; ediabas_census prints them beside the ident, never compares them (config.local.json only). */
   moduleLabels: Record<string, string>;
+  /** Options ediabas_module_check answers from fa.trc, as the owner named them (config.local.json only). */
+  optionChecks: OptionCheck[];
 }
 
 export const DEFAULTS = {
@@ -183,6 +195,7 @@ interface LocalConfig {
   preflightExceptions?: PreflightException[];
   trendCodes?: TrendCode[];
   moduleLabels?: Record<string, string>;
+  optionChecks?: OptionCheck[];
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -342,6 +355,24 @@ function readModuleLabels(path: string, value: unknown, warnings: string[]): Rec
     if (/^[^:\s]+$/.test(k) && label !== undefined) out[k] = label;
     else warnings.push(`${path}: moduleLabels["${key}"] must be an ECU name with text of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
   }
+  return out;
+}
+
+function readOptionChecks(path: string, value: unknown, warnings: string[]): OptionCheck[] {
+  if (!Array.isArray(value) || value.length > OPTION_CHECKS_MAX) {
+    warnings.push(`${path}: optionChecks must be an array of at most ${OPTION_CHECKS_MAX} {"code", "label"} entries; it is ignored.`);
+    return [];
+  }
+  const out: OptionCheck[] = [];
+  value.forEach((entry: unknown, i) => {
+    const code = isPlainObject(entry) && typeof entry.code === "string" ? entry.code.trim().toUpperCase() : "";
+    const label = isPlainObject(entry) ? shortText(entry.label) : undefined;
+    if (isPlainObject(entry) && Object.keys(entry).every((k) => k === "code" || k === "label") && /^[0-9A-Z]{3}$/.test(code) && label !== undefined) {
+      out.push({ code, label });
+    } else {
+      warnings.push(`${path}: optionChecks[${i}] must be an object with only a "code" of 3 letters or digits and a "label" of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+    }
+  });
   return out;
 }
 
@@ -506,6 +537,10 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       out.pinNotes = readPinNotes(path, value, warnings);
       continue;
     }
+    if (key === "optionChecks") {
+      out.optionChecks = readOptionChecks(path, value, warnings);
+      continue;
+    }
     if (key === "moduleLabels") {
       out.moduleLabels = readModuleLabels(path, value, warnings);
       continue;
@@ -618,6 +653,7 @@ export function loadConfig(
       preflightExceptions: local.preflightExceptions ?? [],
       trendCodes: local.trendCodes ?? [],
       moduleLabels: local.moduleLabels ?? {},
+      optionChecks: local.optionChecks ?? [],
     },
     warnings,
   };

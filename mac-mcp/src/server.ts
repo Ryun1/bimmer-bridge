@@ -143,6 +143,8 @@ export interface ServerParts {
   trendCodes?: TrendCode[] | undefined;
   /** Hand-kept labels by upper-case ECU (config.local.json moduleLabels), printed beside the census idents; default none. */
   moduleLabels?: Record<string, string> | undefined;
+  /** Options ediabas_module_check answers from fa.trc (config.local.json optionChecks); default none. */
+  optionChecks?: { code: string; label: string }[] | undefined;
   /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history and trend seeds live here; default none. */
   dataDir?: string | undefined;
   /** The pre-flight telegram check's mode and exceptions (config.local.json preflight, preflightExceptions); default enforce, none. */
@@ -1233,7 +1235,7 @@ export function buildServer(parts: ServerParts): McpServer {
             throw invalidArguments("This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is no session to check.");
           }
           const fa = await readVehicleOrder(client);
-          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent })}`;
+          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks })}`;
         },
         { job: "(module check)" },
       ),
@@ -1285,5 +1287,5 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   });
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
-  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, expectedModules: config.expectedModules, dataDir: config.dataDir, trendCodes: config.trendCodes, moduleLabels: config.moduleLabels, preflight: { mode: config.preflight, exceptions: config.preflightExceptions }, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
+  return buildServer({ client, policy, audit, redact: (t) => tokens.redact(t), log, now: deps.now, voltageSources: config.voltageSources, pinNotes: config.pinNotes, expectedSilent: config.expectedSilent, odometerOffsets: config.odometerOffsets, battery: config.battery, expectedModules: config.expectedModules, dataDir: config.dataDir, trendCodes: config.trendCodes, moduleLabels: config.moduleLabels, optionChecks: config.optionChecks, preflight: { mode: config.preflight, exceptions: config.preflightExceptions }, telegramsSha256, keepAwake: deps.keepAwake, history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log), snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log), capturesDir: config.capturesDir });
 }

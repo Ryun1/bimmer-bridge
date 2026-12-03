@@ -30,6 +30,7 @@ describe("loadConfig", () => {
       preflightExceptions: [],
       trendCodes: [],
       moduleLabels: {},
+      optionChecks: [],
     });
     expect(warnings).toEqual([]);
   });
@@ -167,7 +168,7 @@ describe("config.local.json", () => {
     expect(config.vmMac).toBeUndefined();
     expect(config.agentPort).toBe(8765);
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels, optionChecks).`,
       `${path}: vmMac must be a non-empty string; it is ignored.`,
       `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
     ]);
@@ -235,6 +236,17 @@ describe("new config.local.json keys", () => {
     expect(warnings).toHaveLength(2);
     write({ moduleLabels: ["x"] });
     expect(loadConfig({}, "/h", path).config.moduleLabels).toEqual({});
+  });
+
+  it("loads optionChecks with upper-cased 3-character codes; a bad entry is ignored with a warning", () => {
+    write({ optionChecks: [{ code: "322", label: "Comfort Access" }, { code: "8sa", label: "x" }, { code: "12", label: "short" }, { code: "1234", label: "long" }, { code: "322", label: "" }, "x"] });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.optionChecks).toEqual([{ code: "322", label: "Comfort Access" }, { code: "8SA", label: "x" }]);
+    expect(warnings).toHaveLength(4);
+    write({ optionChecks: "x" });
+    const r = loadConfig({}, "/h", path);
+    expect(r.config.optionChecks).toEqual([]);
+    expect(r.warnings).toHaveLength(1);
   });
 
   it("dataDir follows EDIABAS_DATA_DIR and is undefined for an EDIABAS_AGENT_URL server", () => {
