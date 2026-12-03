@@ -2,16 +2,15 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { JobResult } from "./agentClient.js";
-import { createCarLoop, type LoopWords, type Stop } from "./carLoop.js";
-import { BridgeError, cleanText, errorText } from "./errors.js";
-import { cleanName, jobStatusText } from "./formatCommon.js";
-import { isNoAnswer, modulesLeft, SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, VOLTAGE_EVERY, type SweepCallResult, type SweepDeps } from "./sweep.js";
-import type { Outcome, SweepState } from "./sweepState.js";
+import { runModules, type LoopWords } from "./carLoop.js";
+import { cleanText } from "./errors.js";
+import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, type SweepCallResult, type SweepDeps } from "./sweep.js";
+import type { SweepState } from "./sweepState.js";
 
 /**
  * The module census (spec 3.1, N12): asks each module on the expected list (fa.trc +
  * expectedModules, the sweep's list) for IDENT, nothing else, one module at a time. It runs on
- * the sweep's car loop (carLoop.ts): the voltage gate before the first send, the pre-flight before
+ * the module loop it shares with the sweep (carLoop.ts `runModules`): the voltage gate before the first send, the pre-flight before
  * every send, the budget and car-session limits; state in census.json, as the sweep's. A module
  * that does not answer is "no answer": that is all the bus says, not that it is missing.
  */
@@ -49,129 +48,27 @@ export function identFields(r: JobResult): Record<string, string> {
 }
 
 /**
- * Runs the census in `state` (already chosen by `decide`) until it is done or a stop rule fires;
- * mutates and returns it, saving after every module and on the stop. Throws (nothing sent) when
- * budgetSeconds is not 10–30, no car session is running or the stop voltage is not set, and
- * (nothing else sent) when the first voltage read is refused, fails or has no reading.
+ * Runs the census in `state` (already chosen by `decide`) on the module loop it shares with the
+ * sweep (carLoop.ts `runModules`): IDENT per module, nothing else. Throws as runModules does
+ * (nothing sent).
  */
 export async function censusCall(deps: CensusDeps, state: SweepState, o: CensusOptions): Promise<SweepCallResult> {
-  const started = o.startedAt ?? deps.now();
-  if (!Number.isFinite(o.budgetSeconds) || o.budgetSeconds < 10 || o.budgetSeconds > 30) {
-    throw new BridgeError("invalid_arguments", "budgetSeconds must be a number from 10 to 30. Nothing was sent.");
-  }
-  if (!Number.isFinite(deps.stopBelowVolts)) {
-    throw new BridgeError("config_error", "battery.sweepStopBelowVolts is not set in config.local.json: the census needs it to stop on a low battery. Nothing was sent.");
-  }
-  if (deps.sessionStartedAt() === null) {
-    throw new BridgeError(
-      "invalid_arguments",
-      "The census starts only during a car session (a read from the car in the last 5 min). Switch the ignition on and run ediabas_vehicle_status first, then call ediabas_census. Nothing was sent.",
-    );
-  }
-
-  const loop = createCarLoop(deps, { words: CENSUS_WORDS, budgetSeconds: o.budgetSeconds, startedAt: started, jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS, sessionLimitMs: SWEEP_SESSION_LIMIT_MS });
-  const { lines, reads, send } = loop;
-  let sinceVoltage = 0;
-  let stop: Stop | null = null;
-  const iso = () => new Date(deps.now()).toISOString();
-
-  const onFinal = (reason: string) => {
-    state.stopped = { at: iso(), reason, final: true };
-    deps.store.save(state);
-  };
-  const gate = async (first: boolean): Promise<Stop | null> => {
-    const s = await loop.gate(first, onFinal);
-    if (s === null) sinceVoltage = 0;
-    return s;
-  };
-  const mark = (ecu: string, outcome: Outcome, extra: { code?: string; variant?: string | null; fields?: Record<string, string> } = {}) => {
-    state.done[up(ecu)] = { at: iso(), outcome, ...extra };
-    deps.store.save(state);
-  };
-
-  const plan = modulesLeft(state).map((m) => {
-    const skip = deps.expectedSilent.find((s) => up(s.ecu) === up(m.ecu));
-    if (skip) return { m, skip: skip.reason };
-    return { m, refused: deps.allowed({ ecu: m.ecu, job: "IDENT" }) };
+  return runModules(deps, state, {
+    words: CENSUS_WORDS,
+    job: "IDENT",
+    budgetSeconds: o.budgetSeconds,
+    ...(o.startedAt === undefined ? {} : { startedAt: o.startedAt }),
+    jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS,
+    sessionLimitMs: SWEEP_SESSION_LIMIT_MS,
+    noAnswerText: NO_ANSWER,
+    progress: (done, total) => `Census: ${done} of ${total} (${total - done} left).`,
+    finishedLine: "Census finished: every module on the list is done.",
+    onRead: async (_ecu, r) => {
+      const fields = identFields(r);
+      const nr = fields.ID_BMW_NR;
+      return { text: `answered${nr !== undefined ? `, ID_BMW_NR ${nr}` : ""}`, mark: { fields } };
+    },
   });
-
-  // Nothing is sent before the voltage gate has passed.
-  if (plan.some((p) => p.skip === undefined && p.refused === null)) {
-    stop = await gate(true);
-    const start = stop === null ? deps.sessionStart() : null;
-    if (start !== null && !state.sessions.includes(start)) state.sessions.push(start);
-  }
-
-  for (const p of plan) {
-    if (stop) break;
-    const ecu = p.m.ecu;
-    const name = cleanName(ecu);
-    if (p.skip !== undefined) {
-      lines.push(`${name}: skipped: ${cleanText(p.skip, 200)} (expectedSilent in config.local.json)`);
-      mark(ecu, "skipped");
-      continue;
-    }
-    if (p.refused) {
-      lines.push(`${name}: ${errorText("job_not_allowed", "IDENT is not allowed by the job policy")} (rule ${cleanName(p.refused)})`);
-      mark(ecu, "error", { code: "job_not_allowed" });
-      continue;
-    }
-    if (sinceVoltage >= VOLTAGE_EVERY) {
-      stop = await gate(false);
-      if (stop) break;
-    }
-
-    const req = { ecu, job: "IDENT" };
-    const out = await send(req);
-    if ("latched" in out) {
-      lines.push(`${name}: ${errorText("job_would_latch", out.latched)}`);
-      mark(ecu, "error", { code: "job_would_latch" });
-      continue;
-    }
-    if ("stop" in out) {
-      stop = out.stop;
-      break;
-    }
-    sinceVoltage++;
-    if ("error" in out) {
-      const e = out.error;
-      if (isNoAnswer(e)) {
-        lines.push(`${name}: ${NO_ANSWER}`);
-        mark(ecu, "silent", { code: e.code });
-        continue;
-      }
-      const forced = loop.errorStop(e, req);
-      if (forced && !forced.final) {
-        // Nothing reached the car: the module stays to do.
-        stop = forced;
-        break;
-      }
-      lines.push(`${name}: ${errorText(e.code, cleanText(e.message, 300))}`);
-      mark(ecu, "error", { code: e.code });
-      stop = forced;
-      continue;
-    }
-    const r = out.result;
-    const variant = r.variant ?? null;
-    if (r.jobStatus !== "OKAY") {
-      lines.push(`${name}: IDENT ended with ${jobStatusText(r.jobStatus)}`);
-      mark(ecu, "error", { code: "job_status", variant });
-      continue;
-    }
-    const fields = identFields(r);
-    const nr = fields.ID_BMW_NR;
-    lines.push(`${name}: answered${nr !== undefined ? `, ID_BMW_NR ${nr}` : ""}`);
-    mark(ecu, "read", { variant, fields });
-  }
-
-  const total = state.list.length;
-  const done = state.list.filter((m) => state.done[up(m.ecu)] !== undefined).length;
-  const finished = stop === null;
-  state.stopped = finished ? { at: iso(), reason: "done", final: true } : { at: iso(), reason: stop!.reason, final: stop!.final };
-  deps.store.save(state);
-  lines.push(`Census: ${done} of ${total} (${total - done} left).`);
-  lines.push(finished ? "Census finished: every module on the list is done." : `Stopped: ${stop!.reason} — ${stop!.advice}`);
-  return { state, lines, stop: finished ? null : { reason: stop!.reason, final: stop!.final }, finished, reads };
 }
 
 /** The finished census of `state`: every module on its list, in list order. */

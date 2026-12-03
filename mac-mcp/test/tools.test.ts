@@ -2565,6 +2565,35 @@ describe("ediabas_census", () => {
     expect(third.isError).toBeFalsy();
   });
 
+  it("refuses a census call while a sweep is running, naming the sweep; nothing sent", async () => {
+    car();
+    let entered!: () => void;
+    const reached = new Promise<void>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    // The sweep's CAS FS_LESEN waits until released: the sweep call is still running.
+    const slow: typeof fetch = async (input, init) => {
+      if (typeof init?.body === "string" && init.body.includes('"FS_LESEN"') && init.body.includes('"CAS"')) {
+        entered();
+        await held;
+      }
+      return fetch(input, init);
+    };
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, fetch: slow });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const sweep = call("ediabas_sweep");
+    await reached;
+    const posted = jobPosts().length;
+    const census = await call("ediabas_census");
+    expect(census.isError).toBe(true);
+    expect(census.text).toMatch(/^\[invalid_arguments\] a sweep call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(jobPosts()).toHaveLength(posted);
+    expect(jobPosts().some((p) => p.job === "IDENT" && p.ecu !== "NVE_65")).toBe(false);
+    release();
+    expect((await sweep).text).toContain("Swept 3 of 3 (0 left).");
+    expect((await call("ediabas_census")).text).toContain("Census: 3 of 3 (0 left).");
+  });
+
   it("after a final stop, a plain call is refused (nothing sent) until restart: true", async () => {
     agent.setHandler(
       stubHandler({
