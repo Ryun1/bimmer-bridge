@@ -4,7 +4,7 @@ A read-only bridge that lets Claude read diagnostics from a BMW through EDIABAS.
 reached through a Windows VM in UTM on a Mac, where BMW Standard Tools (INPA, Tool32, NCS
 Expert, WinKFP) and EDIABAS talk to the car over a K+DCAN cable. A small agent in the VM
 (`vm-agent/`, C#) runs allowlisted read-only EDIABAS jobs; a local MCP server on the Mac
-(`mac-mcp/`, TypeScript) offers eleven tools to Claude Code and the Claude desktop app; skills in
+(`mac-mcp/`, TypeScript) offers twenty-one tools to Claude Code and the Claude desktop app; skills in
 `skills/` teach Claude how to run a diagnostic session.
 
 > [!WARNING]
@@ -78,9 +78,51 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.13.0, job policy version 6, telegram rule version 2, nineteen MCP tools. The first session
+Version 0.14.0, job policy version 7, telegram rule version 2, twenty-one MCP tools. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
+
+### What changed in 0.14.0
+
+Safety for the CAS reads, a pre-flight telegram check, and better reading of stored sessions.
+**Update the Mac server and the agent:** `dev/update-mac.sh` on the Mac, then quit Claude
+Desktop and reopen; the Update line in the VM ([install.md "Updating"](docs/install.md#updating)).
+The agent's code is unchanged, but it embeds the job policy, which is now version 7: without
+the Update line `vm_health` warns that the policy versions differ and every `ediabas_*` call is
+refused (`policy_mismatch`). The telegram rule and the gate are unchanged. After the update, warm
+the pre-flight cache at the desk ([at-the-car.md](docs/at-the-car.md#before-going-to-the-car)).
+
+- **Policy version 7:** the CAS jobs whose code sends `$31` or `$30` (they would latch the gate:
+  `STATUS_WAKEUP_HISTORY`, `STATUS_KL15_ABSCHALTUNG`, `STATUS_CC_DATEN_ARG`,
+  `STATUS_FNDCOM_FUNKTION`, `STATUS_CAS_DIAGNOSE`), the CAS jobs that return key material
+  (`STATUS_EWS4_SK`, `STATUS_ISN`, `STATUS_SCHLUESSEL_DATEN`, `STATUS_MECHANISCHER_SCHLUESSELCODE`,
+  `STATUS_TRANSPONDER_PAGE`, `STATUS_XTRSP_TEST_DATA`) and `NVE_65` `STATUS_PAIRING` are refused by
+  name. A refusal by `deny.ecuJob` says why (Mac-only `policy/deny-reasons.json`). The audit:
+  [safety.md](docs/safety.md#policy-version-7-the-cas-jobs-refused-and-why-0140).
+- **Pre-flight telegram check (Mac):** before any job is sent, the Mac reads its code from the
+  SGBD file and judges each request with a TypeScript port of the telegram rule; a job the gate
+  would refuse is not sent (`job_would_latch`). Cached in `<data dir>/preflight-cache.json`;
+  `dev/preflight-check.ts warm` fills it at the desk and `regression` checks it against every job
+  that has run. `preflight` / `preflightExceptions` in `config.local.json` are for a confirmed
+  false alarm ([safety.md](docs/safety.md#the-pre-flight-telegram-check-mac-0140)).
+- **New tools:** `ediabas_trend` (one row per stored read: dash miles, `Q SOC (Ah)`, SOC fit,
+  sleep cycles, IBS volts, new KGM wake-up rows, watched codes; hand-kept rows from
+  `trend-seed.json`; nothing sent) and `ediabas_census` (`IDENT` of every expected module on the
+  sweep's loop, stored and compared with the previous census; a sweep and a census never run at
+  once).
+- **Value meanings:** a numeric result prints the SGBD's own meaning beside it
+  (`KEY3=0 (= freigeschaltet; SGBD)`, or `(not in the SGBD's list)`), and ten or more numbered
+  results of one shape print as one table.
+- **Stored sessions:** KGM block 3 says when the buffer wrapped and that rows cannot be dated;
+  all-ones mileages print `no stamp`, and a stamp above the dash is labelled not on the dash
+  scale (`odometerOffsets` `km: 0` declares a dash-scale module); `ediabas_fault_text` tries the
+  other text table and sibling SGBDs before "no text"; a code whose list and detail disagree says
+  so.
+- **Vehicle order:** `optionChecks` in `config.local.json` makes `ediabas_module_check` say
+  whether each option is in `fa.trc`'s order ("not in the vehicle order" means not ordered, not
+  "not fitted").
+- **Config:** `preflight`, `preflightExceptions`, `trend`, `moduleLabels`, `optionChecks`
+  ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0140)).
 
 ### What changed in 0.13.0
 
@@ -97,7 +139,7 @@ warns that the versions differ. The policy and the telegram rule are unchanged.
   session) and `ediabas_module_check` (the modules the car should have, from `expectedModules`
   and `fa.trc`, against the ones that answered). The last two send nothing to the car.
 - **Config:** `expectedModules` and `battery.sweepStopBelowVolts` in `config.local.json`
-  ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-0130)).
+  ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0140)).
 - **Fault state from the module's own fields:** each fault says present now or stored (or still
   debouncing), whether its test conditions were met, and the warning lamp, read from the module's
   `F_VORHANDEN`/`F_READY`/`F_WARNUNG` texts (the numbers differ between modules, so they are not
@@ -127,35 +169,7 @@ Mac, then quit Claude Desktop and reopen; the Update line in the VM
   a WARNING on reads below `battery.warnBelowVolts`.
 - **`vm_health`:** version warnings name the older side; pin notes; a notice of approvals added
   or removed. `update.ps1` lists the pins it kept.
-
-### What changed in 0.11.0
-
-Follow-ups from the drain-test read of 2026-11-30 (the day-1 read on the E61). **Deploy the Mac
-server and the agent together** (policy version 6 changes both the version and the file's hash):
-the Update line, then restart Claude ([install.md "Updating"](docs/install.md#updating)). If
-0.10.0's gate DLL has not been installed at the desk yet, that comes first: 0.11.0 needs it, as
-0.10.0 did. The telegram rule and the gate are unchanged.
-
-- **Wake-up view for `KGM_60` history blocks 1 to 3.** One table per block (block 3: a row per
-  record with the module names, diag id, CAN id, km on the dash scale and the cluster's relative
-  time, then a count per module; block 1 names its address from block 3 when both are in the
-  call), and rows marked `*` that were not in the read from the last earlier car session.
-- **The Mac keeps the last car read of the history jobs** (`KGM_60` blocks 1 to 3, `N62_TUE`
-  `PM_INFO_1`/`PM_INFO_2`) in `last-reads.json` (`EDIABAS_HISTORY_FILE`). "New" compares with a
-  read from an earlier car session; a trimmed (`results`) read is not compared.
-- **Battery view:** the sleep cycles that are new since the last car session (a count needs 8
-  overlapping cycles), and `PM_INFO_2` beside the previous read's "now" values.
-- **`ediabas_read_faults` details:** every environment set of a detail prints ("set i of n"),
-  `details: true` with info memory also reads `IS_LESEN_DETAIL` for each info code (same cap of
-  20), `KGM_60` and `N62_TUE` mileage says "8 km steps", and a fault text the SGBD does not have
-  prints `(no text in <SGBD>.prg)`.
-- **`IFH-0009`** says the module may be unpowered (fuse pulled or supply fault).
-- **The Mac holds `caffeinate -i` while a car session is open**, so idle sleep does not cut the
-  session. It cannot stop lid-close sleep.
-- **Policy version 6:** `CAS` `STATUS_FBD_DATEN` and `STATUS_HS_DATEN` are refused (they return
-  key secrets); `vm_health` prints the policy's `revision` line.
-- New skill playbook `remote-locking.md`; the battery-drain playbook has the two-call routine.
-- The 0.10.0 notes are in [docs/history/changes.md](docs/history/changes.md#what-changed-in-0100).
+- The 0.11.0 notes and earlier are in [docs/history/changes.md](docs/history/changes.md#what-changed-in-0110).
 
 Evals run 2026-11-23 against the Phase 6 fixtures: 03 passes; 01 and 06 fail with the skill because Claude takes names from the skill's references instead of `ediabas_list_ecus`/`ediabas_describe` (rubric vs skill: owner to decide). See [docs/history/evals-2026-11-23.md](docs/history/evals-2026-11-23.md).
 
@@ -169,7 +183,7 @@ Open: a run without the skills that does worse for evals 07 and 08. Earlier vers
 | [docs/install.md](docs/install.md) | setup, updating, uninstalling, troubleshooting, logs |
 | [docs/safety.md](docs/safety.md) | the layers a call passes (diagram), each read-only guarantee and what enforces it; approving one job |
 | [docs/architecture.md](docs/architecture.md) | diagrams and text: components, the request path, trust boundaries, the planned native engine |
-| [docs/tools.md](docs/tools.md) | the eleven MCP tools and every error code |
+| [docs/tools.md](docs/tools.md) | the twenty-one MCP tools and every error code |
 | [docs/at-the-car.md](docs/at-the-car.md) | checklist for a session at the car |
 | [docs/development.md](docs/development.md) | building and testing without the car, fixtures, releasing |
 | [docs/api.md](docs/api.md), [docs/deploy.md](docs/deploy.md) | the agent's HTTP contract; the Mac-to-VM deploy contract |
