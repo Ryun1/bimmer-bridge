@@ -154,4 +154,15 @@ describe("faultHistory", () => {
     expect(out).toContain("info memory\nN62_TUE 0042");
     expect(out.split("info memory")[0]).not.toContain("0042");
   });
+
+  it("ignores a no-stamp km and labels a stamp above the dash", () => {
+    const dash = (km: number): SnapshotRead => ({ ecu: "KOMB60", job: "STATUS_GWSZ_ANZEIGE", args: "", at: "", variant: "KOMB60", sets: [{}, { STAT_GWSZ_ANZEIGE_WERT: km }] });
+    const detail = (km: number): SnapshotRead => ({ ecu: "N62_TUE", job: "FS_LESEN_DETAIL", args: "37655", at: "", variant: "N62_TUE", sets: [fault(0x9317, { F_UW_KM: km })] });
+    const s1 = session(T1, [list("N62_TUE", "N62_TUE", [fault(0x9317)]), detail(524280)]);
+    const s2 = session(T2, [list("N62_TUE", "N62_TUE", [fault(0x9317)]), detail(205000), dash(196904)]);
+    const out = faultHistory({ ecu: "N62_TUE", code: "9317", includeInfoMemory: false }, null, "p", [s1, s2], none);
+    expect(out).toContain(`bridge session ${when(T1)} | present now | frequency 3 | —`);
+    expect(out).toContain("(above the dash's current 122,350 mi: not on the dash scale)");
+    expect(out).not.toContain("524,280");
+  });
 });

@@ -706,4 +706,11 @@ describe("value meanings in job output", () => {
     expect(formatJobResult(r, { meanings: new Map() })).toBe(formatJobResult(r));
     expect(formatJobResult(r)).toContain("FBD03_UBAT_STAT_CNTR=5");
   });
+
+  it("faultRow: a blank mileage stamp prints no stamp", () => {
+    const set = { F_ORT_NR: 1, F_UW_KM: 524280 };
+    const text = faultRow(set, 1, "KGM_60").join("\n");
+    expect(text).toContain("no stamp (raw 524280 = all ones)");
+    expect(text).not.toContain("524,280");
+  });
 });

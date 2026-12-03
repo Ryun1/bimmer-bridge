@@ -3,7 +3,7 @@ import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } fr
 import { faultCode, faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
 import { faultStatus } from "./faultStatus.js";
 import { addressNames, BLOCK3_CAPACITY, causerAddress, DATING_NOTE, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
-import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
+import { isNoStamp, stampText, mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 
 /**
@@ -278,6 +278,7 @@ function mileageLine(label: string, sgbd: string, job: string, field: string, cu
   const a = numberField(p.prev.sets, field);
   const b = numberField(p.cur.sets, field);
   if (!a || !b) return `${head}: not compared: no ${field} in the read of ${storedTime((a ? p.cur : p.prev).at)}`;
+  if (isNoStamp(a.value) || isNoStamp(b.value)) return `${head}: not compared: ${isNoStamp(a.value) ? stampText(a.value, sgbd, offsets) : stampText(b.value, sgbd, offsets)}`;
   const scale = moduleScale && !offsetFor(offsets, sgbd) ? " (module's own scale; no odometerOffsets entry)" : "";
   const driven = b.value < a.value ? "lower than the earlier read" : `driven ${formatKm(b.value - a.value)}`;
   return `${head}: ${mileageText(a.value, sgbd, offsets)} → ${mileageText(b.value, sgbd, offsets)}${scale}; ${driven}`;

@@ -249,6 +249,13 @@ describe("new config.local.json keys", () => {
     expect(r.warnings).toHaveLength(1);
   });
 
+  it("accepts an odometer offset of km 0 (declared dash scale)", () => {
+    write({ odometerOffsets: { tele60_2: { km: 0 } } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.odometerOffsets).toEqual({ TELE60_2: { km: 0 } });
+    expect(warnings).toEqual([]);
+  });
+
   it("bad values warn and are ignored, others load", () => {
     write({
       voltageSources: [{ ecu: "A", job: "B" }],
