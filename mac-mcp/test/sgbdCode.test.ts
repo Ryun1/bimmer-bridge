@@ -20,4 +20,17 @@ describe("analyseJob and worstKind", () => {
     expect(worstKind(a.constants)).toBe("control");
     expect(worstKind([])).toBeNull();
   });
+
+  it("reports the bytes of a send and which of them the replay knows", () => {
+    // move S0, "83 12 F1 22 F1"; scat S0, B0 (never set, so unknown); xsend S1, S0
+    const code = Buffer.from([...moveImm([0x83, 0x12, 0xf1, 0x22, 0xf1]).map((b, i) => (i === 2 ? 0x1c : b)), 0x21, 0x12, 0x1c, 0x00, 0x2a, 0x11, 0x1d, 0x1c, ...filler]);
+    const a = analyseJob(code);
+    expect(a.sent).toHaveLength(1);
+    const t = a.sent[0]!;
+    expect(t.bytes).toHaveLength(6);
+    expect(t.known).toHaveLength(t.bytes.length);
+    expect(t.bytes.slice(0, 5)).toEqual([0x83, 0x12, 0xf1, 0x22, 0xf1]);
+    expect(t.known).toEqual([true, true, true, true, true, false]);
+    expect(t.hex).toBe("83 12 F1 22 F1 00");
+  });
 });

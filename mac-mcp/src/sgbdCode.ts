@@ -65,6 +65,10 @@ export interface Telegram {
 /** A request seen at a send (`exact`: its format byte and service byte came from what the replay could follow). */
 export interface SentTelegram extends Telegram {
   exact: boolean;
+  /** The request as replayed; a byte the replay could not follow is 0 here and false in `known`. */
+  bytes: number[];
+  /** One flag per byte of `bytes`: the replay knew where that byte came from. */
+  known: boolean[];
 }
 const hexOf = (bytes: ArrayLike<number>) =>
   Array.from(bytes, (v) => v.toString(16).toUpperCase().padStart(2, "0")).join(" ");
@@ -358,7 +362,7 @@ export function analyseJob(code: Buffer): JobAnalysis {
       out.unresolved++;
       return;
     }
-    out.sent.push({ ...telegram, exact: v.known[0] === true });
+    out.sent.push({ ...telegram, exact: v.known[0] === true, bytes: [...v.bytes], known: v.bytes.map((_, i) => v.known[i] === true) });
   };
 
   for (let pc = 0; pc + 2 <= code.length; ) {
