@@ -23,6 +23,29 @@ describe("parseMeaning", () => {
     expect(parseMeaning("Gültige Werte: 0x00-0xFF Einheit: keine").table).toBeUndefined();
     expect(parseMeaning("Gültige Werte: Analogeingang 0=x Einheit: keine").table).toBeUndefined();
   });
+  it("no pair after / - , or a leading minus", () => {
+    expect(parseMeaning("Gültige Werte: 1/2=Foo").table).toBeUndefined();
+    expect(parseMeaning("Gültige Werte: 0-3=Low").table).toBeUndefined();
+    expect(parseMeaning("Gültige Werte: 1,2=Both").table).toBeUndefined();
+    expect(parseMeaning("Gültige Werte: -1=x").table).toBeUndefined();
+  });
+  it("a label stops at a section word, a comma not before a pair stays", () => {
+    expect(parseMeaning("Gültige Werte: 1=gesperrt Hinweis: foo bar").table).toEqual(new Map([[1, "gesperrt"]]));
+    expect(parseMeaning("Gültige Werte: 0=Batterie, ok").table!.get(0)).toBe("Batterie, ok");
+    expect(parseMeaning("Gültige Werte: 0=Batterie, ok; 1=leer,").table).toEqual(new Map([[0, "Batterie, ok"], [1, "leer"]]));
+  });
+  it("a sentence full stop before the next pair does not hide it", () => {
+    expect(parseMeaning("Gültige Werte: 0=kein Schlüssel-Init. 1=Schlüssel-Init Einheit: keine").table)
+      .toEqual(new Map([[0, "kein Schlüssel-Init."], [1, "Schlüssel-Init"]]));
+  });
+  it("per-bit lists and labels containing = give no table", () => {
+    expect(parseMeaning('Gültige Werte: Bit0-1 "Klemme__R":  00=OFF/01=ON/11=ungueltig Bit2-3 "Klemme_15":  00=OFF').table).toBeUndefined();
+    expect(parseMeaning("Gültige Werte: 0=OFF/1=ON").table).toBeUndefined();
+  });
+  it("Werte needs a word boundary", () => {
+    expect(parseMeaning("Messwerte: 0=a 1=b").table).toBeUndefined();
+    expect(parseMeaning("Werte: 0=a 1=b").table!.size).toBe(2);
+  });
   it("table reference", () => {
     expect(parseMeaning("Gültige Werte: table WAKE_UP_EVENT, if x Einheit: keine").tableRef).toBe("WAKE_UP_EVENT");
   });
@@ -70,6 +93,7 @@ describe("real SGBD", () => {
       for (const [, results] of readResultComments(join(ECU, f!))) {
         for (const r of results) {
           const t = parseMeaning(r.comment).table;
+          if (t) for (const [k, v] of t) expect(Number.isInteger(k) && v !== "" && !v.includes("=")).toBe(true);
           if (base === "CAS" && t) cas++;
           if (base === "CAS" && r.name === "KEY1") {
             expect(t?.get(1)).toBe("gesperrt");

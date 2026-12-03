@@ -4,10 +4,51 @@
  */
 export type Meaning = { table?: Map<number, string>; tableRef?: string; gloss: string };
 
-const VALUES = /(?:Gültige\s+Werte|Werte|Valid\s+values)\s*:/i;
+const VALUES = /\b(?:Gültige\s+Werte|Werte|Valid\s+values)\s*:/i;
 const END = /Einheit\s*:|Unit\s*:/i;
 const NO_TABLE = /Bereich|Analogeingang/i;
-const PAIR = /(?<![\w.])(\d+)\s*=\s*(.+?)(?=\s*[,;]|\s+\d+\s*=|$)/g;
+const PAIR_START = /(\d+)\s*=/g;
+const SECTION = /(?:^|\s)[^\s=,;]+:(?=\s|$)/;
+
+/** Pair starts: at the start or after whitespace, `,` or `;`; never after `/` or `-`, nor in a "1,2=" value list. */
+function pairStarts(vals: string): { at: number; end: number; n: number }[] {
+  const out: { at: number; end: number; n: number }[] = [];
+  for (const m of vals.matchAll(PAIR_START)) {
+    const at = m.index;
+    const prev = at === 0 ? "" : vals[at - 1]!;
+    if (prev !== "" && !/[\s,;]/.test(prev)) continue;
+    const before = vals.slice(0, at).trimEnd();
+    const last = before.slice(-1);
+    if (last === "/" || last === "-") continue;
+    if (last === "," && /(?:^|[\s;,])\d+\s*,$/.test(before)) continue;
+    out.push({ at, end: at + m[0].length, n: Number(m[1]) });
+  }
+  return out;
+}
+
+function parsePairs(vals: string): Map<number, string> {
+  const table = new Map<number, string>();
+  const dup = new Set<number>();
+  const starts = pairStarts(vals);
+  // Text with a ":" before the first pair is a structured (e.g. per-bit) list: no table.
+  if (starts.length > 0 && vals.slice(0, starts[0]!.at).includes(":")) return table;
+  for (let i = 0; i < starts.length; i++) {
+    const s = starts[i]!;
+    let label = vals.slice(s.end, starts[i + 1]?.at ?? vals.length);
+    const sec = SECTION.exec(label);
+    if (sec) label = label.slice(0, sec.index);
+    label = label.replace(/[\s,;]+$/, "").trim();
+    if (label.includes("=")) return new Map(); // an "=" inside a label (e.g. "00=OFF/01=ON"): not a plain list
+    if (label && !dup.has(s.n)) {
+      if (table.has(s.n)) {
+        table.delete(s.n);
+        dup.add(s.n);
+      } else table.set(s.n, label);
+    }
+    if (sec) break;
+  }
+  return table;
+}
 
 export function parseMeaning(comment: string): Meaning {
   const text = comment.replace(/\s+/g, " ").trim();
@@ -30,11 +71,7 @@ export function parseMeaning(comment: string): Meaning {
     return out;
   }
   if (NO_TABLE.test(vals)) return out;
-  const table = new Map<number, string>();
-  for (const m of vals.matchAll(PAIR)) {
-    const label = m[2]!.trim();
-    if (label) table.set(Number(m[1]), label);
-  }
+  const table = parsePairs(vals);
   if (table.size > 0) out.table = table;
   return out;
 }
