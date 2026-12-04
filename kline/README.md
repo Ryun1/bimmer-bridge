@@ -139,7 +139,41 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   concept, byte sent or received, purge and refusal goes to a JSON-lines file
   (`src/recording.zig` lists the events). Recordings can hold a VIN and other identifiers;
   keep them local unless scrubbed.
-- **Replay.** `kline_open_replay` opens a recording in place of the cable: each send must match
-  the next recorded send, and receive returns the bytes recorded after it. A different send, or
-  one past the end, is `KLINE_REPLAY_MISMATCH`, and so is every send after it. Nothing ever
-  falls back to a device.
+- **Replay.** `kline_open_replay` opens a recording in place of the cable, leniently;
+  `kline_open_replay_ex(path, flags, record_dir, &k)` can make it strict
+  (`KLINE_REPLAY_STRICT`) and record it. Nothing ever falls back to a device. The rules:
+  1. *Recording a replay.* With a `record_dir`, a replay session writes the same events a
+     device session writes, through the same code: an `open` event (`"path":"replay","v":2`),
+     then one event per call. So a recorded replay of any recording is a version-2 recording in
+     which every receive has `want`, `timeout_ms` and `tel_end_ms`, and a failed receive has its
+     `reason`.
+  2. *Lenient replay.* Each send must match the next recorded send, and receive returns the
+     bytes recorded after it (a receive asking for more than is left is `KLINE_TIMEOUT`). A DSR
+     read returns the `on` of the next unused `dsr` event, in order, and false when none is
+     left. Anything else is accepted and does nothing.
+  3. *Strict replay.* A cursor walks the events; `open`, `close` and `refused` are skipped.
+     Each call must be the next event, with the same values: `line` baud, bits and parity;
+     `dtr`, `rts` and `break` on; an accepted `concept`'s params; `interbyte` ms; `purge`; an
+     accepted `send`'s bytes; a `recv`'s want (the buffer length), `timeout_ms` and
+     `tel_end_ms`; a DSR read returns the `dsr` event's `on`. A matching `recv` with no reason
+     returns its bytes (fewer than `want` is a bad recording, a mismatch); one with a reason
+     puts the bytes it holds at the start of the buffer and returns that reason
+     (`KLINE_TIMEOUT`, `KLINE_CANCELLED`, any other name `KLINE_IO`).
+     A strict open needs every `recv` to have its `want`. A recording from before 2026-12-04
+     (no `v`, no `want`, no event for a receive that got nothing) is refused as a bad
+     recording (`KLINE_IO`). To replay one strictly, re-record it through a replay: open it
+     leniently with a `record_dir`, make the same calls, and replay the recording that writes.
+  4. *A mismatch* (another call, another value, or no event left) returns
+     `KLINE_REPLAY_MISMATCH`, breaks the replay (strict, every later call that reaches it
+     returns `KLINE_REPLAY_MISMATCH`; lenient, every later send, as before) and keeps the first mismatch's text, which
+     `kline_replay_mismatch` returns: `event 7 (line): recorded 9600 8 even, asked 115200 8
+     none`, or `recording ended: asked send 8212F11A80A0`. The index is the event's 1-based
+     position in the file. Values print as: line `baud bits parity`; `on`/`off`; concept params
+     comma-separated; interbyte its ms; bytes upper-case hex; recv `want N timeout T tel_end E`.
+     When the call is another op than the event, both sides carry their op
+     (`recorded dtr on, asked purge`). A mismatched call is not written to a recording of the
+     replay.
+  5. The gate runs before the replay in both modes: a refused send or concept uses no event
+     (and, once latched, later sends are `KLINE_GATE_REFUSED`, not a mismatch).
+  6. `kline_replay_remaining`: strict, the events after the cursor other than `open`, `close`
+     and `refused`; lenient, the recorded sends not yet matched; 0 on a device.
