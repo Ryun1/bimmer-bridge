@@ -17,7 +17,9 @@
     "TEST_PARR# 123.45 ",
     "TEST_FILES",
     "TEST_PROGRESS_INFO"
-   ]
+   ],
+   "note": "TEST_SREG's CFGSG_ECUPATH_Y is the Ecu folder's path as binary (its text twins CFGSG_ECUPATH and CFGSG_ECUPATH_S are written <ECU>): it changes with the checkout folder",
+   "volatile": ["CFGSG_ECUPATH_Y"]
   },
   {
    "run": "results11",

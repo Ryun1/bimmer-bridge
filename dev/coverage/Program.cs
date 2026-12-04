@@ -7,12 +7,19 @@ namespace Coverage;
 
 /// <summary>
 /// <code>
-/// coverage run --out mac.jsonl [--jobs dev/coverage/jobs.json] [--ecu third_party/.../Test/Ecu]
-/// coverage compare vm.jsonl mac.jsonl
+/// coverage run --out FILE [--jobs FILE] [--ecu DIR]
+///              [--interface replay|offline]
+///              [--replay FILE | --strict-replay FILE]
+///              [--record DIR] [--trace DIR]
+/// coverage compare A.jsonl B.jsonl [--labels a,b] [--exact]
 /// </code>
-/// <c>run</c> executes upstream's coverage job list on upstream's test SGBDs through ediabasd's
-/// engine: a fresh EdiabasNet per run, KlineInterface on an empty libkline replay (an xconnect
-/// opens no device; any send fails). <c>compare</c> exits 0 when every job matches.
+/// <c>run</c> executes a coverage job list (upstream's, by default on upstream's test SGBDs)
+/// through ediabasd's engine: a fresh EdiabasNet per run, on the offline interface or on
+/// KlineInterface over a libkline replay (an empty one unless a recording is named: an xconnect
+/// opens no device, any send fails). Nothing it can be told opens a device. Its output holds no
+/// path and no time: the Ecu folder is written "&lt;ECU&gt;", a run's volatile results
+/// "&lt;volatile&gt;". Exit codes: 0 written, 1 error, 2 usage, 3 a strict replay did not go as
+/// recorded. <c>compare</c> exits 0 when every job matches.
 /// </summary>
 public static class Program
 {
@@ -22,8 +29,8 @@ public static class Program
         {
             return args.FirstOrDefault() switch
             {
-                "run" => Run(Options(args.Skip(1))),
-                "compare" when args.Length == 3 => Compare(args[1], args[2]),
+                "run" => Run(args.Skip(1).ToList()),
+                "compare" => Compare(args.Skip(1).ToList()),
                 _ => Usage(),
             };
         }
@@ -36,28 +43,32 @@ public static class Program
 
     static int Usage()
     {
-        Console.Error.WriteLine("usage: coverage run --out FILE [--jobs FILE] [--ecu DIR] | coverage compare VM.jsonl MAC.jsonl");
+        Console.Error.WriteLine("""
+            usage: coverage run --out FILE [--jobs FILE] [--ecu DIR] [--interface replay|offline]
+                                [--replay FILE | --strict-replay FILE] [--record DIR] [--trace DIR]
+                   coverage compare A.jsonl B.jsonl [--labels a,b] [--exact]
+            """);
         return 2;
     }
 
-    static Dictionary<string, string> Options(IEnumerable<string> args)
+    static readonly string[] RunOptions = ["--out", "--jobs", "--ecu", "--interface", "--replay", "--strict-replay", "--record", "--trace"];
+
+    /// Each option once, each with a value; null when that is not so or an option is unknown.
+    static Dictionary<string, string>? Options(List<string> args, string[] known)
     {
         var o = new Dictionary<string, string>(StringComparer.Ordinal);
-        var list = args.ToList();
-        for (var i = 0; i < list.Count; i++)
+        for (var i = 0; i < args.Count; i += 2)
         {
-            if (!list[i].StartsWith("--", StringComparison.Ordinal) || i + 1 >= list.Count)
+            if (!known.Contains(args[i]) || i + 1 >= args.Count || !o.TryAdd(args[i], args[i + 1]))
             {
-                throw new ArgumentException($"bad argument {list[i]}");
+                return null;
             }
-
-            o[list[i]] = list[++i];
         }
 
         return o;
     }
 
-    static string UpstreamTestEcu()
+    static string? UpstreamTestEcu()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
@@ -65,22 +76,57 @@ public static class Program
             if (Directory.Exists(p)) return p;
         }
 
-        throw new IOException("third_party/ediabaslib/EdiabasLib/Test/Ecu not found; run git submodule update --init");
+        return null;
     }
 
-    static int Run(Dictionary<string, string> o)
+    static string FullDir(string path) => Path.GetFullPath(path).TrimEnd('/', '\\');
+
+    /// How every run of one invocation is set up. Recording is null on the offline interface.
+    sealed record Setup(string Ecu, string? Recording, bool Strict, string? RecordDir, string? TraceDir);
+
+    static int Run(List<string> args)
     {
-        if (!o.TryGetValue("--out", out var outPath)) return Usage();
-        var runs = JobList.Load(o.GetValueOrDefault("--jobs") ?? JobList.DefaultPath());
-        var ecu = o.GetValueOrDefault("--ecu") ?? UpstreamTestEcu();
-        var empty = Path.Combine(Path.GetTempPath(), $"coverage-empty-{Environment.ProcessId}.jsonl");
-        File.WriteAllText(empty, "");
+        var o = Options(args, RunOptions);
+        if (o == null || !o.TryGetValue("--out", out var outPath)) return Usage();
+        var offline = (o.GetValueOrDefault("--interface") ?? "replay") switch
+        {
+            "replay" => false,
+            "offline" => true,
+            _ => (bool?)null,
+        };
+        o.TryGetValue("--replay", out var replay);
+        o.TryGetValue("--strict-replay", out var strictReplay);
+        if (offline == null || (replay != null && strictReplay != null)) return Usage();
+        if (offline == true && (replay != null || strictReplay != null || o.ContainsKey("--record"))) return Usage();
+
+        var upstream = UpstreamTestEcu();
+        var ecu = FullDir(o.GetValueOrDefault("--ecu")
+                          ?? upstream
+                          ?? throw new IOException("third_party/ediabaslib/EdiabasLib/Test/Ecu not found; run git submodule update --init"));
+        if (!Directory.Exists(ecu)) throw new IOException($"{ecu}: no such folder");
+        // Upstream's folder holds BMW-derived SGBDs beside its own test SGBDs: only those may run.
+        var guarded = upstream != null && string.Equals(ecu, FullDir(upstream), StringComparison.OrdinalIgnoreCase);
+        var runs = JobList.Load(o.GetValueOrDefault("--jobs") ?? JobList.DefaultPath(), checkSgbds: guarded);
+
+        var recording = strictReplay ?? replay;
+        if (recording != null && !File.Exists(recording)) throw new FileNotFoundException($"{recording}: no such recording");
+        var recordDir = o.TryGetValue("--record", out var rd) ? Directory.CreateDirectory(rd).FullName : null;
+        var traceDir = o.TryGetValue("--trace", out var td) ? Directory.CreateDirectory(td).FullName : null;
+        string? empty = null;
+        if (offline == false && recording == null)
+        {
+            empty = Path.Combine(Path.GetTempPath(), $"coverage-empty-{Environment.ProcessId}.jsonl");
+            File.WriteAllText(empty, "");
+        }
+
+        var setup = new Setup(ecu, offline == true ? null : recording ?? empty, strictReplay != null, recordDir, traceDir);
+        var problems = new List<string>();
         try
         {
             using var output = new StreamWriter(outPath, append: false);
             foreach (var run in runs)
             {
-                foreach (var rec in RunOne(run, ecu, empty))
+                foreach (var rec in RunOne(run, setup, guarded, problems))
                 {
                     output.WriteLine(Jsonl.Write(rec));
                 }
@@ -88,62 +134,93 @@ public static class Program
         }
         finally
         {
-            File.Delete(empty);
+            if (empty != null) File.Delete(empty);
         }
 
         Console.Error.WriteLine($"coverage: {runs.Sum(r => r.Jobs.Count)} jobs in {runs.Count} runs written to {outPath}");
-        return 0;
-    }
-
-    static List<JobRecord> RunOne(CoverageRun run, string ecuPath, string emptyRecording)
-    {
-        Sgbds.Check(run);
-        var records = new List<JobRecord>();
-        var formats = Jsonl.FormatsByName(run.Formats);
-        var iface = new KlineInterface(KlineTransport.Replay(emptyRecording)) { ComPort = "replay" };
-        using var ed = EdiabasFactory.Create(ecuPath, iface, noInitForVJobs: false);
-        foreach (var (k, v) in run.Config ?? [])
+        foreach (var p in problems)
         {
-            ed.SetConfigProperty(k, v);
+            Console.Error.WriteLine("coverage: " + p);
         }
 
-        for (var i = 0; i < run.Jobs.Count; i++)
+        return problems.Count == 0 ? 0 : 3;
+    }
+
+    static List<JobRecord> RunOne(CoverageRun run, Setup setup, bool guarded, List<string> problems)
+    {
+        if (guarded) Sgbds.Check(run);
+        var records = new List<JobRecord>();
+        var formats = Jsonl.FormatsByName(run.Formats);
+        var volatileNames = new HashSet<string>(run.Volatile ?? [], StringComparer.OrdinalIgnoreCase);
+        var transport = setup.Recording == null ? null : KlineTransport.Replay(setup.Recording, setup.Strict, setup.RecordDir);
+        EdInterfaceBase iface = transport == null ? new OfflineInterface() : new KlineInterface(transport) { ComPort = "replay" };
+        var ed = EdiabasFactory.Create(setup.Ecu, iface, noInitForVJobs: false);
+        try
         {
-            var spec = JobString.Parse(run.Jobs[i]);
-            var sgbd = spec.Sgbd ?? run.Sgbd;
-            try
+            foreach (var (k, v) in run.Config ?? [])
             {
-                EdiabasFactory.Activate(ed);
-                ed.ArgBinary = null;
-                ed.ArgBinaryStd = null;
-                ed.ResultsRequests = spec.Results;
-                if (spec.ArgsBinary != null) ed.ArgBinary = spec.ArgsBinary;
-                else if (spec.Args != null) ed.ArgString = spec.Args;
-                if (spec.StdArgsBinary != null) ed.ArgBinaryStd = spec.StdArgsBinary;
-                else if (spec.StdArgs != null) ed.ArgStringStd = spec.StdArgs;
-                ed.ResolveSgbdFile(sgbd);
-                ed.ExecuteJob(spec.Job);
-                records.Add(new JobRecord(run.Run, i, sgbd, run.Jobs[i], true, null, Sets(ed.ResultSets, formats)));
+                ed.SetConfigProperty(k, v);
             }
-            catch (Exception ex)
+
+            if (setup.TraceDir != null)
             {
-                var code = ed.ErrorCodeLast != EdiabasNet.ErrorCodes.EDIABAS_ERR_NONE
-                    ? ed.ErrorCodeLast
-                    : ex is EdiabasNet.EdiabasNetException ene ? ene.ErrorCode : EdiabasNet.ErrorCodes.EDIABAS_SYS_0000;
-                records.Add(new JobRecord(run.Run, i, sgbd, run.Jobs[i], false,
-                    new ErrorInfo((int)code, EdiabasNet.GetErrorDescription(code) ?? ex.Message), []));
+                ed.SetConfigProperty("TracePath", setup.TraceDir);
+                ed.SetConfigProperty("IfhTraceName", run.Run + ".trc");
+                ed.SetConfigProperty("IfhTrace", "3");
             }
+
+            for (var i = 0; i < run.Jobs.Count; i++)
+            {
+                var spec = JobString.Parse(run.Jobs[i]);
+                var sgbd = spec.Sgbd ?? run.Sgbd;
+                try
+                {
+                    EdiabasFactory.Activate(ed);
+                    ed.ArgBinary = null;
+                    ed.ArgBinaryStd = null;
+                    ed.ResultsRequests = spec.Results;
+                    if (spec.ArgsBinary != null) ed.ArgBinary = spec.ArgsBinary;
+                    else if (spec.Args != null) ed.ArgString = spec.Args;
+                    if (spec.StdArgsBinary != null) ed.ArgBinaryStd = spec.StdArgsBinary;
+                    else if (spec.StdArgs != null) ed.ArgStringStd = spec.StdArgs;
+                    ed.ResolveSgbdFile(sgbd);
+                    ed.ExecuteJob(spec.Job);
+                    records.Add(new JobRecord(run.Run, i, sgbd, run.Jobs[i], true, null, Sets(ed.ResultSets, formats, setup.Ecu, volatileNames)));
+                }
+                catch (Exception ex)
+                {
+                    var code = ed.ErrorCodeLast != EdiabasNet.ErrorCodes.EDIABAS_ERR_NONE
+                        ? ed.ErrorCodeLast
+                        : ex is EdiabasNet.EdiabasNetException ene ? ene.ErrorCode : EdiabasNet.ErrorCodes.EDIABAS_SYS_0000;
+                    records.Add(new JobRecord(run.Run, i, sgbd, run.Jobs[i], false,
+                        new ErrorInfo((int)code, Stable.Text(EdiabasNet.GetErrorDescription(code) ?? ex.Message, setup.Ecu)), []));
+                }
+            }
+        }
+        finally
+        {
+            // Closes the replay (its mismatch and remaining count are kept) and the trace.
+            ed.Dispose();
+        }
+
+        if (transport != null && setup.Strict)
+        {
+            var problem = StrictReplay.Problem(run.Run, transport.WasOpened, transport.ReplayMismatch, transport.ReplayRemaining);
+            if (problem != null) problems.Add(problem);
         }
 
         return records;
     }
 
-    static List<List<ResultValue>> Sets(List<Dictionary<string, EdiabasNet.ResultData>> sets, Dictionary<string, List<string>> formats) =>
-        sets.Select(set => set.Values.Select(rd => Value(rd, formats)).ToList()).ToList();
+    static List<List<ResultValue>> Sets(List<Dictionary<string, EdiabasNet.ResultData>> sets, Dictionary<string, List<string>> formats,
+        string ecuPath, HashSet<string> volatileNames) =>
+        sets.Select(set => set.Values.Select(rd => Value(rd, formats, ecuPath, volatileNames)).ToList()).ToList();
 
     /// The value as the EDIABAS API returns it for its format (apiResultFormat, then the
-    /// matching apiResultXxx), as NativeEdiabasApi converts it.
-    static ResultValue Value(EdiabasNet.ResultData rd, Dictionary<string, List<string>> formats)
+    /// matching apiResultXxx), as NativeEdiabasApi converts it; texts with the Ecu folder as
+    /// "&lt;ECU&gt;", a volatile result as "&lt;volatile&gt;" without formatted texts, and a real
+    /// that is not finite as the text "NaN", "Infinity" or "-Infinity".
+    internal static ResultValue Value(EdiabasNet.ResultData rd, Dictionary<string, List<string>> formats, string ecuPath, HashSet<string> volatileNames)
     {
         object? v;
         string type;
@@ -155,23 +232,40 @@ public static class Program
             case EdiabasNet.ResultType.TypeW: type = "word"; v = (ushort)Int(rd); break;
             case EdiabasNet.ResultType.TypeL: type = "long"; v = (int)Int(rd); break;
             case EdiabasNet.ResultType.TypeD: type = "dword"; v = (uint)Int(rd); break;
-            case EdiabasNet.ResultType.TypeR: type = "real"; v = rd.OpData switch { double d => d, long l => (double)l, string s => EdiabasNet.StringToFloat(s), _ => null }; break;
-            case EdiabasNet.ResultType.TypeS: type = "text"; v = rd.OpData as string ?? EdiabasNet.FormatResult(rd, ""); break;
+            case EdiabasNet.ResultType.TypeR: type = "real"; v = Real(rd.OpData switch { double d => d, long l => (double)l, string s => EdiabasNet.StringToFloat(s), _ => null }); break;
+            case EdiabasNet.ResultType.TypeS: type = "text"; v = Text(rd.OpData as string ?? EdiabasNet.FormatResult(rd, ""), ecuPath); break;
             case EdiabasNet.ResultType.TypeY: type = "binary"; v = rd.OpData is byte[] b ? Hex.Of(b) : null; break;
-            default: type = rd.ResType.ToString(); v = Convert.ToString(rd.OpData, CultureInfo.InvariantCulture); break;
+            default: type = rd.ResType.ToString(); v = Text(Convert.ToString(rd.OpData, CultureInfo.InvariantCulture), ecuPath); break;
         }
 
         var formatted = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (volatileNames.Contains(rd.Name))
+        {
+            return new ResultValue(rd.Name, type, JsonSerializer.SerializeToElement(Stable.VolatileMark), formatted);
+        }
+
         if (formats.TryGetValue(rd.Name, out var list))
         {
             foreach (var f in list)
             {
-                formatted[f] = EdiabasNet.FormatResult(rd, f);
+                formatted[f] = Text(EdiabasNet.FormatResult(rd, f), ecuPath);
             }
         }
 
         return new ResultValue(rd.Name, type, JsonSerializer.SerializeToElement(v), formatted);
     }
+
+    static string? Text(string? value, string ecuPath) => value == null ? null : Stable.Text(value, ecuPath);
+
+    /// JSON has no NaN or infinity: those are written as text.
+    static object? Real(double? d) => d switch
+    {
+        null => null,
+        double.NaN => "NaN",
+        double.PositiveInfinity => "Infinity",
+        double.NegativeInfinity => "-Infinity",
+        _ => d,
+    };
 
     static long Int(EdiabasNet.ResultData rd) => rd.OpData switch
     {
@@ -181,9 +275,35 @@ public static class Program
         _ => 0,
     };
 
-    static int Compare(string vmPath, string macPath)
+    static int Compare(List<string> args)
     {
-        var r = Comparison.Run(Jsonl.ReadFile(vmPath), Jsonl.ReadFile(macPath));
+        var files = new List<string>();
+        string labelA = "vm", labelB = "mac";
+        var exact = false;
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (args[i] == "--exact")
+            {
+                exact = true;
+            }
+            else if (args[i] == "--labels" && i + 1 < args.Count)
+            {
+                var labels = args[++i].Split(',');
+                if (labels.Length != 2 || labels.Any(l => l.Length == 0)) return Usage();
+                (labelA, labelB) = (labels[0], labels[1]);
+            }
+            else if (args[i].StartsWith("--", StringComparison.Ordinal))
+            {
+                return Usage();
+            }
+            else
+            {
+                files.Add(args[i]);
+            }
+        }
+
+        if (files.Count != 2) return Usage();
+        var r = Comparison.Run(Jsonl.ReadFile(files[0]), Jsonl.ReadFile(files[1]), labelA, labelB, exact);
         foreach (var d in r.Differences)
         {
             Console.WriteLine(d);
