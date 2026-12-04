@@ -60,7 +60,14 @@ never look for another tool, job or route (and never computer use on the VM wind
   of date: they run the Update line and restart Claude. Then stop; do not look for another way.
 - **`[job_not_allowed]`.** If the user believes a job is a pure read that should be allowed, that is
   a change to the policy files in the repo, made deliberately with its test cases, never
-  mid-session.
+  mid-session. Since 0.14.0 a `deny.ecuJob` refusal ends with the reason (`sends $31 2A …`,
+  `returns immobiliser/key secrets …`); relay it as given.
+- **`[job_would_latch]`.** Nothing was sent. The Mac's pre-flight read the job's code from its SGBD
+  file and found a request the agent's telegram gate refuses; sent, it would have shut the agent
+  until it restarts (on native, the engine's frame gate, until the owner runs `ediabasd unlatch`). Report the job and what it sends, as the message gives them. Never retry it
+  or look for another job that reads the same thing. If the user thinks it is a false alarm, that
+  is checked at the desk; `preflightExceptions` (one job) or `"preflight": "warn"` in
+  `config.local.json` are the owner's, never Claude's suggestion to get a reading.
 - **`[job_needs_review]`.** The message says which of these it is:
   - the job's description matches a screen term (a word that suggests it may start, write,
     clear, set or change something), or says nothing but a label, or is empty;

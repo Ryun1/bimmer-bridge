@@ -1,0 +1,93 @@
+import { readFileSync } from "node:fs";
+import { parseMeaning } from "../src/valueMeanings.js";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { localTime } from "../src/formatCommon.js";
+import { saveReport, sessionMarkdown } from "../src/sessionReport.js";
+import { STATUS_NOTE } from "../src/faultStatus.js";
+import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
+
+const START = "2026-12-02T09:00:00Z";
+
+function read(ecu: string, job: string, sets: Record<string, unknown>[], args = ""): SnapshotRead {
+  return { ecu, job, args, at: START, variant: null, sets };
+}
+const snap = (reads: SnapshotRead[]): SessionSnapshot => ({ start: START, reads: Object.fromEntries(reads.map((r) => [r.args ? `${r.ecu}:${r.job}:${r.args}` : `${r.ecu}:${r.job}`, r])) });
+const fault = (code: number, text: string) => ({ F_ORT_NR: code, F_ORT_TEXT: text });
+
+describe("sessionMarkdown", () => {
+  it("sections in order, one per ECU", () => {
+    const s = snap([
+      read("N62_TUE", "FS_LESEN", [fault(0x2dee, "Injector")]),
+      read("N62_TUE", "FS_LESEN_DETAIL", [fault(0x2dee, "Injector"), { F_UW_ZEIT: 42 }], String(0x2dee)),
+      read("KGM_60", "FS_LESEN", [fault(0x9, "Wake")]),
+      read("KGM_60", "IS_LESEN", [fault(0x7, "Info seven")]),
+      read("NVE_65", "IDENT", [{ ID_BMW_NR: "1234567" }]),
+    ]);
+    const md = sessionMarkdown(s, "Comparing the car session of A with B.", {}, "2026-11-29T10:00:00Z");
+    const at = (t: string) => md.indexOf(t);
+    expect(md.startsWith(`# Bridge session ${localTime(new Date(START))}\n`)).toBe(true);
+    expect([at("## Faults"), at("### N62_TUE"), at("### KGM_60"), at("## Info memory"), at("## Readings"), at("### NVE_65 IDENT"), at("## Changes since ")].every((i) => i >= 0)).toBe(true);
+    expect(at("## Faults")).toBeLessThan(at("### N62_TUE"));
+    expect(at("### N62_TUE")).toBeLessThan(at("### KGM_60"));
+    expect(at("### KGM_60")).toBeLessThan(at("## Info memory"));
+    expect(at("## Info memory")).toBeLessThan(at("## Readings"));
+    expect(at("## Readings")).toBeLessThan(at("## Changes since "));
+    // Details sit under their fault row, inside the fence; the detail read is not a reading of its own.
+    expect(md).toMatch(/```\n[\s\S]*Injector[\s\S]*detail:[\s\S]*```/);
+    expect(md).not.toContain("FS_LESEN_DETAIL");
+    expect(md).toContain("Info seven");
+    expect(md).toContain("Comparing the car session of A with B.");
+  });
+
+  it("translated fault states carry the note; a report without any does not", () => {
+    const withState = sessionMarkdown(snap([read("ZGM_E65", "FS_LESEN", [{ ...fault(0x93cc, "Wake"), F_VORHANDEN_NR: 0x23, F_VORHANDEN_TEXT: "Fehler momentan vorhanden und bereits gespeichert" }])]), null);
+    expect(withState).toContain("present now, stored (F_VORHANDEN 0x23)");
+    expect(withState).toContain(STATUS_NOTE);
+    expect(sessionMarkdown(snap([read("N62_TUE", "FS_LESEN", [fault(1, "x")])]), null)).not.toContain(STATUS_NOTE);
+  });
+
+  it("without a comparison the changes section says why", () => {
+    const md = sessionMarkdown(snap([read("N62_TUE", "FS_LESEN", [])]), "Only one car session is stored.");
+    expect(md).toContain("## Changes\n\nOnly one car session is stored.");
+    expect(sessionMarkdown(snap([]), null)).toContain("No comparison is available");
+  });
+});
+
+describe("saveReport", () => {
+  let dir: string;
+  beforeEach(async () => void (dir = await mkdtemp(join(tmpdir(), "report-"))));
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  it("save never overwrites (-2 suffix), and creates the folder", async () => {
+    const folder = join(dir, "a", "captures");
+    const start = new Date(2026, 11, 2, 9, 5);
+    const one = saveReport(folder, start, "one");
+    const two = saveReport(folder, start, "two");
+    const three = saveReport(folder, start, "three");
+    expect([one, two, three].map((p) => p.slice(folder.length + 1))).toEqual(["bridge-session-2026-12-02-0905.md", "bridge-session-2026-12-02-0905-2.md", "bridge-session-2026-12-02-0905-3.md"]);
+    expect(await readFile(one, "utf8")).toBe("one");
+    expect(await readdir(folder)).toHaveLength(3);
+  });
+});
+
+describe("sessionMarkdown value meanings", () => {
+  it("shows the meanings of a read when given, and is unchanged without", () => {
+    const s = snap([read("CAS", "STATUS_X", [{ MODE: 1 }])]);
+    const meanings = new Map([["CAS:STATUS_X", new Map([["MODE", parseMeaning("Gültige Werte: 0=aus,1=an")]])]]);
+    const plain = sessionMarkdown(s, "d");
+    expect(plain).toContain("MODE=1\n");
+    expect(sessionMarkdown(s, "d", {}, undefined, meanings)).toContain("MODE=1 (= an; SGBD)");
+    expect(sessionMarkdown(s, "d", {}, undefined, new Map())).toBe(plain);
+  });
+});
+
+describe("list vs detail note (N14)", () => {
+  const fx = JSON.parse(readFileSync(new URL("./data/kgm-944d-2026-12-02.json", import.meta.url), "utf8")) as { list: { sets: Record<string, unknown>[] }; detail: { sets: Record<string, unknown>[] } };
+  it("the report's list line carries the note", () => {
+    const s = snap([read("KGM_60", "IS_LESEN", fx.list.sets), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, "37965")]);
+    expect(sessionMarkdown(s, "d")).toContain("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
+  });
+});

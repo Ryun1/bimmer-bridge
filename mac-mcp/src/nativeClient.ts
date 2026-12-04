@@ -8,19 +8,25 @@ import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:c
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import {
+  DescribeFileJobSchema,
+  DescribeFileListSchema,
   DescribeJobSchema,
   DescribeListSchema,
   EcusSchema,
+  FileTableSchema,
   JobResultSchema,
   JobsResponseSchema,
+  type DescribeFileJob,
+  type DescribeFileList,
   type DescribeJob,
   type DescribeList,
   type EcuList,
+  type FileTable,
   type JobResult,
   type JobsResponse,
 } from "./agentClient.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
-import { ediabasBusy, engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
+import { BridgeError, ediabasBusy, engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
 // gate is a mismatch (gateMatches), the others say nothing.
@@ -153,6 +159,25 @@ export class NativeClient implements EdiabasBackend {
 
   describeJob(q: { ecu: string; job: string }): Promise<DescribeJob> {
     return this.request("describe", defined(q), DescribeJobSchema, false);
+  }
+
+  /**
+   * describeFile: the engine reads the SGBD file offline. Neither engine has the agent's
+   * `detail` (arguments and results in the job list); asked for it, this answers `bad_request`
+   * before sending, as an agent before 0.12.0 does, so a caller asks again without.
+   */
+  describeFileJobs(q: { ecu: string; filter?: string | undefined; detail?: boolean | undefined; code?: boolean | undefined }): Promise<DescribeFileList> {
+    if (q.detail) return Promise.reject(new BridgeError("bad_request", "The native engine's describeFile has no detail; ask without it."));
+    const { detail: _detail, code, ...rest } = q;
+    return this.request("describeFile", { ...defined(rest), ...(code ? { code: true } : {}) }, DescribeFileListSchema, false);
+  }
+
+  describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {
+    return this.request("describeFile", { ...defined(q), code: true }, DescribeFileJobSchema, false);
+  }
+
+  describeFileTable(q: { ecu: string; table: string; filter?: string | undefined }): Promise<FileTable> {
+    return this.request("describeFile", defined(q), FileTableSchema, false);
   }
 
   runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }): Promise<JobResult> {

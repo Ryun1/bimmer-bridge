@@ -101,7 +101,7 @@ internal sealed class EdiabasEndpoints
     public async Task DescribeFile(HttpContext http)
     {
         var audit = Audit(http);
-        var q = Query(http, "ecu", "job", "filter", "table", "code");
+        var q = Query(http, "ecu", "job", "filter", "table", "code", "detail");
         if (!q.Ok)
         {
             await Fail(http, audit, q.Failure!);
@@ -152,6 +152,12 @@ internal sealed class EdiabasEndpoints
             return;
         }
 
+        if (RequestParsing.ParseDetail(values.Get("detail"), job, table, out var detail) is { } badDetail)
+        {
+            await Fail(http, audit, badDetail);
+            return;
+        }
+
         if (job is not null)
         {
             await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeJobFromFile(ecu, job, audit, code.Value), http.RequestAborted));
@@ -162,7 +168,7 @@ internal sealed class EdiabasEndpoints
         }
         else
         {
-            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeListFromFile(ecu, filter, audit, code.Value), http.RequestAborted));
+            await Answer(http, audit, await _ctx.Runner.Run((svc, _, _) => svc.DescribeListFromFile(ecu, filter, audit, code.Value, detail), http.RequestAborted));
         }
     }
 

@@ -1,7 +1,9 @@
+import type { Meaning } from "./valueMeanings.js";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import type { JobResult } from "./agentClient.js";
+import type { OdometerOffsets } from "./mileage.js";
 import type { ResultSet } from "./formatCommon.js";
 
 /**
@@ -32,10 +34,15 @@ export interface ViewContext {
   notCompared?: string;
   /** Every result of the same ediabas_jobs call, in order (a view may use a sibling's data). */
   batch?: JobResult[];
+  /** The module odometer offsets from config.local.json (odometerOffsets); default none. */
+  offsets?: OdometerOffsets;
+  /** What the SGBD says the values of each result (upper-case RESULT name) mean; none when it could not be read. */
+  meanings?: Map<string, Meaning>;
 }
 
 export const NOT_COMPARED_TRIMMED = "trimmed with results";
 export const NOT_COMPARED_FIRST = "no read from an earlier car session stored";
+export const NOT_COMPARED_NONE = "no earlier read stored";
 export const NOT_COMPARED_UNSTORED = "the read could not be stored (see the server log)";
 export const NOT_COMPARED_STATUS = "job status not reported as OKAY";
 export const NOT_COMPARED_EMPTY = "no result sets returned";
@@ -44,12 +51,36 @@ export const NOT_COMPARED_EMPTY = "no result sets returned";
 const HISTORY_JOBS: Record<string, readonly string[]> = {
   KGM_60: ["STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_2", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3"],
   N62_TUE: ["STATUS_SYSTEMCHECK_PM_INFO_1", "STATUS_SYSTEMCHECK_PM_INFO_2"],
+  CAS: ["STATUS_ZVFH_RINGBUFFER"],
 };
+
+/**
+ * Stored jobs that log as they happen (a press of the remote with the ignition on adds an entry):
+ * compared with the last stored read, even from the same car session, and they may be watched.
+ */
+const LIVE_JOBS = new Set(["CAS:STATUS_ZVFH_RINGBUFFER"]);
+
+/** True when `key` (from historyKey) is compared with the last stored read rather than an earlier session's. */
+export function comparesWithLastRead(key: string): boolean {
+  return LIVE_JOBS.has(key);
+}
+
+/**
+ * True for a stored-history job name (any case) whose values change only between car sessions,
+ * whatever SGBD it is asked of: a group name can resolve to KGM_60 or N62_TUE, and the names are
+ * distinctive. The live jobs (LIVE_JOBS) are not among them.
+ */
+export function isHistoryJobName(job: string): boolean {
+  const name = job.toUpperCase();
+  return Object.entries(HISTORY_JOBS).some(([sgbd, jobs]) => jobs.includes(name) && !LIVE_JOBS.has(`${sgbd}:${name}`));
+}
 
 /** `"SGBD:JOB"` (upper case; SGBD is the variant that answered, else the name asked for) for a history job, else null. */
 export function historyKey(r: JobResult, requestedEcu: string): string | null {
-  const sgbd = (r.variant ?? requestedEcu).toUpperCase();
+  let sgbd = (r.variant ?? requestedEcu).toUpperCase();
   const job = r.job.toUpperCase();
+  // Every CAS variant's ring buffer is one key, as the view (formatRingBuffer.ts) takes any CAS*.
+  if (job === "STATUS_ZVFH_RINGBUFFER" && sgbd.startsWith("CAS")) sgbd = "CAS";
   return HISTORY_JOBS[sgbd]?.includes(job) ? `${sgbd}:${job}` : null;
 }
 
@@ -82,6 +113,12 @@ export class HistoryStore {
     if (!slot) return undefined;
     const pick = slot.current && slot.current.session < sessionStart ? slot.current : slot.previous;
     return pick && pick.session < sessionStart ? { at: pick.at, sets: pick.sets } : undefined;
+  }
+
+  /** The newest stored read, whatever car session it came from. */
+  latest(key: string): StoredRead | undefined {
+    const c = this.load()[key]?.current;
+    return c ? { at: c.at, sets: c.sets } : undefined;
   }
 
   /**

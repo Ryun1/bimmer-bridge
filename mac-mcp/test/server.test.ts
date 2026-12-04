@@ -71,7 +71,7 @@ describe("MCP server", () => {
     expect(SERVER_VERSION).toBe(PACKAGE_VERSION);
     const instr = client.getInstructions() ?? "";
     expect(instr).toBe(INSTRUCTIONS);
-    expect(instr.split(/\s+/).length).toBeLessThanOrEqual(180);
+    expect(instr.split(/\s+/).length).toBeLessThanOrEqual(200);
     for (const tool of ["vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read", "ediabas_list_ecus", "ediabas_describe", "ediabas_read_faults", "ediabas_job", "ediabas_jobs", "ediabas_vehicle_status"]) {
       expect(instr).toContain(tool);
     }
@@ -81,7 +81,7 @@ describe("MCP server", () => {
     expect(instr).toMatch(/\[agent_outdated\]: that tool is not installed in the VM yet; say so/);
     expect(instr).toMatch(/Errors start with a code in brackets/);
     expect(instr).toContain("[ediabas_request_lost]");
-    expect(instr).toMatch(/Never retry a refusal \(\[job_not_allowed\], \[job_needs_review\]\)/);
+    expect(instr).toMatch(/Never retry a refusal \(\[job_not_allowed\], \[job_needs_review\], \[job_would_latch\]\)/);
     expect(instr).toMatch(/never guess names/);
     expect(instr).toMatch(/read-only/i);
     expect(instr).toContain("vm_health");
@@ -92,7 +92,7 @@ describe("MCP server", () => {
   it("lists the tools with read-only annotations, titles and descriptions", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(11);
+    expect(tools).toHaveLength(21);
     for (const t of tools) {
       expect(t.title).toBeTruthy();
       expect(t.description && t.description.length).toBeGreaterThan(40);
@@ -185,7 +185,7 @@ describe("MCP server", () => {
 
   it("reports a missing token with the fix, and the server still serves tools/list", async () => {
     const { client } = await connect({ ...discovery({ EDIABAS_AGENT_TOKEN: "" }), keychain: null });
-    expect((await client.listTools()).tools).toHaveLength(11);
+    expect((await client.listTools()).tools).toHaveLength(21);
     const r = await client.callTool({ name: "vm_health", arguments: {} });
     expect(r.isError).toBe(true);
     expect(textOf(r)).toContain("python3 dev/serve.py --accept-token");

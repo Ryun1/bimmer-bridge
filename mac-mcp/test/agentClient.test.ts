@@ -161,6 +161,22 @@ describe("AgentClient with EDIABAS_AGENT_URL", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 
+  it("describeFileJobs sends detail=true only when asked and reads arguments and results", async () => {
+    const body = { ecu: "CAS_4", file: "CAS_4.prg", source: "file", jobs: [{ name: "J", verdict: { allowed: true, rule: "r", review: "passed" }, arguments: [{ name: "A", type: "int" }], results: [] }], info: {}, tables: [] };
+    const { client, fetchFn } = makeClient({ env: { EDIABAS_AGENT_URL: "http://127.0.0.1:8765" }, fetch: withHello(async () => okResponse(body)) });
+    const d = await client.describeFileJobs({ ecu: "CAS_4", detail: true });
+    expect(d.jobs[0]!.arguments).toEqual([{ name: "A", type: "int" }]);
+    await client.describeFileJobs({ ecu: "CAS_4" });
+    const urls = calledUrls(fetchFn).filter((u) => u.includes("describe-file"));
+    expect(urls[0]).toContain("detail=true");
+    expect(urls[1]).not.toContain("detail");
+    // Job code only when asked.
+    expect(urls[0]).not.toContain("code=");
+    expect(urls[1]).not.toContain("code=");
+    await client.describeFileJobs({ ecu: "CAS_4", code: true });
+    expect(calledUrls(fetchFn).filter((u) => u.includes("describe-file"))[2]).toContain("code=true");
+  });
+
   it("caches the accepted base URL, and proves it again before each call", async () => {
     const a = await fake();
     const { client } = makeClient({ env: { EDIABAS_AGENT_URL: a.url } });

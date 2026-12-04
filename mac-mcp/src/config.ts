@@ -4,12 +4,34 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanText } from "./errors.js";
 import type { PolicyGuard } from "./policy.js";
+import type { TrendCode } from "./trend.js";
 
 /** config.local.json at the repo root (git-ignored): two levels above both src/ and dist/. */
 export const DEFAULT_LOCAL_CONFIG_PATH = fileURLToPath(new URL("../../config.local.json", import.meta.url));
 
 /** Keys config.local.json may set. Keys starting with "_" are comments and ignored. */
-const LOCAL_KEYS = ["vmName", "vmMac", "agentPort", "voltageSources", "backend", "ediabasdPath", "ediabasdConfig", "dotnetRoot", "describeEnginePath"] as const;
+const LOCAL_KEYS = [
+  "vmName",
+  "vmMac",
+  "agentPort",
+  "voltageSources",
+  "odometerOffsets",
+  "battery",
+  "expectedSilent",
+  "pinNotes",
+  "capturesDir",
+  "expectedModules",
+  "preflight",
+  "preflightExceptions",
+  "trend",
+  "moduleLabels",
+  "optionChecks",
+  "backend",
+  "ediabasdPath",
+  "ediabasdConfig",
+  "dotnetRoot",
+  "describeEnginePath",
+] as const;
 
 /** ediabasd's Release build in this repo: two levels above both src/ and dist/. */
 export const DEFAULT_EDIABASD_PATH = fileURLToPath(new URL("../../engine/ediabasd-net/bin/Release/net10.0/ediabasd", import.meta.url));
@@ -24,6 +46,65 @@ export interface VoltageSource {
 
 /** The most voltage sources: with the four fixed readings they fill one /ediabas/jobs batch (20). */
 export const VOLTAGE_SOURCES_MAX = 16;
+
+/** Limits for the new config.local.json keys. */
+export const ODOMETER_OFFSET_MAX_KM = 1_000_000;
+export const EXPECTED_SILENT_MAX = 20;
+export const PIN_NOTES_MAX = 50;
+export const NOTE_MAX_CHARS = 120;
+export const EXPECTED_MODULES_MAX_NAMES = 80;
+export const EXPECTED_MODULES_MAX_OPTIONS = 100;
+export const PREFLIGHT_EXCEPTIONS_MAX = 50;
+/** At most this many watched codes (columns) in ediabas_trend. */
+export const TREND_CODES_MAX = 8;
+export const TREND_LABEL_MAX = 20;
+/** At most this many module labels (config.local.json `moduleLabels`). */
+export const MODULE_LABELS_MAX = 80;
+/** At most this many option checks (config.local.json `optionChecks`). */
+export const OPTION_CHECKS_MAX = 20;
+
+/** An option code the owner wants checked against the vehicle order (fa.trc); the label is the owner's. */
+export interface OptionCheck {
+  /** Upper-cased, 3 characters. */
+  code: string;
+  label: string;
+}
+
+/** What the pre-flight telegram check does with a job it finds would latch the agent's gate. */
+export type PreflightMode = "enforce" | "warn";
+
+/** A job the pre-flight would block that runs anyway (config.local.json `preflightExceptions`). */
+export interface PreflightException {
+  /** Upper-cased "ECU:JOB". */
+  job: string;
+  reason: string;
+}
+
+/** Odometer correction for one SGBD (config.local.json `odometerOffsets`). */
+export interface OdometerOffset {
+  km: number;
+  note?: string;
+}
+
+/** Battery thresholds (config.local.json `battery`). */
+export interface BatterySettings {
+  warnBelowVolts?: number;
+  ignitionOnAmps?: number;
+  sweepStopBelowVolts?: number;
+}
+
+/** Modules the car should have (config.local.json `expectedModules`), names upper-cased. */
+export interface ExpectedModules {
+  always: string[];
+  byOption: Record<string, string[]>;
+  note?: string;
+}
+
+/** An ECU that is expected to give no answer, and why (config.local.json `expectedSilent`). */
+export interface ExpectedSilent {
+  ecu: string;
+  reason: string;
+}
 
 /** All runtime configuration, read once from the environment. */
 export interface Config {
@@ -51,6 +132,23 @@ export interface Config {
    * The native backend does not use the agent URL and always has a store.
    */
   historyPath: string | undefined;
+  /**
+   * Absolute path of the data directory (snapshots, sessions, captures). Undefined when the agent
+   * URL comes from EDIABAS_AGENT_URL and EDIABAS_DATA_DIR is not set, as for `historyPath`.
+   */
+  dataDir: string | undefined;
+  /** Where captures are stored: config.local.json `capturesDir`, else `<dataDir>/captures`. Undefined when `dataDir` is. */
+  capturesDir: string | undefined;
+  /** Odometer corrections by upper-cased SGBD name (config.local.json only). */
+  odometerOffsets: Record<string, OdometerOffset>;
+  /** Battery thresholds (config.local.json only). */
+  battery: BatterySettings;
+  /** ECUs expected to be silent, ECU names upper-cased (config.local.json only). */
+  expectedSilent: ExpectedSilent[];
+  /** Modules the car should have, by option code (config.local.json only). */
+  expectedModules: ExpectedModules | undefined;
+  /** One-line notes by upper-cased `ECU:JOB` (config.local.json only). */
+  pinNotes: Record<string, string>;
   /** Keychain generic-password item. */
   keychainService: string;
   keychainAccount: string;
@@ -72,6 +170,16 @@ export interface Config {
    * config.local.json). Undefined on the VM backend, and by default.
    */
   describeEnginePath: string | undefined;
+  /** Pre-flight telegram check: "enforce" refuses a job that would latch the gate, "warn" runs it with a warning (config.local.json only). */
+  preflight: PreflightMode;
+  /** Jobs the pre-flight would block that run anyway, each with why (config.local.json only). */
+  preflightExceptions: PreflightException[];
+  /** Codes ediabas_trend shows a column for, ECU and hex code upper-cased (config.local.json trend.codes only). */
+  trendCodes: TrendCode[];
+  /** Hand-kept labels (e.g. the part number on the sticker) by upper-cased ECU; ediabas_census prints them beside the ident, never compares them (config.local.json only). */
+  moduleLabels: Record<string, string>;
+  /** Options ediabas_module_check answers from fa.trc, as the owner named them (config.local.json only). */
+  optionChecks: OptionCheck[];
 }
 
 export const DEFAULTS = {
@@ -109,6 +217,243 @@ interface LocalConfig {
   ediabasdConfig?: string;
   dotnetRoot?: string;
   describeEnginePath?: string;
+  odometerOffsets?: Record<string, OdometerOffset>;
+  battery?: BatterySettings;
+  expectedSilent?: ExpectedSilent[];
+  pinNotes?: Record<string, string>;
+  capturesDir?: string;
+  expectedModules?: ExpectedModules;
+  preflight?: PreflightMode;
+  preflightExceptions?: PreflightException[];
+  trendCodes?: TrendCode[];
+  moduleLabels?: Record<string, string>;
+  optionChecks?: OptionCheck[];
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** A trimmed string of 1..NOTE_MAX_CHARS characters, else undefined. */
+function shortText(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const t = v.trim();
+  return t.length >= 1 && t.length <= NOTE_MAX_CHARS ? t : undefined;
+}
+
+function readOdometerOffsets(path: string, value: unknown, warnings: string[]): Record<string, OdometerOffset> {
+  if (!isPlainObject(value)) {
+    warnings.push(`${path}: odometerOffsets must be an object of SGBD name to {"km", "note"}; it is ignored.`);
+    return {};
+  }
+  const out: Record<string, OdometerOffset> = {};
+  for (const [name, entry] of Object.entries(value)) {
+    const ok =
+      name.trim() !== "" &&
+      isPlainObject(entry) &&
+      Object.keys(entry).every((k) => k === "km" || k === "note") &&
+      typeof entry.km === "number" &&
+      Number.isInteger(entry.km) &&
+      Math.abs(entry.km) <= ODOMETER_OFFSET_MAX_KM &&
+      (entry.note === undefined || typeof entry.note === "string");
+    if (!ok) {
+      warnings.push(`${path}: odometerOffsets["${name}"] must be {"km": whole number, |km| at most ${ODOMETER_OFFSET_MAX_KM}, "note": optional text}; it is ignored.`);
+      continue;
+    }
+    const e = entry as { km: number; note?: string };
+    const note = e.note?.trim();
+    out[name.trim().toUpperCase()] = note ? { km: e.km, note } : { km: e.km };
+  }
+  return out;
+}
+
+function readBattery(path: string, value: unknown, warnings: string[]): BatterySettings {
+  if (!isPlainObject(value)) {
+    warnings.push(`${path}: battery must be an object with warnBelowVolts, ignitionOnAmps and/or sweepStopBelowVolts; it is ignored.`);
+    return {};
+  }
+  const out: BatterySettings = {};
+  const ranges = { warnBelowVolts: [10, 14], ignitionOnAmps: [0.1, 100], sweepStopBelowVolts: [10, 14] } as const;
+  for (const [k, v] of Object.entries(value)) {
+    if (k !== "warnBelowVolts" && k !== "ignitionOnAmps" && k !== "sweepStopBelowVolts") {
+      warnings.push(`${path}: battery.${k} is not a known setting (warnBelowVolts, ignitionOnAmps, sweepStopBelowVolts); it is ignored.`);
+      continue;
+    }
+    const [lo, hi] = ranges[k];
+    if (typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi) out[k] = v;
+    else warnings.push(`${path}: battery.${k} must be a number from ${lo} to ${hi}; it is ignored.`);
+  }
+  return out;
+}
+
+function readExpectedSilent(path: string, value: unknown, warnings: string[]): ExpectedSilent[] {
+  if (!Array.isArray(value) || value.length > EXPECTED_SILENT_MAX) {
+    warnings.push(`${path}: expectedSilent must be an array of at most ${EXPECTED_SILENT_MAX} {"ecu", "reason"} entries; it is ignored.`);
+    return [];
+  }
+  const out: ExpectedSilent[] = [];
+  value.forEach((entry: unknown, i) => {
+    const ecu = isPlainObject(entry) && typeof entry.ecu === "string" ? entry.ecu.trim() : "";
+    const reason = isPlainObject(entry) ? shortText(entry.reason) : undefined;
+    if (isPlainObject(entry) && Object.keys(entry).every((k) => k === "ecu" || k === "reason") && ecu !== "" && reason !== undefined) {
+      out.push({ ecu: ecu.toUpperCase(), reason });
+    } else {
+      warnings.push(`${path}: expectedSilent[${i}] must be an object with only a non-empty "ecu" and a "reason" of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+    }
+  });
+  return out;
+}
+
+function readModuleNames(where: string, value: unknown, path: string, warnings: string[]): string[] | undefined {
+  if (!Array.isArray(value)) {
+    warnings.push(`${path}: ${where} must be an array of module names; it is ignored.`);
+    return undefined;
+  }
+  const out: string[] = [];
+  value.forEach((n: unknown, i) => {
+    const t = typeof n === "string" ? n.trim() : "";
+    if (t !== "") out.push(t.toUpperCase());
+    else warnings.push(`${path}: ${where}[${i}] must be a non-empty module name; it is ignored.`);
+  });
+  return out;
+}
+
+function readExpectedModules(path: string, value: unknown, warnings: string[]): ExpectedModules | undefined {
+  const usage = `expectedModules must be an object with "always" (module names), "byOption" (option code to module names, at most ${EXPECTED_MODULES_MAX_OPTIONS}) and "note", at most ${EXPECTED_MODULES_MAX_NAMES} names in all`;
+  if (!isPlainObject(value) || !Object.keys(value).every((k) => k === "always" || k === "byOption" || k === "note")) {
+    warnings.push(`${path}: ${usage}; it is ignored.`);
+    return undefined;
+  }
+  if (value.byOption !== undefined && !isPlainObject(value.byOption)) {
+    warnings.push(`${path}: expectedModules.byOption must be an object of option code to module names; expectedModules is ignored.`);
+    return undefined;
+  }
+  const optionEntries = Object.entries(value.byOption ?? {});
+  if (optionEntries.length > EXPECTED_MODULES_MAX_OPTIONS) {
+    warnings.push(`${path}: ${usage}; it is ignored.`);
+    return undefined;
+  }
+  const always = value.always === undefined ? [] : readModuleNames("expectedModules.always", value.always, path, warnings);
+  if (always === undefined) return undefined;
+  const byOption: Record<string, string[]> = {};
+  for (const [key, names] of optionEntries) {
+    const code = key.trim().toUpperCase();
+    if (!/^[0-9A-Z]{3}$/.test(code)) {
+      warnings.push(`${path}: expectedModules.byOption["${key}"] is not a three-character option code (digits and letters); it is ignored.`);
+      continue;
+    }
+    const list = readModuleNames(`expectedModules.byOption["${key}"]`, names, path, warnings);
+    if (list === undefined) return undefined;
+    byOption[code] = [...(byOption[code] ?? []), ...list];
+  }
+  const total = always.length + Object.values(byOption).reduce((n, l) => n + l.length, 0);
+  if (total > EXPECTED_MODULES_MAX_NAMES) {
+    warnings.push(`${path}: ${usage}; it is ignored.`);
+    return undefined;
+  }
+  const out: ExpectedModules = { always, byOption };
+  if (value.note !== undefined) {
+    const note = shortText(value.note);
+    if (note !== undefined) out.note = note;
+    else warnings.push(`${path}: expectedModules.note must be text of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+  }
+  return out.always.length === 0 && Object.keys(out.byOption).length === 0 && out.note === undefined ? undefined : out;
+}
+
+function readPinNotes(path: string, value: unknown, warnings: string[]): Record<string, string> {
+  if (!isPlainObject(value) || Object.keys(value).length > PIN_NOTES_MAX) {
+    warnings.push(`${path}: pinNotes must be an object of at most ${PIN_NOTES_MAX} "ECU:JOB" notes; it is ignored.`);
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [key, v] of Object.entries(value)) {
+    const k = key.trim().toUpperCase();
+    const note = shortText(v);
+    if (/^[^:\s]+:[^:\s]+$/.test(k) && note !== undefined) out[k] = note;
+    else warnings.push(`${path}: pinNotes["${key}"] must be an "ECU:JOB" key with text of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+  }
+  return out;
+}
+
+function readModuleLabels(path: string, value: unknown, warnings: string[]): Record<string, string> {
+  if (!isPlainObject(value) || Object.keys(value).length > MODULE_LABELS_MAX) {
+    warnings.push(`${path}: moduleLabels must be an object of at most ${MODULE_LABELS_MAX} ECU names to text; it is ignored.`);
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [key, v] of Object.entries(value)) {
+    const k = key.trim().toUpperCase();
+    const label = shortText(v);
+    if (/^[^:\s]+$/.test(k) && label !== undefined) out[k] = label;
+    else warnings.push(`${path}: moduleLabels["${key}"] must be an ECU name with text of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+  }
+  return out;
+}
+
+function readOptionChecks(path: string, value: unknown, warnings: string[]): OptionCheck[] {
+  if (!Array.isArray(value) || value.length > OPTION_CHECKS_MAX) {
+    warnings.push(`${path}: optionChecks must be an array of at most ${OPTION_CHECKS_MAX} {"code", "label"} entries; it is ignored.`);
+    return [];
+  }
+  const out: OptionCheck[] = [];
+  value.forEach((entry: unknown, i) => {
+    const code = isPlainObject(entry) && typeof entry.code === "string" ? entry.code.trim().toUpperCase() : "";
+    const label = isPlainObject(entry) ? shortText(entry.label) : undefined;
+    if (isPlainObject(entry) && Object.keys(entry).every((k) => k === "code" || k === "label") && /^[0-9A-Z]{3}$/.test(code) && label !== undefined) {
+      out.push({ code, label });
+    } else {
+      warnings.push(`${path}: optionChecks[${i}] must be an object with only a "code" of 3 letters or digits and a "label" of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+    }
+  });
+  return out;
+}
+
+function readPreflightExceptions(path: string, value: unknown, warnings: string[]): PreflightException[] {
+  if (!Array.isArray(value) || value.length > PREFLIGHT_EXCEPTIONS_MAX) {
+    warnings.push(`${path}: preflightExceptions must be an array of at most ${PREFLIGHT_EXCEPTIONS_MAX} {"job": "ECU:JOB", "reason"} entries; it is ignored.`);
+    return [];
+  }
+  const out: PreflightException[] = [];
+  value.forEach((entry: unknown, i) => {
+    const job = isPlainObject(entry) && typeof entry.job === "string" ? entry.job.trim().toUpperCase() : "";
+    const reason = isPlainObject(entry) ? shortText(entry.reason) : undefined;
+    if (isPlainObject(entry) && Object.keys(entry).every((k) => k === "job" || k === "reason") && /^[^:\s]+:[^:\s]+$/.test(job) && reason !== undefined) {
+      out.push({ job, reason });
+    } else {
+      warnings.push(`${path}: preflightExceptions[${i}] must be an object with only a "job" of the form "ECU:JOB" and a "reason" of 1 to ${NOTE_MAX_CHARS} characters; it is ignored.`);
+    }
+  });
+  return out;
+}
+
+function readTrend(path: string, value: unknown, warnings: string[]): TrendCode[] {
+  const codes = isPlainObject(value) ? value.codes : undefined;
+  if (!isPlainObject(value) || !Object.keys(value).every((k) => k === "codes") || !Array.isArray(codes) || codes.length > TREND_CODES_MAX) {
+    warnings.push(`${path}: trend must be an object with "codes", a list of at most ${TREND_CODES_MAX} {"ecu", "code", "info", "label"} entries; it is ignored.`);
+    return [];
+  }
+  const out: TrendCode[] = [];
+  codes.forEach((entry: unknown, i) => {
+    const e = isPlainObject(entry) ? entry : {};
+    const ecu = typeof e.ecu === "string" ? e.ecu.trim().toUpperCase() : "";
+    const code = typeof e.code === "string" ? e.code.trim().replace(/^0x/i, "").toUpperCase() : "";
+    const label = typeof e.label === "string" ? e.label.trim() : "";
+    const ok =
+      isPlainObject(entry) &&
+      Object.keys(e).every((k) => k === "ecu" || k === "code" || k === "info" || k === "label") &&
+      ecu !== "" &&
+      /^[0-9A-F]{1,6}$/.test(code) &&
+      (e.info === undefined || typeof e.info === "boolean") &&
+      label.length >= 1 &&
+      label.length <= TREND_LABEL_MAX &&
+      !/[|\r\n]/.test(label);
+    if (ok) out.push(e.info === true ? { ecu, code, info: true, label } : { ecu, code, label });
+    else
+      warnings.push(
+        `${path}: trend.codes[${i}] must be an object with only a non-empty "ecu", a hex "code" (1-6 digits), an optional true/false "info" and a "label" of 1 to ${TREND_LABEL_MAX} characters without |; it is ignored.`,
+      );
+  });
+  return out;
 }
 
 function readVoltageSources(path: string, value: unknown, warnings: string[]): VoltageSource[] {
@@ -190,13 +535,60 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       out.voltageSources = readVoltageSources(path, value, warnings);
       continue;
     }
+    if (key === "odometerOffsets") {
+      out.odometerOffsets = readOdometerOffsets(path, value, warnings);
+      continue;
+    }
+    if (key === "battery") {
+      out.battery = readBattery(path, value, warnings);
+      continue;
+    }
+    if (key === "expectedSilent") {
+      out.expectedSilent = readExpectedSilent(path, value, warnings);
+      continue;
+    }
+    if (key === "expectedModules") {
+      const em = readExpectedModules(path, value, warnings);
+      if (em !== undefined) out.expectedModules = em;
+      continue;
+    }
+    if (key === "preflight") {
+      if (value === "enforce" || value === "warn") out.preflight = value;
+      else warnings.push(`${path}: preflight must be "enforce" or "warn"; it is ignored.`);
+      continue;
+    }
+    if (key === "preflightExceptions") {
+      out.preflightExceptions = readPreflightExceptions(path, value, warnings);
+      continue;
+    }
+    if (key === "trend") {
+      out.trendCodes = readTrend(path, value, warnings);
+      continue;
+    }
+    if (key === "pinNotes") {
+      out.pinNotes = readPinNotes(path, value, warnings);
+      continue;
+    }
+    if (key === "optionChecks") {
+      out.optionChecks = readOptionChecks(path, value, warnings);
+      continue;
+    }
+    if (key === "moduleLabels") {
+      out.moduleLabels = readModuleLabels(path, value, warnings);
+      continue;
+    }
     const text = typeof value === "string" ? value.trim() : "";
+    if (key === "capturesDir" && text && !text.startsWith("/") && text !== "~" && !text.startsWith("~/")) {
+      warnings.push(`${path}: capturesDir must be an absolute path or start with ~/; it is ignored.`);
+      continue;
+    }
     if (!text) {
       warnings.push(`${path}: ${key} must be a non-empty string; it is ignored.`);
       continue;
     }
     if (key === "vmName") out.vmName = text;
     else if (key === "vmMac") out.vmMac = text;
+    else if (key === "capturesDir") out.capturesDir = text;
     else if (key === "backend") out.backend = text;
     else if (key === "ediabasdPath") out.ediabasdPath = text;
     else if (key === "ediabasdConfig") out.ediabasdConfig = text;
@@ -250,8 +642,6 @@ export function loadConfig(
     home,
   );
 
-  const vmName = nonEmpty(env.EDIABAS_VM_NAME) ?? local.vmName ?? DEFAULTS.vmName;
-
   const envBackend = nonEmpty(env.EDIABAS_BACKEND);
   const backendText = envBackend ?? local.backend ?? "vm";
   let backend: Backend = "vm";
@@ -278,6 +668,20 @@ export function loadConfig(
   // Only the native backend has engines to split; on the VM backend the key means nothing.
   const describeEnginePath = backend === "native" ? (nonEmpty(env.EDIABASD_DESCRIBE_PATH) ?? local.describeEnginePath) : undefined;
 
+  // The data directory follows the same rule as historyPath: a dev or replay agent writes nothing
+  // there unless EDIABAS_DATA_DIR names a directory.
+  const dataDirEnv = nonEmpty(env.EDIABAS_DATA_DIR);
+  const dataDir =
+    dataDirEnv !== undefined
+      ? expandHome(dataDirEnv, home)
+      : agentUrl !== undefined && backend !== "native"
+        ? undefined
+        : join(home, "Library", "Application Support", "ediabas-bridge");
+  const capturesDir =
+    dataDir === undefined ? undefined : local.capturesDir !== undefined ? expandHome(local.capturesDir, home) : join(dataDir, "captures");
+
+  const vmName = nonEmpty(env.EDIABAS_VM_NAME) ?? local.vmName ?? DEFAULTS.vmName;
+
   return {
     config: {
       agentUrl,
@@ -288,6 +692,13 @@ export function loadConfig(
       envToken: nonEmpty(env.EDIABAS_AGENT_TOKEN),
       auditLogPath,
       historyPath,
+      dataDir,
+      capturesDir,
+      odometerOffsets: local.odometerOffsets ?? {},
+      battery: local.battery ?? {},
+      expectedSilent: local.expectedSilent ?? [],
+      expectedModules: local.expectedModules,
+      pinNotes: local.pinNotes ?? {},
       keychainService: DEFAULTS.keychainService,
       keychainAccount: DEFAULTS.keychainAccount,
       voltageSources: local.voltageSources ?? [],
@@ -297,6 +708,11 @@ export function loadConfig(
       ediabasdConfig: local.ediabasdConfig === undefined ? undefined : expandHome(local.ediabasdConfig, home),
       dotnetRoot: local.dotnetRoot === undefined ? undefined : expandHome(local.dotnetRoot, home),
       describeEnginePath: describeEnginePath === undefined ? undefined : expandHome(describeEnginePath, home),
+      preflight: local.preflight ?? "enforce",
+      preflightExceptions: local.preflightExceptions ?? [],
+      trendCodes: local.trendCodes ?? [],
+      moduleLabels: local.moduleLabels ?? {},
+      optionChecks: local.optionChecks ?? [],
     },
     warnings,
   };

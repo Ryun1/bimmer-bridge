@@ -11,6 +11,39 @@ cannot reach a module: the `TMODE` and `UTILITY` info jobs, and `ediabas_describ
 family), after the owner confirms the cable is not plugged into the car (it may still be in the VM;
 a real SGBD does not load without it).
 
+## The layers
+
+A call to the car passes these checks in order; the numbers are the rules in
+[the table below](#the-rules-and-what-enforces-them). Any one of them refusing ends the call.
+The gate is the only layer that stops a telegram's bytes before they are sent; the telegram
+check proves afterwards what was sent and shuts everything once it finds something it refuses.
+The Mac's pre-flight (0.14.0) sits in front of both: it reads the job's code from its SGBD file
+and refuses a job whose requests the gate would refuse, before anything is sent
+([below](#the-pre-flight-telegram-check-mac-0140)).
+
+```mermaid
+flowchart TD
+  Call["tool call from Claude"] --> L1
+  L1["only read-only tools and routes exist<br/>rules 1, 2: server.ts, Endpoints.cs"] --> L2
+  L2["Mac job policy<br/>rule 3: mac-mcp/src/policy.ts"] -- allowed --> L2a
+  L2a["Mac pre-flight: the job's code against the telegram rule<br/>rule 3a: mac-mcp/src/preflight.ts"] -- "clear or not checked" --> L3
+  L3["network: on-link address, /hello proof,<br/>firewall, source address, token<br/>rule 6"] --> L4
+  L4["agent job policy + description screen<br/>rule 3: JobPolicy.cs, CommentScreen.cs"] -- allowed --> L5
+  L5["conflict check: no BMW tool holds the cable<br/>rule 4: ConflictCheck.cs, all through the request"] -- clear --> L6
+  L6["XGate32.dll judges each telegram<br/>rule 3a: gate/, when installed"] -- allowed --> Car["cable, then the car"]
+  Car -. "after the request" .-> L7["telegram check reads IFH.trc<br/>and the gate's CHECK lines<br/>rule 3a: TelegramCheck.cs"]
+  L2 -- refused --> R2["refused on the Mac:<br/>nothing is sent"]
+  L2a -- "would latch" --> R2a["job_would_latch:<br/>nothing is sent"]
+  L4 -- refused --> R4["refused in the VM:<br/>EDIABAS not called for it"]
+  L5 -- "a tool is open" --> R5["refused, or apiBreak<br/>mid-job; no further job"]
+  L6 -- refused --> R6["not sent; the gate latches<br/>until EDIABAS shuts the interface"]
+  L7 -- "a telegram the rule refuses" --> R7["request fails; the agent latches:<br/>every EDIABAS request refused<br/>until it restarts"]
+```
+
+Rules 5 (release the interface when idle), 7 (file access), 8 (no EDIABAS configuration
+changes), 9 (audit) and 10 (never at the car unattended) are not steps a call passes through,
+so they are not drawn.
+
 ## The rules and what enforces them
 
 | # | Rule | Enforced in |
@@ -18,7 +51,7 @@ a real SGBD does not load without it).
 | 1 | No input into the VM: no click, keystroke, mouse or clipboard | There is no such route: the route table in `vm-agent/EdiabasAgent/Endpoints.cs` is the whole list. Capture never restores, focuses, moves or resizes a window (`vm-agent/EdiabasAgent/Capture/`); the only message it sends a window is `WM_NULL`, a no-op liveness probe (`vm-agent/EdiabasAgent/Capture/CaptureNative.cs`). The Mac server registers only read-only tools, each marked `readOnlyHint: true` (`mac-mcp/src/server.ts`). A remote shell into the VM (the optional `sshd` of a development set-up) is outside the bridge and goes around every rule here: it can edit `config.json`, `XGate.ini` or `EDIABAS.INI`, or load `api32.dll` itself. The agent lists one in `/health` (`remoteShells`, [api.md](api.md#get-health-additions)), `vm_health` warns while one runs, and it is stopped for a session at the car ([at-the-car.md](at-the-car.md#before-going-to-the-car)) |
 | 2 | No writes to the car in v1: no clearing, coding, programming, activations or adaptations | No endpoint for them (`Endpoints.cs`); the job policy (rule 3) refuses them by name |
 | 3 | EDIABAS is default-deny | `policy/policy.json`, applied by `vm-agent/EdiabasAgent.Core/JobPolicy.cs` (plus the description screen in `vm-agent/EdiabasAgent.Core/CommentScreen.cs`) and by `mac-mcp/src/policy.ts` before anything leaves the Mac. The agent embeds the file at build time; the Mac reads it at start-up. Both test suites run every case in `policy/policy-cases.json` and `policy/policy-parse-cases.json`; a policy change without a case change is a bug. Every job the agent sends, its own `_JOBS`, `_JOBCOMMENTS`, `_ARGUMENTS` and `_RESULTS` calls included, passes the policy first |
-| 3a | What EDIABAS sends is checked by its bytes, and the bridge stops after the first telegram the rule refuses | `policy/telegrams.json` (the telegram rule: read services by service ID, the default session, the adapter's own queries, and reviewed exact telegrams; [api.md](api.md#telegram-rule)), applied by `vm-agent/EdiabasAgent.Core/TelegramRule.cs` and tested against every case in `policy/telegram-cases.json`. `vm-agent/EdiabasAgent.Core/TelegramCheck.cs` reads EDIABAS's interface trace (`IFH.trc`, parsed by `IfhTrace.cs`) after every EDIABAS request and judges every `SENDECUTEL`; with `telegramCheck` `enforce` (the default) a refused telegram, an unknown interface function, an unreadable trace line, or no trace for a request that ran a job fails the request and latches: every later EDIABAS request is refused until the agent restarts, and `/health` shows the latch. With `IfhTrace` below 3 in `EDIABAS.INI` nothing is sent. This **proves** what was sent and stops everything after it; it cannot stop the first telegram. The interface handler under `gate/` (`XGate32.dll`, [gate/README.md](../gate/README.md)), opened with `ediabasInterface` `GATE:…`, stops one before it is sent. `requireGate` makes an enforcing gate with the agent's own list compulsory: a `GATE:` interface; `XGate.ini` beside `api32.dll` not at `Mode=log` (checked before EDIABAS is opened; a refusal, no latch); and, after each request, every `CHECK` line the gate logged for it reporting `mode=enforce`, the agent's rule version and the first 12 hex digits of its `telegramsSha256` (otherwise `gate_not_enforcing`, which latches under `enforce`; [api.md](api.md#telegram-check-agent)). Telegram rule version 2 |
+| 3a | What EDIABAS sends is checked by its bytes, and the bridge stops after the first telegram the rule refuses | `policy/telegrams.json` (the telegram rule: read services by service ID, the default session, the adapter's own queries, and reviewed exact telegrams; [api.md](api.md#telegram-rule)), applied by `vm-agent/EdiabasAgent.Core/TelegramRule.cs` and tested against every case in `policy/telegram-cases.json`. `vm-agent/EdiabasAgent.Core/TelegramCheck.cs` reads EDIABAS's interface trace (`IFH.trc`, parsed by `IfhTrace.cs`) after every EDIABAS request and judges every `SENDECUTEL`; with `telegramCheck` `enforce` (the default) a refused telegram, an unknown interface function, an unreadable trace line, or no trace for a request that ran a job fails the request and latches: every later EDIABAS request is refused until the agent restarts, and `/health` shows the latch. With `IfhTrace` below 3 in `EDIABAS.INI` nothing is sent. This **proves** what was sent and stops everything after it; it cannot stop the first telegram. Before any of this, the Mac's pre-flight (`mac-mcp/src/preflight.ts`, with the rule ported in `mac-mcp/src/telegramRule.ts` and tested against the same cases) refuses a job whose code holds a request the rule refuses (`job_would_latch`, nothing sent; [below](#the-pre-flight-telegram-check-mac-0140)); it only sees what the code shows, so it adds to the agent's check and the gate and replaces neither. The interface handler under `gate/` (`XGate32.dll`, [gate/README.md](../gate/README.md)), opened with `ediabasInterface` `GATE:…`, stops one before it is sent. `requireGate` makes an enforcing gate with the agent's own list compulsory: a `GATE:` interface; `XGate.ini` beside `api32.dll` not at `Mode=log` (checked before EDIABAS is opened; a refusal, no latch); and, after each request, every `CHECK` line the gate logged for it reporting `mode=enforce`, the agent's rule version and the first 12 hex digits of its `telegramsSha256` (otherwise `gate_not_enforcing`, which latches under `enforce`; [api.md](api.md#telegram-check-agent)). Telegram rule version 2 |
 | 4 | One user of the cable at a time; no override | `vm-agent/EdiabasAgent/Proc/ConflictCheck.cs` and `vm-agent/EdiabasAgent.Core/ConflictMatcher.cs`: a process on `conflictProcesses` in the VM's `config.json`, or any other process with `api32.dll` loaded, holds the cable. `vm-agent/EdiabasAgent.Core/EdiabasService.cs` runs the check before a request opens EDIABAS, after loading the DLL (before `apiInit`), before every EDIABAS job in it and every 250 ms while a job runs (a check under 250 ms old is reused); a tool seen during a job stops it with `apiBreak`, and once a BMW tool appears, no further job starts |
 | 5 | Release the interface when idle | One `apiInit` … `apiEnd` per request in `EdiabasService.cs`; the runner in `vm-agent/EdiabasAgent/Ediabas/EdiabasRunner.cs` unloads `api32.dll` after `ediabasIdleReleaseSeconds` (default 20) without an EDIABAS request, so `ebas32.exe` exits too. A job that ignores `apiBreak` is the exception: the agent then leaves EDIABAS alone (no `apiEnd`, no unload) and refuses every EDIABAS request until it is restarted; `/health` reports `ediabas.stuck`. If `apiEnd` itself throws, the agent keeps `api32.dll` loaded (the interface stays in use) until it restarts, and `/health` reports `ediabas.heldOpen` |
 | 6 | Network exposure: bind to the shared-network address only, firewall to the Mac only, source-address check, Bearer token compared in constant time, token in the Keychain on the Mac | Bind: `vm-agent/EdiabasAgent.Core/BindAddressSelector.cs` (one literal IPv4 address, never a wildcard). Firewall rule: made by `vm-setup/install.ps1` and re-pinned to the current gateway by `vm-setup/update.ps1`. Source check (only the VM's gateway, which is the Mac): `vm-agent/EdiabasAgent/Middleware.cs`. Token: `vm-agent/EdiabasAgent.Core/TokenAuth.cs`. The one unauthenticated route is `GET /hello` (exact path and method, `TokenAuth.NeedsToken`): it keeps the source check and the audit line, touches neither the cable nor EDIABAS, and returns only an HMAC proof keyed with the token's SHA-256, which reveals nothing usable about the token ([api.md](api.md#get-hello)). Mac: `mac-mcp/src/token.ts` (Keychain; never sent to an address set with `EDIABAS_AGENT_URL`), `mac-mcp/src/vmAddress.ts` (only on-link addresses are contacted) and `mac-mcp/src/agentClient.ts` (the token goes only to an address whose `/hello` proof for a fresh nonce matches it, checked in constant time, at the start of every tool call, cached address included; one that fails is dropped and never sent the token). `--selftest` checks bind, firewall and token permissions in the VM |
@@ -119,9 +152,120 @@ In order, the first step that decides wins:
    the description screen (below).
 7. Everything else is refused (`default_deny`).
 
-The refusal names the rule that decided (for example `deny.substring:LOESCH`). The exact rules,
+The refusal names the rule that decided (for example `deny.substring:LOESCH`). For a
+`deny.ecuJob` refusal the Mac adds the reason from `policy/deny-reasons.json`, a Mac-only file
+keyed `ECU:JOB` or `*:JOB` (`[job_not_allowed] … (rule deny.ecuJob: sends $31 2A (start routine);
+the telegram gate refuses it and would latch the agent)`), and `ediabas_describe` and
+`ediabas_find_jobs` print it in the verdict (`not allowed (Mac policy rule deny.ecuJob: …)`, `refused (rule deny.ecuJob: …)`). The agent never reads that file and a reason never
+changes a verdict; a file of the wrong shape is a line in the server log and no reasons, and the
+policy still loads. The exact rules,
 including how the file itself is validated, are in [api.md "Job policy"](api.md#job-policy).
 How to change the policy safely: [policy/README.md](../policy/README.md).
+
+## Policy version 7: the CAS jobs refused, and why (0.14.0)
+
+Version 7 (2026-12-03) adds `deny.ecuJobs` entries only; the file's shape is unchanged. Each
+entry has its reason in `policy/deny-reasons.json`. The CAS entries are on every name that
+carries the CAS entries (`CAS`, `CAS_RR` and the groups `D_0032`, `D_0040`, `D_CAN`, `D_CAN2`,
+`D_CAS`, `D_EXX`, `D_FDM`, `D_MOST`, `D_RLS`); `CAS4` and `CAS4_2` (a later CAS whose jobs send
+differently; this car has `CAS.prg`) get `STATUS_EWS4_SK` only.
+
+| Job | Ruling | Reason (as the refusal prints it) |
+|---|---|---|
+| `STATUS_WAKEUP_HISTORY` | refused: would latch | sends $31 2A (start routine); the telegram gate refuses it and would latch the agent |
+| `STATUS_KL15_ABSCHALTUNG`, `STATUS_CC_DATEN_ARG`, `STATUS_FNDCOM_FUNKTION` | refused: would latch | sends $31 (start routine); the telegram gate refuses it and would latch the agent |
+| `STATUS_CAS_DIAGNOSE` | refused: would latch | sends $30 01 01 (I/O control, report current state); the gate allows $30 only as reviewed exact telegrams, none for CAS, so it would latch the agent |
+| `STATUS_EWS4_SK` | refused: key material | returns immobiliser/key secrets (the EWS4 secret keys: STAT_EWS4_SERVER_SK, STAT_EWS4_CLIENT_SK in CAS.prg; STAT_EWS4_TRSP_SK, STAT_EWS4_DMEDDE_SK in cas4.prg) |
+| `STATUS_ISN` | refused: key material | returns immobiliser/key secrets (DATEN: the ISN) |
+| `STATUS_SCHLUESSEL_DATEN` | refused: key material | returns immobiliser/key secrets (SECRET_KEY, PASSWORD_TRANSPONDER) |
+| `STATUS_MECHANISCHER_SCHLUESSELCODE` | refused: key material | returns immobiliser/key secrets (SCHLUESSELCODE: the mechanical key code) |
+| `STATUS_TRANSPONDER_PAGE` | refused: key material | returns immobiliser/key secrets (TRANSPONDER_PAGE: raw transponder data) |
+| `STATUS_XTRSP_TEST_DATA` | refused: key material | returns immobiliser/key secrets (TEST_DATA: raw transponder test data) |
+| `NVE_65` `STATUS_PAIRING` | refused: would latch | sends 31 FA; the gate refuses it and latches the agent (0.10.0) |
+
+`STATUS_FBD_DATEN` and `STATUS_HS_DATEN` (refused since version 6) now print a reason too.
+The `$30` of `STATUS_CAS_DIAGNOSE` is report-current-state, read-like by content, but the
+telegram rule allows `$30` only as two reviewed exact telegrams (for `NVE_65` and `IHKA60`), so on
+the CAS the gate would refuse it and latch: the same decision as for `STATUS_WAKEUP_HISTORY`. The
+telegram rule itself is unchanged (`$31` and `$30` stay refused on the CAS).
+
+**The key-material audit** (2026-12-03, `ediabas_describe CAS job=…` from the file; nothing
+sent). Every runnable CAS job whose name suggests key material was described, and refused only
+on what its results return:
+
+| Job | Result (evidence) | Ruling |
+|---|---|---|
+| `STATUS_EWS4_SK` | `STAT_EWS4_SERVER_SK` / `STAT_EWS4_CLIENT_SK`, "Server secret key", 16 bytes | refused |
+| `STATUS_ISN` | `DATEN`, "die ausgelesenen ISN Daten" | refused |
+| `STATUS_SCHLUESSEL_DATEN` | `SECRET_KEY`, `PASSWORD_TRANSPONDER` | refused |
+| `STATUS_MECHANISCHER_SCHLUESSELCODE` | `SCHLUESSELCODE`, "den mechanischen Schlüsselcode" | refused |
+| `STATUS_TRANSPONDER_PAGE` | `TRANSPONDER_PAGE`, raw transponder data, 4 bytes | refused |
+| `STATUS_XTRSP_TEST_DATA` | `TEST_DATA`, raw transponder test data | refused |
+| `STATUS_TRSP_DATEN` | status bytes only | runnable |
+| `STATUS_SET_PAGE_TRSP` | `TEST_FLAG` | runnable |
+| `STATUS_EWS` | lock status only | runnable |
+| `STATUS_FBD_PERSONALISIERUNG` | no key material | runnable |
+
+`N62_TUE`, `KGM_60` and `KOMB60` have no runnable job whose results match ISN, SECRET, SK,
+PASSWORD, SCHLUESSELCODE or TRANSPONDER (`ediabas_find_jobs`, 2026-12-03).
+
+Four CAS jobs stay "needs review" (`STATUS_KLEMMENVERHINDERER`, `STATUS_ELV_HISTORY_AUS_BUFFER`,
+`STATUS_RDL`, `STATUS_RDU`): the analyser finds only `$21` or `$22` in their code, and a word in
+their description matches the screen. Nothing pins them automatically. The owner may pin
+`STATUS_KLEMMENVERHINDERER` or `STATUS_ELV_HISTORY_AUS_BUFFER` as with any job
+([below](#approving-one-job)). `STATUS_RDL` and `STATUS_RDU`: do not pin yet: their SGBD descriptions mention a $31 date/time routine that the code analyser does not find; until that is explained, the pre-flight's clear verdict for them is not trusted. The skill's job cookbook lists each with what it sends.
+
+## The pre-flight telegram check (Mac, 0.14.0)
+
+The agent's gate refuses a telegram it does not allow and then the agent refuses every EDIABAS
+request until it restarts. A job whose code holds such a request is better never sent, so the
+Mac judges the code first (`mac-mcp/src/preflight.ts`).
+
+- **Where.** After the policy check and `/health`, before the agent is called, on every path that
+  sends a job: `ediabas_job`, `ediabas_jobs`, `ediabas_watch` (once, before the first run),
+  `ediabas_read_faults`, `ediabas_vehicle_status`, and inside the loop of `ediabas_sweep` and
+  `ediabas_census` (per module and job).
+- **How.** The job's code is read with `describe-file` (`code=true`; no EDIABAS, nothing sent). A
+  group name (`.grp`) uses the variant of the newest stored read of that name; with none, or when
+  the file read fails, the verdict is `not_checked`. The bridge's analyser replays the code to its
+  sends (`mac-mcp/src/sgbdCode.ts`); each send whose format and service are known is framed as
+  BMW-FAST (concept `010F`, this car's KWP SGBDs) and judged by the full telegram rule, ported to
+  TypeScript (`mac-mcp/src/telegramRule.ts`) and run against every case in
+  `policy/telegram-cases.json`. Unknown bytes, and a target address `00` (EDIABAS fills it in),
+  count as wildcards: the send is `would_latch` only when **no** allowed telegram could match its
+  known bytes. So a `00` target that matches a reviewed exact telegram for some address is clear.
+  Jumps are not followed, so every send in the code counts, whatever the arguments: one verdict
+  per job, which errs toward blocking.
+- **Verdicts.** `clear`: sent. `would_latch`: refused with `[job_would_latch]`, nothing sent; in a
+  batch (`ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`) the whole call is
+  refused and the message names every such job, and the sweep and census mark that module
+  `[job_would_latch]` and go on. `not_checked` (a send the analyser could not read, a DS2 or other
+  non-request send, a group with no stored variant, an agent older than 0.9.0): sent, and the
+  agent's check and the gate still apply. A failure of the pre-flight itself is logged and counts as
+  `not_checked`; it never refuses. It fails open only when it cannot see the request.
+- **A false alarm.** `config.local.json` `preflightExceptions: [{ "job": "ECU:JOB", "reason": "…" }]`
+  lets one job run after `WARNING: pre-flight would block this (<detail>); allowed by
+  preflightExceptions: <reason>`. `"preflight": "warn"` (default `"enforce"`) lets every such job run
+  after `WARNING: pre-flight: <detail>`; it is the last resort for a false positive at the car, not a
+  setting to leave on. Both are the owner's: Claude never suggests them to get a job run.
+- **Cache.** Verdicts are kept in memory and in `<dataDir>/preflight-cache.json`, keyed `ECU:JOB`
+  (verdict, detail, variant and the job's result descriptions, which the value meanings use). The
+  whole file is dropped when the agent version or the `telegrams.json` hash in `/health` changes:
+  an SGBD file changes only with an agent or EDIABAS reinstall. A running server reads the file
+  again before asking the agent on a miss, and merges what it holds under the same stamp when it
+  saves, so a warm done while Claude is open is used and kept. A cold entry costs one file read,
+  which the sweep and census count against their budget and the car-session clock; warm the cache
+  at the desk ([at-the-car.md](at-the-car.md#before-going-to-the-car)).
+- **Regression check (release step).** `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts
+  regression` runs the pre-flight over every `ECU:JOB` that read `OKAY` in the stored sessions and
+  `last-reads.json`, plus the jobs `ediabas_vehicle_status` sends, and lists the jobs the audit log
+  names in calls that returned (weaker evidence, shown apart). It exits 1 if a proven job is
+  `would_latch`: a job that ran OKAY cannot have sent a refused telegram, so that would be an
+  analyser or port bug, and the release waits until it is explained. On 2026-12-03: 19 proven jobs,
+  10 clear, 9 not checked, none would latch; of 72 audit-only jobs one would latch,
+  `CAS STATUS_WAKEUP_HISTORY`, which was sent on 2026-11-23 before the gate existed and answered
+  `ERROR_ECU_SUBFUNCTION_NOT_SUPPORTED` (refused by name in version 7 too). Many jobs come out
+  `not_checked`: the pre-flight rarely proves a job clear, and it never blocks one it cannot read.
 
 ## The description screen
 

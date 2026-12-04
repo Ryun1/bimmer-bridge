@@ -1,0 +1,445 @@
+import { describe, expect, it } from "vitest";
+import type { JobResult } from "../src/agentClient.js";
+import { BridgeError } from "../src/errors.js";
+import { isNoAnswer, sweepCall, VOLTAGE_EVERY, type SweepDeps, type SweepOptions } from "../src/sweep.js";
+import type { SweepState } from "../src/sweepState.js";
+
+const T0 = Date.parse("2026-12-02T12:00:00Z");
+const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
+
+type Answer = JobResult | BridgeError;
+
+function result(ecu: string, job: string, sets: Record<string, unknown>[], jobStatus = "OKAY", variant: string | null = null): JobResult {
+  return { ecu, job, variant, jobStatus, sets };
+}
+const volts = (v: number): JobResult => result("N62_TUE", "STATUS_IBS_MESSWERTE", [{ STAT_UBATT_IBS_WERT: v, JOB_STATUS: "OKAY" }]);
+const noFaults = (ecu: string): JobResult => result(ecu, "FS_LESEN", [{ JOB_STATUS: "OKAY" }]);
+const fault = (code: number, presence = "Fehler momentan vorhanden und bereits gespeichert") => ({ F_ORT_NR: code, F_ORT_TEXT: "text", F_VORHANDEN_TEXT: presence });
+const faults = (ecu: string, ...sets: Record<string, unknown>[]): JobResult => result(ecu, "FS_LESEN", [...sets, { JOB_STATUS: "OKAY" }]);
+function err(code: string, message: string, details?: unknown): BridgeError {
+  const e = new BridgeError(code, message);
+  e.details = details;
+  return e;
+}
+const noAnswer = () => err("ediabas_error", "EDIABAS reported error 19", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" });
+
+const mods = (n: number) => Array.from({ length: n }, (_, i) => ({ ecu: `M${i + 1}`, why: ["always"] }));
+const fresh = (list = mods(3), over: Partial<SweepState> = {}): SweepState => ({ startedAt: new Date(T0).toISOString(), list, sessions: [], done: {}, previousSilent: [], ...over });
+const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: false, includeInfoMemory: false, budgetSeconds: 30, ...over });
+
+interface Rig {
+  deps: SweepDeps;
+  calls: string[];
+  saves: SweepState[];
+  clock: { t: number };
+}
+
+/**
+ * A fake car: `answers` keyed by `ECU:JOB[:args]` (a function gets the call count); anything not
+ * listed answers "no faults" (FS_LESEN) or 12.5 V (voltage). Each call advances the clock by `step` ms.
+ */
+function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, over: Partial<SweepDeps> & { step?: number; sessionAgoMs?: number | null } = {}): Rig {
+  const clock = { t: T0 };
+  const calls: string[] = [];
+  const saves: SweepState[] = [];
+  const step = over.step ?? 1000;
+  const sessionStart = over.sessionAgoMs === null ? null : T0 - (over.sessionAgoMs ?? 60_000);
+  const deps: SweepDeps = {
+    runJob: async (req) => {
+      const key = `${req.ecu}:${req.job}${req.args === undefined ? "" : `:${req.args}`}`;
+      calls.push(key);
+      clock.t += step;
+      const n = calls.filter((c) => c === key).length;
+      const a = answers[key];
+      const ans = typeof a === "function" ? a(n) : a;
+      if (ans instanceof BridgeError) throw ans;
+      if (ans) return ans;
+      if (key === VOLT_KEY) return volts(12.5);
+      if (req.job === "FS_LESEN") return noFaults(req.ecu);
+      if (req.job === "IS_LESEN") return result(req.ecu, "IS_LESEN", [{ JOB_STATUS: "OKAY" }]);
+      return result(req.ecu, req.job, [{ JOB_STATUS: "OKAY" }]);
+    },
+    allowed: () => null,
+    preflight: async () => ({ verdict: "clear", detail: "", variant: "" }),
+    now: () => clock.t,
+    sessionStartedAt: () => sessionStart,
+    sessionStart: () => (sessionStart === null ? null : new Date(sessionStart).toISOString()),
+    store: { save: (s) => (saves.push(structuredClone(s)), true) },
+    expectedSilent: [],
+    stopBelowVolts: 11.8,
+    ...over,
+  };
+  return { deps, calls, saves, clock };
+}
+
+describe("sweepCall", () => {
+  it("refuses with no car session", async () => {
+    const r = rig({}, { sessionAgoMs: null });
+    const p = sweepCall(r.deps, fresh(), opts());
+    await expect(p).rejects.toMatchObject({ code: "invalid_arguments" });
+    await expect(p).rejects.toThrow(/ediabas_vehicle_status/);
+    expect(r.calls).toEqual([]);
+  });
+
+  it("reads the voltage first, then modules, then the voltage after every 6", async () => {
+    expect(VOLTAGE_EVERY).toBe(6);
+    const r = rig();
+    const out = await sweepCall(r.deps, fresh(mods(13)), opts());
+    const fs = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `M${from + i}:FS_LESEN`);
+    expect(r.calls).toEqual([VOLT_KEY, ...fs(1, 6), VOLT_KEY, ...fs(7, 12), VOLT_KEY, ...fs(13, 13)]);
+    expect(out.lines.filter((l) => l.startsWith("Battery (STAT_UBATT_IBS_WERT): 12.5 V at "))).toHaveLength(3);
+    expect(out.reads).toHaveLength(16);
+  });
+
+  it("does not count skipped modules towards the voltage gate", async () => {
+    const r = rig({}, { expectedSilent: [{ ecu: "M3", reason: "fuse pulled" }] });
+    await sweepCall(r.deps, fresh(mods(8)), opts());
+    expect(r.calls.filter((c) => c === VOLT_KEY)).toHaveLength(2);
+    expect(r.calls.indexOf(VOLT_KEY, 1)).toBe(7); // after M1 M2 M4 M5 M6 M7
+  });
+
+  it("stops below sweepStopBelowVolts, not final", async () => {
+    const r = rig({ [VOLT_KEY]: volts(11.7) });
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY]);
+    expect(out.stop?.final).toBe(false);
+    expect(out.finished).toBe(false);
+    expect(out.lines.join("\n")).toContain("11.7 V");
+    expect(out.lines.join("\n")).toContain("ignition off; resume another day or after charging.");
+    expect(out.state.stopped).toMatchObject({ final: false });
+    expect(r.saves.at(-1)?.stopped).toMatchObject({ final: false });
+  });
+
+  it("stops below sweepStopBelowVolts at a later gate", async () => {
+    const r = rig({ [VOLT_KEY]: (n) => volts(n === 1 ? 12.4 : 11.5) });
+    const out = await sweepCall(r.deps, fresh(mods(10)), opts());
+    expect(r.calls).toHaveLength(8);
+    expect(out.stop?.final).toBe(false);
+    expect(Object.keys(out.state.done)).toHaveLength(6);
+    expect(out.lines).toContain("Swept 6 of 10 (4 left).");
+  });
+
+  it("refuses when the first voltage read fails or lacks STAT_UBATT_IBS_WERT", async () => {
+    const a = rig({ [VOLT_KEY]: err("ediabas_error", "EDIABAS reported error 19") });
+    await expect(sweepCall(a.deps, fresh(), opts())).rejects.toThrow(/STATUS_IBS_MESSWERTE/);
+    expect(a.calls).toEqual([VOLT_KEY]);
+    const b = rig({ [VOLT_KEY]: result("N62_TUE", "STATUS_IBS_MESSWERTE", [{ OTHER: 1 }]) });
+    await expect(sweepCall(b.deps, fresh(), opts())).rejects.toThrow(/STAT_UBATT_IBS_WERT/);
+    expect(b.calls).toEqual([VOLT_KEY]);
+    expect(b.saves).toEqual([]);
+  });
+
+  for (const budgetSeconds of [Number.NaN, undefined as unknown as number, 9, 31, 40, Infinity]) {
+    it(`refuses budgetSeconds ${String(budgetSeconds)}, sending nothing`, async () => {
+      const r = rig();
+      await expect(sweepCall(r.deps, fresh(), opts({ budgetSeconds }))).rejects.toMatchObject({ code: "invalid_arguments" });
+      expect(r.calls).toEqual([]);
+    });
+  }
+
+  it("marks the sweep final and saves when the first voltage read fails with a final code", async () => {
+    const r = rig({ [VOLT_KEY]: err("cable_in_use", "INPA holds the cable") });
+    const state = fresh();
+    await expect(sweepCall(r.deps, state, opts())).rejects.toMatchObject({ code: "cable_in_use" });
+    expect(r.calls).toEqual([VOLT_KEY]);
+    expect(state.stopped).toMatchObject({ final: true });
+    expect(r.saves.at(-1)?.stopped).toMatchObject({ final: true });
+    expect(r.saves.at(-1)?.done).toEqual({});
+  });
+
+  it("leaves sessions unchanged when the first gate throws", async () => {
+    const r = rig({ [VOLT_KEY]: err("ediabas_error", "EDIABAS reported error 16") });
+    const state = fresh(mods(3), { sessions: ["2026-12-01T09:00:00.000Z"] });
+    await expect(sweepCall(r.deps, state, opts())).rejects.toThrow();
+    expect(state.sessions).toEqual(["2026-12-01T09:00:00.000Z"]);
+    expect(r.saves).toEqual([]);
+  });
+
+  for (const code of ["vm_not_running", "agent_not_answering", "unauthorized", "ediabas_busy", "policy_mismatch", "policy_unavailable", "agent_outdated", "local_network_blocked", "forbidden", "no_token", "wrong_service", "config_error", "cable_not_found"]) {
+    it(`stops (not final) when a request did not reach the car: ${code}`, async () => {
+      const r = rig({ "M2:FS_LESEN": err(code, "not sent") });
+      const out = await sweepCall(r.deps, fresh(mods(4)), opts());
+      expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+      expect(out.state.done.M2).toBeUndefined();
+      expect(out.stop?.final).toBe(false);
+      expect(out.stop?.reason).toContain(code);
+      expect(out.state.stopped).toMatchObject({ final: false });
+      expect(out.lines).toContain("Swept 1 of 4 (3 left).");
+    });
+  }
+
+  it("refuses when the voltage job is not allowed, sending nothing", async () => {
+    const r = rig({}, { allowed: (q) => (q.job === "STATUS_IBS_MESSWERTE" ? "R7" : null) });
+    const p = sweepCall(r.deps, fresh(), opts());
+    await expect(p).rejects.toMatchObject({ code: "job_not_allowed", rule: "R7" });
+    await expect(p).rejects.toThrow(/R7/);
+    expect(r.calls).toEqual([]);
+  });
+
+  it("stops (not final) when a later voltage read fails, lacks the field or is refused", async () => {
+    const failing = rig({ [VOLT_KEY]: (n) => (n === 1 ? volts(12.4) : err("ediabas_error", "boom")) });
+    const a = await sweepCall(failing.deps, fresh(mods(8)), opts());
+    expect(failing.calls).toHaveLength(8);
+    expect(a.stop?.final).toBe(false);
+
+    const empty = rig({ [VOLT_KEY]: (n) => (n === 1 ? volts(12.4) : result("N62_TUE", "STATUS_IBS_MESSWERTE", [{}])) });
+    const b = await sweepCall(empty.deps, fresh(mods(8)), opts());
+    expect(empty.calls).toHaveLength(8);
+    expect(b.stop?.final).toBe(false);
+
+    let gates = 0;
+    const refused = rig({}, { allowed: (q) => (q.job === "STATUS_IBS_MESSWERTE" && ++gates > 1 ? "R9" : null) });
+    const c = await sweepCall(refused.deps, fresh(mods(8)), opts());
+    expect(refused.calls).toHaveLength(7);
+    expect(c.stop).toMatchObject({ final: false });
+    expect(c.stop?.reason).toContain("R9");
+  });
+
+  it("stops before a request that would cross the budget", async () => {
+    const r = rig({}, { step: 5000 });
+    const out = await sweepCall(r.deps, fresh(mods(10)), opts({ budgetSeconds: 25 }));
+    // 0 s voltage, 5 s M1, 10 s M2, 15 s M3; at 20 s the next 10 s would cross 25 s.
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
+    expect(out.stop).toEqual({ reason: "time budget", final: false });
+    expect(out.lines).toContain("Stopped: time budget — call ediabas_sweep again.");
+    expect(out.lines).toContain("Swept 3 of 10 (7 left).");
+  });
+
+  it("measures the budget from startedAt (the handler's start), not from sweepCall", async () => {
+    const r = rig({}, { step: 5000 });
+    // The handler started 10 s ago (fa.trc, preflight): 0+10 s voltage, 5+10 s M1; at 10+10 s the next would cross 25 s.
+    const out = await sweepCall(r.deps, fresh(mods(10)), opts({ budgetSeconds: 25, startedAt: T0 - 10_000 }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN"]);
+    expect(out.stop).toEqual({ reason: "time budget", final: false });
+
+    const late = rig();
+    const none = await sweepCall(late.deps, fresh(), opts({ budgetSeconds: 25, startedAt: T0 - 20_000 }));
+    expect(late.calls).toEqual([]);
+    expect(none.stop).toEqual({ reason: "time budget", final: false });
+  });
+
+  it("stops at 10 min of car session", async () => {
+    const r = rig({}, { sessionAgoMs: 9 * 60_000 + 55_000 });
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([]);
+    expect(out.stop?.final).toBe(false);
+    expect(out.lines.join("\n")).toContain("ignition off; resume another day or after charging.");
+
+    const later = rig({}, { sessionAgoMs: 9 * 60_000 + 35_000, step: 10_000 });
+    await sweepCall(later.deps, fresh(), opts());
+    expect(later.calls).toEqual([VOLT_KEY, "M1:FS_LESEN"]);
+  });
+
+  it("IFH-0009 marks silent and continues", async () => {
+    const r = rig({ "M2:FS_LESEN": noAnswer() });
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
+    expect(out.state.done.M2).toMatchObject({ outcome: "silent" });
+    expect(out.lines).toContain("M2: silent (no answer)");
+    expect(out.finished).toBe(true);
+  });
+
+  for (const code of ["telegram_not_allowed", "telegram_check_unavailable", "ediabas_unavailable", "cable_in_use", "ediabas_request_lost", "job_timeout"]) {
+    it(`each final error stops for good: ${code}`, async () => {
+      const r = rig({ "M2:FS_LESEN": err(code, "bad") });
+      const out = await sweepCall(r.deps, fresh(mods(5)), opts());
+      expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+      expect(out.stop?.final).toBe(true);
+      expect(out.state.stopped?.final).toBe(true);
+      expect(out.state.done.M2).toMatchObject({ outcome: "error", code });
+      expect(out.lines.join("\n")).toContain("final: the sweep must be restarted (restart: true) once the cause is dealt with.");
+    });
+  }
+
+  it("a final error at a later voltage gate stops for good; nothing more is sent", async () => {
+    const r = rig({ [VOLT_KEY]: (n) => (n === 1 ? volts(12.4) : err("job_timeout", "timed out", { timeoutSeconds: 10 })) });
+    const out = await sweepCall(r.deps, fresh(mods(10)), opts());
+    expect(r.calls).toEqual([VOLT_KEY, ...Array.from({ length: 6 }, (_, i) => `M${i + 1}:FS_LESEN`), VOLT_KEY]);
+    expect(out.stop?.final).toBe(true);
+    expect(out.state.stopped).toMatchObject({ final: true });
+    expect(r.saves.at(-1)?.stopped).toMatchObject({ final: true });
+    expect(Object.keys(out.state.done)).toHaveLength(6);
+    expect(out.lines.join("\n")).toContain("final: the sweep must be restarted (restart: true) once the cause is dealt with.");
+  });
+
+  it("a final error on IS_LESEN stops for good after recording the module; nothing more is sent", async () => {
+    const r = rig({ "M1:IS_LESEN": err("telegram_not_allowed", "latched") });
+    const out = await sweepCall(r.deps, fresh(mods(3)), opts({ includeInfoMemory: true, details: true }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:IS_LESEN"]);
+    expect(out.stop?.final).toBe(true);
+    expect(out.state.stopped).toMatchObject({ final: true });
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    expect(out.state.done.M2).toBeUndefined();
+    expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("info memory: [telegram_not_allowed] latched");
+  });
+
+  it("a final error in a detail read stops for good after recording the module", async () => {
+    const r = rig({ "M1:FS_LESEN": faults("M1", fault(0xa0b4), fault(0xa0c1)), "M1:FS_LESEN_DETAIL:41140": err("cable_in_use", "busy") });
+    const out = await sweepCall(r.deps, fresh(), opts({ details: true }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:FS_LESEN_DETAIL:41140"]);
+    expect(out.state.done.M1).toMatchObject({ outcome: "read", faults: ["0xA0B4", "0xA0C1"] });
+    expect(out.stop?.final).toBe(true);
+  });
+
+  it("not_run and other errors mark error and continue", async () => {
+    const r = rig({ "M1:FS_LESEN": err("not_run", "the job did not run"), "M2:FS_LESEN": err("job_not_allowed", "refused by the agent"), "M3:FS_LESEN": err("ediabas_error", "EDIABAS reported error 16", { errorCode: 16, errorText: "IFH-0006" }) });
+    const out = await sweepCall(r.deps, fresh(mods(4)), opts());
+    expect(r.calls).toHaveLength(5);
+    expect(out.state.done.M1).toMatchObject({ outcome: "error", code: "not_run" });
+    expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_not_allowed" });
+    expect(out.state.done.M3).toMatchObject({ outcome: "error", code: "ediabas_error" });
+    expect(out.lines).toContain("M1: [not_run] the job did not run");
+    expect(out.finished).toBe(true);
+  });
+
+  it("marks a module error when FS_LESEN is refused by the policy, sending nothing for it", async () => {
+    const r = rig({}, { allowed: (q) => (q.ecu === "M2" && q.job === "FS_LESEN" ? "R3" : null) });
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M3:FS_LESEN"]);
+    expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_not_allowed" });
+    expect(out.lines.find((l) => l.startsWith("M2: [job_not_allowed]"))).toMatch(/\(rule R3\)$/);
+  });
+
+  it("sweep: a would-latch FS_LESEN marks the module error and continues", async () => {
+    const r = rig({}, { preflight: async (q) => (q.ecu === "M2" && q.job === "FS_LESEN" ? { verdict: "would_latch", detail: "sends $31 30 (StartRoutineByLocalIdentifier); the telegram gate refuses it", variant: "M2" } : { verdict: "clear", detail: "", variant: "" }) });
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M3:FS_LESEN"]);
+    expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_would_latch" });
+    expect(out.lines).toContain("M2: [job_would_latch] sends $31 30 (StartRoutineByLocalIdentifier); the telegram gate refuses it");
+    expect(out.finished).toBe(true);
+  });
+
+  it("sweep: a would-latch job the config lets run prints its warning before the module line", async () => {
+    const r = rig({}, { preflight: async (q) => (q.ecu === "M2" && q.job === "FS_LESEN" ? { verdict: "not_checked", detail: "x", variant: "M2", warning: "WARNING: pre-flight: M2 FS_LESEN sends $31" } : { verdict: "clear", detail: "", variant: "" }) });
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
+    const at = out.lines.indexOf("WARNING: pre-flight: M2 FS_LESEN sends $31");
+    expect(at).toBeGreaterThan(0);
+    expect(out.lines[at + 1]).toBe("M2: no faults");
+  });
+
+  it("sweep: a would-latch IS_LESEN or detail job is not sent; the module is still read", async () => {
+    const r = rig({ "M1:FS_LESEN": faults("M1", fault(0x2f)) }, { preflight: async (q) => (q.job !== "FS_LESEN" && q.job !== "STATUS_IBS_MESSWERTE" ? { verdict: "would_latch", detail: "sends $31 30 (X); the telegram gate refuses it", variant: "M1" } : { verdict: "clear", detail: "", variant: "" }) });
+    const out = await sweepCall(r.deps, fresh(mods(1)), opts({ includeInfoMemory: true, details: true }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN"]);
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    const line = out.lines.find((l) => l.startsWith("M1: 1 fault"))!;
+    expect(line).toContain("info memory not read ([job_would_latch] sends $31 30 (X); the telegram gate refuses it)");
+    expect(line).toContain("not detailed (FS_LESEN_DETAIL: [job_would_latch]): 0x002F");
+  });
+
+  it("sweep: a would-latch voltage job stops the sweep before anything is sent", async () => {
+    const r = rig({}, { preflight: async (q) => (q.job === "STATUS_IBS_MESSWERTE" ? { verdict: "would_latch", detail: "sends $31", variant: "N62_TUE" } : { verdict: "clear", detail: "", variant: "" }) });
+    await expect(sweepCall(r.deps, fresh(), opts())).rejects.toMatchObject({ code: "job_would_latch" });
+    expect(r.calls).toEqual([]);
+  });
+
+  it("skips expectedSilent modules without sending", async () => {
+    const r = rig({}, { expectedSilent: [{ ecu: "m2", reason: "F36 pulled" }] });
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M3:FS_LESEN"]);
+    expect(out.state.done.M2).toMatchObject({ outcome: "skipped" });
+    expect(out.lines).toContain("M2: skipped: F36 pulled (expectedSilent in config.local.json)");
+  });
+
+  it("sends nothing when every module left is skipped", async () => {
+    const r = rig({}, { expectedSilent: [{ ecu: "M1", reason: "x" }] });
+    const out = await sweepCall(r.deps, fresh(mods(1)), opts());
+    expect(r.calls).toEqual([]);
+    expect(out.finished).toBe(true);
+  });
+
+  it("moves previousSilent modules last", async () => {
+    const r = rig();
+    await sweepCall(r.deps, fresh(mods(4), { previousSilent: ["m1", "M3"] }), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M2:FS_LESEN", "M4:FS_LESEN", "M1:FS_LESEN", "M3:FS_LESEN"]);
+  });
+
+  it("resumes: modules already in done are not sent again", async () => {
+    const r = rig();
+    const state = fresh(mods(3), { done: { M1: { at: "x", outcome: "read" } }, stopped: { at: "x", reason: "time budget", final: false } });
+    const out = await sweepCall(r.deps, state, opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M2:FS_LESEN", "M3:FS_LESEN"]);
+    expect(out.lines).toContain("Swept 3 of 3 (0 left).");
+  });
+
+  it("records the car session start once in state.sessions", async () => {
+    const r = rig();
+    const start = new Date(T0 - 60_000).toISOString();
+    const out = await sweepCall(r.deps, fresh(mods(3), { sessions: ["2026-12-01T09:00:00.000Z"] }), opts());
+    expect(out.state.sessions).toEqual(["2026-12-01T09:00:00.000Z", start]);
+    const again = await sweepCall(r.deps, fresh(mods(3), { sessions: [start] }), opts());
+    expect(again.state.sessions).toEqual([start]);
+  });
+
+  it("saves the state after every module", async () => {
+    const r = rig({ "M2:FS_LESEN": noAnswer() }, { expectedSilent: [{ ecu: "M4", reason: "x" }] });
+    await sweepCall(r.deps, fresh(mods(5)), opts());
+    const doneCounts = r.saves.map((s) => Object.keys(s.done).length);
+    for (let n = 1; n <= 5; n++) expect(doneCounts).toContain(n);
+  });
+
+  it("formats faults with their state and stores the codes", async () => {
+    const r = rig({ "M1:FS_LESEN": faults("M1", fault(0xa0b4), fault(0xa0c1, "Fehler momentan nicht vorhanden, aber bereits gespeichert")) });
+    const out = await sweepCall(r.deps, fresh(mods(2)), opts());
+    expect(out.lines).toContain("M1: 2 faults (0xA0B4 present now, 0xA0C1 stored)");
+    expect(out.lines).toContain("M2: no faults");
+    expect(out.state.done.M1).toMatchObject({ outcome: "read", faults: ["0xA0B4", "0xA0C1"] });
+    expect(out.state.done.M2).toMatchObject({ outcome: "read", faults: [] });
+  });
+
+  it("with details, budget-checks each detail and lists the rest as not detailed (budget)", async () => {
+    const r = rig({ "M1:FS_LESEN": faults("M1", fault(1), fault(2), fault(3)) }, { step: 5000 });
+    // 0 voltage, 5 FS_LESEN, 10 detail 1, 15 detail 2, at 20 the next would cross 25.
+    const out = await sweepCall(r.deps, fresh(mods(2)), opts({ details: true, budgetSeconds: 25 }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:FS_LESEN_DETAIL:1", "M1:FS_LESEN_DETAIL:2"]);
+    expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("not detailed (budget): 0x0003");
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    expect(out.stop?.reason).toBe("time budget");
+  });
+
+  it("with details, caps them at MAX_DETAILS per module", async () => {
+    const many = Array.from({ length: 22 }, (_, i) => fault(i + 1));
+    const r = rig({ "M1:FS_LESEN": faults("M1", ...many) }, { step: 100 });
+    const out = await sweepCall(r.deps, fresh(mods(1)), opts({ details: true }));
+    expect(r.calls.filter((c) => c.startsWith("M1:FS_LESEN_DETAIL"))).toHaveLength(20);
+    expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("not detailed (more than 20): 0x0015, 0x0016");
+  });
+
+  it("with includeInfoMemory, reads IS_LESEN; no answer (IFH-0009) there is no info memory, not an error", async () => {
+    const r = rig({ "M1:IS_LESEN": noAnswer() });
+    const out = await sweepCall(r.deps, fresh(mods(2)), opts({ includeInfoMemory: true }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:IS_LESEN", "M2:FS_LESEN", "M2:IS_LESEN"]);
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    expect(out.lines.find((l) => l.startsWith("M1:"))).toBe("M1: no faults; no info memory (IS_LESEN not answered)");
+  });
+
+  it("with includeInfoMemory, any other ediabas_error from IS_LESEN prints its real text", async () => {
+    const r = rig({ "M1:IS_LESEN": err("ediabas_error", "EDIABAS reported error 30", { errorCode: 30, errorText: "SYS-0005: OBJECT NOT FOUND" }) });
+    const out = await sweepCall(r.deps, fresh(mods(2)), opts({ includeInfoMemory: true }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:IS_LESEN", "M2:FS_LESEN", "M2:IS_LESEN"]);
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    const line = out.lines.find((l) => l.startsWith("M1:"));
+    expect(line).not.toContain("no info memory");
+    expect(line).toContain("info memory: [ediabas_error] EDIABAS reported error 30");
+  });
+
+  it("finishes: final, reason done, finished true", async () => {
+    const r = rig();
+    const out = await sweepCall(r.deps, fresh(), opts());
+    expect(out.finished).toBe(true);
+    expect(out.state.stopped).toMatchObject({ reason: "done", final: true });
+    expect(r.saves.at(-1)?.stopped).toMatchObject({ reason: "done", final: true });
+    expect(out.lines).toContain("Swept 3 of 3 (0 left).");
+  });
+});
+
+describe("isNoAnswer", () => {
+  it("is true for IFH-0009 only", () => {
+    expect(isNoAnswer(noAnswer())).toBe(true);
+    expect(isNoAnswer(err("ediabas_error", "EDIABAS reported error 19"))).toBe(true);
+    expect(isNoAnswer(err("ediabas_error", "EDIABAS reported error 16"))).toBe(false);
+    expect(isNoAnswer(err("ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009", resultsUnread: true }))).toBe(false);
+    expect(isNoAnswer(err("job_timeout", "IFH-0009"))).toBe(false);
+  });
+});

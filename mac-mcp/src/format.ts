@@ -1,6 +1,7 @@
 import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
 import { NOTICE_ENTRIES_MAX, NOTICE_ENTRY_MAX } from "./approvalWatch.js";
-import { RESTART_HINT, UPDATE_HINT } from "./errors.js";
+import { RESTART_HINT, updateHint } from "./errors.js";
+import { olderSide, type OlderSide } from "./versions.js";
 import { localTime } from "./formatCommon.js";
 import { gateMatches, type NativeHealth } from "./nativeClient.js";
 
@@ -29,12 +30,12 @@ export function formatDuration(totalSeconds: number): string {
 }
 
 /** The agent's policy version against the Mac's (null when the Mac's file did not load). */
-function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null, macRevision: string | null): string[] {
+function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null, macRevision: string | null, side: OlderSide, pinNotes: Record<string, string>): string[] {
   const lines: string[] = [];
   const agentV = h.policyVersion ?? null;
   const caps = h.capabilities ?? null;
   if (caps === null) {
-    lines.push(`Agent features: not reported — an older agent build that has only vm_health and vm_list_windows. ${UPDATE_HINT}`);
+    lines.push(`Agent features: not reported — an older agent build that has only vm_health and vm_list_windows. ${updateHint("agent")}`);
   } else {
     lines.push(`Agent features: ${caps.length ? caps.map((c) => clean(c)).join(", ") : "none"}`);
   }
@@ -45,7 +46,7 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
   if (macRevision !== null) lines.push(`Policy revision: ${clean(macRevision)}`);
   const a = h.approvals;
   if (a && "ignored" in a) {
-    lines.push(...approvedJobLines(a));
+    lines.push(...approvedJobLines(a, undefined, pinNotes));
   } else if (a) {
     // An agent before 0.5.0, which still approves unpinned entries by name.
     lines.push(`Approved jobs: ${a.pinned} pinned, ${a.unpinned} unpinned.`);
@@ -57,12 +58,12 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
   }
   if (agentV !== null && macPolicyVersion !== null && agentV !== macPolicyVersion) {
     lines.push(
-      `WARNING: the agent's job policy (version ${agentV}) differs from this Mac's (version ${macPolicyVersion}). Each side refuses what its own copy refuses. ${UPDATE_HINT}`,
+      `WARNING: the agent's job policy (version ${agentV}) differs from this Mac's (version ${macPolicyVersion}). Each side refuses what its own copy refuses. ${updateHint(side)}`,
     );
   }
   if (agentSha !== null && macSha256 !== null && agentSha.toLowerCase() !== macSha256) {
     lines.push(
-      `WARNING: the agent's policy file (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's (${macSha256.slice(0, 12)}), so every ediabas_* tool refuses with [policy_mismatch]. ${UPDATE_HINT}`,
+      `WARNING: the agent's policy file (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's (${macSha256.slice(0, 12)}), so every ediabas_* tool refuses with [policy_mismatch]. ${updateHint(side)}`,
     );
   }
   return lines;
@@ -75,11 +76,17 @@ function policyLines(h: Health, macPolicyVersion: number | null, macSha256: stri
 function approvedJobLines(
   a: { pinned: number; ignored: number; entries?: string[] | undefined },
   limits?: { entries: number; entry: number },
+  pinNotes: Record<string, string> = {},
 ): string[] {
   const lines = [`Approved jobs: ${a.pinned} pinned, ${a.ignored} ignored.`];
   const entries = a.entries ?? [];
   const shown = limits ? entries.slice(0, limits.entries) : entries;
-  for (const e of shown) lines.push(`  ${limits ? truncate(clean(e), limits.entry) : clean(e)}`);
+  for (const e of shown) {
+    const entry = clean(e);
+    const note = pinNotes[entry.split("@")[0]!.toUpperCase()];
+    const text = limits ? truncate(entry, limits.entry) : entry;
+    lines.push(note === undefined ? `  ${text}` : `  ${text} — ${clean(note)}`);
+  }
   if (entries.length > shown.length) lines.push(`  ... and ${entries.length - shown.length} more`);
   if (a.ignored > 0) {
     const n = a.ignored === 1 ? "1 approval entry is" : `${a.ignored} approval entries are`;
@@ -92,7 +99,7 @@ function approvedJobLines(
  * The agent's telegram rule and check (an agent before them reports neither: nothing is said).
  * The Mac does not enforce the rule, so a different file is a warning, not a refusal.
  */
-function telegramLines(h: Health, macSha256: string | null): string[] {
+function telegramLines(h: Health, macSha256: string | null, side: OlderSide): string[] {
   const lines: string[] = [];
   const check = h.telegramCheck ?? null;
   const iface = h.ediabas.interface;
@@ -139,7 +146,7 @@ function telegramLines(h: Health, macSha256: string | null): string[] {
   }
   if (agentSha !== null && macSha256 !== null && agentSha.toLowerCase() !== macSha256) {
     lines.push(
-      `WARNING: the agent's telegram rule (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's policy/telegrams.json (${macSha256.slice(0, 12)}). The agent enforces its own copy. ${UPDATE_HINT}`,
+      `WARNING: the agent's telegram rule (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's policy/telegrams.json (${macSha256.slice(0, 12)}). The agent enforces its own copy. ${updateHint(side)}`,
     );
   }
   return lines;
@@ -197,6 +204,8 @@ function remoteShellLines(h: Health): string[] {
 export interface MacServerInfo {
   version: string;
   startedAt: Date;
+  /** The version in the server files on disk now; null when unreadable. Differs from `version` when Claude was not restarted after an update. */
+  diskVersion?: string | null;
 }
 
 export function formatHealth(
@@ -206,15 +215,23 @@ export function formatHealth(
   macPolicySha256: string | null = null,
   macTelegramsSha256: string | null = null,
   macPolicyRevision: string | null = null,
+  pinNotes: Record<string, string> = {},
 ): string {
   const lines: string[] = [];
   if (mac) lines.push(`Mac server ${mac.version}, started ${localTime(mac.startedAt)}`);
   const since = h.startedAt ? ` (since ${clean(h.startedAt)})` : "";
   lines.push(`Agent: ediabas-bridge-agent ${clean(h.version)}, up ${formatDuration(h.uptimeSeconds)}${since}`);
   // A Mac server left running from before an update (Claude not restarted), or an agent not updated.
+  const side = olderSide({
+    macVersion: mac?.version ?? "",
+    agentVersion: clean(h.version),
+    macPolicyVersion,
+    agentPolicyVersion: h.policyVersion ?? null,
+  });
   if (mac && clean(h.version) !== mac.version) {
-    lines.push("WARNING: The Mac server and the agent are different versions; restart Claude or update the agent.");
+    lines.push(`WARNING: the Mac server (${mac.version}) and the agent (${clean(h.version)}) are different versions. ${updateHint(side)}`);
   }
+  if (mac) lines.push(...diskVersionLines(mac));
   lines.push(
     `Windows: ${clean(h.os.description)} (OS ${clean(h.os.osArchitecture)}, agent process ${clean(h.os.processArchitecture)})`,
   );
@@ -250,8 +267,8 @@ export function formatHealth(
     lines.push("EDIABAS: not loaded (released after idle); the next EDIABAS call loads it and takes about 10 s longer. That is normal, not a fault.");
   }
   lines.push(`Last cable use (bridge agent only; BMW tools are not counted): ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
-  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256, macPolicyRevision));
-  lines.push(...telegramLines(h, macTelegramsSha256));
+  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256, macPolicyRevision, side, pinNotes));
+  lines.push(...telegramLines(h, macTelegramsSha256, side));
   lines.push(...remoteShellLines(h));
   return lines.join("\n");
 }
@@ -414,9 +431,11 @@ export function formatBridgeHealth(
   unlatchCommand = "ediabasd unlatch",
   macPolicyRevision: string | null = null,
   describeEngine?: DescribeEngineStatus,
+  pinNotes: Record<string, string> = {},
 ): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
+    ...diskVersionLines(mac),
     `Engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, libkline ${truncate(clean(h.kline), ENGINE_FIELD_MAX)}`,
     ...(describeEngine ? [describeEngineLine(describeEngine)] : []),
     `Ecu folder: ${truncate(clean(h.ecuPath), ENGINE_FIELD_MAX)}`,
@@ -454,8 +473,14 @@ export function formatBridgeHealth(
         "a removed approval is not applied until the file is valid.",
     );
   }
-  if (h.approvals) lines.push(...approvedJobLines(h.approvals, { entries: NOTICE_ENTRIES_MAX, entry: NOTICE_ENTRY_MAX }));
+  if (h.approvals) lines.push(...approvedJobLines(h.approvals, { entries: NOTICE_ENTRIES_MAX, entry: NOTICE_ENTRY_MAX }, pinNotes));
   return lines.join("\n");
+}
+
+/** The running server against the files on disk: a restart was missed after an update. */
+function diskVersionLines(mac: MacServerInfo): string[] {
+  if (mac.diskVersion == null || mac.diskVersion === mac.version) return [];
+  return [`WARNING: this Mac server is running ${mac.version}, but the server files on disk are ${mac.diskVersion}: quit Claude completely (Cmd+Q) and open it again.`];
 }
 
 const TITLE_MAX = 60;

@@ -1,3 +1,4 @@
+import { parseMeaning } from "../src/valueMeanings.js";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BatchItem, JobResult } from "../src/agentClient.js";
 import { runJobBatch } from "../src/faults.js";
 import * as formatEdiabas from "../src/formatEdiabas.js";
-import { HistoryStore, historyKey } from "../src/historyStore.js";
+import { comparesWithLastRead, HistoryStore, historyKey, isHistoryJobName } from "../src/historyStore.js";
 import { PolicyGuard } from "../src/policy.js";
 
 let dir: string;
@@ -285,5 +286,70 @@ describe("runJobBatch with the history store", () => {
     expect(out.text).toContain("1 of 1 ran.");
     expect(out.text).toContain("ROW=2");
     expect(log).toHaveBeenCalled();
+  });
+});
+
+describe("the CAS ring buffer: compared with the last stored read, even from the same car session", () => {
+  const policy = PolicyGuard.load();
+  const RING_KEY = "CAS:STATUS_ZVFH_RINGBUFFER";
+  const ring = (hex: string, p: number) => result("CAS", "STATUS_ZVFH_RINGBUFFER", [{ BUFFER_POINTER: p, ZVFH_RINGBUFFER: hex, JOB_STATUS: "OKAY" }]);
+  const deps = (r: JobResult, store: HistoryStore) => ({
+    client: { runJobs: async () => ({ items: [{ ok: true, result: r, error: null }] }) },
+    policy,
+    history: { store, sessionStart: () => DAY },
+  });
+  const req = { ecu: "CAS", job: "STATUS_ZVFH_RINGBUFFER" };
+
+  it("keys, is not refused by the watch, and says 'no earlier read' on the first read", async () => {
+    expect(historyKey(ring("00".repeat(64), 0), "CAS")).toBe(RING_KEY);
+    // Any CAS variant the view takes is stored under the one key.
+    expect(historyKey({ ...ring("00".repeat(64), 0), variant: "CAS3" }, "D_CAS")).toBe(RING_KEY);
+    expect(historyKey({ ...ring("00".repeat(64), 0), variant: null }, "cas")).toBe(RING_KEY);
+    expect(comparesWithLastRead(RING_KEY)).toBe(true);
+    expect(comparesWithLastRead(KEY)).toBe(false);
+    expect(isHistoryJobName("status_zvfh_ringbuffer")).toBe(false);
+    expect(isHistoryJobName("STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3")).toBe(true);
+    const store = new HistoryStore(path, () => DAY + 1000);
+    const out = await runJobBatch(deps(ring("00".repeat(64), 0), store), [req]);
+    expect(out.text).toContain("Not compared with an earlier read: no earlier read stored");
+  });
+
+  it("a second read in the same car session is compared with the first", async () => {
+    let t = DAY + 1000;
+    const store = new HistoryStore(path, () => t);
+    await runJobBatch(deps(ring("00".repeat(64), 0), store), [req]);
+    t += 60_000;
+    const out = await runJobBatch(deps(ring("2301" + "00".repeat(62), 1), store), [req]);
+    expect(out.baselines[0]?.sets[0]).toMatchObject({ BUFFER_POINTER: 0 });
+    expect(out.text).toContain("1 slot changed (0); the pointer moved 1 slot (0x00 → 0x01)");
+  });
+});
+
+describe("runJobBatch value meanings", () => {
+  const policy = PolicyGuard.load();
+  const res = (): JobResult => result("CAS", "STATUS_X", [{ MODE: 1 }]);
+  const base = () => ({ client: { runJobs: async () => ({ items: [{ ok: true, result: res(), error: null } as BatchItem] }) }, policy });
+  const req = { ecu: "CAS", job: "STATUS_X" };
+  const meanings = (calls: string[]) => async (ecu: string, job: string) => (calls.push(`${ecu} ${job}`), new Map([["MODE", parseMeaning("Gültige Werte: 0=aus,1=an")]]));
+
+  it("meanings reach the printed text", async () => {
+    const calls: string[] = [];
+    const out = await runJobBatch({ ...base(), meanings: meanings(calls) }, [req]);
+    expect(out.text).toContain("MODE=1 (= an; SGBD)");
+    expect(calls).toEqual(["CAS STATUS_X"]);
+  });
+
+  it("a rejecting lookup leaves the result as without", async () => {
+    const plain = await runJobBatch(base(), [req]);
+    const out = await runJobBatch({ ...base(), meanings: async () => { throw new Error("agent down"); } }, [req]);
+    expect(out.text).toBe(plain.text);
+    expect(out.text).toContain("MODE=1");
+    expect(out.text).not.toContain("SGBD)");
+  });
+
+  it("raw skips the lookup", async () => {
+    const calls: string[] = [];
+    await runJobBatch({ ...base(), meanings: meanings(calls) }, [req], { raw: true });
+    expect(calls).toEqual([]);
   });
 });

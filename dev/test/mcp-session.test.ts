@@ -138,6 +138,11 @@ describe("real MCP server against the replay agent", () => {
     // for these recordings, so they are allowed back on E60 here only.
     const policy = parsePolicy(readFileSync(DEFAULT_POLICY_PATH, "utf8"));
     policy.restrictedEcus.get("E60")!.add("IDENT_FUNKTIONAL").add("FS_LESEN_FUNKTIONAL");
+    // The battery batch was recorded before policy v7, which refuses CAS STATUS_WAKEUP_HISTORY and
+    // STATUS_KL15_ABSCHALTUNG (deny.ecuJobs; they send $31). The real policy still refuses them;
+    // they are allowed back on this copy only, so the batch's formatting stays covered.
+    policy.denyEcuJobs.get("CAS")!.delete("STATUS_WAKEUP_HISTORY");
+    policy.denyEcuJobs.get("CAS")!.delete("STATUS_KL15_ABSCHALTUNG");
     const client = await session("battery", fixtures, PolicyGuard.fromPolicy(policy));
 
     const ident = await tool(client, "ediabas_job", { ecu: "E60", job: "IDENT_FUNKTIONAL", timeoutSeconds: 60 });
@@ -149,7 +154,7 @@ describe("real MCP server against the replay agent", () => {
     const faults = await tool(client, "ediabas_job", { ecu: "E60", job: "FS_LESEN_FUNKTIONAL", timeoutSeconds: 60 });
     expect(faults.isError).toBe(false);
     expect(faults.text).toContain("15 modules with faults (24 codes)");
-    expect(faults.text).toContain("PGS (address 0x27): 0xA0B7 present now (F_ART 0x60)");
+    expect(faults.text).toContain("PGS (address 0x27): 0xA0B7 (status byte 0x60)");
     expect(faults.text).not.toContain("… cut at");
 
     const rec = JSON.parse(readFileSync(join(fixtures, "battery", "20261123T194644919Z-0016-POST-ediabas_jobs-12items.json"), "utf8"));

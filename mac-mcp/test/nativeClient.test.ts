@@ -86,6 +86,31 @@ describe("NativeClient", () => {
     expect(reqs[0]!.argv).toEqual(["serve"]);
   });
 
+  it("the file reads are describeFile requests; a job's carries code: true", async () => {
+    const fileJob = { ecu: "NVE_65", variant: "NVE_65", job: "IDENT", verdict: { allowed: true, rule: "read", review: "none" }, arguments: [], results: [], file: "nve_65.prg", source: "file", code: "AQI=" };
+    const fileList = { ecu: "NVE_65", variant: "NVE_65", jobCount: 0, jobs: [], file: "nve_65.prg", source: "file", info: {}, tables: ["FORTTEXTE"] };
+    const table = { ecu: "NVE_65", file: "nve_65.prg", source: "file", table: "FORTTEXTE", columns: ["ORT", "ORTTEXT"], rowCount: 1, matched: 1, rows: [["0x1", "synthetic"]], truncated: false };
+    const c = client([{ answer: { ok: true, result: fileJob } }, { answer: { ok: true, result: fileList } }, { answer: { ok: true, result: table } }]);
+    expect((await c.describeFileJob({ ecu: "NVE_65", job: "IDENT" })).code).toBe("AQI=");
+    expect((await c.describeFileJobs({ ecu: "NVE_65", filter: "ID", code: true })).tables).toEqual(["FORTTEXTE"]);
+    expect((await c.describeFileTable({ ecu: "NVE_65", table: "FORTTEXTE" })).rows).toEqual([["0x1", "synthetic"]]);
+    const params = readLog()
+      .filter((e) => e.kind === "req")
+      .map((e) => JSON.parse(e.line!) as { method: string; params: unknown });
+    expect(params).toEqual([
+      { id: 1, method: "describeFile", params: { ecu: "NVE_65", job: "IDENT", code: true } },
+      { id: 2, method: "describeFile", params: { ecu: "NVE_65", filter: "ID", code: true } },
+      { id: 3, method: "describeFile", params: { ecu: "NVE_65", table: "FORTTEXTE" } },
+    ]);
+  });
+
+  it("a job list with detail is bad_request before anything is sent, as from an agent before 0.12.0", async () => {
+    const c = client([]);
+    const e = await rejection(c.describeFileJobs({ ecu: "NVE_65", detail: true }));
+    expect(e.code).toBe("bad_request");
+    expect(readLog()).toEqual([]);
+  });
+
   it("passes --config when a config path is set", async () => {
     const c = client([{ answer: { ok: true, result: ecus } }], { configPath: "/cfg/ediabasd.json" });
     await c.listEcus();

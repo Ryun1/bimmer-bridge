@@ -1,6 +1,7 @@
 import type { JobResult } from "./agentClient.js";
 import type { StoredRead, ViewContext } from "./historyStore.js";
-import { cleanName, fieldsInline, formatKm, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
+import { mileageText, offsetFor } from "./mileage.js";
+import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 
 /**
  * The battery view for the N62 DME's power-management jobs (docs/tools.md "Output"). The result
@@ -54,7 +55,12 @@ interface Entry {
 
 class Fields {
   readonly entries: Entry[] = [];
-  constructor(r: JobResult) {
+  /** How a km pair prints: with the module's offset, when config.local.json has one for it. */
+  private readonly km: (km: number) => string;
+  constructor(r: JobResult, ctx?: ViewContext) {
+    const offsets = ctx?.offsets ?? {};
+    const ecu = offsetFor(offsets, r.variant ?? undefined, r.ecu)?.name;
+    this.km = (km) => mileageText(km, ecu, offsets);
     if (r.systemResults) for (const [key, value] of Object.entries(r.systemResults)) this.entries.push({ key, value, set: r.systemResults, from: -1, used: false });
     r.sets.forEach((set, from) => {
       for (const [key, value] of Object.entries(set)) this.entries.push({ key, value, set, from, used: false });
@@ -75,7 +81,7 @@ class Fields {
   show(e: Entry, withUnit = true): { value: string; unit: string } {
     e.used = true;
     const u = this.unit(e);
-    if (u.km && typeof e.value === "number" && Number.isFinite(e.value)) return { value: formatKm(e.value), unit: "" };
+    if (u.km && typeof e.value === "number" && Number.isFinite(e.value)) return { value: this.km(e.value), unit: "" };
     return { value: valueText(e.value), unit: withUnit ? u.text : "" };
   }
 
@@ -172,7 +178,7 @@ const CYCLE_KEY = /^STAT_RUHESTROM_(AKTUELL|VOR_\d+_ZYKL(US|EN))(_WERT)?$/;
 const cycleNo = (k: string): number => (/AKTUELL/.test(k) ? 0 : Number(/VOR_(\d+)_/.exec(k)![1]));
 
 /** The completed-cycle values (VOR_1 … VOR_31; not AKTUELL) of a result's sets, newest first, as given. */
-function completedCycleValues(sets: ResultSet[]): unknown[] {
+export function completedCycleValues(sets: ResultSet[]): unknown[] {
   const found: [number, unknown][] = [];
   for (const set of sets) {
     for (const [k, v] of Object.entries(set)) {
@@ -192,18 +198,27 @@ function cycleLine(prev: StoredRead, all: Entry[]): string {
   const head = `Sleep cycles since the read of ${at}:`;
   const cur = all.filter((e) => cycleNo(e.key.toUpperCase()) > 0);
   if (!cur.length) return "Sleep cycles: not compared: this read has no completed-cycle values (VOR_1 … VOR_31).";
-  const before = completedCycleValues(prev.sets).map((v) => valueText(v));
+  const before = completedCycleValues(prev.sets);
   if (before.length !== cur.length) return `Sleep cycles: not compared: the earlier read (${at}) had ${plural(before.length, "completed-cycle value")}, this one ${cur.length}.`;
-  const shift = cyclesShift(before, cur.map((e) => valueText(e.value)));
-  if (!shift) return `${head} more than ${cur.length - MIN_OVERLAP} new cycles, or the record was reset`;
-  if (shift.ambiguous) return `${head} ${shift.shift} or more new cycles (the record repeats, so the count cannot be told)`;
-  if (shift.shift === 0) return `${head} 0 new`;
-  return `${head} ${shift.shift} new (newest first: ${cur.slice(0, shift.shift).map((e) => ruhestromText(e.value)).join("; ")})`;
+  return `${head} ${cycleShiftText(before, cur.map((e) => e.value))}`;
+}
+
+/**
+ * How many completed sleep cycles are new in `cur` since `before` (both completed-cycle values,
+ * newest first, the same count), and the new ones decoded: `0 new`, `2 new (newest first: …)`,
+ * or why the count cannot be told.
+ */
+export function cycleShiftText(before: unknown[], cur: unknown[]): string {
+  const shift = cyclesShift(before.map((v) => valueText(v)), cur.map((v) => valueText(v)));
+  if (!shift) return `more than ${cur.length - MIN_OVERLAP} new cycles, or the record was reset`;
+  if (shift.ambiguous) return `${shift.shift} or more new cycles (the record repeats, so the count cannot be told)`;
+  if (shift.shift === 0) return "0 new";
+  return `${shift.shift} new (newest first: ${cur.slice(0, shift.shift).map((v) => ruhestromText(v)).join("; ")})`;
 }
 
 /** The "now" fields of an earlier PM_INFO_2 read: the battery line and the AKTUELL of each series. */
-function previousNow(r: JobResult, prev: StoredRead): string | undefined {
-  const f = new Fields({ ...r, systemResults: null, sets: prev.sets });
+function previousNow(r: JobResult, prev: StoredRead, ctx?: ViewContext): string | undefined {
+  const f = new Fields({ ...r, systemResults: null, sets: prev.sets }, ctx);
   const parts = joinLabelled(f, BATTERY_ITEMS);
   for (const [label, base] of SERIES) {
     const e = f.find(`${base}_AKTUELL`);
@@ -213,7 +228,7 @@ function previousNow(r: JobResult, prev: StoredRead): string | undefined {
 }
 
 export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {
-  const f = new Fields(r);
+  const f = new Fields(r, ctx);
   const out = [jobHeader(r)];
   // The header already says the job status is OKAY (isBatteryResult), so a JOB_STATUS=OKAY field is shown there.
   for (const e of f.entries) if (e.key.toUpperCase() === "JOB_STATUS" && typeof e.value === "string" && e.value.toUpperCase() === "OKAY") e.used = true;
@@ -221,7 +236,7 @@ export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {
   const battery = joinLabelled(f, BATTERY_ITEMS);
   if (battery.length) out.push(`Battery: ${battery.join(", ")}`);
 
-  const now2 = r.job.toUpperCase().endsWith("PM_INFO_2") && ctx?.previous ? previousNow(r, ctx.previous) : undefined;
+  const now2 = r.job.toUpperCase().endsWith("PM_INFO_2") && ctx?.previous ? previousNow(r, ctx.previous, ctx) : undefined;
   const fiveDays = SERIES.flatMap(([label, base]) => {
     const s = series(f, base);
     return s ? [seriesLine(label, s)] : [];

@@ -118,8 +118,8 @@ public class JobPolicyTests
     public void Embedded_Loads()
     {
         Assert.True(JobPolicy.Embedded.Loaded, JobPolicy.Embedded.LoadError);
-        Assert.Equal(6, JobPolicy.Embedded.Version);
-        Assert.StartsWith("2026-11-30 (0.11.0): ", JobPolicy.Embedded.Revision);
+        Assert.Equal(7, JobPolicy.Embedded.Version);
+        Assert.StartsWith("2026-12-03 (0.14.0): ", JobPolicy.Embedded.Revision);
         Assert.Contains("lösch", JobPolicy.Embedded.ScreenTerms);
         Assert.Equal(["beschreibung", "umsetzer"], JobPolicy.Embedded.ScreenIgnore);
     }
@@ -191,8 +191,8 @@ public class JobPolicyTests
         Mutate(n => n["descriptionScreen"]!["ignore"] = new JsonArray("umsetzer", "umsetzer")),
         Mutate(n => n["descriptionScreen"]!["ignore"] = new JsonArray("umsetzer", "")),
         Mutate(n => n["descriptionScreen"]!["ignore"] = "umsetzer"),
-        Text().Replace("\"version\": 6,", "\"version\": 6, \"version\": 7,", StringComparison.Ordinal),
-        Text().Replace("\"version\": 6,", "// comment\n\"version\": 6,", StringComparison.Ordinal),
+        Text().Replace("\"version\": 7,", "\"version\": 7, \"version\": 8,", StringComparison.Ordinal),
+        Text().Replace("\"version\": 7,", "// comment\n\"version\": 7,", StringComparison.Ordinal),
     ];
 
     [Theory]

@@ -2677,6 +2677,214 @@
    "rule": "allow.pattern",
    "screen": true,
    "note": "unchanged by policy version 6"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_CAS_DIAGNOSE",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_CC_DATEN_ARG",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_EWS4_SK",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_FNDCOM_FUNKTION",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_ISN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_KL15_ABSCHALTUNG",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_MECHANISCHER_SCHLUESSELCODE",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_SCHLUESSEL_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_TRANSPONDER_PAGE",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_WAKEUP_HISTORY",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_XTRSP_TEST_DATA",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_CAS_DIAGNOSE",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_CC_DATEN_ARG",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_EWS4_SK",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_FNDCOM_FUNKTION",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_ISN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_KL15_ABSCHALTUNG",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_MECHANISCHER_SCHLUESSELCODE",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_SCHLUESSEL_DATEN",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_TRANSPONDER_PAGE",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_WAKEUP_HISTORY",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "D_CAS",
+   "job": "STATUS_XTRSP_TEST_DATA",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: CAS latch or key-material job refused"
+  },
+  {
+   "ecu": "CAS4",
+   "job": "STATUS_EWS4_SK",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: returns the EWS4 secret keys"
+  },
+  {
+   "ecu": "CAS4_2",
+   "job": "STATUS_EWS4_SK",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: returns the EWS4 secret keys"
+  },
+  {
+   "ecu": "NVE_65",
+   "job": "STATUS_PAIRING",
+   "allowed": false,
+   "rule": "deny.ecuJob",
+   "screen": false,
+   "note": "policy version 7: sends 31 FA"
+  },
+  {
+   "ecu": "CAS",
+   "job": "STATUS_TRSP_DATEN",
+   "allowed": true,
+   "rule": "allow.pattern",
+   "screen": true,
+   "note": "unchanged by policy version 7"
   }
  ]
 }

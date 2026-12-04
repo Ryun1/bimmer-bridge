@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { DEFAULT_POLICY_PATH, DEFAULT_TELEGRAMS_PATH, PolicyGuard, evaluate, fileSha256, findDuplicateKey, findNonIntegerLiteral, parsePolicy } from "../src/policy.js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEFAULT_POLICY_PATH, DEFAULT_DENY_REASONS_PATH, loadDenyReasons, jobNotAllowed, DEFAULT_TELEGRAMS_PATH, PolicyGuard, evaluate, fileSha256, findDuplicateKey, findNonIntegerLiteral, parsePolicy } from "../src/policy.js";
 import { BridgeError } from "../src/errors.js";
 
 const REPO_POLICY = fileURLToPath(new URL("../../policy/policy.json", import.meta.url));
@@ -116,12 +119,12 @@ describe("policy loading", () => {
     expect(DEFAULT_POLICY_PATH).toBe(REPO_POLICY);
     const g = PolicyGuard.load();
     expect(g.error).toBeNull();
-    expect(g.version).toBe(6);
-    expect(g.revision).toMatch(/^2026-11-30 \(0\.11\.0\): /);
+    expect(g.version).toBe(7);
+    expect(g.revision).toMatch(/^2026-12-03 \(0\.14\.0\): /);
   });
 
   it("reads descriptionScreen.ignore (the agent runs the screen; the Mac only validates it)", () => {
-    expect(policy.version).toBe(6);
+    expect(policy.version).toBe(7);
     expect(policy.screenIgnore).toEqual(["beschreibung", "umsetzer"]);
   });
 
@@ -231,5 +234,56 @@ describe("PolicyGuard.sha256", () => {
 
   it("is null when the file did not load", () => {
     expect(PolicyGuard.load("/nonexistent/policy.json").sha256).toBeNull();
+  });
+});
+
+describe("policy v7 and deny reasons", () => {
+  const g = PolicyGuard.load();
+
+  it("v7 refuses CAS latch and key-material jobs on every CAS name", () => {
+    for (const ecu of ["CAS", "D_CAS", "CAS_RR"])
+      for (const job of ["STATUS_WAKEUP_HISTORY", "STATUS_CAS_DIAGNOSE", "STATUS_EWS4_SK", "STATUS_ISN", "STATUS_SCHLUESSEL_DATEN"])
+        expect(g.evaluate({ ecu, job })).toMatchObject({ allowed: false, rule: "deny.ecuJob" });
+    expect(g.evaluate({ ecu: "CAS", job: "STATUS_TRSP_DATEN" }).allowed).toBe(true);
+    expect(g.evaluate({ ecu: "NVE_65", job: "STATUS_PAIRING" }).allowed).toBe(false);
+  });
+
+  it("reason for a refused job comes from deny-reasons.json", () => {
+    expect(g.reason("cas", "STATUS_WAKEUP_HISTORY")).toMatch(/\$31 2A.*latch/);
+    expect(g.reason("NVE_65", "STATUS_PAIRING")).toMatch(/31 FA/);
+    expect(g.reason("CAS", "STATUS_TRSP_DATEN")).toBeUndefined();
+    expect(g.evaluate({ ecu: "CAS", job: "STATUS_ISN" })).toMatchObject({ reason: expect.stringMatching(/key secrets/) });
+  });
+
+  it("every job in every CAS-family deny list has a reason", () => {
+    const reasons = loadDenyReasons(DEFAULT_DENY_REASONS_PATH);
+    const v7 = ["STATUS_FBD_DATEN", "STATUS_HS_DATEN", "STATUS_WAKEUP_HISTORY", "STATUS_KL15_ABSCHALTUNG", "STATUS_CC_DATEN_ARG", "STATUS_FNDCOM_FUNKTION", "STATUS_CAS_DIAGNOSE", "STATUS_EWS4_SK", "STATUS_ISN", "STATUS_SCHLUESSEL_DATEN", "STATUS_MECHANISCHER_SCHLUESSELCODE", "STATUS_TRANSPONDER_PAGE", "STATUS_XTRSP_TEST_DATA"];
+    const ecus = [...policy.denyEcuJobs].filter(([, jobs]) => v7.some((j) => jobs.has(j))).map(([ecu]) => ecu);
+    expect(ecus).toEqual(expect.arrayContaining(["CAS", "CAS4", "CAS4_2", "D_0032", "D_RLS", "D_CAS"]));
+    for (const ecu of ecus)
+      for (const job of policy.denyEcuJobs.get(ecu)!) {
+        if (!v7.includes(job)) continue;
+        expect(reasons.has(`${ecu}:${job}`) || reasons.has(`*:${job}`), `${ecu} ${job}`).toBe(true);
+      }
+    expect(reasons.has("*:STATUS_PAIRING")).toBe(true);
+    expect(reasons.get("*:STATUS_EWS4_SK")).toMatch(/STAT_EWS4_SERVER_SK, STAT_EWS4_CLIENT_SK in CAS\.prg; STAT_EWS4_TRSP_SK, STAT_EWS4_DMEDDE_SK in cas4\.prg/);
+  });
+
+  it("a bad reasons file logs and yields no reasons, policy still loads", () => {
+    const dir = mkdtempSync(join(tmpdir(), "reasons-"));
+    const bad = join(dir, "deny-reasons.json");
+    writeFileSync(bad, "[]");
+    expect(loadDenyReasons(bad).size).toBe(0);
+    expect(loadDenyReasons(join(dir, "missing.json")).size).toBe(0);
+    const guard = PolicyGuard.load(DEFAULT_POLICY_PATH, undefined, bad);
+    expect(guard.error).toBeNull();
+    expect(guard.reason("CAS", "STATUS_ISN")).toBeUndefined();
+    expect(guard.evaluate({ ecu: "CAS", job: "STATUS_ISN" })).toEqual({ allowed: false, rule: "deny.ecuJob", screen: false });
+  });
+
+  it("jobNotAllowed with a reason ends with (rule deny.ecuJob: <reason>)", () => {
+    const e = jobNotAllowed("CAS", "STATUS_ISN", "deny.ecuJob", "returns keys");
+    expect(e.message).toContain("(rule deny.ecuJob: returns keys).");
+    expect(() => g.check({ ecu: "CAS", job: "STATUS_ISN" })).toThrow(/\(rule deny\.ecuJob: returns immobiliser/);
   });
 });

@@ -606,6 +606,14 @@
             Write-Warn ('Merging the conflict process defaults failed unexpectedly (' + $_.Exception.Message + '); config.json left untouched, defaults not merged.')
         }
 
+        # The approved jobs the update kept, so a pin that went missing shows in this log.
+        try {
+            $kept = @(([System.IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json).reviewedJobs | Where-Object { $_ })
+            Write-Note ('reviewedJobs kept: ' + $kept.Count + ' entries' + $(if ($kept.Count -gt 0) { ': ' + ($kept -join ', ') } else { '' }))
+        } catch {
+            Write-Warn ('Could not list reviewedJobs from ' + $ConfigPath + ' (' + $_.Exception.Message + ').')
+        }
+
         # ---- 6. firewall ----
         $existing = Read-ExistingConfig
         $port = $existing.Port

@@ -60,6 +60,15 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
       expect no fallback at the car from a module that answers.
       Deploy nothing between this rehearsal and the session (no Update, no new `XGate32.dll`, no
       config change other than the idle time below): the session should run what was rehearsed.
+- [ ] Warm the pre-flight cache at the desk, after any Update (a new agent version drops the
+      cache), with the VM running (a BMW tool may be open; the cable and the car are not needed):
+      `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm` from the repo root. It
+      reads only SGBD files (no EDIABAS, nothing sent to a car) for the modules of the skill's
+      `ecu-map.md` × `FS_LESEN`, `IS_LESEN`, `FS_LESEN_DETAIL`, `IS_LESEN_DETAIL` and `IDENT`, and
+      saves the verdicts in `<data dir>/preflight-cache.json`, so the car pays nothing for them.
+      Other jobs planned for the session are warmed by describing them, or cost one file read
+      each at the car. Before a release, `dev/preflight-check.ts regression` must list no
+      `would_latch` among the jobs that ran OKAY ([safety.md](safety.md#the-pre-flight-telegram-check-mac-0140)).
 - [ ] For the session, set `"ediabasIdleReleaseSeconds": 90` in the VM's
       `C:\ProgramData\EdiabasBridge\config.json` (allowed 5 to 600, default 20), so EDIABAS is
       not unloaded and reloaded after every pause between reads. Unlike `reviewedJobs`, this
@@ -164,10 +173,13 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
   - Already described at the desk on 2026-11-22, with their result names in the skill's
     `job-cookbook.md`: `C_FA_LESEN` on
     `CAS` and `LM_60`, `UTILITY` `STATUS_UBATT` and `STATUS_ZUENDUNG`, `NVE_65` `FS_LESEN`.
-    Check `vm_health`'s policy version is still 6 (versions 5 and 6 changed none of these
+    Check `vm_health`'s policy version is still 7 (versions 5 to 7 changed none of these
     verdicts); if so, their verdicts and result names are known. They still have to be described again in this session wherever a scenario
     records a describe (`nve-faults` needs `ediabas_describe` of `NVE_65`): running the eval
     prompts above does that by itself.
+- [ ] For a whole-car sweep: load the car in NCS Expert first so `C:\NCSEXPER\WORK\fa.trc` is
+      current (`ediabas_module_check` prints when it was written), and have `expectedModules` and
+      `battery.sweepStopBelowVolts` set in `config.local.json`.
 - [ ] Agree the plan: which ECUs and jobs, in how many calls, and a rough time. The first
       EDIABAS call after a pause takes 10–15 s longer while the agent loads EDIABAS again
       (desk, 2026-11-21); with the idle time at 90 s that should happen once, not after every
@@ -208,10 +220,40 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
       car (aim to finish within 10 min)." It counts from the first read, not from the
       ignition. At about 8 minutes Claude wraps up; at 10 it stops and asks before any further
       read. Stop even if reads are left; continue another day.
+- [ ] After the clear-down, to read every module: `ediabas_vehicle_status` (the sweep starts only in
+      a car session), then `ediabas_sweep`, and again until it says it is done. It stops at its
+      time budget, at 10 min of car session or on a low battery (call again, or ignition off); a
+      final stop (a latch, `cable_in_use`, a timeout) needs `restart: true` after the cause is
+      dealt with, and Claude does not retry it. When done it prints the module check. At the desk
+      afterwards, `ediabas_fault_history` and `ediabas_module_check` send nothing to the car.
+- [ ] Once after the clear-down (not every session; idents rarely change), `ediabas_census`:
+      `IDENT` of every expected module, on the sweep's loop and rules, called again until it says
+      it is done; it stores the census and lists what changed since the previous one. A sweep
+      and a census never run at once: finish one (or let it stop) before the other. A module with
+      `no answer` is not "absent": it may be asleep, unpowered or slow.
+- [ ] Battery guard: with `battery.warnBelowVolts` set in `config.local.json`, a read that
+      carries the battery voltage starts with a WARNING when it is below that. Treat it as a
+      reason to put the charger on or stop, not as a diagnosis.
+- [ ] To see a status change while the user presses a key or button, `ediabas_watch` runs one
+      allowed status job every 1 to 10 s for at most 45 s and prints only the changes. It counts
+      toward ignition time. Ask the user to press when it starts. After any refusal, latch or
+      error it stops: do not run it again.
+- [ ] After the drain read, `ediabas_changes` compares this car session with the one at least
+      6 h before it (faults, info memory, wake-ups, sleep cycles, battery, mileage; it sends
+      nothing to the car), and `ediabas_session_report` writes the session as markdown
+      (`save: true` into `capturesDir`) for the e61 project's `captures/`.
+      `ediabas_fault_text` and `ediabas_find_jobs` read the SGBD files only and can be run at
+      the desk afterwards, and so does `ediabas_trend` (one row per stored read: dash miles,
+      charge, sleep cycles, IBS volts, new KGM wake-up rows and the watched codes; it sends
+      nothing), the "is the fix holding?" table.
 - [ ] If a job is refused with `job_needs_review`, note the quoted description. Approving it
       is the owner's decision and never routine: `ediabas_describe` on the job prints the line to
       add to `reviewedJobs`, and the agent picks it up at the next call, no restart
       ([safety.md](safety.md#approving-one-job)). Decide away from the clock if in doubt.
+- [ ] If a call is refused with `job_would_latch`, nothing was sent: the Mac's pre-flight found a
+      request in the job's code that the gate would refuse. Do not retry it or look for another
+      job; go on with the rest. Whether it is a false alarm is decided at the desk afterwards
+      (`preflightExceptions`); `"preflight": "warn"` is only for a confirmed false positive.
 - [ ] If a call is refused with `telegram_not_allowed` (or `telegram_check_unavailable` after a
       request), stop: every later EDIABAS call is refused anyway, and the job may have sent the
       telegram before it was seen. Switch the ignition off at once. Note the function, telegram
