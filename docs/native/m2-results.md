@@ -360,6 +360,14 @@ on the Mac and not in the car:
 - [x] (2026-12-04.) The holder lookup's sibling-node check was not repeated: neither libkline nor
       the engine's holder lookup changed in the merge.
 
+- [x] (2026-12-04.) No ssh into the VM during the trip: sshd stays off at the car
+      ([at-the-car.md](../at-the-car.md)). `trip.sh` copies `IFH.trc` and `ifhold.trc` with
+      `~/m2/fetch-trace.mjs` through the agent's `/logs/read` (64 KB ranges; a copy whose size is
+      not the file's is not kept): desk test 206822 and 524189 bytes, the sizes the VM lists, ASCII
+      with CRLF kept. `vm-state.mjs` (the `check` and `check-ini` steps) is not ready while a remote
+      shell runs or the agent cannot check for one. The `EDIABAS.INI` checksum is no longer
+      checked. `trip.sh check` at the desk: VM agent ready.
+
 `~/m2/trip.sh <step>` runs the steps one at a time, in this order:
 `check`, `vm-b`, `trace-b`, `vm-c`, `vm-idle`, `free`, `nat-b1`, `nat-b16`, `nat-c`, then, with
 the ignition off, `trace-bc` and `check-ini`. Each step appends to `~/m2/trip.log` and refuses
@@ -397,9 +405,11 @@ to run if its output already exists. Two changes from the plan:
 
 ### Afterwards (ignition off)
 
-- [ ] Copy `C:\EDIABAS\TRACE\ifh.trc` to `~/m2/bc-ifh.trc` over the dev shell.
-- [ ] `~/m2/trip.sh check-ini`: `IfhTrace` still 3, `EDIABAS.INI` unchanged. Do not restore the
-      backup: the VM bridge refuses every request with `IfhTrace` below 3 (plan amendment 9).
+- [ ] Copy `C:\EDIABAS\TRACE\ifh.trc` to `~/m2/bc-ifh.trc` (`trip.sh trace-bc`, through the agent's
+      read-only log access since 2026-12-04, not the dev shell).
+- [ ] `~/m2/trip.sh check-ini`: the agent still ready (telegram check enforcing, no latch, no sshd).
+      Since 2026-12-04 it cannot read `EDIABAS.INI` (outside the bridge's log folders); the agent
+      refuses every request with `IfhTrace` below 3 (plan amendment 9). Do not restore the backup.
 - [ ] Unplug the cable from the car, then take the charger off.
 
 ### Compare (desk)
