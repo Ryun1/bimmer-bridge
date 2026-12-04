@@ -3,7 +3,7 @@
   "vmName": "Windows",
   "agentPort": 8765,
   "voltageSources": [],
-  "backend": "vm",
+  "backend": "native",
   "_odometerOffsets": "odometerOffsets: module minus dash, in km (the module reads this much higher than the dash), whole km (negative allowed, at most 1000000 either way), keyed by SGBD name, e.g. {\"N62_TUE\": {\"km\": 7718, \"note\": \"instrument cluster replaced\"}} after a cluster swap; none by default.",
   "odometerOffsets": {},
   "_battery": "battery: warnBelowVolts (10 to 14) is the resting voltage below which reads that carry the battery voltage start with a warning; ignitionOnAmps (0.1 to 100) is the assumed current draw with the ignition on, used only for the Ah estimate on the car-session line; sweepStopBelowVolts (10 to 14): ediabas_sweep stops below this STAT_UBATT_IBS_WERT (N62_TUE STATUS_IBS_MESSWERTE); the sweep refuses to run without it. E.g. {\"warnBelowVolts\": 12.2, \"ignitionOnAmps\": 5}; none by default.",
