@@ -283,6 +283,8 @@ on the Mac and not in the car:
 - [x] `ediabasd` and `mac-mcp` rebuilt from this checkout after the parity fixes.
       Desk, 2026-12-01, `38ef012`, cable on the Mac: both Release
       builds, no warnings.
+      Again after the merge of main 0.14.0 (policy v7): desk, 2026-12-04, `873e887`: the Zig
+      engine, the .NET Release build (no warnings) and the Mac server.
 - [x] `bridge_health` on the native backend shows no line starting `WARNING`, and its gate line
       reads `Frame gate: rule v2, list <12 hex>; Mac list <the same 12 hex>.` In particular no
       `WARNING: LATCHED …` and no `WARNING: <name> (pid N) has the cable open. Close it before a
@@ -291,6 +293,10 @@ on the Mac and not in the car:
       line; `Frame gate: rule v2, list 5582f713aa89; Mac list 5582f713aa89.` (the VM agent's rule
       sha256 too); policy 6 `6230bf2cddf9` on both sides. The same from Claude Desktop on the
       native backend (23:26).
+      Again 2026-12-04, `873e887`, cable on the Mac, the Mac server started over stdio with
+      `EDIABAS_BACKEND=native`: no `WARNING` line; `Frame gate: rule v2, list 5582f713aa89; Mac list
+      5582f713aa89.`; policy 7 `5af134c63915` on both sides; 17 tools, no `vm_*`. Claude Desktop
+      runs the main checkout on the VM backend, so its run was not repeated.
 - [x] Nothing else has the cable open: no terminal (`screen`, `cu`), no `kline` run, the cable
       unticked in UTM. `$EDIABASD health --config ~/m2/ediabasd-1.json` shows `cable.state`
       `free`, `cable.holders` `[]`, `gate.matches` `true` and `latch` `null`. The holder list
@@ -298,20 +304,25 @@ on the Mac and not in the car:
       Desk, 2026-12-01, `38ef012`, cable on the Mac: with each of
       the three configs `free` on `/dev/cu.usbserial-A50285BI`, holders `[]`, `gate.matches`
       `true`, `latch` `null`, exit 0.
+      Again 2026-12-04, `873e887`: the same with each config (`free`, holders `[]`, policy 7,
+      `gate.matches` `true`, `latch` `null`, exit 0); `lsof` shows nothing on either node.
 - [x] `recordDir` is set in each of the three configs, under `~/m2/` (`~/m2/b/`, `~/m2/c/`), and
       the folders exist: libkline creates the recording file, not its folder.
       Desk, 2026-12-01, `38ef012`, cable on the Mac: set; both
       folders exist and are empty.
+      Again 2026-12-04: both folders exist and are empty; no `~/m2/*.jsonl` yet.
 - [x] The state directory (`~/.local/state/bimmer-bridge`, or `$XDG_STATE_HOME/bimmer-bridge`)
       is owner-only. A new one is created 0700 with 0600 files; the folder and `audit.log` from
       an older build keep their mode: `chmod 700` the folder and `chmod 600` the files in it.
       Desk, 2026-12-01, `38ef012`, cable on the Mac: it was 0755
       with `audit.log` 0644 (from 2026-11-23); now 0700 and 0600.
+      Again 2026-12-04: 0700 and 0600, no latch file.
 - [x] Any `reviewedJobs` change in the three configs is saved with the whole file valid: the
       engine applies a change (a removal too) at the next request only when the file validates.
       `$EDIABASD health --config <file>` exits 0 and its `approvals` shows the list.
       Desk, 2026-12-01, `38ef012`, cable on the Mac: no config has
       `reviewedJobs`; each health exits 0 with `approvals` empty and `approvalsProblem` `null`.
+      Again 2026-12-04: still no `reviewedJobs`; `approvals` empty, `approvalsProblem` `null`.
 - [ ] After any `frame_refused` (`[frame_refused]` through the MCP server), the session ends: the
       ignition goes off, and no further step runs. The latch stays until the recording has been
       read at the desk. Only then the owner runs `ediabasd unlatch`, with `XDG_STATE_HOME` and
@@ -334,8 +345,20 @@ on the Mac and not in the car:
       `EDIABAS_BACKEND=native` (and `ediabasdConfig`, `dotnetRoot` in `config.local.json`).
       `bridge_health` from Desktop at 23:26:12 ran `ediabasd` (audit line `stdio health`); after
       Cmd+Q (servers shut down 23:28:00) neither `ediabasd` nor the server is running.
+      2026-12-04: not repeated in Desktop (see above); after the stdio client closed the
+      server, `pgrep ediabasd` found nothing.
 - [ ] (Added 2026-12-01.) To watch in the recording after the trip: a job on `N62_TUE` with no
       module answering sends nothing without a declared concept.
+
+- [x] (Added 2026-12-04, after policy v7.) `dev/m2/session-b.json` and `session-c.json` against
+      the Mac's policy v7 and the pre-flight, offline on the SGBD copy: all 21 jobs allowed, none
+      `would_latch`; 7 `clear` (the three KGM_60 history blocks, CAS `STATUS_WUP` and
+      `STATUS_PA_WUP`, KOMB60 `STATUS_KL30_H_ZAEHLER` and `STATUS_KLEMMENSPANNUNG`); `not_checked`
+      for the reads whose bytes are set at run time (`IDENT`, `FS_LESEN`, `IS_LESEN`,
+      `C_FA_LESEN`) and the group files with no stored variant (`D_MOTOR`, `D_PGS`, `D_KBM`); the
+      four `UTILITY`/`TMODE` jobs read the cable and have no SGBD code.
+- [x] (2026-12-04.) The holder lookup's sibling-node check was not repeated: neither libkline nor
+      the engine's holder lookup changed in the merge.
 
 `~/m2/trip.sh <step>` runs the steps one at a time, in this order:
 `check`, `vm-b`, `trace-b`, `vm-c`, `vm-idle`, `free`, `nat-b1`, `nat-b16`, `nat-c`, then, with
