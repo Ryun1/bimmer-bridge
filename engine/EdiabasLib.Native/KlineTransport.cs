@@ -24,7 +24,7 @@ namespace EdiabasLib.Native
         readonly object _handleLock = new object();
         IntPtr _handle;
         uint[] _concept;
-        KlineReason _first = KlineReason.Ok;
+        volatile KlineReason _first = KlineReason.Ok;
         volatile bool _latched;
         volatile KlineRefusal _refusal;
         int _notified;
@@ -58,9 +58,15 @@ namespace EdiabasLib.Native
 
         public bool IsOpen => _handle != IntPtr.Zero;
 
-        /// The first failure since this transport was made (receive timeouts aside, which are
-        /// routine), and GateRefused from the first refusal on, whatever followed.
+        /// The first failure since this transport was made or ClearReason last ran (receive
+        /// timeouts aside, which are routine), and GateRefused from the first refusal on,
+        /// whatever followed.
         public KlineReason LastReason => _latched ? KlineReason.GateRefused : _first;
+
+        /// Forgets the first failure, so the next job's LastReason is its own. A refusal stays
+        /// latched: LastReason is GateRefused and Refusal is kept. Not called from
+        /// TransmitCancel(false), which EdiabasNet runs inside a job's INIT.
+        public void ClearReason() => _first = KlineReason.Ok;
 
         /// What the gate refused first; null until this transport has latched. Kept after the
         /// port closes.

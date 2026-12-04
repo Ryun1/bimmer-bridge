@@ -1,9 +1,5 @@
 namespace EdiabasAgent.Core;
 
-/// <summary>
-/// The EDIABAS error codes the agent reports with a code of their own. Every code not listed
-/// here is reported as <c>ediabas_error</c>.
-/// </summary>
 /// <summary>Codes the native engine reports in place of EDIABAS's own when libkline gave the
 /// reason (all above EDIABAS's range). docs/api.md, "ediabasd stdio".</summary>
 public static class NativeErrorCodes
@@ -18,6 +14,10 @@ public static class NativeErrorCodes
     public const int VariantChanged = 9008;
 }
 
+/// <summary>
+/// The EDIABAS error codes the agent reports with a code of their own. Every code not listed
+/// here is reported as <c>ediabas_error</c>.
+/// </summary>
 public static class EdiabasErrorMap
 {
     // Settled at the desk, 2026-11-21, cable unplugged: loading a real SGBD gives error 28,

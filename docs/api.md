@@ -868,6 +868,9 @@ no cable. It differs from the .NET engine in these ways:
   cached in `$XDG_STATE_HOME/bimmer-bridge/variants.json` and keyed by the `.grp` file's hash.
   With no entry it fails with `needs_car`. A `job` or `jobs` request on a group
   resolves it at the car (EdiabasLib runs its `IDENTIFIKATION`, as EDIABAS does) and stores it.
+  A cache file that cannot be read or parsed, or that names a group twice in any ASCII case,
+  counts as empty. A store that fails (an unwritable state directory, a full disk) is a warning
+  on stderr, and the job goes on.
 - No process conflict check: the cable's lock (`flock` and exclusive open) does that job, and a
   cable held by another program is `cable_in_use`. Before a request opens the cable, `ediabasd`
   also asks libkline which of this user's other processes have it open; one that does fails the
@@ -895,8 +898,9 @@ after the job, after the SGBD's `ENDE` at the end of a request, and before a stu
 refusal in the description screen's own read fails the whole request too. The first refusal is
 kept. While the file exists, `job` and `jobs` are refused at once (above), in this process and
 every later one; `ecus`, `describe` and `health` still answer. A file that exists but cannot be
-read, parsed or reached is a latch. If the file cannot be written, the process stays latched
-from memory and says so on stderr; that latch ends with the process. There is no stdio method
+read, parsed or reached is a latch. If the file cannot be written, or cannot be read when a
+refusal is met (an unreadable file is left as it is), the process stays latched from memory and
+says so on stderr; that latch ends with the process. There is no stdio method
 to clear it: the owner runs `ediabasd unlatch` in a terminal (below). Any other process of the
 same user can remove the file too; the bridge does not stop that ([safety.md](safety.md#native-engine)).
 
@@ -924,6 +928,9 @@ with `stdio` or `cli` as the remote address (`zig-stdio` or `zig-cli` from the Z
 and the method as the request. The state directory
 is created 0700 and `audit.log`, `variants.json` and `latch.json` 0600. A state directory or
 `audit.log` from an older build keeps its mode; the other two are replaced whole at each write.
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` are used only when they are absolute paths, and so is
+`HOME` for the defaults; when neither gives the config path or the state directory, that is a
+config error (exit 78 from the command line).
 
 The same methods run from a shell: `ediabasd ecus [FILTER]`, `ediabasd describe ECU [JOB]
 [--filter X] [--no-comments]`, `ediabasd job ECU JOB [--args A] [--results R] [--timeout N]`,
@@ -931,10 +938,13 @@ The same methods run from a shell: `ediabasd ecus [FILTER]`, `ediabasd describe 
 2 usage, 3 stuck, 78 config error.
 
 `ediabasd unlatch [--config PATH]` is a command line only, for the owner. It prints the latch as
-JSON and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`, and exits 0. It needs
+JSON and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`, and exits 0. A latch
+file it cannot remove (a directory at that path, a read-only state directory) prints the latch,
+then `ediabasd: cannot remove <path>: <why>` on stderr, and exits 1; the latch stays. It needs
 neither the cable nor libkline. The config only has to load (a config error exits 78); it does
 not choose the latch file. The state directory comes from `XDG_STATE_HOME` (an absolute path),
-else `HOME` (`~/.local/state/bimmer-bridge`), so it must be run with those as the server's child
+else an absolute `HOME` (`~/.local/state/bimmer-bridge`); with neither it is a config error
+(78), never a directory relative to the current one. So it must be run with those as the server's child
 has them (the Mac server passes its own `XDG_STATE_HOME` and `HOME` to the child). The Mac's
 `bridge_health` prints the command with the server's `ediabasd` and `--config`, not its
 environment. A run that looks at another directory prints `not latched (<path>)` and the latch
