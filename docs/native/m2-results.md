@@ -534,7 +534,7 @@ output and advises.
 | Step | What | Why |
 |---|---|---|
 | `check` | Build, configs, empty output folders, libkline with the new recorder, VM agent ready (no sshd) | |
-| Ignition on | Cable ticked for the VM; charger on **and charging** (trip BC read 12.07 V) | |
+| Ignition on | Cable ticked for the VM; charger on | |
 | `vm-1` | VM: `NVE_65 IDENT` | The VM has just used the cable, as in trip BC |
 | `vm-idle`, untick, `free` | EDIABAS released (wait up to 150 s; trip BC took 70 s), cable free on the Mac | |
 | `nat-first` | Native `IDENT` at 1 ms: the first open after the move | Repeats `nat-b1` |
@@ -568,7 +568,7 @@ allow, nothing here is repeated; a repeat needs its own plan.
 - [x] Read trip BC's `XGate.log` (2026-12-04: clean; see section 3 for the after-trip reads at 20:12).
 - [x] ~~Install `@modelcontextprotocol/sdk`~~ Not needed: the dev suite runs from `mac-mcp`
       (`npm run test:dev`), whose config maps the SDK; plain `npx vitest` at the root does not.
-- [ ] Charger: check that it charges before the trip.
+- [x] Charger: fine (Ryan, 2026-12-04); no need to note its voltage on trip D.
 - [ ] Other diagnostics through the bridge wait until after `check-ini` (as on 2026-12-04, when they came after the trip).
 - [ ] `~/m2/trip-d.sh check` passes on the day.
 
