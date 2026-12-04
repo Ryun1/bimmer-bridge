@@ -128,7 +128,7 @@ pub const Session = struct {
         }
         if (s.rec) |*w| {
             var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
-            w.event(.open, ",\"path\":{s},\"latency\":\"{s}\"", .{ recording.jsonString(&buf, path), s.latency_label });
+            w.event(.open, ",\"path\":{s},\"latency\":\"{s}\",\"v\":{d}", .{ recording.jsonString(&buf, path), s.latency_label, recording.format_version });
         }
         return s;
     }
@@ -226,11 +226,15 @@ pub const Session = struct {
         return .ok;
     }
 
+    /// A DSR read on a device is recorded with what it read.
     pub fn getDsr(self: *Session, out: *bool) Reason {
-        out.* = switch (self.device) {
-            .port => |*p| p.getDsr() catch |e| return self.done(reasonOf(e)),
-            .replay => false,
-        };
+        switch (self.device) {
+            .port => |*p| {
+                out.* = p.getDsr() catch |e| return self.done(reasonOf(e));
+                if (self.rec) |*w| w.event(.dsr, ",\"on\":{}", .{out.*});
+            },
+            .replay => out.* = false,
+        }
         return .ok;
     }
 
@@ -679,6 +683,36 @@ test "recorder writes every event" {
     try testing.expectEqualStrings("open,line,concept,send,recv,close", ops.items);
     try testing.expectEqualSlices(u8, &ident, r.events[3].bytes);
     try testing.expectEqualSlices(u8, &.{ 0x82, 0xF1, 0x12, 0x5A, 0x80, 0x5F }, r.events[4].bytes);
+}
+
+test "a DSR read on a device is recorded, and the open event carries the format version" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    var dsr = false;
+    var res: Reason = undefined;
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        res = s.getDsr(&dsr);
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    var r = try recording.load(testing.allocator, path);
+    defer r.deinit();
+    try testing.expectEqual(@as(u32, 2), r.version);
+    var n: usize = 0;
+    for (r.events) |e| {
+        if (e.op != .dsr) continue;
+        n += 1;
+        try testing.expectEqual(@as(?bool, dsr), e.on);
+    }
+    // A macOS pty has no modem lines (TIOCMGET is ENOTTY), so the read there is io and nothing
+    // is recorded; where the read succeeds, it is recorded once with what it read.
+    try testing.expectEqual(@as(usize, if (res == .ok) 1 else 0), n);
 }
 
 test "open records the latency asked for, or unsupported" {
