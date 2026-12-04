@@ -146,6 +146,41 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public void Unlatch_WhenTheLatchCannotBeRemoved_SaysSo_AndExits1()
+    {
+        // A directory where latch.json should be: a latch that cannot be read, nor removed.
+        Directory.CreateDirectory(LatchPath);
+        var (exit, output, err) = Run("unlatch", "--config", Config());
+        Assert.Equal(1, exit);
+        Assert.Equal("latch_file_unreadable", JsonDocument.Parse(output[..(output.LastIndexOf('}') + 1)]).RootElement.GetProperty("reason").GetString());
+        Assert.DoesNotContain("removed", output);
+        Assert.StartsWith($"ediabasd: cannot remove {LatchPath}: ", err);
+        Assert.True(Directory.Exists(LatchPath));
+    }
+
+    [Fact]
+    public void Unlatch_InAReadOnlyStateDirectory_SaysSo_AndExits1()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return; // root writes any directory
+        new RefusalLatch(LatchPath).Set(RefusalLatchTests.Info());
+        var stateDir = Path.GetDirectoryName(LatchPath)!;
+        var mode = File.GetUnixFileMode(stateDir);
+        File.SetUnixFileMode(stateDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var (exit, output, err) = Run("unlatch", "--config", Config());
+            Assert.Equal(1, exit);
+            Assert.Contains("\"reason\": \"service\"", output);
+            Assert.StartsWith($"ediabasd: cannot remove {LatchPath}: ", err);
+            Assert.True(File.Exists(LatchPath));
+        }
+        finally
+        {
+            File.SetUnixFileMode(stateDir, mode);
+        }
+    }
+
+    [Fact]
     public void Unlatch_TakesNoArguments()
     {
         Assert.Equal(2, Run("unlatch", "now", "--config", Config()).Exit);

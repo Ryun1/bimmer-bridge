@@ -120,6 +120,37 @@ public sealed class NativeConfigTests : IDisposable
         Assert.Equal(Path.Combine(state, NativeConfig.AppDir, "audit.log"), c!.AuditPath);
     }
 
+    [Theory]
+    [InlineData("home")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void AHomeThatIsNotAbsolute_IsNotUsed_ForTheStateDirectory(string? home)
+    {
+        // A relative state directory would move with the current directory, and the latch with it.
+        var path = WriteConfig(Json(), Path.Combine(_home, "elsewhere"));
+        var (c, errors) = NativeConfig.Load(path, new Dictionary<string, string?> { ["HOME"] = home, ["XDG_STATE_HOME"] = "state" });
+        Assert.Null(c);
+        Assert.Equal(["config: no state folder: HOME is not set or not an absolute path, and XDG_STATE_HOME is not an absolute path"], errors);
+    }
+
+    [Fact]
+    public void AHomeThatIsNotAbsolute_IsNotUsed_ForTheConfigPath()
+    {
+        var (c, errors) = NativeConfig.Load(null, new Dictionary<string, string?> { ["HOME"] = "home", ["XDG_CONFIG_HOME"] = "cfg" });
+        Assert.Null(c);
+        Assert.Equal(["config: no config path: HOME is not set or not an absolute path, and XDG_CONFIG_HOME is not an absolute path"], errors);
+    }
+
+    [Fact]
+    public void AnAbsoluteXdgStateHome_NeedsNoHome()
+    {
+        var path = WriteConfig(Json(), Path.Combine(_home, "elsewhere"));
+        var state = Path.Combine(_home, "st");
+        var (c, errors) = NativeConfig.Load(path, new Dictionary<string, string?> { ["HOME"] = "home", ["XDG_STATE_HOME"] = state });
+        Assert.Empty(errors);
+        Assert.Equal(Path.Combine(state, NativeConfig.AppDir), c!.StateDir);
+    }
+
     [Fact]
     public void ExplicitPath_Wins()
     {

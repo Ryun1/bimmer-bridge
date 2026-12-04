@@ -24,10 +24,14 @@ import { meaningText, type Meaning } from "./valueMeanings.js";
 // Values and distances
 // ---------------------------------------------------------------------------
 
-/** Error text for a per-item error: the known message, else code and the agent's message. */
+/**
+ * Error text for a per-item error: the text this server already gave it (`text`), else the known
+ * message, else code and the agent's message.
+ */
 export function itemErrorText(err: AgentErrorInfo | null | undefined): string {
   if (!err) return "failed (the agent gave no error)";
   const code = cleanText(err.code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") || "error";
+  if (err.text !== undefined) return errorText(code, err.text);
   return errorText(code, describeAgentError(code, err.message, err.details, true) ?? cleanText(err.message || "(no message)"));
 }
 

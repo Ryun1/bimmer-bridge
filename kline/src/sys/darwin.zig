@@ -18,7 +18,6 @@ pub const TIOCMGET: c_ulong = 0x4004746a; // _IOR('t', 106, int)
 pub const IOSSIOSPEED: c_ulong = 0x80085402; // _IOW('T', 2, speed_t)
 /// Takes the FTDI latency in milliseconds (unsigned long). Use 1, never 0. Resets on replug.
 pub const IOSSDATALAT: c_ulong = 0x80085400; // _IOW('T', 0, unsigned long)
-pub const FIONREAD: c_ulong = 0x4004667f; // _IOR('f', 127, int)
 
 pub const TIOCM_DTR: c_int = 0x002;
 pub const TIOCM_RTS: c_int = 0x004;
@@ -121,8 +120,6 @@ test "darwin ioctl constants match the SDK headers" {
         std.debug.assert(@as(c_ulong, 0x80085402) == IOSSIOSPEED);
         std.debug.assert(@as(c_ulong, c.IOSSDATALAT) == IOSSDATALAT);
         std.debug.assert(@as(c_ulong, 0x80085400) == IOSSDATALAT);
-        std.debug.assert(@as(c_ulong, c.FIONREAD) == FIONREAD);
-        std.debug.assert(@as(c_ulong, 0x4004667f) == FIONREAD);
         std.debug.assert(@as(c_int, c.TIOCM_DTR) == TIOCM_DTR);
         std.debug.assert(@as(c_int, c.TIOCM_RTS) == TIOCM_RTS);
         std.debug.assert(@as(c_int, c.TIOCM_DSR) == TIOCM_DSR);
@@ -144,8 +141,6 @@ test "darwin ioctl constants match the SDK headers" {
     try std.testing.expectEqual(@as(c_ulong, 0x80085402), IOSSIOSPEED);
     try std.testing.expectEqual(@as(c_ulong, c.IOSSDATALAT), IOSSDATALAT);
     try std.testing.expectEqual(@as(c_ulong, 0x80085400), IOSSDATALAT);
-    try std.testing.expectEqual(@as(c_ulong, c.FIONREAD), FIONREAD);
-    try std.testing.expectEqual(@as(c_ulong, 0x4004667f), FIONREAD);
     try std.testing.expectEqual(@as(c_int, c.TIOCM_DTR), TIOCM_DTR);
     try std.testing.expectEqual(@as(c_int, c.TIOCM_RTS), TIOCM_RTS);
     try std.testing.expectEqual(@as(c_int, c.TIOCM_DSR), TIOCM_DSR);

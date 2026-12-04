@@ -32,8 +32,8 @@ namespace EdiabasLib.Native
             NativeLibrary.SetDllImportResolver(typeof(KlineNative).Assembly, Resolve);
         }
 
-        /// libkline beside this assembly, and nowhere else: no environment variable and no
-        /// search path can put another library in its place.
+        /// libkline in the application's directory (AppContext.BaseDirectory), and nowhere else:
+        /// no environment variable and no search path can put another library in its place.
         internal static string LibraryPath() =>
             Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsMacOS() ? "libkline.dylib" : "libkline.so");
 
@@ -55,7 +55,6 @@ namespace EdiabasLib.Native
             public fixed byte Frame[64];
         }
 
-        [DllImport(Lib)] public static extern int kline_open(string path, string recordDir, out IntPtr k);
         [DllImport(Lib)] public static extern int kline_open_ex(string path, string recordDir, uint latencyMs, out IntPtr k);
         [DllImport(Lib)] public static extern IntPtr kline_latency(IntPtr k);
         [DllImport(Lib)] public static extern int kline_open_replay(string recordingPath, out IntPtr k);
@@ -75,7 +74,6 @@ namespace EdiabasLib.Native
         [DllImport(Lib)] public static extern int kline_receive(IntPtr k, byte* buf, UIntPtr len, uint timeoutMs, uint telEndMs);
         [DllImport(Lib)] public static extern int kline_purge(IntPtr k);
         [DllImport(Lib)] public static extern void kline_cancel(IntPtr k, int on);
-        [DllImport(Lib)] public static extern int kline_last_error(IntPtr k);
         [DllImport(Lib)] public static extern int kline_find_cable(byte* path, UIntPtr pathLen);
         [DllImport(Lib)] public static extern int kline_cable_state(string path);
         [DllImport(Lib)] public static extern IntPtr kline_version();

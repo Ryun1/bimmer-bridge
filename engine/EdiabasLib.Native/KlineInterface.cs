@@ -21,8 +21,9 @@ namespace EdiabasLib.Native
             get => base.CommParameter;
             set
             {
-                // libkline judges the concept first: the base setter sets the line, DTR and RTS
-                // and starts the comm thread, which must not happen for a refused concept.
+                // libkline judges the concept first. The base setter runs either way and starts the
+                // comm thread; for a refused concept the transport is latched by then, so it
+                // refuses the setter's line, DTR and RTS calls and the job fails IFH-0041.
                 Transport.SetConcept(value);
                 base.CommParameter = value;
             }
