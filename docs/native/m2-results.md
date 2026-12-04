@@ -507,3 +507,71 @@ natively (M1, section 2), `NVE_65 STATUS_BORDNETZSPANNUNG` among them, so native
 - Any telegram divergence found (sections 3 and 4): none in the telegrams. One result difference: EdiabasLib's upper-case hex (`STAT_WECKER_CAN_ID_HEX_*`, section 4).
 - The late first echo at 1 ms (section 3): test the first exchange after the cable moves, with the fuller receive records.
 - `telegrams.ts compare` should start at the trip's part of `IFH.trc`, not the file's first exchange.
+
+---
+
+## 7. Trip D: the first exchange after the cable moves (planned 2026-12-04)
+
+**Question.** In trip BC, the native engine's first IDENT at 1 ms (`nat-b1`) failed. Its echo
+came about 255 ms after the send, past EdiabasLib's 100 ms `EchoTimeout`. That was the first
+exchange after the cable moved from the VM to the Mac. The other 35 echoes at 1 ms took 1–9 ms
+(section 3). Does the delay come back, and is it tied to the first port open after the move or
+to the first telegram?
+
+**What is new since trip BC.** Since `f7d9768`, libkline records every receive, including an
+empty one, with `want`, `timeout_ms`, `tel_end_ms` and `start_us`. A late echo now shows when
+EdiabasLib started waiting and when it gave up.
+
+**One ignition-on session, about 4 minutes.** Every step is in `~/m2/trip-d.sh`; outputs go to
+`~/m2/d/` (they hold the VIN and stay local). Ryan runs each step in Terminal; Claude reads the
+output and advises.
+
+| Step | What | Why |
+|---|---|---|
+| `check` | Build, configs, empty output folders, libkline with the new recorder, VM agent ready (no sshd) | |
+| Ignition on | Cable ticked for the VM; charger on **and charging** (trip BC read 12.07 V) | |
+| `vm-1` | VM: `NVE_65 IDENT` | The VM has just used the cable, as in trip BC |
+| `vm-idle`, untick, `free` | EDIABAS released (wait up to 150 s; trip BC took 70 s), cable free on the Mac | |
+| `nat-first` | Native `IDENT` at 1 ms: the first open after the move | Repeats `nat-b1` |
+| `nat-second` | Native `IDENT` at 1 ms: the second open | Was the delay only the first time? |
+| Tick for the VM, about 10 s, `vm-2` | VM: `NVE_65 IDENT` | Moves the cable back. If it fails, do not repeat it: the move is what matters |
+| `vm-idle`, untick, `free` | As above | |
+| `nat-warm` | Native `UTILITY STATUS_UBATT` (opens the port, sends no telegram), then `IDENT` at 1 ms, in one run | Is the delay about the first open, or the first telegram? |
+| Ignition off | Note the time | |
+| `trace-d`, `check-ini` | The VM's traces; the agent still ready | |
+
+The rules are trip BC's: no retry after a refusal, a lost request or an error; stop at the next
+step boundary after 10 minutes of ignition; after any `frame_refused`, ignition off and stop,
+never `ediabasd unlatch` at the car.
+
+**Reading the answer (desk).** `node dev/telegrams.ts timing ~/m2/d/*/*.jsonl` and the `recv`
+lines of each recording:
+
+| `nat-first` | `nat-second` | `nat-warm` IDENT | Reading |
+|---|---|---|---|
+| late | on time | on time | The first open after the move is slow: a port open with no telegram is a fix to try (M3) |
+| late | on time | late | The first telegram after the move is slow, whatever opened the port: a longer first echo wait is the fix to try |
+| on time | on time | on time | Not reproduced. Keep logging; the cause stays open |
+| late | late | late | Not about the move: compare the `start_us` and `t_us` lines with trip BC |
+
+**Before the trip (desk).**
+- [ ] `telegrams.ts compare` starts at the trip's part of `IFH.trc` (it compares from the file's
+      first exchange, section 3).
+- [ ] Read trip BC's `XGate.log` (section 3, "Results: the trip").
+- [ ] Install `@modelcontextprotocol/sdk` in this worktree, so the dev suite loads every test
+      file (`dev/test/mcp-session.test.ts` fails to import it).
+- [ ] Charger: check that it charges before the trip.
+- [ ] `~/m2/trip-d.sh check` passes (it did on 2026-12-04 at `bee7eb0`).
+
+Not on this trip: `D_PGS` (no answer to `FS_LESEN` on either side). Look at it at the desk first
+(`ediabas_list_ecus`, the fault history) before any read at the car.
+
+### Results
+
+| | |
+|---|---|
+| Date, charger voltage, ignition on/off | |
+| `nat-first` echo ms, empty receives | |
+| `nat-second` echo ms, empty receives | |
+| `nat-warm` IDENT echo ms, empty receives | |
+| Reading (table above) | |

@@ -1,0 +1,4 @@
+[
+  { "ecu": "UTILITY", "job": "STATUS_UBATT" },
+  { "ecu": "NVE_65", "job": "IDENT" }
+]
