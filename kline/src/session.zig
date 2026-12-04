@@ -320,10 +320,13 @@ pub const Session = struct {
     }
 
     /// Fills buf exactly: the first byte within timeout_ms, no gap longer than tel_end_ms.
-    /// A receive that fails after some bytes arrived (a short read, or EdiabasLib's drain that
-    /// always ends in a timeout) still records those bytes, with the reason.
+    /// Every receive is recorded, with what it asked for (want, timeout_ms, tel_end_ms) and when
+    /// it started (start_us; t_us is when it returned). One that fails records the bytes that
+    /// did arrive, none included, with the reason: a short read, a receive that got nothing
+    /// (an echo that never came), or EdiabasLib's drain that always ends in a timeout.
     pub fn receive(self: *Session, buf: []u8, timeout_ms: u32, tel_end_ms: u32) Reason {
         if (self.cancelled.load(.acquire)) return self.done(.cancelled);
+        const start_ns = libc.monotonicNs();
         var got: usize = buf.len;
         var res: Reason = .ok;
         switch (self.device) {
@@ -334,11 +337,14 @@ pub const Session = struct {
         }
         if (res != .ok and self.device == .replay) got = 0;
         if (self.rec) |*w| {
+            const start_us = (start_ns -| w.start_ns) / std.time.ns_per_us;
+            var extra: [160]u8 = undefined;
+            const asked = std.fmt.bufPrint(&extra, ",\"want\":{d},\"timeout_ms\":{d},\"tel_end_ms\":{d},\"start_us\":{d}", .{ buf.len, timeout_ms, tel_end_ms, start_us }) catch "";
             if (res == .ok) {
-                w.bytesEvent(.recv, buf, "");
-            } else if (got > 0) {
-                var extra: [48]u8 = undefined;
-                w.bytesEvent(.recv, buf[0..got], std.fmt.bufPrint(&extra, ",\"reason\":\"{s}\"", .{@tagName(res)}) catch "");
+                w.bytesEvent(.recv, buf, asked);
+            } else {
+                const with_reason = std.fmt.bufPrint(extra[asked.len..], ",\"reason\":\"{s}\"", .{@tagName(res)}) catch "";
+                w.bytesEvent(.recv, buf[0..got], extra[0 .. asked.len + with_reason.len]);
             }
         }
         return self.done(res);
@@ -742,7 +748,7 @@ test "recorder keeps the bytes of a receive that times out" {
     try testing.expect(std.mem.indexOf(u8, buf[0..@intCast(n)], "\"reason\":\"timeout\"") != null);
 }
 
-test "recorder writes nothing for a receive that got no bytes" {
+test "recorder writes a receive that got no bytes, with its reason and what it asked for" {
     var pty = try Pty.open();
     defer pty.close();
     var lock = try TmpDir.create();
@@ -759,7 +765,65 @@ test "recorder writes nothing for a receive that got no bytes" {
     defer testing.allocator.free(path);
     var r = try recording.load(testing.allocator, path);
     defer r.deinit();
-    for (r.events) |e| try testing.expect(e.op != .recv);
+    var found = false;
+    for (r.events) |e| {
+        if (e.op == .recv) {
+            try testing.expectEqual(@as(usize, 0), e.bytes.len);
+            found = true;
+        }
+    }
+    try testing.expect(found);
+    var text: [4096]u8 = undefined;
+    const line = try recvLine(path, &text);
+    try testing.expect(std.mem.indexOf(u8, line, "\"hex\":\"\"") != null);
+    try testing.expect(std.mem.indexOf(u8, line, "\"reason\":\"timeout\"") != null);
+    try testing.expect(std.mem.indexOf(u8, line, "\"want\":4,\"timeout_ms\":20,\"tel_end_ms\":20,\"start_us\":") != null);
+}
+
+test "recorder writes what a successful receive asked for and when it started" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        const bytes = [_]u8{ 0x82, 0xF1, 0x12, 0x5A };
+        _ = std.c.write(pty.master, &bytes, bytes.len);
+        var buf: [4]u8 = undefined;
+        try testing.expectEqual(Reason.ok, s.receive(&buf, 200, 30));
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    var text: [4096]u8 = undefined;
+    const line = try recvLine(path, &text);
+    try testing.expect(std.mem.indexOf(u8, line, "\"hex\":\"82F1125A\",\"want\":4,\"timeout_ms\":200,\"tel_end_ms\":30,\"start_us\":") != null);
+    try testing.expect(std.mem.indexOf(u8, line, "reason") == null);
+    // start_us is not after the event's own time.
+    const t = try numberAfter(line, "\"t_us\":");
+    const st = try numberAfter(line, "\"start_us\":");
+    try testing.expect(st <= t);
+}
+
+/// The first recv line of the recording at path, read into buf.
+fn recvLine(path: [:0]const u8, buf: []u8) ![]const u8 {
+    const fd = std.c.open(path, .{ .ACCMODE = .RDONLY });
+    if (fd < 0) return error.Io;
+    defer _ = std.c.close(fd);
+    const n = std.c.read(fd, buf.ptr, buf.len);
+    if (n <= 0) return error.Io;
+    var it = std.mem.splitScalar(u8, buf[0..@intCast(n)], '\n');
+    while (it.next()) |l| if (std.mem.indexOf(u8, l, "\"op\":\"recv\"") != null) return l;
+    return error.NotFound;
+}
+
+fn numberAfter(line: []const u8, key: []const u8) !u64 {
+    const i = (std.mem.indexOf(u8, line, key) orelse return error.NotFound) + key.len;
+    var j = i;
+    while (j < line.len and std.ascii.isDigit(line[j])) j += 1;
+    return std.fmt.parseInt(u64, line[i..j], 10);
 }
 
 fn onlyFile(dir: [:0]const u8) !?[:0]u8 {

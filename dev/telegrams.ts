@@ -40,11 +40,11 @@ function compare(tracePath: string, recordingPath: string): number {
 const ms = (s: Stats) => (s.n === 0 ? "-" : `${s.minMs.toFixed(1)} / ${s.medianMs.toFixed(1)} / ${s.maxMs.toFixed(1)}`);
 
 function timingTable(paths: string[]): number {
-  console.log(["recording", "latency", "echoes", "echo ms min/median/max", "replies", "reply ms min/median/max", "short reads", "refused"].join("\t"));
+  console.log(["recording", "latency", "echoes", "echo ms min/median/max", "replies", "reply ms min/median/max", "short reads", "empty receives", "refused"].join("\t"));
   for (const p of paths) {
     const r = parseRecording(readFileSync(p, "utf8"));
     const t = timing(r.exchanges);
-    console.log([basename(p), r.latency ?? "-", t.echo.n, ms(t.echo), t.reply.n, ms(t.reply), r.shortReads, r.refused].join("\t"));
+    console.log([basename(p), r.latency ?? "-", t.echo.n, ms(t.echo), t.reply.n, ms(t.reply), r.shortReads, r.emptyReceives, r.refused].join("\t"));
   }
   return 0;
 }

@@ -117,8 +117,12 @@ function startsWith(a: number[], prefix: number[]): boolean {
   return prefix.length <= a.length && prefix.every((b, i) => a[i] === b);
 }
 
-/** The exchanges in a recording, with echo and reply times; plus its latency, short reads and refusals. */
-export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency: string | null; shortReads: number; refused: number } {
+/**
+ * The exchanges in a recording, with echo and reply times; plus its latency, short reads (a failed
+ * receive that got some bytes), empty receives (a failed receive that got none, such as an echo
+ * that never came; recorded since 2026-12-04) and refusals.
+ */
+export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency: string | null; shortReads: number; emptyReceives: number; refused: number } {
   const events: RecEvent[] = [];
   jsonl.split("\n").forEach((line, i) => {
     if (!line.trim()) return;
@@ -135,6 +139,7 @@ export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency:
 
   let latency: string | null = null;
   let shortReads = 0;
+  let emptyReceives = 0;
   let refused = 0;
   const exchanges: Exchange[] = [];
   let send: { bytes: number[]; t: number } | null = null;
@@ -163,7 +168,10 @@ export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency:
       echoEnd = null;
       firstReply = null;
     } else if (ev.op === "recv") {
-      if (ev.reason) shortReads++;
+      if (ev.reason) {
+        if (ev.hex) shortReads++;
+        else emptyReceives++;
+      }
       if (!send) continue;
       const bytes = fromHex(ev.hex ?? "");
       if (bytes.length === 0) continue;
@@ -184,7 +192,7 @@ export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency:
     }
   }
   flush();
-  return { exchanges, latency, shortReads, refused };
+  return { exchanges, latency, shortReads, emptyReceives, refused };
 }
 
 /** Drops the last byte when it is the 8-bit sum of the others (the telegram's checksum). */

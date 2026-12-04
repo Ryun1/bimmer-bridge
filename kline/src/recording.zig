@@ -3,9 +3,13 @@
 //! runs; `load` reads them back for replay.
 //!
 //! Ops and their fields: open {path, latency?}, line {baud, bits, parity}, dtr {on},
-//! rts {on}, break {on}, concept {params}, interbyte {ms}, send {hex}, recv {hex, reason?}, purge,
-//! refused {hex, what, reason, concept?}, close. A recv with a reason is a receive that failed
-//! after those bytes arrived (a short read, or a drain ending in a timeout). A refused event's
+//! rts {on}, break {on}, concept {params}, interbyte {ms}, send {hex},
+//! recv {hex, want, timeout_ms, tel_end_ms, start_us, reason?}, purge,
+//! refused {hex, what, reason, concept?}, close. Every receive is a recv: want is the length asked
+//! for, start_us when it began (t_us is when it returned). A recv with a reason is a receive that
+//! failed, with the bytes that did arrive, perhaps none: a short read, an echo that never came, or
+//! a drain ending in a timeout. Recordings before 2026-12-04 have no want, timeout_ms, tel_end_ms
+//! or start_us, and no recv for a receive that got nothing. A refused event's
 //! what is send, concept or break; only a send's has bytes.
 
 const std = @import("std");

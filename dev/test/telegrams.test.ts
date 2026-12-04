@@ -124,6 +124,19 @@ describe("parseRecording", () => {
     expect(r.exchanges[0]!.response).toEqual([0x82, 0xf1]);
   });
 
+  it("a recv that got no bytes counts as an empty receive, not a short read", () => {
+    const r = parseRecording(
+      rec([
+        { t_us: 1000, op: "send", hex: "8257F11A8064" },
+        { t_us: 120000, op: "recv", hex: "", want: 6, timeout_ms: 100, tel_end_ms: 10, start_us: 20000, reason: "timeout" },
+        { t_us: 275000, op: "recv", hex: "8257F11A80649FF1", want: 300, timeout_ms: 100, tel_end_ms: 10, start_us: 121000, reason: "timeout" },
+      ]),
+    );
+    expect(r.emptyReceives).toBe(1);
+    expect(r.shortReads).toBe(1);
+    expect(r.exchanges[0]).toMatchObject({ response: [0x9f, 0xf1], echoUs: 274000 });
+  });
+
   it("a line that is not an event is an error naming the line", () => {
     expect(() => parseRecording('{"t_us":0,"op":"open"}\nnot json\n')).toThrow(/line 2/);
   });
