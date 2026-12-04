@@ -489,7 +489,7 @@ not.
 
 | Item | Evidence | Status |
 |---|---|---|
-| 1. `IDENT` on `NVE_65`: results and telegrams match | Section 3: telegrams byte for byte; results match at 16 ms; the 1 ms run failed once on a late echo (first exchange after the cable moved) | met, with one open question |
+| 1. `IDENT` on `NVE_65`: results and telegrams match | Section 3: telegrams byte for byte; results match at 16 ms; the 1 ms run failed once on a late echo. Section 7 (trip D): not reproduced, three 1 ms IDENTs on time and matching | met |
 | 2. Fault memory, vehicle status, whole-car reads match; IFH-0003 and short reads counted | Section 4: 16 match, 1 failed on both sides alike, 3 differ (live data, changed history, hex case); 0 IFH-0003 and 0 short reads at 1 ms | met |
 | 3. Fast init | M0: no module uses 0x010C | dropped |
 | 4. Linux repeat | M0, section 9 | dropped |
@@ -579,8 +579,19 @@ Not on this trip: `D_PGS` (no answer to `FS_LESEN` on either side). Look at it a
 
 | | |
 |---|---|
-| Date, charger voltage, ignition on/off | |
-| `nat-first` echo ms, empty receives | |
-| `nat-second` echo ms, empty receives | |
-| `nat-warm` IDENT echo ms, empty receives | |
-| Reading (table above) | |
+| Date, charger voltage, ignition on/off | 2026-12-04; ignition on about 21:24:57, off about 21:31:28 (6.5 min). Every step ran once, in order; `vm-idle` took 74 s and 70 s. |
+| `vm-1`, `vm-2` | Both `NVE_65 IDENT` ok (1513 ms, 627 ms). The VM picked the cable up at once after the re-tick. |
+| `nat-first` echo ms, empty receives | 1.6 ms, 0 (reply 23.9 ms, IDENT ok in 381 ms) |
+| `nat-second` echo ms, empty receives | 1.2 ms, 0 (reply 23.9 ms) |
+| `nat-warm` IDENT echo ms, empty receives | 1.0 ms, 0 (reply 27.9 ms). `STATUS_UBATT` opened and closed the port with no other event, as planned. |
+| Telegrams and results | All three native IDENTs match the VM's trace (`d-ifh.trc`, exchange 205) byte for byte; `car-compare` match against `vm-1` and `vm-2`. |
+| `XGate.log`, `check-ini` | Only `vm-1` and `vm-2` in the VM (21:24:59, 21:28:54), every call allowed; agent ready, latch none. |
+| Reading (table above) | **Not reproduced** (on time, on time, on time). Trip BC's 255 ms echo stays unexplained, a one-off. The full receive records stay on, so a repeat would show its own timeline. |
+
+The recordings also show EdiabasLib's real echo wait: `timeout_ms` 120 for the echo (its 100 ms
+`EchoTimeout` plus 20 ms added by the interface), 820 for the header (`ParTimeoutStd` 800 + 20)
+and 30 between bytes (`ParTimeoutTelEnd` 10 + 20). Trip BC's echo, at about 255 ms, was late
+against the real 120 ms too.
+
+**M2 is complete:** `IDENT` and session C match the VM in results and telegrams (sections 3, 4,
+7). The VM stays the default backend until the gate is revisited (section 5).
