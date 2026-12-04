@@ -433,7 +433,7 @@ to run if its output already exists. Two changes from the plan:
 | Date, charger voltage, ignition-on time | 2026-12-04; 12.07 V with the charger on, so the charger was probably not charging; ignition on about 20:03:57, off about 20:09:28 (5.5 min) |
 | Completed: all, or the last job on each side | All steps ran once, in order, with no retries: check, vm-b, trace-b, vm-c, vm-idle (EDIABAS released after about 70 s, not 20 s), free, nat-b1, nat-b16, nat-c, trace-bc, check-ini. Ryan typed each step in Terminal; Claude Code read the outputs (Desktop has no shell). |
 | `EDIABAS.INI` checked (`check-ini`): `IfhTrace` 3, SHA-256 unchanged | Agent 0.14.0 ready: `GATE:OBD`, telegram check enforcing, latch none. Since 2026-12-04 the INI is not read; the agent enforces `IfhTrace` itself. |
-| `XGate.log` for the trip: any `REFUSED`, `LATCHED` or new `fkt=` | Read 2026-12-04 (whole file, 513 KB): every call `verdict=allow fwd=yes`, nothing refused or latched. The trip's VM reads end at 20:05:00 (`vm-c`). **Not the trip:** at 20:12:38–20:13:03, after the ignition was off, a bridge client sent a further run of reads (NVE `30 91 01 01`, DME, gateway, `22 40 2x` battery reads; agent "last cable use" 20:12:55), all allowed. |
+| `XGate.log` for the trip: any `REFUSED`, `LATCHED` or new `fkt=` | Read 2026-12-04 (whole file, 513 KB): every call `verdict=allow fwd=yes`, nothing refused or latched. The trip's VM reads end at 20:05:00 (`vm-c`). **Not the trip:** at 20:12:38–20:13:03 Ryan ran his own diagnostic reads through the bridge from Claude Code (NVE `30 91 01 01`, DME, gateway, `22 40 2x` battery reads), all allowed. |
 
 ### Results: session B
 
@@ -569,7 +569,7 @@ allow, nothing here is repeated; a repeat needs its own plan.
 - [x] ~~Install `@modelcontextprotocol/sdk`~~ Not needed: the dev suite runs from `mac-mcp`
       (`npm run test:dev`), whose config maps the SDK; plain `npx vitest` at the root does not.
 - [ ] Charger: check that it charges before the trip.
-- [ ] No other bridge client uses the VM during the trip (section 3: reads at 20:12 after trip BC).
+- [ ] Other diagnostics through the bridge wait until after `check-ini` (as on 2026-12-04, when they came after the trip).
 - [ ] `~/m2/trip-d.sh check` passes on the day.
 
 Not on this trip: `D_PGS` (no answer to `FS_LESEN` on either side). Look at it at the desk first
