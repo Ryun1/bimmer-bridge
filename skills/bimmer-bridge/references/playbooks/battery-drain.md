@@ -130,6 +130,9 @@ must not stop the day's batch.
 
 ## After
 
+- Run `ediabas_changes` after each daily read: new and gone faults, new wake-ups and sleep
+  cycles, battery and mileage against the previous session. It states differences, not causes.
+  `ediabas_session_report` with `save: true` files the session as markdown.
 - Report readings and faults as returned, and what could not be read and why. Do not claim a
   cause the readings do not show.
 - Tell the user which names and result fields were confirmed, for `../ecu-map.md` and

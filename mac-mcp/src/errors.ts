@@ -3,6 +3,7 @@
  * user (through Claude) as the text of a failed tool call, so each says what to do.
  */
 
+import type { OlderSide } from "./versions.js";
 import { hostPort } from "./vmAddress.js";
 
 export const TOKEN_FIX =
@@ -57,6 +58,7 @@ export const LOCAL_ERROR_CODES = [
   "gate_mismatch",
   "variant_changed",
   "job_not_allowed",
+  "job_would_latch",
   "internal_error",
 ] as const;
 
@@ -68,6 +70,8 @@ export class BridgeError extends Error {
   readonly code: string;
   /** For a policy refusal: the rule that refused it (goes to the audit log). */
   rule: string | undefined;
+  /** For an agent error: the agent's `details`, as sent (callers read what they need). */
+  details: unknown;
 
   constructor(code: LocalErrorCode | string, message: string) {
     super(message);
@@ -84,11 +88,11 @@ export function agentNotAnswering(): BridgeError {
 }
 
 /** The agent's job policy file differs byte for byte from this Mac's. Nothing was sent to /ediabas/*. */
-export function policyMismatch(agentSha256: string, macSha256: string): BridgeError {
+export function policyMismatch(agentSha256: string, macSha256: string, side: OlderSide = "unknown"): BridgeError {
   return new BridgeError(
     "policy_mismatch",
     `The agent's job policy (sha256 ${cleanText(agentSha256.slice(0, 12), 40)}) differs from this Mac's (${macSha256.slice(0, 12)}). ` +
-      "Update the agent or the Mac server so both carry the same policy/policy.json.",
+      `They must carry the same policy/policy.json. ${updateHint(side)}`,
   );
 }
 
@@ -304,6 +308,7 @@ export function agentError(
   const known = describeAgentError(safeCode, message, details, run);
   if (known) {
     const e = new BridgeError(safeCode, known);
+    e.details = details;
     const rule = detailString(details, "rule");
     if (rule) e.rule = cleanText(rule, 80);
     return e;
@@ -316,14 +321,23 @@ export function agentError(
 export const RESTART_HINT =
   'in the VM, in Windows PowerShell as administrator: Stop-ScheduledTask "ediabas-bridge agent"; Start-ScheduledTask "ediabas-bridge agent" (or restart Windows in the VM)';
 
-export const UPDATE_HINT =
+const AGENT_UPDATE =
   "The user needs to install the current agent build in the VM: run the Update line (start `python3 dev/serve.py` in the bimmer-bridge repo on the Mac and paste the Update line it prints into Windows PowerShell run as administrator in the VM; see docs/install.md).";
+const MAC_UPDATE =
+  "Quit Claude completely (Cmd+Q) and open it again so it starts the current server; if vm_health still shows the old version, run `dev/update-mac.sh` in the bimmer-bridge repo on the Mac first.";
+
+/** What to do about a version difference, naming the side that is older. */
+export function updateHint(side: OlderSide): string {
+  if (side === "mac") return `The Mac server is the older side. ${MAC_UPDATE}`;
+  if (side === "agent") return `The agent in the VM is the older side. ${AGENT_UPDATE}`;
+  return `Update whichever side is older: for the Mac server, ${MAC_UPDATE.charAt(0).toLowerCase()}${MAC_UPDATE.slice(1)} For the agent in the VM, ${AGENT_UPDATE.charAt(0).toLowerCase()}${AGENT_UPDATE.slice(1)}`;
+}
 
 /** The agent has no such endpoint: it is an older build. */
 export function agentOutdated(path: string): BridgeError {
   return new BridgeError(
     "agent_outdated",
-    `The agent in the VM does not have this feature yet (it does not know ${cleanText(path, 80)}). ${UPDATE_HINT} Do not retry until that is done.`,
+    `The agent in the VM does not have this feature yet (it does not know ${cleanText(path, 80)}). ${updateHint("agent")} Do not retry until that is done.`,
   );
 }
 

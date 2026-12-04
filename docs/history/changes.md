@@ -1,6 +1,52 @@
-# What changed in 0.3.0 to 0.11.0
+# What changed in 0.3.0 to 0.13.0
 
 > Historical record: the release notes of earlier versions, moved from the README. For the current state, see the [README's Status](../../README.md#status).
+
+## What changed in 0.13.0
+
+Whole-car sweep, fault history and expected-module check, plus the wake and fault-state reads
+below. **Update the Mac server and the agent:** `dev/update-mac.sh` on the Mac, then quit Claude
+Desktop and reopen; the Update line in the VM ([install.md "Updating"](../install.md#updating)).
+The agent's code is unchanged, but its version is 0.13.0, so without the Update line `vm_health`
+warns that the versions differ. The policy and the telegram rule are unchanged.
+
+- **New tools:** `ediabas_sweep` (`FS_LESEN` of each expected module, one at a time, never
+  `FS_LESEN_FUNKTIONAL`; stops at its time budget, at 10 min of car session, on a low battery or
+  after a latch, and is called again to continue; a final stop needs `restart: true`),
+  `ediabas_fault_history` (one timeline per fault code from the hand-kept seed and every car
+  session) and `ediabas_module_check` (the modules the car should have, from `expectedModules`
+  and `fa.trc`, against the ones that answered). The last two send nothing to the car.
+- **Config:** `expectedModules` and `battery.sweepStopBelowVolts` in `config.local.json`
+  ([install.md](../install.md#optional-keys-in-configlocaljson-0120-to-0140)).
+- **Fault state from the module's own fields:** each fault says present now or stored (or still
+  debouncing), whether its test conditions were met, and the warning lamp, read from the module's
+  `F_VORHANDEN`/`F_READY`/`F_WARNUNG` texts (the numbers differ between modules, so they are not
+  used). `ediabas_changes` shows a fault that moved between present and stored. The whole-car
+  `FS_LESEN_FUNKTIONAL` view prints the raw status byte and no longer guesses.
+- **`CAS` `STATUS_ZVFH_RINGBUFFER`** (the lock, window and Comfort Access log): 32 entries newest
+  first, compared with the last stored read even in the same car session, so a read before the
+  car sleeps and one after a wake show whether the CAS logged the remote. The codes are not
+  decoded (`CAS.PRG` has no table for them). `ediabas_watch` may watch it.
+- **`KGM_60` block 3** names the row with the highest relative time.
+- Skill: `playbooks/wake-cause.md`, the read to run straight after a wake.
+
+## What changed in 0.12.0
+
+Open-faults tooling, from the 2026-12-01 read. **Deploy the Mac server and the agent together**
+(`ediabas_find_jobs` needs agent 0.12.0 for argument and result search): `dev/update-mac.sh` on the
+Mac, then quit Claude Desktop and reopen; the Update line in the VM
+([install.md "Updating"](../install.md#updating)). The policy and the telegram rule are unchanged.
+
+- **New tools:** `ediabas_fault_text` (fault and info texts from the SGBD files), `ediabas_find_jobs`
+  (keyword search over job names, arguments and results), `ediabas_changes` (this car session
+  against the one before), `ediabas_session_report` (a session as markdown, saved on request) and
+  `ediabas_watch` (one allowed status job every 1 to 10 s for at most 45 s, changes only).
+- **Config keys** in `config.local.json`: `odometerOffsets`, `battery`, `expectedSilent`,
+  `pinNotes`, `capturesDir`; `EDIABAS_DATA_DIR` moves the data directory.
+- **Mileage** prints the dash scale first with the module's own scale beside it. **Battery guard:**
+  a WARNING on reads below `battery.warnBelowVolts`.
+- **`vm_health`:** version warnings name the older side; pin notes; a notice of approvals added
+  or removed. `update.ps1` lists the pins it kept.
 
 ## What changed in 0.11.0
 

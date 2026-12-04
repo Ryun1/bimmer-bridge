@@ -15,6 +15,29 @@ import { BridgeError, cleanText } from "./errors.js";
 export const DEFAULT_POLICY_PATH = fileURLToPath(new URL("../../policy/policy.json", import.meta.url));
 
 /**
+ * policy/deny-reasons.json: why each deny.ecuJobs entry is refused (Mac only; the agent never
+ * reads it and it never changes a verdict). Not part of policy.json, whose parsers reject unknown keys.
+ */
+export const DEFAULT_DENY_REASONS_PATH = fileURLToPath(new URL("../../policy/deny-reasons.json", import.meta.url));
+
+/**
+ * Reasons keyed `ECU:JOB` (upper-case) or `*:JOB` (every ECU). A missing or malformed file logs
+ * to stderr and yields no reasons: refusals then carry the generic text, and the policy still loads.
+ */
+export function loadDenyReasons(path: string = DEFAULT_DENY_REASONS_PATH, read: (p: string) => string | Buffer = (p) => readFileSync(p)): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(read(path))));
+    const parsed = z.strictObject({ comment: z.string().optional(), reasons: z.record(z.string().min(1), z.string().min(1)) }).parse(raw);
+    for (const [k, v] of Object.entries(parsed.reasons)) out.set(k.toUpperCase(), v);
+  } catch (e) {
+    process.stderr.write(`[bimmer-bridge] ${path} could not be read (${e instanceof Error ? e.message : String(e)}); refusals carry no reasons\n`);
+    out.clear();
+  }
+  return out;
+}
+
+/**
  * policy/telegrams.json, the telegram rule the agent enforces on the bytes it sends. The Mac
  * never sees telegrams, so it does not parse the rule; it only compares the file's SHA-256 with
  * the one the agent reports, so vm_health can say when the two copies differ.
@@ -172,6 +195,8 @@ export interface Verdict {
   rule: string;
   /** The agent must screen the job's description before running it. */
   screen: boolean;
+  /** Why a deny.ecuJob refusal applies (policy/deny-reasons.json); only set by PolicyGuard. */
+  reason?: string;
 }
 
 export interface JobRequest {
@@ -283,10 +308,10 @@ function ruleMeaning(rule: string): string {
 }
 
 /** `job_not_allowed`, raised on the Mac. Says which rule refused it and not to look for another way. */
-export function jobNotAllowed(ecu: string, job: string, rule: string): BridgeError {
+export function jobNotAllowed(ecu: string, job: string, rule: string, reason?: string): BridgeError {
   const e = new BridgeError(
     "job_not_allowed",
-    `Refused by the job policy: ${cleanText(ecu, 80) || "(empty)"} ${cleanText(job, 80) || "(empty)"} (rule ${cleanText(rule, 80)}: ${ruleMeaning(rule)}). ` +
+    `Refused by the job policy: ${cleanText(ecu, 80) || "(empty)"} ${cleanText(job, 80) || "(empty)"} (rule ${cleanText(rule, 80)}: ${reason ? cleanText(reason, 300) : ruleMeaning(rule)}). ` +
       "Nothing was sent to the VM. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.",
   );
   e.rule = rule;
@@ -302,19 +327,21 @@ export class PolicyGuard {
   private readonly loadError: string | null;
   /** SHA-256 (lower-case hex) of the exact bytes parsed; null when nothing loaded from a file. */
   readonly sha256: string | null;
+  private readonly reasons: Map<string, string>;
 
-  private constructor(policy: Policy | null, loadError: string | null, sha256: string | null = null) {
+  private constructor(policy: Policy | null, loadError: string | null, sha256: string | null = null, reasons: Map<string, string> = new Map()) {
+    this.reasons = reasons;
     this.policy = policy;
     this.loadError = loadError;
     this.sha256 = sha256;
   }
 
-  static load(path: string = DEFAULT_POLICY_PATH, read: (p: string) => string | Buffer = (p) => readFileSync(p)): PolicyGuard {
+  static load(path: string = DEFAULT_POLICY_PATH, read: (p: string) => string | Buffer = (p) => readFileSync(p), reasonsPath: string = DEFAULT_DENY_REASONS_PATH): PolicyGuard {
     try {
       // Hash the bytes that are parsed, so the hash is of what this Mac enforces.
       const bytes = Buffer.from(read(path));
       const policy = parsePolicy(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      return new PolicyGuard(policy, null, createHash("sha256").update(bytes).digest("hex"));
+      return new PolicyGuard(policy, null, createHash("sha256").update(bytes).digest("hex"), loadDenyReasons(reasonsPath));
     } catch (e) {
       const reason = e instanceof z.ZodError ? "it does not have the expected fields" : e instanceof Error ? e.message : String(e);
       return new PolicyGuard(null, `${path}: ${reason}`);
@@ -323,6 +350,13 @@ export class PolicyGuard {
 
   static fromPolicy(policy: Policy): PolicyGuard {
     return new PolicyGuard(policy, null);
+  }
+
+  /** Why `ecu job` is refused by deny.ecuJobs, from deny-reasons.json; undefined when none is recorded. */
+  reason(ecu: string, job: string): string | undefined {
+    const e = ecu.toUpperCase();
+    const j = job.toUpperCase();
+    return this.reasons.get(`${e}:${j}`) ?? this.reasons.get(`*:${j}`);
   }
 
   /** Version of the loaded policy, or null when it could not be loaded. */
@@ -348,13 +382,15 @@ export class PolicyGuard {
   /** Full evaluation; throws `job_not_allowed` (or `policy_unavailable`). */
   check(req: JobRequest): Verdict {
     const v = evaluate(this.require(), req);
-    if (!v.allowed) throw jobNotAllowed(req.ecu, req.job, v.rule);
+    if (!v.allowed) throw jobNotAllowed(req.ecu, req.job, v.rule, v.rule === "deny.ecuJob" ? this.reason(req.ecu, req.job) : undefined);
     return v;
   }
 
   /** Verdict without throwing on a refusal (still throws `policy_unavailable`). */
   evaluate(req: JobRequest): Verdict {
-    return evaluate(this.require(), req);
+    const v = evaluate(this.require(), req);
+    const reason = !v.allowed && v.rule === "deny.ecuJob" ? this.reason(req.ecu, req.job) : undefined;
+    return reason === undefined ? v : { ...v, reason };
   }
 
   /** Shape-only check for describe; throws `job_not_allowed`. */

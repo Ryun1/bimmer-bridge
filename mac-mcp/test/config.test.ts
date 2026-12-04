@@ -19,6 +19,12 @@ describe("loadConfig", () => {
       historyPath: "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
       keychainService: "ediabas-bridge",
       keychainAccount: "agent",
+      dataDir: "/Users/test/Library/Application Support/ediabas-bridge",
+      capturesDir: "/Users/test/Library/Application Support/ediabas-bridge/captures",
+      odometerOffsets: {},
+      battery: {},
+      expectedSilent: [],
+      pinNotes: {},
       voltageSources: [],
       backend: "vm",
       backendError: undefined,
@@ -26,6 +32,11 @@ describe("loadConfig", () => {
       ediabasdConfig: undefined,
       dotnetRoot: undefined,
       describeEnginePath: undefined,
+      preflight: "enforce",
+      preflightExceptions: [],
+      trendCodes: [],
+      moduleLabels: {},
+      optionChecks: [],
     });
     expect(warnings).toEqual([]);
   });
@@ -62,6 +73,13 @@ describe("loadConfig", () => {
     expect(config.backend).toBe("vm");
     expect(config.describeEnginePath).toBeUndefined();
     expect(warnings).toEqual([]);
+  });
+
+  it("config.local.example.json copied as is changes nothing", () => {
+    const example = join(import.meta.dirname, "..", "..", "config.local.example.json");
+    const { config, warnings } = loadConfig({}, "/Users/test", example);
+    expect(warnings).toEqual([]);
+    expect(config).toEqual(loadConfig({}, "/Users/test").config);
   });
 
   it("reads every variable", () => {
@@ -196,7 +214,7 @@ describe("config.local.json", () => {
     expect(config.vmMac).toBeUndefined();
     expect(config.agentPort).toBe(8765);
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, backend, ediabasdPath, ediabasdConfig, dotnetRoot, describeEnginePath).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels, optionChecks, backend, ediabasdPath, ediabasdConfig, dotnetRoot, describeEnginePath).`,
       `${path}: vmMac must be a non-empty string; it is ignored.`,
       `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
     ]);
@@ -260,6 +278,251 @@ describe("config.local.json", () => {
     r = loadConfig({}, "/h", path);
     expect(r.config.voltageSources).toEqual([]);
     expect(r.warnings).toHaveLength(1);
+  });
+});
+
+describe("new config.local.json keys", () => {
+  let dir: string;
+  let path: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ediabas-local-config-"));
+    path = join(dir, "config.local.json");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (value: unknown) => writeFileSync(path, JSON.stringify(value));
+
+  it("loads every new key", () => {
+    write({
+      odometerOffsets: { dme_n62: { km: 7718, note: "cluster swap" }, EWS: { km: -500 } },
+      battery: { warnBelowVolts: 12.2, ignitionOnAmps: 5 },
+      expectedSilent: [{ ecu: "nve_65", reason: "night vision not fitted" }],
+      pinNotes: { "kgm_60:status_x": "known quirk" },
+      capturesDir: "~/caps",
+    });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(warnings).toEqual([]);
+    expect(config.odometerOffsets).toEqual({ DME_N62: { km: 7718, note: "cluster swap" }, EWS: { km: -500 } });
+    expect(config.battery).toEqual({ warnBelowVolts: 12.2, ignitionOnAmps: 5 });
+    expect(config.expectedSilent).toEqual([{ ecu: "NVE_65", reason: "night vision not fitted" }]);
+    expect(config.pinNotes).toEqual({ "KGM_60:STATUS_X": "known quirk" });
+    expect(config.capturesDir).toBe("/h/caps");
+  });
+
+  it("loads moduleLabels with upper-cased ECU names; a bad entry is ignored with a warning", () => {
+    write({ moduleLabels: { hkl_65_2: "6135 6983205-01 (sticker)", "": "x", CAS: "y".repeat(121) } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.moduleLabels).toEqual({ HKL_65_2: "6135 6983205-01 (sticker)" });
+    expect(warnings).toHaveLength(2);
+    write({ moduleLabels: ["x"] });
+    expect(loadConfig({}, "/h", path).config.moduleLabels).toEqual({});
+  });
+
+  it("loads optionChecks with upper-cased 3-character codes; a bad entry is ignored with a warning", () => {
+    write({ optionChecks: [{ code: "322", label: "Comfort Access" }, { code: "8sa", label: "x" }, { code: "12", label: "short" }, { code: "1234", label: "long" }, { code: "322", label: "" }, "x"] });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.optionChecks).toEqual([{ code: "322", label: "Comfort Access" }, { code: "8SA", label: "x" }]);
+    expect(warnings).toHaveLength(4);
+    write({ optionChecks: "x" });
+    const r = loadConfig({}, "/h", path);
+    expect(r.config.optionChecks).toEqual([]);
+    expect(r.warnings).toHaveLength(1);
+  });
+
+  it("dataDir follows EDIABAS_DATA_DIR and is undefined for an EDIABAS_AGENT_URL server", () => {
+    expect(loadConfig({}, "/h").config.dataDir).toBe("/h/Library/Application Support/ediabas-bridge");
+    expect(loadConfig({ EDIABAS_DATA_DIR: "~/data" }, "/h").config.dataDir).toBe("/h/data");
+    const dev = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" }, "/h").config;
+    expect(dev.dataDir).toBeUndefined();
+    expect(dev.capturesDir).toBeUndefined();
+    const devWithDir = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_DATA_DIR: "/d" }, "/h").config;
+    expect(devWithDir.dataDir).toBe("/d");
+    expect(devWithDir.capturesDir).toBe("/d/captures");
+  });
+
+  it("capturesDir defaults under dataDir and expands ~", () => {
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/d" }, "/h").config.capturesDir).toBe("/d/captures");
+    write({ capturesDir: "~/caps" });
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/d" }, "/h", path).config.capturesDir).toBe("/h/caps");
+    write({ capturesDir: "/abs/caps" });
+    expect(loadConfig({}, "/h", path).config.capturesDir).toBe("/abs/caps");
+    write({ capturesDir: "relative/caps" });
+    const r = loadConfig({ EDIABAS_DATA_DIR: "/d" }, "/h", path);
+    expect(r.config.capturesDir).toBe("/d/captures");
+    expect(r.warnings).toHaveLength(1);
+  });
+
+  it("accepts an odometer offset of km 0 (declared dash scale)", () => {
+    write({ odometerOffsets: { tele60_2: { km: 0 } } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.odometerOffsets).toEqual({ TELE60_2: { km: 0 } });
+    expect(warnings).toEqual([]);
+  });
+
+  it("bad values warn and are ignored, others load", () => {
+    write({
+      voltageSources: [{ ecu: "A", job: "B" }],
+      odometerOffsets: { GOOD: { km: 10 }, BAD: { km: "7718" } },
+      battery: { warnBelowVolts: -1, ignitionOnAmps: 2 },
+      expectedSilent: [{ ecu: "NVE_65", reason: "fine" }, { ecu: "KOMBI" }],
+    });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.odometerOffsets).toEqual({ GOOD: { km: 10 } });
+    expect(config.battery).toEqual({ ignitionOnAmps: 2 });
+    expect(config.expectedSilent).toEqual([{ ecu: "NVE_65", reason: "fine" }]);
+    expect(config.voltageSources).toEqual([{ ecu: "A", job: "B" }]);
+    expect(warnings).toHaveLength(3);
+    expect(warnings[0]).toMatch(/odometerOffsets\["BAD"\].*; it is ignored\.$/);
+    expect(warnings[1]).toMatch(/battery\.warnBelowVolts.*; it is ignored\.$/);
+    expect(warnings[2]).toMatch(/expectedSilent\[1\].*; it is ignored\.$/);
+  });
+
+  it("enforces the limits", () => {
+    write({
+      odometerOffsets: { A: { km: 1_000_001 }, B: { km: 1.5 }, C: { km: -1_000_000 } },
+      battery: { warnBelowVolts: 9.9, ignitionOnAmps: 100.5 },
+      expectedSilent: Array.from({ length: 21 }, () => ({ ecu: "A", reason: "r" })),
+      pinNotes: { "A:B": "x".repeat(121), "NOCOLON": "x", "C:D": "ok" },
+    });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.odometerOffsets).toEqual({ C: { km: -1_000_000 } });
+    expect(config.battery).toEqual({});
+    expect(config.expectedSilent).toEqual([]);
+    expect(config.pinNotes).toEqual({ "C:D": "ok" });
+    expect(warnings).toHaveLength(7);
+    write({ pinNotes: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`E${i}:J`, "n"])) });
+    expect(loadConfig({}, "/h", path).config.pinNotes).toEqual({});
+  });
+});
+
+describe("trend.codes", () => {
+  let dir: string;
+  let path: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ediabas-local-config-"));
+    path = join(dir, "config.local.json");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (value: unknown) => writeFileSync(path, JSON.stringify(value));
+
+  it("reads the watched codes, ECU and code upper-cased, 0x dropped; default none", () => {
+    write({ trend: { codes: [{ ecu: "n62_tue", code: "2ded", label: "2DED" }, { ecu: "KGM_60", code: "0x9448", info: true, label: "MPM AUS" }] } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(warnings).toEqual([]);
+    expect(config.trendCodes).toEqual([
+      { ecu: "N62_TUE", code: "2DED", label: "2DED" },
+      { ecu: "KGM_60", code: "9448", info: true, label: "MPM AUS" },
+    ]);
+    write({});
+    expect(loadConfig({}, "/h", path).config.trendCodes).toEqual([]);
+  });
+
+  it("a bad entry is a warning naming it and is not used; a bad trend is ignored whole", () => {
+    write({ trend: { codes: [{ ecu: "A", code: "12", label: "ok" }, { ecu: "A", code: "xyz", label: "bad code" }, { ecu: "A", code: "12", label: "" }, { ecu: "A", code: "12", label: "a|b" }, { ecu: "A", code: "12", label: "x", info: "yes" }, { ecu: "A", code: "12", label: "x", extra: 1 }] } });
+    let r = loadConfig({}, "/h", path);
+    expect(r.config.trendCodes).toEqual([{ ecu: "A", code: "12", label: "ok" }]);
+    expect(r.warnings).toEqual([1, 2, 3, 4, 5].map((i) => expect.stringContaining(`trend.codes[${i}]`)));
+    write({ trend: { codes: Array.from({ length: 9 }, (_, i) => ({ ecu: "A", code: "1", label: `c${i}` })) } });
+    r = loadConfig({}, "/h", path);
+    expect(r.config.trendCodes).toEqual([]);
+    expect(r.warnings).toEqual([expect.stringMatching(/trend must be an object with "codes".*at most 8.*; it is ignored\.$/)]);
+    write({ trend: { codes: [], other: 1 } });
+    expect(loadConfig({}, "/h", path).warnings).toHaveLength(1);
+  });
+});
+
+describe("expectedModules and battery.sweepStopBelowVolts", () => {
+  let dir: string;
+  let path: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ediabas-local-config-"));
+    path = join(dir, "config.local.json");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (value: unknown) => writeFileSync(path, JSON.stringify(value));
+
+  it("reads expectedModules, upper-casing names and option keys", () => {
+    write({ expectedModules: { always: ["kgm_60"], byOption: { "8sa": ["cdc_e65"] }, note: "E61" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(warnings).toEqual([]);
+    expect(config.expectedModules).toEqual({ always: ["KGM_60"], byOption: { "8SA": ["CDC_E65"] }, note: "E61" });
+    write({});
+    expect(loadConfig({}, "/h", path).config.expectedModules).toBeUndefined();
+  });
+
+  it("drops a bad option key with a warning", () => {
+    write({ expectedModules: { always: ["A"], byOption: { "67": ["X"], "6nx": ["Y"] } } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.expectedModules).toEqual({ always: ["A"], byOption: { "6NX": ["Y"] } });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("expectedModules");
+    expect(warnings[0]).toContain('"67"');
+  });
+
+  it("refuses more than 80 names", () => {
+    write({
+      expectedModules: {
+        always: Array.from({ length: 40 }, (_, i) => `A${i}`),
+        byOption: { "8SA": Array.from({ length: 41 }, (_, i) => `B${i}`) },
+      },
+    });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.expectedModules).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("expectedModules");
+  });
+
+  it("refuses more than 100 option keys and a bad note", () => {
+    write({ expectedModules: { byOption: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`${String(i).padStart(3, "0")}`, ["A"]])) } });
+    let r = loadConfig({}, "/h", path);
+    expect(r.config.expectedModules).toBeUndefined();
+    expect(r.warnings).toHaveLength(1);
+    write({ expectedModules: { always: ["A"], note: "x".repeat(121) } });
+    r = loadConfig({}, "/h", path);
+    expect(r.config.expectedModules).toEqual({ always: ["A"], byOption: {} });
+    expect(r.warnings).toHaveLength(1);
+  });
+
+  it("reads preflight and preflightExceptions", () => {
+    write({ preflight: "warn", preflightExceptions: [{ job: "nve_65:steuern_x", reason: "checked at the car: a read" }] });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(warnings).toEqual([]);
+    expect(config.preflight).toBe("warn");
+    expect(config.preflightExceptions).toEqual([{ job: "NVE_65:STEUERN_X", reason: "checked at the car: a read" }]);
+  });
+
+  it('preflight: "off" warns and is ignored', () => {
+    write({ preflight: "off" });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.preflight).toBe("enforce");
+    expect(warnings).toEqual([`${path}: preflight must be "enforce" or "warn"; it is ignored.`]);
+  });
+
+  it("a preflightExceptions entry with a job lacking : warns and is not used", () => {
+    write({ preflightExceptions: [{ job: "NVE_65", reason: "x" }, { job: "CAS:A", reason: "fine" }, { job: "CAS:B" }] });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.preflightExceptions).toEqual([{ job: "CAS:A", reason: "fine" }]);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatch(/preflightExceptions\[0\] must be .*"ECU:JOB".*; it is ignored\.$/);
+    expect(warnings[1]).toMatch(/preflightExceptions\[2\]/);
+  });
+
+  it("preflightExceptions that is not an array warns and is not used", () => {
+    write({ preflightExceptions: { job: "CAS:A", reason: "x" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.preflightExceptions).toEqual([]);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("reads battery.sweepStopBelowVolts 10-14", () => {
+    write({ battery: { sweepStopBelowVolts: 11.8 } });
+    let r = loadConfig({}, "/h", path);
+    expect(r.warnings).toEqual([]);
+    expect(r.config.battery).toEqual({ sweepStopBelowVolts: 11.8 });
+    write({ battery: { sweepStopBelowVolts: 9.5 } });
+    r = loadConfig({}, "/h", path);
+    expect(r.config.battery).toEqual({});
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toContain("sweepStopBelowVolts");
   });
 });
 

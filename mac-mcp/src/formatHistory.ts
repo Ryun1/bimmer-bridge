@@ -1,5 +1,6 @@
 import type { JobResult } from "./agentClient.js";
-import { cleanName, fieldsInline, formatKm, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
+import { mileageText, offsetFor } from "./mileage.js";
+import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import type { ViewContext } from "./historyStore.js";
 
 /**
@@ -10,7 +11,7 @@ import type { ViewContext } from "./historyStore.js";
  * every field it cannot place goes on an `other:` line: nothing is dropped.
  */
 
-type Block = 1 | 2 | 3;
+export type Block = 1 | 2 | 3;
 
 const JOBS: Record<string, Block> = {
   STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1: 1,
@@ -83,7 +84,7 @@ const COMPILED: Record<Block, { spec: Spec; re: RegExp }[]> = {
   3: SPECS[3].map((spec) => ({ spec, re: new RegExp(`^STAT_(?:${spec.re})((?:_\\d+){0,2})$`) })),
 };
 
-interface Entry {
+export interface Entry {
   key: string;
   value: unknown;
   /** The result set index. */
@@ -91,9 +92,9 @@ interface Entry {
   used: boolean;
 }
 
-type Fields = Map<string, Entry>;
+export type Fields = Map<string, Entry>;
 
-interface Rec {
+export interface Rec {
   /** Sort order: suffix records by number, then one-set records by set index, then unnumbered fields. */
   order: [number, number];
   /** The record number as the SGBD names it, the running number of a one-set record, or `–`. */
@@ -232,12 +233,12 @@ function unitText(rec: Rec, role: string): string {
   return valueText(u.value, 20).trim();
 }
 
-function kmCell(rec: Rec): string {
+function kmCell(rec: Rec, fmt: (km: number) => string): string {
   const e = rec.f.get("km");
   const unit = unitText(rec, "kmUnit");
   if (!e) return "–";
   e.used = true;
-  if (typeof e.value === "number" && Number.isFinite(e.value) && (unit === "" || unit.toLowerCase() === "km")) return formatKm(e.value);
+  if (typeof e.value === "number" && Number.isFinite(e.value) && (unit === "" || unit.toLowerCase() === "km")) return fmt(e.value);
   return unit ? `${valueText(e.value, 40)} ${unit}` : valueText(e.value, 40);
 }
 
@@ -287,13 +288,68 @@ function emptyReason(rec: Rec, block: Block): string | undefined {
 const isEmpty = (rec: Rec, block: Block): boolean => emptyReason(rec, block) !== undefined;
 
 /** The comparison tuple (rel. time, CAN id / address / wake-ups, km). */
-function rowKey(rec: Rec): string {
+export function rowKey(rec: Rec): string {
   const raw = (role: string): string => {
     const e = rec.f.get(role);
     return e ? JSON.stringify(num(e.value) ?? e.value) : "";
   };
   const id = idNumber(rec.f, "id", "idHex");
   return `${raw("rel")}|${id ?? raw("id")}|${raw("km")}`;
+}
+
+/** KGM block 3 holds 26 wake-up rows; when it is full, a new row pushes the oldest out. */
+export const BLOCK3_CAPACITY = 26;
+
+export const DATING_NOTE =
+  "rows cannot be dated: rel. time is the cluster's own counter, and no job here reads its current value (checked in KGM_60, KOMB60, CAS)";
+
+const relOf = (rec: Rec): number | undefined => {
+  const v = num(rec.f.get("rel")?.value);
+  return v !== undefined && !PLACEHOLDERS.has(v) ? v : undefined;
+};
+
+/** `<module> <km> km rel <s> s`; a placeholder or missing rel. time is left out. */
+function rowText(rec: Rec): string {
+  const km = num(rec.f.get("km")?.value);
+  const rel = relOf(rec);
+  return [moduleGroup(rec), km !== undefined ? `${km} km` : "", rel !== undefined ? `rel ${rel} s` : ""].filter(Boolean).join(" ");
+}
+
+/** A row that holds data: not an unused slot and with a real (not placeholder) rel. time. */
+const used = (rec: Rec): boolean => !isEmpty(rec, 3) && relOf(rec) !== undefined;
+
+/**
+ * Block 3 is a rolling buffer of `capacity` rows. Over the used rows of both reads (unused slots
+ * and placeholder rel. times left out): any earlier row absent from the later read is gone, which
+ * means the buffer wrapped and rows written and pushed out in between are lost too. With none gone,
+ * a full later read in which every row is new says the earlier read had no used row to compare.
+ * Rows are in slot order, slot 1 the newest (km falls with the slot number), so gone rows are
+ * listed from the highest slot.
+ */
+export function wrapLines(prev: Rec[], cur: Rec[], capacity: number): string[] {
+  const before = prev.filter(used);
+  const now = cur.filter(used);
+  const nowKeys = new Set(now.map(rowKey));
+  const gone = before.filter((r) => !nowKeys.has(rowKey(r)));
+  // A later read with no used row says nothing about a wrap.
+  if (gone.length && now.length) {
+    const oldest = [...gone].reverse().map(rowText).join(", ");
+    return [`buffer wrapped since the earlier read: ${gone.length} of its rows are gone (oldest first: ${oldest}); rows written and pushed out in between are lost too`];
+  }
+  const beforeKeys = new Set(before.map(rowKey));
+  if (now.length >= capacity && now.every((r) => !beforeKeys.has(rowKey(r)))) {
+    return ["every row is new: the buffer wrapped at least once; how many rows were lost is unknown"];
+  }
+  return [];
+}
+
+/** Hours of cluster time between the newest earlier row (highest rel. time) and `rec`, when later. */
+function hoursAfterNewest(prev: Rec[], rec: Rec): number | undefined {
+  const rel = relOf(rec);
+  const rels = prev.map(relOf).filter((v): v is number => v !== undefined);
+  if (rel === undefined || !rels.length) return undefined;
+  const d = rel - Math.max(...rels);
+  return d > 0 ? d / 3600 : undefined;
 }
 
 /** Block 3's senders of a record: shown ones, and the unused slots (id 0 and no name, or past SG_ANZAHL with id 0). */
@@ -309,6 +365,34 @@ function senderSlots(rec: Rec): { shown: Fields[]; unused: Fields[] } {
     else shown.push(s);
   });
   return { shown, unused };
+}
+
+/** The module names of block 3's shown senders, cleaned, in slot order. */
+function senderNames(shown: Fields[]): string[] {
+  return shown.map((s) => {
+    const n = s.get("sgName");
+    return n ? cleanName(valueText(n.value, 40).trim()) : "?";
+  });
+}
+
+/** A block 3 record's module(s) as the view's "Wake-ups by module" line groups them. */
+export function moduleGroup(rec: Rec): string {
+  const names = senderNames(senderSlots(rec).shown);
+  return names.length ? names.join(" / ") : "(no module named)";
+}
+
+/** A block 1 record's causing address (STAT_VERURSACHER, or its hex twin). */
+export function causerAddress(rec: Rec): number | undefined {
+  return idNumber(rec.f, "id", "idHex");
+}
+
+/**
+ * A history block's records that hold data (unused slots left out), the block taken from the job
+ * name as the view takes it.
+ */
+export function parseBlock(r: JobResult): { block: Block; records: Rec[] } {
+  const block = JOBS[r.job.toUpperCase()] ?? 3;
+  return { block, records: parse(r, block).recs.filter((x) => !isEmpty(x, block)) };
 }
 
 /** Diagnostic address → module name, from block 3's SG_ID / SG_NAME pairs in a batch. */
@@ -342,9 +426,11 @@ const EMPTY_FIELDS: Record<1 | 3, string> = {
   1: "address, km and rel. time all 0",
   3: "CAN id, km and rel. time all 0",
 };
+const PLACEHOLDERS = new Set([0xff, 0xffff, 0xffffff, 0xffffffff]);
 const REL_TIME_NOTE = "Rel. time: the instrument cluster's seconds counter; the SGBD does not say what it counts from.";
 
 const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
+
 
 export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string {
   const block = JOBS[r.job.toUpperCase()] ?? 3;
@@ -355,7 +441,11 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   // The header already says OKAY, so a JOB_STATUS=OKAY field is shown there.
   for (const e of entries) if (e.key.toUpperCase() === "JOB_STATUS" && typeof e.value === "string" && e.value.toUpperCase() === "OKAY") e.used = true;
 
-  const before = ctx.previous ? new Set(parse({ ...r, systemResults: null, sets: ctx.previous.sets }, block).recs.filter((x) => !isEmpty(x, block)).map(rowKey)) : undefined;
+  const prevRecs = ctx.previous ? parseBlock({ ...r, systemResults: null, sets: ctx.previous.sets }).records : undefined;
+  const before = prevRecs ? new Set(prevRecs.map(rowKey)) : undefined;
+  const offsets = ctx.offsets ?? {};
+  const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.ecu)?.name;
+  const km = (v: number): string => mileageText(v, offsetEcu, offsets);
   const names = block === 1 ? addressNames(ctx.batch ?? []) : new Map<number, string>();
 
   const rows: string[] = [];
@@ -365,6 +455,8 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   let emptyTemplate: string | undefined;
   let unusedSlots = 0;
   let newRows = 0;
+  /** Block 3: the rows with the highest rel. time. */
+  let latest: { rel: number; unit: string; rows: string[] } | undefined;
   for (const rec of recs) {
     const reason = emptyReason(rec, block);
     if (reason !== undefined) {
@@ -381,19 +473,18 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
       const id = idNumber(f, "id", "idHex");
       const name = id !== undefined ? names.get(id) : undefined;
       const addr = idCell(f, "id", "idHex", 2);
-      rows.push(tableRow([no, name ? `${addr} ${cleanName(name)} (name from block 3)` : addr, kmCell(rec), relCell(rec)]));
+      rows.push(tableRow([no, name ? `${addr} ${cleanName(name)} (name from block 3)` : addr, kmCell(rec, km), relCell(rec)]));
     } else if (block === 2) {
-      rows.push(tableRow([no, plainCell(f, "id"), kmCell(rec), plainCell(f, "t0"), plainCell(f, "t5"), plainCell(f, "t20"), plainCell(f, "t100"), relCell(rec)]));
+      rows.push(tableRow([no, plainCell(f, "id"), kmCell(rec, km), plainCell(f, "t0"), plainCell(f, "t5"), plainCell(f, "t20"), plainCell(f, "t100"), relCell(rec)]));
     } else {
       const { shown, unused } = senderSlots(rec);
       for (const s of unused) for (const e of s.values()) e.used = true;
       unusedSlots += unused.length;
-      const modNames = shown.map((s) => {
+      for (const s of shown) {
         const n = s.get("sgName");
-        if (!n) return "?";
-        n.used = true;
-        return cleanName(valueText(n.value, 40).trim());
-      });
+        if (n) n.used = true;
+      }
+      const modNames = senderNames(shown);
       let modules = modNames.length ? modNames.join(" / ") : "(no module named)";
       const count = f.get("count");
       if (count) {
@@ -403,7 +494,19 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
       const diag = shown.length ? shown.map((s) => idCell(s, "sgId", "sgHex", 2)).join(" / ") : "–";
       const group = modNames.length ? modNames.join(" / ") : "(no module named)";
       byModule.set(group, (byModule.get(group) ?? 0) + 1);
-      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmCell(rec), relCell(rec)]));
+      const rel = num(f.get("rel")?.value);
+      const kmText = kmCell(rec, km);
+      // An all-ones value (0xFF…) is a placeholder, not a time.
+      if (rel !== undefined && !PLACEHOLDERS.has(rel)) {
+        if (!latest || rel > latest.rel) {
+          const unit = unitText(rec, "relUnit");
+          latest = { rel, unit: unit && !SECONDS.has(unit.toLowerCase()) ? ` ${unit}` : "", rows: [] };
+        }
+        if (rel === latest.rel) latest.rows.push(`row ${no} ${group}, ${kmText}`);
+      }
+      const hours = isNew && prevRecs ? hoursAfterNewest(prevRecs, rec) : undefined;
+      const relText = hours !== undefined ? `${relCell(rec)} (+${hours.toFixed(1)} h of cluster time after the newest earlier row)` : relCell(rec);
+      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmText, relText]));
     }
   }
 
@@ -414,6 +517,7 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
     const counts = [...byModule.entries()].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${m} ${n}`);
     out.push(`Wake-ups by module: ${counts.join(", ")}`);
   }
+  if (latest) out.push(`Highest rel. time (${latest.rel}${latest.unit}): ${latest.rows.join("; ")}. That is the most recent wake-up if the counter only counts up.`);
   for (const [reason, n] of empty) out.push(`${plural(n, block === 2 ? "unused record" : "empty record")} not shown (${reason}).`);
   if (emptyTemplate) out.push(`The unnumbered fields (${emptyTemplate}: the SGBD's template) are not shown.`);
   if (unusedSlots) out.push(`${plural(unusedSlots, "unused module slot")} not shown (diag id 0).`);
@@ -421,6 +525,10 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   if (ctx.previous) {
     const at = storedTime(ctx.previous.at);
     out.push(newRows ? `* not in the read of ${at}` : `No row new since the read of ${at}.`);
+    if (block === 3 && prevRecs && newRows) {
+      const cur = recs.filter((x) => emptyReason(x, 3) === undefined);
+      out.push(...wrapLines(prevRecs, cur, BLOCK3_CAPACITY), DATING_NOTE);
+    }
   }
   else if (ctx.notCompared) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
 

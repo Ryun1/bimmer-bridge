@@ -45,10 +45,11 @@ export class CarSession {
   }
 
   /** The closing line for a car-facing result, or null when no session is running. */
-  line(): string | null {
+  line(amps?: number): string | null {
     const t = this.now();
     if (!this.active(t)) return null;
-    return `Car session: ${duration(t - this.start!)} since the first read from the car (aim to finish within 10 min).`;
+    const used = amps === undefined ? "" : `; about ${(((t - this.start!) / 3_600_000) * amps).toFixed(1)} Ah used at an assumed ${amps} A with the ignition on (battery.ignitionOnAmps)`;
+    return `Car session: ${duration(t - this.start!)} since the first read from the car (aim to finish within 10 min)${used}.`;
   }
 
   private active(t: number): boolean {

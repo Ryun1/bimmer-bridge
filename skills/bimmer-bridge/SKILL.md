@@ -38,6 +38,16 @@ is a decision, not an obstacle. Report it.
 | `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage: KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V and with no car (2026-11-29). On the E61 the car's voltage came from `NVE_65` `STATUS_BORDNETZSPANNUNG` (0.1 V steps) and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT` |
 | `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call; `details: true` also runs `FS_LESEN_DETAIL` for each fault found and prints it under the fault; with info memory it also runs `IS_LESEN_DETAIL` for each info code (together at most 20 details per call, fault details first) |
 | `ediabas_job`, `ediabas_jobs` | one allowed read-only job; or 1–20 of them in one call |
+| `ediabas_fault_text` | the text of fault codes (or info codes with `info: true`) from the SGBD file, several modules in one call: no car, no EDIABAS, nothing sent. Use it at the desk for a list of codes; a code with no row says `(no text in X.prg)` |
+| `ediabas_find_jobs` | keyword search over the job names, descriptions, arguments and results of 1–10 SGBDs, from the files: no car, nothing sent. The SGBD's words are mostly German, so search in German (see below); it shows the policy verdict of each hit |
+| `ediabas_changes` | this car session against the one before it (at least 6 h earlier; sessions less than 6 h apart are one read and are merged): new, gone and still faults, new wake-ups and sleep cycles, battery and mileage. Reads the Mac's own snapshots; nothing is sent |
+| `ediabas_session_report` | a car session as markdown; `save: true` writes it to the captures folder. Nothing is sent |
+| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (never `FS_LESEN_FUNKTIONAL`), in calls of about 25 s; call `ediabas_vehicle_status` first, then repeat until it says it is done. It stops at its time budget, at 10 min of car session or on a low battery (call again, or ignition off), and prints the module check when done. "a sweep call is still running" means the last call has not finished: wait, then call again. After a final stop (a latch, `cable_in_use`, `job_timeout`, …) it refuses until `restart: true`, once the cause is dealt with |
+| `ediabas_census` | `IDENT` of every module in the expected list, one module at a time, on the sweep's loop and rules (budget, 10 min, low battery, final stops need `restart: true`); call `ediabas_vehicle_status` first, then repeat until done. When done: part number, HW, SW and date per module, then what changed since the previous census. Run it once after the clear-down, not every session. A sweep and a census never run at once |
+| `ediabas_trend` | one row per stored read, oldest first: dash miles, `Q SOC (Ah)`, `SOC fit`, sleep cycles, IBS volts, new KGM wake-up rows, the owner's watched codes (`trend.codes`), plus hand-kept rows marked `hand:` from `trend-seed.json`. For "is the fix holding?" in one call. Nothing is sent |
+| `ediabas_fault_history` | one fault code's (or one module's) timeline across the stored car sessions and the hand-kept seed: in memory with frequency and dash miles, or not in memory at that read; a session where the module was not read is no row. Nothing is sent to the car |
+| `ediabas_module_check` | the owner's expected modules against the ones that answered, with `fa.trc`'s option codes: missing, silent, answering but not expected; and, for each `optionChecks` entry, whether that option is in the vehicle order. Nothing is sent to the car |
+| `ediabas_watch` | one allowed status job every 1–10 s for at most 45 s, printing only what changed: for a status while the user presses a key or button |
 
 **Native backend.** If the session offers `bridge_health` and no `vm_*` tools, the bridge runs
 its own engine on the Mac (`EDIABAS_BACKEND=native`) instead of the VM. Then call `bridge_health`
@@ -49,11 +59,14 @@ before any other tool: any `WARNING` line in it means no read until the user has
 `[frame_refused]` ends the session: the bridge is latched until the user clears it, so tell them
 and stop. `ediabas_describe` on native always reads the file offline: `table` and
 `fromFile: false` are for the VM backend only, and `namesOnly` works on any job list. The
+file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read the SGBD files
+through the engine; `ediabas_find_jobs` searches names and descriptions only there, and
+`ediabas_module_check` has no `fa.trc` (it lives in the VM), so only `always` modules are expected. The
 verdicts `ediabas_describe` shows may come from a second engine (`bridge_health` then has a
 `Describe engine:` line), whose policy is checked to be the same file as the Mac's.
 
-Names are base names; the prefix differs between Claude Code and the desktop app. All eleven
-are built on the VM backend (seven on native). If a session offers fewer, Claude is running an old Mac server: ask the user to
+Names are base names; the prefix differs between Claude Code and the desktop app. All twenty-one
+are built on the VM backend (seventeen on native: no `vm_*` tools, `bridge_health` in their place). If a session offers fewer, Claude is running an old Mac server: ask the user to
 restart Claude. `[agent_outdated]` means the VM agent is older than the Mac server (`vm_health` shows
 both): it needs the Update line; say so and stop. Do not get the result another way.
 
@@ -122,8 +135,70 @@ turns it on.
    the car's OBD port when they have finished (general knowledge: a connected interface can keep the
    car from sleeping).
 
-**The car-session clock.** Every result of `ediabas_job`, `ediabas_jobs`,
-`ediabas_read_faults` and `ediabas_vehicle_status` ends with "Car session: … since the first
+**Searching the SGBDs (`ediabas_find_jobs`).** The job names, descriptions and results are
+German, so search with German stems, not English: `SCHLUESSEL` (key), `FBD`, `FUNK`, `ANTENNE`,
+`OEL`, `NIVEAU`, `DEJUST`, `PUMPE`. Use a few short terms at once and the 1–10 SGBDs likely to
+hold them (from `references/ecu-map.md`); a hit is a lead, not a permission: only a job shown
+allowed can be run, and `ediabas_describe ECU job=<JOB>` shows what it sends. An agent older
+than 0.12.0 cannot search arguments and results (`results not searched`).
+
+**Reading a status while the user presses something (`ediabas_watch`).** Use it for a status job
+that changes when the user presses a key, button or switch: pick one allowed status job from
+`ediabas_describe`, tell the user to press once it starts, and read the changes. It runs at most
+45 s, and that time counts toward ignition time and the car-session clock. History jobs are
+refused by name. If it stops on a refusal, a latch (`[telegram_not_allowed]`), any error or a
+job status other than OKAY, do not run it again; report the code or status. It is not a way to
+poll the car for a long time.
+
+**Sweeping the whole car (`ediabas_sweep`).** Use it for "read every module", after the clear-down
+or the recall work. Never use `FS_LESEN_FUNKTIONAL`: the sweep reads each module's own
+`FS_LESEN`. Run `ediabas_vehicle_status` first (the sweep starts only in a car session), then call
+`ediabas_sweep` again while it says "call again"; at a low-battery or 10-minute stop tell the user
+and suggest ignition off and the charger. After a **final** stop (a latch, `cable_in_use`, a
+timeout, `ediabas_request_lost`) do not retry: tell the user the cause, and that `restart: true`
+starts over once it is dealt with. It needs `expectedModules` and `battery.sweepStopBelowVolts`
+in `config.local.json` (the owner's; never guess the list). `ediabas_fault_history` and
+`ediabas_module_check` send nothing to the car: use them at the desk, for "when did this code
+first appear" and "is a module missing". A history row "not in memory" does not say whether the
+code was cleared or healed.
+
+**After each drain read, run `ediabas_changes`.** It compares the read with the previous car
+session and sends nothing, so run it once the reads are done (not during the ignition-on time
+if the clock is near 10 minutes). It states differences, not causes. `ediabas_session_report`
+with `save: true` files the session.
+
+**`NVE_65` `STATUS_PAIRING` is refused by name** (policy version 7). Its `31 FA` telegram is
+refused by the gate and latches the agent shut (`[telegram_not_allowed]`) until the agent
+restarts. Do not ask the user to approve it again, and do not describe it through EDIABAS.
+
+**The census (`ediabas_census`).** Use it once after the clear-down or the recall work, for
+"which modules, which part numbers": like the sweep, `ediabas_vehicle_status` first, then call
+it again until done; the same stops and `restart: true` rule. While a sweep runs a census is
+refused, and the other way round: finish one first. A module with `no answer` is **not
+"absent"**: it may be asleep, unpowered or slow; say "did not answer". A `label … (config.local.json)`
+beside an ident is the owner's sticker number, a different numbering scheme: never compare them.
+
+**The vehicle order (`optionChecks` in `ediabas_module_check`).** `in the vehicle order` /
+`not in the vehicle order` comes from `fa.trc`, which holds the same order as the dealer's FA.
+"Not in the vehicle order" means **not ordered**, not "not fitted": a part fitted later, or by
+a dealer, is not in it. The bridge never maps an option code to a meaning; the label is the
+owner's. On the E61 `$322` is Comfort Access; no code in `fa.trc` was found for the load cover
+(LCPA), and `KGM_60` `STATUS_LADERAUMABDECKUNG` ("Status der Laderaumabdeckung") is a runnable
+read of its status (`references/job-cookbook.md`).
+
+**The trend (`ediabas_trend`).** At the desk, for "is the fix holding?": one row per stored read.
+`–` means not read, never zero. `Q SOC (Ah)` is the module's charge in Ah, not a percentage;
+`SOC % (hand)` is from the owner's notes (hand rows only) and is never the module's value. A
+`(buffer wrapped)` in the wake-up column means rows were lost between reads, so the count is a
+lower bound.
+
+**Low battery.** A `WARNING` at the top of a read (from `battery.warnBelowVolts` in
+`config.local.json`) means the battery is low: tell the user first, suggest the charger, and
+keep the reads short. A module listed in `expectedSilent` that answers `IFH-0009` is expected,
+with the reason printed; do not ask for a retry.
+
+**The car-session clock.** Every result of `ediabas_job`, `ediabas_jobs`, `ediabas_watch`,
+`ediabas_read_faults`, `ediabas_sweep`, `ediabas_census` and `ediabas_vehicle_status` ends with "Car session: … since the first
 read from the car (aim to finish within 10 min)." It counts from the first read from a module (not `TMODE` or `UTILITY`), not from the
 ignition, and the clock resets after 5 minutes without such a read. At about 8 minutes, wrap up: finish the call in hand, add no new reads, and report.
 At 10 minutes, stop and ask the user before any further read; offer to continue another time.
@@ -156,6 +231,18 @@ where the message is not enough. The ones that need judgement here:
   because that job on that ECU or group sends a write service whatever its name says. Say
   which job and rule; do not look for another job, tool or route that does the same thing,
   and never try the same job under a group name or another SGBD.
+  Since 0.14.0 a `deny.ecuJob` refusal gives the reason (`… (rule deny.ecuJob: sends $31 2A
+  …)` or `returns immobiliser/key secrets (…)`): pass it on as given. The CAS key-material jobs
+  (`STATUS_EWS4_SK`, `STATUS_ISN`, `STATUS_SCHLUESSEL_DATEN`, …) are refused for good: never
+  suggest INPA, Tool32 or another route to read them.
+- **`[job_would_latch]`** — nothing was sent: the Mac read the job's code from its SGBD file and
+  found a request the agent's telegram gate would refuse, which would have shut the agent until
+  it restarts. In a batch the whole call was refused (the message names each job); re-send the
+  batch without those jobs only if the user wants the rest. The sweep and census mark that module
+  and go on. Never retry it, never look for another job or route, and never suggest
+  `preflightExceptions` or `"preflight": "warn"` to get it run: those are the owner's, for a
+  confirmed false alarm. A `WARNING: pre-flight …` line above a result means the owner let it
+  run; report the line.
 - **`[job_needs_review]`, or a job `ediabas_describe` shows as "needs review"** — the job's
   own description (or its arguments' description) suggests it may not be a pure read, has
   none, or has changed since the user approved it. In your answer:
@@ -195,7 +282,7 @@ Never fill in a result that was not returned; say what could not be read and why
 
 ## Reporting
 
-- Fault tables as the tool returned them: code, text, present or stored, frequency, conditions.
+- Fault tables as the tool returned them: code, text, state (present now or stored, test conditions met, from the module's own fields), frequency, conditions. For present/stored on a code from a whole-car read, read that module's faults: the whole-car read does not say.
   An ECU with no faults says so; an ECU that errored says why. Do not drop either.
 - Distances in miles first, km in brackets: `100,000 mi (160,935 km)`.
 - A fault detail's mileage is the module's own odometer (0.9.1 prints "logged at (module
@@ -213,6 +300,24 @@ Never fill in a result that was not returned; say what could not be read and why
   (it gives "unbekannter Fehlerort"); it is not a decoding error. A detail with several sets
   prints each ("set i of n"); do not call them first or last occurrence unless the cookbook says
   how that is known.
+- A fault text labelled `(from FORTTEXTE)` or `(from <sibling>.prg)` came from the other table or
+  a sibling SGBD (`ediabas_fault_text`); say where it came from. `(no text in KGM_60.prg; it is
+  the only KGM SGBD in the Ecu folder)` means no file has it.
+- `(the detail read says: …; the module sent status 00 in the list and 21 in the detail)` under a
+  fault: the list and the detail disagree on present/stored. Report both as the module sent them;
+  neither is a bridge error and neither is called wrong.
+- **Value meanings:** `KEY3=0 (= freigeschaltet; SGBD)` is the SGBD's own text for that value:
+  translate it and say it comes from the SGBD. `(not in the SGBD's list)` means the value is not
+  in its list: do not guess a meaning, and never take one from a neighbouring value. A value with
+  no note has no meaning in the SGBD: report the number.
+- **Mileage:** `no stamp (raw 524280 = all ones)` means the module stored no mileage for that
+  event; never report it as a distance. `(above the dash's current … mi: not on the dash scale)`
+  means the stamp cannot be on the dash's scale; a stamp at or below the dash is not proved
+  either way. `dash scale (config.local.json)` is the owner's declaration.
+- **KGM block 3:** `buffer wrapped since the earlier read …` and `every row is new: the buffer
+  wrapped …` are inferences from which rows are gone: say "rows were lost", never how many
+  wake-ups there were. Rows cannot be dated: `+N h of cluster time` is the cluster's counter, not
+  clock time (`references/playbooks/wake-cause.md`).
 - Raw values (`raw: true`, every result field) only when the user asks for them.
 - `ediabas_vehicle_status` may show readings as `key=value` because the field names are not
   yet confirmed for this car. Report them as shown; do not infer "ignition on" or a voltage
@@ -234,7 +339,7 @@ Expert by hand from a screenshot, use the `bmw-standard-tools` skill. `vm_logs_l
 
 `references/errors.md` (errors that need judgement), `references/ecu-map.md` (SGBD names seen
 on the 2005 E61's install), `references/job-cookbook.md` (jobs, arguments and result names), and
-`references/playbooks/` (`full-fault-sweep.md`, `battery-drain.md`, `remote-locking.md`: what is specific to each;
+`references/playbooks/` (`full-fault-sweep.md`, `battery-drain.md`, `remote-locking.md`, `wake-cause.md`: what is specific to each;
 the routine above still applies), and `references/changelog.md` (what changed in each bridge
 version, for "what changed" questions). The files about the car hold only what a real session on
 that E61 returned; another car's ECUs and jobs differ, so check them with `ediabas_list_ecus`

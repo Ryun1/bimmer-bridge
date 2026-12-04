@@ -1,0 +1,71 @@
+{
+ "list": {
+  "ecu": "KGM_60",
+  "job": "IS_LESEN",
+  "args": "",
+  "at": "2026-12-02T20:57:58.571Z",
+  "variant": "KGM_60",
+  "sets": [
+   {
+    "F_ORT_NR": 37965,
+    "F_HEX_CODE": "944D00",
+    "F_ORT_TEXT": "unbekannter Fehlerort",
+    "F_READY_NR": 16,
+    "F_READY_TEXT": "Testbedingungen erf\u00fcllt",
+    "F_SYMPTOM_NR": 0,
+    "F_WARNUNG_NR": 48,
+    "F_SYMPTOM_TEXT": "kein passendes Fehlersymptom",
+    "F_VORHANDEN_NR": 32,
+    "F_WARNUNG_TEXT": "Fehler w\u00fcrde kein Aufleuchten einer Warnlampe verursachen",
+    "F_VORHANDEN_TEXT": "Fehler bisher nicht aufgetreten"
+   }
+  ]
+ },
+ "detail": {
+  "ecu": "KGM_60",
+  "job": "IS_LESEN_DETAIL",
+  "args": "37965",
+  "at": "2026-12-02T20:57:59.350Z",
+  "variant": "KGM_60",
+  "sets": [
+   {
+    "F_LZ": -1,
+    "F_HFK": 26,
+    "F_PCODE": 0,
+    "F_UW_KM": 196904,
+    "F_ORT_NR": 37965,
+    "F_PCODE7": 0,
+    "F_UW1_NR": 3,
+    "F_UW2_NR": 3,
+    "F_UW_ANZ": 2,
+    "F_ART_ANZ": 0,
+    "F_VERSION": 2,
+    "F_HEX_CODE": "944D211A602500A7",
+    "F_ORT_TEXT": "unbekannter Fehlerort",
+    "F_READY_NR": 16,
+    "F_UW1_EINH": "1",
+    "F_UW1_TEXT": "unbekannte Umweltbedingung",
+    "F_UW1_WERT": 0,
+    "F_UW2_EINH": "1",
+    "F_UW2_TEXT": "unbekannte Umweltbedingung",
+    "F_UW2_WERT": 167,
+    "_TEL_AUFTRAG": "8300F1222007",
+    "F_PCODE_TEXT": "",
+    "F_READY_TEXT": "Testbedingungen erf\u00fcllt",
+    "F_SYMPTOM_NR": 1,
+    "F_WARNUNG_NR": 48,
+    "F_PCODE7_TEXT": "",
+    "F_PCODE_STRING": "--",
+    "F_SYMPTOM_TEXT": "Signal oder Wert oberhalb Schwelle",
+    "F_VORHANDEN_NR": 33,
+    "F_WARNUNG_TEXT": "Fehler w\u00fcrde kein Aufleuchten einer Warnlampe verursachen",
+    "F_PCODE7_STRING": "--",
+    "F_VORHANDEN_TEXT": "Fehler momentan nicht vorhanden, aber bereits gespeichert"
+   },
+   {
+    "JOB_STATUS": "OKAY",
+    "_TEL_ANTWORT": "8BF100622007944D211A602500A74D"
+   }
+  ]
+ }
+}

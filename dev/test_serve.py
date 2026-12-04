@@ -1,5 +1,6 @@
 """Tests for dev/serve.py.  Run from the repo root:  python3 -m unittest dev/test_serve.py"""
 
+import re
 import hashlib
 import http.client
 import io
@@ -531,8 +532,8 @@ class BindAndClients(unittest.TestCase):
     def test_local_config_keys_match_the_mcp_server(self):
         config_ts = (Path(__file__).resolve().parent.parent / "mac-mcp" / "src" / "config.ts"
                      ).read_text(encoding="utf-8")
-        self.assertIn("const LOCAL_KEYS = [%s] as const;"
-                      % ", ".join('"%s"' % k for k in serve.LOCAL_KEYS), config_ts)
+        block = re.search(r"const LOCAL_KEYS = \[(.*?)\] as const;", config_ts, re.S).group(1)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', block)), serve.LOCAL_KEYS)
         self.assertIn('vmName: "%s"' % serve.VM_NAME_DEFAULT, config_ts)
 
     def test_native_backend_keys_are_known_and_left_to_the_mcp_server(self):

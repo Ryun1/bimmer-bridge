@@ -35,3 +35,6 @@ refuses as malformed and latches the agent until the agent restarts (the task re
 - Report per ECU: faults as returned, "no faults", or the error and why. List ECUs that did not
   answer separately; do not treat silence as "no faults".
 - Tell the user which names answered, so they can be recorded in `../ecu-map.md`.
+- For a list of fault codes, `ediabas_fault_text` gives each code's text from the SGBD files with
+  no car (a code with no row is `(no text in X.prg)`). `ediabas_changes` says what is new or gone
+  since the previous car session.

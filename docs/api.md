@@ -251,7 +251,13 @@ Evaluation, in this order. The first rule that decides wins; `rule` is the strin
    `screen: true`.
 7. Otherwise `default_deny`.
 
-The file is at `version` 5. Version 5 adds `deny.ecuJobs` (required, may be `{}`): jobs refused
+The file is at `version` 7. Version 7 (0.14.0) changes no shape: it adds `deny.ecuJobs` entries
+for the CAS jobs that would latch the gate (`$31`, `$30`) or return key material, on every CAS
+name, and `NVE_65` `STATUS_PAIRING` ([safety.md](safety.md#policy-version-7-the-cas-jobs-refused-and-why-0140)).
+Version 6 adds the optional `revision`. The Mac also reads `policy/deny-reasons.json` (Mac only,
+`{ "comment", "reasons": { "ECU:JOB" or "*:JOB": "text" } }`) to print why a `deny.ecuJob`
+refusal was made; the agent never reads it, it decides nothing, and a file of the wrong shape
+gives no reasons without stopping the policy from loading. Version 5 adds `deny.ecuJobs` (required, may be `{}`): jobs refused
 under one ECU name only, because their names pass (all are `STATUS_` jobs, most with
 descriptions that say they read) but the SGBD sends a write service: `$2E`/`$3B` write data,
 `$14` clear fault memory, or a non-default session followed by a `$3B` of code and a routine
@@ -354,7 +360,10 @@ The job policy decides by name; the telegram rule decides by the bytes. `policy/
 is the single source, version 2. It is enforced in three places, all running
 `policy/telegram-cases.json`: the agent's check of the IFH trace after each request ("Telegram
 check"), the `XGate32.dll` interface handler in the VM (`gate/`), and the native engine's frame
-gate. A telegram is judged with the protocol (concept) last set for the interface:
+gate. The Mac server carries a TypeScript port (`mac-mcp/src/telegramRule.ts`), tested against
+the same cases, for its pre-flight: before it sends a job it judges the requests in the job's code
+(read with `describe-file` and `code=true`) and refuses one the gate would refuse
+(`job_would_latch`, nothing sent). A telegram is judged with the protocol (concept) last set for the interface:
 
 1. **Concept.** None set → refused (`no_concept`). BMW-FAST `0x010F` and D-CAN `0x0110` use
    BMW-FAST framing; KWP2000\* `0x010D` its own; KWP2000 BMW `0x010C` → refused
@@ -577,7 +586,7 @@ With `job` — one job. The job name passes shape rules only; describing a denie
 `descriptionHash` is the hash a pinned approval holds (see "Approvals"); `null` when the
 description is empty or could not be read.
 
-### `GET /ediabas/describe-file?ecu=<name>[&job=<name>|&table=<name>][&filter=<substr>][&code=true]`
+### `GET /ediabas/describe-file?ecu=<name>[&job=<name>|&table=<name>][&filter=<substr>][&code=true][&detail=true]`
 Describe from the file (agent 0.8.0). The agent reads the SGBD file (`<ecu>.prg` in the Ecu
 folder) itself and answers as `/ediabas/describe` would, without EDIABAS: nothing is loaded,
 nothing is sent, and neither the cable nor the car is needed. So it has no conflict check (a
@@ -605,7 +614,14 @@ telegram is refused by the gate as `no_concept` and latches the agent (desk, 202
 - `code=true` (agent 0.9.0; an older agent answers `bad_request`) (default false; with the list or one job, not a table): each job also carries
   `code`, the base64 of its decoded code bytes (the list: only the jobs in the answer; else
   `null`). A full list with code can be a few MB (`N62_TUE`: about 1.3 MB of code). `code` with
-  `table` is `bad_request`.
+  `table` is `bad_request`. Since 0.14.0 the Mac reads one job with `code=true` before it sends
+  that job (the pre-flight telegram check, [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140))
+  and keeps the code's verdict and the job's result descriptions (for value meanings) in
+  `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per agent version.
+- `detail=true` (agent 0.12.0; an older agent answers `bad_request` for the unknown
+  parameter) (default false; the job list only): each listed job also carries `arguments` and
+  `results`, as `?job=` gives them (`[ { name, type, comment } ]`); without `detail` both are
+  left out of the JSON. `detail` with `job` or `table` is `bad_request`.
 - With `table`: that table, the rows where any cell contains `filter` (case-insensitive), at most
   500. `rowCount` counts the table's rows, `matched` those that matched, `truncated` says
   whether more matched than were returned.

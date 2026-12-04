@@ -60,11 +60,14 @@ VM_MAC_ENV = "EDIABAS_VM_MAC"
 VM_NAME_ENV = "EDIABAS_VM_NAME"
 VM_NAME_DEFAULT = "Windows"
 LOCAL_CONFIG_PATH = REPO_ROOT / "config.local.json"
-# Keys config.local.json may set (keys starting with "_" are comments). agentPort,
-# voltageSources and the native backend's keys are for the MCP server; serve.py accepts them
-# without using them (it serves the VM only).
-NATIVE_KEYS = ("backend", "ediabasdPath", "ediabasdConfig", "dotnetRoot")
-LOCAL_KEYS = ("vmName", "vmMac", "agentPort", "voltageSources") + NATIVE_KEYS
+# Keys config.local.json may set (keys starting with "_" are comments). agentPort and
+# the keys after them (the native backend's included) are for the MCP server; serve.py accepts
+# them without using them (it serves the VM only).
+NATIVE_KEYS = ("backend", "ediabasdPath", "ediabasdConfig", "dotnetRoot", "describeEnginePath")
+LOCAL_KEYS = ("vmName", "vmMac", "agentPort", "voltageSources", "odometerOffsets", "battery",
+              "expectedSilent", "pinNotes", "capturesDir", "expectedModules", "preflight",
+              "preflightExceptions", "trend", "moduleLabels", "optionChecks") + NATIVE_KEYS
+MCP_ONLY_KEYS = LOCAL_KEYS[3:]
 UTM_DOCUMENTS = Path.home() / "Library" / "Containers" / "com.utmapp.UTM" / "Data" / "Documents"
 
 
@@ -231,7 +234,7 @@ def read_local_config(path):
         if key not in LOCAL_KEYS:
             warnings.append('%s: unknown key "%s" is ignored (known keys: %s).'
                             % (path, key, ", ".join(LOCAL_KEYS)))
-        elif key == "voltageSources" or key in NATIVE_KEYS:
+        elif key in MCP_ONLY_KEYS:
             continue  # the MCP server checks it
         elif key == "agentPort":
             if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535:

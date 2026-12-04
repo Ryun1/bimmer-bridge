@@ -1,0 +1,58 @@
+{
+ "CAS:STATUS_SCHLUESSEL_FREI_GESPERRT": {
+  "ecu": "CAS",
+  "job": "STATUS_SCHLUESSEL_FREI_GESPERRT",
+  "args": "",
+  "at": "2026-12-02T20:57:47.308Z",
+  "variant": "CAS",
+  "sets": [
+   {
+    "KEY1": 0,
+    "KEY2": 0,
+    "KEY3": 0,
+    "KEY4": 0,
+    "KEY5": 0,
+    "KEY6": 0,
+    "KEY7": 0,
+    "KEY8": 0,
+    "KEY9": 0,
+    "KEY10": 0,
+    "JOB_STATUS": "OKAY",
+    "_TEL_ANTWORT": "85F1406149F07608CE"
+   }
+  ]
+ },
+ "CAS:STATUS_FBD_UBAT": {
+  "ecu": "CAS",
+  "job": "STATUS_FBD_UBAT",
+  "args": "",
+  "at": "2026-12-02T20:57:47.309Z",
+  "variant": "CAS",
+  "sets": [
+   {
+    "JOB_STATUS": "OKAY",
+    "_TEL_ANTWORT": "8CF140615C00008500000000000000FF",
+    "FBD01_UBAT_STAT_CNTR": 0,
+    "FBD01_UBAT_STAT_FLAG": 0,
+    "FBD02_UBAT_STAT_CNTR": 0,
+    "FBD02_UBAT_STAT_FLAG": 0,
+    "FBD03_UBAT_STAT_CNTR": 5,
+    "FBD03_UBAT_STAT_FLAG": 1,
+    "FBD04_UBAT_STAT_CNTR": 0,
+    "FBD04_UBAT_STAT_FLAG": 0,
+    "FBD05_UBAT_STAT_CNTR": 0,
+    "FBD05_UBAT_STAT_FLAG": 0,
+    "FBD06_UBAT_STAT_CNTR": 0,
+    "FBD06_UBAT_STAT_FLAG": 0,
+    "FBD07_UBAT_STAT_CNTR": 0,
+    "FBD07_UBAT_STAT_FLAG": 0,
+    "FBD08_UBAT_STAT_CNTR": 0,
+    "FBD08_UBAT_STAT_FLAG": 0,
+    "FBD09_UBAT_STAT_CNTR": 0,
+    "FBD09_UBAT_STAT_FLAG": 0,
+    "FBD10_UBAT_STAT_CNTR": 0,
+    "FBD10_UBAT_STAT_FLAG": 0
+   }
+  ]
+ }
+}

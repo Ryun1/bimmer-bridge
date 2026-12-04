@@ -65,6 +65,15 @@ export interface Telegram {
 /** A request seen at a send (`exact`: its format byte and service byte came from what the replay could follow). */
 export interface SentTelegram extends Telegram {
   exact: boolean;
+  /** The request as replayed; a byte the replay could not follow is 0 here and false in `known`. */
+  bytes: number[];
+  /** One flag per byte of `bytes`: the replay knew where that byte came from. */
+  known: boolean[];
+  /**
+   * True when the request's length is unknown: a string the replay could not follow (an argument,
+   * say) was copied, appended or pasted in, so more bytes than `bytes` may be sent.
+   */
+  tailUnknown: boolean;
 }
 const hexOf = (bytes: ArrayLike<number>) =>
   Array.from(bytes, (v) => v.toString(16).toUpperCase().padStart(2, "0")).join(" ");
@@ -201,6 +210,8 @@ function numReg(r: number): { at: number; width: number } | null {
 interface Str {
   bytes: number[];
   known: boolean[];
+  /** The length is unknown: bytes the replay could not see may follow (or be missing). */
+  tail?: boolean;
 }
 const allKnown = (bytes: number[]): Str => ({ bytes, known: bytes.map(() => true) });
 const noneKnown = (bytes: number[]): Str => ({ bytes, known: bytes.map(() => false) });
@@ -248,10 +259,12 @@ export function analyseJob(code: Buffer): JobAnalysis {
     }
   };
   const getStr = (r: number): Str => S.get(r) ?? { bytes: [], known: [] };
-  const copy = (x: Str): Str => ({ bytes: [...x.bytes], known: [...x.known] });
-  const cap = (x: Str): Str => (x.bytes.length > MAX_STR ? { bytes: x.bytes.slice(0, MAX_STR), known: x.known.slice(0, MAX_STR) } : x);
+  const copy = (x: Str): Str => ({ bytes: [...x.bytes], known: [...x.known], ...(x.tail ? { tail: true } : {}) });
+  const cap = (x: Str): Str => (x.bytes.length > MAX_STR ? { bytes: x.bytes.slice(0, MAX_STR), known: x.known.slice(0, MAX_STR), tail: true } : x);
+  /** Every byte unknown and the length unknown too. */
+  const lost = (bytes: number[]): Str => ({ ...noneKnown(bytes), tail: true });
   const taint = (r: number) => {
-    if (isStr(r)) S.set(r, noneKnown(getStr(r).bytes));
+    if (isStr(r)) S.set(r, lost(getStr(r).bytes));
     else setNum(r, null);
   };
   /** Index and length of an indexed operand; null when a register they come from is unknown. */
@@ -292,8 +305,8 @@ export function analyseJob(code: Buffer): JobAnalysis {
         if (o.r === undefined || !isStr(o.r)) return { bytes: [], known: [] };
         const src = getStr(o.r);
         const sp = span(o);
-        if (!sp) return noneKnown([0]);
-        if (sp.idx > MAX_STR) return noneKnown([0]);
+        if (!sp) return lost([0]);
+        if (sp.idx > MAX_STR) return lost([0]);
         const end = sp.len === null ? src.bytes.length : sp.idx + Math.min(sp.len, MAX_STR);
         const bytes: number[] = [];
         const kn: boolean[] = [];
@@ -301,7 +314,8 @@ export function analyseJob(code: Buffer): JobAnalysis {
           bytes.push(src.bytes[k] ?? 0);
           kn.push(src.known[k] ?? false);
         }
-        return { bytes, known: kn };
+        // To the end of a string whose length is unknown, or past its known bytes: length unknown.
+        return src.tail && (sp.len === null || end > src.bytes.length) ? { bytes, known: kn, tail: true } : { bytes, known: kn };
       }
     }
   };
@@ -323,9 +337,10 @@ export function analyseJob(code: Buffer): JobAnalysis {
       const t = copy(getStr(dst.r));
       const sp = span(dst);
       if (!sp || sp.idx > 4096) {
-        S.set(dst.r, noneKnown(t.bytes));
+        S.set(dst.r, lost(t.bytes));
         return;
       }
+      if (v.tail) t.tail = true;
       const n = sp.len === null ? v.bytes.length : Math.min(sp.len, v.bytes.length);
       while (t.bytes.length < sp.idx) {
         t.bytes.push(0);
@@ -343,7 +358,7 @@ export function analyseJob(code: Buffer): JobAnalysis {
     if (dst.r === undefined || !isStr(dst.r)) return;
     const t = copy(getStr(dst.r));
     const sp = span(dst);
-    S.set(dst.r, sp ? cap(f(t, Math.min(sp.idx, t.bytes.length))) : noneKnown(t.bytes));
+    S.set(dst.r, sp ? cap(f(t, Math.min(sp.idx, t.bytes.length))) : lost(t.bytes));
   };
   const send = (req: Operand) => {
     const v = value(req);
@@ -358,7 +373,7 @@ export function analyseJob(code: Buffer): JobAnalysis {
       out.unresolved++;
       return;
     }
-    out.sent.push({ ...telegram, exact: v.known[0] === true });
+    out.sent.push({ ...telegram, exact: v.known[0] === true, bytes: [...v.bytes], known: v.bytes.map((_, i) => v.known[i] === true), tailUnknown: v.tail === true });
   };
 
   for (let pc = 0; pc + 2 <= code.length; ) {
@@ -379,17 +394,17 @@ export function analyseJob(code: Buffer): JobAnalysis {
     } else if (op === OP.scat && x.mode === M.RegS) {
       const t = getStr(x.r!);
       const v = value(y);
-      S.set(x.r!, cap({ bytes: [...t.bytes, ...v.bytes], known: [...t.known, ...v.known] }));
+      S.set(x.r!, cap({ bytes: [...t.bytes, ...v.bytes], known: [...t.known, ...v.known], ...(t.tail || v.tail ? { tail: true } : {}) }));
     } else if (op === OP.spaste) {
       const v = value(y);
-      edit(x, (t, i) => ({ bytes: [...t.bytes.slice(0, i), ...v.bytes, ...t.bytes.slice(i)], known: [...t.known.slice(0, i), ...v.known, ...t.known.slice(i)] }));
+      edit(x, (t, i) => ({ bytes: [...t.bytes.slice(0, i), ...v.bytes, ...t.bytes.slice(i)], known: [...t.known.slice(0, i), ...v.known, ...t.known.slice(i)], ...(t.tail || v.tail ? { tail: true } : {}) }));
     } else if (op === OP.serase) {
       const n = num(y);
-      edit(x, (t, i) => (n === null ? noneKnown(t.bytes) : { bytes: [...t.bytes.slice(0, i), ...t.bytes.slice(i + n)], known: [...t.known.slice(0, i), ...t.known.slice(i + n)] }));
+      edit(x, (t, i) => (n === null ? lost(t.bytes) : { bytes: [...t.bytes.slice(0, i), ...t.bytes.slice(i + n)], known: [...t.known.slice(0, i), ...t.known.slice(i + n)], ...(t.tail ? { tail: true } : {}) }));
     } else if (op === OP.scut && x.mode === M.RegS) {
       const n = num(y);
       const t = getStr(x.r!);
-      S.set(x.r!, n === null ? noneKnown(t.bytes) : { bytes: t.bytes.slice(0, Math.max(0, t.bytes.length - n)), known: t.known.slice(0, Math.max(0, t.bytes.length - n)) });
+      S.set(x.r!, n === null ? lost(t.bytes) : { bytes: t.bytes.slice(0, Math.max(0, t.bytes.length - n)), known: t.known.slice(0, Math.max(0, t.bytes.length - n)), ...(t.tail ? { tail: true } : {}) });
     } else if ((op === OP.adds || op === OP.subb) && x.r !== undefined && numReg(x.r) && x.mode !== M.RegS) {
       const a = getNum(x.r);
       const b = num(y);

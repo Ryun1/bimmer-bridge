@@ -4,6 +4,41 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
+- **0.14.0** (update the Mac server **and the agent**: the agent's code is unchanged, but it
+  embeds policy version 7, so the Update line in the VM is needed or `vm_health` warns that the
+  policy versions differ). Policy 7 refuses the CAS jobs that would latch the gate (`$31`, `$30`:
+  `STATUS_WAKEUP_HISTORY`, `STATUS_CAS_DIAGNOSE`, …), the CAS key-material jobs (`STATUS_EWS4_SK`,
+  `STATUS_ISN`, …) and `NVE_65` `STATUS_PAIRING`, each with a reason in the refusal. A Mac
+  pre-flight checks each job's code against the telegram rule before sending
+  (`[job_would_latch]`, nothing sent; `preflight`, `preflightExceptions`). New tools
+  `ediabas_trend` (one row per stored read, plus hand rows from `trend-seed.json`; nothing sent)
+  and `ediabas_census` (`IDENT` per module, stored and compared). Value meanings from the SGBD
+  (`(= …; SGBD)`), the KGM block 3 wrap warning, `no stamp` mileages and the dash-scale label,
+  fault-text fallbacks, a list-vs-detail note, and `optionChecks` (vehicle order: "not in it" means
+  not ordered, not "not fitted"). Config keys `preflight`, `preflightExceptions`, `trend`,
+  `moduleLabels`, `optionChecks`.
+- **0.13.0** (update the Mac server and the agent: the agent's code and the policy are unchanged,
+  but its version is 0.13.0, so run the usual Update line in the VM too, or `vm_health` warns the
+  versions differ). New tools `ediabas_sweep`
+  (`FS_LESEN` of every expected module, one at a time, in calls of about 25 s, stopping on a low
+  battery, at 10 min of car session or after a latch; a final stop needs `restart: true`),
+  `ediabas_fault_history` (a code's timeline across car sessions and a hand-kept seed) and
+  `ediabas_module_check` (expected modules, from `expectedModules` and `fa.trc`, against the ones
+  that answered); the last two send nothing to the car. New config key `expectedModules` and
+  `battery.sweepStopBelowVolts`. Fault tables give each
+  fault's state from the module's own `F_VORHANDEN`/`F_READY`/`F_WARNUNG` texts (present now or
+  stored, test conditions met, warning lamp), and `ediabas_changes` shows a present/stored change;
+  the whole-car view no longer guesses from the status byte. `CAS` `STATUS_ZVFH_RINGBUFFER` prints
+  newest first and compares with the last read (`playbooks/wake-cause.md`); `KGM_60` block 3 names
+  the row with the highest relative time.
+- **0.12.0** (from the open-faults read, 2026-12-01; deploy Mac server and agent together: the
+  agent's `describe-file` job list carries arguments and results for `ediabas_find_jobs`; the
+  policy is unchanged). New tools `ediabas_fault_text`, `ediabas_find_jobs` (search in German
+  words), `ediabas_changes`, `ediabas_session_report` and `ediabas_watch` (one allowed status job
+  every 1 to 10 s, at most 45 s, changes only). New `config.local.json` keys `odometerOffsets`,
+  `battery`, `expectedSilent`, `pinNotes`, `capturesDir`. Mileage prints the dash scale first;
+  a low-battery WARNING on reads that carry the voltage. Version warnings name the older side.
+  `NVE_65` `STATUS_PAIRING` (`31 FA`) must never be pinned again.
 - **0.11.0** (from the drain-test read, 2026-11-30; deploy Mac server and agent together: policy
   version 6 changes both the version and the file's hash; 0.10.0's gate DLL desk install comes
   first if it is not done). `ediabas_read_faults` `details` also covers info codes
