@@ -36,3 +36,11 @@ VM, so it becomes the default.
   spec's MCP server line (done), and the bimmer-bridge skill's health-check step.
 - Claude Desktop's MCP config is the owner's: not edited. After this branch reaches main, a
   Desktop session switches to native unless its config sets `EDIABAS_BACKEND=vm`.
+
+## Calls made while building (Claude)
+
+- A set `EDIABAS_AGENT_URL` with no backend named still means `vm`. That variable names an agent
+  (the replay agent, a dev shell); defaulting it to native would open the cable on the Mac and
+  write the owner's data store from a dev setup.
+- The VM install steps (`README.md` quick start, `docs/install.md`) now set `"backend": "vm"`,
+  since they set up the VM.
