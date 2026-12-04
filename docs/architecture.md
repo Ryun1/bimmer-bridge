@@ -317,8 +317,8 @@ flowchart LR
 
 The native engine drops the VM: the MCP server talks to the K+DCAN cable from the Mac itself,
 with EdiabasLib in place of BMW's EDIABAS and a Zig cable layer in place of the VM's interface
-handler. The VM backend stays the default; `backend` (`EDIABAS_BACKEND` or
-`config.local.json`) chooses `vm` or `native`.
+handler. Native is the default backend (2026-12-04, after M2); `backend` (`EDIABAS_BACKEND` or
+`config.local.json`) chooses `vm` or `native`, and a set `EDIABAS_AGENT_URL` with no backend means `vm`.
 
 ```mermaid
 flowchart LR
