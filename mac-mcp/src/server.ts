@@ -1470,15 +1470,18 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     capturesDir: config.capturesDir,
   };
 
-  if (config.backend === "native" && config.backendError === undefined) {
+  // On native a config error (an engine path that is not absolute) keeps the native tools; no
+  // engine starts, and bridge_health and every ediabas_* tool report it.
+  if (config.backend === "native") {
     const engine = new NativeClient({
       binary: config.ediabasdPath,
       configPath: config.ediabasdConfig,
       env: config.dotnetRoot ? { DOTNET_ROOT: config.dotnetRoot } : undefined,
       spawn: deps.spawnEdiabasd,
+      configError: config.backendError,
       log,
     });
-    log(`backend: native (ediabasd at ${config.ediabasdPath})`);
+    log(config.backendError === undefined ? `backend: native (ediabasd at ${config.ediabasdPath})` : `backend: native, no engine started: ${config.backendError}`);
     // Opt-in: ecus and describe go to a second engine (the Zig ediabasd), with the same config so
     // both read one reviewedJobs, and without DOTNET_ROOT, which it does not need.
     const describeEngine = config.describeEnginePath
@@ -1488,6 +1491,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
           spawn: deps.spawnEdiabasd,
           requestTimeoutMs: deps.describeEngineTimeoutMs ?? DESCRIBE_ENGINE_TIMEOUT_MS,
           unavailableHint: DESCRIBE_ENGINE_UNAVAILABLE_HINT,
+          configError: config.backendError,
           log,
         })
       : undefined;
@@ -1502,6 +1506,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       nativeHealth: () => engine.health(),
       describeHealth: describeEngine ? () => describeEngine.health() : undefined,
       unlatchCommand,
+      backendError: config.backendError,
     });
     // The child would otherwise outlive the server and hold the cable until its own timeout. A
     // refusal is written to its latch file when the gate refuses, so the file survives the kill;
