@@ -64,15 +64,16 @@ pub const Port = struct {
         }
 
         // 3. The lock file. flock is released by the kernel when its holder exits, so a file
-        //    left behind by a crashed run never blocks.
+        //    left behind by a crashed run never blocks. A held lock is tried again for up to
+        //    lock_wait_ns before it is Locked: a health check (cableState) takes the same lock
+        //    for an instant to test it, and must not make the open report a holder that is
+        //    not there. A session holds it throughout, so it is still Locked, only that much
+        //    later.
         var lock_buf: [std.fs.max_path_bytes]u8 = undefined;
         const lock_path = lockPath(&lock_buf, opts.lock_dir orelse default_lock_dir, path_z) catch return error.Io;
         const lock_fd = try openLockFile(lock_path);
         errdefer _ = std.c.close(lock_fd);
-        if (std.c.flock(lock_fd, std.c.LOCK.EX | std.c.LOCK.NB) != 0) return switch (libc.errno()) {
-            .AGAIN => error.Locked,
-            else => error.Io,
-        };
+        try takeLock(lock_fd);
 
         // 4. The device itself.
         const fd = std.c.open(path_z, .{ .ACCMODE = .RDWR, .NOCTTY = true, .NONBLOCK = true, .CLOEXEC = true });
@@ -135,7 +136,7 @@ pub const Port = struct {
         var t: Termios = undefined;
         try self.getAttr(&t);
         return .{
-            .baud = @intCast(if (is_darwin) t.c_ospeed else t.c_ospeed),
+            .baud = @intCast(t.c_ospeed),
             .data_bits = switch (t.c_cflag & sys.CSIZE) {
                 sys.CS5 => 5,
                 sys.CS6 => 6,
@@ -371,6 +372,24 @@ fn isStandard(baud: u32) bool {
 }
 
 pub const default_lock_dir = "/tmp";
+
+/// How long Port.open keeps trying a lock someone holds before it is Locked. cableState holds
+/// the lock for microseconds to test it; a session holds it for as long as it runs.
+pub const lock_wait_ns: u64 = 50 * std.time.ns_per_ms;
+const lock_retry_ns: u64 = 5 * std.time.ns_per_ms;
+
+/// Takes the flock on fd, trying every lock_retry_ns until lock_wait_ns has passed on the
+/// monotonic clock; the last try is at the deadline. Locked if it is still held then.
+fn takeLock(fd: c_int) OpenError!void {
+    const deadline = libc.monotonicNs() + lock_wait_ns;
+    while (true) {
+        if (std.c.flock(fd, std.c.LOCK.EX | std.c.LOCK.NB) == 0) return;
+        if (libc.errno() != .AGAIN) return error.Io;
+        const now = libc.monotonicNs();
+        if (now >= deadline) return error.Locked;
+        libc.sleepNs(@min(lock_retry_ns, deadline - now));
+    }
+}
 
 extern "c" fn fchmod(fd: c_int, mode: std.c.mode_t) c_int;
 
@@ -776,4 +795,48 @@ test "a symlink to the device takes the same lock" { // review finding 4
     var a = try Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = tmp.path });
     defer a.close();
     try std.testing.expectError(error.Locked, Port.open(link, .{ .require_ftdi = false, .lock_dir = tmp.path }));
+}
+
+/// Test helper: holds the lock file for device the way another session or a health check
+/// does, on its own open file description.
+fn holdLock(dir: []const u8, device: [:0]const u8) !c_int {
+    var lock_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const lp = try resolvedLockPath(&lock_buf, dir, device);
+    const fd = std.c.open(lp, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+    if (fd < 0) return error.OpenFailed;
+    errdefer _ = std.c.close(fd);
+    if (std.c.flock(fd, std.c.LOCK.EX | std.c.LOCK.NB) != 0) return error.LockFailed;
+    return fd;
+}
+
+fn releaseLockAfter(fd: c_int, ms: u64) void {
+    libc.sleepNs(ms * std.time.ns_per_ms);
+    _ = std.c.flock(fd, std.c.LOCK.UN);
+}
+
+test "an open that meets a lock released within the wait succeeds" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const fd = try holdLock(dir.path, pty.slave_path);
+    defer _ = std.c.close(fd);
+    const t = try std.Thread.spawn(.{}, releaseLockAfter, .{ fd, 10 });
+    defer t.join();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path });
+    p.close();
+}
+
+test "an open that meets a lock held throughout is Locked after the bounded wait" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const fd = try holdLock(dir.path, pty.slave_path);
+    defer _ = std.c.close(fd);
+    const start = libc.monotonicNs();
+    try std.testing.expectError(error.Locked, Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path }));
+    const elapsed = libc.monotonicNs() - start;
+    try std.testing.expect(elapsed >= lock_wait_ns);
+    try std.testing.expect(elapsed < lock_wait_ns + 500 * std.time.ns_per_ms);
 }
