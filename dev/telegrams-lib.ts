@@ -195,11 +195,17 @@ export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency:
   return { exchanges, latency, shortReads, emptyReceives, refused };
 }
 
-/** Drops the last byte when it is the 8-bit sum of the others (the telegram's checksum). */
+/**
+ * Drops the last byte when it is the telegram's checksum: the 8-bit sum of the others (BMW-FAST,
+ * 0x010F) or their XOR (KWP2000*, 0x010D, EdInterfaceObd.cs:4772).
+ */
 export function stripChecksum(t: number[]): number[] {
   if (t.length < 2) return t;
-  const sum = t.slice(0, -1).reduce((a, b) => (a + b) & 0xff, 0);
-  return sum === t[t.length - 1] ? t.slice(0, -1) : t;
+  const body = t.slice(0, -1);
+  const last = t[t.length - 1];
+  const sum = body.reduce((a, b) => (a + b) & 0xff, 0);
+  const xor = body.reduce((a, b) => a ^ b, 0);
+  return sum === last || xor === last ? body : t;
 }
 
 function same(a: number[] | null, b: number[] | null): boolean {
@@ -210,14 +216,45 @@ function same(a: number[] | null, b: number[] | null): boolean {
 }
 
 /** Pairwise, checksums aside; the first exchange where requests or replies differ, or one side ends. */
-export function compareExchanges(vm: Exchange[], native: Exchange[]): { matched: number; firstDivergence: null | { index: number; vm: Exchange | null; native: Exchange | null } } {
-  const n = Math.max(vm.length, native.length);
+/**
+ * Compares the trace's exchanges from index start (default 0) with the recording's, in order.
+ * A divergence's index is the trace's own index, so it can be found in IFH.trc.
+ */
+export function compareExchanges(vm: Exchange[], native: Exchange[], start = 0): { matched: number; firstDivergence: null | { index: number; vm: Exchange | null; native: Exchange | null } } {
+  const n = Math.max(vm.length - start, native.length);
   for (let i = 0; i < n; i++) {
-    const a = vm[i] ?? null;
+    const a = vm[start + i] ?? null;
     const b = native[i] ?? null;
-    if (!a || !b || !same(a.request, b.request) || !same(a.response, b.response)) return { matched: i, firstDivergence: { index: i, vm: a, native: b } };
+    if (!a || !b || !same(a.request, b.request) || !same(a.response, b.response)) return { matched: i, firstDivergence: { index: start + i, vm: a, native: b } };
   }
   return { matched: n, firstDivergence: null };
+}
+
+/**
+ * The trace's exchange indices whose request is the recording's first (checksums aside): where
+ * the recording's read may start in an IFH.trc that also holds earlier sessions.
+ */
+export function startCandidates(vm: Exchange[], native: Exchange[]): number[] {
+  const first = native[0];
+  if (!first) return [];
+  return vm.flatMap((x, i) => (same(x.request, first.request) ? [i] : []));
+}
+
+/**
+ * Where the recording's read starts in the trace: the candidate (startCandidates) from which the
+ * most exchanges match, the later one on a tie (the newer session); null when there is none.
+ */
+export function bestStart(vm: Exchange[], native: Exchange[]): number | null {
+  let best: number | null = null;
+  let bestMatched = -1;
+  for (const c of startCandidates(vm, native)) {
+    const m = compareExchanges(vm, native, c).matched;
+    if (m >= bestMatched) {
+      best = c;
+      bestMatched = m;
+    }
+  }
+  return best;
 }
 
 function stats(us: number[]): Stats {

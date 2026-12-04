@@ -2,7 +2,7 @@
 // IFH.trc (docs/native/m0-results.md section 4; the VM's IFH.trc.m0run1), and synthetic
 // recordings in libkline's format (kline/src/recording.zig). No car data.
 import { describe, expect, it } from "vitest";
-import { compareExchanges, parseIfhTrace, parseRecording, stripChecksum, timing, type Exchange } from "../telegrams-lib.ts";
+import { bestStart, compareExchanges, parseIfhTrace, startCandidates, parseRecording, stripChecksum, timing, type Exchange } from "../telegrams-lib.ts";
 
 const CRLF = "\r\n";
 const trace = (lines: string[]) => lines.join(CRLF) + CRLF;
@@ -176,6 +176,69 @@ describe("compareExchanges", () => {
     const r = compareExchanges([ex(ident, reply)], [ex(ident, null)]);
     expect(r.matched).toBe(0);
     expect(r.firstDivergence?.index).toBe(0);
+  });
+});
+
+describe("startCandidates", () => {
+  const ex = (request: number[], response: number[] | null): Exchange => ({ request, response, error: null });
+  const ident = [0x82, 0x57, 0xf1, 0x1a, 0x80];
+  const fs = [0x84, 0x57, 0xf1, 0x18, 0x02, 0xff, 0xff];
+
+  it("lists the trace exchanges whose request is the recording's first, checksums aside", () => {
+    const vm = [ex(fs, null), ex(ident, null), ex(fs, null), ex(ident, [1]), ex(fs, null)];
+    expect(startCandidates(vm, [ex([...ident, 0x64], [1])])).toEqual([1, 3]);
+  });
+
+  it("none when the recording is empty or its first request never appears", () => {
+    expect(startCandidates([ex(fs, null)], [])).toEqual([]);
+    expect(startCandidates([ex(fs, null)], [ex(ident, null)])).toEqual([]);
+  });
+
+  it("comparing from a start skips the trace's earlier exchanges", () => {
+    const vm = [ex(fs, null), ex(ident, [1]), ex(fs, [2])];
+    const r = compareExchanges(vm, [ex(ident, [1]), ex(fs, [2])], 1);
+    expect(r).toEqual({ matched: 2, firstDivergence: null });
+  });
+
+  it("a divergence after a start names the trace's own index", () => {
+    const vm = [ex(fs, null), ex(ident, [1]), ex(fs, [2])];
+    const r = compareExchanges(vm, [ex(ident, [1]), ex(fs, [3])], 1);
+    expect(r.matched).toBe(1);
+    expect(r.firstDivergence?.index).toBe(2);
+  });
+});
+
+describe("stripChecksum, XOR", () => {
+  it("drops a KWP2000* (0x010D) XOR checksum too", () => {
+    // D_PGS on trip BC: B8 27 F1 02 1A 80, XOR F6 (the 8-bit sum would be 6C).
+    expect(stripChecksum([0xb8, 0x27, 0xf1, 0x02, 0x1a, 0x80, 0xf6])).toEqual([0xb8, 0x27, 0xf1, 0x02, 0x1a, 0x80]);
+  });
+
+  it("an XOR-checked request matches the trace's, which has no checksum", () => {
+    const ex = (request: number[]): Exchange => ({ request, response: null, error: null });
+    const r = compareExchanges([ex([0xb8, 0x27, 0xf1, 0x02, 0x1a, 0x80])], [ex([0xb8, 0x27, 0xf1, 0x02, 0x1a, 0x80, 0xf6])]);
+    expect(r.firstDivergence).toBeNull();
+  });
+});
+
+describe("bestStart", () => {
+  const ex = (request: number[], response: number[] | null): Exchange => ({ request, response, error: null });
+  const a = [0x82, 0x12, 0xf1, 0x1a, 0x80];
+  const b = [0x84, 0x12, 0xf1, 0x18, 0x02, 0xff, 0xff];
+
+  it("picks the candidate with the longest matching run, not the last", () => {
+    // The recording's first request appears at 0, 2 and 3; its read is the one at 2.
+    const vm = [ex(a, [9]), ex(b, [8]), ex(a, [1]), ex(a, [1]), ex(b, [2])];
+    expect(bestStart(vm, [ex(a, [1]), ex(a, [1]), ex(b, [2])])).toBe(2);
+  });
+
+  it("a tie goes to the later candidate (the newer session)", () => {
+    const vm = [ex(a, [1]), ex(b, null), ex(a, [1])];
+    expect(bestStart(vm, [ex(a, [1])])).toBe(2);
+  });
+
+  it("null when there is no candidate", () => {
+    expect(bestStart([ex(b, null)], [ex(a, null)])).toBeNull();
   });
 });
 

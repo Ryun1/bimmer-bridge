@@ -433,7 +433,7 @@ to run if its output already exists. Two changes from the plan:
 | Date, charger voltage, ignition-on time | 2026-12-04; 12.07 V with the charger on, so the charger was probably not charging; ignition on about 20:03:57, off about 20:09:28 (5.5 min) |
 | Completed: all, or the last job on each side | All steps ran once, in order, with no retries: check, vm-b, trace-b, vm-c, vm-idle (EDIABAS released after about 70 s, not 20 s), free, nat-b1, nat-b16, nat-c, trace-bc, check-ini. Ryan typed each step in Terminal; Claude Code read the outputs (Desktop has no shell). |
 | `EDIABAS.INI` checked (`check-ini`): `IfhTrace` 3, SHA-256 unchanged | Agent 0.14.0 ready: `GATE:OBD`, telegram check enforcing, latch none. Since 2026-12-04 the INI is not read; the agent enforces `IfhTrace` itself. |
-| `XGate.log` for the trip: any `REFUSED`, `LATCHED` or new `fkt=` | Not read yet. No refusal on either side: no `frame_refused`, no `[job_not_allowed]`, nothing latched. |
+| `XGate.log` for the trip: any `REFUSED`, `LATCHED` or new `fkt=` | Read 2026-12-04 (whole file, 513 KB): every call `verdict=allow fwd=yes`, nothing refused or latched. The trip's VM reads end at 20:05:00 (`vm-c`). **Not the trip:** at 20:12:38–20:13:03, after the ignition was off, a bridge client sent a further run of reads (NVE `30 91 01 01`, DME, gateway, `22 40 2x` battery reads; agent "last cable use" 20:12:55), all allowed. |
 
 ### Results: session B
 
@@ -441,7 +441,7 @@ to run if its output already exists. Two changes from the plan:
 |---|---|
 | Results, native (1 ms) against VM | **native_error**: `IFH-0003` (see "The 1 ms IDENT" below). The ECU's reply did reach the Mac, complete and with the right checksum. |
 | Results, native (16 ms) against VM | **match** |
-| Telegrams: matched, first divergence | Request `82 57 F1 1A 80` and the 35-byte reply `9F F1 57 5A 80 … 39 26` are byte for byte the same in the VM's trace (`b-ifh.trc` line 5351) and in both native recordings. `telegrams.ts compare` reports a divergence at exchange 0 only because `IFH.trc` still holds 121 earlier exchanges (desk sessions); it compares from the start of the file. |
+| Telegrams: matched, first divergence | Request `82 57 F1 1A 80` and the 35-byte reply `9F F1 57 5A 80 … 39 26` are byte for byte the same in the VM's trace (`b-ifh.trc` line 5351) and in both native recordings. Since 2026-12-04 `telegrams.ts compare` finds the trip's place in `IFH.trc` (it holds earlier sessions): "Starting at trace exchange 121 … All 1 exchanges match". |
 
 | Recording | Latency | Echoes | Echo ms min/median/max | Replies | Reply ms min/median/max | Short reads |
 |---|---|---|---|---|---|---|
@@ -462,6 +462,11 @@ If latency 1 is no faster than 16, M0's open risk 3 is real; the fallback is a l
 ## 4. Session C: fault memory, vehicle status and the whole-car reads (from trip BC)
 
 `car-compare compare`: **match 16, both_error 1, differ 3**, out of 20. Native took 11 s, the VM 17 s.
+
+**Telegrams:** `node dev/telegrams.ts compare ~/m2/bc-ifh.trc ~/m2/c/kline-*.jsonl` aligns at trace
+exchange 122. All 35 requests are byte for byte the same, D_PGS's included: its SGBD tries
+KWP2000* (0x010D, 9600 baud, XOR checksum) as well as BMW-FAST, on both sides. The replies differ in
+two exchanges only, the two data changes below (KGM block 2, KOMB60 voltage).
 
 | ECU | Job | Outcome | Difference, explained |
 |---|---|---|---|
@@ -506,7 +511,7 @@ natively (M1, section 2), `NVE_65 STATUS_BORDNETZSPANNUNG` among them, so native
 - `KOMB60` `STATUS_KLEMMENSPANNUNG` passes the gate: the native voltage source.
 - Any telegram divergence found (sections 3 and 4): none in the telegrams. One result difference: EdiabasLib's upper-case hex (`STAT_WECKER_CAN_ID_HEX_*`, section 4).
 - The late first echo at 1 ms (section 3): test the first exchange after the cable moves, with the fuller receive records.
-- `telegrams.ts compare` should start at the trip's part of `IFH.trc`, not the file's first exchange.
+- ~~`telegrams.ts compare` should start at the trip's part of `IFH.trc`~~ Done 2026-12-04: it aligns itself, takes one run's recordings together, and knows KWP2000*'s XOR checksum.
 
 ---
 
@@ -553,15 +558,19 @@ lines of each recording:
 | late | on time | late | The first telegram after the move is slow, whatever opened the port: a longer first echo wait is the fix to try |
 | on time | on time | on time | Not reproduced. Keep logging; the cause stays open |
 | late | late | late | Not about the move: compare the `start_us` and `t_us` lines with trip BC |
+| any other mix | | | Intermittent: one sample per case cannot tell. Note it and plan repeats |
+
+One sample per case: a single on-time `nat-first` does not rule the delay out. If the 10 minutes
+allow, nothing here is repeated; a repeat needs its own plan.
 
 **Before the trip (desk).**
-- [ ] `telegrams.ts compare` starts at the trip's part of `IFH.trc` (it compares from the file's
-      first exchange, section 3).
-- [ ] Read trip BC's `XGate.log` (section 3, "Results: the trip").
-- [ ] Install `@modelcontextprotocol/sdk` in this worktree, so the dev suite loads every test
-      file (`dev/test/mcp-session.test.ts` fails to import it).
+- [x] `telegrams.ts compare` starts at the trip's part of `IFH.trc` (2026-12-04).
+- [x] Read trip BC's `XGate.log` (2026-12-04: clean; see section 3 for the after-trip reads at 20:12).
+- [x] ~~Install `@modelcontextprotocol/sdk`~~ Not needed: the dev suite runs from `mac-mcp`
+      (`npm run test:dev`), whose config maps the SDK; plain `npx vitest` at the root does not.
 - [ ] Charger: check that it charges before the trip.
-- [ ] `~/m2/trip-d.sh check` passes (it did on 2026-12-04 at `bee7eb0`).
+- [ ] No other bridge client uses the VM during the trip (section 3: reads at 20:12 after trip BC).
+- [ ] `~/m2/trip-d.sh check` passes on the day.
 
 Not on this trip: `D_PGS` (no answer to `FS_LESEN` on either side). Look at it at the desk first
 (`ediabas_list_ecus`, the fault history) before any read at the car.
