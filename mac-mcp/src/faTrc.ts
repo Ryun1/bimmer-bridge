@@ -78,7 +78,8 @@ export type FaRead = { order: VehicleOrder; writtenAt: string | null } | { missi
 /** Read and parse fa.trc through the agent; never throws. */
 export async function readVehicleOrder(client: Pick<AgentClient, "readLog">): Promise<FaRead> {
   try {
-    const r = await client.readLog({ path: FA_TRC_PATH, length: 4096 });
+    // The agent needs offset and length together (LogService.cs); fa.trc is a few hundred bytes.
+    const r = await client.readLog({ path: FA_TRC_PATH, offset: 0, length: 4096 });
     if (!r.text.trim()) return { missing: "fa.trc is empty" };
     return { order: parseFaTrc(r.text), writtenAt: r.modifiedAt };
   } catch (e) {

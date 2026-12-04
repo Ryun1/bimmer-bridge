@@ -56,8 +56,9 @@ describe("expectedList", () => {
 });
 
 describe("readVehicleOrder", () => {
+  // The agent refuses length without offset (vm-agent LogService.cs): ask for both.
   it("returns the order and when it was written", async () => {
-    const r = await readVehicleOrder({ readLog: async (q) => { expect(q).toEqual({ path: FA_TRC_PATH, length: 4096 }); return logRead(OWNER); } });
+    const r = await readVehicleOrder({ readLog: async (q) => { expect(q).toEqual({ path: FA_TRC_PATH, offset: 0, length: 4096 }); return logRead(OWNER); } });
     expect(r).toMatchObject({ order: { chassis: "E61" }, writtenAt: "2026-11-29T14:02:00Z" });
   });
 
