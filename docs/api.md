@@ -934,7 +934,8 @@ The same methods run from a shell: `ediabasd ecus [FILTER]`, `ediabasd describe 
 JSON and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`, and exits 0. It needs
 neither the cable nor libkline. The config only has to load (a config error exits 78); it does
 not choose the latch file. The state directory comes from `XDG_STATE_HOME` (an absolute path),
-else `HOME` (`~/.local/state/bimmer-bridge`), so it must be run with those as the server's child
+else `HOME` (`~/.local/state/bimmer-bridge`, also only when absolute; with neither it is a config
+error), so it must be run with those as the server's child
 has them (the Mac server passes its own `XDG_STATE_HOME` and `HOME` to the child). The Mac's
 `bridge_health` prints the command with the server's `ediabasd` and `--config`, not its
 environment. A run that looks at another directory prints `not latched (<path>)` and the latch

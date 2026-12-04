@@ -146,7 +146,7 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
             break :blk .{ .object = o };
         },
     };
-    try printIndented(out, body);
+    try printIndented(arena, out, body);
     return if (r == .ok) exit_ok else exit_error_response;
 }
 
@@ -163,8 +163,8 @@ fn usage(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 {
     return exit_usage;
 }
 
-fn printIndented(out: *std.Io.Writer, v: Value) !void {
-    try std.json.Stringify.value(v, .{ .whitespace = .indent_2 }, out);
+fn printIndented(arena: Allocator, out: *std.Io.Writer, v: Value) !void {
+    try ediabasd.stdio.writeJson(arena, v, .{ .whitespace = .indent_2 }, out);
     try out.writeByte('\n');
     try out.flush();
 }
@@ -177,7 +177,7 @@ fn unlatch(io: std.Io, arena: Allocator, path: []const u8, out: *std.Io.Writer, 
         try out.flush();
         return exit_ok;
     };
-    try printIndented(out, try ediabasd.health.latchValue(arena, info));
+    try printIndented(arena, out, try ediabasd.health.latchValue(arena, info));
     _ = latch.clear(io, path) catch |e| {
         try err.print("ediabasd: cannot remove {s}: {s}\n", .{ path, @errorName(e) });
         try err.flush();
@@ -230,8 +230,11 @@ const Cli = struct {
 
     fn run(c: *Cli, args: []const []const u8) !Result {
         const a = c.arena.allocator();
-        const argv = try std.mem.concat(a, []const u8, &.{ &.{@import("cli_options").exe_path}, args });
-        const r = try std.process.run(a, testing.io, .{ .argv = argv, .environ_map = &c.env });
+        // Run in the temp folder, so a relative path the engine is given stays inside it; the
+        // executable's path is made absolute first.
+        const exe = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, @import("cli_options").exe_path, a);
+        const argv = try std.mem.concat(a, []const u8, &.{ &.{exe}, args });
+        const r = try std.process.run(a, testing.io, .{ .argv = argv, .environ_map = &c.env, .cwd = .{ .path = c.root } });
         const code = switch (r.term) {
             .exited => |n| n,
             else => return error.NotExited,
@@ -420,4 +423,25 @@ test "serve answers JSON lines on stdin" {
     try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
     try testing.expect(std.mem.startsWith(u8, out, "{\"id\":7,\"ok\":true,\"result\":{\"engine\":\"ediabasd-zig\","));
     try testing.expectEqual(1, std.mem.count(u8, out, "\n"));
+}
+
+test "an argument that is not UTF-8 comes back as a string with U+FFFD" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const r = try c.run(&.{ "describe", "A\xFFB", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "\"A\u{FFFD}B\"") != null);
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "255") == null);
+    _ = try std.json.parseFromSliceLeaky(std.json.Value, c.arena.allocator(), r.stdout, .{});
+}
+
+test "a HOME that is not an absolute path is a config error, not a state folder" {
+    const c = try Cli.init();
+    defer c.deinit();
+    try c.env.put("HOME", "rel");
+    _ = c.env.swapRemove("XDG_STATE_HOME");
+    const r = try c.run(&.{ "health", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 78), r.code);
+    try testing.expectEqualStrings("ediabasd: config: no state folder: HOME is not set or not an absolute path, and XDG_STATE_HOME is not an absolute path\n", r.stderr);
+    try testing.expectEqualStrings("", r.stdout);
 }

@@ -26,7 +26,8 @@ pub const Config = struct {
     latency_ms: u32,
     /// Where this config was read from (not a key).
     config_path: []const u8,
-    /// `$XDG_STATE_HOME/bimmer-bridge` (not a key).
+    /// `$XDG_STATE_HOME/bimmer-bridge`, else `$HOME/.local/state/bimmer-bridge`, each only
+    /// from an absolute path (not a key).
     state_dir: []const u8,
 
     pub fn auditPath(self: *const Config, arena: Allocator) ![]u8 {
@@ -58,17 +59,19 @@ const max_depth = 64;
 
 const d6_message = "config: invalid JSON: comments and trailing commas are not read by this engine";
 
-/// `<XDG_CONFIG_HOME or HOME/.config>/bimmer-bridge/config.json`. NoHome when there is neither
-/// an absolute XDG_CONFIG_HOME nor a HOME.
+/// `<XDG_CONFIG_HOME or HOME/.config>/bimmer-bridge/config.json`. NoHome when neither
+/// XDG_CONFIG_HOME nor HOME is an absolute path.
 pub fn defaultPath(arena: Allocator, env: Env) error{ NoHome, OutOfMemory }![]u8 {
     return std.fs.path.join(arena, &.{ try xdgDir(arena, env.xdg_config_home, env.home, ".config"), app_dir, "config.json" });
 }
 
-/// An absolute XDG value wins; else HOME and the fallback.
+/// An absolute XDG value wins; else an absolute HOME and the fallback. A HOME that is not an
+/// absolute path is no HOME: the folder would move with the working directory, and `health`
+/// and `unlatch` run from elsewhere would read another latch.
 fn xdgDir(arena: Allocator, xdg: ?[]const u8, home: ?[]const u8, fallback: []const u8) error{ NoHome, OutOfMemory }![]const u8 {
     if (xdg) |v| if (v.len > 0 and std.fs.path.isAbsolutePosix(v)) return v;
     const h = home orelse return error.NoHome;
-    if (h.len == 0) return error.NoHome;
+    if (h.len == 0 or !std.fs.path.isAbsolutePosix(h)) return error.NoHome;
     return std.fs.path.join(arena, &.{ h, fallback });
 }
 
@@ -89,7 +92,7 @@ const Raw = struct {
 pub fn load(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env) Allocator.Error!Loaded {
     const file = path orelse defaultPath(arena, env) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.NoHome => return one(arena, "config: no config path: HOME is not set and XDG_CONFIG_HOME is not an absolute path", .{}),
+        error.NoHome => return one(arena, "config: no config path: HOME is not set or not an absolute path, and XDG_CONFIG_HOME is not an absolute path", .{}),
     };
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, file, arena, .unlimited) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -122,7 +125,7 @@ pub fn load(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env) Allocator
     else |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoHome => blk: {
-            try errors.append(arena, "config: no state folder: HOME is not set and XDG_STATE_HOME is not an absolute path");
+            try errors.append(arena, "config: no state folder: HOME is not set or not an absolute path, and XDG_STATE_HOME is not an absolute path");
             break :blk "";
         },
     };
@@ -578,6 +581,22 @@ test "no HOME and no absolute XDG folder is an error, not a guess" {
     try h.config("");
     const path = try std.fs.path.join(h.a(), &.{ h.path, ".config/bimmer-bridge/config.json" });
     try expectOneError("config: ", "XDG_STATE_HOME", try load(testing.io, h.a(), path, .{}));
+}
+
+test "a HOME that is not an absolute path is no HOME" {
+    const h = try Home.init();
+    defer h.deinit();
+    const a = h.a();
+    try testing.expectError(error.NoHome, defaultPath(a, .{ .home = "rel" }));
+    try expectErrors(&.{"config: no config path: HOME is not set or not an absolute path, and XDG_CONFIG_HOME is not an absolute path"}, try load(testing.io, a, null, .{ .home = "rel" }));
+    // With a config path given, the state folder is not taken from a relative HOME.
+    try h.config("");
+    const path = try std.fs.path.join(a, &.{ h.path, ".config/bimmer-bridge/config.json" });
+    try expectErrors(&.{"config: no state folder: HOME is not set or not an absolute path, and XDG_STATE_HOME is not an absolute path"}, try load(testing.io, a, path, .{ .home = "rel" }));
+    // An absolute XDG folder still wins.
+    const st = try std.fs.path.join(a, &.{ h.path, "st" });
+    const cfg = try expectOk(try load(testing.io, a, path, .{ .home = "rel", .xdg_state_home = st }));
+    try testing.expectEqualStrings(try std.fs.path.join(a, &.{ st, "bimmer-bridge" }), cfg.state_dir);
 }
 
 test "each check gives the reference's text" {

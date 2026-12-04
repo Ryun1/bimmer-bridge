@@ -52,3 +52,6 @@ origin where the .NET engine writes `stdio` or `cli`, so the two can be told apa
 - D6: `config.json` is read as strict JSON; comments and trailing commas are refused with a
   message that says so.
 - D7: in audit lines every byte outside printable ASCII (0x20 to 0x7E) becomes `_`.
+- D8: a table index entry with rows but no columns makes the file `sgbd_unreadable` ("table
+  index entry N is not a table"); the .NET engine reads it as that many empty rows. None of the
+  owner's 46,681 tables has no columns.
