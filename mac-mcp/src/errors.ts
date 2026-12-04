@@ -3,6 +3,7 @@
  * user (through Claude) as the text of a failed tool call, so each says what to do.
  */
 
+import type { Backend } from "./config.js";
 import type { OlderSide } from "./versions.js";
 import { hostPort } from "./vmAddress.js";
 
@@ -148,7 +149,6 @@ export function ediabasRequestLost(http?: { baseUrl: string; status: number }): 
   );
 }
 
-/** An EDIABAS request waited too long behind another one on this Mac and was never sent. */
 /** The native engine exited or stopped answering during a request that runs a job. */
 export function engineRequestLost(): BridgeError {
   return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
@@ -183,17 +183,14 @@ export function engineBadResponse(what: string): BridgeError {
 }
 
 /**
- * An error ediabasd answered. The cable codes get native advice (the cable is on the Mac, not
- * in the VM); every other code is worded as for the VM agent.
+ * An error ediabasd answered, worded for the native backend: the engine, the cable on this Mac
+ * and bridge_health, never the VM. A whole request's error and each item's in a jobs batch.
  */
 export function engineError(code: string | undefined, message: string | undefined, details?: unknown, run = false): BridgeError {
   const safeCode = (code ? cleanText(code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") : "") || "engine_error";
-  const known = describeEngineError(safeCode, message, details) ?? describeAgentError(safeCode, message, details, run);
+  const known = describeAgentError(safeCode, message, details, run, "native");
   if (known) {
-    const e = new BridgeError(safeCode, known
-        .replace(/\bThe agent said\b/, "The engine said")
-        .replace(/\bThe agent refused\b/, "The engine refused")
-        .replace(/\bThe agent could not read\b/, "The engine could not read"));
+    const e = new BridgeError(safeCode, known);
     const rule = detailString(details, "rule");
     if (rule) e.rule = cleanText(rule, 80);
     return e;
@@ -241,6 +238,7 @@ function engineSaid(message: string | undefined, fallback: string): string {
   return said || fallback;
 }
 
+/** An EDIABAS request waited too long behind another one on this Mac and was never sent. */
 export function ediabasBusy(): BridgeError {
   return new BridgeError("ediabas_busy", MESSAGES.ediabasBusy);
 }
@@ -424,7 +422,11 @@ const ECU_OR_CAR = "Otherwise the ECU did not answer (ignition off, cable not pl
  * "desk" were seen on this setup; the others take EDIABAS's own meaning of the code, so the
  * advice stays with what the code says.
  */
-function ediabasErrorAdvice(id: string | null): string {
+function ediabasErrorAdvice(id: string | null, backend: Backend): string {
+  if (backend === "native") {
+    const native = nativeCableAdvice(id);
+    if (native !== null) return native;
+  }
   switch (id) {
     // Desk, 2026-11-21/22: every real SGBD after the cable was replugged into the Mac.
     case "IFH-0006":
@@ -476,19 +478,51 @@ function ediabasErrorAdvice(id: string | null): string {
 }
 
 /**
- * The user-facing message for a known agent error code, or null for codes without one. None
+ * The cable-side EDIABAS codes on the native backend, where the cable is on this Mac and no VM
+ * takes it; null for the codes whose advice names neither backend.
+ */
+function nativeCableAdvice(id: string | null): string | null {
+  switch (id) {
+    case "IFH-0006":
+    case "IFH-0038":
+      return (
+        "The cable did not accept the command: check that it is plugged into this Mac and firmly in the car's OBD port, " +
+        "and run bridge_health to see whether the engine finds it. " + ECU_OR_CAR
+      );
+    case "IFH-0002":
+      return (
+        "The cable itself did not answer, so nothing reached the car: check that it is firmly in the car's OBD port (it is powered from there) " +
+        "and plugged into this Mac (bridge_health shows the cable). "
+      );
+    // The native engine's own text for IFH-0003 says to check the cable's switch (docs/api.md).
+    case "IFH-0003":
+      return (
+        "The exchange with the cable failed, which points at the cable before the ECU. Check that it is firmly in the car's OBD port and plugged into this Mac, " +
+        "and that its switch is set to K-line (bridge_health shows the cable). " +
+        "If all are fine and the ignition is on, this module may not have answered; say so rather than retrying. "
+      );
+    default:
+      return null;
+  }
+}
+
+/**
+ * The user-facing message for a known error code, or null for codes without one, worded for the
+ * backend that answered (`native`: the engine, the cable on this Mac, bridge_health). None
  * suggests a way around a refusal.
  */
-export function describeAgentError(code: string, message: string | undefined, details: unknown, run = false): string | null {
-  // The native engine's own reasons (9001-9007): the cable is on the Mac, not in the VM.
+export function describeAgentError(code: string, message: string | undefined, details: unknown, run = false, backend: Backend = "vm"): string | null {
+  const native = backend === "native";
+  // The native engine's own codes and reasons (9001-9007): the cable is on the Mac, not in the VM.
   const n = detailNumber(details, "errorCode");
-  if (n !== null && n >= NATIVE_CODE_MIN && n <= NATIVE_CODE_MAX) {
-    const native = describeEngineError(code, message, details);
-    if (native) return native;
+  if (native || (n !== null && n >= NATIVE_CODE_MIN && n <= NATIVE_CODE_MAX)) {
+    const own = describeEngineError(code, message, details);
+    if (own) return own;
   }
-  const agentSaid = message ? ` The agent said: "${cleanText(message, 200)}".` : "";
+  const who = native ? "engine" : "agent";
+  const agentSaid = message ? ` The ${who} said: "${cleanText(message, 200)}".` : "";
   // The telegram check's own account (what was refused, when) is longer than most.
-  const longSaid = message ? ` The agent said: "${cleanText(message, 500)}".` : "";
+  const longSaid = message ? ` The ${who} said: "${cleanText(message, 500)}".` : "";
   switch (code) {
     // Only the native engine sends this, per item in a batch too (error number 9008, outside the
     // range above): the same text as for a whole request, the fixed sentence never cut.
@@ -497,7 +531,7 @@ export function describeAgentError(code: string, message: string | undefined, de
     case "job_not_allowed": {
       const rule = detailString(details, "rule");
       return (
-        `The agent refused ${ecuJob(details)} under its job policy${rule ? ` (rule ${cleanText(rule, 80)})` : ""}. ` +
+        `The ${who} refused ${ecuJob(details)} under its job policy${rule ? ` (rule ${cleanText(rule, 80)})` : ""}. ` +
         "The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused."
       );
     }
@@ -506,13 +540,13 @@ export function describeAgentError(code: string, message: string | undefined, de
       const matchedRaw = detailsObject(details)?.matched;
       const matched = Array.isArray(matchedRaw) ? matchedRaw.filter((m): m is string => typeof m === "string").map((m) => cleanText(m, 40)) : [];
       const why = !description?.trim()
-        ? "the job has no description, so the agent cannot tell that it only reads"
+        ? `the job has no description, so the ${who} cannot tell that it only reads`
         : matched.length === 0
           ? // Blank once descriptionScreen.ignore is applied, e.g. only "Jobbeschreibung".
-            `its description has nothing in it but a label ("${cleanText(description, 300)}"), so the agent cannot tell that it only reads`
+            `its description has nothing in it but a label ("${cleanText(description, 300)}"), so the ${who} cannot tell that it only reads`
           : `its description suggests it may do more than read (matched: ${matched.join(", ")}). Description: "${cleanText(description, 300)}"`;
       return (
-        `The agent did not run ${ecuJob(details)}: ${why}. ` +
+        `The ${who} did not run ${ecuJob(details)}: ${why}. ` +
         "The user decides whether this job is safe to run; do not try to get the same reading another way."
       );
     }
@@ -525,7 +559,8 @@ export function describeAgentError(code: string, message: string | undefined, de
     }
     case "ecu_not_found": {
       const ecu = detailString(details, "ecu");
-      return `There is no SGBD or group file${ecu ? ` named ${cleanText(ecu, 80)}` : ""} in the VM's EDIABAS Ecu folder. Use ediabas_list_ecus to find the right name; never guess names.`;
+      const folder = native ? "the engine's Ecu folder (bridge_health shows which folder)" : "the VM's EDIABAS Ecu folder";
+      return `There is no SGBD or group file${ecu ? ` named ${cleanText(ecu, 80)}` : ""} in ${folder}. Use ediabas_list_ecus to find the right name; never guess names.`;
     }
     case "job_not_found": {
       const ecu = detailString(details, "ecu");
@@ -548,7 +583,7 @@ export function describeAgentError(code: string, message: string | undefined, de
           "Describe the SGBD itself (find it with ediabas_list_ecus), or pass fromFile: false to describe it through EDIABAS, at the car with the module answering. Nothing was sent."
         );
       }
-      return `The agent could not read ${ecu ? `${cleanText(ecu, 80)}'s` : "the"} SGBD file${reason ? ` (${cleanText(reason, 200)})` : ""}. Nothing was sent. Tell the user; do not retry.`;
+      return `The ${who} could not read ${ecu ? `${cleanText(ecu, 80)}'s` : "the"} SGBD file${reason ? ` (${cleanText(reason, 200)})` : ""}. Nothing was sent. Tell the user; do not retry.`;
     }
     case "ediabas_error": {
       const n = detailNumber(details, "errorCode");
@@ -566,7 +601,7 @@ export function describeAgentError(code: string, message: string | undefined, de
       // No IFH code comes from a wrong job name (EDIABAS gives SYS-0008 for that).
       const hint = run && !id?.startsWith("IFH-") ? " If the job name may be wrong, check it with ediabas_describe." : "";
       const next = checkStatus ? `${IGNITION_CHECK} Ask the user before trying again.` : "Ask the user before trying again.";
-      return `EDIABAS reported ${what}. ${ediabasErrorAdvice(id)}${next}${hint}`;
+      return `EDIABAS reported ${what}. ${ediabasErrorAdvice(id, backend)}${next}${hint}`;
     }
     case "cable_not_found": {
       // EDIABAS error 28 (IFH-0018): seen at the desk on 2026-11-21 with the cable unplugged.
@@ -593,6 +628,19 @@ export function describeAgentError(code: string, message: string | undefined, de
       return "This is a group file: which variant it means is found only by asking the car. Run a job on it first (with the ignition on), then describe it. Ask the user before doing so.";
     case "ediabas_unavailable": {
       const reason = detailString(details, "reason");
+      if (native && reason === "no_interpreter") {
+        // The Zig engine answers job and jobs so (docs/api.md, D1): ediabasdPath names it.
+        return (
+          "The engine that answered runs no jobs (no_interpreter): it is the Zig ediabasd, which only reads SGBD files. Nothing was sent. " +
+          "ediabasdPath in config.local.json (or EDIABASD_PATH) must name the .NET ediabasd; the Zig one belongs in describeEnginePath. Tell the user; do not retry."
+        );
+      }
+      if (native) {
+        return (
+          `The native engine (ediabasd) could not start EDIABAS${reason ? ` (${cleanText(reason, 200)})` : ""}. ` +
+          "Run bridge_health to see the engine, its Ecu folder and the cable; the user may need to check ecuPath in ediabasd's config. Do not retry in a loop."
+        );
+      }
       return `EDIABAS could not be started in the VM${reason ? ` (${cleanText(reason, 200)})` : ""}. Check vm_health (EDIABAS DLL); the user may need to check the EDIABAS installation in the VM.`;
     }
     case "telegram_not_allowed": {
@@ -650,15 +698,14 @@ export function describeAgentError(code: string, message: string | undefined, de
     case "not_run": {
       // The agent says why: its time budget, a BMW tool that started during the request, an
       // earlier job that ignored apiBreak, or an abandoned request. Pass that through.
-      const why = message?.trim() ? `the agent said: "${cleanText(message, 200)}"` : "the agent did not start this job and gave no reason.";
-      return (
-        `Not run: ${why} ` +
-        "If a BMW tool was opened in the VM, ask the user to close it before asking again. If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop."
-      );
+      const why = message?.trim() ? `the ${who} said: "${cleanText(message, 200)}"` : `the ${who} did not start this job and gave no reason.`;
+      // The native engine has no BMW tools beside it to start during a request.
+      const tool = native ? "" : "If a BMW tool was opened in the VM, ask the user to close it before asking again. ";
+      return `Not run: ${why} ${tool}If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.`;
     }
     case "bad_request": {
       const p = detailString(details, "parameter");
-      return `The agent rejected the request as malformed${p ? ` (parameter ${cleanText(p, 60)})` : ""}.${agentSaid} Check the arguments.`;
+      return `The ${who} rejected the request as malformed${p ? ` (parameter ${cleanText(p, 60)})` : ""}.${agentSaid} Check the arguments.`;
     }
     default:
       return null;

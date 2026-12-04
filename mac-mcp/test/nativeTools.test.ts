@@ -13,6 +13,7 @@ import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { BridgeError, describeAgentError, engineError } from "../src/errors.js";
 import { loadConfig } from "../src/config.js";
+import { itemErrorText } from "../src/formatEdiabas.js";
 import type { KeepAwake } from "../src/keepAwake.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
@@ -656,6 +657,167 @@ describe("what the model is told on native", () => {
   });
 });
 
+describe("error texts on native name the engine, the cable on this Mac and bridge_health", () => {
+  /** Words that send the reader to the VM backend. */
+  const VM_WORDS = /\bVM\b|\bUTM\b|vm_health|\bvm_[a-z_]+|\bthe agent\b|\bagent's\b|\bWindows\b/i;
+  const IGNITION =
+    "Ask the user whether the ignition is on: ediabas_vehicle_status shows the car is awake only through a configured voltage source (its battery and KL30 readings come from the cable).";
+  const ECU_OR_CAR = "Otherwise the ECU did not answer (ignition off, cable not plugged into the car, or that ECU is not fitted). ";
+
+  // Every code the native engines answer for a request the ediabas_* tools send, with details as they give them.
+  const NATIVE_CASES: [string, string | undefined, unknown][] = [
+    ["bad_request", "unknown param", { parameter: "foo" }],
+    ["job_not_allowed", "refused", { ecu: "NVE_65", job: "STEUERN_X", rule: "deny.ecuJob" }],
+    ["job_needs_review", "review", { ecu: "NVE_65", job: "STATUS_X", description: "Steuern", matched: ["steuern"] }],
+    ["job_needs_review", "review", { ecu: "NVE_65", job: "STATUS_X", description: "" }],
+    ["ecu_not_found", "no such file", { ecu: "NVE_66" }],
+    ["job_not_found", "no such job", { ecu: "NVE_65", job: "X" }],
+    ["table_not_found", "no such table", { ecu: "NVE_65", job: "T" }],
+    ["sgbd_unreadable", "unreadable", { ecu: "NVE_65", reason: "the file could not be read" }],
+    ["cable_in_use", "screen (pid 4242) has the cable open; close it first.", { errorCode: 9002, errorText: "locked" }],
+    ["ediabas_error", "x", { errorCode: 12, errorText: "IFH-0002: NO RESPONSE FROM INTERFACE" }],
+    ["ediabas_error", "x", { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" }],
+    ["ediabas_error", "x", { errorCode: 16, errorText: "IFH-0006: COMMAND NOT ACCEPTED" }],
+    ["ediabas_error", "x", { errorCode: 48, errorText: "IFH-0038: INTERFACE COMMAND NOT IMPLEMENTED" }],
+    ["ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }],
+    ["ediabas_error", "x", { errorCode: 9007, errorText: "echo_mismatch" }],
+    ["ediabas_unavailable", "The Ecu folder cannot be read.", { reason: "Ecu folder cannot be read" }],
+    ["ediabas_unavailable", "EDIABAS cannot be used: x", { reason: "apiInit failed (error 20: IFH-0010)" }],
+    ["ediabas_unavailable", "no interpreter", { reason: "no_interpreter" }],
+    ["job_timeout", "timeout", { timeoutSeconds: 30 }],
+    ["not_run", "The request reached its 60 s limit before IDENT started.", null],
+    ["not_run", undefined, null],
+    ["needs_car", "needs car", null],
+    ["variant_changed", "The group D_MOTOR is now variant N62_TUE2, not N62_TUE.", { errorCode: 9008 }],
+    ["frame_refused", "refused", { errorCode: 9005, errorText: "gate_refused" }],
+    ["frame_refused", "latched", { latched: true }],
+    ["telegram_check_unavailable", "gate", { reason: "gate_mismatch" }],
+    ["cable_unsupported", "not ftdi", { errorCode: 9003 }],
+    ["cable_permission", "permission", { errorCode: 9004 }],
+    ["policy_unavailable", "The job policy refuses this job (rule policy_unavailable).", { rule: "policy_unavailable" }],
+    ["internal_error", "ediabasd failed while handling the request; see its stderr.", null],
+  ];
+
+  it.each(NATIVE_CASES)("%s (%s) names nothing of the VM, for a whole request and for an item", (code, message, details) => {
+    const whole = engineError(code, message, details, true).message;
+    expect(whole).not.toMatch(VM_WORDS);
+    expect(itemErrorText({ code, message: message ?? "", details, text: whole })).toBe(`[${code}] ${whole}`);
+  });
+
+  it("cable_not_found on native says the cable is not on this Mac, and the VM may hold it", () => {
+    expect(engineError("cable_not_found", "No K+DCAN cable was found.", { errorCode: 9001, errorText: "no_device" }).message).toBe(
+      "No K+DCAN cable is attached to this Mac. If the Windows VM has it, ask the user to untick it in UTM's USB menu so the Mac gets it back; " +
+        "otherwise to plug it in. Run bridge_health to check (it says absent until then). Do not retry until the user says it is connected.",
+    );
+  });
+
+  it("ediabas_unavailable says the engine could not start EDIABAS and to run bridge_health", () => {
+    expect(engineError("ediabas_unavailable", "The Ecu folder cannot be read.", { reason: "Ecu folder cannot be read" }).message).toBe(
+      "The native engine (ediabasd) could not start EDIABAS (Ecu folder cannot be read). Run bridge_health to see the engine, its Ecu folder and the cable; " +
+        "the user may need to check ecuPath in ediabasd's config. Do not retry in a loop.",
+    );
+    expect(engineError("ediabas_unavailable", undefined, null).message).toBe(
+      "The native engine (ediabasd) could not start EDIABAS. Run bridge_health to see the engine, its Ecu folder and the cable; " +
+        "the user may need to check ecuPath in ediabasd's config. Do not retry in a loop.",
+    );
+  });
+
+  it("ediabas_unavailable for no_interpreter says ediabasdPath names the Zig engine, which runs no jobs", () => {
+    expect(engineError("ediabas_unavailable", "no interpreter", { reason: "no_interpreter" }).message).toBe(
+      "The engine that answered runs no jobs (no_interpreter): it is the Zig ediabasd, which only reads SGBD files. Nothing was sent. " +
+        "ediabasdPath in config.local.json (or EDIABASD_PATH) must name the .NET ediabasd; the Zig one belongs in describeEnginePath. Tell the user; do not retry.",
+    );
+  });
+
+  it("ecu_not_found names the engine's Ecu folder", () => {
+    expect(engineError("ecu_not_found", "x", { ecu: "NVE_66" }).message).toBe(
+      "There is no SGBD or group file named NVE_66 in the engine's Ecu folder (bridge_health shows which folder). Use ediabas_list_ecus to find the right name; never guess names.",
+    );
+  });
+
+  it("not_run passes on what the engine said, without the BMW-tool advice", () => {
+    expect(engineError("not_run", "The request reached its 60 s limit before IDENT started.", null).message).toBe(
+      'Not run: the engine said: "The request reached its 60 s limit before IDENT started." If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.',
+    );
+    expect(engineError("not_run", undefined, null).message).toBe(
+      "Not run: the engine did not start this job and gave no reason. If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.",
+    );
+  });
+
+  it("job_needs_review and bad_request say the engine", () => {
+    expect(engineError("job_needs_review", "x", { ecu: "NVE_65", job: "STATUS_X", description: "Steuern", matched: ["steuern"] }).message).toBe(
+      'The engine did not run NVE_65 STATUS_X: its description suggests it may do more than read (matched: steuern). Description: "Steuern". ' +
+        "The user decides whether this job is safe to run; do not try to get the same reading another way.",
+    );
+    expect(engineError("job_needs_review", "x", { ecu: "NVE_65", job: "STATUS_X", description: "" }).message).toBe(
+      "The engine did not run NVE_65 STATUS_X: the job has no description, so the engine cannot tell that it only reads. " +
+        "The user decides whether this job is safe to run; do not try to get the same reading another way.",
+    );
+    expect(engineError("bad_request", "unknown param", { parameter: "foo" }).message).toBe(
+      'The engine rejected the request as malformed (parameter foo). The engine said: "unknown param". Check the arguments.',
+    );
+  });
+
+  it("the cable-side EDIABAS errors point at the cable on this Mac", () => {
+    const text = (n: number, t: string) => engineError("ediabas_error", "x", { errorCode: n, errorText: t }, true).message;
+    expect(text(12, "IFH-0002: NO RESPONSE FROM INTERFACE")).toBe(
+      "EDIABAS reported error 12: IFH-0002: NO RESPONSE FROM INTERFACE. The cable itself did not answer, so nothing reached the car: check that it is firmly in the car's OBD port " +
+        "(it is powered from there) and plugged into this Mac (bridge_health shows the cable). Ask the user before trying again.",
+    );
+    expect(text(13, "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED")).toBe(
+      "EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED. The exchange with the cable failed, which points at the cable before the ECU. " +
+        "Check that it is firmly in the car's OBD port and plugged into this Mac, and that its switch is set to K-line (bridge_health shows the cable). " +
+        "If all are fine and the ignition is on, this module may not have answered; say so rather than retrying. Ask the user before trying again.",
+    );
+    const notAccepted =
+      "The cable did not accept the command: check that it is plugged into this Mac and firmly in the car's OBD port, and run bridge_health to see whether the engine finds it. ";
+    expect(text(16, "IFH-0006: COMMAND NOT ACCEPTED")).toBe(
+      `EDIABAS reported error 16: IFH-0006: COMMAND NOT ACCEPTED. ${notAccepted}${ECU_OR_CAR}Ask the user before trying again.`,
+    );
+    expect(text(48, "IFH-0038: INTERFACE COMMAND NOT IMPLEMENTED")).toBe(
+      `EDIABAS reported error 48: IFH-0038: INTERFACE COMMAND NOT IMPLEMENTED. ${notAccepted}${ECU_OR_CAR}Ask the user before trying again.`,
+    );
+    // The other codes' advice names neither backend, and is the same on both.
+    expect(text(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT")).toBe(
+      describeAgentError("ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }, true),
+    );
+    expect(text(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT")).toContain(IGNITION);
+  });
+
+  it("the VM's texts are unchanged", () => {
+    const vm = (code: string, message: string | undefined, details: unknown) => describeAgentError(code, message, details, true);
+    expect(vm("ediabas_unavailable", "EDIABAS cannot be used: x", { reason: "Ecu folder cannot be read" })).toBe(
+      "EDIABAS could not be started in the VM (Ecu folder cannot be read). Check vm_health (EDIABAS DLL); the user may need to check the EDIABAS installation in the VM.",
+    );
+    expect(vm("ecu_not_found", "x", { ecu: "NVE_66" })).toBe(
+      "There is no SGBD or group file named NVE_66 in the VM's EDIABAS Ecu folder. Use ediabas_list_ecus to find the right name; never guess names.",
+    );
+    expect(vm("not_run", "The request reached its 60 s limit before IDENT started.", null)).toBe(
+      'Not run: the agent said: "The request reached its 60 s limit before IDENT started." If a BMW tool was opened in the VM, ask the user to close it before asking again. ' +
+        "If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.",
+    );
+    expect(vm("ediabas_error", "x", { errorCode: 16, errorText: "IFH-0006: COMMAND NOT ACCEPTED" })).toBe(
+      "EDIABAS reported error 16: IFH-0006: COMMAND NOT ACCEPTED. The cable may not be attached to the VM: after it is unplugged and plugged back in, UTM does not hand it back by itself " +
+        "(the user ticks it in UTM's USB menu). Otherwise the ECU did not answer (ignition off, cable not plugged into the car, or that ECU is not fitted). Ask the user before trying again.",
+    );
+    expect(vm("ediabas_error", "x", { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" })).toBe(
+      "EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED. The exchange with the cable failed, which points at the cable before the ECU: at the desk every job " +
+        "on a real SGBD or group file gave this with the cable in the VM but not plugged into the car. Check that it is firmly in the car's OBD port and still ticked for the VM in UTM's USB menu. " +
+        "If both are fine and the ignition is on, this module may not have answered; say so rather than retrying. Ask the user before trying again.",
+    );
+    expect(vm("cable_in_use", "x", null)).toBe("The diagnostic cable is in use by a BMW tool in the VM. Ask the user to close it, then ask again once. Do not retry in a loop.");
+    expect(vm("job_needs_review", "x", { ecu: "NVE_65", job: "STATUS_X", description: "Steuern", matched: ["steuern"] })).toBe(
+      'The agent did not run NVE_65 STATUS_X: its description suggests it may do more than read (matched: steuern). Description: "Steuern". ' +
+        "The user decides whether this job is safe to run; do not try to get the same reading another way.",
+    );
+    expect(vm("bad_request", "unknown param", { parameter: "foo" })).toBe('The agent rejected the request as malformed (parameter foo). The agent said: "unknown param". Check the arguments.');
+    // An item error from the VM, which carries no text of this server's, is described as before.
+    expect(itemErrorText({ code: "cable_in_use", message: "x" })).toBe(
+      "[cable_in_use] The diagnostic cable is in use by a BMW tool in the VM. Ask the user to close it, then ask again once. Do not retry in a loop.",
+    );
+  });
+});
+
 describe("vehicle status", () => {
   const sources = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
 
@@ -681,6 +843,38 @@ describe("vehicle status", () => {
     expect(r.text).toMatch(/Cable supply \(UTILITY STATUS_UBATT; from the cable, not a battery reading\): job status OKAY/);
     expect(r.text).toMatch(/Voltage \(NVE_65 STATUS_BORDNETZSPANNUNG\): error: \[frame_refused\]/);
     expect(r.text).toMatch(/Cable KL15 \(TMODE LESE_SPANNUNG_KL15\): job status OKAY/);
+  });
+
+  describe("a second request that fails as a whole shows the engine's own text once against each source", () => {
+    const latched =
+      'The bridge stopped using the cable at 2026-12-01T10:00:00Z: the frame gate refused a send during NVE_65 STATUS_X. Every job is refused until the owner runs "ediabasd unlatch" in a terminal.';
+    const cases: [string, string, unknown][] = [
+      ["frame_refused", latched, { what: "send", reason: "service", concept: null, frame: null, latched: true }],
+      ["cable_in_use", "screen (pid 4242) has the cable open; close it first.", { errorCode: 9002, errorText: "locked" }],
+      ["cable_not_found", "No K+DCAN cable was found.", { errorCode: 9001, errorText: "no_device" }],
+    ];
+    it.each(cases)("%s", async (code, message, details) => {
+      const sourcesTwo = [...sources, { ecu: "N62_TUE", job: "STATUS_UBATT" }];
+      const backend = new StubBackend();
+      const thrown = engineError(code, message, details, true);
+      backend.answer = (items, n) => {
+        if (n === 2) throw thrown;
+        return { items: items.map((i) => ({ ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 12.4 }]) as JobResult })) };
+      };
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), voltageSources: sourcesTwo });
+      const r = await call("ediabas_vehicle_status");
+      expect(r.isError).toBeFalsy();
+      const lines = r.text.split("\n");
+      for (const s of sourcesTwo) {
+        const line = lines.find((l) => l.includes(`(${s.ecu} ${s.job})`))!;
+        expect(line.endsWith(`: error: [${code}] ${thrown.message}`)).toBe(true);
+      }
+      expect(r.text.split(thrown.message)).toHaveLength(sourcesTwo.length + 1);
+      expect(r.text).not.toContain("in use by a BMW tool in the VM");
+      expect(r.text).not.toContain("pass it through to the Windows VM");
+      expect(r.text).toMatch(/Ignition \(UTILITY STATUS_ZUENDUNG\): job status OKAY/);
+      expect(r.text).toMatch(/Cable KL15 \(TMODE LESE_SPANNUNG_KL15\): job status OKAY/);
+    });
   });
 
   it("native with no sources sends one request", async () => {
@@ -1069,6 +1263,24 @@ describe("createAppServer", () => {
     }
   });
 
+  it("an item's error in ediabas_jobs on native names the cable on this Mac, not the VM", async () => {
+    const details = { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" };
+    const a = await app({ EDIABAS_BACKEND: "native" }, {}, [
+      { answer: { ok: true, result: nativeHealth() } },
+      NO_CODE,
+      { answer: { ok: true, result: { items: [{ ok: false, result: null, error: { code: "ediabas_error", message: "EDIABAS reported error 13", details } }] } } },
+    ]);
+    try {
+      const r = await a.call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+      expect(a.methods(a.log())).toEqual(["health", "describeFile", "jobs"]);
+      expect(r.text).toContain(`NVE_65 IDENT: [ediabas_error] ${engineError("ediabas_error", "EDIABAS reported error 13", details, true).message}`);
+      expect(r.text).toContain("plugged into this Mac");
+      expect(r.text).not.toMatch(/\bVM\b|UTM/);
+    } finally {
+      a.close();
+    }
+  });
+
   it("closing the server stops the engine", async () => {
     const a = await app({ EDIABAS_BACKEND: "native" }, {}, [{ answer: { ok: true, result: nativeHealth() } }]);
     try {
@@ -1111,6 +1323,26 @@ describe("createAppServer", () => {
       expect(a.spawned[0]!.killed).toBe(true);
     } finally {
       a.close();
+    }
+  });
+
+  it("a relative engine path keeps the native tools, starts no engine, and bridge_health and every ediabas tool say config_error", async () => {
+    for (const local of [{ ediabasdPath: "ediabasd" }, { ediabasdConfig: "m2/e.json" }, { dotnetRoot: "dotnet" }, { describeEnginePath: "zig/ediabasd" }]) {
+      const a = await app({ EDIABAS_BACKEND: "native" }, local, [{ answer: { ok: true, result: nativeHealth() } }]);
+      try {
+        const names = (await a.client.listTools()).tools.map((t) => t.name);
+        expect(names).toContain("bridge_health");
+        expect(names).not.toContain("vm_health");
+        const key = Object.keys(local)[0]!;
+        for (const tool of ["bridge_health", "ediabas_list_ecus", "ediabas_job"]) {
+          const r = await a.call(tool, tool === "ediabas_job" ? { ecu: "NVE_65", job: "IDENT" } : {});
+          expect(r.isError).toBe(true);
+          expect(r.text).toMatch(new RegExp(`^\\[config_error\\] config\\.local\\.json ${key} is "`));
+        }
+        expect(a.spawned).toHaveLength(0);
+      } finally {
+        a.close();
+      }
     }
   });
 

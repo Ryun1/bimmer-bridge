@@ -274,8 +274,9 @@ export async function runVehicleSplit(deps: BatchDeps, sources: JobRequest[]): P
     try {
       s = (await runChunk(deps, sources)).items;
     } catch (e) {
+      // The message is already the finished text for this backend: shown as it is, not described again.
       const err = toBridgeError(e);
-      s = sources.map(() => ({ ok: false, result: null, error: { code: err.code, message: err.message } }));
+      s = sources.map(() => ({ ok: false, result: null, error: { code: err.code, message: err.message, text: err.message } }));
     }
   }
   return { items: [f[0]!, f[1]!, ...s, f[2]!, f[3]!], warnings };

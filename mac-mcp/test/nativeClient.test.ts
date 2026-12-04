@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BridgeError } from "../src/errors.js";
+import { BridgeError, engineError } from "../src/errors.js";
 import { CHILD_ENV_KEYS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
 
 const FAKE = fileURLToPath(new URL("./fakeEdiabasd.ts", import.meta.url));
@@ -122,6 +122,34 @@ describe("NativeClient", () => {
     const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
     expect(e.code).toBe("cable_not_found");
     expect(e.message).toContain("UTM");
+  });
+
+  it("an item's error in a jobs batch gets the engine's text, and a text sent on the wire is dropped", async () => {
+    const details = { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" };
+    const c = client([
+      {
+        answer: {
+          ok: true,
+          result: {
+            items: [
+              { ok: true, result: jobResult },
+              { ok: false, result: null, error: { code: "ediabas_error", message: "m", details, text: "from the wire" } },
+            ],
+          },
+        },
+      },
+    ]);
+    const r = await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }]);
+    expect(r.items[0]!.error).toBeUndefined();
+    expect(r.items[1]!.error).toEqual({ code: "ediabas_error", message: "m", details, text: engineError("ediabas_error", "m", details, true).message });
+    expect(r.items[1]!.error!.text).toContain("plugged into this Mac");
+  });
+
+  it("a jobs answer with a different number of items is the engine's bad_response", async () => {
+    const c = client([{ answer: { ok: true, result: { items: [{ ok: true, result: jobResult }] } } }]);
+    const e = await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }]));
+    expect(e.code).toBe("bad_response");
+    expect(e.message).toBe("The native engine's response to jobs did not match the expected format. ediabasd and this server may be different versions.");
   });
 
   it("two calls at once reach the child one after the other", async () => {

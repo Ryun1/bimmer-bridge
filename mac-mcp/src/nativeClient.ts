@@ -26,7 +26,7 @@ import {
   type JobsResponse,
 } from "./agentClient.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
-import { BridgeError, ediabasBusy, engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
+import { BridgeError, configError, ediabasBusy, engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
 // gate is a mismatch (gateMatches), the others say nothing.
@@ -102,6 +102,8 @@ export interface NativeClientOptions {
   requestTimeoutMs?: number | undefined;
   /** How long a request may wait for the ones before it before it is ediabas_busy; default 120 s, as the VM client's. */
   queueWaitMs?: number | undefined;
+  /** A config error (config.ts backendError): no child is ever started, and every request fails with config_error and this text. */
+  configError?: string | undefined;
   log: (m: string) => void;
 }
 
@@ -184,9 +186,18 @@ export class NativeClient implements EdiabasBackend {
     return this.request("job", defined(body), JobResultSchema, true);
   }
 
-  runJobs(items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse> {
+  /**
+   * Each item's error gets its text here, worded for the native engine as a whole request's is,
+   * so the formatters show it as it is rather than in the VM's words.
+   */
+  async runJobs(items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse> {
     const params = timeoutSeconds === undefined ? { items: items.map(defined) } : { items: items.map(defined), timeoutSeconds };
-    return this.request("jobs", params, JobsResponseSchema, true);
+    const r = await this.request("jobs", params, JobsResponseSchema, true);
+    if (r.items.length !== items.length) throw engineBadResponse("jobs");
+    return {
+      ...r,
+      items: r.items.map((it) => (it.error ? { ...it, error: { ...it.error, text: engineError(it.error.code, it.error.message, it.error.details, true).message } } : it)),
+    };
   }
 
   /** Stops the child, if any. A later request starts a new one. */
@@ -263,6 +274,7 @@ export class NativeClient implements EdiabasBackend {
 
   /** The running child, or a new one once it has started. Nothing is written before then. */
   private ensureChild(): Promise<Child> {
+    if (this.opts.configError !== undefined) return Promise.reject(configError(this.opts.configError));
     if (this.child) return Promise.resolve(this.child);
     const binary = this.opts.binary;
     const args = ["serve", ...(this.opts.configPath ? ["--config", this.opts.configPath] : [])];
