@@ -290,6 +290,8 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 
         var ed = offline ? Offline() : live!;
         var cable = live != null ? _cable : null;
+        // The cable serves every job of the request: its reason is this job's own from here.
+        cable?.ClearReason();
         var screened = group != null && !offline ? _screened.GetValueOrDefault(ecu) : null;
 
         _state = ApiState.Busy;
@@ -386,7 +388,9 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
                 var code = current.ErrorCodeLast != EdiabasNet.ErrorCodes.EDIABAS_ERR_NONE
                     ? current.ErrorCodeLast
                     : ex is EdiabasNet.EdiabasNetException ene ? ene.ErrorCode : EdiabasNet.ErrorCodes.EDIABAS_SYS_0000;
-                SetError((int)code, EdiabasNet.GetErrorDescription(code) ?? ex.Message);
+                // GetErrorDescription gives "" for a code it has no text for.
+                var description = EdiabasNet.GetErrorDescription(code);
+                SetError((int)code, string.IsNullOrEmpty(description) ? ex.Message : description);
             }
         }
 

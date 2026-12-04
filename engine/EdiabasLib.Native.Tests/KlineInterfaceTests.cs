@@ -146,6 +146,38 @@ public class KlineInterfaceTests : IDisposable
     }
 
     [Fact]
+    public void ClearReason_ForgetsTheFirstFailure()
+    {
+        // One transport spans every job of a request: a failure in one must not name the next's.
+        var (ed, iface) = Create(KlineTransport.Device("/dev/does-not-exist", null), "/dev/does-not-exist");
+        using (ed)
+        {
+            try { iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { }
+            Assert.Equal(KlineReason.NoDevice, iface.Transport.LastReason);
+            iface.Transport.ClearReason();
+            Assert.Equal(KlineReason.Ok, iface.Transport.LastReason);
+        }
+    }
+
+    [Fact]
+    public void ClearReason_LeavesTheLatch()
+    {
+        var (ed, iface) = Create(KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse)));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.False(Transmit(iface, ClearFaults, out _));
+            iface.Transport.ClearReason();
+            Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
+            Assert.Equal("send", iface.Transport.Refusal.What);
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
+        }
+    }
+
+    [Fact]
     public void Latch_SurvivesAnotherConnect()
     {
         // The next SGBD's INIT runs xconnect again: the refusal must still hold.

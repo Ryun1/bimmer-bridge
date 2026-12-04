@@ -15,8 +15,8 @@ namespace Ediabasd;
 /// ediabasd unlatch                                 clears a frame-gate refusal (the owner, in a terminal)
 ///   --config PATH on any command (default $XDG_CONFIG_HOME/bimmer-bridge/config.json)
 /// </code>
-/// Prints the response JSON indented. Exit 0 ok, 1 error response, 2 usage, 3 a job did not
-/// stop (stuck), 78 config error. Every command goes through the same service and policy.
+/// Prints the response JSON indented. Exit 0 ok, 1 error response (or a latch that unlatch cannot
+/// remove), 2 usage, 3 a job did not stop (stuck), 78 config error. Every command goes through the same service and policy.
 /// <c>unlatch</c> is a command here only, never a stdio method: only the owner clears the latch.
 /// </summary>
 public static class Cli
@@ -136,7 +136,7 @@ public static class Cli
 
         if (method == "unlatch")
         {
-            return Unlatch(new RefusalLatch(config.LatchPath), output);
+            return Unlatch(new RefusalLatch(config.LatchPath), output, error);
         }
 
         using var host = new EdiabasdHost(config);
@@ -162,8 +162,9 @@ public static class Cli
         return r.Ok ? Ok : ErrorResponse;
     }
 
-    /// Prints what the gate refused and clears it; needs neither the cable nor libkline.
-    static int Unlatch(RefusalLatch latch, TextWriter output)
+    /// Prints what the gate refused and clears it; needs neither the cable nor libkline. A latch
+    /// file that cannot be removed is an error (exit 1), and the latch stays.
+    static int Unlatch(RefusalLatch latch, TextWriter output, TextWriter error)
     {
         var info = latch.Current;
         if (info is null)
@@ -173,7 +174,18 @@ public static class Cli
         else
         {
             output.WriteLine(JsonSerializer.Serialize(info, Pretty));
-            latch.Clear();
+            output.Flush();
+            try
+            {
+                latch.Clear();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                error.WriteLine($"ediabasd: cannot remove {latch.FilePath}: {(ex.InnerException ?? ex).Message}");
+                error.Flush();
+                return ErrorResponse;
+            }
+
             output.WriteLine($"ediabasd: removed {latch.FilePath}");
         }
 

@@ -52,6 +52,51 @@ public sealed class VariantCacheTests : IDisposable
         Assert.Equal("N62_TUE2", new VariantCache(CachePath).Lookup("D_MOTOR", "aa"));
     }
 
+    [Fact]
+    public void GroupsThatDifferOnlyInCase_ReadEmpty_AndAreReplacedOnStore()
+    {
+        // As the Zig engine reads it: two entries for one group are no answer rather than a guess.
+        Directory.CreateDirectory(Path.GetDirectoryName(CachePath)!);
+        File.WriteAllText(CachePath, "{\"d_motor\": {\"sha256\": \"aa\", \"variant\": \"A\"}, \"D_MOTOR\": {\"sha256\": \"aa\", \"variant\": \"B\"}, \"OTHER\": {\"sha256\": \"aa\", \"variant\": \"C\"}}");
+        var c = new VariantCache(CachePath);
+        Assert.Null(c.Lookup("D_MOTOR", "aa"));
+        Assert.Null(c.Lookup("OTHER", "aa"));
+        c.Store("D_MOTOR", "aa", "N62_TUE2");
+        Assert.Equal("N62_TUE2", new VariantCache(CachePath).Lookup("d_motor", "aa"));
+    }
+
+    [Theory]
+    [InlineData("{\"D_MOTOR\": {\"sha256\": \"aa\", \"variant\": \"A\"}, \"D_MOTOR\": {\"sha256\": \"aa\", \"variant\": \"B\"}}")]
+    [InlineData("{\"D_MOTOR\": {\"sha256\": \"aa\", \"variant\": \"A\", \"variant\": \"B\"}}")]
+    [InlineData("{\"d_motor\": null, \"D_MOTOR\": {\"sha256\": \"aa\", \"variant\": \"A\"}}")]
+    public void AKeyGivenTwice_ReadsEmpty(string text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(CachePath)!);
+        File.WriteAllText(CachePath, text);
+        Assert.Null(new VariantCache(CachePath).Lookup("D_MOTOR", "aa"));
+    }
+
+    [Fact]
+    public void AStoreThatCannotWrite_ThrowsNothing()
+    {
+        // A regular file where the state directory should be.
+        File.WriteAllText(Path.GetDirectoryName(CachePath)!, "");
+        var c = new VariantCache(CachePath);
+        c.Store("D_MOTOR", "aa", "N62_TUE2");
+        Assert.Null(c.Lookup("D_MOTOR", "aa"));
+    }
+
+    [Fact]
+    public void ALiveJobOnAGroup_WithAnUnwritableCache_StillRuns()
+    {
+        File.WriteAllText(Path.GetDirectoryName(CachePath)!, "");
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), new VariantCache(CachePath), null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("cmd_ident", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.True(api.ResultSets(out _));
+    }
+
     static string GrpHash() =>
         Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(TestPaths.UpstreamTestEcu, "cmd_ident.grp")))).ToLowerInvariant();
 

@@ -89,6 +89,12 @@ public sealed class FakeCable : ILiveCable
         OnRefused?.Invoke(refusal);
     }
 
+    /// What KlineTransport.ClearReason does: forgets the reason unless latched.
+    public void ClearReason()
+    {
+        if (Reason != KlineReason.GateRefused) Reason = KlineReason.Ok;
+    }
+
     public void Cancel()
     {
         CancelCount++;

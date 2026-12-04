@@ -8,8 +8,12 @@ public interface ILiveCable : IDisposable
 {
     EdInterfaceBase Interface { get; }
 
-    /// libkline's reason for the first failure since connect (GateRefused once latched).
+    /// libkline's reason for the first failure since the cable was made or ClearReason last
+    /// ran (GateRefused once latched, whatever ran since).
     KlineReason Reason { get; }
+
+    /// Forgets the first failure before the next job, so Reason is that job's own; a latch stays.
+    void ClearReason();
 
     /// What libkline's gate refused first; null until the cable latches.
     KlineRefusal? Refusal { get; }
@@ -39,6 +43,8 @@ public sealed class LiveCable : ILiveCable
     public EdInterfaceBase Interface => _iface;
 
     public KlineReason Reason => _iface.Transport.LastReason;
+
+    public void ClearReason() => _iface.Transport.ClearReason();
 
     public KlineRefusal? Refusal => _iface.Transport.Refusal;
 

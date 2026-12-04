@@ -119,6 +119,43 @@ public sealed class RefusalLatchTests : IDisposable
     }
 
     [Fact]
+    public void ARefusalMetWhileTheDirectoryCannotBeReached_IsKept()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return; // root searches any directory
+        var stateDir = Path.GetDirectoryName(LatchPath)!;
+        Directory.CreateDirectory(stateDir);
+        var mode = File.GetUnixFileMode(stateDir);
+        var latch = new RefusalLatch(LatchPath);
+        File.SetUnixFileMode(stateDir, UnixFileMode.None);
+        try
+        {
+            latch.Set(Info("FS_LESEN"));
+        }
+        finally
+        {
+            File.SetUnixFileMode(stateDir, mode);
+        }
+
+        // Reachable again, with no file: this process is still latched, with the refusal it met.
+        Assert.False(File.Exists(LatchPath));
+        Assert.Equal(Info("FS_LESEN"), latch.Current);
+        latch.Set(Info("ENDE"));
+        Assert.Equal("FS_LESEN", latch.Current!.Job);
+    }
+
+    [Fact]
+    public void ASetOverAnUnreadableFile_LeavesTheFile_AndKeepsTheRefusal()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(LatchPath)!);
+        File.WriteAllText(LatchPath, "{");
+        var latch = new RefusalLatch(LatchPath);
+        latch.Set(Info());
+        Assert.Equal("{", File.ReadAllText(LatchPath));
+        File.Delete(LatchPath);
+        Assert.Equal(Info(), latch.Current);
+    }
+
+    [Fact]
     public void MemoryLatch_KeepsTheFirst_AndClears()
     {
         var latch = new MemoryLatch();
