@@ -27,6 +27,12 @@ public sealed class Recordings : IDisposable
 
     public string Empty() => Write("");
 
+    /// A new empty folder inside Dir, for a replay to record into.
+    public string NewDir() => Directory.CreateDirectory(Path.Combine(Dir, Guid.NewGuid().ToString("N"))).FullName;
+
+    /// The one file in dir; fails if there is not exactly one.
+    public static string OnlyFile(string dir) => Assert.Single(Directory.GetFiles(dir));
+
     public string Write(string content)
     {
         var path = Path.Combine(Dir, Guid.NewGuid().ToString("N") + ".jsonl");
