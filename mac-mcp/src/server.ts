@@ -10,7 +10,7 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
-import { BridgeError, DESCRIBE_ENGINE_UNAVAILABLE_HINT, cleanText, configError, describePolicyMismatch, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
+import { BridgeError, DESCRIBE_ENGINE_UNAVAILABLE_HINT, cleanText, configError, describePolicyMismatch, enginePolicyMismatch, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
@@ -290,7 +290,7 @@ export function buildServer(parts: ServerParts): McpServer {
 
   // The pre-flight telegram check (spec 1.3): one Preflight per agent version and telegrams.json
   // hash, as /health gives them, so its saved cache is dropped when either changes.
-  const preflightCfg: PreflightConfig = parts.preflight ?? { mode: "enforce", exceptions: [] };
+  const preflightCfg: PreflightConfig = { ...(parts.preflight ?? { mode: "enforce", exceptions: [] }), native };
   let telegramRule: TelegramRule | undefined = parts.telegramRule;
   let jobPreflight: { stamp: string; p: Preflight } | null = null;
   /** The newest /health answer (every ediabas_* handler asks before it sends). */
@@ -342,7 +342,7 @@ export function buildServer(parts: ServerParts): McpServer {
     if (parts.nativeHealth) {
       let describeWarning: string | null = null;
       const h = await parts.nativeHealth();
-      if (h.policySha256 && macSha && h.policySha256.toLowerCase() !== macSha) throw policyMismatch(h.policySha256.toLowerCase(), macSha);
+      if (h.policySha256 && macSha && h.policySha256.toLowerCase() !== macSha) throw enginePolicyMismatch(h.engine, h.policySha256.toLowerCase(), macSha);
       const macTelegrams = parts.telegramsSha256 ?? null;
       if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
       // The pre-flight's cache key: the engine's version, and the rule its gate was just shown to match.
@@ -553,7 +553,7 @@ export function buildServer(parts: ServerParts): McpServer {
           // As vm_health: a reviewedJobs change is announced at the next call of any tool.
           ctx.notice = watch.observe(h.approvals, new Date((parts.now ?? Date.now)()));
           const describeEngine = parts.describeHealth ? await describeEngineStatus(parts.describeHealth) : undefined;
-          return formatBridgeHealth(h, policy.version, mac, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, describeEngine);
+          return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, describeEngine, parts.pinNotes);
         }),
     );
   }
@@ -686,7 +686,7 @@ export function buildServer(parts: ServerParts): McpServer {
       title: "Fault and info texts from the SGBD files",
       description:
         "Looks up the texts of fault codes (FORTTEXTE) in the SGBD files, for several modules in one call. " +
-        "The agent reads the .prg files: no cable, no car and nothing sent; works at the desk while a BMW tool is open. " +
+        (native ? "The engine reads the .prg files on this Mac: no cable, no car and nothing sent. " : "The agent reads the .prg files: no cable, no car and nothing sent; works at the desk while a BMW tool is open. ") +
         "Codes are hex, as the fault tables print them (944E or 0x944E, any case). `info: true` looks up info memory codes (IORTTEXTE) instead. " +
         "A code with no row in the asked table is tried in the other table of the same file and in sibling SGBDs (KGM_60 then KGM_*), labelled with where the text came from; with none it says so. A group file or unknown name tries up to 3 .prg files whose name contains it, labelled as candidates. Read-only.",
       inputSchema: {
@@ -718,7 +718,7 @@ export function buildServer(parts: ServerParts): McpServer {
       title: "Find jobs by keyword in SGBD files",
       description:
         "Searches the job names, descriptions, arguments and results of several SGBD files for keywords, ranked by how many of your terms a job matches. " +
-        "The agent reads the .prg files: no cable, no car and nothing sent. " +
+        (native ? "The engine reads the .prg files on this Mac: no cable, no car and nothing sent. " : "The agent reads the .prg files: no cable, no car and nothing sent. ") +
         "Terms are matched as case-insensitive substrings in the SGBD's own words, mostly German (e.g. SCHLUESSEL, FBD, FUNK, ANTENNE, OEL, NIVEAU, DEJUST, PUMPE): give several. " +
         "Each job shows whether the policy allows it; `allowedOnly` hides refused jobs. Read-only.",
       inputSchema: {
@@ -1331,7 +1331,9 @@ export function buildServer(parts: ServerParts): McpServer {
         "Compares the modules the car should have (config expectedModules: always, plus byOption for the option codes in NCS Expert's fa.trc) with the modules that answered: " +
         "expected and answering, expected but silent, expected but not read, answering but not expected, and option codes with no entry. " +
         "By default it checks the sweep (all its car sessions) while it is not finished or its newest session is the newest stored, else the newest car session; `session` picks one (its start as ediabas_changes lists it). The first line says what was checked. " +
-        "Reads fa.trc through the agent and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only.",
+        (native
+          ? "Reads the Mac's own session files (no fa.trc on the native backend: only \"always\" modules are expected): no car and nothing sent. Read-only."
+          : "Reads fa.trc through the agent and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only."),
       inputSchema: {
         session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the sweep while it is not finished or still the newest read, else the newest session)."),
       },

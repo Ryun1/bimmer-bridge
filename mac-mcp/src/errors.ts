@@ -97,6 +97,18 @@ export function policyMismatch(agentSha256: string, macSha256: string, side: Old
 }
 
 /**
+ * Native: the engine's job policy file differs from this Mac's. There is no VM agent to update:
+ * the engine embeds the policy when it is built. Nothing was sent.
+ */
+export function enginePolicyMismatch(engine: string, engineSha256: string, macSha256: string): BridgeError {
+  return new BridgeError(
+    "policy_mismatch",
+    `The engine's (${cleanText(engine, 40)}) job policy (sha256 ${cleanText(engineSha256.slice(0, 12), 40)}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
+      "They must carry the same policy/policy.json: rebuild ediabasd from this checkout and restart Claude (Cmd+Q).",
+  );
+}
+
+/**
  * Native with describeEnginePath: the describe engine's job policy file differs from this Mac's,
  * or it did not load one (null). `engine` is the name it reports (ediabasd-zig). Nothing was sent.
  */

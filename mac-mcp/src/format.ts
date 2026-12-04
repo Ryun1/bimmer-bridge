@@ -231,11 +231,7 @@ export function formatHealth(
   if (mac && clean(h.version) !== mac.version) {
     lines.push(`WARNING: the Mac server (${mac.version}) and the agent (${clean(h.version)}) are different versions. ${updateHint(side)}`);
   }
-  if (mac && mac.diskVersion != null && mac.diskVersion !== mac.version) {
-    lines.push(
-      `WARNING: this Mac server is running ${mac.version}, but the server files on disk are ${mac.diskVersion}: quit Claude completely (Cmd+Q) and open it again.`,
-    );
-  }
+  if (mac) lines.push(...diskVersionLines(mac));
   lines.push(
     `Windows: ${clean(h.os.description)} (OS ${clean(h.os.osArchitecture)}, agent process ${clean(h.os.processArchitecture)})`,
   );
@@ -435,9 +431,11 @@ export function formatBridgeHealth(
   unlatchCommand = "ediabasd unlatch",
   macPolicyRevision: string | null = null,
   describeEngine?: DescribeEngineStatus,
+  pinNotes: Record<string, string> = {},
 ): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
+    ...diskVersionLines(mac),
     `Engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, libkline ${truncate(clean(h.kline), ENGINE_FIELD_MAX)}`,
     ...(describeEngine ? [describeEngineLine(describeEngine)] : []),
     `Ecu folder: ${truncate(clean(h.ecuPath), ENGINE_FIELD_MAX)}`,
@@ -475,8 +473,14 @@ export function formatBridgeHealth(
         "a removed approval is not applied until the file is valid.",
     );
   }
-  if (h.approvals) lines.push(...approvedJobLines(h.approvals, { entries: NOTICE_ENTRIES_MAX, entry: NOTICE_ENTRY_MAX }));
+  if (h.approvals) lines.push(...approvedJobLines(h.approvals, { entries: NOTICE_ENTRIES_MAX, entry: NOTICE_ENTRY_MAX }, pinNotes));
   return lines.join("\n");
+}
+
+/** The running server against the files on disk: a restart was missed after an update. */
+function diskVersionLines(mac: MacServerInfo): string[] {
+  if (mac.diskVersion == null || mac.diskVersion === mac.version) return [];
+  return [`WARNING: this Mac server is running ${mac.version}, but the server files on disk are ${mac.diskVersion}: quit Claude completely (Cmd+Q) and open it again.`];
 }
 
 const TITLE_MAX = 60;

@@ -237,7 +237,7 @@ where the message is not enough. The ones that need judgement here:
   suggest INPA, Tool32 or another route to read them.
 - **`[job_would_latch]`** — nothing was sent: the Mac read the job's code from its SGBD file and
   found a request the agent's telegram gate would refuse, which would have shut the agent until
-  it restarts. In a batch the whole call was refused (the message names each job); re-send the
+  it restarts (on native: the engine's frame gate, latched until the owner runs `ediabasd unlatch`). In a batch the whole call was refused (the message names each job); re-send the
   batch without those jobs only if the user wants the rest. The sweep and census mark that module
   and go on. Never retry it, never look for another job or route, and never suggest
   `preflightExceptions` or `"preflight": "warn"` to get it run: those are the owner's, for a

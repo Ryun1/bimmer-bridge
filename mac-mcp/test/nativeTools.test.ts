@@ -153,7 +153,7 @@ describe("tool set by backend", () => {
     );
     expect(instructions?.match(/Call bridge_health first/g)).toHaveLength(1);
     // What was there stays.
-    expect(instructions).toContain("Never retry a refusal ([job_not_allowed], [job_needs_review], [frame_refused])");
+    expect(instructions).toContain("Never retry a refusal ([job_not_allowed], [job_needs_review], [job_would_latch], [frame_refused])");
   });
 
   it("ediabas_describe's parameter hints on native say what the engine does with them", async () => {
@@ -267,6 +267,8 @@ describe("native preflight", () => {
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^\[job_would_latch\]/);
     expect(r.text).toContain("sends $31 2A");
+    expect(r.text).toContain("The engine's frame gate would refuse this request and latch until the owner clears it (ediabasd unlatch).");
+    expect(r.text).not.toContain("agent");
     expect(backend.jobs).toEqual([]);
     expect(backend.batches).toEqual([]);
   });
@@ -275,7 +277,10 @@ describe("native preflight", () => {
     const backend = new StubBackend();
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth({ policySha256: "0".repeat(64) }) });
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
-    expect(r.text).toMatch(/^\[policy_mismatch\]/);
+    expect(r.text).toMatch(/^\[policy_mismatch\] The engine's \(ediabasd-net\) job policy \(sha256 000000000000\) differs/);
+    // Native has no VM agent: the fix is the engine's, not the Update line's.
+    expect(r.text).toContain("rebuild ediabasd from this checkout and restart Claude");
+    expect(r.text).not.toMatch(/agent|Update line|vm_health/);
     expect(backend.jobs).toEqual([]);
   });
 

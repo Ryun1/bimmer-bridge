@@ -357,6 +357,20 @@ describe("formatBridgeHealth", () => {
   const GATE_WARNING =
     "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild ediabasd from this checkout.";
 
+  it("bridge_health puts the owner's pin note beside a pinned entry, as vm_health does", () => {
+    const h = { ...base, approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:STATUS_X@b8ae0dd9d242"], hash: "h1" } };
+    const text = formatBridgeHealth(h, 5, mac, sha, tsha, undefined, null, undefined, { "NVE_65:STATUS_X": "night vision supply\u0007" });
+    expect(text).toContain("  NVE_65:STATUS_X@b8ae0dd9d242 — night vision supply");
+    expect(formatBridgeHealth(h, 5, mac, sha, tsha).split("\n")).toContain("  NVE_65:STATUS_X@b8ae0dd9d242");
+  });
+
+  it("bridge_health warns when the server files on disk are another version, and not when they match", () => {
+    const warning = "WARNING: this Mac server is running 0.7.1, but the server files on disk are 0.7.2: quit Claude completely (Cmd+Q) and open it again.";
+    expect(formatBridgeHealth(base, 5, { ...mac, diskVersion: "0.7.2" }, sha, tsha).split("\n")[1]).toBe(warning);
+    expect(formatBridgeHealth(base, 5, { ...mac, diskVersion: "0.7.1" }, sha, tsha)).not.toContain("files on disk");
+    expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toContain("files on disk");
+  });
+
   it("bridge_health prints the policy revision under the job policy line, cleaned, and nothing without one", () => {
     const lines = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, "2026-11-30 (0.11.0): CAS refused\u001b[2J.").split("\n");
     const i = lines.findIndex((l) => l.startsWith("Job policy: engine version 5"));
