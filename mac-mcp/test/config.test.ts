@@ -248,6 +248,74 @@ describe("config.local.json", () => {
     expect(loadConfig({ EDIABAS_BACKEND: "vm" }, "/h", path).config.describeEnginePath).toBeUndefined();
   });
 
+  describe("the engine's paths must be absolute or start with ~/", () => {
+    const NOT_STARTED = "must be an absolute path or start with ~/; the native engine is not started, and every ediabas_* tool and bridge_health will report this until it is fixed.";
+
+    it.each(["ediabasdPath", "ediabasdConfig", "dotnetRoot", "describeEnginePath"])("config.local.json %s that is relative stops the native engine", (key) => {
+      for (const value of ["ediabasd", "./build/ediabasd", "m2/e.json"]) {
+        write({ backend: "native", [key]: value });
+        const { config, warnings } = loadConfig({}, "/h", path);
+        expect(config.backend).toBe("native");
+        expect(config.backendError).toBe(
+          `config.local.json ${key} is "${value}"; it must be an absolute path or start with ~/, so the native engine is not started. Fix it and restart the MCP server (restart Claude).`,
+        );
+        expect(warnings).toEqual([`${path}: ${key} ${NOT_STARTED}`]);
+        // Nothing falls back to another binary, config or runtime in its place.
+        if (key === "ediabasdConfig") expect(config.ediabasdConfig).toBeUndefined();
+        if (key === "dotnetRoot") expect(config.dotnetRoot).toBeUndefined();
+        if (key === "describeEnginePath") expect(config.describeEnginePath).toBeUndefined();
+      }
+    });
+
+    it.each([
+      ["EDIABASD_PATH", "ediabasd"],
+      ["EDIABASD_DESCRIBE_PATH", "zig-out/bin/ediabasd"],
+    ])("%s that is relative stops the native engine", (name, value) => {
+      const { config, warnings } = loadConfig({ EDIABAS_BACKEND: "native", [name]: value }, "/h");
+      expect(config.backendError).toBe(
+        `${name} is "${value}"; it must be an absolute path or start with ~/, so the native engine is not started. Fix it and restart the MCP server (restart Claude).`,
+      );
+      expect(warnings).toEqual([`${name} ${NOT_STARTED}`]);
+    });
+
+    it("the environment's value is the one checked, as it is the one used", () => {
+      write({ backend: "native", ediabasdPath: "ediabasd" });
+      const { config, warnings } = loadConfig({ EDIABASD_PATH: "/opt/ediabasd" }, "/h", path);
+      expect(config.backendError).toBeUndefined();
+      expect(config.ediabasdPath).toBe("/opt/ediabasd");
+      expect(warnings).toEqual([]);
+    });
+
+    it("two relative paths are both named", () => {
+      write({ backend: "native", ediabasdPath: "ediabasd", dotnetRoot: "dotnet" });
+      const { config, warnings } = loadConfig({}, "/h", path);
+      expect(config.backendError).toBe(
+        'config.local.json ediabasdPath is "ediabasd"; it must be an absolute path or start with ~/, so the native engine is not started. ' +
+          'config.local.json dotnetRoot is "dotnet"; it must be an absolute path or start with ~/, so the native engine is not started. Fix them and restart the MCP server (restart Claude).',
+      );
+      expect(warnings).toHaveLength(2);
+    });
+
+    it("absolute and ~/ paths are taken as they are", () => {
+      write({ backend: "native", ediabasdPath: "~/bin/ediabasd", ediabasdConfig: "/m2/e.json", dotnetRoot: "~/dotnet", describeEnginePath: "/zig/ediabasd" });
+      const { config, warnings } = loadConfig({}, "/h", path);
+      expect(warnings).toEqual([]);
+      expect(config.backendError).toBeUndefined();
+      expect(config).toMatchObject({ ediabasdPath: "/h/bin/ediabasd", ediabasdConfig: "/m2/e.json", dotnetRoot: "/h/dotnet", describeEnginePath: "/zig/ediabasd" });
+    });
+
+    it("on the VM backend a relative engine path is a warning and is ignored", () => {
+      write({ ediabasdPath: "ediabasd", ediabasdConfig: "e.json", dotnetRoot: "dotnet" });
+      const { config, warnings } = loadConfig({}, "/h", path);
+      expect(config.backendError).toBeUndefined();
+      expect(config.ediabasdPath).toBe(loadConfig({}, "/h").config.ediabasdPath);
+      expect(config.ediabasdConfig).toBeUndefined();
+      expect(config.dotnetRoot).toBeUndefined();
+      expect(warnings).toEqual(["ediabasdPath", "ediabasdConfig", "dotnetRoot"].map((k) => `${path}: ${k} must be an absolute path or start with ~/; it is ignored.`));
+      expect(loadConfig({ EDIABASD_PATH: "ediabasd" }, "/h").warnings).toEqual(["EDIABASD_PATH must be an absolute path or start with ~/; it is ignored."]);
+    });
+  });
+
   it("an unknown backend in config.local.json is a config error", () => {
     write({ backend: "both" });
     expect(loadConfig({}, "/h", path).config.backendError).toMatch(/backend.*"both".*vm or native/);
