@@ -430,23 +430,29 @@ to run if its output already exists. Two changes from the plan:
 
 | | |
 |---|---|
-| Date, charger voltage, ignition-on time | |
-| Completed: all, or the last job on each side | |
-| `EDIABAS.INI` checked (`check-ini`): `IfhTrace` 3, SHA-256 unchanged | |
-| `XGate.log` for the trip: any `REFUSED`, `LATCHED` or new `fkt=` | |
+| Date, charger voltage, ignition-on time | 2026-12-04; 12.07 V with the charger on, so the charger was probably not charging; ignition on about 20:03:57, off about 20:09:28 (5.5 min) |
+| Completed: all, or the last job on each side | All steps ran once, in order, with no retries: check, vm-b, trace-b, vm-c, vm-idle (EDIABAS released after about 70 s, not 20 s), free, nat-b1, nat-b16, nat-c, trace-bc, check-ini. Ryan typed each step in Terminal; Claude Code read the outputs (Desktop has no shell). |
+| `EDIABAS.INI` checked (`check-ini`): `IfhTrace` 3, SHA-256 unchanged | Agent 0.14.0 ready: `GATE:OBD`, telegram check enforcing, latch none. Since 2026-12-04 the INI is not read; the agent enforces `IfhTrace` itself. |
+| `XGate.log` for the trip: any `REFUSED`, `LATCHED` or new `fkt=` | Not read yet. No refusal on either side: no `frame_refused`, no `[job_not_allowed]`, nothing latched. |
 
 ### Results: session B
 
 | | |
 |---|---|
-| Results, native (1 ms) against VM | |
-| Results, native (16 ms) against VM | |
-| Telegrams: matched, first divergence | |
+| Results, native (1 ms) against VM | **native_error**: `IFH-0003` (see "The 1 ms IDENT" below). The ECU's reply did reach the Mac, complete and with the right checksum. |
+| Results, native (16 ms) against VM | **match** |
+| Telegrams: matched, first divergence | Request `82 57 F1 1A 80` and the 35-byte reply `9F F1 57 5A 80 … 39 26` are byte for byte the same in the VM's trace (`b-ifh.trc` line 5351) and in both native recordings. `telegrams.ts compare` reports a divergence at exchange 0 only because `IFH.trc` still holds 121 earlier exchanges (desk sessions); it compares from the start of the file. |
 
 | Recording | Latency | Echoes | Echo ms min/median/max | Replies | Reply ms min/median/max | Short reads |
 |---|---|---|---|---|---|---|
-| | 1ms | | | | | |
-| | 16ms | | | | | |
+| `kline-20261204T200736Z-56721` | 1ms | 1 | 255.6 / 255.6 / 255.6 | 1 | (arrived with the echo) | 1 (EdiabasLib's drain) |
+| `kline-20261204T200820Z-56858` | 16ms | 1 | 9.8 / 9.8 / 9.8 | 1 | 31.9 / 31.9 / 31.9 | 0 |
+
+The VM's reply time for the same IDENT was 32 ms (trace timestamps 46 → 78), the same as native at 16 ms.
+
+**The 1 ms IDENT (`nat-b1`).** This was the first open of the cable on the Mac after it was unticked from the VM. libkline sent the request at 19.8 ms. EdiabasLib then asked for the 6-byte echo with its fixed 100 ms `EchoTimeout` (`TransKwp2000`, EdInterfaceObd.cs:4140), and no byte came. It drained (`ReceiveData(…, receiveData.Length, …)`, which always ends in a timeout), got the echo and the whole reply together in one read (41 bytes), and returned `IFH-0003` ("No echo received"). Every other 1 ms exchange on this trip, 35 of them in session C, had its echo in 1.0–9.3 ms (median about 1.3 ms). So the bytes reached the Mac about 250 ms late, once, on the first exchange after the cable moved. Neither libkline's framing nor EdiabasLib's is at fault: libkline reads exactly the length asked for.
+
+Not explained yet: why that first exchange was late. The recording cannot show when the echo receive started or gave up, because the recorder then wrote nothing for a receive that got no bytes. **Changed 2026-12-04 (Ryan: log as much as possible):** libkline now records every receive, including one that got nothing, with `want`, `timeout_ms`, `tel_end_ms` and `start_us`. `telegrams.ts timing` counts those separately as "empty receives". Hypothesis, to test on the next trip: the first exchange after the USB device is handed from the VM back to macOS (latency timer just set on a freshly attached device, or the cable's state left by the VM). Test: on the next trip, put a short read (`UTILITY STATUS_UBATT`, no telegram) and then one IDENT at 1 ms first, (zero-byte receives are now recorded).
 
 If latency 1 is no faster than 16, M0's open risk 3 is real; the fallback is a longer
 `ObdAddRecTimeout`, for M3.
@@ -455,14 +461,19 @@ If latency 1 is no faster than 16, M0's open risk 3 is real; the fallback is a l
 
 ## 4. Session C: fault memory, vehicle status and the whole-car reads (from trip BC)
 
+`car-compare compare`: **match 16, both_error 1, differ 3**, out of 20. Native took 11 s, the VM 17 s.
+
 | ECU | Job | Outcome | Difference, explained |
 |---|---|---|---|
-| | | | |
+| `D_PGS` | `FS_LESEN` | both_error | `IFH-0009` (no response) on both sides, after about 3.8 s. Comfort access did not answer either engine: the module, not the bridge. Worth a look on its own. |
+| `KGM_60` | `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_2` | differ | Only the raw `_TEL_ANTWORT`, bytes 88–96 (end of the block); every decoded result matches. The gateway's history changed in the four minutes between the reads. |
+| `KGM_60` | `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3` | differ | Same values, different case: the VM gives `STAT_WECKER_CAN_ID_HEX_*` as `0x03d5`, native as `0x03D5`. **An interpreter difference**: EdiabasLib formats this hex in upper case where EDIABAS uses lower case. Harmless to a reader, but anything that compares strings across backends (the fault history, `ediabas_changes`) must not count it as a change. For M3. |
+| `KOMB60` | `STATUS_KLEMMENSPANNUNG` | differ | Live value: 12.021 V on the VM, 12.047 V native. |
 
 | | VM | Native |
 |---|---|---|
-| IFH-0003 errors | | |
-| Short reads | — | |
+| IFH-0003 errors | 0 | 0 (session C); 1 in session B at 1 ms, above |
+| Short reads | — | 0 in session C |
 
 Live values such as voltages may differ between the two reads; fault entries and identities may
 not.
@@ -473,8 +484,8 @@ not.
 
 | Item | Evidence | Status |
 |---|---|---|
-| 1. `IDENT` on `NVE_65`: results and telegrams match | | |
-| 2. Fault memory, vehicle status, whole-car reads match; IFH-0003 and short reads counted | | |
+| 1. `IDENT` on `NVE_65`: results and telegrams match | Section 3: telegrams byte for byte; results match at 16 ms; the 1 ms run failed once on a late echo (first exchange after the cable moved) | met, with one open question |
+| 2. Fault memory, vehicle status, whole-car reads match; IFH-0003 and short reads counted | Section 4: 16 match, 1 failed on both sides alike, 3 differ (live data, changed history, hex case); 0 IFH-0003 and 0 short reads at 1 ms | met |
 | 3. Fast init | M0: no module uses 0x010C | dropped |
 | 4. Linux repeat | M0, section 9 | dropped |
 
@@ -493,4 +504,6 @@ natively (M1, section 2), `NVE_65 STATUS_BORDNETZSPANNUNG` among them, so native
   gate rule for 0x30 with that option (M1's suggestion) would recover most; it needs its own
   test cases, and the 0x30 option bytes are SGBD-specific, so each concept is checked first.
 - `KOMB60` `STATUS_KLEMMENSPANNUNG` passes the gate: the native voltage source.
-- Any telegram divergence found (sections 3 and 4).
+- Any telegram divergence found (sections 3 and 4): none in the telegrams. One result difference: EdiabasLib's upper-case hex (`STAT_WECKER_CAN_ID_HEX_*`, section 4).
+- The late first echo at 1 ms (section 3): test the first exchange after the cable moves, with the fuller receive records.
+- `telegrams.ts compare` should start at the trip's part of `IFH.trc`, not the file's first exchange.
