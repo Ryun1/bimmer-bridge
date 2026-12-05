@@ -416,20 +416,47 @@ Blocked on decision B. When it runs:
 ## Amendments from the P1 plan (2026-12-04)
 
 Found while writing the [parity harness plan](../plans/2026-12-04-parity-harness.md). Where the
-P1 section above says otherwise, these hold:
+P1 section above says otherwise, these hold. Checked line by line against what was built on
+2026-12-05; where the work went another way it is said here, and in
+[m3-results.md, part 2](../../native/m3-results.md#part-2-the-parity-harness).
 
 - **H5, strict replay.** A strict replay needs every receive recorded with what it asked for.
-  Trips B and C (recorded before `f7d9768`) cannot be replayed strictly as they are. A replay
-  session can itself be recorded, so running the .NET engine on any recording, those included,
-  gives a strict-capable recording of every call it made; the Zig engine replays that one.
+  Trips B and C (recorded before `f7d9768`) cannot be replayed strictly as they are: libkline
+  refuses a strict open of a recording with a receive that has no `want`. A replay session can
+  itself be recorded, so running the .NET engine on any recording, those included, gives a
+  strict-capable recording of every call it made; the Zig engine replays that one
+  (`coverage run --replay OLD --record DIR`). The derived recording holds only the calls the
+  lenient replay accepted: where the engine sends something the old recording lacks, that send
+  is a mismatch and is not written, so the strict replay of the derived recording stops there.
 - **H1.** The Zig runner executable arrives with plan 2, when it has something to run. P1 fixes
-  its flags (`coverage run`'s) and its record model in Zig.
+  its flags (`coverage run`'s) and its record model in Zig
+  (`ediabasd/src/testing/coverage_model.zig`, which reads both coverage golden files and the
+  job list).
+- **H2.** `coverage compare` takes two files at a time (`--labels`, `--exact`): the three
+  columns are pairs, Zig against .NET with `--exact`, the 2026-11-23 VM run against either
+  without it.
+- **H4.** The golden vectors are `dev/golden/numeric-cases.json`: `StringToValue`,
+  `StringToFloat`, `FormatResult` (the `""` format included), System.Text.Json's text for a
+  real, the double-to-integer casts, and every error code's text (added). `flt2a`, `a2fix`'s
+  clamp beyond `StringToValue`, and `date`'s week of year have no case yet; they go with those
+  opcodes into plans 2 and 3.
 - **H6.** The synthetic recordings are a shared case file at the interface level (parameters,
-  requests, a recording; the answers and every cable call), with no SGBD.
+  requests, a recording; the answers and every cable call), with no SGBD:
+  `dev/golden/link-cases.json`, 20 cases. The one beyond the plan's 19 is "response pending four
+  times (RetryNr78 2)": EdiabasLib gives up on the fourth pending answer, not the third.
 - **H7.** P1 covers request parsing and the error map. Result shaping and the batch, timeout
   and screen cases go to plan 5, with the Zig service's test seam.
 - **H8.** P1 delivers the assembler, the opcode account for corpus a, and the file-op fixture.
-  Plans 2 and 3 add a fixture for each opcode they port that corpus a never executes.
+  Corpus a executes 118 of the 168 implemented opcodes; the file-op fixture runs 7 more, which
+  leaves 43. Plans 2 and 3 add a fixture for each opcode they port that no corpus executes.
+  The fixture's `FILE_OUTSIDE` shows EdiabasLib opening a file outside the Ecu folder: under
+  decision C the Zig engine refuses it, the one expected difference there.
+- **Decision K.** The repo has no CI yet. Each golden file's .NET test compares against it on
+  every suite run, and `zig build test -Drequire_test_ecu=true` makes a missing submodule a
+  failure instead of a skip: the suite commands use it. The CI job is left to the builder.
+- **libkline.** The device path changed in a third way, beyond the `open` event's `"v":2` and
+  the recorded DSR read: recording a send or receive of 256 bytes or more overflowed
+  (`7eebbdc`, found by a link case).
 - **Corpora b to e.** Their reference runs (the owner's Ecu folder, the M2 recordings) are made
   by the plan that first compares against them: b and c in plans 2 and 3, d and e in plan 4,
   which also builds the runner that maps M2's recordings to their job lists.

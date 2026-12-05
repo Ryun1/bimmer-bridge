@@ -28,21 +28,28 @@ to the VM: [install.md](install.md#updating).
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process |
 | telegram gate | `(cd gate && zig build test --summary all)` | `XGate32.dll`'s rule and handler, every case in `policy/telegram-cases.json` |
-| native engine | `$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings |
+| native engine | `$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST link cases (`dev/golden/link-cases.json`) |
+| parity harness | `$D test dev/coverage.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, the opcode table, the numeric cases, the fixture SGBDs ([dev/README.md](../dev/README.md#parity-harness-m3)) |
 | everything | `./release.sh --no-build` | the four VM-side suites above (agent, MCP server, deploy server, dev tools) plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and, when `pwsh` is installed, a parse check of the `vm-setup/*.ps1` scripts |
 
 The native suites need Zig 0.16 (`/opt/homebrew/bin/zig`) and the .NET 10 SDK; `release.sh`
 does not run them. For `dotnet` by hand:
 
 ```sh
-export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
 (cd kline && zig build test --summary all)
-(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)
 (cd gate && zig build test --summary all)
-$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests
+(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)
+export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
+$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests && $D test dev/coverage.Tests
 (cd mac-mcp && npx vitest run && npm run test:dev)
+dev/check-no-bmw-files.sh
 python3 -m unittest dev/test_serve.py
 ```
+
+`-Drequire_test_ecu=true` makes a missing `third_party/ediabaslib` submodule a failure. Without
+it, the one test that reads upstream's test SGBDs is skipped, which suits a build made only to
+install. `$D test dev/coverage.Tests` runs `zig build fixtures` in `ediabasd/` first, which runs
+the ediabasd Zig tests.
 
 `zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
 building `engine/` runs it, so a failing kline test fails the engine build too. `zig build` in
@@ -66,6 +73,8 @@ handles) is built by `vm-agent/build.sh` but can only be exercised in the VM, by
 | `sgbd-sweep.ts` | reads copies of the VM's SGBD and group files (`.prg`, `.grp`), decodes each job's code (instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every job the job policy allows, under the SGBD's name or any group that resolves to it, that sends something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)) |
 | `scrub-fixtures.ts` | copies a raw recording (`EDIABAS_RECORD_DIR`) into `fixtures/<scenario>/` with identifiers removed |
 | `fixtures/` | recorded scenarios (`idle`, `inpa-open`): [dev/fixtures/README.md](../dev/fixtures/README.md) |
+| `coverage/`, `coverage.Tests/`, `golden/` | the parity harness's runner (`coverage run`, `compare`, `opcodes`), its tests, and the golden files: [dev/README.md](../dev/README.md#parity-harness-m3) |
+| `trace-diff.ts`, `trace-opcodes.ts`, `trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([dev/README.md](../dev/README.md#trace-diffts)) |
 | `test/` | vitest tests for the replay agent, scrubber and SGBD sweep, run from `mac-mcp`; `fixtures-clean.test.ts` checks that every committed fixture needs no scrubbing; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
 
 ```sh

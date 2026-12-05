@@ -66,6 +66,10 @@ Changing the job list, in this order:
    tests, and so every `dev/coverage.Tests` build, fail. If a new record does not write back byte
    for byte, fix `writeRecord` there.
 
+A new key in a run of `jobs.json` must also be added to `RawRun` in
+`ediabasd/src/testing/coverage_model.zig`: the Zig reader refuses keys it does not know, and the
+.NET test project's build runs the Zig tests.
+
 Updating the Zig record count before regenerating deadlocks: the Zig test fails on the old files,
 so the .NET tests that would write the new ones never build.
 
