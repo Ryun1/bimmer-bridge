@@ -5,7 +5,9 @@
  *
  * FAKE_ENGINE_REVIEW: the `review` this engine gives job 1 (default `not_required`), so two
  *   engines can be made to differ in one place.
- * FAKE_ENGINE_LOG: a file; each request is appended as {"method", "stateHome", "dotnetRoot"}.
+ * FAKE_ENGINE_DETAIL_ARG_TYPE: the type of job 1's first argument in `describeFile` with
+ *   `detail: true` (default `string`); the plain list is the same either way.
+ * FAKE_ENGINE_LOG: a file; each request is appended as {"method", "stateHome", "dotnetRoot", "pid"}.
  * FAKE_ENGINE_HANG: a method this engine never answers.
  * FAKE_ENGINE_EXIT: a method on which this engine exits (code 3) without answering.
  * FAKE_ENGINE_EXIT_AT_START: when set, the engine exits (code 78) before reading anything.
@@ -16,6 +18,7 @@ import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const review1 = process.env.FAKE_ENGINE_REVIEW ?? "not_required";
+const detailArgType1 = process.env.FAKE_ENGINE_DETAIL_ARG_TYPE ?? "string";
 const log = process.env.FAKE_ENGINE_LOG ?? "";
 if (process.env.FAKE_ENGINE_EXIT_AT_START) process.exit(78);
 
@@ -49,12 +52,20 @@ function answer(method: string, p: Record<string, unknown>): Answer {
     return { ok: true, result: { ecu, variant: ecu, ...file, job: j.name, comment: j.comment, descriptionHash: null, verdict: j.verdict, arguments: [], results: [], durationMs: Math.random() } };
   }
   const extra = method === "describeFile" ? { tables: ["T1", "T2"] } : {};
-  return { ok: true, result: { ecu, variant: ecu, ...file, jobCount: jobs.length, jobs, ...extra, durationMs: Math.random(), commentsCutOff: null } };
+  const listed =
+    method === "describeFile" && p.detail === true
+      ? jobs.map((j, i) => ({
+          ...j,
+          arguments: [{ name: "ARG", type: i === 1 ? detailArgType1 : "string", comment: "synthetic argument" }],
+          results: [{ name: "JOB_STATUS", type: "string", comment: "synthetic result" }],
+        }))
+      : jobs;
+  return { ok: true, result: { ecu, variant: ecu, ...file, jobCount: jobs.length, jobs: listed, ...extra, durationMs: Math.random(), commentsCutOff: null } };
 }
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   const req = JSON.parse(line) as { id: unknown; method: string; params?: Record<string, unknown> };
-  if (log) appendFileSync(log, `${JSON.stringify({ method: req.method, stateHome: process.env.XDG_STATE_HOME ?? null, dotnetRoot: process.env.DOTNET_ROOT ?? null })}\n`);
+  if (log) appendFileSync(log, `${JSON.stringify({ method: req.method, stateHome: process.env.XDG_STATE_HOME ?? null, dotnetRoot: process.env.DOTNET_ROOT ?? null, pid: process.pid })}\n`);
   if (req.method === process.env.FAKE_ENGINE_EXIT) process.exit(3);
   if (req.method === process.env.FAKE_ENGINE_HANG) return;
   process.stdout.write(`${JSON.stringify({ id: req.id, ...answer(req.method, req.params ?? {}) })}\n`);

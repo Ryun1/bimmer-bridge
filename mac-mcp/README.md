@@ -15,6 +15,7 @@ All read-only (`readOnlyHint: true`). The contract is `docs/tools.md`.
 | `vm_list_windows` | windows open in the VM |
 | `vm_screenshot` | an image of the desktop or one window (`window`, `maxEdge`), then a one-line caption |
 | `vm_logs_list` / `vm_logs_read` | log files under the agent's allowed folders; read a tail or a range, optionally grep |
+| `bridge_logs_list` / `bridge_logs_read` | native backend only: the engine's own files on the Mac (audit log, variants, latch; EDIABAS traces; cable recordings) in the folders its `health` reports; read a tail or a range, optionally grep (a plain substring). Traces and recordings start with a note that they hold the VIN |
 | `ediabas_list_ecus` | SGBD (`prg`) and group (`grp`) names |
 | `ediabas_describe` | an SGBD's jobs with whether each is runnable (`namesOnly` skips the descriptions), or one job's description, its hash, arguments and results |
 | `ediabas_vehicle_status` | ignition, battery and cable voltage readings, and voltages from `voltageSources` in `config.local.json` when configured; one `/ediabas/jobs` batch, fields as returned |

@@ -66,6 +66,14 @@ export const NativeHealthSchema = z.object({
   approvalsProblem: z.string().nullable().optional(),
   /** The latch file the engine reads and writes; null for a latch kept in memory. */
   latchPath: z.string().nullable().optional(),
+  /**
+   * The folder latchPath is in, and the config's traceDir and recordDir as written (whether or
+   * not they exist). Absent from an engine before them; null where there is no such folder: no
+   * state folder with a latch kept in memory, no trace or record folder configured.
+   */
+  stateDir: z.string().nullable().optional(),
+  traceDir: z.string().nullable().optional(),
+  recordDir: z.string().nullable().optional(),
 });
 export type NativeHealth = z.infer<typeof NativeHealthSchema>;
 
@@ -164,14 +172,13 @@ export class NativeClient implements EdiabasBackend {
   }
 
   /**
-   * describeFile: the engine reads the SGBD file offline. Neither engine has the agent's
-   * `detail` (arguments and results in the job list); asked for it, this answers `bad_request`
-   * before sending, as an agent before 0.12.0 does, so a caller asks again without.
+   * describeFile: the engine reads the SGBD file offline. `detail` puts each job's arguments and
+   * results in the list, as the agent's does; an engine from before it answers `bad_request`, as
+   * an agent before 0.12.0 does, so a caller asks again without.
    */
   describeFileJobs(q: { ecu: string; filter?: string | undefined; detail?: boolean | undefined; code?: boolean | undefined }): Promise<DescribeFileList> {
-    if (q.detail) return Promise.reject(new BridgeError("bad_request", "The native engine's describeFile has no detail; ask without it."));
-    const { detail: _detail, code, ...rest } = q;
-    return this.request("describeFile", { ...defined(rest), ...(code ? { code: true } : {}) }, DescribeFileListSchema, false);
+    const { detail, code, ...rest } = q;
+    return this.request("describeFile", { ...defined(rest), ...(detail ? { detail: true } : {}), ...(code ? { code: true } : {}) }, DescribeFileListSchema, false);
   }
 
   describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {

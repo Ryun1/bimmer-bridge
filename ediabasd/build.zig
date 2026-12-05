@@ -191,6 +191,8 @@ fn addEngineImports(
     // BESTDIS's listings of upstream's five test SGBDs (their hashes and lengths), which the Zig
     // listing (src/dev/listing.zig) is held to.
     mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });
+    // health's keys and folders for a given config, which the .NET engine's tests hold it to too.
+    mod.addAnonymousImport("health_folders", .{ .root_source_file = b.path("../dev/golden/health-folders.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.

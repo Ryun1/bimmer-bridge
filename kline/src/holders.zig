@@ -163,7 +163,9 @@ test "a child that has the device open is listed" {
     var pids: [8]i32 = undefined;
     var n: usize = 0;
     var tries: usize = 0;
-    while (n == 0 and tries < 50) : (tries += 1) {
+    // Up to 4 s for the child to start and open the device (it lives 5 s); the old 1 s also had
+    // to cover a busy machine scheduling a new process. A pass still stops at the first sighting.
+    while (n == 0 and tries < 200) : (tries += 1) {
         libc.sleepNs(20 * std.time.ns_per_ms);
         n = try list(pty.slave_path, &pids);
     }
