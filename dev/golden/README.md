@@ -91,8 +91,11 @@ A new key in a run of `jobs.json` must also be added to `RawRun` in
 `ediabasd/src/testing/coverage_model.zig`: the Zig reader refuses keys it does not know, and the
 .NET test project's build runs the Zig tests.
 
-Updating the Zig record count before regenerating deadlocks: the Zig test fails on the old files,
-so the .NET tests that would write the new ones never build.
+Updating the Zig record count before regenerating used to deadlock: the Zig test failed on the old
+files, so the .NET tests that would write the new ones never built. Under `BIMMER_WRITE_FIXTURES=1`
+both .NET test projects now build the fixtures with `zig build fixtures -Dfixtures_untested=true`,
+which does not run the Zig tests first, so either order works. An ordinary build still fails
+until the count and the files agree.
 
 The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs`,
 `TraceGoldenTests.cs` and `NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
@@ -112,7 +115,7 @@ Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this or
 1. Edit the fixture. The fixtures' follower test now fails: it holds `fix_core.prg` to the old
    `trace-fixtures.txt.gz`. So `zig build fixtures` writes nothing, and an ordinary
    `dotnet test dev/coverage.Tests` or `dev/census.Tests` fails at its build.
-2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command below). Under that
+2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command above). Under that
    variable both .NET test projects build the fixtures with
    `zig build fixtures -Dfixtures_untested=true`, which writes them without running the Zig tests
    first. The run writes the new `trace-fixtures.txt.gz` and `fixtures-offline.jsonl`.

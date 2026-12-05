@@ -959,6 +959,7 @@ bounded only by the run's step count), and a format's width in `formatResult` (u
 Open, for Ryan:
 
 - The bounds above that upstream lacks (string register size, shared memory, a format's width).
-- Changing `fix_core.prg` was a build loop, found in the final review and fixed with the build
-  option `-Dfixtures_untested=true`, which the .NET tests pass only under
-  `BIMMER_WRITE_FIXTURES=1` (steps in `dev/golden/README.md`).
+
+Found in the final review and fixed, so no longer open: changing `fix_core.prg` was a build loop.
+The build option `-Dfixtures_untested=true`, which the .NET tests pass only under
+`BIMMER_WRITE_FIXTURES=1`, breaks it (steps in `dev/golden/README.md`).
