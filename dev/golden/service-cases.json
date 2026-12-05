@@ -1,0 +1,2803 @@
+{
+  "comment": "What the reference EdiabasService (vm-agent/EdiabasAgent.Core) answers over a scripted engine (FakeEdiabasApi) on a fixed clock (FakeClock), built as engine/ediabasd-net's EdiabasdHost builds it (the embedded policy, no BMW-tool conflicts, a CommentScreen over reviewedJobs). shaping: given.sets is a job's result sets, set 0 first (each result {name, format, value}: format char, byte, integer, word, long, dword, real, text, binary or none, none being a result whose format cannot be read; value null: the read of that value fails; a real's value a number or \"NaN\", \"Infinity\", \"-Infinity\"; a binary's hex), or given.unreadable {code, text}: the job ends ready but its result sets cannot be read and EDIABAS's error is then that code and text; each runs as job E1 IDENT and expect is the answer's variant, jobStatus, systemResults and sets (or its error). cases: given is the config (jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs), the Ecu folder (ecus: names, NAME.grp for a group file), policy \"unloaded\" for a policy that did not load (absent: the embedded policy), the request (method job: {ecu, job, args, results, timeoutSeconds}; method jobs: {items: [{ecu, job, args, results}], timeoutSeconds}), next (optional: a second request {method, request} to the same service afterwards) and script. A script entry is keyed ECU JOB: busyMs how long the job stays busy on the clock (null: until broken off), stopsAfterBreakMs how long after apiBreak it stops (null: never), error {code, text} or null (the job ends in error), sets as in shaping (empty: no results), description (lines, or null for none) and arguments ([{name, comment}], null for none, \"error\" for a read that fails with EDIABAS error 100 SYS-0010): what the screen reads for that job (_JOBCOMMENTS and _ARGUMENTS). Absent keys: busyMs 0, stopsAfterBreakMs 0, error null, sets empty, description null, arguments null. A job with no entry is one the file does not hold: its description and arguments are none and running it is EDIABAS error 98 SYS-0008: JOB NOT FOUND. An entry keyed ECU _JOBCOMMENTS or ECU _ARGUMENTS gives busyMs, stopsAfterBreakMs and error of the screen's own read of that table for every job of the ECU (on the native engine, the read that resolves a group at the car). The clock moves only by the service's own 50 ms sleeps, so every time is a fixed number. expect: response is the answer ({ok, result} or {ok, error}, the error with its HTTP status); started is every job the engine was asked to run whose name does not start with _, as ECU JOB; breaks counts apiBreak; begins counts the engine's opening (apiInit), ended is whether it was closed (apiEnd) and ends how often; stuck is the service's stuck flag; elapsedMs is the clock's time from the request to its answer; audit is the request's audit (ecu, job, rule, and per batch item index, ecu, job, rule, errorCode, durationMs); next is the same for the next request. Written and checked by vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as written).",
+  "shaping": [
+    {
+      "name": "every format",
+      "given": {
+        "sets": [
+          [{"name": "VARIANTE", "format": "text", "value": "X"}, {"name": "SAETZE", "format": "word", "value": 1}],
+          [{"name": "C", "format": "char", "value": -5}, {"name": "B", "format": "byte", "value": 200}, {"name": "I", "format": "integer", "value": -300},
+           {"name": "W", "format": "word", "value": 65535}, {"name": "L", "format": "long", "value": -70000}, {"name": "D", "format": "dword", "value": 4000000000},
+           {"name": "R", "format": "real", "value": 12.25}, {"name": "T", "format": "text", "value": "Ölstand"}, {"name": "BIN", "format": "binary", "value": "0AFF00"},
+           {"name": "UNREADABLE", "format": "long", "value": null}, {"name": "JOB_STATUS", "format": "text", "value": "OKAY"}]
+        ]
+      },
+      "expect": {
+        "variant": "X",
+        "jobStatus": "OKAY",
+        "systemResults": {
+          "VARIANTE": "X",
+          "SAETZE": 1
+        },
+        "sets": [
+          {
+            "C": -5,
+            "B": 200,
+            "I": -300,
+            "W": 65535,
+            "L": -70000,
+            "D": 4000000000,
+            "R": 12.25,
+            "T": "Ölstand",
+            "BIN": "0AFF00",
+            "UNREADABLE": null,
+            "JOB_STATUS": "OKAY"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no variant and no status",
+      "given": {
+        "sets": [[], [{"name": "X", "format": "text", "value": "y"}]]
+      },
+      "expect": {
+        "variant": null,
+        "jobStatus": null,
+        "systemResults": {},
+        "sets": [
+          {
+            "X": "y"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the status of the first set that has one",
+      "given": {
+        "sets": [
+          [{"name": "VARIANTE", "format": "text", "value": "X"}],
+          [{"name": "A", "format": "text", "value": "1"}],
+          [{"name": "JOB_STATUS", "format": "text", "value": "ERROR_X"}],
+          [{"name": "JOB_STATUS", "format": "text", "value": "OKAY"}]
+        ]
+      },
+      "expect": {
+        "variant": "X",
+        "jobStatus": "ERROR_X",
+        "systemResults": {
+          "VARIANTE": "X"
+        },
+        "sets": [
+          {
+            "A": "1"
+          },
+          {
+            "JOB_STATUS": "ERROR_X"
+          },
+          {
+            "JOB_STATUS": "OKAY"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the status in set 0 comes first",
+      "given": {
+        "sets": [
+          [{"name": "VARIANTE", "format": "text", "value": "X"}, {"name": "JOB_STATUS", "format": "text", "value": "ERROR_SYS"}],
+          [{"name": "JOB_STATUS", "format": "text", "value": "OKAY"}]
+        ]
+      },
+      "expect": {
+        "variant": "X",
+        "jobStatus": "ERROR_SYS",
+        "systemResults": {
+          "VARIANTE": "X",
+          "JOB_STATUS": "ERROR_SYS"
+        },
+        "sets": [
+          {
+            "JOB_STATUS": "OKAY"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a name given twice keeps the first",
+      "given": {
+        "sets": [[], [{"name": "A", "format": "text", "value": "1"}, {"name": "B", "format": "text", "value": "x"}, {"name": "A", "format": "text", "value": "2"}]]
+      },
+      "expect": {
+        "variant": null,
+        "jobStatus": null,
+        "systemResults": {},
+        "sets": [
+          {
+            "A": "1",
+            "B": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a real that is not finite is null",
+      "given": {
+        "sets": [[], [{"name": "NAN", "format": "real", "value": "NaN"}, {"name": "INF", "format": "real", "value": "Infinity"},
+                      {"name": "NEGINF", "format": "real", "value": "-Infinity"}, {"name": "R", "format": "real", "value": -0.5}]]
+      },
+      "expect": {
+        "variant": null,
+        "jobStatus": null,
+        "systemResults": {},
+        "sets": [
+          {
+            "NAN": null,
+            "INF": null,
+            "NEGINF": null,
+            "R": -0.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "binary is upper-case hex",
+      "given": {
+        "sets": [[], [{"name": "BIN", "format": "binary", "value": "0aff00"}, {"name": "LEER", "format": "binary", "value": ""}]]
+      },
+      "expect": {
+        "variant": null,
+        "jobStatus": null,
+        "systemResults": {},
+        "sets": [
+          {
+            "BIN": "0AFF00",
+            "LEER": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "a result with no format",
+      "given": {
+        "sets": [[], [{"name": "X", "format": "none"}, {"name": "Y", "format": "text", "value": "y"}]]
+      },
+      "expect": {
+        "variant": null,
+        "jobStatus": null,
+        "systemResults": {},
+        "sets": [
+          {
+            "X": null,
+            "Y": "y"
+          }
+        ]
+      }
+    },
+    {
+      "name": "results that cannot be read",
+      "given": {
+        "unreadable": {"code": 134, "text": "SYS-0002: SOMETHING"}
+      },
+      "expect": {
+        "error": {
+          "status": 502,
+          "code": "ediabas_error",
+          "message": "The job finished but its results could not be read.",
+          "details": {
+            "errorCode": 134,
+            "errorText": "SYS-0002: SOMETHING",
+            "resultsUnread": true
+          }
+        }
+      }
+    },
+    {
+      "name": "an empty set",
+      "given": {
+        "sets": [[{"name": "VARIANTE", "format": "text", "value": "X"}], [], [{"name": "A", "format": "text", "value": "1"}]]
+      },
+      "expect": {
+        "variant": "X",
+        "jobStatus": null,
+        "systemResults": {
+          "VARIANTE": "X"
+        },
+        "sets": [
+          {},
+          {
+            "A": "1"
+          }
+        ]
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "timeout: the default",
+      "given": {
+        "jobTimeoutSeconds": 7, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT"},
+        "script": {"E1 IDENT": {"busyMs": null, "stopsAfterBreakMs": 100}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "IDENT was still running after 7 s and was stopped.",
+            "details": {
+              "timeoutSeconds": 7
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 7100,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "timeout: clamped to the maximum",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 5, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT", "timeoutSeconds": 3600},
+        "script": {"E1 IDENT": {"busyMs": null, "stopsAfterBreakMs": 100}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "IDENT was still running after 5 s and was stopped.",
+            "details": {
+              "timeoutSeconds": 5
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 5100,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "timeout: a request for less",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT", "timeoutSeconds": 3},
+        "script": {"E1 IDENT": {"busyMs": null, "stopsAfterBreakMs": 100}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "IDENT was still running after 3 s and was stopped.",
+            "details": {
+              "timeoutSeconds": 3
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 3100,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "timeout: a job still busy at its limit is broken off and answered job_timeout",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT", "timeoutSeconds": 2},
+        "script": {"E1 IDENT": {"busyMs": 2050, "stopsAfterBreakMs": 100}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "IDENT was still running after 2 s and was stopped.",
+            "details": {
+              "timeoutSeconds": 2
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 2100,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "timeout: the message names the request's limit when the budget ran out first",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 10, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X", "timeoutSeconds": 10},
+        "script": {
+          "E1 _JOBCOMMENTS": {"busyMs": 4000},
+          "E1 STATUS_X": {"busyMs": null, "description": ["Status lesen"]}
+        }
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "STATUS_X was still running when the request reached its 10 s limit and was stopped.",
+            "details": {
+              "timeoutSeconds": 10
+            }
+          }
+        },
+        "started": [
+          "E1 STATUS_X"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 10000,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "timeout: a job that ends in the same poll as its limit",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT", "timeoutSeconds": 2},
+        "script": {"E1 IDENT": {"busyMs": 2000, "stopsAfterBreakMs": 100, "sets": [[{"name": "VARIANTE", "format": "text", "value": "E1"}]]}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "ecu": "E1",
+            "job": "IDENT",
+            "variant": "E1",
+            "jobStatus": null,
+            "systemResults": {
+              "VARIANTE": "E1"
+            },
+            "sets": [],
+            "durationMs": 2000
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 2000,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "timeout: a job that stops as the 10 s grace ends is not stuck",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT", "timeoutSeconds": 2},
+        "next": {"method": "job", "request": {"ecu": "E1", "job": "FS_LESEN"}},
+        "script": {"E1 IDENT": {"busyMs": null, "stopsAfterBreakMs": 10000}, "E1 FS_LESEN": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "IDENT was still running after 2 s and was stopped.",
+            "details": {
+              "timeoutSeconds": 2
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 12000,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        },
+        "next": {
+          "response": {
+            "ok": true,
+            "result": {
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "variant": null,
+              "jobStatus": null,
+              "systemResults": {},
+              "sets": [],
+              "durationMs": 0
+            }
+          },
+          "started": [
+            "E1 FS_LESEN"
+          ],
+          "breaks": 0,
+          "begins": 1,
+          "ended": true,
+          "ends": 1,
+          "stuck": false,
+          "elapsedMs": 0,
+          "audit": {
+            "ecu": "E1",
+            "job": "FS_LESEN",
+            "rule": null,
+            "items": []
+          }
+        }
+      }
+    },
+    {
+      "name": "stuck: a job that does not stop after the break: 10 s later the request is answered, nothing is ended, and the service is stuck",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT", "timeoutSeconds": 2},
+        "next": {"method": "job", "request": {"ecu": "E1", "job": "FS_LESEN"}},
+        "script": {"E1 IDENT": {"busyMs": null, "stopsAfterBreakMs": null}, "E1 FS_LESEN": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "IDENT was still running after 2 s and was stopped.",
+            "details": {
+              "timeoutSeconds": 2
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": false,
+        "ends": 0,
+        "stuck": true,
+        "elapsedMs": 12000,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        },
+        "next": {
+          "response": {
+            "ok": false,
+            "error": {
+              "status": 503,
+              "code": "ediabas_unavailable",
+              "message": "EDIABAS cannot be used: an earlier job did not stop after apiBreak, so the agent no longer touches EDIABAS. The agent must be restarted (restart Windows in the VM).",
+              "details": {
+                "reason": "an earlier job did not stop after apiBreak; the agent must be restarted"
+              }
+            }
+          },
+          "started": [],
+          "breaks": 0,
+          "begins": 0,
+          "ended": false,
+          "ends": 0,
+          "stuck": true,
+          "elapsedMs": 0,
+          "audit": {
+            "ecu": "E1",
+            "job": "FS_LESEN",
+            "rule": null,
+            "items": []
+          }
+        }
+      }
+    },
+    {
+      "name": "stuck: in a batch: the rest are not_run with the earlier-job message",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "jobs", "request": {"items": [{"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "FS_LOESCHEN"}], "timeoutSeconds": 1},
+        "next": {"method": "job", "request": {"ecu": "E1", "job": "FS_LESEN"}},
+        "script": {"E1 IDENT": {"busyMs": null, "stopsAfterBreakMs": null}, "E1 FS_LESEN": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "items": [
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "job_timeout",
+                  "message": "IDENT was still running after 1 s and was stopped.",
+                  "details": {
+                    "timeoutSeconds": 1
+                  }
+                }
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "not_run",
+                  "message": "An earlier job did not stop after apiBreak; no further jobs are started.",
+                  "details": null
+                }
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "not_run",
+                  "message": "An earlier job did not stop after apiBreak; no further jobs are started.",
+                  "details": null
+                }
+              }
+            ],
+            "durationMs": 11000
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": false,
+        "ends": 0,
+        "stuck": true,
+        "elapsedMs": 11000,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": "job_timeout",
+              "durationMs": 11000
+            },
+            {
+              "index": 1,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": "not_run",
+              "durationMs": 0
+            },
+            {
+              "index": 2,
+              "ecu": "E1",
+              "job": "FS_LOESCHEN",
+              "rule": null,
+              "errorCode": "not_run",
+              "durationMs": 0
+            }
+          ]
+        },
+        "next": {
+          "response": {
+            "ok": false,
+            "error": {
+              "status": 503,
+              "code": "ediabas_unavailable",
+              "message": "EDIABAS cannot be used: an earlier job did not stop after apiBreak, so the agent no longer touches EDIABAS. The agent must be restarted (restart Windows in the VM).",
+              "details": {
+                "reason": "an earlier job did not stop after apiBreak; the agent must be restarted"
+              }
+            }
+          },
+          "started": [],
+          "breaks": 0,
+          "begins": 0,
+          "ended": false,
+          "ends": 0,
+          "stuck": true,
+          "elapsedMs": 0,
+          "audit": {
+            "ecu": "E1",
+            "job": "FS_LESEN",
+            "rule": null,
+            "items": []
+          }
+        }
+      }
+    },
+    {
+      "name": "stuck: the screen's own group read never stops",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["G1.grp"],
+        "method": "job", "request": {"ecu": "G1", "job": "STATUS_X", "timeoutSeconds": 2},
+        "next": {"method": "job", "request": {"ecu": "G1", "job": "IDENT"}},
+        "script": {
+          "G1 _JOBCOMMENTS": {"busyMs": null, "stopsAfterBreakMs": null},
+          "G1 STATUS_X": {"description": ["Status lesen"]},
+          "G1 IDENT": {}
+        }
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "_JOBCOMMENTS was still running after 2 s and was stopped.",
+            "details": {
+              "timeoutSeconds": 2
+            }
+          }
+        },
+        "started": [],
+        "breaks": 1,
+        "begins": 1,
+        "ended": false,
+        "ends": 0,
+        "stuck": true,
+        "elapsedMs": 12000,
+        "audit": {
+          "ecu": "G1",
+          "job": "STATUS_X",
+          "rule": null,
+          "items": []
+        },
+        "next": {
+          "response": {
+            "ok": false,
+            "error": {
+              "status": 503,
+              "code": "ediabas_unavailable",
+              "message": "EDIABAS cannot be used: an earlier job did not stop after apiBreak, so the agent no longer touches EDIABAS. The agent must be restarted (restart Windows in the VM).",
+              "details": {
+                "reason": "an earlier job did not stop after apiBreak; the agent must be restarted"
+              }
+            }
+          },
+          "started": [],
+          "breaks": 0,
+          "begins": 0,
+          "ended": false,
+          "ends": 0,
+          "stuck": true,
+          "elapsedMs": 0,
+          "audit": {
+            "ecu": "G1",
+            "job": "IDENT",
+            "rule": null,
+            "items": []
+          }
+        }
+      }
+    },
+    {
+      "name": "batch: per-item verdicts in order, one begin and one end",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1", "E2"],
+        "method": "jobs", "request": {"items": [
+          {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "FS_LOESCHEN"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "NOPE", "job": "IDENT"}, {"ecu": "E2", "job": "IDENT"}]},
+        "script": {
+          "E1 FS_LESEN": {"busyMs": 100, "sets": [[{"name": "VARIANTE", "format": "text", "value": "E1"}], [{"name": "JOB_STATUS", "format": "text", "value": "OKAY"}]]},
+          "E1 IDENT": {"busyMs": 50, "error": {"code": 19, "text": "IFH-0009: NO RESPONSE FROM CONTROLUNIT"}},
+          "E2 IDENT": {"busyMs": 150, "sets": [[{"name": "VARIANTE", "format": "text", "value": "E2"}]]}
+        }
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "items": [
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": "E1",
+                  "jobStatus": "OKAY",
+                  "systemResults": {
+                    "VARIANTE": "E1"
+                  },
+                  "sets": [
+                    {
+                      "JOB_STATUS": "OKAY"
+                    }
+                  ],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "job_not_allowed",
+                  "message": "The job policy refuses this job (rule deny.substring:LOESCH).",
+                  "details": {
+                    "ecu": "E1",
+                    "job": "FS_LOESCHEN",
+                    "rule": "deny.substring:LOESCH"
+                  }
+                }
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "ediabas_error",
+                  "message": "EDIABAS reported error 19: IFH-0009: NO RESPONSE FROM CONTROLUNIT",
+                  "details": {
+                    "errorCode": 19,
+                    "errorText": "IFH-0009: NO RESPONSE FROM CONTROLUNIT"
+                  }
+                }
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "ecu_not_found",
+                  "message": "There is no NOPE.prg or NOPE.grp in the Ecu folder.",
+                  "details": {
+                    "ecu": "NOPE"
+                  }
+                }
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E2",
+                  "job": "IDENT",
+                  "variant": "E2",
+                  "jobStatus": null,
+                  "systemResults": {
+                    "VARIANTE": "E2"
+                  },
+                  "sets": [],
+                  "durationMs": 150
+                },
+                "error": null
+              }
+            ],
+            "durationMs": 300
+          }
+        },
+        "started": [
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E2 IDENT"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 300,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 1,
+              "ecu": "E1",
+              "job": "FS_LOESCHEN",
+              "rule": "deny.substring:LOESCH",
+              "errorCode": "job_not_allowed",
+              "durationMs": 0
+            },
+            {
+              "index": 2,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": "ediabas_error",
+              "durationMs": 50
+            },
+            {
+              "index": 3,
+              "ecu": "NOPE",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": "ecu_not_found",
+              "durationMs": 0
+            },
+            {
+              "index": 4,
+              "ecu": "E2",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 150
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "batch: every item refused: the engine is never asked",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1", "TMODE"],
+        "method": "jobs", "request": {"items": [{"ecu": "E1", "job": "FS_LOESCHEN"}, {"ecu": "TMODE", "job": "IDENT"}, {"ecu": "E1", "job": "x;y"}]},
+        "script": {"E1 FS_LOESCHEN": {}, "TMODE IDENT": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "items": [
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "job_not_allowed",
+                  "message": "The job policy refuses this job (rule deny.substring:LOESCH).",
+                  "details": {
+                    "ecu": "E1",
+                    "job": "FS_LOESCHEN",
+                    "rule": "deny.substring:LOESCH"
+                  }
+                }
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "job_not_allowed",
+                  "message": "The job policy refuses this job (rule ecu_restricted).",
+                  "details": {
+                    "ecu": "TMODE",
+                    "job": "IDENT",
+                    "rule": "ecu_restricted"
+                  }
+                }
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "job_not_allowed",
+                  "message": "The job policy refuses this job (rule shape.job).",
+                  "details": {
+                    "ecu": "E1",
+                    "job": "x;y",
+                    "rule": "shape.job"
+                  }
+                }
+              }
+            ],
+            "durationMs": 0
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 0,
+        "ended": false,
+        "ends": 0,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "E1",
+              "job": "FS_LOESCHEN",
+              "rule": "deny.substring:LOESCH",
+              "errorCode": "job_not_allowed",
+              "durationMs": 0
+            },
+            {
+              "index": 1,
+              "ecu": "TMODE",
+              "job": "IDENT",
+              "rule": "ecu_restricted",
+              "errorCode": "job_not_allowed",
+              "durationMs": 0
+            },
+            {
+              "index": 2,
+              "ecu": "E1",
+              "job": "x;y",
+              "rule": "shape.job",
+              "errorCode": "job_not_allowed",
+              "durationMs": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "batch: 1 item",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "jobs", "request": {"items": [{"ecu": "E1", "job": "IDENT"}]},
+        "script": {"E1 IDENT": {"busyMs": 100, "sets": [[{"name": "VARIANTE", "format": "text", "value": "E1"}]]}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "items": [
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": "E1",
+                  "jobStatus": null,
+                  "systemResults": {
+                    "VARIANTE": "E1"
+                  },
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              }
+            ],
+            "durationMs": 100
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 100,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "batch: 20 items",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "jobs", "request": {"items": [
+          {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "IDENT"},
+          {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"},
+          {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "IDENT"},
+          {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}]},
+        "script": {"E1 IDENT": {"busyMs": 50}, "E1 FS_LESEN": {"busyMs": 100}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "items": [
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 50
+                },
+                "error": null
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 100
+                },
+                "error": null
+              }
+            ],
+            "durationMs": 1500
+          }
+        },
+        "started": [
+          "E1 IDENT",
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E1 FS_LESEN",
+          "E1 IDENT",
+          "E1 FS_LESEN"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 1500,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 1,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 2,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 3,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 4,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 5,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 6,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 7,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 8,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 9,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 10,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 11,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 12,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 13,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 14,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 15,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 16,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 17,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            },
+            {
+              "index": 18,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 19,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 100
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "batch: 21 items are a bad request and nothing is begun",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "jobs", "request": {"items": [
+          {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"},
+          {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"},
+          {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"},
+          {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"},
+          {"ecu": "E1", "job": "IDENT"}]},
+        "script": {"E1 IDENT": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 400,
+            "code": "bad_request",
+            "message": "items must hold 1 to 20 jobs.",
+            "details": {
+              "parameter": "items"
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 0,
+        "ended": false,
+        "ends": 0,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "batch: the budget runs out: the rest are not_run with the limit message",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 10, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "jobs", "request": {"items": [{"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}], "timeoutSeconds": 6},
+        "script": {"E1 IDENT": {"busyMs": null}, "E1 FS_LESEN": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "items": [
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "job_timeout",
+                  "message": "IDENT was still running after 6 s and was stopped.",
+                  "details": {
+                    "timeoutSeconds": 6
+                  }
+                }
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "job_timeout",
+                  "message": "IDENT was still running when the request reached its 10 s limit and was stopped.",
+                  "details": {
+                    "timeoutSeconds": 6
+                  }
+                }
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "not_run",
+                  "message": "The request reached its 10 s limit before this job started.",
+                  "details": null
+                }
+              }
+            ],
+            "durationMs": 10000
+          }
+        },
+        "started": [
+          "E1 IDENT",
+          "E1 IDENT"
+        ],
+        "breaks": 2,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 10000,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": "job_timeout",
+              "durationMs": 6000
+            },
+            {
+              "index": 1,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": "job_timeout",
+              "durationMs": 4000
+            },
+            {
+              "index": 2,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": "not_run",
+              "durationMs": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "batch: a hanging second item ends at the budget",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 10, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "jobs", "request": {"items": [{"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "C_FG_LESEN"}], "timeoutSeconds": 10},
+        "script": {"E1 IDENT": {"busyMs": 4000}, "E1 FS_LESEN": {"busyMs": null}, "E1 C_FG_LESEN": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "items": [
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "IDENT",
+                  "variant": null,
+                  "jobStatus": null,
+                  "systemResults": {},
+                  "sets": [],
+                  "durationMs": 4000
+                },
+                "error": null
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "job_timeout",
+                  "message": "FS_LESEN was still running when the request reached its 10 s limit and was stopped.",
+                  "details": {
+                    "timeoutSeconds": 10
+                  }
+                }
+              },
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "not_run",
+                  "message": "The request reached its 10 s limit before this job started.",
+                  "details": null
+                }
+              }
+            ],
+            "durationMs": 10000
+          }
+        },
+        "started": [
+          "E1 IDENT",
+          "E1 FS_LESEN"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 10000,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 4000
+            },
+            {
+              "index": 1,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": "job_timeout",
+              "durationMs": 6000
+            },
+            {
+              "index": 2,
+              "ecu": "E1",
+              "job": "C_FG_LESEN",
+              "rule": null,
+              "errorCode": "not_run",
+              "durationMs": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "batch: a frame refusal in item 2 of 5 fails the whole request and starts nothing more",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1", "E2"],
+        "method": "jobs", "request": {"items": [
+          {"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "IS_LESEN"}, {"ecu": "E1", "job": "C_FG_LESEN"}, {"ecu": "E2", "job": "IDENT"}]},
+        "script": {
+          "E1 IDENT": {"busyMs": 50},
+          "E1 FS_LESEN": {"busyMs": 100, "error": {"code": 9005, "text": "IFH-0003 (libkline: gate_refused)"}},
+          "E1 IS_LESEN": {}, "E1 C_FG_LESEN": {}, "E2 IDENT": {}
+        }
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "frame_refused",
+            "message": "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request. (EDIABAS error 9005: IFH-0003 (libkline: gate_refused))",
+            "details": {
+              "errorCode": 9005,
+              "errorText": "IFH-0003 (libkline: gate_refused)"
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT",
+          "E1 FS_LESEN"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 150,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 50
+            },
+            {
+              "index": 1,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": "frame_refused",
+              "durationMs": 100
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "batch: an EDIABAS error in one item does not stop the next",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "jobs", "request": {"items": [{"ecu": "E1", "job": "IDENT"}, {"ecu": "E1", "job": "FS_LESEN"}]},
+        "script": {
+          "E1 IDENT": {"error": {"code": 19, "text": "IFH-0009: NO RESPONSE FROM CONTROLUNIT"}},
+          "E1 FS_LESEN": {"sets": [[{"name": "VARIANTE", "format": "text", "value": "E1"}], [{"name": "JOB_STATUS", "format": "text", "value": "OKAY"}]]}
+        }
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "items": [
+              {
+                "ok": false,
+                "result": null,
+                "error": {
+                  "code": "ediabas_error",
+                  "message": "EDIABAS reported error 19: IFH-0009: NO RESPONSE FROM CONTROLUNIT",
+                  "details": {
+                    "errorCode": 19,
+                    "errorText": "IFH-0009: NO RESPONSE FROM CONTROLUNIT"
+                  }
+                }
+              },
+              {
+                "ok": true,
+                "result": {
+                  "ecu": "E1",
+                  "job": "FS_LESEN",
+                  "variant": "E1",
+                  "jobStatus": "OKAY",
+                  "systemResults": {
+                    "VARIANTE": "E1"
+                  },
+                  "sets": [
+                    {
+                      "JOB_STATUS": "OKAY"
+                    }
+                  ],
+                  "durationMs": 0
+                },
+                "error": null
+              }
+            ],
+            "durationMs": 0
+          }
+        },
+        "started": [
+          "E1 IDENT",
+          "E1 FS_LESEN"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": null,
+              "errorCode": "ediabas_error",
+              "durationMs": 0
+            },
+            {
+              "index": 1,
+              "ecu": "E1",
+              "job": "FS_LESEN",
+              "rule": null,
+              "errorCode": null,
+              "durationMs": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "screen: passes",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X"},
+        "script": {"E1 STATUS_X": {"description": ["Status lesen"], "sets": [[{"name": "VARIANTE", "format": "text", "value": "E1"}], [{"name": "STAT_WERT", "format": "real", "value": 12.5}]]}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "ecu": "E1",
+            "job": "STATUS_X",
+            "variant": "E1",
+            "jobStatus": null,
+            "systemResults": {
+              "VARIANTE": "E1"
+            },
+            "sets": [
+              {
+                "STAT_WERT": 12.5
+              }
+            ],
+            "durationMs": 0
+          }
+        },
+        "started": [
+          "E1 STATUS_X"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: a term",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X"},
+        "script": {"E1 STATUS_X": {"description": ["Wert schreiben"]}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "The description of STATUS_X mentions: schreib. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": "Wert schreiben",
+              "matched": [
+                "schreib"
+              ]
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: two terms, in the policy's order",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X"},
+        "script": {"E1 STATUS_X": {"description": ["Wert loeschen,", "dann schreiben"]}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "The description of STATUS_X mentions: schreib, loesch. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": "Wert loeschen,\ndann schreiben",
+              "matched": [
+                "schreib",
+                "loesch"
+              ]
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: no description",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X"},
+        "script": {"E1 STATUS_X": {"description": null}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "STATUS_X has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": null,
+              "matched": []
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: a blank description",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X"},
+        "script": {"E1 STATUS_X": {"description": ["   ", "\t"]}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "STATUS_X has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": null,
+              "matched": []
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: ignored words",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X"},
+        "script": {"E1 STATUS_X": {"description": ["Jobbeschreibung: Messwerte des AD-Umsetzers"]}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "ecu": "E1",
+            "job": "STATUS_X",
+            "variant": null,
+            "jobStatus": null,
+            "systemResults": {},
+            "sets": [],
+            "durationMs": 0
+          }
+        },
+        "started": [
+          "E1 STATUS_X"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: a pin that matches skips the description screen only",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": ["E1:STATUS_X@7b69322a754f"], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X", "args": "1"},
+        "script": {"E1 STATUS_X": {"description": ["Startet B"], "arguments": [{"name": "WERT", "comment": "Wert setzen"}]}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "The argument description of STATUS_X mentions: setz. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": "WERT\nWert setzen",
+              "matched": [
+                "setz"
+              ]
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: a pin for another text names the new hash",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": ["E1:STATUS_X@0123456789ab"], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X"},
+        "script": {"E1 STATUS_X": {"description": ["Status lesen"]}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "The description of STATUS_X has changed since it was approved (now b8ae0dd9d242). The user can approve it again in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": "Status lesen",
+              "matched": []
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: a pinned job with no description now",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": ["E1:STATUS_X@b8ae0dd9d242"], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X"},
+        "script": {"E1 STATUS_X": {"description": null}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "STATUS_X has no description now, so its approval cannot be checked. The user can approve it again in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": null,
+              "matched": []
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: an argument's name holds a term",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X", "args": "1"},
+        "script": {"E1 STATUS_X": {"description": ["Status lesen"], "arguments": [{"name": "KANAL", "comment": "Kanalnummer"}, {"name": "SETZWERT", "comment": "Wert"}]}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "The argument description of STATUS_X mentions: setz. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": "KANAL\nKanalnummer\nSETZWERT\nWert",
+              "matched": [
+                "setz"
+              ]
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: an argument's comment holds a term",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X", "args": "1"},
+        "script": {"E1 STATUS_X": {"description": ["Status lesen"], "arguments": [{"name": "MODUS", "comment": "1 = Speicher loeschen"}]}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "The argument description of STATUS_X mentions: loesch. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": "MODUS\n1 = Speicher loeschen",
+              "matched": [
+                "loesch"
+              ]
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: arguments that are not described",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X", "args": "1"},
+        "script": {"E1 STATUS_X": {"description": ["Status lesen"], "arguments": null}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "STATUS_X takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": null,
+              "matched": []
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: the argument read fails with an EDIABAS error",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X", "args": "1"},
+        "script": {"E1 STATUS_X": {"description": ["Status lesen"], "arguments": "error"}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "STATUS_X takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_X",
+              "description": null,
+              "matched": []
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: empty args are not screened",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X", "args": ""},
+        "script": {"E1 STATUS_X": {"description": ["Status lesen"], "arguments": [{"name": "WERT", "comment": "Wert setzen"}]}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "ecu": "E1",
+            "job": "STATUS_X",
+            "variant": null,
+            "jobStatus": null,
+            "systemResults": {},
+            "sets": [],
+            "durationMs": 0
+          }
+        },
+        "started": [
+          "E1 STATUS_X"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_X",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: an exact name is not screened",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT", "args": "1"},
+        "script": {"E1 IDENT": {"description": ["Identifikation, Fehler loeschen"], "arguments": [{"name": "WERT", "comment": "Wert setzen"}]}}
+      },
+      "expect": {
+        "response": {
+          "ok": true,
+          "result": {
+            "ecu": "E1",
+            "job": "IDENT",
+            "variant": null,
+            "jobStatus": null,
+            "systemResults": {},
+            "sets": [],
+            "durationMs": 0
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: a job the file does not hold",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "STATUS_FEHLT"},
+        "script": {}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_needs_review",
+            "message": "STATUS_FEHLT has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+            "details": {
+              "ecu": "E1",
+              "job": "STATUS_FEHLT",
+              "description": null,
+              "matched": []
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "STATUS_FEHLT",
+          "rule": "description_screen",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "screen: a frame refusal while the group is resolved for the screen fails the whole request",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["G1.grp"],
+        "method": "jobs", "request": {"items": [{"ecu": "G1", "job": "STATUS_X"}, {"ecu": "G1", "job": "IDENT"}]},
+        "script": {
+          "G1 _JOBCOMMENTS": {"error": {"code": 9005, "text": "IFH-0003 (libkline: gate_refused)"}},
+          "G1 STATUS_X": {"description": ["Status lesen"]},
+          "G1 IDENT": {}
+        }
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "frame_refused",
+            "message": "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request. (EDIABAS error 9005: IFH-0003 (libkline: gate_refused))",
+            "details": {
+              "errorCode": 9005,
+              "errorText": "IFH-0003 (libkline: gate_refused)"
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": null,
+          "job": null,
+          "rule": null,
+          "items": [
+            {
+              "index": 0,
+              "ecu": "G1",
+              "job": "STATUS_X",
+              "rule": null,
+              "errorCode": "frame_refused",
+              "durationMs": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "refusal: by name",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "FS_LOESCHEN"},
+        "script": {"E1 FS_LOESCHEN": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_not_allowed",
+            "message": "The job policy refuses this job (rule deny.substring:LOESCH).",
+            "details": {
+              "ecu": "E1",
+              "job": "FS_LOESCHEN",
+              "rule": "deny.substring:LOESCH"
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 0,
+        "ended": false,
+        "ends": 0,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "FS_LOESCHEN",
+          "rule": "deny.substring:LOESCH",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "refusal: by argument shape before the deny list",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "FS_LOESCHEN", "args": "a\tb"},
+        "script": {"E1 FS_LOESCHEN": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_not_allowed",
+            "message": "The job policy refuses this job (rule shape.args).",
+            "details": {
+              "ecu": "E1",
+              "job": "FS_LOESCHEN",
+              "rule": "shape.args"
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 0,
+        "ended": false,
+        "ends": 0,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "FS_LOESCHEN",
+          "rule": "shape.args",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "refusal: no such ECU: nothing is begun",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "NOPE", "job": "IDENT"},
+        "script": {"NOPE IDENT": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 404,
+            "code": "ecu_not_found",
+            "message": "There is no NOPE.prg or NOPE.grp in the Ecu folder.",
+            "details": {
+              "ecu": "NOPE"
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 0,
+        "ended": false,
+        "ends": 0,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "NOPE",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "refusal: a policy that did not load",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"], "policy": "unloaded",
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT"},
+        "script": {"E1 IDENT": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "job_not_allowed",
+            "message": "The job policy refuses this job (rule policy_unavailable).",
+            "details": {
+              "ecu": "E1",
+              "job": "IDENT",
+              "rule": "policy_unavailable"
+            }
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 0,
+        "ended": false,
+        "ends": 0,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": "policy_unavailable",
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "error: an EDIABAS error is mapped",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT"},
+        "script": {"E1 IDENT": {"busyMs": 150, "error": {"code": 19, "text": "IFH-0009: NO RESPONSE FROM CONTROLUNIT"}}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 502,
+            "code": "ediabas_error",
+            "message": "EDIABAS reported error 19: IFH-0009: NO RESPONSE FROM CONTROLUNIT",
+            "details": {
+              "errorCode": 19,
+              "errorText": "IFH-0009: NO RESPONSE FROM CONTROLUNIT"
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 150,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "error: code 9005 fails a single job as frame_refused",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT"},
+        "script": {"E1 IDENT": {"error": {"code": 9005, "text": "IFH-0003 (libkline: gate_refused)"}}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 403,
+            "code": "frame_refused",
+            "message": "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request. (EDIABAS error 9005: IFH-0003 (libkline: gate_refused))",
+            "details": {
+              "errorCode": 9005,
+              "errorText": "IFH-0003 (libkline: gate_refused)"
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "error: code 9008 is variant_changed",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["G1.grp"],
+        "method": "job", "request": {"ecu": "G1", "job": "IDENT"},
+        "script": {"G1 IDENT": {"error": {"code": 9008, "text": "G1 is g1_b on this car, but its job was checked against g1_a (remembered from an earlier session). The job was not run. g1_b is remembered now: run the same call once more."}}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 409,
+            "code": "variant_changed",
+            "message": "The group file resolved to another variant than the one its job was checked against; the job was not run. (EDIABAS error 9008: G1 is g1_b on this car, but its job was checked against g1_a (remembered from an earlier session). The job was not run. g1_b is remembered now: run the same call once more.)",
+            "details": {
+              "errorCode": 9008,
+              "errorText": "G1 is g1_b on this car, but its job was checked against g1_a (remembered from an earlier session). The job was not run. g1_b is remembered now: run the same call once more."
+            }
+          }
+        },
+        "started": [
+          "G1 IDENT"
+        ],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 0,
+        "audit": {
+          "ecu": "G1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        }
+      }
+    }
+  ]
+}

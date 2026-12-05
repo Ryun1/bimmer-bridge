@@ -193,6 +193,40 @@ engines are judged against it.
   -Dfixtures_untested=true` in `ediabasd/` (the `BIMMER_WRITE_FIXTURES=1` build does this), then
   read `git diff dev/golden/job-cases.json`: a changed answer to a refusal case (`args:`,
   `screen:`, `cable:`, `refused:`, `latched:`) is a change to what the Zig service must refuse.
+- `service-cases.json`: what the agent's `EdiabasService` answers over a scripted engine
+  (`FakeEdiabasApi`) on a fixed clock (`FakeClock`), built as `EdiabasdHost` builds it (the
+  embedded policy, no BMW-tool conflicts, the description screen over `reviewedJobs`), for what
+  the fixture SGBDs cannot reach cheaply. `shaping` (10 cases): a job's result sets, set 0 first,
+  each result `{name, format, value}` (`format` is `char`, `byte`, `integer`, `word`, `long`,
+  `dword`, `real`, `text`, `binary`, or `none` for a format the shaping cannot read; `value`
+  null is a read that fails; a real may be `"NaN"`, `"Infinity"`, `"-Infinity"`; a binary is
+  hex), or `unreadable` `{code, text}` for results that cannot be read; `expect` is the answer's
+  variant, status, system results and sets (or its error). `cases` (43): timeouts, stuck jobs,
+  batches, the description and argument screen with its pins, refusals and the error map.
+  `given` is the config (`jobTimeoutSeconds`, `maxJobTimeoutSeconds`, `reviewedJobs`), the Ecu
+  folder (`ecus`, `NAME.grp` for a group), `policy: "unloaded"` for a policy that did not load,
+  the request (`method` `job` or `jobs`, `request`), an optional `next` request to the same
+  service, and the `script`. A script entry is keyed `ECU JOB`: `busyMs` (how long the job is
+  busy on the clock, null for until it is broken off), `stopsAfterBreakMs` (null: never),
+  `error` (`{code, text}` or null), `sets`, and what the screen reads for the job:
+  `description` (lines, or null) and `arguments` (`[{name, comment}]`, null, or `"error"` for a
+  read that fails with EDIABAS error 100). Absent keys are 0, 0, null, no results, null, null.
+  A job with no entry is one the file does not hold (no description, no arguments; running it
+  is error 98 `SYS-0008: JOB NOT FOUND`, as `job-cases.json` shows the engine answers). An entry
+  keyed `ECU _JOBCOMMENTS` or `ECU _ARGUMENTS` gives the timing and error of the screen's own
+  read of that table (on the native engine, the read that resolves a group at the car).
+  Times are multiples of 50 ms: the clock moves only by the service's 50 ms polls, so every
+  `durationMs` and `elapsedMs` is a fixed number and stays in `expect`. `expect` is the
+  response (`{ok, result}` or `{ok, error}`, the error with its HTTP status), `started` (every
+  job the engine was asked to run whose name does not start with `_`), `breaks`, `begins`,
+  `ended`, `ends`, `stuck` (the service's stuck flag), `elapsedMs` (request to answer), the
+  request's audit, and `next` the same for the next request. The paths that exist only in the
+  VM agent have no case: a request that waited in the queue, a client that has gone (the
+  cancellation token), a BMW tool that is running or starts during a request, and loading,
+  initialising, ending and releasing `api32.dll`. Written by
+  `vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~ServiceCasesTests"`), which keeps
+  each `given` byte for byte; the Zig job service (plan 5, task 7) is held to it case by case.
 - `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
   from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
   with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status. Written by
