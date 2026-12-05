@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { parseFaTrc } from "../src/faTrc.js";
 import { moduleCheck, type CheckInput } from "../src/moduleCheck.js";
 import type { SessionSnapshot } from "../src/snapshotStore.js";
 import type { SweepState } from "../src/sweepState.js";
 
 const order = { chassis: "E61", typeKey: "NH52", options: ["205", "672", "800"] } as never;
-const fa = { order, writtenAt: "2026-11-29T14:02:00Z" } as CheckInput["fa"];
+const fa = { order, source: "vm", at: "2026-11-29T14:02:00Z" } as CheckInput["fa"];
 const cfg = { always: ["DME", "KGM_60"], byOption: { "672": ["CDC_E65"], "205": ["EGS"] } };
 
 function snap(...reads: { ecu: string; variant: string | null }[]): SessionSnapshot {
@@ -85,9 +86,9 @@ describe("moduleCheck", () => {
     expect(out).not.toContain("Expected");
   });
 
-  it("uses the missing-fa line and the always modules only", () => {
+  it("uses the missing-order line and the always modules only", () => {
     const out = check({ fa: { missing: "not_found" } });
-    expect(out).toContain("no fa.trc (not_found)");
+    expect(out).toContain("No vehicle order (not_found)");
     expect(out).toContain("DME (always)");
     expect(out).not.toContain("EGS");
     expect(out).not.toContain("Option codes");
@@ -95,21 +96,29 @@ describe("moduleCheck", () => {
 
   describe("optionChecks", () => {
     const oc = [{ code: "322", label: "Comfort Access" }, { code: "8SA", label: "LCPA load cover" }];
-    const faTrc = { order: { chassis: "E61", options: ["322", "205"] }, writtenAt: "2026-11-29T14:02:00Z" } as never as CheckInput["fa"];
+    const faTrc = { order: { chassis: "E61", options: ["322", "205"] }, source: "vm", at: "2026-11-29T14:02:00Z" } as never as CheckInput["fa"];
     it("says in or not in the vehicle order, with the fa.trc time", () => {
       const out = check({ fa: faTrc, optionChecks: oc });
       expect(out).toMatch(/^\$322 Comfort Access: in the vehicle order \(fa\.trc, written .+\)$/m);
       expect(out).toMatch(/^\$8SA LCPA load cover: not in the vehicle order \(fa\.trc, written .+\)$/m);
     });
-    it("says not checked without fa.trc, never present or absent", () => {
+    it("says not checked without a vehicle order, never present or absent", () => {
       const out = check({ fa: { missing: "gone" }, optionChecks: oc });
-      expect(out).toContain("$322 Comfort Access: not checked (no fa.trc)");
-      expect(out).toContain("$8SA LCPA load cover: not checked (no fa.trc)");
+      expect(out).toContain("$322 Comfort Access: not checked (no vehicle order)");
+      expect(out).toContain("$8SA LCPA load cover: not checked (no vehicle order)");
       expect(out).not.toContain("in the vehicle order");
     });
     it("is printed when expectedModules is not configured, and absent when none are asked about", () => {
       expect(check({ fa: faTrc, cfg: undefined, optionChecks: oc })).toContain("$322 Comfort Access: in the vehicle order");
       expect(check({ fa: faTrc })).not.toContain("Comfort Access");
+    });
+    it("an option line names the copied file as its source", () => {
+      const text = check({ fa: { order: parseFaTrc("E99_$1AA"), source: "file", at: null, from: "/car/fa.trc" }, optionChecks: [{ code: "1AA", label: "Made up" }, { code: "2BB", label: "Other" }] });
+      expect(text).toContain("$1AA Made up: in the vehicle order (copied fa.trc, written at an unknown time)");
+      expect(text).toContain("$2BB Other: not in the vehicle order (copied fa.trc, written at an unknown time)");
+    });
+    it("with no order, option lines say not checked and name no file", () => {
+      expect(check({ fa: { missing: "x" }, optionChecks: [{ code: "1AA", label: "Made up" }] })).toContain("$1AA Made up: not checked (no vehicle order)");
     });
   });
 });

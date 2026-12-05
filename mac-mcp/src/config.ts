@@ -430,7 +430,7 @@ function readOptionChecks(path: string, value: unknown, warnings: string[]): Opt
 
 const VEHICLE_ORDER_KEYS = ["file"] as const;
 
-function readVehicleOrder(path: string, value: unknown, warnings: string[]): VehicleOrderSettings | undefined {
+function readVehicleOrderSettings(path: string, value: unknown, warnings: string[]): VehicleOrderSettings | undefined {
   if (!isPlainObject(value)) {
     warnings.push(`${path}: vehicleOrder must be an object such as {"file": "~/car/fa.trc"}; it is ignored.`);
     return undefined;
@@ -621,7 +621,7 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       continue;
     }
     if (key === "vehicleOrder") {
-      const vo = readVehicleOrder(path, value, warnings);
+      const vo = readVehicleOrderSettings(path, value, warnings);
       if (vo !== undefined) out.vehicleOrder = vo;
       continue;
     }

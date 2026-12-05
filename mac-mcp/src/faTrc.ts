@@ -1,10 +1,4 @@
-import type { AgentClient } from "./agentClient.js";
 import type { ExpectedModules } from "./config.js";
-import { toBridgeError } from "./errors.js";
-import { storedTime } from "./formatCommon.js";
-
-/** Where NCS Expert writes the vehicle order it last read from the car. */
-export const FA_TRC_PATH = "C:\\NCSEXPER\\WORK\\fa.trc";
 
 /** The vehicle order (FA) from fa.trc: chassis, build codes and the option list. */
 export interface VehicleOrder {
@@ -70,33 +64,4 @@ export function expectedList(order: VehicleOrder | null, cfg: ExpectedModules | 
     for (const opt of order.options) for (const ecu of cfg.byOption[opt] ?? []) add(ecu, `$${opt}`);
   }
   return [...out].map(([ecu, why]) => ({ ecu, why }));
-}
-
-/** The order read from the VM (with when NCS Expert wrote it), or why there is none. */
-export type FaRead = { order: VehicleOrder; writtenAt: string | null } | { missing: string };
-
-/** Read and parse fa.trc through the agent; never throws. */
-export async function readVehicleOrder(client: Pick<AgentClient, "readLog"> | undefined): Promise<FaRead> {
-  // fa.trc is NCS Expert's trace in the VM: on the native backend there is no agent to read it.
-  if (!client) return { missing: "the native backend has no VM to read it from" };
-  try {
-    // The agent needs offset and length together (LogService.cs); fa.trc is a few hundred bytes.
-    const r = await client.readLog({ path: FA_TRC_PATH, offset: 0, length: 4096 });
-    if (!r.text.trim()) return { missing: "fa.trc is empty" };
-    return { order: parseFaTrc(r.text), writtenAt: r.modifiedAt };
-  } catch (e) {
-    const err = toBridgeError(e);
-    return { missing: `${err.code}: ${err.message}` };
-  }
-}
-
-/** One line saying where the expectation comes from; `mapped` is how many options map to modules. */
-export function orderLine(r: FaRead, mapped: number): string {
-  if ("missing" in r) {
-    return `no fa.trc (${r.missing}): load the car in NCS Expert first, then read again; only "always" modules are expected.`;
-  }
-  const { order } = r;
-  const when = r.writtenAt ? storedTime(r.writtenAt) : "at an unknown time";
-  const type = order.typeKey ? `, type ${order.typeKey}` : "";
-  return `fa.trc from NCS Expert, written ${when}: ${order.chassis}${type}, ${order.options.length} option codes (${mapped} mapped).`;
 }

@@ -1,14 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { LogRead } from "../src/agentClient.js";
-import { BridgeError } from "../src/errors.js";
-import { expectedList, FA_TRC_PATH, orderLine, parseFaTrc, readVehicleOrder } from "../src/faTrc.js";
+import { expectedList, parseFaTrc } from "../src/faTrc.js";
 
 const OWNER = readFileSync(new URL("./data/fa.trc", import.meta.url), "utf8");
-
-function logRead(text: string, modifiedAt: string | null = "2026-11-29T14:02:00Z"): LogRead {
-  return { path: FA_TRC_PATH, sizeBytes: text.length, modifiedAt, offset: 0, length: text.length, encoding: "utf-8", truncated: false, text };
-}
 
 describe("parseFaTrc", () => {
   it("parses the owner's fa.trc", () => {
@@ -52,40 +46,5 @@ describe("expectedList", () => {
   it("lists only always modules without an order, and nothing without config", () => {
     expect(expectedList(null, cfg)).toEqual([{ ecu: "KGM_60", why: ["always"] }]);
     expect(expectedList(order, undefined)).toEqual([]);
-  });
-});
-
-describe("readVehicleOrder", () => {
-  it("on the native backend (no agent) says there is no VM to read it from", async () => {
-    expect(await readVehicleOrder(undefined)).toEqual({ missing: "the native backend has no VM to read it from" });
-  });
-
-  // The agent refuses length without offset (vm-agent LogService.cs): ask for both.
-  it("returns the order and when it was written", async () => {
-    const r = await readVehicleOrder({ readLog: async (q) => { expect(q).toEqual({ path: FA_TRC_PATH, offset: 0, length: 4096 }); return logRead(OWNER); } });
-    expect(r).toMatchObject({ order: { chassis: "E61" }, writtenAt: "2026-11-29T14:02:00Z" });
-  });
-
-  it("reports why there is no order", async () => {
-    const bridge = await readVehicleOrder({ readLog: async () => { throw new BridgeError("agent_error", "no such file"); } });
-    expect(bridge).toEqual({ missing: "agent_error: no such file" });
-    const other = await readVehicleOrder({ readLog: async () => { throw new Error("boom"); } });
-    expect(other).toMatchObject({ missing: expect.stringMatching(/^internal_error: .*boom/) });
-    expect(await readVehicleOrder({ readLog: async () => logRead("  \n") })).toEqual({ missing: "fa.trc is empty" });
-  });
-});
-
-describe("orderLine", () => {
-  it("describes the order", () => {
-    const order = parseFaTrc(OWNER);
-    const when = "2026-11-29T14:02:00Z";
-    const line = orderLine({ order, writtenAt: when }, 2);
-    expect(line).toMatch(/^fa\.trc from NCS Expert, written \d{4}-\d\d-\d\d \d\d:\d\d:\d\d: E61, type NH52, 59 option codes \(2 mapped\)\.$/);
-  });
-
-  it("explains a missing order", () => {
-    expect(orderLine({ missing: "fa.trc is empty" }, 0)).toBe(
-      'no fa.trc (fa.trc is empty): load the car in NCS Expert first, then read again; only "always" modules are expected.',
-    );
   });
 });

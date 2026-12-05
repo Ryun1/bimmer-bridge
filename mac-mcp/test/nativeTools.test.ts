@@ -818,6 +818,38 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
   });
 });
 
+describe("ediabas_module_check on native", () => {
+  it("reads the vehicle order from the copied fa.trc and sends nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "native-order-"));
+    try {
+      const path = join(dir, "fa.trc");
+      // A made-up order: no file or value from a real car.
+      writeFileSync(path, "E99_#0101&AAAA%0B00*ZZ11$1AA$2BB");
+      const backend = new StubBackend();
+      const { call } = await connect({
+        ediabas: backend,
+        nativeHealth: async () => nativeHealth(),
+        expectedModules: { always: ["DME"], byOption: { "1AA": ["XYZ"] } },
+        vehicleOrderFile: path,
+      });
+      const r = await call("ediabas_module_check");
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toContain(`Vehicle order from the copied fa.trc (${path})`);
+      expect(r.text).toContain("Expected, not read in this session (2): DME (always), XYZ ($1AA)");
+      expect(backend.jobs).toEqual([]);
+      expect(backend.batches).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("without vehicleOrder.file, says to set it", async () => {
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), expectedModules: { always: ["DME"], byOption: {} } });
+    const r = await call("ediabas_module_check");
+    expect(r.text).toContain('No vehicle order (there is no VM to read fa.trc from; vehicleOrder.file is not set): only "always" modules are expected. Set vehicleOrder.file in config.local.json to a copy of fa.trc.');
+  });
+});
+
 describe("vehicle status", () => {
   const sources = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
 
@@ -1355,6 +1387,23 @@ describe("createAppServer", () => {
       expect(r.text).toMatch(/^\[config_error\] EDIABAS_BACKEND is "wine"/);
     } finally {
       a.close();
+    }
+  });
+
+  it("vehicleOrder.file in config.local.json reaches ediabas_module_check", async () => {
+    const orderDir = mkdtempSync(join(tmpdir(), "native-app-order-"));
+    const path = join(orderDir, "fa.trc");
+    // A made-up order: no file or value from a real car.
+    writeFileSync(path, "E99_#0101&AAAA%0B00*ZZ11$1AA$2BB");
+    const a = await app({ EDIABAS_BACKEND: "native" }, { vehicleOrder: { file: path }, expectedModules: { always: ["DME"], byOption: {} } }, [{ answer: { ok: true, result: nativeHealth() } }]);
+    try {
+      const r = await a.call("ediabas_module_check");
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toContain(`Vehicle order from the copied fa.trc (${path})`);
+      expect(a.methods(a.log()).filter((m) => m !== "health")).toEqual([]);
+    } finally {
+      a.close();
+      rmSync(orderDir, { recursive: true, force: true });
     }
   });
 });
