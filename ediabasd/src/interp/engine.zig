@@ -3062,9 +3062,9 @@ test "the shared memory is emptied as the last engine on it is disposed, as upst
 }
 
 test "README D31: an SGBD or group file whose folder entry is a symbolic link is not there, wherever the link points" {
-    // Ruling R-sgbdlink: the reference fails on every link too (MemoryStreamReader takes the
-    // link's own length, FileInfo.Length, so GetFileType cannot read it: "Unable to read file");
-    // this engine answers as for a file that is not there.
+    // Ruling R-sgbdlink: the reference reads the link's own length (MemoryStreamReader,
+    // FileInfo.Length) and fails; for a short link in the folder dev/census.Tests shows an
+    // ArgumentOutOfRangeException. This engine answers as for a file that is not there.
     const io = testing.io;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

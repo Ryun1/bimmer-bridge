@@ -49,10 +49,11 @@ public static class ConceptCensus
     /// An entry that is not a regular file of at least one byte (a folder, a FIFO, a device, an
     /// empty file) or is a symbolic link, wherever it points: never opened (a FIFO's or a
     /// device's open could block, or reach a device; a link can lead out of the folder, and the
-    /// Zig engine loads none, README D31). EdiabasLib cannot read an empty file or a link to a file
-    /// either: GetFileType's read of the file type fails (for a link, MemoryStreamReader takes the
-    /// link's own length, FileInfo.Length), with an ArgumentOutOfRangeException, no EDIABAS error.
-    /// So the row is the one it would give.
+    /// Zig engine loads none, README D31). EdiabasLib cannot read an empty file either:
+    /// GetFileType's read of the file type fails. For a link, MemoryStreamReader takes the link's
+    /// own length (FileInfo.Length), not the file's; for a short link to a file in the folder (the
+    /// one case the tests cover) that is an ArgumentOutOfRangeException, no EDIABAS error. So the
+    /// row is the one the reference gives where it is shown to fail.
     static (CensusRow, InitRow) NotAFile(string file) =>
         (new CensusRow(file, "error", null, null, Array.Empty<uint>(), Array.Empty<string>(), "not a regular file of at least one byte"),
          new InitRow(file, "error", null, Array.Empty<uint>(), Array.Empty<string>(), "failed", []));
