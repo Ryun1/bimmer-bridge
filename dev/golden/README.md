@@ -17,6 +17,15 @@ against these files.
   `dev/coverage.Tests/NumericCasesTests.cs`, which also builds it under other cultures and gets the
   same text. Error codes that share a number (the `*_LAST` aliases) appear in `Enum.GetNames` order:
   a reader keys on `name`, not on position.
+- `link-cases.json`: 20 hand-written BMW-FAST link scenarios. Each case's `given` (the
+  parameters, a libkline recording, the calls) is written by hand; `expect` is what the engine
+  gives on a lenient replay of the recording: the results, the transport's last reason, and
+  `strict`, every cable call it made (the replay's own recording, `open` and `close` dropped,
+  `t_us` and `start_us` removed), which replays strictly with the same results. Written by
+  `engine/EdiabasLib.Native.Tests/LinkCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"`), which keeps
+  each `given` byte for byte, replaces only `expect`, and builds the text twice in separate temp
+  folders to prove it the same.
 
 The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs` and
 `NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests --filter
