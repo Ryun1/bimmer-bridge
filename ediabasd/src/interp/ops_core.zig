@@ -30,7 +30,7 @@ pub fn register(m: *Machine, a: *const Operand, comptime message: []const u8) Op
 
 /// `(EdValueType)argN.OpDataX`: an immediate's value; a register there is an invalid cast and
 /// nothing (null) a NullReferenceException.
-fn castValue(m: *Machine, d: operand.Data) OpError!u32 {
+pub fn castValue(m: *Machine, d: operand.Data) OpError!u32 {
     return switch (d) {
         .value => |v| v,
         .none => m.fail(null_reference),

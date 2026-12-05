@@ -268,7 +268,7 @@ fn toInt32(v: f64) i32 {
 }
 
 /// (uint)double on .NET 10: toward zero, saturating at 0 and UInt32's maximum, NaN 0.
-fn toUInt32(v: f64) u32 {
+pub fn toUInt32(v: f64) u32 {
     if (std.math.isNan(v)) return 0;
     if (v >= 4294967296.0) return std.math.maxInt(u32);
     if (v <= 0) return 0;

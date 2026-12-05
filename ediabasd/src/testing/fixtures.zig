@@ -835,11 +835,9 @@ test "fix_core.prg reads back: its jobs, each ending in eoj" {
     }
 }
 
-test "the fixtures: CORE_SHIFTS, CORE_DIVS, CORE_DIVS_ERR and CORE_DIV0 are followed to their end" {
+/// The fixtures followed: fix_core and fix_files, over their bytes.
+fn followFixtures(a: std.mem.Allocator) !ediabasd.testing.trace_follow.Followed {
     const trace_follow = ediabasd.testing.trace_follow;
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
     var files: trace_follow.FilesLoader = .{ .files = &.{
         .{ .name = "fix_core.prg", .data = fixCore(a) },
         .{ .name = "fix_files.prg", .data = fixFiles(a) },
@@ -850,29 +848,71 @@ test "the fixtures: CORE_SHIFTS, CORE_DIVS, CORE_DIVS_ERR and CORE_DIV0 are foll
         std.debug.print("{s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ mm.run, mm.job, mm.line, mm.expected, mm.got });
         return error.TestUnexpectedResult;
     }
+    return f;
+}
+
+test "the fixtures: fix_core is followed to its end; fix_files stops at its first cfgsg" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const f = try followFixtures(arena.allocator());
     try testing.expectEqual(2, f.runs);
-    try testing.expectEqual(0, f.runs_complete);
-    // fix_core: INITIALISIERUNG 2, CORE_MISC 81, CORE_MISC_ERR 2 (its end line, end error
-    // EDIABAS_BIP_0008, held too), CORE_STRINGS 103, CORE_INDEXED 73, CORE_SHIFTS 589 and
-    // CORE_DIVS 82 (their end lines held: end ok), CORE_DIVS_ERR 4 and CORE_DIV0 4 (each ends at
-    // its divs: end error EDIABAS_BIP_0007, held), CORE_FLOATS's settmr before its first a2flt;
-    // fix_files: INITIALISIERUNG 2.
-    try testing.expectEqual(2 + 81 + 2 + 103 + 73 + 589 + 82 + 4 + 4 + 1 + 2, f.steps);
-    try testing.expectEqual(2, f.stopped_at.len);
-    try testing.expectEqualStrings("fix_core: a2flt", f.stopped_at[0]);
-    try testing.expectEqualStrings("fix_files: cfgsg", f.stopped_at[1]);
-    try testing.expectEqual(33, f.opcodes.count());
-    try f.expectOpcodes(&.{
-        // Core, from CORE_MISC, the flag and trap probes, and the setc before each shift.
-        "move",   "nop",    "eoj",    "jt",     "jnt",    "pushf",  "pop",
-        "gettmr", "settmr", "sett",   "clrt",   "swap",   "break",  "setc",
-        // The 13 string opcodes, from CORE_STRINGS and CORE_INDEXED.
-        "scmp",   "scat",   "scut",   "slen",   "spaste", "serase", "srevrs",
-        "stoken", "strcat", "strcmp", "strlen", "setspc", "ssize",
-        // From CORE_SHIFTS, CORE_DIVS, CORE_DIVS_ERR and CORE_DIV0.
-         "lsl",
-        "lsr",    "asl",    "asr",    "mult",   "divs",
-    });
+    try testing.expectEqual(1, f.runs_complete);
+    // fix_core: all 13 jobs, every `>` line of the run (1,289), each end line held
+    // (CORE_MISC_ERR's BIP_0008, CORE_DIVS_ERR's and CORE_DIV0's BIP_0007, CORE_FLOATS_ERR's
+    // "end failed"): INITIALISIERUNG 2, CORE_MISC 81, CORE_MISC_ERR 2, CORE_STRINGS 103,
+    // CORE_INDEXED 73, CORE_SHIFTS 589, CORE_DIVS 82, CORE_DIVS_ERR 4, CORE_DIV0 4,
+    // CORE_FLOATS 282, CORE_FLOATS_ERR 3, CORE_A2FIX 21, CORE_BYTES 43. fix_files: its
+    // INITIALISIERUNG 2; its third step, the cfgsg, is where it stops.
+    try testing.expectEqual(2 + 81 + 2 + 103 + 73 + 589 + 82 + 4 + 4 + 282 + 3 + 21 + 43 + 2, f.steps);
+    try testing.expectEqual(1, f.stopped_at.len);
+    try testing.expectEqualStrings("fix_files: cfgsg", f.stopped_at[0]);
+    try f.expectOpcodes(&fix_core_opcodes);
+}
+
+/// The ported opcodes the fixtures run under comparison, pinned by the test above. In order:
+/// Core (CORE_MISC, the flag and trap probes, the setc and clrc around the shifts and float
+/// compares), the 13 strings (CORE_STRINGS, CORE_INDEXED), the shifts, mult and divs
+/// (CORE_SHIFTS, CORE_DIVS*, CORE_DIV0), and 18 of the 22 conversions and floats (CORE_FLOATS,
+/// CORE_FLOATS_ERR, CORE_A2FIX, CORE_BYTES; fix2hex, fix2dez, ufix2dez and fsub are corpus a's
+/// alone).
+const fix_core_opcodes = [_][]const u8{
+    "move",   "nop",    "eoj",    "jt",      "jnt",     "pushf",  "pop",    "gettmr",
+    "settmr", "sett",   "clrt",   "swap",    "break",   "setc",   "clrc",   "scmp",
+    "scat",   "scut",   "slen",   "spaste",  "serase",  "srevrs", "stoken", "strcat",
+    "strcmp", "strlen", "setspc", "ssize",   "lsl",     "lsr",    "asl",    "asr",
+    "mult",   "divs",   "a2flt",  "a2fix",   "fix2flt", "flt2a",  "setflt", "a2y",
+    "hex2y",  "y2bcd",  "y2hex",  "flt2fix", "flt2y4",  "flt2y8", "y42flt", "y82flt",
+    "fadd",   "fmul",   "fdiv",   "fcomp",
+};
+
+test "every one of the 97 ported opcodes ran under comparison" {
+    // The union of what the fixtures run (followed here) and what corpus a runs (its test in
+    // trace_follow.zig pins corpus_a_opcodes to exactly the set its follow measures) is every
+    // opcode run.zig's table gives a handler of this plan.
+    const trace_follow = ediabasd.testing.trace_follow;
+    const run = ediabasd.interp.run;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const f = try followFixtures(arena.allocator());
+    var seen = f.opcodes;
+    for (trace_follow.corpus_a_opcodes) |mnemonic| {
+        const code = for (0..ediabasd.interp.operand.opcode_count) |c| {
+            if (std.mem.eql(u8, run.opcode(@intCast(c)).?.mnemonic, mnemonic)) break c;
+        } else return error.TestUnexpectedResult;
+        seen.set(code);
+    }
+    var core: usize = 0;
+    for (0..ediabasd.interp.operand.opcode_count) |c| {
+        const op = run.opcode(@intCast(c)).?;
+        if (op.kind != .core) continue;
+        core += 1;
+        if (!seen.isSet(c)) {
+            std.debug.print("opcode {s}: ported, never run under comparison\n", .{op.mnemonic});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try testing.expectEqual(97, core);
+    try testing.expectEqual(97, seen.count());
 }
 
 const listing = ediabasd.dev.listing;

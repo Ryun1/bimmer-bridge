@@ -704,7 +704,26 @@ test "init and exit jobs read the standard arguments the follower gives them" {
     try testing.expectEqualStrings("<000000A3: pary S0: {$61.B}", g.mismatch.?.got);
 }
 
-test "corpus a: 121 runs followed to their end, 33,019 steps, no mismatch" {
+/// The 75 ported opcodes corpus a runs under comparison: all 97 but the 22 its followed part
+/// never reaches (context.md). In order: Core (task 8, with the jumps, flag and stack opcodes
+/// the runs reach past their arithmetic), the arguments and shared memory (task 9), three
+/// strings (task 10), the arithmetic (task 11), and 13 of the 22 conversions and floats (task
+/// 12). The corpus a test pins it exactly; the fixtures' test of all 97 (fixtures.zig) joins it
+/// with fix_core's.
+pub const corpus_a_opcodes = [_][]const u8{
+    "move",    "clear",   "jz",      "jnz",      "clrc",  "eoj",    "push",   "pop",
+    "settmr",  "sett",    "clrt",    "break",    "eerr",  "atsp",   "generr", "jump",
+    "jc",      "jae",     "jv",      "jnv",      "jmi",   "jpl",    "jg",     "jge",
+    "jl",      "jle",     "ja",      "jbe",      "setc",  "clrv",   "pushf",  "popf",
+    "jt",      "jnt",     "parb",    "parw",     "parl",  "pars",   "parr",   "pary",
+    "parn",    "shmset",  "shmget",  "strcmp",   "ssize", "strcat", "comp",   "subb",
+    "adds",    "mult",    "divs",    "addc",     "subc",  "test",   "and",    "or",
+    "xor",     "not",     "asr",     "lsl",      "lsr",   "asl",    "a2flt",  "a2fix",
+    "fix2flt", "fix2hex", "fix2dez", "ufix2dez", "y2bcd", "y2hex",  "fadd",   "fsub",
+    "fmul",    "fdiv",    "fcomp",
+};
+
+test "corpus a: 122 runs followed to their end, 43,040 steps, no mismatch" {
     const io = testing.io;
     var dir = try test_ecu.openTestEcu(io);
     defer dir.close(io);
@@ -716,27 +735,15 @@ test "corpus a: 121 runs followed to their end, 33,019 steps, no mismatch" {
         std.debug.print("{s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ mm.run, mm.job, mm.line, mm.expected, mm.got });
         return error.TestUnexpectedResult;
     }
+    // The plan's final pins for this plan's 97 opcodes (context.md), computed from the reference.
     try testing.expectEqual(125, f.runs);
-    try testing.expectEqual(121, f.runs_complete);
-    try testing.expectEqual(33019, f.steps);
-    try testing.expectEqual(60, f.opcodes.count());
-    // Task 11's 16, and the Core opcodes the runs reach once they pass their first arithmetic
-    // (jump, the conditional jumps, jt and jnt, pushf and popf, setc, strcat). Corpus a also runs
-    // clrv, gettmr, parn, scat, scut, serase, setspc, spaste, srevrs, stoken and swap, but each
-    // only after a conversion or table opcode in its run, where following stops.
-    try f.expectOpcodes(&.{
-        "move",   "clear",  "jz",   "jnz",   "clrc",   "eoj",    "push",   "pop",
-        "settmr", "sett",   "clrt", "break", "eerr",   "atsp",   "parb",   "parw",
-        "parl",   "pars",   "parr", "pary",  "shmset", "shmget", "generr", "strcmp",
-        "ssize",  "strcat", "jump", "jc",    "jae",    "jv",     "jnv",    "jmi",
-        "jpl",    "jg",     "jge",  "jl",    "jle",    "ja",     "jbe",    "setc",
-        "pushf",  "popf",   "comp", "subb",  "adds",   "mult",   "divs",   "addc",
-        "subc",   "test",   "and",  "or",    "xor",    "not",    "asr",    "lsl",
-        "lsr",    "asl",    "jt",   "jnt",
-    });
-    // Where the 4 runs stop: task 12 (fix2hex, a2flt, a2fix) and plan 3 (tabset). results15 now
-    // runs to its end; results11 passes its subb and stops at an a2flt.
-    const stops = [_][]const u8{ "results10: fix2hex", "results11: a2flt", "results16: a2fix", "results32: tabset" };
+    try testing.expectEqual(122, f.runs_complete);
+    try testing.expectEqual(43040, f.steps);
+    try testing.expectEqual(75, f.opcodes.count());
+    try testing.expectEqual(75, corpus_a_opcodes.len);
+    try f.expectOpcodes(&corpus_a_opcodes);
+    // The 3 runs that stop, each at a table opcode (plan 3).
+    const stops = [_][]const u8{ "results10: tabset", "results11: tabcols", "results32: tabset" };
     try testing.expectEqual(stops.len, f.stopped_at.len);
     for (stops, f.stopped_at) |want, got| try testing.expectEqualStrings(want, got);
 }

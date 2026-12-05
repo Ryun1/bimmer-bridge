@@ -15,6 +15,7 @@ const trace = @import("trace.zig");
 const errors = @import("errors.zig");
 const ops_args = @import("ops_args.zig");
 const ops_arith = @import("ops_arith.zig");
+const ops_convert = @import("ops_convert.zig");
 const ops_core = @import("ops_core.zig");
 const ops_string = @import("ops_string.zig");
 const Machine = machine.Machine;
@@ -122,7 +123,7 @@ fn step(m: *Machine, host: ?Host, code: *u8) OpError!void {
     try trace.logStep(m, '<', m.pc, op.mnemonic, &ins.a0, &ins.a1);
 }
 
-/// OcList. `.host` entries that task 12 ports name their task.
+/// OcList. Every `.host` entry is plan 3's and says so.
 const table = [_]Opcode{
     .{ .code = 0x00, .mnemonic = "move", .near = false, .kind = .{ .core = ops_core.move } },
     .{ .code = 0x01, .mnemonic = "clear", .near = false, .kind = .{ .core = ops_core.clear } },
@@ -182,11 +183,11 @@ const table = [_]Opcode{
     .{ .code = 0x37, .mnemonic = "ergi", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x38, .mnemonic = "ergr", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x39, .mnemonic = "ergs", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
-    .{ .code = 0x3A, .mnemonic = "a2flt", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x3B, .mnemonic = "fadd", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x3C, .mnemonic = "fsub", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x3D, .mnemonic = "fmul", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x3E, .mnemonic = "fdiv", .near = false, .kind = .host }, // task 12
+    .{ .code = 0x3A, .mnemonic = "a2flt", .near = false, .kind = .{ .core = ops_convert.a2flt } },
+    .{ .code = 0x3B, .mnemonic = "fadd", .near = false, .kind = .{ .core = ops_convert.fadd } },
+    .{ .code = 0x3C, .mnemonic = "fsub", .near = false, .kind = .{ .core = ops_convert.fsub } },
+    .{ .code = 0x3D, .mnemonic = "fmul", .near = false, .kind = .{ .core = ops_convert.fmul } },
+    .{ .code = 0x3E, .mnemonic = "fdiv", .near = false, .kind = .{ .core = ops_convert.fdiv } },
     .{ .code = 0x3F, .mnemonic = "ergy", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x40, .mnemonic = "enewset", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x41, .mnemonic = "etag", .near = true, .kind = .host }, // plan 3
@@ -227,8 +228,8 @@ const table = [_]Opcode{
     .{ .code = 0x64, .mnemonic = "fseekln", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x65, .mnemonic = "ftell", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x66, .mnemonic = "ftellln", .near = false, .kind = .host }, // plan 3
-    .{ .code = 0x67, .mnemonic = "a2fix", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x68, .mnemonic = "fix2flt", .near = false, .kind = .host }, // task 12
+    .{ .code = 0x67, .mnemonic = "a2fix", .near = false, .kind = .{ .core = ops_convert.a2fix } },
+    .{ .code = 0x68, .mnemonic = "fix2flt", .near = false, .kind = .{ .core = ops_convert.fix2flt } },
     .{ .code = 0x69, .mnemonic = "parr", .near = false, .kind = .{ .core = ops_args.parr } },
     .{ .code = 0x6A, .mnemonic = "test", .near = false, .kind = .{ .core = ops_arith.@"test" } },
     .{ .code = 0x6B, .mnemonic = "wait", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
@@ -245,8 +246,8 @@ const table = [_]Opcode{
     .{ .code = 0x76, .mnemonic = "xsetport", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x77, .mnemonic = "xsireset", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x78, .mnemonic = "xstoptr", .near = false, .kind = .unimplemented },
-    .{ .code = 0x79, .mnemonic = "fix2hex", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x7A, .mnemonic = "fix2dez", .near = false, .kind = .host }, // task 12
+    .{ .code = 0x79, .mnemonic = "fix2hex", .near = false, .kind = .{ .core = ops_convert.fix2hex } },
+    .{ .code = 0x7A, .mnemonic = "fix2dez", .near = false, .kind = .{ .core = ops_convert.fix2dez } },
     .{ .code = 0x7B, .mnemonic = "tabset", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x7C, .mnemonic = "tabseek", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x7D, .mnemonic = "tabget", .near = false, .kind = .host }, // plan 3
@@ -259,33 +260,33 @@ const table = [_]Opcode{
     .{ .code = 0x84, .mnemonic = "xsendr", .near = false, .kind = .unimplemented },
     .{ .code = 0x85, .mnemonic = "xrecv", .near = false, .kind = .unimplemented },
     .{ .code = 0x86, .mnemonic = "xinfo", .near = false, .kind = .unimplemented },
-    .{ .code = 0x87, .mnemonic = "flt2a", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x88, .mnemonic = "setflt", .near = false, .kind = .host }, // task 12
+    .{ .code = 0x87, .mnemonic = "flt2a", .near = false, .kind = .{ .core = ops_convert.flt2a } },
+    .{ .code = 0x88, .mnemonic = "setflt", .near = false, .kind = .{ .core = ops_convert.setflt } },
     .{ .code = 0x89, .mnemonic = "cfgig", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x8A, .mnemonic = "cfgsg", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x8B, .mnemonic = "cfgis", .near = false, .kind = .host }, // plan 3
-    .{ .code = 0x8C, .mnemonic = "a2y", .near = false, .kind = .host }, // task 12
+    .{ .code = 0x8C, .mnemonic = "a2y", .near = false, .kind = .{ .core = ops_convert.a2y } },
     .{ .code = 0x8D, .mnemonic = "xparraw", .near = false, .kind = .unimplemented },
-    .{ .code = 0x8E, .mnemonic = "hex2y", .near = false, .kind = .host }, // task 12
+    .{ .code = 0x8E, .mnemonic = "hex2y", .near = false, .kind = .{ .core = ops_convert.hex2y } },
     .{ .code = 0x8F, .mnemonic = "strcmp", .near = false, .kind = .{ .core = ops_string.strcmp } },
     .{ .code = 0x90, .mnemonic = "strlen", .near = false, .kind = .{ .core = ops_string.strlen } },
-    .{ .code = 0x91, .mnemonic = "y2bcd", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x92, .mnemonic = "y2hex", .near = false, .kind = .host }, // task 12
+    .{ .code = 0x91, .mnemonic = "y2bcd", .near = false, .kind = .{ .core = ops_convert.y2bcd } },
+    .{ .code = 0x92, .mnemonic = "y2hex", .near = false, .kind = .{ .core = ops_convert.y2hex } },
     .{ .code = 0x93, .mnemonic = "shmset", .near = false, .kind = .{ .core = ops_args.shmset } },
     .{ .code = 0x94, .mnemonic = "shmget", .near = false, .kind = .{ .core = ops_args.shmget } },
     .{ .code = 0x95, .mnemonic = "ergsysi", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
-    .{ .code = 0x96, .mnemonic = "flt2fix", .near = false, .kind = .host }, // task 12
+    .{ .code = 0x96, .mnemonic = "flt2fix", .near = false, .kind = .{ .core = ops_convert.flt2fix } },
     .{ .code = 0x97, .mnemonic = "iupdate", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x98, .mnemonic = "irange", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x99, .mnemonic = "iincpos", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x9A, .mnemonic = "tabseeku", .near = false, .kind = .host }, // plan 3
-    .{ .code = 0x9B, .mnemonic = "flt2y4", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x9C, .mnemonic = "flt2y8", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x9D, .mnemonic = "y42flt", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x9E, .mnemonic = "y82flt", .near = false, .kind = .host }, // task 12
+    .{ .code = 0x9B, .mnemonic = "flt2y4", .near = false, .kind = .{ .core = ops_convert.flt2y4 } },
+    .{ .code = 0x9C, .mnemonic = "flt2y8", .near = false, .kind = .{ .core = ops_convert.flt2y8 } },
+    .{ .code = 0x9D, .mnemonic = "y42flt", .near = false, .kind = .{ .core = ops_convert.y42flt } },
+    .{ .code = 0x9E, .mnemonic = "y82flt", .near = false, .kind = .{ .core = ops_convert.y82flt } },
     .{ .code = 0x9F, .mnemonic = "plink", .near = false, .kind = .host }, // plan 3
     .{ .code = 0xA0, .mnemonic = "pcall", .near = false, .kind = .unimplemented },
-    .{ .code = 0xA1, .mnemonic = "fcomp", .near = false, .kind = .host }, // task 12
+    .{ .code = 0xA1, .mnemonic = "fcomp", .near = false, .kind = .{ .core = ops_convert.fcomp } },
     .{ .code = 0xA2, .mnemonic = "plinkv", .near = false, .kind = .host }, // plan 3
     .{ .code = 0xA3, .mnemonic = "ppush", .near = false, .kind = .host }, // plan 3
     .{ .code = 0xA4, .mnemonic = "ppop", .near = false, .kind = .host }, // plan 3
@@ -295,7 +296,7 @@ const table = [_]Opcode{
     .{ .code = 0xA8, .mnemonic = "ppopy", .near = false, .kind = .host }, // plan 3
     .{ .code = 0xA9, .mnemonic = "pjtsr", .near = false, .kind = .host }, // plan 3
     .{ .code = 0xAA, .mnemonic = "tabsetex", .near = false, .kind = .host }, // plan 3
-    .{ .code = 0xAB, .mnemonic = "ufix2dez", .near = false, .kind = .host }, // task 12
+    .{ .code = 0xAB, .mnemonic = "ufix2dez", .near = false, .kind = .{ .core = ops_convert.ufix2dez } },
     .{ .code = 0xAC, .mnemonic = "generr", .near = false, .kind = .{ .core = ops_core.generr } },
     .{ .code = 0xAD, .mnemonic = "ticks", .near = false, .kind = .host }, // plan 3
     .{ .code = 0xAE, .mnemonic = "waitex", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
@@ -421,25 +422,30 @@ test "the near flag is set for exactly the opcodes upstream marks" {
     try testing.expect(!isNear(0xB8));
 }
 
-test "75 opcodes are core after this task" {
-    // The Core group (task 8), the arguments and shared memory (task 9), the strings (task 10)
-    // and the arithmetic, logic and shifts (task 11); task 12 raises this pin to 97.
+test "97 opcodes are core after this task, and no host entry is left to a task of this plan" {
+    // The Core group (task 8), the arguments and shared memory (task 9), the strings (task 10),
+    // the arithmetic, logic and shifts (task 11) and the conversions and floats (task 12).
     const core = [_][]const u8{
-        "move",   "clear",  "swap",   "nop",    "eoj",
-        "jump",   "jc",     "jae",    "jz",     "jnz",
-        "jv",     "jnv",    "jmi",    "jpl",    "jt",
-        "jnt",    "jg",     "jge",    "jl",     "jle",
-        "ja",     "jbe",    "clrc",   "setc",   "clrv",
-        "push",   "pop",    "pushf",  "popf",   "atsp",
-        "gettmr", "settmr", "sett",   "clrt",   "eerr",
-        "generr", "break",  "parb",   "parw",   "parl",
-        "pars",   "parr",   "pary",   "parn",   "shmset",
-        "shmget", "scmp",   "scat",   "scut",   "slen",
-        "spaste", "serase", "srevrs", "stoken", "strcat",
-        "strcmp", "strlen", "setspc", "ssize",  "comp",
-        "subb",   "adds",   "mult",   "divs",   "addc",
-        "subc",   "test",   "and",    "or",     "xor",
-        "not",    "asr",    "lsl",    "lsr",    "asl",
+        "move",     "clear",  "swap",    "nop",     "eoj",
+        "jump",     "jc",     "jae",     "jz",      "jnz",
+        "jv",       "jnv",    "jmi",     "jpl",     "jt",
+        "jnt",      "jg",     "jge",     "jl",      "jle",
+        "ja",       "jbe",    "clrc",    "setc",    "clrv",
+        "push",     "pop",    "pushf",   "popf",    "atsp",
+        "gettmr",   "settmr", "sett",    "clrt",    "eerr",
+        "generr",   "break",  "parb",    "parw",    "parl",
+        "pars",     "parr",   "pary",    "parn",    "shmset",
+        "shmget",   "scmp",   "scat",    "scut",    "slen",
+        "spaste",   "serase", "srevrs",  "stoken",  "strcat",
+        "strcmp",   "strlen", "setspc",  "ssize",   "comp",
+        "subb",     "adds",   "mult",    "divs",    "addc",
+        "subc",     "test",   "and",     "or",      "xor",
+        "not",      "asr",    "lsl",     "lsr",     "asl",
+        "a2flt",    "a2fix",  "fix2flt", "fix2hex", "fix2dez",
+        "ufix2dez", "flt2a",  "setflt",  "a2y",     "hex2y",
+        "y2bcd",    "y2hex",  "flt2fix", "flt2y4",  "flt2y8",
+        "y42flt",   "y82flt", "fadd",    "fsub",    "fmul",
+        "fdiv",     "fcomp",
     };
     var count: usize = 0;
     for (0..operand.opcode_count) |c| {
@@ -450,8 +456,10 @@ test "75 opcodes are core after this task" {
         try testing.expectEqual(listed, op.kind == .core);
         if (op.kind == .core) count += 1;
     }
-    try testing.expectEqual(75, core.len);
-    try testing.expectEqual(75, count);
+    try testing.expectEqual(97, core.len);
+    try testing.expectEqual(97, count);
+    // Every .host entry left is plan 3's: none names a task.
+    try testing.expect(std.mem.indexOf(u8, @embedFile("run.zig"), "// " ++ "task ") == null);
 }
 
 test "a job of move, a taken jump and eoj: the trace lines and Outcome.done" {
