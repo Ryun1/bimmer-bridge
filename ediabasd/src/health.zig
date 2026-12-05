@@ -46,8 +46,9 @@ pub fn health(
         .{ "approvals", try approvalsValue(arena, approvals) },
         .{ "approvalsProblem", if (approvals_problem) |s| str(s) else .null },
         .{ "latchPath", str(latch_path) },
-        // The folder latch_path is in; the trace and record folders as configured, whether or
-        // not they exist (the Mac checks).
+        // The state folder latch_path is in, as the config holds it (the .NET engine gives the
+        // same string); the trace and record folders as written, whether or not they exist
+        // (the Mac checks).
         .{ "stateDir", str(cfg.state_dir) },
         .{ "traceDir", optStr(cfg.trace_dir) },
         .{ "recordDir", optStr(cfg.record_dir) },
@@ -362,7 +363,7 @@ test "health: the shared folder cases" {
             }
         }
     }
-    try testing.expectEqual(4, file.cases.len);
+    try testing.expectEqual(6, file.cases.len);
 }
 
 test "health: the policy's version and the SHA-256 of policy/policy.json" {

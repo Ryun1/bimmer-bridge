@@ -831,14 +831,21 @@ last live session in this process applied (`"1ms"`, `"16ms"`, `"unsupported"`), 
 - `latchPath`: the latch file this process reads and writes, or `null` for a latch kept in
   memory. `bridge_health` prints it in the LATCHED line, so the owner can compare it with the path
   `ediabasd unlatch` prints.
-- `stateDir`: the folder `latchPath` is in, where the audit log is written too (`$XDG_STATE_HOME/bimmer-bridge`,
-  else `$HOME/.local/state/bimmer-bridge`), or `null` with a latch kept in memory. `traceDir` and
-  `recordDir`: the config's `traceDir` (EdiabasLib's traces) and `recordDir` (libkline's
-  recordings) as written, or `null` when the key is absent, null or blank. A folder is reported
-  whether or not it exists; the engine does not check. An engine before these three leaves them
-  out (absent is not `null`). Both engines give the same keys in the same
-  order and the same folders for the same config and environment: their tests are held to one
-  file, `dev/golden/health-folders.json`.
+- `stateDir`: the state folder `latchPath` is in, where the audit log is written too, as the
+  engine's config holds it (not normalised): `$XDG_STATE_HOME/bimmer-bridge`, else
+  `$HOME/.local/state/bimmer-bridge`; an `XDG_STATE_HOME` or `HOME` that is not an absolute path is
+  ignored, and with neither the config is refused. `null` only with a latch kept in memory, which
+  a real run cannot reach (the config reader always gives a state folder): a .NET config built in
+  code, as in tests.
+- `traceDir` and `recordDir`: the config's `traceDir` (EdiabasLib's traces) and `recordDir`
+  (libkline's recordings) exactly as written, or `null` when the key is absent, null or blank.
+  They need not be absolute: a relative path is relative to the engine's working folder, and `~`
+  is not expanded. The engine does not check that a folder exists. The Mac lists a reported
+  folder that is not an absolute path as absent and reads nothing from it; it never resolves one
+  against its own working folder.
+- An engine before these three leaves them out (absent is not `null`). Both engines give the same
+  keys in the same order and the same strings for the same config and environment: their tests
+  are held to one file, `dev/golden/health-folders.json`.
 There is no `vehicle` method, as the agent has no vehicle endpoint: the MCP server reads vehicle
 status as `jobs` batches (one on the VM; on native two, the voltage sources apart, so a gate
 refusal of one cannot fail the fixed readings).

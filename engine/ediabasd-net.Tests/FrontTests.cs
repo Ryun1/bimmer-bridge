@@ -466,6 +466,7 @@ public sealed class FrontTests : IDisposable
             using var host = TestHost.Create(config!);
             var b = Body(new Front(host, new AuditLog(Path.Combine(root, "audit.log"))).Handle("health", null));
             Assert.Equal(keys, b.EnumerateObject().Select(p => p.Name).ToArray());
+            Assert.Equal(["latchPath", "stateDir", "traceDir", "recordDir"], c.GetProperty("expect").EnumerateObject().Select(p => p.Name).ToArray());
             foreach (var want in c.GetProperty("expect").EnumerateObject())
             {
                 var got = b.GetProperty(want.Name);
@@ -477,7 +478,7 @@ public sealed class FrontTests : IDisposable
             }
         }
 
-        Assert.Equal(4, n);
+        Assert.Equal(6, n);
     }
 
     static string GoldenFile(string name)

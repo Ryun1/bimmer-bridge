@@ -1,5 +1,5 @@
 {
-  "comment": "health's keys in order, and its four folder values, for a config.json and environment given here. Written by hand, not by an engine: both engines are held to it, engine/ediabasd-net.Tests/FrontTests.cs (Health_FolderCases) and ediabasd/src/health.zig (\"health: the shared folder cases\"). Each test writes config (with $ROOT replaced by a fresh temp folder) to $ROOT/config.json, reads it with its engine's own config reader and env, asks health, and compares its keys with keys and its latchPath, stateDir, traceDir and recordDir with expect. A configured folder is reported as written, whether or not it exists (the Mac checks); a folder not configured is null.",
+  "comment": "health's keys in order, and its four folder values, for a config.json and environment given here, compared as strings: neither engine normalises a path it reports. Written by hand, not by an engine: both engines are held to it, engine/ediabasd-net.Tests/FrontTests.cs (Health_FolderCases) and ediabasd/src/health.zig (\"health: the shared folder cases\"). Each test writes config (with $ROOT replaced by a fresh temp folder) to $ROOT/config.json, reads it with its engine's own config reader and env, asks health, and compares its keys with keys and its latchPath, stateDir, traceDir and recordDir with expect. A configured folder is reported as written, whether or not it exists (the Mac checks); a folder not configured is null.",
   "keys": ["engine", "version", "kline", "ecuPath", "cable", "policyVersion", "policySha256", "latch", "gate", "approvals", "approvalsProblem", "latchPath", "stateDir", "traceDir", "recordDir"],
   "cases": [
     {
@@ -24,7 +24,18 @@
       "name": "record only, to a folder that does not exist, under HOME's state folder",
       "env": { "HOME": "$ROOT/home" },
       "config": { "ecuPath": "$ROOT", "port": "/dev/does-not-exist-ediabasd", "recordDir": "$ROOT/no-such-folder" },
-      "expect": { "latchPath": "$ROOT/home/.local/state/bimmer-bridge/latch.json", "stateDir": "$ROOT/home/.local/state/bimmer-bridge", "traceDir": null, "recordDir": "$ROOT/no-such-folder" }
+      "expect": { "latchPath": "$ROOT/home/.local/state/bimmer-bridge/latch.json", "stateDir": "$ROOT/home/.local/state/bimmer-bridge", "traceDir": null, "recordDir": "$ROOT/no-such-folder" }    },
+    {
+      "name": "a doubled and a trailing separator in XDG_STATE_HOME are kept as joined, not normalised",
+      "env": { "XDG_STATE_HOME": "$ROOT//state/", "HOME": "$ROOT/home" },
+      "config": { "ecuPath": "$ROOT", "port": "/dev/does-not-exist-ediabasd", "traceDir": "$ROOT//trace/", "recordDir": "rec/../rec" },
+      "expect": { "latchPath": "$ROOT//state/bimmer-bridge/latch.json", "stateDir": "$ROOT//state/bimmer-bridge", "traceDir": "$ROOT//trace/", "recordDir": "rec/../rec" }
+    },
+    {
+      "name": "a relative XDG_STATE_HOME is ignored for HOME's, and folders as written: relative, ~, trailing slash",
+      "env": { "XDG_STATE_HOME": "state", "HOME": "$ROOT/home/" },
+      "config": { "ecuPath": "$ROOT", "port": "/dev/does-not-exist-ediabasd", "traceDir": "~/t", "recordDir": "./record/" },
+      "expect": { "latchPath": "$ROOT/home/.local/state/bimmer-bridge/latch.json", "stateDir": "$ROOT/home/.local/state/bimmer-bridge", "traceDir": "~/t", "recordDir": "./record/" }
     }
   ]
 }
