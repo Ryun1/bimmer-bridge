@@ -35,7 +35,7 @@ for i in "${!pids[@]}"; do
     retry+=("$i")
   fi
 done
-# A few tests have tight timeouts (a 300 ms engine hang, a 2 s log wait) that can miss while the
+# A test can have a tight timeout (a 2 s log wait in dev/test_serve.py) that can miss while the
 # suites share the CPU. A suite that failed runs once more on its own; only a second failure
 # stops the push.
 failed=0

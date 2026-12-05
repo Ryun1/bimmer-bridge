@@ -1344,18 +1344,32 @@ describe("one EDIABAS request at a time", () => {
     return { a, state };
   }
 
-  it("sends two concurrent job calls one after the other; both succeed, neither is sent twice", async () => {
-    const { a, state } = await oneAtATime(100);
-    // Each job takes 100 ms; had both been sent at once, the second would wait 200 ms in the
-    // agent's queue and pass the 150 ms limit. The limit counts from sending, not queueing.
-    const { client } = makeClient({ env: { EDIABAS_AGENT_URL: a.url }, ediabasTimeoutMs: 150 });
+  it("sends concurrent job calls one after the other; all succeed, none is sent twice", async () => {
+    // That each call is sent only after the one before it returned is shown without a clock:
+    // the agent never saw a request arrive while another ran (arrivedWhileBusy), and each call
+    // was sent exactly once. The limit is the second witness, that it counts from sending and not
+    // from queueing, with numbers chosen so that no small real-time margin decides it:
+    // - each job takes 50 ms, so a correct call is answered about 50 ms after it is sent, against
+    //   a 500 ms limit: 450 ms of slack for the HTTP round trip and the stub's timer;
+    // - the 20th call waits behind 19 others, so it is answered about 20 x 50 = 1000 ms after it
+    //   was made. A limit counted from queueing would cut it at 500 ms; a busy machine only makes
+    //   that later. (Sent all at once, the agent would queue them and the last would also pass
+    //   500 ms, besides arrivedWhileBusy counting 19.)
+    const calls = 20;
+    const { a, state } = await oneAtATime(50);
+    const { client } = makeClient({ env: { EDIABAS_AGENT_URL: a.url }, ediabasTimeoutMs: 500 });
     await client.health();
-    const [r1, r2] = await Promise.all([client.runJob({ ecu: "NVE_65", job: "IDENT" }), client.runJobs([{ ecu: "NVE_65", job: "FS_LESEN" }])]);
-    expect(r1.job).toBe("IDENT");
-    expect(r2.items).toHaveLength(1);
+    const results = await Promise.all(
+      Array.from({ length: calls }, (_, i) =>
+        i % 2 === 0
+          ? client.runJob({ ecu: "NVE_65", job: "IDENT" }).then((r) => expect(r.job).toBe("IDENT"))
+          : client.runJobs([{ ecu: "NVE_65", job: "FS_LESEN" }]).then((r) => expect(r.items).toHaveLength(1)),
+      ),
+    );
+    expect(results).toHaveLength(calls);
     expect(state.arrivedWhileBusy).toBe(0);
-    expect(a.requests.filter((r) => r.path === "/ediabas/job")).toHaveLength(1);
-    expect(a.requests.filter((r) => r.path === "/ediabas/jobs")).toHaveLength(1);
+    expect(a.requests.filter((r) => r.path === "/ediabas/job")).toHaveLength(calls / 2);
+    expect(a.requests.filter((r) => r.path === "/ediabas/jobs")).toHaveLength(calls / 2);
   });
 
   it("keeps order: calls are sent in the order they were made", async () => {
@@ -1398,14 +1412,30 @@ describe("one EDIABAS request at a time", () => {
   });
 
   it("does not hold other calls behind an EDIABAS request", async () => {
-    const { a } = await oneAtATime(300);
+    // The job is held until the test lets it go, so listWindows answering at all shows it was not
+    // queued behind the job; no time bound decides it (the old 250 ms bound against a 300 ms job
+    // left 50 ms for a busy machine).
+    const ok = stubHandler();
+    const a = await fake(ok);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let jobArrived!: () => void;
+    const arrived = new Promise<void>((r) => (jobArrived = r));
+    a.setHandler((req, res) => {
+      if (req.url !== "/ediabas/job") return ok(req, res);
+      jobArrived();
+      void held.then(() => ok(req, res));
+    });
     const { client } = makeClient({ env: { EDIABAS_AGENT_URL: a.url } });
     await client.health();
     const job = client.runJob({ ecu: "NVE_65", job: "IDENT" });
-    const started = performance.now();
+    // If listWindows is held and the test times out, the job is cut when the stub closes; that
+    // is the same failure, so it is not reported a second time.
+    job.catch(() => {});
+    await arrived;
     await client.listWindows();
-    expect(performance.now() - started).toBeLessThan(250);
-    await job;
+    release();
+    expect((await job).job).toBe("IDENT");
   });
 
   it("frees the queue after a failed request", async () => {
