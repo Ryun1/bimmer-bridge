@@ -428,6 +428,13 @@ P1 section above says otherwise, these hold. Checked line by line against what w
   (`coverage run --replay OLD --record DIR`). The derived recording holds only the calls the
   lenient replay accepted: where the engine sends something the old recording lacks, that send
   is a mismatch and is not written, so the strict replay of the derived recording stops there.
+- **H5, one session per strict replay.** A strict replay is one session: each open starts the
+  recording again at its first event. M2's recordings hold several sessions per file (8 of 21
+  hold 2 or 3 `open` events; the final review counted them), because the recorder appends every
+  session a process opens within the same second to one file. Plan 4, which builds corpus e from
+  them, must split recordings by session (or libkline gains one file per session, which is a
+  device-path change for that plan to decide). `coverage run` reports a strict replay opened
+  more than once as a failure (exit 3).
 - **H1.** The Zig runner executable arrives with plan 2, when it has something to run. P1 fixes
   its flags (`coverage run`'s) and its record model in Zig
   (`ediabasd/src/testing/coverage_model.zig`, which reads both coverage golden files and the

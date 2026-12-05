@@ -294,6 +294,16 @@ those 43 as they port it. The 16 opcodes EdiabasLib does not implement are `jtsr
   re-recorded from an empty recording, and its strict replay mismatched at event 12 (`recorded
   dsr off, asked send …`). The recipe in `dev/README.md` says to check that the strict replay
   exits 0.
+- **A strict replay is one session** (found by the final review). Each open of a recording
+  starts at its first event, and a recording file can hold several sessions: the recorder
+  appends every session a process opens within the same second to one file. An SGBD that hangs
+  up and connects again opens a second session, which a strict replay compared with the first
+  session's events; and `KlineTransport.Disconnect` kept only the last session's mismatch, so a
+  second session could erase the first one's and report a false pass. Now `KlineTransport` keeps
+  the first mismatch across sessions and counts its opens (`ReplayOpens`), and `coverage run`
+  reports a strict replay opened more than once as a failure (exit 3, "opened the recording N
+  times"). The link cases pin one open each. The recorder is unchanged; plan 4 must split M2's
+  recordings by session (roadmap, H5).
 - **DSR on macOS.** A pty cannot answer a DSR read (`TIOCMGET`). The device-side test of a
   recorded DSR read checks the event only when the read succeeds. The writing of a `dsr` event
   is tested by the recorded-replay test.

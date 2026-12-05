@@ -427,6 +427,54 @@ public class KlineInterfaceTests : IDisposable
     }
 
     [Fact]
+    public void Strict_replay_keeps_the_first_sessions_mismatch_across_a_reconnect()
+    {
+        var recorded = RecordedIdent();
+        var (ed, iface) = Create(KlineTransport.Replay(recorded, strict: true));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            var parameters = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            parameters[1] = 9600;
+            try { iface.CommParameter = parameters; }
+            catch (EdiabasNet.EdiabasNetException) { }
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.True(iface.InterfaceDisconnect());
+            var first = iface.Transport.ReplayMismatch;
+            Assert.Contains("recorded 271,115200", first);
+
+            // A second session, with the recorded parameters this time, replays the recording
+            // from its first event and matches it all. (The transport would declare the kept
+            // 9600 concept at connect; clear it so the session starts as the recorded one did.)
+            iface.Transport.SetConcept(null);
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.True(Transmit(iface, Ident, out _), "second session: " + iface.Transport.LastReason);
+            Assert.Equal(first, iface.Transport.ReplayMismatch);
+            Assert.True(iface.InterfaceDisconnect());
+
+            Assert.Equal(first, iface.Transport.ReplayMismatch);
+            Assert.Equal(2, iface.Transport.ReplayOpens);
+        }
+    }
+
+    [Fact]
+    public void Strict_replay_of_one_session_opens_the_recording_once()
+    {
+        var transport = KlineTransport.Replay(RecordedIdent(), strict: true);
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            Assert.Equal(0, transport.ReplayOpens);
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.True(Transmit(iface, Ident, out _));
+            Assert.True(iface.InterfaceDisconnect());
+            Assert.Equal(1, transport.ReplayOpens);
+        }
+    }
+
+    [Fact]
     public void Strict_replay_stopped_early_leaves_events()
     {
         var recorded = RecordedIdent();

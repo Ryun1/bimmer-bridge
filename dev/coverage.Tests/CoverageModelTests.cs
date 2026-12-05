@@ -290,4 +290,24 @@ public class CoverageModelTests
         Assert.Contains("2026-12-04", never);
         Assert.Contains("coverage run --replay OLD --record DIR", never);
     }
+
+    [Fact]
+    public void Strict_replay_opened_more_than_once_is_a_failure()
+    {
+        var twice = StrictReplay.Problem("r1", true, null, 0, 2);
+        Assert.NotNull(twice);
+        Assert.Contains("r1", twice);
+        Assert.Contains("2 times", twice);
+        Assert.Contains("one session", twice);
+        Assert.Contains("split", twice);
+
+        // A mismatch is reported before the opens.
+        var both = StrictReplay.Problem("r1", true, "event 3 (send): recorded 81, asked 82", 0, 2);
+        Assert.Contains("event 3 (send)", both);
+        Assert.DoesNotContain("2 times", both);
+
+        // And the opens before events left over.
+        Assert.Contains("2 times", StrictReplay.Problem("r1", true, null, 4, 2));
+        Assert.Null(StrictReplay.Problem("r1", true, null, 0, 1));
+    }
 }

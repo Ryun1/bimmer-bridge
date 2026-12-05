@@ -47,7 +47,7 @@ public sealed class LinkCasesTests
 
     sealed record Case(string NameJson, string GivenJson, uint[] Params, uint Repeats, JsonArray Recording, JsonArray Calls);
 
-    sealed record Outcome(List<string> Results, KlineReason LastReason, string Mismatch, int Remaining);
+    sealed record Outcome(List<string> Results, KlineReason LastReason, string Mismatch, int Remaining, int Opens);
 
     [Fact]
     public void Fixture_is_what_the_engine_gives()
@@ -139,6 +139,7 @@ public sealed class LinkCasesTests
             var strict = Run(c, rec.Write(JsonLines(strictEvents)), strict: true, recordDir: null);
             Assert.True(strict.Mismatch == null, name + ": strict replay mismatch: " + strict.Mismatch);
             Assert.True(strict.Remaining == 0, name + ": strict replay left " + strict.Remaining + " events");
+            Assert.True(strict.Opens == 1, name + ": strict replay opened the recording " + strict.Opens + " times");
             Assert.True(lenient.Results.SequenceEqual(strict.Results),
                 name + ": strict results " + string.Join(", ", strict.Results) + ", lenient " + string.Join(", ", lenient.Results));
             Assert.True(lenient.LastReason == strict.LastReason, name + ": strict reason " + strict.LastReason + ", lenient " + lenient.LastReason);
@@ -246,7 +247,7 @@ public sealed class LinkCasesTests
 
         var reason = transport.LastReason;
         Assert.True(iface.InterfaceDisconnect());
-        return new Outcome(results, reason, transport.ReplayMismatch, transport.ReplayRemaining);
+        return new Outcome(results, reason, transport.ReplayMismatch, transport.ReplayRemaining, transport.ReplayOpens);
     }
 
     static string Value(string v) => "{ \"value\": \"" + v + "\" }";

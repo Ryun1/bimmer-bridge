@@ -162,7 +162,8 @@ written as the text `NaN`, `Infinity` or `-Infinity`.
 Exit codes: 0 written; 1 an error (a missing recording, folder or job list, or an SGBD outside
 the guard); 2 usage; 3 a strict replay did not go as recorded. With exit 3 the output is still
 written. Each problem is printed to stderr with its run's name: the replay was never opened, it
-mismatched (with the event's index), or events were left over.
+mismatched (with the event's index), it opened the recording more than once ("opened the
+recording N times"), or events were left over.
 
 ### `coverage compare`
 
@@ -263,8 +264,14 @@ the engine did.
 
 ### Known limits
 
-- `--strict-replay` judges each run of the job list against the same recording. On a job list
-  of more than one run, every run that never connects reports "never opened", and the command
-  exits 3. A strict recording is for a one-run job list.
+- A strict replay is one session. Every open of the recording starts again at its first event:
+  each run of the job list opens it afresh, and so does a run whose SGBD hangs up and connects
+  again. A run that opened it more than once exits 3 with "opened the recording N times"; on a job
+  list of more than one run, every run that never connects reports "never opened" and the
+  command exits 3. A strict recording is for a one-run job list whose run connects once. A
+  recording file can also hold several sessions (libkline appends every session a process opens
+  within the same second to one file, each beginning with an `open` event): split it into one
+  file per session before replaying it strictly ([kline/README.md](../kline/README.md), replay
+  rule 7).
 - The SGBD guard of `--ecu` compares full paths without resolving symlinks. A symlink to
   upstream's folder lifts the guard.

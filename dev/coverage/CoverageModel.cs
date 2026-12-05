@@ -114,8 +114,9 @@ public static class Stable
 /// The verdict on a strict replay once its run is over.
 public static class StrictReplay
 {
-    /// null when the replay went as recorded, else the message for exit code 3.
-    public static string? Problem(string run, bool wasOpened, string? mismatch, int remaining)
+    /// null when the replay went as recorded, else the message for exit code 3. opens is how many
+    /// times the recording was opened (KlineTransport.ReplayOpens).
+    public static string? Problem(string run, bool wasOpened, string? mismatch, int remaining, int opens = 1)
     {
         if (!wasOpened)
         {
@@ -127,6 +128,13 @@ public static class StrictReplay
         if (mismatch != null)
         {
             return $"{run}: the strict replay did not go as recorded: {mismatch}";
+        }
+
+        if (opens > 1)
+        {
+            return $"{run}: the strict replay opened the recording {opens} times: a strict replay is one session, and each open "
+                   + "starts the recording again from its first event, so every session after the first was compared with the first one's events. "
+                   + "A recording that holds several sessions (several \"open\" events) must be split into one file per session first.";
         }
 
         if (remaining > 0)

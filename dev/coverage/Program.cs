@@ -211,7 +211,7 @@ public static class Program
 
         if (transport != null && setup.Strict)
         {
-            var problem = StrictReplay.Problem(run.Run, transport.WasOpened, transport.ReplayMismatch, transport.ReplayRemaining);
+            var problem = StrictReplay.Problem(run.Run, transport.WasOpened, transport.ReplayMismatch, transport.ReplayRemaining, transport.ReplayOpens);
             if (problem != null) problems.Add(problem);
         }
 

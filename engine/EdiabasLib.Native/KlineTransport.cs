@@ -33,6 +33,7 @@ namespace EdiabasLib.Native
         volatile bool _wasOpened;
         volatile string _replayMismatch;
         volatile int _replayRemaining;
+        volatile int _replayOpens;
 
         KlineTransport(string path, string recordDir, string replayPath, bool strict, int latencyMs)
         {
@@ -58,15 +59,22 @@ namespace EdiabasLib.Native
         /// True once Connect has opened the device or the recording.
         public bool WasOpened => _wasOpened;
 
+        /// How many times Connect has opened the recording: 0 until the first open, kept after
+        /// Disconnect. A strict replay is one session; each open starts the recording again at
+        /// its first event, so more than one open compares a later session with the first one's events.
+        public int ReplayOpens => _replayOpens;
+
         /// The replay's first mismatch as libkline words it (e.g. "event 1 (line): recorded
-        /// 115200 8 none, asked 9600 8 even"); null when there is none. Kept after Disconnect.
+        /// 115200 8 none, asked 9600 8 even"); null when there is none. Kept after Disconnect,
+        /// and across sessions: a later session never clears or replaces a mismatch an earlier
+        /// one had.
         public string ReplayMismatch
         {
             get
             {
                 lock (_handleLock)
                 {
-                    return _handle != IntPtr.Zero ? ReadMismatch(_handle) : _replayMismatch;
+                    return _replayMismatch ?? (_handle != IntPtr.Zero ? ReadMismatch(_handle) : null);
                 }
             }
         }
@@ -246,6 +254,7 @@ namespace EdiabasLib.Native
             if (_replayPath == null) _lastOpenLatency = Marshal.PtrToStringUTF8(KlineNative.kline_latency(h));
             lock (_handleLock) _handle = h;
             _wasOpened = true;
+            if (_replayPath != null) _replayOpens++;
             if (_concept != null && !Declare())
             {
                 Disconnect();
@@ -260,7 +269,7 @@ namespace EdiabasLib.Native
             {
                 if (_handle != IntPtr.Zero)
                 {
-                    _replayMismatch = ReadMismatch(_handle);
+                    _replayMismatch ??= ReadMismatch(_handle);
                     _replayRemaining = ReadRemaining(_handle);
                     KlineNative.kline_close(_handle);
                 }

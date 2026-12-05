@@ -177,3 +177,8 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
      (and, once latched, later sends are `KLINE_GATE_REFUSED`, not a mismatch).
   6. `kline_replay_remaining`: strict, the events after the cursor other than `open`, `close`
      and `refused`; lenient, the recorded sends not yet matched; 0 on a device.
+  7. *A replay is one session.* Every open of a recording starts at its first event. A
+     recording file can hold more than one session: the recorder appends every session a
+     process opens within the same second to one file, each beginning with an `open` event. A
+     strict replay of such a file compares each new session with the first one's events, so
+     split it into one file per session first.
