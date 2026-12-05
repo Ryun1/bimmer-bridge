@@ -79,6 +79,26 @@ describe("readVehicleOrder", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // Only 4096 bytes are read: a longer file would be cut, and a cut can still parse as a whole order.
+  it("a copied file over 4096 bytes is not a vehicle order; one of 4096 bytes is", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vehicle-order-"));
+    try {
+      // 1023 made-up three-character codes, "$" and the code: 4092 bytes.
+      const options = Array.from({ length: 1023 }, (_, i) => `$${i.toString(36).toUpperCase().padStart(3, "0")}`).join("");
+      const fits = join(dir, "fits.trc");
+      writeFileSync(fits, `E99_${options}`);
+      const big = join(dir, "big.trc");
+      writeFileSync(big, `E990_${options}`);
+      const ok = await readVehicleOrder({ file: fits });
+      expect(ok).toMatchObject({ source: "file", order: { chassis: "E99" } });
+      expect("order" in ok && ok.order.options).toHaveLength(1023);
+      expect(await readVehicleOrder({ file: big })).toEqual({
+        missing: `there is no VM to read fa.trc from; ${big} is not a vehicle order (4097 bytes, larger than the 4096 bytes the bridge reads; nothing from it is used)` });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("orderLine", () => {

@@ -18,13 +18,21 @@ export type FaRead = { order: VehicleOrder; source: OrderSource; at: string | nu
 
 type FoundOrder = Extract<FaRead, { order: VehicleOrder }>;
 
+/** The start of a file: its text, when it was written and, when known, its whole size. */
+export interface FileHead {
+  text: string;
+  modifiedAt: string;
+  /** Larger than 4096 means `text` is cut, and the file is not used. */
+  sizeBytes?: number | undefined;
+}
+
 export interface OrderSources {
   /** The VM backend's agent. Plan 11 removes this member and the code that reads it. */
   vm?: Pick<AgentClient, "readLog"> | undefined;
   /** Config.vehicleOrder.file */
   file?: string | undefined;
-  /** For tests; the default reads at most 4096 bytes and the file's mtime. */
-  readFile?: ((path: string) => Promise<{ text: string; modifiedAt: string }>) | undefined;
+  /** For tests; the default reads at most 4096 bytes, the file's mtime and its size. */
+  readFile?: ((path: string) => Promise<FileHead>) | undefined;
 }
 
 /** The reason when there is no VM: its text starts every missing reason on the native backend. */
@@ -33,14 +41,14 @@ const NO_VM = "there is no VM to read fa.trc from";
 /** NCS Expert runs on Windows: its fa.trc is Windows-1252 text. */
 const WINDOWS_1252 = new TextDecoder("windows-1252");
 
-/** The first READ_BYTES of `path` as Windows-1252 text, and its modified time as ISO text. */
-async function readHead(path: string): Promise<{ text: string; modifiedAt: string }> {
+/** The first READ_BYTES of `path` as Windows-1252 text, its modified time as ISO text and its size. */
+async function readHead(path: string): Promise<FileHead> {
   const fh = await open(path, "r");
   try {
     const buf = Buffer.alloc(READ_BYTES);
     const { bytesRead } = await fh.read(buf, 0, READ_BYTES, 0);
     const st = await fh.stat();
-    return { text: WINDOWS_1252.decode(buf.subarray(0, bytesRead)), modifiedAt: st.mtime.toISOString() };
+    return { text: WINDOWS_1252.decode(buf.subarray(0, bytesRead)), modifiedAt: st.mtime.toISOString(), sizeBytes: st.size };
   } finally {
     await fh.close();
   }
@@ -75,6 +83,10 @@ function notWhole(order: VehicleOrder): string | null {
 async function fromFile(path: string, read: NonNullable<OrderSources["readFile"]>): Promise<FoundOrder | string> {
   try {
     const r = await read(path);
+    // A cut file can still parse as a whole order, with every option after the cut dropped.
+    if (r.sizeBytes !== undefined && r.sizeBytes > READ_BYTES) {
+      return `${path} is not a vehicle order (${r.sizeBytes} bytes, larger than the ${READ_BYTES} bytes the bridge reads; nothing from it is used)`;
+    }
     if (!r.text.trim()) return `${path} is empty`;
     const order = parseFaTrc(r.text);
     const why = notWhole(order);

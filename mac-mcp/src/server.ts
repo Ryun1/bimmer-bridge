@@ -1105,6 +1105,8 @@ export function buildServer(parts: ServerParts): McpServer {
       );
     }
     if (d.kind === "resume" && d.note) notes.push(d.note.replace("the sweep's own list", `the ${w.noun}'s own list`));
+    // A fresh start names the order's source (a copied fa.trc can be stale); a missing order was named above.
+    if (d.kind === "new" && "order" in fa) notes.push(orderLine(fa, fa.order.options.filter((o) => cfg.byOption[o]).length));
     return { cfg, fa, store, notes, state: d.state, stopBelowVolts, dataDir };
   };
 
@@ -1157,7 +1159,7 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "Sweep every expected module's fault memory",
       description:
-        "Reads the fault memory (FS_LESEN) of each module in config expectedModules (with fa.trc's option codes), one module at a time, never the whole-car job; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "Reads the fault memory (FS_LESEN) of each module in config expectedModules (with the vehicle order's option codes: NCS Expert's fa.trc, or the copy vehicleOrder.file names), one module at a time, never the whole-car job; run ediabas_vehicle_status first, as it starts only in a car session. " +
         "It stops at the time budget (budgetSeconds, default 25, counted from the start of the call), at 10 min of car session, on a low battery (N62_TUE STAT_UBATT_IBS_WERT below battery.sweepStopBelowVolts) or after any latch or refusal of the cable or telegram check. " +
         "Call it again to continue where it stopped; a final stop needs restart: true once its cause is dealt with. " +
         "Prints one line per module and, when every module is done, the expected-module check. " +
@@ -1174,7 +1176,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run(
         "ediabas_sweep",
         async (ctx) => {
-          // The budget runs from here, so the fa.trc read and preflight count.
+          // The budget runs from here, so the vehicle order read and preflight count.
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("sweep", async () => {
             const { cfg, fa, store, notes, state, stopBelowVolts } = await startRun(SWEEP_WORDS, a.restart === true);
@@ -1203,7 +1205,7 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "Ask each expected module for its ident",
       description:
-        "Runs IDENT, and nothing else, on each module in config expectedModules (with fa.trc's option codes), one module at a time, to see which answer; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "Runs IDENT, and nothing else, on each module in config expectedModules (with the vehicle order's option codes: NCS Expert's fa.trc, or the copy vehicleOrder.file names), one module at a time, to see which answer; run ediabas_vehicle_status first, as it starts only in a car session. " +
         "Same stops as ediabas_sweep (time budget, 10 min of car session, low battery, latch or refusal); call it again to continue, and a final stop needs restart: true. " +
         "When done: a table of each module's ID_* fields (part, hardware, software, date, supplier), with moduleLabels from config beside them, then what changed since the previous census. " +
         "A module that does not answer is listed as no answer, not as missing. Read-only.",

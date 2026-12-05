@@ -181,7 +181,10 @@ refused, and the other way round: finish one first. A module with `no answer` is
 beside an ident is the owner's sticker number, a different numbering scheme: never compare them.
 
 **The vehicle order (`optionChecks` in `ediabas_module_check`).** `in the vehicle order` /
-`not in the vehicle order` comes from `fa.trc`, which holds the same order as the dealer's FA.
+`not in the vehicle order` comes from `fa.trc`, which holds the same order as the dealer's FA,
+or from the copy of it that `vehicleOrder.file` names (the line then says `copied fa.trc`). A copy
+does not change when the car is recoded, so after a recode it can be stale: say so, and ask the
+owner to copy `fa.trc` again.
 "Not in the vehicle order" means **not ordered**, not "not fitted": a part fitted later, or by
 a dealer, is not in it. The bridge never maps an option code to a meaning; the label is the
 owner's. On the E61 `$322` is Comfort Access; no code in `fa.trc` was found for the load cover
