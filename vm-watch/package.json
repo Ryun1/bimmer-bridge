@@ -1,0 +1,29 @@
+{
+  "name": "bimmer-vm-watch",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "description": "Local stdio MCP server that watches the bimmer-bridge Windows VM: health, windows, screenshots and log files (read-only, no EDIABAS).",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "bimmer-vm-watch": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && chmod +x dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}
