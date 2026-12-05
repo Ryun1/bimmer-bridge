@@ -1,8 +1,8 @@
 import type { ExpectedModules, OptionCheck } from "./config.js";
-import { expectedList, orderLine, type ExpectedModule, type FaRead } from "./faTrc.js";
-import { storedTime } from "./formatCommon.js";
+import { expectedList, type ExpectedModule } from "./faTrc.js";
 import type { SessionSnapshot } from "./snapshotStore.js";
 import type { SweepState } from "./sweepState.js";
+import { orderLine, orderWhere, type FaRead } from "./vehicleOrder.js";
 
 export interface CheckInput {
   fa: FaRead;
@@ -10,17 +10,16 @@ export interface CheckInput {
   snapshots: SessionSnapshot[];
   sweep: SweepState | null;
   expectedSilent: readonly { ecu: string; reason: string }[];
-  /** Options asked about in config.local.json; answered from fa.trc alone. */
+  /** Options asked about in config.local.json; answered from the vehicle order alone. */
   optionChecks?: readonly OptionCheck[];
 }
 
-/** One line per option the owner asked about; the source is only fa.trc, and with none the answer is "not checked". */
+/** One line per option the owner asked about; the source is only the vehicle order, and with none the answer is "not checked". */
 function optionLines(fa: FaRead, checks: readonly OptionCheck[] | undefined): string[] {
   return (checks ?? []).map((c) => {
     const head = `$${c.code} ${c.label}`;
-    if (!("order" in fa)) return `${head}: not checked (no fa.trc)`;
-    const when = fa.writtenAt ? storedTime(fa.writtenAt) : "at an unknown time";
-    return `${head}: ${fa.order.options.includes(c.code) ? "in" : "not in"} the vehicle order (fa.trc, written ${when})`;
+    if (!("order" in fa)) return `${head}: not checked (no vehicle order)`;
+    return `${head}: ${fa.order.options.includes(c.code) ? "in" : "not in"} the vehicle order (${orderWhere(fa)})`;
   });
 }
 

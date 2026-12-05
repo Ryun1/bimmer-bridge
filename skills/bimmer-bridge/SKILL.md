@@ -46,7 +46,7 @@ is a decision, not an obstacle. Report it.
 | `ediabas_census` | `IDENT` of every module in the expected list, one module at a time, on the sweep's loop and rules (budget, 10 min, low battery, final stops need `restart: true`); call `ediabas_vehicle_status` first, then repeat until done. When done: part number, HW, SW and date per module, then what changed since the previous census. Run it once after the clear-down, not every session. A sweep and a census never run at once |
 | `ediabas_trend` | one row per stored read, oldest first: dash miles, `Q SOC (Ah)`, `SOC fit`, sleep cycles, IBS volts, new KGM wake-up rows, the owner's watched codes (`trend.codes`), plus hand-kept rows marked `hand:` from `trend-seed.json`. For "is the fix holding?" in one call. Nothing is sent |
 | `ediabas_fault_history` | one fault code's (or one module's) timeline across the stored car sessions and the hand-kept seed: in memory with frequency and dash miles, or not in memory at that read; a session where the module was not read is no row. Nothing is sent to the car |
-| `ediabas_module_check` | the owner's expected modules against the ones that answered, with `fa.trc`'s option codes: missing, silent, answering but not expected; and, for each `optionChecks` entry, whether that option is in the vehicle order. Nothing is sent to the car |
+| `ediabas_module_check` | the owner's expected modules against the ones that answered, with the vehicle order's option codes (`fa.trc` in the VM, or the copy `vehicleOrder.file` names on the Mac): missing, silent, answering but not expected; and, for each `optionChecks` entry, whether that option is in the vehicle order. Nothing is sent to the car |
 | `ediabas_watch` | one allowed status job every 1–10 s for at most 45 s, printing only what changed: for a status while the user presses a key or button |
 
 **Native backend.** If the session offers `bridge_health` and no `vm_*` tools, the bridge runs
@@ -61,7 +61,9 @@ and stop. `ediabas_describe` on native always reads the file offline: `table` an
 `fromFile: false` are for the VM backend only, and `namesOnly` works on any job list. The
 file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read the SGBD files
 through the engine; `ediabas_find_jobs` searches names and descriptions only there, and
-`ediabas_module_check` has no `fa.trc` (it lives in the VM), so only `always` modules are expected. The
+`ediabas_module_check` has no `fa.trc` in the VM, so the vehicle order comes from the copy `vehicleOrder.file`
+names in `config.local.json`; its line says it is a copy, which does not change when the car is recoded.
+Without it only `always` modules are expected. The
 verdicts `ediabas_describe` shows may come from a second engine (`bridge_health` then has a
 `Describe engine:` line), whose policy is checked to be the same file as the Mac's.
 
@@ -179,7 +181,10 @@ refused, and the other way round: finish one first. A module with `no answer` is
 beside an ident is the owner's sticker number, a different numbering scheme: never compare them.
 
 **The vehicle order (`optionChecks` in `ediabas_module_check`).** `in the vehicle order` /
-`not in the vehicle order` comes from `fa.trc`, which holds the same order as the dealer's FA.
+`not in the vehicle order` comes from `fa.trc`, which holds the same order as the dealer's FA,
+or from the copy of it that `vehicleOrder.file` names (the line then says `copied fa.trc`). A copy
+does not change when the car is recoded, so after a recode it can be stale: say so, and ask the
+owner to copy `fa.trc` again.
 "Not in the vehicle order" means **not ordered**, not "not fitted": a part fitted later, or by
 a dealer, is not in it. The bridge never maps an option code to a meaning; the label is the
 owner's. On the E61 `$322` is Comfort Access; no code in `fa.trc` was found for the load cover
