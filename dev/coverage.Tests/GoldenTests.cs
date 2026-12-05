@@ -379,6 +379,16 @@ public sealed class GoldenTests : IDisposable
         Assert.Equal(fromBuild, Cli("fixtures-capture-copy.jsonl", "run", "--interface", "capture", "--ecu", copy, "--jobs", Golden.FixtureJobs(), "--calls", callsCopy));
         Assert.Equal(callsText, File.ReadAllText(callsCopy));
 
+        // xawlen's answer lengths, read as signed words (EdOperations.cs:2800): FFFF is -1. An
+        // empty block sets an empty array; the odd one throws before it sets anything.
+        string AnswerLen(string job) =>
+            JsonDocument.Parse(callsText.Split('\n', StringSplitOptions.RemoveEmptyEntries).Single(l => l.Contains("\"job\":\"" + job + "\"")))
+                .RootElement.GetProperty("lastCommAnswerLen").GetRawText();
+        Assert.Equal("[1,-1]", AnswerLen("IFACE_AWLEN#|0100FFFF"));
+        Assert.Equal("[]", AnswerLen("IFACE_AWLEN#|"));
+        Assert.Equal("[]", AnswerLen("IFACE_AWLEN#|010203"));
+        Assert.Equal("null", AnswerLen("IFACE_SETPAR#|05FF0A"));
+
         Golden.Check("fixtures-capture.jsonl", fromBuild);
         Golden.Check("fixtures-capture-calls.jsonl", callsText);
     }

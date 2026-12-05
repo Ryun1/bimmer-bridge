@@ -113,6 +113,7 @@ public sealed class RunTests : IDisposable
         // Before any xsetpar there is no last array.
         Assert.Equal(0, lines[0].GetProperty("parameterSets").GetInt32());
         Assert.Equal(JsonValueKind.Null, lines[0].GetProperty("lastCommParameter").ValueKind);
+        Assert.Equal(JsonValueKind.Null, lines[0].GetProperty("lastCommAnswerLen").ValueKind);
 
         // The count holds only what was asked since the previous job ended; the last array stays.
         Assert.Equal(0, lines[2].GetProperty("parameterSets").GetInt32());

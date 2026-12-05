@@ -165,10 +165,11 @@ has its type, its value and the formatted text of each format the run asks for.
   `DIR/<run>.trc`, but for a run with `"trace": false` in the job list (it is run and recorded,
   not traced: `fix_clock`, whose steps would hold the clock).
 - `--calls FILE`: with `--interface capture` only. One JSON line per job, in job order:
-  `{"run","index","job","calls","parameterSets","lastCommParameter"}`: the capture interface's
-  calls since the previous job ended (a group's `IDENTIFIKATION` counts for the job that follows;
-  calls by the `ENDE` at dispose are on no line), how many times `xsetpar` set the parameters in
-  that time, and the last parameter array once the job has ended (null before any).
+  `{"run","index","job","calls","parameterSets","lastCommParameter","lastCommAnswerLen"}`: the
+  capture interface's calls since the previous job ended (a group's `IDENTIFIKATION` counts for
+  the job that follows; calls by the `ENDE` at dispose are on no line), how many times `xsetpar`
+  set the parameters in that time, the last parameter array once the job has ended, and the last
+  answer-length array `xawlen` set, as given (each null before any).
 
 `--replay` and `--strict-replay` cannot be used together. Neither of them, nor `--record`, goes
 with `--interface offline` or `capture`. `--calls` with any interface but `capture` is a usage

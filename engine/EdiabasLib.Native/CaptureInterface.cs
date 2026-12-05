@@ -2,8 +2,8 @@
 //
 // An in-memory EdInterfaceBase for the concept census. It opens nothing. It reports itself
 // connected after InterfaceConnect so that EdiabasNet lets "xsetpar" through (OpXsetpar
-// raises IFH-0056 on an unconnected interface), records the parameters the SGBD sets, and
-// stops the job with CaptureStopException at the first call that would reach a car: any
+// raises IFH-0056 on an unconnected interface), records the parameters and answer lengths the
+// SGBD sets, and stops the job with CaptureStopException at the first call that would reach a car: any
 // transmit, reset, boot, port, programming voltage or SI relay. Battery and ignition voltage
 // read as 12000 mV; key bytes and state read as empty; stopping frequent mode succeeds. All of
 // these are recorded in Calls.
@@ -32,6 +32,10 @@ namespace EdiabasLib.Native
         /// A copy of the last parameter array the SGBD set with xsetpar, or null.
         public uint[] LastCommParameter { get; private set; }
 
+        /// A copy of the last answer-length array the SGBD set with xawlen, as given (the base class
+        /// keeps only the first two, and only of an array of two or more), or null.
+        public short[] LastCommAnswerLen { get; private set; }
+
         /// How many times the SGBD set the parameters.
         public int ParameterSets { get; private set; }
 
@@ -54,6 +58,16 @@ namespace EdiabasLib.Native
                 _commParameter = value;
                 LastCommParameter = value == null ? null : (uint[])value.Clone();
                 ParameterSets++;
+            }
+        }
+
+        public override short[] CommAnswerLen
+        {
+            get => base.CommAnswerLen;
+            set
+            {
+                LastCommAnswerLen = value == null ? null : (short[])value.Clone();
+                base.CommAnswerLen = value;
             }
         }
 

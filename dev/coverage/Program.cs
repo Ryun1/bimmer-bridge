@@ -21,7 +21,7 @@ namespace Coverage;
 /// interface (CaptureInterface: connected in memory, it records what a job asks of it and stops
 /// the job at the first call that would reach a car; --calls writes, one JSON line per job, the
 /// calls and the count of parameter sets it recorded since the previous job ended, and its last
-/// parameter array) or on KlineInterface over a
+/// parameter array and answer-length array) or on KlineInterface over a
 /// libkline replay (an empty one unless a recording is named: an xconnect opens no device, any
 /// send fails). Nothing it can be told opens a device. Its output holds no
 /// path and no time (--trace traces every run but those with "trace": false, whose steps would
@@ -103,8 +103,10 @@ public static class Program
     /// the end of the job before (so a group's IDENTIFIKATION, run while the job's SGBD is
     /// resolved, counts for the job). Calls are CaptureInterface's names, ParameterSets how many
     /// times xsetpar set the parameters in that time, LastCommParameter the interface's last
-    /// parameter array once the job ended (null until one is set): what CaptureInterface exposes.
-    sealed record CallsLine(string Run, int Index, string Job, List<string> Calls, int ParameterSets, uint[]? LastCommParameter);
+    /// parameter array once the job ended (null until one is set), LastCommAnswerLen its last
+    /// answer-length array from xawlen, as given (null until one is set): what CaptureInterface
+    /// exposes.
+    sealed record CallsLine(string Run, int Index, string Job, List<string> Calls, int ParameterSets, uint[]? LastCommParameter, short[]? LastCommAnswerLen);
 
     static readonly JsonSerializerOptions CallsOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
@@ -244,7 +246,7 @@ public static class Program
                 if (capture != null)
                 {
                     callLines.Add(new CallsLine(run.Run, i, run.Jobs[i],
-                        capture.Calls.Skip(callsBefore).ToList(), capture.ParameterSets - setsBefore, capture.LastCommParameter));
+                        capture.Calls.Skip(callsBefore).ToList(), capture.ParameterSets - setsBefore, capture.LastCommParameter, capture.LastCommAnswerLen));
                 }
             }
         }

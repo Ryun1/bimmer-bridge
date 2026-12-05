@@ -26,11 +26,13 @@ against these files.
   interface (`coverage run --interface capture --calls FILE`; `CaptureInterface` connects in
   memory, records what a job asks of it and stops the job at the first call that would reach a
   car), 51 records, and one calls line per job: `{"run","index","job","calls","parameterSets",
-  "lastCommParameter"}`, the interface calls made since the previous job ended (a group's
-  `IDENTIFIKATION` counts for the job that follows; calls by the `ENDE` at dispose are on no
-  line), how many times `xsetpar` set the parameters in that time, and the last parameter array
-  once the job has ended (null before any). `fix_iface`'s `IFACE_SETPAR` lines show the array
-  each parameter block gives. Written by `GoldenTests.cs`.
+  "lastCommParameter","lastCommAnswerLen"}`, the interface calls made since the previous job
+  ended (a group's `IDENTIFIKATION` counts for the job that follows; calls by the `ENDE` at
+  dispose are on no line), how many times `xsetpar` set the parameters in that time, the last
+  parameter array once the job has ended, and the last answer-length array `xawlen` set, as
+  given (each null before any). `fix_iface`'s `IFACE_SETPAR` lines show the array each parameter
+  block gives, and its `IFACE_AWLEN` lines the signed words an even block gives (`0100FFFF` is
+  `[1,-1]`). Written by `GoldenTests.cs`.
 - `tail-offline.jsonl`, `tail-capture.jsonl` and `tail-capture-calls.jsonl`:
   `dev/coverage/tail-jobs.json` on upstream's test SGBDs, on offline and on capture (24 records
   each): `results11_tail`, `results11`'s 21 jobs after `TEST_CFG_FLAGS` (which closes
@@ -152,7 +154,8 @@ reason.
 Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this order:
 
 1. Edit the fixture. The fixtures' follower test now fails: it holds `fix_core.prg` to the old
-   `trace-fixtures.txt.gz`. So `zig build fixtures` writes nothing, and an ordinary
+   `trace-fixtures.txt.gz` to its end, and `fix_files`, `fix_host` and `fix_iface` up to their
+   first host opcode. So `zig build fixtures` writes nothing, and an ordinary
    `dotnet test dev/coverage.Tests` or `dev/census.Tests` fails at its build.
 2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command above). Under that
    variable both .NET test projects build the fixtures with

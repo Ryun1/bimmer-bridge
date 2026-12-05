@@ -1,6 +1,8 @@
 //! The hand-assembled test SGBDs, for the ops upstream's own test SGBDs never run. The .NET
-//! engine runs them as the reference (dev/coverage/fixture-jobs.json, golden file
-//! dev/golden/fixtures-offline.jsonl); the Zig engine is judged against what it gives.
+//! engine runs them as the reference (dev/coverage/fixture-jobs.json; golden files
+//! dev/golden/fixtures-offline.jsonl and trace-fixtures.txt.gz on the offline interface,
+//! fixtures-capture.jsonl, fixtures-capture-calls.jsonl and trace-fixtures-capture.txt.gz on the
+//! capture interface); the Zig engine is judged against what it gives.
 //!
 //! `fixtures OUT_DIR` writes `fix_core.prg`, `fix_files.prg`, `fix_host.prg`, `fix_iface.prg`,
 //! `fix_clock.prg` and `fixture.txt` into OUT_DIR.
@@ -1002,8 +1004,9 @@ fn ifaceSetpar(arena: std.mem.Allocator) []const u8 {
     return end(&a);
 }
 
-/// Interface: xawlen (Ops:2783) of the job's binary argument: an even length is read as words;
-/// an odd one throws (on capture, which is connected; offline raises IFH-0056 first).
+/// Interface: xawlen (Ops:2783) of the job's binary argument: an even length is read as signed
+/// little-endian words, which the capture calls file shows (lastCommAnswerLen); an odd one throws
+/// (on capture, which is connected; offline raises IFH-0056 first).
 fn ifaceAwlen(arena: std.mem.Allocator) []const u8 {
     var a: Asm = .init(arena);
     ifaceStart(&a);

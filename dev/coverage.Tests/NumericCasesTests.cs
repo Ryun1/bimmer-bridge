@@ -193,10 +193,12 @@ public sealed class NumericCasesTests
                ?? throw new InvalidOperationException("EdiabasNet._trapBitDict is not a Dictionary<ErrorCodes, uint>");
     }
 
-    /// The dates of the date section: ISO 8601 and .NET's FirstFourDayWeek rule part where the
-    /// year turns (2007-12-31, 2008-12-29, 2024-12-30: .NET counts week 53, ISO 8601 week 1),
-    /// a Sunday in the first days of a year (2010-01-03, 2021-01-03: weekday 7, the last week of
-    /// the year before), a 29 February and a Sunday in the middle of a year.
+    /// The dates of the date section: three where ISO 8601 and .NET's FirstFourDayWeek rule part
+    /// at the year's end (2007-12-31, 2008-12-29, 2024-12-30: .NET counts week 53, ISO 8601 week
+    /// 1), two Sundays in a year's first days (2010-01-03, 2021-01-03: weekday 7, week 53 of the
+    /// year before), a 29 February (2024-02-29), a Sunday late in a year (2026-12-06), a New
+    /// Year's Day that is a Thursday (2026-01-01, week 1) and a day in the middle of a year
+    /// (2000-06-15, year byte 00).
     static readonly string[] DateInputs =
         ["2007-12-31", "2008-12-29", "2010-01-03", "2021-01-03", "2024-12-30", "2024-02-29", "2026-12-06", "2026-01-01", "2000-06-15"];
 
