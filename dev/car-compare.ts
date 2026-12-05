@@ -96,9 +96,9 @@ interface Side {
 
 async function vmBackend(): Promise<Side> {
   const { AgentClient } = (await import(dist("agentClient"))) as typeof ClientModule;
-  const { DEFAULT_LOCAL_CONFIG_PATH, loadConfig } = (await import(dist("config"))) as typeof ConfigModule;
+  const { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } = (await import(dist("config"))) as typeof ConfigModule;
   const { TokenProvider } = (await import(dist("token"))) as typeof TokenModule;
-  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH);
+  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
   for (const w of warnings) console.error(`warning: ${w}`);
   const log = (m: string) => console.error(m);
   const tokens = new TokenProvider({

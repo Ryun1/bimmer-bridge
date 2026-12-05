@@ -22,3 +22,16 @@ pub fn openTestEcu(io: std.Io) !std.Io.Dir {
         else => return e,
     };
 }
+
+/// True when `dir` can hold two names that differ only by letter case (a Linux folder; not a
+/// Mac's default volume, nor Windows). The tests of two such files ask it and skip elsewhere.
+/// Leaves nothing behind.
+pub fn caseSensitive(io: std.Io, dir: std.Io.Dir) !bool {
+    try dir.writeFile(io, .{ .sub_path = "case.probe", .data = "" });
+    defer dir.deleteFile(io, "case.probe") catch {};
+    _ = dir.statFile(io, "CASE.PROBE", .{}) catch |e| switch (e) {
+        error.FileNotFound => return true,
+        else => return e,
+    };
+    return false;
+}
