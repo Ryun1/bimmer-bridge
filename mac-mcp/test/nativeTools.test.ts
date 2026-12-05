@@ -4,10 +4,11 @@ import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DescribeFileJob, DescribeFileList, FileTable, JobResult, JobsResponse } from "../src/agentClient.js";
 import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -1155,24 +1156,43 @@ describe("createAppServer", () => {
 
     it("a describe engine that never answers holds a job tool no longer than its own request timeout, 10 s by default", async () => {
       expect(DESCRIBE_ENGINE_TIMEOUT_MS).toBe(10_000);
+      // The test owns the clock: only setTimeout/clearTimeout are faked, so the describe engine's
+      // 300 ms passes when the test says, after its fake has the health request, and never while
+      // that fake is starting (the client's timer starts at "spawn", and Node plus type stripping
+      // took over 300 ms with the pre-push suites starting together).
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const health = { answer: { ok: true, result: nativeHealth() } };
       const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE], {
         describeScript: [{ hang: true }],
         describeEngineTimeoutMs: 300,
       });
       try {
-        const started = performance.now();
-        const j = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
-        const waited = performance.now() - started;
-        expect(j.isError).toBeFalsy();
+        let j: Awaited<ReturnType<typeof a.call>> | undefined;
+        void a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" }).then((r) => (j = r));
+        // Real time (node:timers/promises is not faked), as long as the fakes take to start; the
+        // deadlines are only hang guards.
+        for (const end = Date.now() + 30_000; a.methods(a.describeLog()).length === 0 && Date.now() < end; ) await sleep(20);
+        // The job tool asks the describe engine only once the job engine's health is in, so from
+        // here only the describe engine's timeout holds it: released, it sends describeFile.
+        expect(a.methods(a.describeLog())).toEqual(["health"]);
+        expect(a.methods(a.log())).toEqual(["health"]);
+        await vi.advanceTimersByTimeAsync(299);
+        // Still held at 299 ms: a release would reach the job engine's fake well within this
+        // (real) settle, and when held, nothing comes however long it is.
+        await sleep(200);
+        expect(a.methods(a.log())).toEqual(["health"]);
+        expect(j).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1);
+        for (const end = Date.now() + 30_000; j === undefined && Date.now() < end; ) await sleep(20);
+        expect(j).toBeDefined();
+        expect(j!.isError).toBeFalsy();
         expect(a.methods(a.log())).toEqual(["health", "describeFile", "job", "describeFile"]);
         expect(a.methods(a.describeLog())).toEqual(["health"]);
-        expect(waited).toBeGreaterThanOrEqual(290);
-        expect(waited).toBeLessThan(3_000);
       } finally {
+        vi.useRealTimers();
         a.close();
       }
-    });
+    }, 60_000);
 
     it("bridge_health says the describe engine is not available when it exits at start", async () => {
       const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], { describeScript: [{ exit: 1 }] });
