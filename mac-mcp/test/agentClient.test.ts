@@ -1429,6 +1429,9 @@ describe("one EDIABAS request at a time", () => {
     const { client } = makeClient({ env: { EDIABAS_AGENT_URL: a.url } });
     await client.health();
     const job = client.runJob({ ecu: "NVE_65", job: "IDENT" });
+    // If listWindows is held and the test times out, the job is cut when the stub closes; that
+    // is the same failure, so it is not reported a second time.
+    job.catch(() => {});
     await arrived;
     await client.listWindows();
     release();
