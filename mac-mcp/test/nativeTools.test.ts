@@ -1007,6 +1007,19 @@ describe("bridge_logs on native", () => {
     expect(r.text).toContain('grep "TRACE": 1 matching line');
   });
 
+  it("bridge_logs_read marks the file's text off from its own words, after the VIN note and the header", async () => {
+    const { call } = await logServer({ stateDir, traceDir, recordDir });
+    const r = await call("bridge_logs_read", { path: join(stateDir, "audit.log") });
+    expect(r.isError).toBeFalsy();
+    const lines = r.text.split("\n");
+    const tag = /^The file's own text follows, not the bridge's words, up to the line \[end of file text ([0-9a-f]{32})\]\./.exec(lines[2]!)?.[1];
+    expect(tag).toBeDefined();
+    expect(lines.at(-1)).toBe(`[end of file text ${tag}]`);
+    expect(lines.slice(3, -1).join("\n")).toContain("made-up audit line");
+    const again = await call("bridge_logs_read", { path: join(stateDir, "audit.log") });
+    expect(again.text.split("\n").at(-1)).not.toBe(`[end of file text ${tag}]`);
+  });
+
   it("an engine that reports no folders: the tools say so and read nothing", async () => {
     const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     for (const [tool, args] of [
