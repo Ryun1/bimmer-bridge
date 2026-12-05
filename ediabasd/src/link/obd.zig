@@ -1,8 +1,9 @@
-//! L2, the link over a session: EdInterfaceObd's external-transport state (EdInterfaceObd.cs,
-//! `Obd:` below; EdiabasLib at the pinned commit) as the .NET binding wires it to libkline
-//! (engine/EdiabasLib.Native/KlineInterface.cs and KlineTransport.cs). This layer is the
+//! L2 and L3, the link over a session: EdInterfaceObd's external-transport state
+//! (EdInterfaceObd.cs, `Obd:` below; EdiabasLib at the pinned commit) as the .NET binding wires it
+//! to libkline (engine/EdiabasLib.Native/KlineInterface.cs and KlineTransport.cs). L2 is the
 //! communication-parameter setter that declares the block to libkline and sets the line, and the
-//! raw send and receive the transmit functions (tasks 5 to 7) are built on.
+//! raw send and receive. L3 is TransmitData over a send buffer that outlives each request, and one
+//! BMW-FAST attempt (`transOnce`); the retries (task 6) and KWP2000* (task 7) build on it.
 //!
 //! An `Obd` is the interface's state, not a session's: it lives as long as the interface (one per
 //! live interface, ruling P4-F19) and holds a session only between a connect and a disconnect.
@@ -82,6 +83,92 @@ pub const Done = enum {
     canceled,
 };
 
+/// A transmit's answer (TransmitData's bool and ErrorCodeLast, with a cancel and an exception
+/// told apart).
+pub const Transmit = union(enum) {
+    /// The response telegram, its checksum included: valid until the next transmit.
+    response: []const u8,
+    /// SetError(code): the caller sets the EDIABAS error.
+    raise: errors.Code,
+    /// Upstream throws a .NET exception (the request's checksum written at index 0x800,
+    /// Obd:4122): the caller fails the job with this text (Machine.fail), as ruling P4-F4 says.
+    failed: []const u8,
+    /// The job was cancelled (ruling P4-F2): not an EDIABAS error.
+    canceled,
+};
+
+/// TelLengthBmwFast, Base:881: a BMW-FAST telegram's length without its checksum, read from the
+/// header at the start of `buffer`: the low 6 bits of byte 0 plus the 3 header bytes; if they
+/// are 0, byte 3 plus 4; if that is 0 too, bytes 4 and 5 (big-endian) plus 6. Clamped to the
+/// buffer's length (Base:900), as upstream clamps it: the result is at most 0x800. Upstream reads
+/// any byte array; both of its callers here pass a 0x800 buffer, which is all this takes, so
+/// every byte it reads lies inside it.
+pub fn telLengthBmwFast(buffer: *const [trans_buffer_size]u8) usize {
+    var len: usize = buffer[0] & 0x3F;
+    if (len == 0) {
+        len = if (buffer[3] == 0) (@as(usize, buffer[4]) << 8) + buffer[5] + 6 else @as(usize, buffer[3]) + 4;
+    } else {
+        len += 3;
+    }
+    return @min(len, buffer.len);
+}
+
+/// CalcChecksumBmwFast, Base:933: the bytes' sum, wrapping at 8 bits.
+pub fn checksumSum(bytes: []const u8) u8 {
+    var sum: u8 = 0;
+    for (bytes) |b| sum +%= b;
+    return sum;
+}
+
+/// Nr78Dict, Obd:233: the source addresses that answered "response pending" (`7F xx 78`) during
+/// the current request, each with its count. Keyed by a byte, so at most 256 entries: here one
+/// count and one bit per address, whatever the cable sends.
+const Nr78 = struct {
+    present: std.StaticBitSet(256) = .initEmpty(),
+    count: [256]i32 = @splat(0),
+
+    /// Nr78Dict.Clear().
+    fn clear(n: *Nr78) void {
+        n.present = .initEmpty();
+    }
+
+    /// Nr78Dict.Count > 0.
+    fn any(n: *const Nr78) bool {
+        return n.present.count() > 0;
+    }
+
+    /// Nr78DictAdd, Obd:3719: a new address counts 0; a known one counts one more (C#'s
+    /// unchecked `retries++`: wrapping), and past `retry_nr78` it is dropped.
+    fn add(n: *Nr78, addr: u8, retry_nr78: i32) void {
+        if (n.present.isSet(addr)) {
+            n.present.unset(addr);
+            const retries = n.count[addr] +% 1;
+            if (retries <= retry_nr78) {
+                n.present.set(addr);
+                n.count[addr] = retries;
+            }
+        } else {
+            n.present.set(addr);
+            n.count[addr] = 0;
+        }
+    }
+
+    /// Nr78DictRemove, Obd:3743.
+    fn remove(n: *Nr78, addr: u8) void {
+        n.present.unset(addr);
+    }
+};
+
+/// The NR21 and NR23 request times and retries (ParRequestTimeNr21 and the rest, Obd:257-260):
+/// the reset sets them to 0 (Obd:427-430) and neither concept here sets them, so params.Par does
+/// not hold them; the transmit reads them from here.
+const nr2x = struct {
+    const request_time_nr21: i32 = 0;
+    const retry_nr21: i32 = 0;
+    const request_time_nr23: i32 = 0;
+    const retry_nr23: i32 = 0;
+};
+
 /// How C#'s KlineReason spells a reason (engine/EdiabasLib.Native/KlineNative.cs:11): the only
 /// mapping between libkline's reason names and the .NET engine's.
 pub fn reasonName(r: Reason) []const u8 {
@@ -121,6 +208,19 @@ pub const Obd = struct {
     latched: bool = false,
     /// KlineTransport._refusal: what the gate refused first, read from the session that latched.
     refusal_info: ?RefusalInfo = null,
+    /// SendBufferThread (Obd:221), the buffer the transmit reads its request from: each request
+    /// is copied over its front (Obd:2015, :3093) and the request's checksum written after the
+    /// telegram, so whatever is past a request is an earlier one's (ruling P4-F4). Kept for the
+    /// Obd's life, as upstream keeps it for the interface's.
+    send_buffer: [trans_buffer_size]u8 = @splat(0),
+    /// RecBufferThread (Obd:228), where the transmit receives; a response is a slice of it.
+    rec_buffer: [trans_buffer_size]u8 = @splat(0),
+    /// Nr78Dict (Obd:233): cleared by every request and by the setter's reset (Obd:447), not by a
+    /// receive-only call.
+    nr78: Nr78 = .{},
+    /// LastResponseTick (Obd:238), on `clock`'s monotonic count: set when a transmit ends with a
+    /// response; 0 (DateTime.MinValue's ticks) after the setter's reset (Obd:451).
+    last_response_ms: u64 = 0,
 
     /// `arena` holds the copy of the parameter block; it must outlive the Obd. Nothing is
     /// connected: `connect` asks `opener` for a session.
@@ -183,6 +283,7 @@ pub const Obd = struct {
         // inside the buffer is no longer than its capacity, so the resize moves nothing, and the
         // copy runs forwards to the buffer's start.
         self.comm_parameter = null;
+        self.resetTransmit();
         try self.comm_parameter_buf.resize(self.arena, block.len);
         std.mem.copyForwards(u32, self.comm_parameter_buf.items, block);
         self.comm_parameter = self.comm_parameter_buf.items;
@@ -210,8 +311,17 @@ pub const Obd = struct {
     /// checks are its own (ruling P4-F14).
     pub fn clearCommParameter(self: *Obd) void {
         self.comm_parameter = null;
+        self.resetTransmit();
         if (self.session != null) _ = self.declare();
         self.par_state = params.cleared;
+    }
+
+    /// The part of the setter's reset (Obd:417-457) that is the transmit's own state, which runs
+    /// on every setter, null included: the pending addresses are forgotten (Obd:447) and the last
+    /// response is DateTime.MinValue (Obd:451).
+    fn resetTransmit(self: *Obd) void {
+        self.nr78.clear();
+        self.last_response_ms = 0;
     }
 
     /// The Par* state the transmit reads.
@@ -256,7 +366,15 @@ pub const Obd = struct {
     /// cable for both concepts (ruling P4-F13), so the binding's `setDtr` refusal
     /// (KlineTransport.cs:323) is never reached.
     pub fn sendData(self: *Obd, bytes: []const u8, interbyte_time: i32) Done {
-        if (bytes.len == 0) return .ok;
+        return self.sendPrefix(bytes, bytes.len, interbyte_time);
+    }
+
+    /// SendData of the first `length` bytes of `buf` (the transmit sends from its buffer a
+    /// length it read from the telegram): as `sendData`, and when `length` is more than `buf`
+    /// holds, the binding refuses the send after the inter-byte time and the purge (Io,
+    /// KlineTransport.cs:329), so nothing is read outside `buf`.
+    fn sendPrefix(self: *Obd, buf: []const u8, length: usize, interbyte_time: i32) Done {
+        if (length == 0) return .ok;
         if (self.cancelRequested()) return .canceled;
         switch (self.setInterByte(interbyte_time)) {
             .ok => {},
@@ -266,7 +384,10 @@ pub const Obd = struct {
             .ok => {},
             else => |d| return d,
         }
-        return self.send(bytes);
+        // The binding's order (KlineTransport.cs:328-329): the latch, then the length.
+        if (self.latched) return self.check(.gate_refused);
+        if (length > buf.len) return self.check(.io);
+        return self.send(buf[0..length]);
     }
 
     /// ReceiveData, Obd:3381, through the binding's (KlineTransport.cs:336): nothing for an
@@ -280,6 +401,241 @@ pub const Obd = struct {
         if (self.cancelRequested()) return .canceled;
         const s = self.session orelse return self.check(.io);
         return self.checkOn(s, s.receive(buf, nonNegative(t), nonNegative(te)));
+    }
+
+    // L3, the transact (task 5): TransmitData's own checks over the persistent send buffer, and
+    // one attempt of the BMW-FAST transmit, TransBmwFast over TransKwp2000.
+
+    /// TransmitData, Obd:1674, on this cable (no EDIC, no simulation, no transmit cache): no
+    /// parameter block is IFH-0006 (Obd:1861); a request longer than the send buffer is IFH-0031
+    /// (Obd:1867); otherwise the request is copied to the front of the send buffer, over whatever
+    /// an earlier request left there (Obd:2015, then the comm thread's copy into its own buffer,
+    /// Obd:3093), and the transmit runs (ObdTrans). An empty request is a receive only. The
+    /// response lies in this Obd's receive buffer: valid until the next transmit.
+    ///
+    /// Frequent mode is never active here (SendBufferFrequentLength, Obd:1854: neither concept
+    /// offers it), the transmit cache is off (EnableTransmitCache is never set), and the comm
+    /// thread adds nothing for BMW-FAST (CommThreadFunc, Obd:3074): there is no thread here.
+    pub fn transmitData(self: *Obd, request: []const u8) Transmit {
+        if (self.comm_parameter == null) return .{ .raise = errors.ifh_0006 };
+        if (request.len > self.send_buffer.len) return .{ .raise = errors.ifh_0031 };
+        @memcpy(self.send_buffer[0..request.len], request);
+        return self.obdTrans(request.len);
+    }
+
+    /// ObdTrans, Obd:3632, without its retries (task 6 adds them): the external interface is in
+    /// use (UseExtInterfaceFunc), so IFH-0019 is not reached; no transmit function (the reset
+    /// after a refused block, ruling P4-R9) is IFH-0006.
+    fn obdTrans(self: *Obd, send_len: usize) Transmit {
+        if (self.par_state.transmit == null) return .{ .raise = errors.ifh_0006 };
+        return self.transOnce(send_len);
+    }
+
+    /// One attempt, without retries: ParTransmitFunc (Obd:3664) on the first `send_len` bytes of
+    /// the send buffer (`transmitData` put the request there; 0 is a receive only). BMW-FAST is
+    /// TransBmwFast (Obd:3768) over TransKwp2000 (Obd:4110). The response is valid until the next
+    /// call.
+    pub fn transOnce(self: *Obd, send_len: usize) Transmit {
+        const concept = self.par_state.transmit orelse return .{ .raise = errors.ifh_0006 };
+        // transmitData refused a longer request (IFH-0031), as this does.
+        if (send_len > self.send_buffer.len) return .{ .raise = errors.ifh_0031 };
+        return switch (concept) {
+            .bmw_fast => self.transKwp2000(send_len),
+            // TransKwp2000S (Obd:4762) is task 7's. Until then this concept's transmit is
+            // answered as a missing transmit function, with no cable call.
+            .kwp2000_star => .{ .raise = errors.ifh_0006 },
+        };
+    }
+
+    /// TransKwp2000(sendData, sendDataLength, ref receiveData, out receiveLength, true),
+    /// Obd:4110, statement by statement, over the send buffer and the receive buffer:
+    ///
+    /// - A request (`send_len` > 0): the pending addresses are forgotten; the telegram's length
+    ///   is read from the send buffer's header (`telLengthBmwFast`: bytes past the request are
+    ///   an earlier request's, as upstream's persistent buffer holds them); unless the block says
+    ///   by-user, the checksum is written after the telegram (at index 0x800 this is .NET's
+    ///   IndexOutOfRangeException, `failed`); the regeneration time is waited out from the last
+    ///   response; the telegram and its checksum are sent; the echo is read with EchoTimeout and
+    ///   compared. A failed send is IFH-0003; a missing or wrong echo is IFH-0003 after a drain
+    ///   read of the whole receive buffer.
+    /// - Then telegrams are read until one is not "response pending" (`7F xx 78`): the header
+    ///   (4 bytes; 6 when its length is in bytes 4 and 5) with TimeoutStd, or TimeoutNr78 while a
+    ///   pending address is known; the rest and the checksum with TimeoutTelEnd. A missing header
+    ///   or tail is IFH-0009; a first byte whose top two bits are not 10, or a wrong checksum
+    ///   (unless the block says no-check), is IFH-0009 after a drain read.
+    /// - A pending answer counts per source address (byte 2): the first is 0; past RetryNr78 the
+    ///   address is dropped, and with no address left the pending telegram itself is the
+    ///   response (upstream's quirk: "pending four times (RetryNr78 2)" answers ok).
+    ///
+    /// Every read goes through the binding's bounds check (`receiveAt`): a telegram whose length
+    /// reaches the receive buffer's end is refused before any byte is read into it, as upstream's
+    /// binding refuses it (Io, IFH-0009). A cancel from any cable call ends the attempt as
+    /// `canceled` (ruling P4-F2).
+    fn transKwp2000(self: *Obd, send_len: usize) Transmit {
+        const p = self.par_state;
+        var nr_send_count: i32 = 0;
+        restart: while (true) {
+            if (send_len > 0) {
+                self.nr78.clear();
+                const tel_len = telLengthBmwFast(&self.send_buffer);
+                if (!p.checksum.by_user) {
+                    // sendData[sendLength] = …: the length is clamped to the buffer (Base:900),
+                    // so a header that says 0x800 or more writes one past its end, which .NET
+                    // refuses with an exception (ruling P4-F4).
+                    if (tel_len >= self.send_buffer.len) return .{ .failed = params.index_out_of_range };
+                    self.send_buffer[tel_len] = checksumSum(self.send_buffer[0..tel_len]);
+                }
+                const send_length = tel_len + 1;
+                if (!self.regenWait()) return .canceled;
+                // LastCommTick (Obd:4131) is read only by the idle functions of other concepts.
+                switch (self.sendPrefix(&self.send_buffer, send_length, p.interbyte_time)) {
+                    .ok => {},
+                    .failed => return .{ .raise = errors.ifh_0003 },
+                    .canceled => return .canceled,
+                }
+                // HasAdapterEcho: the binding answers true (KlineTransport.cs:224).
+                switch (self.receiveAt(0, send_length, echo_timeout, p.timeout_tel_end)) {
+                    .ok => {},
+                    .failed => return self.drainThen(echo_timeout, p.timeout_tel_end, errors.ifh_0003),
+                    .canceled => return .canceled,
+                }
+                // The echo was received whole, so send_length is within both buffers.
+                if (!std.mem.eql(u8, self.rec_buffer[0..send_length], self.send_buffer[0..send_length])) {
+                    return self.drainThen(p.timeout_std, p.timeout_tel_end, errors.ifh_0003);
+                }
+            }
+
+            while (true) {
+                const timeout = if (self.nr78.any()) p.timeout_nr78 else p.timeout_std;
+                var head_length: usize = 4;
+                switch (self.receiveAt(0, head_length, timeout, p.timeout_tel_end)) {
+                    .ok => {},
+                    .failed => return .{ .raise = errors.ifh_0009 },
+                    .canceled => return .canceled,
+                }
+                const b = &self.rec_buffer;
+                if ((b[0] & 0xC0) != 0x80) return self.drainThen(timeout, p.timeout_tel_end, errors.ifh_0009);
+                if ((b[0] & 0x3F) == 0x00 and b[3] == 0) {
+                    // The length in bytes 4 and 5.
+                    switch (self.receiveAt(head_length, 2, timeout, p.timeout_tel_end)) {
+                        .ok => {},
+                        .failed => return .{ .raise = errors.ifh_0009 },
+                        .canceled => return .canceled,
+                    }
+                    head_length += 2;
+                }
+                const rec_len = telLengthBmwFast(b);
+                // Every form's length is at least its header (4, 5 or 6 bytes), so this is 1 or
+                // more; the check only keeps the subtraction from resting on that.
+                const tail = std.math.sub(usize, rec_len + 1, head_length) catch return .{ .raise = errors.ifh_0009 };
+                switch (self.receiveAt(head_length, tail, p.timeout_tel_end, p.timeout_tel_end)) {
+                    .ok => {},
+                    .failed => return .{ .raise = errors.ifh_0009 },
+                    .canceled => return .canceled,
+                }
+                // The tail was received whole, so rec_len + 1 bytes fit the buffer: the checksum's
+                // index is inside it. Checked again so that no index below rests on that.
+                if (rec_len >= b.len) return .{ .raise = errors.ifh_0009 };
+                if (!p.checksum.no_check and checksumSum(b[0..rec_len]) != b[rec_len]) {
+                    return self.drainThen(timeout, p.timeout_tel_end, errors.ifh_0009);
+                }
+
+                var data_len: u8 = b[0] & 0x3F;
+                var data_start: usize = 3;
+                if (data_len == 0) {
+                    // With a length byte. (In the 16-bit form byte 3 is 0: never 3.)
+                    data_len = b[3];
+                    data_start += 1;
+                }
+                // data_len 3 means rec_len is 6 or 7: data_start + 2 lies inside the telegram.
+                if (data_len == 3 and b[data_start] == 0x7F) {
+                    // NR21 and NR23 (busy, repeat the request): their times and retries are 0 for
+                    // both concepts here (the reset, Obd:427-430; neither branch sets them), so no
+                    // case reaches the repeat. Ported as upstream has it.
+                    var nr_request_time: i32 = 0;
+                    var nr_retries: i32 = 0;
+                    if (b[data_start + 2] == 0x21) {
+                        nr_request_time = nr2x.request_time_nr21;
+                        nr_retries = nr2x.retry_nr21;
+                    }
+                    if (b[data_start + 2] == 0x23) {
+                        nr_request_time = nr2x.request_time_nr23;
+                        nr_retries = nr2x.retry_nr23;
+                    }
+                    if (nr_request_time > 0 and nr_retries > 0) {
+                        // Past the retries the busy answer is the response (upstream's `break`).
+                        if (nr_send_count >= nr_retries) break :restart;
+                        if (!self.sleepFor(@abs(nr_request_time))) return .canceled;
+                        nr_send_count += 1;
+                        continue :restart;
+                    }
+                }
+                if (data_len == 3 and b[data_start] == 0x7F and b[data_start + 2] == 0x78) {
+                    self.nr78.add(b[2], p.retry_nr78);
+                } else {
+                    self.nr78.remove(b[2]);
+                    break :restart;
+                }
+                if (!self.nr78.any()) break :restart;
+            }
+        }
+        self.last_response_ms = self.clock.monotonicMs();
+        // receiveLength = TelLengthBmwFast(receiveData) + 1: the last telegram read, whose
+        // checksum index was checked to lie inside the buffer.
+        const response_len = telLengthBmwFast(&self.rec_buffer) + 1;
+        return .{ .response = self.rec_buffer[0..response_len] };
+    }
+
+    /// The wait before a request (Obd:4127): until RegenTime has passed since the last response
+    /// (a timestamp of 0, DateTime.MinValue's ticks, after the setter's reset: upstream compares
+    /// Stopwatch's count against it, so the first request after a setter waits only until the
+    /// clock reads RegenTime). A RegenTime of 0 or below waits nothing; a large one (up to
+    /// int.MaxValue ms, about 24.8 days) is waited out as upstream does, in sleeps of at most
+    /// `clock.max_wait_ms`, the job's cancel looked at before each (ruling P4-F2). False when
+    /// cancelled.
+    fn regenWait(self: *Obd) bool {
+        const regen = self.par_state.regen_time;
+        if (regen <= 0) return true;
+        const want: u64 = @abs(regen);
+        while (true) {
+            const elapsed = self.clock.monotonicMs() -| self.last_response_ms;
+            if (elapsed >= want) return true;
+            if (self.cancelRequested()) return false;
+            self.clock.sleep(@min(want - elapsed, clock.max_wait_ms));
+        }
+    }
+
+    /// Thread.Sleep(ms), in sleeps of at most `clock.max_wait_ms`, the job's cancel looked at
+    /// before each. False when cancelled.
+    fn sleepFor(self: *Obd, ms: u64) bool {
+        var left = ms;
+        while (left > 0) {
+            if (self.cancelRequested()) return false;
+            const step = @min(left, clock.max_wait_ms);
+            self.clock.sleep(step);
+            left -= step;
+        }
+        return true;
+    }
+
+    /// A drain read of the whole receive buffer (upstream's `ReceiveData(receiveData, 0,
+    /// receiveData.Length, …)` after a failure), whose answer is ignored, then `code`. A cancel
+    /// is still a cancel.
+    fn drainThen(self: *Obd, timeout: i32, timeout_tel_end: i32, code: errors.Code) Transmit {
+        return switch (self.receiveAt(0, self.rec_buffer.len, timeout, timeout_tel_end)) {
+            .canceled => .canceled,
+            .ok, .failed => .{ .raise = code },
+        };
+    }
+
+    /// ReceiveData(RecBuffer, offset, length, …) (Obd:3381) through the binding's
+    /// (KlineTransport.cs:336): a length of 0 receives nothing; a range that does not fit the
+    /// receive buffer is Io (kept as the first failure) with no libkline call, so nothing is ever
+    /// written past the buffer.
+    fn receiveAt(self: *Obd, offset: usize, length: usize, timeout: i32, timeout_tel_end: i32) Done {
+        if (length == 0) return .ok;
+        if (offset > self.rec_buffer.len or length > self.rec_buffer.len - offset) return self.check(.io);
+        return self.receiveData(self.rec_buffer[offset..][0..length], timeout, timeout_tel_end);
     }
 
     // The binding's members (KlineTransport.Bind, KlineTransport.cs:210), one per cable call.
@@ -890,4 +1246,688 @@ test "a cancelled send is canceled, as a cancelled receive is" {
     try testing.expectEqual(Done.failed, o.checkOn(o.session.?, .io));
     try testing.expectEqual(Done.canceled, o.checkOn(o.session.?, .cancelled));
     try testing.expectEqual(Reason.io, o.lastReason());
+}
+
+// L3 tests (task 5)
+
+/// A strict recording written event by event: the setter's calls for `block`, then what each
+/// transmit makes. Allocated in the test's arena.
+const Script = struct {
+    a: std.mem.Allocator,
+    events: std.ArrayList([]const u8) = .empty,
+
+    fn init(a: std.mem.Allocator) Script {
+        return .{ .a = a };
+    }
+
+    fn add(s: *Script, comptime fmt: []const u8, args: anytype) !void {
+        try s.events.append(s.a, try std.fmt.allocPrint(s.a, fmt, args));
+    }
+
+    /// The BMW-FAST setter's five calls for `block` (115200 8N1, DTR on).
+    fn setter(s: *Script, block: []const u32) !void {
+        var list: std.ArrayList(u8) = .empty;
+        for (block, 0..) |v, i| try list.print(s.a, "{s}{d}", .{ if (i == 0) "" else ", ", v });
+        try s.add("{{\"op\": \"concept\", \"params\": [{s}]}}", .{list.items});
+        try s.add("{{\"op\": \"line\", \"baud\": {d}, \"bits\": 8, \"parity\": \"none\"}}", .{block[1]});
+        try s.add("{{\"op\": \"dtr\", \"on\": true}}", .{});
+        try s.add("{{\"op\": \"rts\", \"on\": false}}", .{});
+        try s.add("{{\"op\": \"interbyte\", \"ms\": 0}}", .{});
+    }
+
+    /// SendData's calls (Obd:3241): the inter-byte time, the purge, the send.
+    fn send(s: *Script, hex: []const u8) !void {
+        try s.add("{{\"op\": \"interbyte\", \"ms\": 0}}", .{});
+        try s.add("{{\"op\": \"purge\"}}", .{});
+        try s.add("{{\"op\": \"send\", \"hex\": \"{s}\"}}", .{hex});
+    }
+
+    /// A receive that gets `hex` (its length is `want`), with the timeouts the binding is given.
+    fn recv(s: *Script, hex: []const u8, timeout: i64, tel_end: i64) !void {
+        try s.add("{{\"op\": \"recv\", \"hex\": \"{s}\", \"want\": {d}, \"timeout_ms\": {d}, \"tel_end_ms\": {d}}}", .{ hex, hex.len / 2, timeout, tel_end });
+    }
+
+    /// A receive of `want` bytes that times out.
+    fn miss(s: *Script, want: usize, timeout: i64, tel_end: i64) !void {
+        try s.add("{{\"op\": \"recv\", \"hex\": \"\", \"want\": {d}, \"timeout_ms\": {d}, \"tel_end_ms\": {d}, \"reason\": \"timeout\"}}", .{ want, timeout, tel_end });
+    }
+
+    /// The request sent and echoed (echo: 120 ms and 30 ms with the link cases' block).
+    fn sendEchoed(s: *Script, hex: []const u8) !void {
+        try s.send(hex);
+        try s.recv(hex, 120, 30);
+    }
+
+    /// An answer read as the transmit reads it: the header with `timeout`, the rest with 30 ms.
+    fn answer(s: *Script, hex: []const u8, timeout: i64) !void {
+        try s.recv(hex[0..8], timeout, 30);
+        try s.recv(hex[8..], 30, 30);
+    }
+
+    fn json(s: *const Script) ![]const u8 {
+        const body = try std.mem.join(s.a, ",\n", s.events.items);
+        return std.mem.concat(s.a, u8, &.{ "[", body, "]" });
+    }
+};
+
+/// Hex digits of `bytes`, upper case.
+fn hexOf(a: std.mem.Allocator, bytes: []const u8) ![]const u8 {
+    const out = try a.alloc(u8, bytes.len * 2);
+    for (bytes, 0..) |b, i| {
+        out[2 * i] = "0123456789ABCDEF"[b >> 4];
+        out[2 * i + 1] = "0123456789ABCDEF"[b & 0x0F];
+    }
+    return out;
+}
+
+/// A response telegram: `head`, `n` data bytes counting from 0, its checksum.
+fn telegram(a: std.mem.Allocator, head: []const u8, n: usize) ![]const u8 {
+    const t = try a.alloc(u8, head.len + n + 1);
+    @memcpy(t[0..head.len], head);
+    for (t[head.len..][0..n], 0..) |*b, i| b.* = @truncate(i);
+    t[t.len - 1] = checksumSum(t[0 .. t.len - 1]);
+    return t;
+}
+
+const ident_answer = "82F1125A805F";
+
+fn expectResponse(want_hex: []const u8, got: Transmit) !void {
+    var buf: [2 * trans_buffer_size]u8 = undefined;
+    const r = switch (got) {
+        .response => |r| r,
+        else => {
+            std.debug.print("expected a response, got {any}\n", .{got});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try testing.expect(r.len * 2 <= buf.len);
+    for (r, 0..) |b, i| {
+        buf[2 * i] = "0123456789ABCDEF"[b >> 4];
+        buf[2 * i + 1] = "0123456789ABCDEF"[b & 0x0F];
+    }
+    try testing.expectEqualStrings(want_hex, buf[0 .. r.len * 2]);
+}
+
+fn expectRaise(code: errors.Code, got: Transmit) !void {
+    try testing.expectEqual(Transmit{ .raise = code }, got);
+}
+
+test "telLengthBmwFast: length in the low 6 bits of byte 0; in byte 3 when they are 0; in bytes 4 and 5 when byte 3 is 0 too" {
+    // Base:881 (the caller is TransKwp2000, Obd:4119 and :4190): the length without the
+    // checksum, clamped to the buffer it reads.
+    var b: [trans_buffer_size]u8 = @splat(0);
+    b[0..5].* = .{ 0x82, 0x12, 0xF1, 0x1A, 0x80 };
+    try testing.expectEqual(5, telLengthBmwFast(&b));
+    // The top two bits play no part.
+    b[0] = 0x02;
+    try testing.expectEqual(5, telLengthBmwFast(&b));
+    b[0] = 0xBF;
+    try testing.expectEqual(0x3F + 3, telLengthBmwFast(&b));
+    // Byte 3.
+    b[0] = 0x80;
+    b[3] = 0x02;
+    try testing.expectEqual(6, telLengthBmwFast(&b));
+    b[3] = 0xFF;
+    try testing.expectEqual(0xFF + 4, telLengthBmwFast(&b));
+    // Bytes 4 and 5, big-endian; a length of 0 is the 6-byte header alone.
+    b[3] = 0x00;
+    b[4] = 0x00;
+    b[5] = 0x00;
+    try testing.expectEqual(6, telLengthBmwFast(&b));
+    b[4] = 0x01;
+    b[5] = 0x04;
+    try testing.expectEqual(0x104 + 6, telLengthBmwFast(&b));
+    b[4] = 0x07;
+    b[5] = 0xF9;
+    try testing.expectEqual(0x7FF, telLengthBmwFast(&b));
+    // Clamped (Base:900): 0x7FA and above say 0x800 or more.
+    b[5] = 0xFA;
+    try testing.expectEqual(0x800, telLengthBmwFast(&b));
+    b[4] = 0xFF;
+    b[5] = 0xFF;
+    try testing.expectEqual(0x800, telLengthBmwFast(&b));
+}
+
+test "checksumSum is the byte sum, wrapping" {
+    // CalcChecksumBmwFast, Base:933.
+    try testing.expectEqual(0x1F, checksumSum(&.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }));
+    try testing.expectEqual(0x01, checksumSum(&.{ 0xFF, 0x02 }));
+    try testing.expectEqual(0x00, checksumSum(&.{}));
+}
+
+test "the request's checksum is appended unless the block says by-user; the answer's is checked unless it says no-check" {
+    // EvalChecksumPar, Obd:3013: bit 0 clear is by-user, bit 1 set is no-check (element 7).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { flags: u32, request: []const u8, sent: []const u8, got: []const u8, want: ?[]const u8 };
+    for ([_]Case{
+        // Appended and checked: a bad checksum is IFH-0009 after a drain read.
+        .{ .flags = 1, .request = &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }, .sent = "8212F11A801F", .got = "82F1125A8060", .want = null },
+        // By-user: the request's last byte is sent as it is.
+        .{ .flags = 0, .request = &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0xAA }, .sent = "8212F11A80AA", .got = ident_answer, .want = ident_answer },
+        // No-check: a bad checksum is taken.
+        .{ .flags = 3, .request = &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }, .sent = "8212F11A801F", .got = "82F1125A8060", .want = "82F1125A8060" },
+        // Both.
+        .{ .flags = 2, .request = &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x00 }, .sent = "8212F11A8000", .got = "82F1125A8000", .want = "82F1125A8000" },
+    }) |c| {
+        const block = [_]u32{ 0x010F, 115200, 1200, 20, 10, 2, 5000, c.flags };
+        var s: Script = .init(a);
+        try s.setter(&block);
+        try s.sendEchoed(c.sent);
+        try s.answer(c.got, 1220);
+        if (c.want == null) try s.miss(trans_buffer_size, 1220, 30);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&block));
+        const got = b.rig.obd.transmitData(c.request);
+        if (c.want) |w| try expectResponse(w, got) else try expectRaise(errors.ifh_0009, got);
+        try b.expectAllUsed();
+        try testing.expectEqual(Reason.ok, b.rig.obd.lastReason());
+    }
+}
+
+test "the regeneration wait is counted from the last response, and slept on the clock" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    for (0..3) |_| {
+        try s.sendEchoed("8212F11A801F");
+        try s.answer(ident_answer, 1220);
+    }
+    try s.setter(&fast_block);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer(ident_answer, 1220);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    const fixed = &b.rig.fixed;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    // Quirk: after the setter the last response is DateTime.MinValue's 0 ticks (Obd:451), so the
+    // first request waits until the clock reads RegenTime (20 ms): from 0 here.
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try testing.expectEqualSlices(u64, &.{20}, fixed.slept.items);
+    // 5 ms after the response: 15 more.
+    fixed.mono_ms += 5;
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try testing.expectEqualSlices(u64, &.{ 20, 15 }, fixed.slept.items);
+    // 30 ms after: none.
+    fixed.mono_ms += 30;
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try testing.expectEqual(2, fixed.slept.items.len);
+    // The setter's reset puts the last response back at 0 (Obd:451): 10 ms after a response
+    // the next request does not wait, as the clock reads more than 20.
+    fixed.mono_ms += 10;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try testing.expectEqual(2, fixed.slept.items.len);
+    try b.expectAllUsed();
+
+    // A RegenTime of 0 or below (0xFFFFFFFF is -1 to upstream's int) waits nothing; a long one is
+    // waited out whole, in sleeps of at most clock.max_wait_ms.
+    for ([_]struct { regen: u32, slept: []const u64 }{
+        .{ .regen = 0, .slept = &.{} },
+        .{ .regen = 0xFFFFFFFF, .slept = &.{} },
+        .{ .regen = 0x80000000, .slept = &.{} },
+        .{ .regen = 150_000, .slept = &.{ 60_000, 60_000, 30_000 } },
+    }) |c| {
+        var l: Bench = undefined;
+        try l.init("[]", false);
+        defer l.deinit();
+        var block = fast_block;
+        block[3] = c.regen;
+        try testing.expectEqual(SetResult.ok, try l.rig.obd.setCommParameter(&block));
+        _ = l.rig.obd.transmitData(&ident5);
+        try testing.expectEqualSlices(u64, c.slept, l.rig.fixed.slept.items);
+    }
+}
+
+/// The ident request without its checksum, as an SGBD hands it over.
+const ident5 = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80 };
+
+test "the echo is read with 100 ms and compared; a wrong or missing echo is IFH-0003 after a drain read" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    // Missing: the drain read has EchoTimeout too (Obd:4143).
+    try s.send("8212F11A801F");
+    try s.miss(6, 120, 30);
+    try s.miss(trans_buffer_size, 120, 30);
+    // Wrong (one byte): the drain read has TimeoutStd (Obd:4152).
+    try s.send("8212F11A801F");
+    try s.recv("8212F11A811F", 120, 30);
+    try s.miss(trans_buffer_size, 1220, 30);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    try expectRaise(errors.ifh_0003, o.transmitData(&ident5));
+    try expectRaise(errors.ifh_0003, o.transmitData(&ident5));
+    try b.expectAllUsed();
+    // Timeouts are not kept as the first failure.
+    try testing.expectEqual(Reason.ok, o.lastReason());
+}
+
+test "the header is read with TimeoutStd, or TimeoutNr78 when a pending address is known" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    // A pending answer from 0x13, then 0x12's answer: 0x13 is still pending afterwards.
+    try s.sendEchoed("8212F11A801F");
+    try s.answer("83F1137F1A7898", 1220);
+    try s.answer(ident_answer, 5020);
+    // Quirk: a receive-only call does not forget the pending addresses (only a request does,
+    // Obd:4118), so it waits TimeoutNr78 for 0x13's answer.
+    try s.answer("82F1135A8060", 5020);
+    // A request forgets them: TimeoutStd again.
+    try s.sendEchoed("8212F11A801F");
+    try s.answer(ident_answer, 1220);
+    // A pending address left by one request, then the setter's reset (Obd:447).
+    try s.sendEchoed("8212F11A801F");
+    try s.answer("83F1137F1A7898", 1220);
+    try s.answer(ident_answer, 5020);
+    try s.setter(&fast_block);
+    try s.miss(4, 1220, 30);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse("82F1135A8060", o.transmitData(&.{}));
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try testing.expect(o.nr78.any());
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    try testing.expect(!o.nr78.any());
+    try expectRaise(errors.ifh_0009, o.transmitData(&.{}));
+    try b.expectAllUsed();
+}
+
+test "a first byte whose top two bits are not 10 is IFH-0009" {
+    // Obd:4171, after a drain read with the header's timeout.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    for ([_][]const u8{ "02F1125A", "42F1125A", "C2F1125A" }) |head| {
+        try s.sendEchoed("8212F11A801F");
+        try s.recv(head, 1220, 30);
+        try s.miss(trans_buffer_size, 1220, 30);
+    }
+    // A header that does not come: IFH-0009, no drain.
+    try s.sendEchoed("8212F11A801F");
+    try s.miss(4, 1220, 30);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+    for (0..4) |_| try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
+    try b.expectAllUsed();
+}
+
+test "nr78: pending past the limit ends the transmit; the count is per source address" {
+    // Nr78DictAdd, Obd:3719: an address's first pending answer counts 0; each later one adds 1;
+    // past RetryNr78 the address is dropped. With none left the pending telegram is the
+    // response (the quirk "response pending four times (RetryNr78 2)" shows).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pend12 = "83F1127F1A7897";
+    const pend13 = "83F1137F1A7898";
+    {
+        // RetryNr78 0, and -1 (0xFFFFFFFF): the second pending answer is the response.
+        for ([_]u32{ 0, 0xFFFFFFFF }) |retry| {
+            var block = fast_block;
+            block[5] = retry;
+            var s: Script = .init(a);
+            try s.setter(&block);
+            try s.sendEchoed("8212F11A801F");
+            try s.answer(pend12, 1220);
+            try s.answer(pend12, 5020);
+            var b: Bench = undefined;
+            try b.init(try s.json(), true);
+            defer b.deinit();
+            try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&block));
+            try expectResponse(pend12, b.rig.obd.transmitData(&ident5));
+            try b.expectAllUsed();
+        }
+    }
+    {
+        // Per address, RetryNr78 1: 0x12 and 0x13 pending twice each (counts 1 and 1), 0x12 a
+        // third time (dropped, 0x13 still pending), then 0x13's answer. Had the count been one
+        // for all addresses, 0x13's second pending answer would have ended it.
+        var block = fast_block;
+        block[5] = 1;
+        var s: Script = .init(a);
+        try s.setter(&block);
+        try s.sendEchoed("8212F11A801F");
+        try s.answer(pend12, 1220);
+        try s.answer(pend13, 5020);
+        try s.answer(pend12, 5020);
+        try s.answer(pend13, 5020);
+        try s.answer(pend12, 5020);
+        try s.answer("82F1135A8060", 5020);
+        // Pending and then silence: IFH-0009 (the header's timeout is TimeoutNr78).
+        try s.sendEchoed("8212F11A801F");
+        try s.answer(pend12, 1220);
+        try s.miss(4, 5020, 30);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&block));
+        try expectResponse("82F1135A8060", b.rig.obd.transmitData(&ident5));
+        try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
+        try b.expectAllUsed();
+    }
+    {
+        // Every address pending once: the store holds at most one count per address byte (256),
+        // whatever the cable sends. An answer from 0xF1 leaves the other 255 pending.
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.sendEchoed("8212F11A801F");
+        for (0..256) |i| {
+            const t = [_]u8{ 0x83, 0xF1, @intCast(i), 0x7F, 0x1A, 0x78 };
+            const tel = try telegram(a, &t, 0);
+            try s.answer(try hexOf(a, tel), if (i == 0) 1220 else 5020);
+        }
+        try s.answer("82F1F15A803E", 5020);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        try expectResponse("82F1F15A803E", b.rig.obd.transmitData(&ident5));
+        try b.expectAllUsed();
+        try testing.expectEqual(255, b.rig.obd.nr78.present.count());
+    }
+}
+
+test "transact: a length the buffer cannot hold, or bytes that never come, end in upstream's error and never write past the buffer" {
+    // Review Focus 1. The receive buffer is TransBufferSize (Obd:113). Each form at its largest:
+    // the 6-bit form (0x3F), the byte-3 form (0xFF) and the 16-bit form up to 0x7F9 fit; from
+    // 0x7FA the telegram with its checksum would reach index 0x800, so the binding refuses the
+    // tail read before a byte of it is read (KlineTransport.cs:339: Io, kept as the first
+    // failure) and the transmit is IFH-0009 (Obd:4191).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { head: []const u8, n: usize }{
+        .{ .head = &.{ 0xBF, 0xF1, 0x12 }, .n = 0x3F },
+        .{ .head = &.{ 0x80, 0xF1, 0x12, 0xFF }, .n = 0xFF },
+        .{ .head = &.{ 0x80, 0xF1, 0x12, 0x00, 0x00, 0x00 }, .n = 0 },
+        .{ .head = &.{ 0x80, 0xF1, 0x12, 0x00, 0x07, 0xF9 }, .n = 0x7F9 },
+    }) |c| {
+        const tel = try hexOf(a, try telegram(a, c.head, c.n));
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.sendEchoed("8212F11A801F");
+        try s.recv(tel[0..8], 1220, 30);
+        if (c.head.len == 6) {
+            try s.recv(tel[8..12], 1220, 30);
+            try s.recv(tel[12..], 30, 30);
+        } else try s.recv(tel[8..], 30, 30);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        try expectResponse(tel, b.rig.obd.transmitData(&ident5));
+        try b.expectAllUsed();
+    }
+    try testing.expectEqual(2 * trans_buffer_size, (try hexOf(a, try telegram(a, &.{ 0x80, 0xF1, 0x12, 0x00, 0x07, 0xF9 }, 0x7F9))).len);
+    for ([_][]const u8{ "07FA", "FFFF" }) |len| {
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.sendEchoed("8212F11A801F");
+        try s.recv("80F11200", 1220, 30);
+        try s.recv(len, 1220, 30);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
+        // No tail read was made: the strict replay is used up, with no mismatch.
+        try b.expectAllUsed();
+        try testing.expectEqual(Reason.io, b.rig.obd.lastReason());
+    }
+    // Bytes that never come: the 16-bit length, the rest, the checksum alone. IFH-0009, no
+    // drain, and a timeout is not kept.
+    {
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.sendEchoed("8212F11A801F");
+        try s.recv("80F11200", 1220, 30);
+        try s.miss(2, 1220, 30);
+        try s.sendEchoed("8212F11A801F");
+        try s.recv("83F1125A", 1220, 30);
+        try s.miss(3, 30, 30);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
+        try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
+        try b.expectAllUsed();
+        try testing.expectEqual(Reason.ok, b.rig.obd.lastReason());
+    }
+    // A telegram that ends inside its checksum, on a lenient replay of what the cable gave.
+    var l: Bench = undefined;
+    try l.init(
+        \\[{"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A80"}]
+    , false);
+    defer l.deinit();
+    try testing.expectEqual(SetResult.ok, try l.rig.obd.setCommParameter(&fast_block));
+    try expectRaise(errors.ifh_0009, l.rig.obd.transmitData(&ident5));
+    try testing.expectEqual(null, l.rig.replay.mismatch());
+}
+
+test "transact: a request shorter than its header, or whose length byte disagrees with it, is handled as upstream handles it" {
+    // Review Focus 2, as ruling P4-F4 reads it: the request is copied to the front of a send
+    // buffer that outlives it (Obd:219, :2015, :3093) and the telegram's length is read from that
+    // buffer (Base:881), so a request shorter than its header takes the bytes an earlier request
+    // left; nothing is read outside the 0x800 buffer.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    const sent = [_][]const u8{
+        // The ident: the checksum 1F is written at index 5.
+        "8212F11A801F",
+        // "83" alone: bytes 1 to 5 are the ident's (checksum included), the checksum at 6.
+        "8312F11A801F3F",
+        // Longer than its length byte says: the checksum is written over byte 5; byte 6 stays
+        // in the buffer, unsent.
+        "8212F11A801F",
+        // "85" alone: eight bytes, the last two left by the two requests before.
+        "8512F11A801FBB00FC",
+    };
+    for (sent) |hex| {
+        try s.sendEchoed(hex);
+        try s.miss(4, 1220, 30);
+    }
+    // An empty request is a receive only: no send, no echo.
+    try s.miss(4, 1220, 30);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    for ([_][]const u8{ &ident5, &.{0x83}, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0xAA, 0xBB }, &.{0x85}, &.{} }) |request| {
+        try expectRaise(errors.ifh_0009, o.transmitData(request));
+    }
+    try b.expectAllUsed();
+
+    // Longer than the send buffer: IFH-0031 (Obd:1867), no call. 0x800 bytes are taken.
+    const big = try a.alloc(u8, trans_buffer_size + 1);
+    @memset(big, 0);
+    big[0..5].* = ident5;
+    var n: Bench = undefined;
+    try n.init(fast_setter ++
+        \\, {"op": "interbyte", "ms": 0}, {"op": "purge"}, {"op": "send", "hex": "8212F11A801F"},
+        \\ {"op": "recv", "hex": "", "want": 6, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout"},
+        \\ {"op": "recv", "hex": "", "want": 2048, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout"}]
+    , true);
+    defer n.deinit();
+    try testing.expectEqual(SetResult.ok, try n.rig.obd.setCommParameter(&fast_block));
+    try expectRaise(errors.ifh_0031, n.rig.obd.transmitData(big));
+    try expectRaise(errors.ifh_0003, n.rig.obd.transmitData(big[0..trans_buffer_size]));
+    try n.expectAllUsed();
+}
+
+test "transact: a header that says 0x800 or more is .NET's index exception, or with a by-user checksum a send the binding refuses" {
+    // Ruling P4-F4. TelLengthBmwFast clamps to the buffer (Base:900), so the checksum would be
+    // written at index 0x800 (Obd:4122): .NET's IndexOutOfRangeException, before any cable call.
+    // (Upstream throws it on its comm thread, where nothing catches it; this engine fails the
+    // job with its text, as the ruling says.) Just below, 0x7F9 data bytes: the checksum at
+    // 0x7FF, and 0x800 bytes sent, most of them the buffer's earlier contents (zeros here). Its
+    // service is 1A, so libkline's gate passes the frame.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var full: [trans_buffer_size]u8 = @splat(0);
+    full[0..8].* = .{ 0x80, 0x12, 0xF1, 0x00, 0x07, 0xF9, 0x1A, 0x80 };
+    full[0x7FF] = checksumSum(full[0..0x7FF]);
+    const full_hex = try hexOf(a, &full);
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.sendEchoed(full_hex);
+    try s.miss(4, 1220, 30);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    for ([_][]const u8{ &.{ 0x80, 0x12, 0xF1, 0x00, 0x07, 0xFA }, &.{ 0x80, 0x12, 0xF1, 0x00, 0xFF, 0xFF } }) |request| {
+        try testing.expectEqualDeep(Transmit{ .failed = "Index was outside the bounds of the array." }, o.transmitData(request));
+    }
+    try expectRaise(errors.ifh_0009, o.transmitData(full[0..8]));
+    try b.expectAllUsed();
+    try testing.expectEqual(Reason.ok, o.lastReason());
+
+    // By-user (flags 0): no checksum is written, the length is 0x801, and the binding refuses
+    // the send after the inter-byte time and the purge (KlineTransport.cs:329): Io, IFH-0003.
+    const by_user = [_]u32{ 0x010F, 115200, 1200, 20, 10, 2, 5000, 0 };
+    var u: Script = .init(a);
+    try u.setter(&by_user);
+    try u.add("{{\"op\": \"interbyte\", \"ms\": 0}}", .{});
+    try u.add("{{\"op\": \"purge\"}}", .{});
+    var bu: Bench = undefined;
+    try bu.init(try u.json(), true);
+    defer bu.deinit();
+    try testing.expectEqual(SetResult.ok, try bu.rig.obd.setCommParameter(&by_user));
+    try expectRaise(errors.ifh_0003, bu.rig.obd.transmitData(&.{ 0x80, 0x12, 0xF1, 0x00, 0xFF, 0xFF }));
+    try bu.expectAllUsed();
+    try testing.expectEqual(Reason.io, bu.rig.obd.lastReason());
+}
+
+test "transmit before any parameters is IFH-0006" {
+    // TransmitData's own check (Obd:1861, ruling P4-F4), and ObdTrans's (Obd:3647) when a block
+    // was set but left no transmit function: the reset after a refused block (ruling P4-R9).
+    // No cable call in either case.
+    var b: Bench = undefined;
+    try b.init(fast_setter ++
+        \\, {"op": "concept", "params": [271]}, {"op": "concept", "params": []}]
+    , true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try expectRaise(errors.ifh_0006, o.transmitData(&ident5));
+    try expectRaise(errors.ifh_0006, o.transmitData(&.{}));
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    // Too short: IFH-0041, and the reset.
+    try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try o.setCommParameter(&.{0x010F}));
+    try expectRaise(errors.ifh_0006, o.transmitData(&ident5));
+    o.clearCommParameter();
+    try expectRaise(errors.ifh_0006, o.transmitData(&ident5));
+    // IFH-0006 comes before IFH-0031 (Obd:1861, :1867).
+    var big: [trans_buffer_size + 1]u8 = @splat(0);
+    try expectRaise(errors.ifh_0006, o.transmitData(&big));
+    try b.expectAllUsed();
+
+    // A concept the gate refuses (DS2): the reset holds, so IFH-0006 with no cable call, where
+    // upstream tries DS2's transmit on the latched transport (ruling P4-R9).
+    var l: Bench = undefined;
+    try l.init("[]", true);
+    defer l.deinit();
+    try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try l.rig.obd.setCommParameter(&.{ 6, 9600, 0, 0, 0, 1200, 20, 10 }));
+    try expectRaise(errors.ifh_0006, l.rig.obd.transmitData(&ident5));
+    try testing.expectEqual(null, l.rig.replay.mismatch());
+}
+
+test "latched: the transmit's send makes no libkline call, and is IFH-0003" {
+    // Ruling P4-F3: the binding's send refuses (KlineTransport.cs:328); the inter-byte time and
+    // the purge before it reach libkline, as they do in the .NET engine.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var s: Script = .init(arena.allocator());
+    try s.setter(&fast_block);
+    try s.add("{{\"op\": \"interbyte\", \"ms\": 0}}", .{});
+    try s.add("{{\"op\": \"purge\"}}", .{});
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+    b.rig.obd.latched = true;
+    try expectRaise(errors.ifh_0003, b.rig.obd.transmitData(&ident5));
+    try b.expectAllUsed();
+}
+
+test "a cancel from the cable ends the transmit as canceled, never as IFH-0003 or IFH-0009" {
+    // Ruling P4-F2: libkline's cancel (TransmitCancel) makes the echo read answer cancelled.
+    var b: Bench = undefined;
+    try b.init(
+        \\[{"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"},
+        \\ {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+    , false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    try testing.expect(o.transmitCancel(true));
+    try testing.expectEqual(Transmit.canceled, o.transmitData(&ident5));
+    try testing.expectEqual(Reason.ok, o.lastReason());
+    try testing.expect(o.transmitCancel(false));
+    // A recorded cancelled answer, in the header read.
+    var r: Bench = undefined;
+    try r.init(fast_setter ++
+        \\, {"op": "interbyte", "ms": 0}, {"op": "purge"}, {"op": "send", "hex": "8212F11A801F"},
+        \\ {"op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30},
+        \\ {"op": "recv", "hex": "", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "cancelled"}]
+    , true);
+    defer r.deinit();
+    try testing.expectEqual(SetResult.ok, try r.rig.obd.setCommParameter(&fast_block));
+    try testing.expectEqual(Transmit.canceled, r.rig.obd.transmitData(&ident5));
+    try r.expectAllUsed();
+    try testing.expectEqual(Reason.ok, r.rig.obd.lastReason());
+}
+
+/// Whether a transmit of the ident ended as cancelled.
+fn transmitCanceled(o: *Obd) bool {
+    return o.transmitData(&ident5) == .canceled;
+}
+
+test "a job's std.Io cancel request ends the regeneration wait: canceled, nothing sent" {
+    // Ruling P4-F2: the wait is looked at between its sleeps. Only the outcome is asserted
+    // (ruling P4-R3); a lost request would wait the 60 s RegenTime, then send and fail the test.
+    var b: Bench = undefined;
+    try b.init("[]", false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    var block = fast_block;
+    block[3] = clock.max_wait_ms;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&block));
+    var system: clock.System = .{ .io = testing.io };
+    o.clock = system.clock();
+    o.last_response_ms = o.clock.monotonicMs();
+    var f = try testing.io.concurrent(transmitCanceled, .{o});
+    try testing.expect(f.cancel(testing.io));
+    try testing.expectEqual(Reason.ok, o.lastReason());
 }

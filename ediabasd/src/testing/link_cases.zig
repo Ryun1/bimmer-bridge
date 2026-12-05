@@ -257,6 +257,76 @@ pub const Rig = struct {
     }
 };
 
+/// Which interface a case runs through: the link's `Obd` (the live interface is task 8's).
+pub const Through = enum { obd };
+
+/// What one run of a case gives, as LinkCasesTests.Run's Outcome: the results, spelled as the
+/// golden file spells them; the transport's last reason (KlineReason's spelling), read before
+/// the disconnect; and the replay's first mismatch, remaining events and opens, read after it.
+pub const Outcome = struct {
+    results: []const Result,
+    last_reason: []const u8,
+    mismatch: ?[]const u8,
+    remaining: usize,
+    opens: u32,
+};
+
+/// Runs one case's calls against an Obd over a replay of `events` (written to `dir` as `name`),
+/// as LinkCasesTests.Run does against KlineInterface: connect, the case's block, then each call.
+/// A transmit is TransmitData as BEST's xsend calls it in that test: the request with one byte
+/// of room for the checksum (LinkCasesTests.Transmit); an empty request is a receive only.
+/// Everything is allocated in `arena`. A case whose block does not pass, or that needs what
+/// later tasks port (CommRepeats above 0 and the readings: task 6), is an error.
+pub fn runCase(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, c: LinkCase, events: []const std.json.Value, strict: bool, through: Through) !Outcome {
+    switch (through) {
+        .obd => {},
+    }
+    if (c.repeats != 0) return error.NotPortedYet;
+    const r = try Rig.create(arena, arena, io, dir, name, events, strict);
+    var closed = false;
+    defer if (!closed) r.deinit();
+    if (!r.obd.connect()) return error.ConnectFailed;
+    if (try r.obd.setCommParameter(c.params) != .ok) return error.SetterFailed;
+    const results = try arena.alloc(Result, c.calls.len);
+    for (c.calls, results) |call_, *out| {
+        const request = switch (call_) {
+            .transmit => |t| t,
+            .battery, .ignition, .state => return error.NotPortedYet,
+        };
+        const buf = if (request.len == 0) request else try std.mem.concat(arena, u8, &.{ request, &.{0} });
+        out.* = switch (r.obd.transmitData(buf)) {
+            .response => |bytes| .{ .ok = try upperHex(arena, bytes) },
+            .raise => |code| .{ .@"error" = errors.name(code) orelse return error.UnknownCode },
+            // Neither is an EDIABAS error the golden file could hold.
+            .failed, .canceled => return error.NotAnEdiabasError,
+        };
+    }
+    const last_reason = obd.reasonName(r.obd.lastReason());
+    _ = r.obd.disconnect();
+    const mismatch = if (r.replay.mismatch()) |m| try arena.dupe(u8, m) else null;
+    const outcome: Outcome = .{
+        .results = results,
+        .last_reason = last_reason,
+        .mismatch = mismatch,
+        .remaining = r.replay.remaining(),
+        .opens = r.replay.opens(),
+    };
+    closed = true;
+    r.deinit();
+    return outcome;
+}
+
+/// Bytes as Convert.ToHexString writes them: upper-case hex digits, no separators.
+fn upperHex(arena: std.mem.Allocator, bytes: []const u8) ![]const u8 {
+    const digits = "0123456789ABCDEF";
+    const out = try arena.alloc(u8, bytes.len * 2);
+    for (bytes, 0..) |byte, i| {
+        out[2 * i] = digits[byte >> 4];
+        out[2 * i + 1] = digits[byte & 0x0F];
+    }
+    return out;
+}
+
 /// For tests: a JSON array of recording events.
 pub fn parseEvents(arena: std.mem.Allocator, json: []const u8) ![]const std.json.Value {
     const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{});
@@ -778,4 +848,53 @@ test "link cases: on a strict replay of each case's calls the setter makes its f
     try testing.expectEqual(15, per_layer.get(.l3_transact));
     try testing.expectEqual(4, per_layer.get(.l4_retries));
     try testing.expectEqual(5, per_layer.get(.l5_kwp2000_star));
+}
+
+test "link cases, L3: the fifteen, each on a strict replay of its expect.strict and on a lenient replay of its given.recording" {
+    // LinkCasesTests.Build's checks of each case, on this engine's link: the .NET engine's
+    // results and last reason, no mismatch, every event used, one open. The cases are those
+    // named for this layer above, so a case nobody placed still fails the placement test.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cases = try readLinkCases(a, @embedFile("link_cases"));
+    var ran: usize = 0;
+    for (layer_of) |l| {
+        if (l.layer != .l3_transact) continue;
+        const c = try linkCase(cases, l.name);
+        errdefer std.debug.print("link case \"{s}\"\n", .{c.name});
+        for ([_]bool{ true, false }) |strict| {
+            errdefer std.debug.print("on a {s} replay\n", .{if (strict) "strict" else "lenient"});
+            const name = try std.fmt.allocPrint(a, "l3-{d}-{}.jsonl", .{ ran, strict });
+            const out = try runCase(a, testing.io, tmp.dir, name, c, if (strict) c.strict else c.recording, strict, .obd);
+            try testing.expectEqualDeep(c.results, out.results);
+            try testing.expectEqualStrings(c.last_reason, out.last_reason);
+            try testing.expectEqual(null, out.mismatch);
+            try testing.expectEqual(0, out.remaining);
+            try testing.expectEqual(1, out.opens);
+        }
+        ran += 1;
+    }
+    try testing.expectEqual(15, ran);
+}
+
+test "runCase: a result the golden file does not hold is told apart from a match" {
+    // The comparison above is not vacuous: a case run against another case's recording differs.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cases = try readLinkCases(a, @embedFile("link_cases"));
+    const ident = try linkCase(cases, "ident answered");
+    const bad = try linkCase(cases, "bad checksum");
+    const out = try runCase(a, testing.io, tmp.dir, "cross.jsonl", ident, bad.recording, false, .obd);
+    try testing.expectEqualDeep(bad.results, out.results);
+    try testing.expectEqualStrings("EDIABAS_IFH_0009", out.results[0].@"error");
+    // Strict: a different request is a mismatch, named.
+    const other = try linkCase(cases, "length in byte 3");
+    const s = try runCase(a, testing.io, tmp.dir, "cross-strict.jsonl", other, ident.strict, true, .obd);
+    try testing.expect(s.mismatch != null);
 }
