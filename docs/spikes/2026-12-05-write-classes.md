@@ -63,7 +63,7 @@ The dry run has limits:
 
 - The fake ECU always answers "yes" with filler bytes, so a job that branches on the answer takes
   the all-good path. A job that parses the answer may fail instead: `EHC_E65
-  FAHRZEUG_HOEHE_ABGLEICHEN` stopped at a data error after its reads.
+  FAHRZEUG_HOEHE_ABGLEICHEN` stopped at a data error after its 8th read.
 - It shows what **one job** sends. It does not show **which jobs, in which order**, INPA, Tool32,
   NCS Expert or WinKFP call. Only a real trace (step 2) shows that.
 - The first telegram of a run is often `82 xx F1 1A 80`. That is the SGBD's `INITIALISIERUNG`
@@ -76,7 +76,7 @@ counts once per service):
 
 | Service | Modules | Jobs | What it is used for |
 |---|---|---|---|
-| `$14` ClearDiagnosticInformation | 41 | 45 | `FS_LOESCHEN`, `FS_LOESCHEN_EINZELN` |
+| `$14` ClearDiagnosticInformation | 41 | 45 | `FS_LOESCHEN` (41), `FS_LOESCHEN_EINZELN` (2), and `AFS_90`'s `FS_MPC_LOESCHEN` and `FS_NEC_LOESCHEN` |
 | `$31` StartRoutineByLocalIdentifier | 43 | 492 | info/history memory clear, adaptations, authentication, flash erase, and many reads |
 | `$2E` WriteDataByCommonIdentifier | 41 | 254 | coding blocks, CBS reset, change index |
 | `$3B` WriteDataByLocalIdentifier | 39 | 176 | VIN (`C_FG_SCHREIBEN`), module-specific writes |
@@ -84,7 +84,7 @@ counts once per service):
 | `$34` / `$36` / `$37` download | 41 | 41 / 29 / 41 | flashing |
 | `$10` StartDiagnosticSession | 36 | 69 | `DIAGNOSE_MODE` (`85` = programming), some `87` |
 | `$11` ECUReset | 43 | 63 | `STEUERGERAETE_RESET`, and the end of some adaptations |
-| `$28` / `$29` normal message transmission | 43 | 43 | `NORMALER_DATENVERKEHR` (`$28` is built at run time; seen in the dry run) |
+| `$29` / `$28` normal message transmission | 43 / – | 43 / – | `NORMALER_DATENVERKEHR`. The counts are for `$29`; the static decode never sees `$28`, which the job builds at run time and the dry run sent |
 | `$85` ControlDTCSetting | 17 | 17 | |
 | **`$27` SecurityAccess** | **0** | **0** | not used on this car |
 
@@ -106,6 +106,7 @@ seen.
 | `IS_LOESCHEN` | 30 | `83 xx F1 31 06 00` | info (shadow) memory |
 | `HS_LOESCHEN` | 2 (`DWA_E65`, `AFS_90`) | `83 xx F1 31 03 00` | history memory |
 | `FS_LOESCHEN_EINZELN` | 2 (`FAS_PLX`, `BFS_PLX`) | `83 xx F1 14 9E 48` for argument `0x9E48` | one fault |
+| `AFS_90 FS_MPC_LOESCHEN` / `FS_NEC_LOESCHEN` | 1 | `83 16 F1 14 FF 00` / `83 16 F1 14 FF 01` (static decode) | only one of the module's two processors' fault memories; the group bytes differ from `FF FF` |
 | `E60 FS_LOESCHEN_FUNKTIONAL` | functional | `C3 EF F1 14 FF FF`, then listens for every answer | **every module at once** |
 | `E60 IS_LOESCHEN_FUNKTIONAL` | functional | `C3 EF F1 31 06 00` | every module |
 
@@ -130,7 +131,7 @@ seen.
 | `SZL_60 ABGLEICH_LENKWINKELSENSOR` | `82 02 F1 31 43` | needs `…_RUECKSETZEN` first and the wheel straight |
 | `RLS_E65 INIT_REGENSENSOR` | `82 45 F1 31 FA` | |
 | `GS19B STEUERN_LERNFUNKTIONEN_RUECKSETZEN` | `82 18 F1 31 0F` | resets all gearbox adaptations |
-| `EHC_E65 FAHRZEUG_HOEHE_ABGLEICHEN 5;5;2` | 9 reads (`22 38 21` … `22 31 26`), then `30 42 08 …`, `30 43 08 …`, then `11 01` | several steps; it measures, adjusts, then resets the module. The dry run stopped with a data error after the 8th read; the rest is from the static decode |
+| `EHC_E65 FAHRZEUG_HOEHE_ABGLEICHEN 5;5;2` | 9 reads (`22 38 21` … `22 31 26`), then `30 42 08 …`, `30 43 08 …`, then `11 01` | several steps; it measures, adjusts, then resets the module. The dry run saw the first 8 reads, then stopped with a data error; the 9th read, the `30 42`/`30 43` adjustments and the `11 01` reset come from the static decode, which doesn't follow jumps |
 
 - **Sequence:** mostly one telegram in the default session, no authentication. Some are several
   steps and end with an ECU reset (`EHC_E65`, `GS19B RESET_EGS` = `11 01`).
@@ -162,8 +163,8 @@ job description says, and requires the buffer length to be the data length + 22.
 | `C_CHECKSUMME` (7 modules: `NVE_65`, `DWA_E65`, `CID_60`, `KOMB60`, `AFS_90`, `HUD_60`, `HKL_65_2`) | nothing | computes a checksum **into the buffer on the tester**; it goes out inside the data |
 | `SET_ENDE_CODIERUNG` (`CCC_60`, `CCCA60`, `CCCG60`, `ASK_60`) | `2E F0 03 00`, `2E F0 06`, `2E F0 60 00` | "store coding data" at the end, on the head units |
 
-- **Sequence:** one `2E` per block, default session, no authentication, no reset (apart from
-  the head units' end-of-coding write). `_AUFTRAG` adds a read-back check.
+- **Sequence:** one `2E` per block, default session, no authentication, no session change
+  and no reset. The head units add one end-of-coding `2E F0 …` write ("store coding data"). `_AUFTRAG` adds a read-back check.
 - **State read first:** the job reads nothing first, but the telegram carries data. The
   bytes NCS Expert sends come from its own data (the vehicle order and the module's coding
   tables), so no fixed list can contain them in advance.
@@ -184,7 +185,7 @@ job description says, and requires the buffer length to be the data length + 22.
 | `AUTHENTISIERUNG_ZUFALLSZAHL_LESEN 3` | `83 xx F1 31 07 03`: the module answers a random number (the seed) |
 | `AUTHENTISIERUNG_START` | `80 xx F1 42 31 08 <key bytes>`: the key, which the tester computes from the seed. The dry run was given 64 made-up bytes and sent them all; the real key length was not checked |
 | `DIAGNOSE_MODE ECUPM` | `82 xx F1 10 85`: programming session; the module resets and is unreachable for its reset time |
-| `NORMALER_DATENVERKEHR nein;ja;nein` | `82 xx F1 28 01`: that module stops its normal messages (`ja` sends `29 01` to start them again) |
+| `NORMALER_DATENVERKEHR nein;ja;nein` | `82 xx F1 28 01`: that module stops its normal messages (`ja;ja;nein`, `FREIGEBEN=ja`, sends `82 xx F1 29 01` to start them again) |
 | `NORMALER_DATENVERKEHR nein;nein;ja` | `C2 EF F1 28 02`, functional, with no answer: **every module stops its normal messages**. Which form WinKFP uses was not observed |
 | `FLASH_LOESCHEN` | `31 02 …`: erases the flash |
 | `FLASH_SCHREIBEN_ADRESSE` / `FLASH_SCHREIBEN` / `FLASH_SCHREIBEN_ENDE` | `34 …` / `36 …` (repeated) / `37 …` |
