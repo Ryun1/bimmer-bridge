@@ -236,9 +236,14 @@ pub const Obd = struct {
     clock: clock.Clock,
     /// KlineTransport._handle: set by `connect`, cleared by `disconnect`.
     session: ?*Session = null,
-    /// CommParameterProtected and KlineTransport._concept, one copy (both are the value the
-    /// setter was given, KlineInterface.cs:27-28): null until a setter, and after a clear.
+    /// CommParameterProtected: the block the setter was given (KlineInterface.cs:28), null until a
+    /// setter, after a clear, and after the interface's connect (Base:161, `forgetCommParameter`).
     comm_parameter: ?[]const u32 = null,
+    /// KlineTransport._concept: the same copy (KlineInterface.cs:27, :154), declared again at a
+    /// connect that opens a session. The interface's connect does not touch it (Base:161 sets
+    /// the field, not the setter), so it outlives `comm_parameter` there; a setter and a clear set
+    /// both.
+    concept: ?[]const u32 = null,
     /// Where `comm_parameter` is copied to: reused, so a job that sets parameters again and again
     /// holds no more than its longest block.
     comm_parameter_buf: std.ArrayList(u32) = .empty,
@@ -268,6 +273,11 @@ pub const Obd = struct {
     /// setter nor a transmit changes it; the interface's connect sets it to 0 (Base:161, the live
     /// interface's, task 8).
     comm_repeats: u32 = 0,
+    /// The first telegram handed to the binding's send (InterfaceSendDataFunc) since `init` or
+    /// `clearFirstSent`, as dev/gate-screen/Program.cs's Capture keeps it (ruling P4-F9):
+    /// `first_sent_len` bytes of `first_sent`, or none while null.
+    first_sent: [trans_buffer_size]u8 = @splat(0),
+    first_sent_len: ?usize = null,
 
     /// `arena` holds the copy of the parameter block; it must outlive the Obd. Nothing is
     /// connected: `connect` asks `opener` for a session.
@@ -289,7 +299,7 @@ pub const Obd = struct {
             },
             .session => |s| self.session = s,
         }
-        if (self.comm_parameter != null and self.declare() != .ok) {
+        if (self.concept != null and self.declare() != .ok) {
             _ = self.disconnect();
             return false;
         }
@@ -330,10 +340,12 @@ pub const Obd = struct {
         // inside the buffer is no longer than its capacity, so the resize moves nothing, and the
         // copy runs forwards to the buffer's start.
         self.comm_parameter = null;
+        self.concept = null;
         self.resetTransmit();
         try self.comm_parameter_buf.resize(self.arena, block.len);
         std.mem.copyForwards(u32, self.comm_parameter_buf.items, block);
         self.comm_parameter = self.comm_parameter_buf.items;
+        self.concept = self.comm_parameter;
         // KlineTransport.SetConcept: declared only when a session is open (else at connect);
         // its answer is not the setter's (a refusal shows at the line below).
         if (self.session != null) _ = self.declare();
@@ -358,9 +370,19 @@ pub const Obd = struct {
     /// checks are its own (ruling P4-F14).
     pub fn clearCommParameter(self: *Obd) void {
         self.comm_parameter = null;
+        self.concept = null;
         self.resetTransmit();
         if (self.session != null) _ = self.declare();
         self.par_state = params.cleared;
+    }
+
+    /// EdInterfaceBase.InterfaceConnect's `CommParameterProtected = null` (Base:161): the field
+    /// alone, not the setter, so nothing is declared, the Par* state stays (the transmit function
+    /// and its times among it), and KlineTransport's concept is kept and declared again by the
+    /// connect that follows if it opens a session. A transmit then answers IFH-0006 (Obd:1861)
+    /// until the next setter.
+    pub fn forgetCommParameter(self: *Obd) void {
+        self.comm_parameter = null;
     }
 
     /// The part of the setter's reset (Obd:417-457) that is the transmit's own state, which runs
@@ -400,6 +422,18 @@ pub const Obd = struct {
         return self.refusal_info;
     }
 
+    /// The first telegram handed to the binding's send since `init` or `clearFirstSent` (ruling
+    /// P4-F9), a refused or failed send included; null if none. Valid until `clearFirstSent`.
+    pub fn firstSent(self: *const Obd) ?[]const u8 {
+        const n = self.first_sent_len orelse return null;
+        return self.first_sent[0..n];
+    }
+
+    /// Forgets the first telegram sent, so that the next send is kept.
+    pub fn clearFirstSent(self: *Obd) void {
+        self.first_sent_len = null;
+    }
+
     /// Whether the gate has refused something on this interface: from then on nothing that moves
     /// a line reaches libkline and a connect opens nothing.
     pub fn isLatched(self: *const Obd) bool {
@@ -431,6 +465,13 @@ pub const Obd = struct {
         switch (self.purge()) {
             .ok => {},
             else => |d| return d,
+        }
+        // What the binding's send is handed, before its own guards (the gate screen's Capture
+        // wraps InterfaceSendDataFunc and keeps `data.Take(length)`).
+        if (self.first_sent_len == null) {
+            const n = @min(length, buf.len, self.first_sent.len);
+            @memcpy(self.first_sent[0..n], buf[0..n]);
+            self.first_sent_len = n;
         }
         if (self.latched) return self.check(.gate_refused);
         if (length > buf.len) return self.check(.io);
@@ -870,10 +911,10 @@ pub const Obd = struct {
 
     // The binding's members (KlineTransport.Bind, KlineTransport.cs:210), one per cable call.
 
-    /// KlineTransport.Declare, KlineTransport.cs:158: the stored block (or none) to libkline.
+    /// KlineTransport.Declare, KlineTransport.cs:158: the kept concept (or none) to libkline.
     fn declare(self: *Obd) Done {
         const s = self.session orelse return self.check(.io);
-        return self.checkOn(s, s.setConcept(self.comm_parameter orelse &.{}));
+        return self.checkOn(s, s.setConcept(self.concept orelse &.{}));
     }
 
     /// The setter's line calls for a block that passed, Obd:869-905.

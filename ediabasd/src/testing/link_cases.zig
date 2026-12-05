@@ -12,7 +12,11 @@ const std = @import("std");
 const clock = @import("../interp/clock.zig");
 const errors = @import("../interp/errors.zig");
 const obd = @import("../link/obd.zig");
+const live = @import("../link/live.zig");
 const params = @import("../link/params.zig");
+const machine = @import("../interp/machine.zig");
+const iface = @import("../interp/iface.zig");
+const props = @import("../interp/props.zig");
 const replay = @import("replay.zig");
 
 /// One case of concept-cases.json: `given.params` and the five fields of `expect`.
@@ -257,8 +261,43 @@ pub const Rig = struct {
     }
 };
 
-/// Which interface a case runs through: the link's `Obd` (the live interface is task 8's).
-pub const Through = enum { obd };
+/// For tests: the live interface (link/live.zig) over a replay of `events` (written to `dir` as
+/// `name`), on a fixed clock, with the engine's default config properties and a machine to run
+/// its members on. `create` connects nothing; `deinit` closes the Live and the replay.
+pub const LiveRig = struct {
+    fixed: clock.Fixed,
+    replay: replay.Replay,
+    props: props.Props,
+    shared: machine.SharedMemory,
+    m: machine.Machine,
+    live: live.Live,
+
+    /// `arena` holds the Rig, the recording's path, the machine and the Live's copies; `gpa` is
+    /// what libkline's session allocates with.
+    pub fn create(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, events: []const std.json.Value, strict: bool) !*LiveRig {
+        const path = try writeRecording(arena, io, dir, name, events);
+        const r = try arena.create(LiveRig);
+        r.fixed = .{ .gpa = arena, .local = .{ .year = 2026, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .ticks_ms = 0 } };
+        r.replay = .init(gpa, io, path, .{ .strict = strict });
+        r.props = try .init(arena, "");
+        r.shared = .init(arena);
+        r.m = try .init(arena, &r.shared);
+        r.live = .init(arena, r.replay.opener(), r.fixed.clock(), &r.props);
+        return r;
+    }
+
+    pub fn interface(self: *LiveRig) iface.Interface {
+        return self.live.interface();
+    }
+
+    pub fn deinit(self: *LiveRig) void {
+        self.live.close();
+        self.replay.deinit();
+    }
+};
+
+/// Which interface a case runs through: the link's `Obd`, or the live interface's table over it.
+pub const Through = enum { obd, live };
 
 /// What one run of a case gives, as LinkCasesTests.Run's Outcome: the results, spelled as the
 /// golden file spells them; the transport's last reason (KlineReason's spelling), read before
@@ -281,9 +320,13 @@ pub const Outcome = struct {
 /// DSR read sets is not part of the result, as it is not of the .NET test's. Everything is
 /// allocated in `arena`. A case whose block does not pass is an error.
 pub fn runCase(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, c: LinkCase, events: []const std.json.Value, strict: bool, through: Through) !Outcome {
-    switch (through) {
-        .obd => {},
-    }
+    return switch (through) {
+        .obd => runObd(arena, io, dir, name, c, events, strict),
+        .live => runLive(arena, io, dir, name, c, events, strict),
+    };
+}
+
+fn runObd(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, c: LinkCase, events: []const std.json.Value, strict: bool) !Outcome {
     const r = try Rig.create(arena, arena, io, dir, name, events, strict);
     var closed = false;
     defer if (!closed) r.deinit();
@@ -319,6 +362,58 @@ pub fn runCase(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []co
     const last_reason = obd.reasonName(r.obd.lastReason());
     _ = r.obd.disconnect();
     const mismatch = if (r.replay.mismatch()) |m| try arena.dupe(u8, m) else null;
+    const outcome: Outcome = .{
+        .results = results,
+        .last_reason = last_reason,
+        .mismatch = mismatch,
+        .remaining = r.replay.remaining(),
+        .opens = r.replay.opens(),
+    };
+    closed = true;
+    r.deinit();
+    return outcome;
+}
+
+/// `runCase` through the live interface's table, as LinkCasesTests.Run drives KlineInterface:
+/// InterfaceConnect, CommParameter, CommRepeats, then each call through the table, then
+/// InterfaceDisconnect. A transmit's EDIABAS error is the machine's last error, as that test reads
+/// `ed.ErrorCodeLast` after catching EdiabasNetException (no error is trapped, so every one
+/// raises). A reading that raises fails the run, as it would the .NET test. RetryComm is the
+/// default config's (unset: repeated).
+fn runLive(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, c: LinkCase, events: []const std.json.Value, strict: bool) !Outcome {
+    const r = try LiveRig.create(arena, arena, io, dir, name, events, strict);
+    var closed = false;
+    defer if (!closed) r.deinit();
+    const i = r.interface();
+    const m = &r.m;
+    if (!try i.connect(m)) return error.ConnectFailed;
+    try i.setCommParameter(m, c.params);
+    i.setCommRepeats(c.repeats);
+    const results = try arena.alloc(Result, c.calls.len);
+    for (c.calls, results) |call_, *out| {
+        switch (call_) {
+            .transmit => |request| {
+                const buf = if (request.len == 0) request else try std.mem.concat(arena, u8, &.{ request, &.{0} });
+                const answer = i.transmitData(m, buf) catch |e| switch (e) {
+                    error.Raised => {
+                        out.* = .{ .@"error" = errors.name(m.error_last) orelse return error.UnknownCode };
+                        continue;
+                    },
+                    else => return e,
+                };
+                // With no error trapped a refusal raises; upstream's false never returns here.
+                out.* = .{ .ok = try upperHex(arena, answer orelse return error.NoAnswer) };
+            },
+            .battery, .ignition => {
+                const v = (if (call_ == .battery) try i.batteryVoltage(m) else try i.ignitionVoltage(m)) orelse return error.NoValue;
+                out.* = .{ .value = try std.fmt.allocPrint(arena, "{d}", .{v}) };
+            },
+            .state => out.* = .{ .value = try upperHex(arena, (try i.state(m)) orelse return error.NoValue) },
+        }
+    }
+    const last_reason = obd.reasonName(r.live.lastReason());
+    if (!try i.disconnect(m)) return error.DisconnectFailed;
+    const mismatch = if (r.replay.mismatch()) |mm| try arena.dupe(u8, mm) else null;
     const outcome: Outcome = .{
         .results = results,
         .last_reason = last_reason,
@@ -743,6 +838,65 @@ test "setCommParameter: every block of concept-cases.json makes the reference's 
     try testing.expectEqual(3, upstream_only);
 }
 
+test "concept cases: every one through the interface table" {
+    // Task 8: each block of concept-cases.json set through link/live.zig's table on a connected
+    // strict replay of the reference's calls, read as ConceptCasesTests.Run reads the .NET
+    // engine: ErrorCodeLast afterwards (the machine's last error: none is trapped, so every
+    // EDIABAS error raises), and whether the setter threw (an EDIABAS error, or .NET's exception,
+    // which fails the job). The reference's calls are used up with no mismatch; D-CAN (decision
+    // J) leaves the reference's four line calls, as the link test above says.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cases = try readConceptCases(a, @embedFile("concept_cases"));
+    try testing.expectEqual(41, cases.len);
+    var decision_j: usize = 0;
+    var exceptions: usize = 0;
+    for (cases, 0..) |c, n| {
+        errdefer std.debug.print("concept case \"{s}\"\n", .{c.name});
+        const name = try std.fmt.allocPrint(a, "live-case-{d}.jsonl", .{n});
+        const r = try LiveRig.create(testing.allocator, a, testing.io, tmp.dir, name, c.strict, true);
+        defer r.deinit();
+        const i = r.interface();
+        try testing.expect(try i.connect(&r.m));
+        try testing.expectEqual(errors.err_none, r.m.error_last);
+        var failed = false;
+        i.setCommParameter(&r.m, c.params) catch |e| switch (e) {
+            error.Raised => failed = true,
+            error.Failed => {
+                failed = true;
+                exceptions += 1;
+                try testing.expectEqualStrings("Index was outside the bounds of the array.", r.m.failure);
+            },
+            else => return e,
+        };
+        const got_error = errors.name(r.m.error_last) orelse return error.UnknownCode;
+        if (ownerOf(c.name) == .decision_j) {
+            decision_j += 1;
+            try testing.expectEqualStrings("EDIABAS_ERR_NONE", c.@"error");
+            try testing.expectEqualStrings("EDIABAS_IFH_0014", got_error);
+            try testing.expect(failed);
+            try testing.expectEqual(4, r.replay.remaining());
+        } else {
+            try testing.expectEqualStrings(c.@"error", got_error);
+            try testing.expectEqual(c.failed, failed);
+            try testing.expectEqual(0, r.replay.remaining());
+        }
+        try testing.expectEqual(null, r.replay.mismatch());
+        try testing.expectEqualStrings(c.last_reason, obd.reasonName(r.live.lastReason()));
+        const refusal: ?[]const u8 = if (r.live.refusal()) |info| @tagName(info.reason) else null;
+        if (c.refusal) |want| try testing.expectEqualStrings(want, refusal.?) else try testing.expectEqual(null, refusal);
+        // Connected after the setter whatever it answered: only a connect or a disconnect moves it.
+        try testing.expect(i.connected());
+        try testing.expectEqual(1, r.replay.opens());
+    }
+    try testing.expectEqual(1, decision_j);
+    // The 7-value KWP2000* block is the only one that throws .NET's exception.
+    try testing.expectEqual(1, exceptions);
+}
+
 test "link case: refused write" {
     // IFH-0003 is the transmit's (task 5); here the setter, then the send of the refused frame as
     // the transmit sends it (checksum included): the calls end at the refusal, and the latch and
@@ -870,12 +1024,12 @@ test "link cases: on a strict replay of each case's calls the setter makes its f
 /// last reason, no mismatch, every event used, one open. One exception, as that test makes it
 /// (LinkCasesTests.cs:137-139): a refused send consumes no event, so "refused write" leaves its
 /// recording's one send unused on the lenient replay.
-fn expectCase(a: std.mem.Allocator, dir: std.Io.Dir, c: LinkCase, index: usize) !void {
-    errdefer std.debug.print("link case \"{s}\"\n", .{c.name});
+fn expectCase(a: std.mem.Allocator, dir: std.Io.Dir, c: LinkCase, index: usize, through: Through) !void {
+    errdefer std.debug.print("link case \"{s}\" through {s}\n", .{ c.name, @tagName(through) });
     for ([_]bool{ true, false }) |strict| {
         errdefer std.debug.print("on a {s} replay\n", .{if (strict) "strict" else "lenient"});
-        const name = try std.fmt.allocPrint(a, "case-{d}-{}.jsonl", .{ index, strict });
-        const out = try runCase(a, testing.io, dir, name, c, if (strict) c.strict else c.recording, strict, .obd);
+        const name = try std.fmt.allocPrint(a, "case-{s}-{d}-{}.jsonl", .{ @tagName(through), index, strict });
+        const out = try runCase(a, testing.io, dir, name, c, if (strict) c.strict else c.recording, strict, through);
         try testing.expectEqualDeep(c.results, out.results);
         try testing.expectEqualStrings(c.last_reason, out.last_reason);
         try testing.expectEqual(null, out.mismatch);
@@ -896,7 +1050,7 @@ fn expectLayer(layer: Layer) !usize {
     var ran: usize = 0;
     for (layer_of) |l| {
         if (l.layer != layer) continue;
-        try expectCase(a, tmp.dir, try linkCase(cases, l.name), ran);
+        try expectCase(a, tmp.dir, try linkCase(cases, l.name), ran, .obd);
         ran += 1;
     }
     return ran;
@@ -921,6 +1075,17 @@ test "link cases: all 25" {
     // The whole file, by concept: every case whose block is BMW-FAST (0x010F) or KWP2000*
     // (0x010D) runs through the link, whatever layer it is named for, so none is left out by a
     // name list. A case of any other concept has no transport here and fails the test.
+    try expectAll(.obd);
+}
+
+test "link cases: all 25 through the interface table, strict and lenient" {
+    // Task 8: the same 25, each through link/live.zig's table (connect, set_comm_parameter,
+    // set_comm_repeats, the calls, disconnect), strict and lenient, with the .NET engine's results.
+    try expectAll(.live);
+}
+
+/// Every case of link-cases.json through `through`, by concept (see "link cases: all 25").
+fn expectAll(through: Through) !void {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -934,7 +1099,7 @@ test "link cases: all 25" {
             std.debug.print("link case \"{s}\": no concept this engine has a transport for\n", .{c.name});
             return error.TestUnexpectedResult;
         };
-        try expectCase(a, tmp.dir, c, i);
+        try expectCase(a, tmp.dir, c, i, through);
         per_concept.getPtr(known).* += 1;
     }
     try testing.expectEqual(25, cases.len);

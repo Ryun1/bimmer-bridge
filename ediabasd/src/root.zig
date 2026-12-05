@@ -46,9 +46,11 @@ pub const interp = struct {
 };
 
 /// The link: what an SGBD's interface opcodes say to the cable, ported from EdiabasLib's
-/// EdInterfaceObd. Reached only from tests (and, later, the dev runner); with the recording
-/// opener under testing/, the only code that names libkline's session.
+/// EdInterfaceObd, and the live interface that puts it behind the interpreter's interface table.
+/// Reached only from tests (and, later, the dev runner); with the recording opener under
+/// testing/, the only code that names libkline's session.
 pub const link = struct {
+    pub const live = @import("link/live.zig");
     pub const obd = @import("link/obd.zig");
     pub const params = @import("link/params.zig");
 };
@@ -654,7 +656,9 @@ test "src/link/ and src/testing/replay.zig name only the stated part of libkline
         }
     }
     try std.testing.expectEqual(0, found);
-    try std.testing.expectEqual(3, checked); // link/obd.zig, link/params.zig, testing/replay.zig
+    // link/live.zig, link/obd.zig, link/params.zig, testing/replay.zig (task 8 added live.zig: 3
+    // became 4).
+    try std.testing.expectEqual(4, checked);
 }
 
 test "every open of libkline's session is a device open or the replay open, each a needle" {

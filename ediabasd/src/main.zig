@@ -460,16 +460,25 @@ test "the installed executable holds nothing of the link, the recording opener, 
     try testing.expect(std.mem.indexOf(u8, bin, "front." ++ "Front.dispatch") != null);
     const needles = [_][]const u8{
         // libkline's session (opens, sends, receives), its port and its recordings.
-        "session." ++ "Session.", "port." ++ "Port.",      "recording" ++ ".",
-        // The link.
-        "ob" ++ "d.",             "O" ++ "bd",             "params" ++ ".",
+        "session." ++ "Session.",
+        "port." ++ "Port.",
+        "recording" ++ ".",
+        // The link, the live interface among it.
+        "ob" ++ "d.",
+        "O" ++ "bd",
+        "params" ++ ".",
+        "live" ++ ".Live",
         // The recording opener (any spelling of its name).
         "e" ++ "play",
-            // The interpreter.
-                   "machine." ++ "Machine", "iface" ++ ".",
-        "host." ++ "JobHost",     "clock" ++ ".",          "errors" ++ ".",
+        // The interpreter.
+        "machine." ++ "Machine",
+        "iface" ++ ".",
+        "host." ++ "JobHost",
+        "clock" ++ ".",
+        "errors" ++ ".",
         // The dev tools and the link's golden-file reader.
-        "listing" ++ ".",         "link" ++ "_cases.",
+        "listing" ++ ".",
+        "link" ++ "_cases.",
     };
     var found: usize = 0;
     for (needles) |n| if (std.mem.indexOf(u8, bin, n)) |at| {
