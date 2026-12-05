@@ -28,7 +28,7 @@ const max_file_bytes = ediabasd.sgbd.max_file_bytes;
 const usage_text =
     \\usage: ediabasd-run listing FILE
     \\       ediabasd-run listing-hashes DIR --out FILE
-    \\       ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
+    \\       ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture] [--trace DIR]
     \\
     \\listing: upstream BESTDIS's listing of one SGBD to stdout, its bytes as BESTDIS writes them (Windows-1252).
     \\listing-hashes: one line per .prg/.grp of DIR (extension in any case), written to FILE,
@@ -38,9 +38,13 @@ const usage_text =
     \\  FILE must not be inside DIR.
     \\follow: runs each job of a steps file (dev/coverage/TraceSteps.cs, as dev/golden/trace-offline.txt.gz)
     \\  on the Zig interpreter's job host over the SGBDs of --ecu DIR (its EcuPath, and the folder fopen
-    \\  reads), on the offline interface, every trace line held to the file's with the folder as <ECU>.
-    \\  Prints a line per run ("NAME: N steps", or "NAME: the trace ends inside a job, after N steps"),
-    \\  then the totals; at a mismatch, both lines, and exit 1.
+    \\  reads), every trace line held to the file's with the folder as <ECU>, and fix_files'
+    \\  FILE_OUTSIDE to what this engine does (decision C, README D22). Prints a line per run
+    \\  ("NAME: N steps", or "NAME: the trace ends inside a job, after N steps"), then the totals; at
+    \\  a mismatch, both lines, and exit 1.
+    \\  --jobs FILE: the job list the steps file was traced from (dev/coverage/*.json), for the
+    \\  results requests a steps file does not carry; without it no job has one.
+    \\  --interface: the interface each run gets, fresh, as the trace's (default offline).
     \\  --trace DIR: each run's lines as the Zig engine wrote them, to DIR/<run>.trc, for
     \\  `node dev/trace-diff.ts` against the .NET engine's (dev/coverage run --trace).
     \\
@@ -87,16 +91,22 @@ pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Wr
         var steps: ?[]const u8 = null;
         var ecu: ?[]const u8 = null;
         var trace: ?[]const u8 = null;
+        var jobs: ?[]const u8 = null;
+        var interface: ?[]const u8 = null;
         var i: usize = 1;
         while (i < args.len) : (i += 1) {
             const slot: ?*?[]const u8 = if (std.mem.eql(u8, args[i], "--ecu"))
                 &ecu
             else if (std.mem.eql(u8, args[i], "--trace"))
                 &trace
+            else if (std.mem.eql(u8, args[i], "--jobs"))
+                &jobs
+            else if (std.mem.eql(u8, args[i], "--interface"))
+                &interface
             else
                 null;
             if (slot) |s| {
-                if (i + 1 >= args.len or s.* != null) return usage(err, "{s} needs one DIR", .{args[i]});
+                if (i + 1 >= args.len or s.* != null) return usage(err, "{s} needs one value", .{args[i]});
                 i += 1;
                 s.* = args[i];
             } else if (steps == null) {
@@ -104,7 +114,11 @@ pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Wr
             } else return usage(err, "follow takes one STEPS.gz", .{});
         }
         if (steps == null or ecu == null) return usage(err, "follow needs STEPS.gz and --ecu DIR", .{});
-        return followCommand(io, gpa, steps.?, ecu.?, trace, trace_follow.max_steps_text, out, err);
+        const kind: trace_follow.Interface = if (interface) |name|
+            std.meta.stringToEnum(trace_follow.Interface, name) orelse return usage(err, "--interface is offline or capture, not {s}", .{name})
+        else
+            .offline;
+        return followCommand(io, gpa, .{ .steps = steps.?, .ecu = ecu.?, .trace = trace, .jobs = jobs, .interface = kind }, trace_follow.max_steps_text, out, err);
     }
     return usage(err, "unknown command {s}", .{command});
 }
@@ -258,9 +272,21 @@ fn hashOne(io: std.Io, arena: Allocator, dir: std.Io.Dir, name: []const u8, diag
 /// The largest steps file read (gzipped).
 const max_steps_bytes = 256 << 20;
 
+/// follow's arguments: the paths as given, and the interface.
+const FollowArgs = struct {
+    steps: []const u8,
+    ecu: []const u8,
+    trace: ?[]const u8 = null,
+    jobs: ?[]const u8 = null,
+    interface: trace_follow.Interface = .offline,
+};
+
 /// `max_text`: the most bytes the steps file may gunzip to (trace_follow.max_steps_text; a test
 /// passes a small one).
-fn followCommand(io: std.Io, gpa: Allocator, steps_path: []const u8, ecu_path: []const u8, trace_path: ?[]const u8, max_text: usize, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+    const steps_path = args.steps;
+    const ecu_path = args.ecu;
+    const trace_path = args.trace;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -307,10 +333,29 @@ fn followCommand(io: std.Io, gpa: Allocator, steps_path: []const u8, ecu_path: [
         try err.flush();
         return exit_error;
     };
-    const setup: trace_follow.Setup = .{ .ecu_path = real, .files_dir = ecu, .io = io };
+    var requests: []const trace_follow.RunRequests = &.{};
+    if (args.jobs) |p| {
+        const json = cwd.readFileAlloc(io, p, arena, .limited(max_file_bytes)) catch |e| {
+            try err.print("ediabasd-run: cannot read {s}: {s}\n", .{ p, @errorName(e) });
+            try err.flush();
+            return exit_error;
+        };
+        const list = ediabasd.testing.coverage_model.readJobList(arena, json) catch |e| {
+            try err.print("ediabasd-run: {s}: not a job list: {s}\n", .{ p, @errorName(e) });
+            try err.flush();
+            return exit_error;
+        };
+        requests = trace_follow.requestsOf(arena, list) catch |e| {
+            try err.print("ediabasd-run: {s}: {s}\n", .{ p, @errorName(e) });
+            try err.flush();
+            return exit_error;
+        };
+    }
+    const setup: trace_follow.Setup = .{ .ecu_path = real, .interface = args.interface, .files_dir = ecu, .io = io, .requests = requests };
     const f = trace_follow.followTextTo(arena, .dir(&loader), text, setup, sink) catch |e| {
         const what = switch (e) {
             error.InvalidSteps => "not a steps file",
+            error.InvalidRequests => "the job list's results requests do not fit the steps file (--jobs)",
             error.BadRunName => "a run name that is not a file name",
             else => @errorName(e),
         };
@@ -547,6 +592,36 @@ test "ediabasd-run follow on corpus a's steps and upstream's folder: a line per 
     try testing.expect(std.mem.indexOf(u8, r.stdout, "\nresults30: 0 steps\n") != null);
 }
 
+test "ediabasd-run follow on every committed golden trace, with its job list, interface and folder: exit 0, each pin" {
+    // What dev/README.md's recipes run. The fixtures' folder is `zig build fixtures`' output
+    // (here the build's own copy of it), the others upstream's test SGBDs. Every run is followed
+    // to its end but results11 (TEST_CFG_FLAGS closed its .NET trace); the fixtures' FILE_OUTSIDE
+    // is held to this engine's lines (decision C), so their steps are 3 short of the file's.
+    const c = try Cli.init();
+    defer c.deinit();
+    const o = @import("cli_options");
+    var upstream = try ediabasd.testing.ecu.openTestEcu(testing.io);
+    defer upstream.close(testing.io);
+    const upstream_path = try upstream.realPathFileAlloc(testing.io, ".", c.arena.allocator());
+    // A build output's path is relative to the build's folder, the test's own; the runner runs
+    // in a temp folder.
+    const fixtures_ecu = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.fixtures_ecu, c.arena.allocator());
+    const Case = struct { steps: []const u8, ecu: []const u8, jobs: []const u8, interface: []const u8, totals: []const u8 };
+    for ([_]Case{
+        .{ .steps = o.trace_offline_gz, .ecu = upstream_path, .jobs = o.coverage_jobs, .interface = "offline", .totals = "\n125 of 125 runs followed to their end, 58920 steps compared\n" },
+        .{ .steps = o.trace_tail_offline_gz, .ecu = upstream_path, .jobs = o.tail_jobs, .interface = "offline", .totals = "\n2 of 2 runs followed to their end, 10991 steps compared\n" },
+        .{ .steps = o.trace_tail_capture_gz, .ecu = upstream_path, .jobs = o.tail_jobs, .interface = "capture", .totals = "\n2 of 2 runs followed to their end, 20390 steps compared\n" },
+        .{ .steps = o.trace_fixtures_gz, .ecu = fixtures_ecu, .jobs = o.fixture_jobs, .interface = "offline", .totals = "\n4 of 4 runs followed to their end, 1827 steps compared\n" },
+        .{ .steps = o.trace_fixtures_capture_gz, .ecu = fixtures_ecu, .jobs = o.fixture_jobs, .interface = "capture", .totals = "\n4 of 4 runs followed to their end, 1840 steps compared\n" },
+    }) |k| {
+        const r = try c.run(&.{ "follow", k.steps, "--ecu", k.ecu, "--jobs", k.jobs, "--interface", k.interface });
+        if (r.code != 0) std.debug.print("{s}:\n{s}{s}\n", .{ k.steps, r.stdout, r.stderr });
+        try testing.expectEqualStrings("", r.stderr);
+        try testing.expectEqual(@as(u8, 0), r.code);
+        try testing.expect(std.mem.endsWith(u8, r.stdout, k.totals));
+    }
+}
+
 test "ediabasd-run follow --trace writes a file per run, holding the lines the Zig engine wrote" {
     const c = try Cli.init();
     defer c.deinit();
@@ -627,11 +702,13 @@ test "ediabasd-run follow without --ecu, or with a missing value, is exit 2 with
         &.{ "follow", "steps.gz", "--ecu", "ecu", "--trace" },
         &.{ "follow", "steps.gz", "other.gz", "--ecu", "ecu" },
         &.{ "follow", "steps.gz", "--ecu", "a", "--ecu", "b" },
+        &.{ "follow", "steps.gz", "--ecu", "a", "--jobs" },
+        &.{ "follow", "steps.gz", "--ecu", "a", "--interface", "cable" },
     }) |args| {
         const r = try c.run(args);
         try testing.expectEqual(@as(u8, 2), r.code);
         try testing.expectEqualStrings("", r.stdout);
-        try testing.expect(std.mem.indexOf(u8, r.stderr, "ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]") != null);
+        try testing.expect(std.mem.indexOf(u8, r.stderr, "ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture] [--trace DIR]") != null);
     }
 }
 
@@ -698,7 +775,7 @@ test "ediabasd-run follow refuses a steps file that expands past its cap, exit 1
     const ecu_path = try std.fs.path.join(a, &.{ c.root, "ecu" });
     var out: std.Io.Writer.Allocating = .init(a);
     var err: std.Io.Writer.Allocating = .init(a);
-    const code = try followCommand(testing.io, testing.allocator, steps_path, ecu_path, null, 599, &out.writer, &err.writer);
+    const code = try followCommand(testing.io, testing.allocator, .{ .steps = steps_path, .ecu = ecu_path }, 599, &out.writer, &err.writer);
     try testing.expectEqual(@as(u8, 1), code);
     try testing.expectEqualStrings("", out.written());
     try testing.expectEqualStrings(try std.fmt.allocPrint(a, "ediabasd-run: {s}: the steps file expands to more than 599 bytes\n", .{steps_path}), err.written());

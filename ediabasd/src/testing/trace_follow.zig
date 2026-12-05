@@ -121,13 +121,42 @@ pub const Setup = struct {
     files_dir: ?std.Io.Dir = null,
     io: ?std.Io = null,
     /// The results requests of the runs' own jobs. An own job line takes the next of its run's
-    /// requests with the same job name (any case); a job of the list that ran no instruction has
-    /// no line and is passed over. A run that has none sets no request. The request is set at the
+    /// requests with the same job name (any case), or none ("") when none is left; a job of the
+    /// list that ran no instruction has no line, and its entry is passed over when the next
+    /// line has another name. An entry that asks for something and is left at the end of a run
+    /// followed to its end is error.InvalidRequests: a same-name line took it. The request is set at the
     /// own job's line: the INITIALISIERUNG or ENDE the .NET engine ran inside that job already
     /// had it (ResultsRequests is set before ExecuteJob), which no corpus job's init or exit
     /// reads (only etag does).
     requests: []const RunRequests = &.{},
+    /// Hold FILE_OUTSIDE to the .NET engine's lines as the steps file has them, not to this
+    /// engine's (withFileOutside). Only to show the difference is that one.
+    net_file_outside: bool = false,
 };
+
+/// Decision C's one difference (ruling F7, README D22), applied to every steps file followed:
+/// fix_files' FILE_OUTSIDE opens /etc/hosts, outside the Ecu folder. The .NET engine opens it
+/// (handle 0); this engine refuses it (BIP-0006, unmasked: the job ends at the fopen with that
+/// error, I0 left at FILE_MISSING's $FFFF). So the steps file's FILE_OUTSIDE is replaced by what
+/// this engine does, and FILE_PRESENT's first fopen line, the one line after it that shows I0
+/// before it is written again, carries $FFFF. A steps file without FILE_OUTSIDE is returned
+/// as it is; one whose FILE_OUTSIDE is not the shape the .NET engine wrote is InvalidSteps.
+/// Each replacement must match exactly once; nothing else of the file is touched.
+pub fn withFileOutside(a: Allocator, text: []const u8) ![]const u8 {
+    const head = "job fix_files.prg FILE_OUTSIDE own -\n";
+    const start = std.mem.indexOf(u8, text, head) orelse return text;
+    if (std.mem.indexOfPos(u8, text, start + 1, head) != null) return error.InvalidSteps;
+    const fopen_line = ">000001AD: fopen I0: $FFFF, #\"/etc/hosts\"\n";
+    if (!std.mem.startsWith(u8, text[start + head.len ..], fopen_line)) return error.InvalidSteps;
+    const stop = (std.mem.indexOfPos(u8, text, start, "\nend ok\n") orelse return error.InvalidSteps) + "\nend ok\n".len;
+    // The .NET engine's FILE_OUTSIDE: fopen, ergi, fclose, eoj, each with its "<" line.
+    if (std.mem.count(u8, text[start..stop], "\n>") != 4) return error.InvalidSteps;
+    const zig_outside = head ++ fopen_line ++ "SetError: EDIABAS_BIP_0006\nend error EDIABAS_BIP_0006\n";
+    const replaced = try std.mem.concat(a, u8, &.{ text[0..start], zig_outside, text[stop..] });
+    const present = ">000001F5: fopen I0: $0, S1: \"<ECU>/fixture.txt\"\n";
+    if (std.mem.count(u8, replaced, present) != 1) return error.InvalidSteps;
+    return std.mem.replaceOwned(u8, a, replaced, present, ">000001F5: fopen I0: $FFFF, S1: \"<ECU>/fixture.txt\"\n");
+}
 
 /// Setup.requests from a job list (dev/coverage/*.json): each run's own jobs, with the results
 /// part of their job strings ("" for none). Nothing else of the list is used here.
@@ -266,7 +295,8 @@ const RunEngine = struct {
 };
 
 /// followText, each run's lines also written to `sink`.
-pub fn followTextTo(arena: Allocator, loader: container.Loader, text: []const u8, setup: Setup, sink: ?TraceSink) !Followed {
+pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u8, setup: Setup, sink: ?TraceSink) !Followed {
+    const text = if (setup.net_file_outside) steps else try withFileOutside(arena, steps);
     var lines: Lines = .{ .text = text };
     var f: Followed = .{};
     var stops: std.ArrayList([]const u8) = .empty;
@@ -320,12 +350,12 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, text: []const u8
                 },
                 else => |other| return other,
             };
-            if (j.kind == .own) {
-                if (engine.requestFor(j.name)) |request| host.store.setRequests(request) catch |e| switch (e) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    error.DuplicateName => return error.InvalidRequests,
-                };
-            }
+            // Program.cs sets ResultsRequests before every job, "" for none: a job line with no
+            // entry left runs with no request, never with the last job's.
+            if (j.kind == .own) host.store.setRequests(engine.requestFor(j.name) orelse "") catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.DuplicateName => return error.InvalidRequests,
+            };
 
             // The job's arguments reach the machine as GetActiveArgBinary's bytes.
             const ended = host.runJob(&engine.m, job, .{ .kind = j.kind, .args = j.args, .trace = &cmp.writer }) catch |e| switch (e) {
@@ -367,6 +397,14 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, text: []const u8
                 return finishAt(arena, &f, &stops, &per_run, sink);
             }
             _ = lines.next();
+        }
+        // A run followed to its end has taken every request that asks for something: one left
+        // means an earlier job line took an entry of the same name meant for a later one (a
+        // listed job that ran no instruction has no line), so the requests were guessed wrong.
+        if (stopped == null) {
+            for (engine.requests) |r| {
+                if (r.results.len != 0) return error.InvalidRequests;
+            }
         }
         if (stopped) |s| try stops.append(arena, try std.fmt.allocPrint(arena, "{s}: {s}", .{ run_name, s }));
         if (complete) f.runs_complete += 1;
@@ -1033,6 +1071,74 @@ test "follow: an own job's results request is the next of its run's requests wit
     try testing.expectEqual(5, f.steps);
     // Without the requests the second J does not jump.
     try testing.expect((try followText(a, files.loader(), steps, test_setup)).mismatch != null);
+}
+
+/// r.prg's J: etag over W, a nop, eoj; and its two traces, with W requested (no jump) and not.
+const EtagJob = struct {
+    const with_w =
+        \\job r.prg J own -
+        \\>000000A0: etag #$AC.L, #"W"
+        \\<000000AA: etag #$AC.L, #"W"
+        \\>000000AA: nop
+        \\<000000AC: nop
+        \\>000000AC: eoj
+        \\<000000AE: eoj
+        \\end ok
+        \\
+    ;
+    const without_w =
+        \\job r.prg J own -
+        \\>000000A0: etag #$AC.L, #"W"
+        \\<000000AC: etag #$AC.L, #"W"
+        \\>000000AC: eoj
+        \\<000000AE: eoj
+        \\end ok
+        \\
+    ;
+
+    fn files(a: Allocator) FilesLoader {
+        var j: best_asm.Asm = .init(a);
+        _ = j.op("etag", .{ .imm32 = 2 }, .{ .imm_str = "W\x00" })
+            .op("nop", .none, .none)
+            .op("eoj", .none, .none);
+        var b: SgbdBuilder = .init(a);
+        const list = a.alloc(FilesLoader.File, 1) catch @panic("OOM");
+        list[0] = .{ .name = "r.prg", .data = b.job("J", "", j.bytes()).build() };
+        return .{ .files = list };
+    }
+
+    fn requests(a: Allocator, jobs: []const []const u8) ![]const RunRequests {
+        const list = [_]coverage_model.CoverageRun{.{ .run = "r10", .sgbd = "r", .jobs = jobs, .formats = &.{}, .config = &.{}, .note = null, .@"volatile" = &.{}, .trace = true }};
+        return requestsOf(a, &list);
+    }
+};
+
+test "follow: an own job line with no request left in its run's list runs with none, as Program.cs sets \"\"" {
+    // The list's one J lacks W, so the first J line jumps; the second has no entry left and
+    // must not keep the first one's request.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var files = EtagJob.files(a);
+    const steps = "run r10\n" ++ EtagJob.without_w ++ EtagJob.with_w;
+    const f = try followText(a, files.loader(), steps, .{ .ecu_path = "/ecu", .requests = try EtagJob.requests(a, &.{"J##OTHER"}) });
+    try testing.expectEqual(null, f.mismatch);
+    try testing.expectEqual(1, f.runs_complete);
+}
+
+test "follow: a results request no job line took, at a run's end, is an error, never passed over" {
+    // A listed job that ran no instruction has no line, so the next same-name line would take
+    // its entry: with "J##W" then "J##OTHER" and one J line, that line takes J##W and J##OTHER is
+    // left. Matching by name cannot tell which J ran; a request left over says it guessed wrong.
+    // A request of "" left over (a job that ran nothing and asked for nothing) is no error.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var files = EtagJob.files(a);
+    const steps = "run r10\n" ++ EtagJob.with_w;
+    try testing.expectError(error.InvalidRequests, followText(a, files.loader(), steps, .{ .ecu_path = "/ecu", .requests = try EtagJob.requests(a, &.{ "J##W", "J##OTHER" }) }));
+    const f = try followText(a, files.loader(), steps, .{ .ecu_path = "/ecu", .requests = try EtagJob.requests(a, &.{ "J##W", "J" }) });
+    try testing.expectEqual(null, f.mismatch);
 }
 
 test "init and exit jobs read the standard arguments the follower gives them" {

@@ -1228,32 +1228,10 @@ test "the fixtures between them name every host opcode corpus a's trace lacks" {
     try testing.expect(!missing);
 }
 
-/// Decision C's one difference (ruling F7, README D22): FILE_OUTSIDE opens /etc/hosts, outside
-/// the Ecu folder. The .NET engine opens it (handle 0); this engine refuses it (BIP-0006,
-/// unmasked: the job ends at the fopen with that error, I0 left at FILE_MISSING's $FFFF). So the
-/// steps file's FILE_OUTSIDE is replaced by what this engine does, and FILE_PRESENT's first
-/// fopen line, the one line after it that shows I0 before it is written again, carries $FFFF.
-/// Each replacement must match exactly once; nothing else of the file is touched.
-fn withFileOutside(a: std.mem.Allocator, text: []const u8) ![]const u8 {
-    const head = "job fix_files.prg FILE_OUTSIDE own -\n";
-    const start = std.mem.indexOf(u8, text, head) orelse return error.TestUnexpectedResult;
-    if (std.mem.indexOfPos(u8, text, start + 1, head) != null) return error.TestUnexpectedResult;
-    const fopen_line = ">000001AD: fopen I0: $FFFF, #\"/etc/hosts\"\n";
-    if (!std.mem.startsWith(u8, text[start + head.len ..], fopen_line)) return error.TestUnexpectedResult;
-    const stop = (std.mem.indexOfPos(u8, text, start, "\nend ok\n") orelse return error.TestUnexpectedResult) + "\nend ok\n".len;
-    // The .NET engine's FILE_OUTSIDE: fopen, ergi, fclose, eoj, each with its "<" line.
-    if (std.mem.count(u8, text[start..stop], "\n>") != 4) return error.TestUnexpectedResult;
-    const zig_outside = head ++ fopen_line ++ "SetError: EDIABAS_BIP_0006\nend error EDIABAS_BIP_0006\n";
-    const replaced = try std.mem.concat(a, u8, &.{ text[0..start], zig_outside, text[stop..] });
-    const present = ">000001F5: fopen I0: $0, S1: \"<ECU>/fixture.txt\"\n";
-    if (std.mem.count(u8, replaced, present) != 1) return error.TestUnexpectedResult;
-    return std.mem.replaceOwned(u8, a, replaced, present, ">000001F5: fopen I0: $FFFF, S1: \"<ECU>/fixture.txt\"\n");
-}
-
 /// The fixtures followed on `interface` (trace-fixtures.txt.gz on offline,
 /// trace-fixtures-capture.txt.gz on capture): fix_core, fix_files, fix_host and fix_iface over
 /// their bytes, fixture.txt in a temp Ecu folder whose real path is the EcuPath, the results
-/// requests of fixture-jobs.json, and FILE_OUTSIDE as withFileOutside says.
+/// requests of fixture-jobs.json, and FILE_OUTSIDE as trace_follow.withFileOutside says.
 fn followFixtures(a: std.mem.Allocator, interface: ediabasd.testing.trace_follow.Interface) !ediabasd.testing.trace_follow.Followed {
     const f = try followFixturesAs(a, interface, true);
     if (f.mismatch) |mm| {
@@ -1282,17 +1260,16 @@ fn followFixturesAs(a: std.mem.Allocator, interface: ediabasd.testing.trace_foll
         .offline => @embedFile("trace_fixtures_gz"),
         .capture => @embedFile("trace_fixtures_capture_gz"),
     };
-    const steps = try trace_follow.gunzip(a, gz);
-    const text = if (file_outside) try withFileOutside(a, steps) else steps;
     const requests = try trace_follow.requestsOf(a, try ediabasd.testing.coverage_model.readJobList(a, @embedFile("fixture_jobs")));
-    return trace_follow.followText(a, files.loader(), text, .{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io, .requests = requests });
+    return trace_follow.follow(a, files.loader(), gz, .{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io, .requests = requests, .net_file_outside = !file_outside });
 }
 
 test "the fixtures on offline and on capture: every run to its end, the steps task 2 pinned, no mismatch" {
     // trace-fixtures.txt.gz: fix_core 1,289 `>` lines, fix_files 46, fix_host 245, fix_iface 250,
     // 1,830 in all; trace-fixtures-capture.txt.gz the same but fix_iface 263, 1,843 (task 2's
     // counts, dev/golden/README.md). Every one is compared but FILE_OUTSIDE's last three
-    // (decision C: this engine's FILE_OUTSIDE ends at its fopen; see withFileOutside).
+    // (decision C: this engine's FILE_OUTSIDE ends at its fopen; see
+    // trace_follow.withFileOutside, which every follow applies).
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

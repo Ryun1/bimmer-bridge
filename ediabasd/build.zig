@@ -111,6 +111,16 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("exe_path", runner.getEmittedBin());
     // The .NET engine's steps file of corpus a, which the CLI tests of `follow` hand the runner.
     runner_options.addOptionPath("trace_offline_gz", b.path("../dev/golden/trace-offline.txt.gz"));
+    // Every other committed trace, its job list and, for the fixtures, `zig build fixtures`'
+    // folder (written here without waiting for the tests): `follow` must pass on each of them.
+    runner_options.addOptionPath("trace_tail_offline_gz", b.path("../dev/golden/trace-tail-offline.txt.gz"));
+    runner_options.addOptionPath("trace_tail_capture_gz", b.path("../dev/golden/trace-tail-capture.txt.gz"));
+    runner_options.addOptionPath("trace_fixtures_gz", b.path("../dev/golden/trace-fixtures.txt.gz"));
+    runner_options.addOptionPath("trace_fixtures_capture_gz", b.path("../dev/golden/trace-fixtures-capture.txt.gz"));
+    runner_options.addOptionPath("coverage_jobs", b.path("../dev/coverage/jobs.json"));
+    runner_options.addOptionPath("tail_jobs", b.path("../dev/coverage/tail-jobs.json"));
+    runner_options.addOptionPath("fixture_jobs", b.path("../dev/coverage/fixture-jobs.json"));
+    runner_options.addOptionPath("fixtures_ecu", fixtures_dir);
     const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/dev/run_main.zig"),
         .target = target,

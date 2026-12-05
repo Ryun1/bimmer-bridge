@@ -237,7 +237,7 @@ The Zig interpreter's developer runner (H1). It is never installed by `zig build
 (cd ediabasd && zig build runner)       # runs every test first, then zig-out/dev/ediabasd-run
 ediabasd/zig-out/dev/ediabasd-run listing FILE
 ediabasd/zig-out/dev/ediabasd-run listing-hashes DIR --out FILE
-ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
+ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture] [--trace DIR]
 ```
 
 - `listing` and `listing-hashes`: BESTDIS's listing in Zig (`ediabasd/src/dev/listing.zig`), with
@@ -252,19 +252,24 @@ ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
   cmp ~/ediabas-ecu-listings-net.txt ~/ediabas-ecu-listings-zig.txt
   ```
 
-- `follow`: runs each job of a steps file (`dev/golden/trace-offline.txt.gz` or
-  `trace-fixtures.txt.gz`) on the Zig interpreter's job host (`ediabasd/src/interp/host.zig`, all
-  71 host opcodes) over the SGBDs of `--ecu DIR`, in the file's order, on the offline interface,
-  and holds every line the run loop writes (`>`, `<` and `SetError:`) and each job's end to the
-  file's. Each run gets what `coverage run --trace` gives the .NET engine: EcuPath the folder's
+- `follow`: runs each job of a steps file (any `dev/golden/trace-*.txt.gz`) on the Zig
+  interpreter's job host (`ediabasd/src/interp/host.zig`, all 71 host opcodes) over the SGBDs of
+  `--ecu DIR`, in the file's order, on a fresh `--interface` per run (`offline`, the default, or
+  `capture`, as the trace was made), and holds every line the run loop writes (`>`, `<` and
+  `SetError:`) and each job's end to the file's. Each run gets what `coverage run --trace` gives the .NET engine: EcuPath the folder's
   real path (also where `fopen` reads), `IfhTrace` 3, a fresh interface; the folder in a line is
   written `<ECU>` before it is compared, as `TraceSteps.cs` writes it. It prints a line per run,
   `results12: 23 steps` or `results11: the trace ends inside a job, after N steps` (its
   `TEST_CFG_FLAGS` closes the .NET trace), then `125 of 125 runs followed to their end, 58920
   steps compared`. Steps are compared `>` lines. A steps file does not carry an own job's results
-  request, so `follow` sets none: `trace-fixtures.txt.gz`'s second `HOST_ETAG` (its request leaves
-  out `UNWANTED`) differs, and so does `FILE_OUTSIDE`, which this engine refuses (decision C,
-  README D22); the Zig test (`fixtures.zig`) gives the requests and handles `FILE_OUTSIDE` by name. At the first line that differs it prints both lines,
+  request: `--jobs FILE`, the job list the trace was made from (`dev/coverage/jobs.json`,
+  `tail-jobs.json`, `fixture-jobs.json`), gives each own job line its list entry's, the next of
+  its run with its name, "" when none is left; a request no line took at a run's end is an
+  error. Without `--jobs` no job has a request (the fixtures' second `HOST_ETAG` then differs).
+  `FILE_OUTSIDE`, which the .NET engine opened and this engine refuses (decision C, README D22),
+  is held to this engine's lines by `trace_follow.withFileOutside`, the one named exception, in
+  `follow` and in the Zig tests alike. With the right flags, `follow` exits 0 on each committed
+  trace (a CLI test in `run_main.zig` runs all five). At the first line that differs it prints both lines,
   `expected:` from the file and `got:` from the engine, and exits 1. Exit 0 no mismatch, 1 a
   mismatch or an error (a steps file or folder it cannot read, or a steps file whose text is
   larger than 256 MiB once gunzipped), 2 usage.
@@ -284,8 +289,19 @@ ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
   ```
 
   `trace-diff` counts `>` and `<` lines, `follow` only `>` lines, so `results12`'s 23 steps are
-  46 there. The fixtures: `(cd ediabasd && zig build fixtures)`, then `follow
-  dev/golden/trace-fixtures.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu`.
+  46 there. Each committed trace, with what it was made from:
+
+  ```sh
+  R=ediabasd/zig-out/dev/ediabasd-run; U=third_party/ediabaslib/EdiabasLib/Test/Ecu
+  $R follow dev/golden/trace-offline.txt.gz --ecu $U --jobs dev/coverage/jobs.json            # 125 of 125, 58920
+  $R follow dev/golden/trace-tail-offline.txt.gz --ecu $U --jobs dev/coverage/tail-jobs.json  # 2 of 2, 10991
+  $R follow dev/golden/trace-tail-capture.txt.gz --ecu $U --jobs dev/coverage/tail-jobs.json --interface capture  # 2 of 2, 20390
+  (cd ediabasd && zig build fixtures)
+  $R follow dev/golden/trace-fixtures.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs dev/coverage/fixture-jobs.json  # 4 of 4, 1827
+  $R follow dev/golden/trace-fixtures-capture.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs dev/coverage/fixture-jobs.json --interface capture  # 4 of 4, 1840
+  ```
+
+  The fixtures' counts are the file's but FILE_OUTSIDE's last three steps.
 
 `run --jobs … --out` (`coverage run`'s flags) needs results and job orchestration, and arrives
 with plan 3.
