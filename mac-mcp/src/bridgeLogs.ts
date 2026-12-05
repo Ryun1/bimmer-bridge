@@ -7,11 +7,19 @@
  * - a folder counts only when it is reported as an absolute path with no `.` or `..` segment and
  *   is itself a folder, not a link. It is never placed against this server's working folder and
  *   `~` is never expanded: anything else is an absent folder that grants nothing.
- * - a file counts only when its name is one its folder gives (ROOT_FILES), it lies directly in
- *   that folder (decided on real paths, so `/x//trace/` and `/private/var` for `/var` work, and a
- *   subfolder or a link to or out of the folder does not), it is a regular file with one link,
- *   and opening it does not follow a link.
+ * - a request names a folder and a file name; the file name must be one its folder gives
+ *   (ROOT_FILES). The folder must be the root's spelling (doubled and trailing slashes aside), or
+ *   a folder that is not itself a link and has the root's real path: so `/x//trace/` and
+ *   `/private/var` for `/var` work, and a subfolder, a link out of the folder, or a link that is
+ *   the folder (`state2 -> state`, `state/self -> .`) does not. A link further up the requested
+ *   path (to a parent of the root) can still name the root; that is harmless, because what is
+ *   opened is always `<root's real path>/<name>`, never the requested spelling.
+ * - the file must be a regular file (not a link, folder or FIFO) with one hard link. It is opened
+ *   with O_NOFOLLOW (a link swapped in is not followed) and O_NONBLOCK (a FIFO swapped in cannot
+ *   hang the open); the open handle must still be a regular file with one link, and the same file
+ *   (device and inode) that was checked before opening, or nothing is read.
  * - at most BRIDGE_LOG_MAX bytes are read per call.
+ * - `glob` is matched without a regular expression (globMatches), so no argument can make it slow.
  *
  * Nothing here creates, changes or removes a file. Paths are POSIX (the server runs on macOS and
  * Linux).
@@ -52,6 +60,9 @@ export const BRIDGE_LOG_MAX = 65_536;
 /** The tail read when no range is given (bridge_logs_read and vm_logs_read). */
 export const BRIDGE_LOG_TAIL = 16_384;
 export const VIN_NOTE = "NOTE: this file holds what the car answered, byte for byte, the VIN among it. Keep it in this conversation.";
+
+/** An ISO 8601 date or time, as `since` takes it (vm_logs_list's schema uses the same). */
+export const ISO_8601 = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 
 const LIST_DEFAULT = 50;
 const LIST_MAX = 200;
@@ -164,9 +175,50 @@ function isoSeconds(ms: number): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-function globRegExp(glob: string): RegExp {
-  const body = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
-  return new RegExp(`^${body}$`, "i");
+/**
+ * Whether a file name matches a `glob`: `*` matches any run of characters, none included; `?`
+ * exactly one character; every other character only itself (`.` is a dot, `[` a bracket).
+ * Case-insensitive, both sides lowercased: as the VM agent's /logs glob is, so one glob means the
+ * same on both log tools, and the trace folder's names are themselves taken in either case (.TRC).
+ *
+ * No regular expression is built from the argument (a regex from `*?*?…x` backtracks for
+ * minutes). This is the two-index match with one fall-back point, the last `*`: each step moves
+ * the name index on, or moves the glob index on, or goes back to just after the last `*` with the
+ * name's fall-back point one further; so it takes at most (name length + 1) × (glob length + 1)
+ * steps. `count`, for tests, receives the number of steps.
+ */
+export function globMatches(glob: string, name: string, count?: { steps: number }): boolean {
+  const g = glob.toLowerCase();
+  const n = name.toLowerCase();
+  let gi = 0;
+  let ni = 0;
+  let star = -1;
+  let mark = 0;
+  let steps = 0;
+  try {
+    while (ni < n.length) {
+      steps++;
+      if (gi < g.length && (g[gi] === "?" || (g[gi] !== "*" && g[gi] === n[ni]))) {
+        gi++;
+        ni++;
+      } else if (gi < g.length && g[gi] === "*") {
+        star = gi++;
+        mark = ni;
+      } else if (star !== -1) {
+        gi = star + 1;
+        ni = ++mark;
+      } else {
+        return false;
+      }
+    }
+    while (gi < g.length && g[gi] === "*") {
+      steps++;
+      gi++;
+    }
+    return gi === g.length;
+  } finally {
+    if (count) count.steps = steps;
+  }
 }
 
 /** The engine's files directly in its three folders, newest first. */
@@ -176,10 +228,10 @@ export function listBridgeLogs(roots: LogRoots, q: { root?: number; glob?: strin
   if (q.glob !== undefined && (typeof q.glob !== "string" || q.glob.length < 1 || q.glob.length > PATTERN_MAX)) throw invalidArguments(`glob must be 1 to ${PATTERN_MAX} characters.`);
   let sinceMs: number | null = null;
   if (q.since !== undefined) {
-    sinceMs = typeof q.since === "string" && q.since.length <= 40 ? Date.parse(q.since) : Number.NaN;
+    sinceMs = typeof q.since === "string" && q.since.length <= 40 && ISO_8601.test(q.since) ? Date.parse(q.since) : Number.NaN;
     if (Number.isNaN(sinceMs)) throw invalidArguments("since must be an ISO 8601 date or time.");
   }
-  const match = q.glob === undefined ? null : globRegExp(q.glob);
+  const glob = q.glob;
   const limit = q.limit ?? LIST_DEFAULT;
 
   const placed = placeRoots(roots);
@@ -194,7 +246,7 @@ export function listBridgeLogs(roots: LogRoots, q: { root?: number; glob?: strin
       continue;
     }
     for (const name of names) {
-      if (!ROOT_FILES[root.index]!.test(name) || (match !== null && !match.test(name))) continue;
+      if (!ROOT_FILES[root.index]!.test(name) || (glob !== undefined && !globMatches(glob, name))) continue;
       const st = lstatOrNull(child(root.real, name));
       if (st === null || !st.isFile() || st.nlink !== 1) continue;
       if (sinceMs !== null && st.mtimeMs < sinceMs) continue;
@@ -265,7 +317,8 @@ export function readBridgeLog(roots: LogRoots, q: { path: string; tailBytes?: nu
       offset: start,
       length: got,
       encoding: "utf-8",
-      truncated: tail ? start > 0 : start + got < size,
+      // From the sizes at fstat: a file that shrinks while it is read does not make this true.
+      truncated: tail ? start > 0 : start + want < size,
       grep,
       text,
     };

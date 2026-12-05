@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import {
   BRIDGE_LOG_MAX,
   BRIDGE_LOG_TAIL,
+  globMatches,
   holdsCarBytes,
   listBridgeLogs,
   logRange,
@@ -137,6 +138,8 @@ describe("listBridgeLogs", () => {
     ["an empty glob", { glob: "" }, /glob/],
     ["a glob over 200 characters", { glob: "*".repeat(201) }, /glob/],
     ["a since that is not a time", { since: "yesterday" }, /since/],
+    ["a since that Date.parse takes but is not ISO 8601", { since: "Dec 1 2026" }, /since/],
+    ["a since that is only a year", { since: "2026" }, /since/],
   ])("refuses %s", (_n, q, re) => {
     refused(() => listBridgeLogs(roots, q), re);
   });
@@ -280,6 +283,57 @@ describe("readBridgeLog", () => {
     ["a grep over 200 characters", { grep: "x".repeat(201) }, /grep/],
   ])("refuses %s", (_n, q, re) => {
     refused(() => readBridgeLog(roots, { path: join(state, "audit.log"), ...q }), re);
+  });
+});
+
+describe("globMatches", () => {
+  it.each([
+    ["", "", true],
+    ["", "a.trc", false],
+    ["*", "", true],
+    ["*", "a.trc", true],
+    ["?", "", false],
+    ["?", "a", true],
+    ["?", "ab", false],
+    ["*.trc", "IFH.TRC", true],
+    ["ifh.*", "ifh.trc", true],
+    ["i?h.trc", "ifh.trc", true],
+    ["a.c", "abc", false], // a dot is a dot
+    ["a.c", "a.c", true],
+    ["[a].trc", "a.trc", false], // brackets, +, ( ) ^ $ | \\ are themselves
+    ["[a].trc", "[a].trc", true],
+    ["a+(b)|^$\\.trc", "a+(b)|^$\\.trc", true],
+    ["a+.trc", "aa.trc", false],
+    ["kline-*-42.jsonl", "kline-20261201T100000Z-42.jsonl", true],
+    ["*-43.jsonl", "kline-20261201T100000Z-42.jsonl", false],
+    ["ifh.trc.long", "ifh.trc", false], // a glob longer than the name
+    ["**a**", "xxaxx", true],
+    ["*?", "", false],
+  ])("%j against %j is %s", (glob, name, want) => {
+    expect(globMatches(glob, name)).toBe(want);
+  });
+
+  // A regex built from these backtracks for seconds to minutes. Counted in steps, not wall-clock time.
+  it.each([
+    ["*?".repeat(12) + "x", "kline-20261201T100000Z-42.jsonl"],
+    ["*?".repeat(100) + "x", "kline-20261201T100000Z-42.jsonl"],
+    ["*a".repeat(8) + "b", "a".repeat(40)],
+    ["*a".repeat(100), "a".repeat(199) + "b"],
+    ["?*".repeat(100), "x".repeat(150)],
+  ])("hostile glob %# takes at most (name + 1) x (glob + 1) steps", (glob, name) => {
+    const count = { steps: 0 };
+    globMatches(glob, name, count);
+    expect(count.steps).toBeGreaterThan(0);
+    expect(count.steps).toBeLessThanOrEqual((name.length + 1) * (glob.length + 1));
+  });
+
+  it("listBridgeLogs with a hostile glob over many long names finishes and matches nothing", () => {
+    for (let i = 0; i < 50; i++) touch(trace, `${"a".repeat(40)}${i}.trc`, i);
+    const l = listBridgeLogs(roots, { glob: "*a".repeat(100) });
+    expect(l.files).toEqual([]);
+    expect(listBridgeLogs(roots, { glob: "*a*0.TRC" }).files.map((f) => basename(f.path)).sort()).toEqual(
+      [`${"a".repeat(40)}0.trc`, `${"a".repeat(40)}10.trc`, `${"a".repeat(40)}20.trc`, `${"a".repeat(40)}30.trc`, `${"a".repeat(40)}40.trc`],
+    );
   });
 });
 
