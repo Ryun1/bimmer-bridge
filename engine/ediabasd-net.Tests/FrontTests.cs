@@ -67,6 +67,34 @@ public sealed class FrontTests : IDisposable
     }
 
     [Fact]
+    public void DescribeFile_Detail_ListsEachJobsArgumentsAndResults()
+    {
+        var r = Call("describeFile", "{\"ecu\":\"cmd_test1\",\"detail\":true}");
+        Assert.True(r.Ok);
+        var json = JsonSerializer.Serialize(r.Result, ApiJson.Options);
+        Assert.Contains("\"arguments\":[", json);
+        Assert.Contains("\"results\":[", json);
+    }
+
+    [Fact]
+    public void DescribeFile_WithoutDetail_HasNeitherKey()
+    {
+        var json = JsonSerializer.Serialize(Call("describeFile", "{\"ecu\":\"cmd_test1\"}").Result, ApiJson.Options);
+        Assert.DoesNotContain("\"arguments\"", json);
+        Assert.DoesNotContain("\"results\"", json);
+    }
+
+    [Theory]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\",\"detail\":true}", "detail applies to the job list, not one job or a table.")]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"detail\":\"yes\"}", "detail must be true or false.")]
+    public void DescribeFile_Detail_Misused_IsBadRequest(string body, string message)
+    {
+        var r = Call("describeFile", body);
+        Assert.Equal(ApiErrors.BadRequest, r.Error!.Code);
+        Assert.Equal(message, r.Error.Message);
+    }
+
+    [Fact]
     public void DescribeFile_OneJob_HasArgumentsAndResults()
     {
         var b = Body(Call("describeFile", "{\"ecu\":\"cmd_test2\",\"job\":\"INFO\"}"));
