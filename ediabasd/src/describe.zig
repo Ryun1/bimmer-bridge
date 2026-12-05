@@ -974,7 +974,8 @@ test "two files whose names differ only by letter case are sgbd_unreadable, neit
     try expectFailure("sgbd_unreadable", message, r);
     try expectString("two files in the Ecu folder have this name in different letter case", r.details, "reason");
     try expectFailure("sgbd_unreadable", message, try failed(try s.describe(f.a(), "testecu", "INFO", null, true, &audit)));
-    try expectFailure("sgbd_unreadable", message, try failed(try s.describeFile(f.a(), "TestEcu", null, null, null, false, &audit)));
+    try expectFailure("sgbd_unreadable", message, try failed(try s.describeFile(f.a(), "TestEcu", null, null, null, false, false, &audit)));
+    try expectFailure("sgbd_unreadable", message, try failed(try s.describeFile(f.a(), "TestEcu", null, null, null, false, true, &audit)));
 }
 
 test "an Ecu folder that cannot be listed: describe says ecu_not_found, describeFile sgbd_unreadable" {
