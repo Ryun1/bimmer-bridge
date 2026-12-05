@@ -236,8 +236,32 @@ describe("readBridgeLog", () => {
     writeFileSync(join(trace, "ifh.trc"), "made-up trace\n");
     const real = join(realpathSync(trace), "ifh.trc");
     expect(readBridgeLog(roots, { path: real }).text).toBe("made-up trace\n");
-    expect(readBridgeLog({ ...roots, traceDir: realpathSync(trace) }, { path: join(trace, "ifh.trc") }).text).toBe("made-up trace\n");
     expect(holdsCarBytes(roots, real)).toBe(true);
+  });
+
+  it("both spellings a root can be listed under round-trip: what the list gives, the read serves", () => {
+    writeFileSync(join(trace, "ifh.trc"), "made-up trace\n");
+    // mkdtemp under tmpdir(): on macOS reached through a link (/var -> /private/var), so the two differ there.
+    for (const r of [roots, { ...roots, traceDir: realpathSync(trace) }, { ...roots, traceDir: `${trace}//` }]) {
+      const listed = listBridgeLogs(r, { root: 1 }).files.map((f) => f.path);
+      expect(listed).toHaveLength(1);
+      expect(readBridgeLog(r, { path: listed[0]! }).text).toBe("made-up trace\n");
+      expect(readBridgeLog(r, { path: listed[0]! }).path).toBe(listed[0]);
+    }
+  });
+
+  it("an alias of a root that the list never gives is refused (/var/... for a root reported as /private/var/...)", () => {
+    writeFileSync(join(trace, "ifh.trc"), "made-up trace\n");
+    const real = realpathSync(trace);
+    const r = { ...roots, traceDir: real };
+    // A link of our own to the root's parent stands in for /var on Linux, where tmpdir() has none.
+    symlinkSync(dir, join(dir, "..", `${basename(dir)}-alias`));
+    try {
+      refused(() => readBridgeLog(r, { path: join(`${dir}-alias`, "trace", "ifh.trc") }), /is not one of the engine's log files/);
+      if (real !== trace) refused(() => readBridgeLog(r, { path: join(trace, "ifh.trc") }), /is not one of the engine's log files/);
+    } finally {
+      rmSync(`${dir}-alias`);
+    }
   });
 
   it("reads the last 16384 bytes by default and never more than 65536", () => {

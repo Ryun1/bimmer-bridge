@@ -8,12 +8,16 @@
  *   is itself a folder, not a link. It is never placed against this server's working folder and
  *   `~` is never expanded: anything else is an absent folder that grants nothing.
  * - a request names a folder and a file name; the file name must be one its folder gives
- *   (ROOT_FILES). The folder must be the root's spelling (doubled and trailing slashes aside), or
- *   a folder that is not itself a link and has the root's real path: so `/x//trace/` and
- *   `/private/var` for `/var` work, and a subfolder, a link out of the folder, or a link that is
- *   the folder (`state2 -> state`, `state/self -> .`) does not. A link further up the requested
- *   path (to a parent of the root) can still name the root; that is harmless, because what is
- *   opened is always `<root's real path>/<name>`, never the requested spelling.
+ *   (ROOT_FILES). The folder is compared as text only, with doubled and trailing slashes dropped,
+ *   against each root's reported spelling (cleaned the same way) and against the root's real
+ *   path; nothing on disk is consulted for text the caller names. So `/x//trace/ifh.trc` is served
+ *   for a root `/x/trace`, and for a root reported as `/var/x` both `/var/x/...` (as listed) and
+ *   `/private/var/x/...` (its real path) are served; any other spelling is refused, even one
+ *   that leads to the same folder: a subfolder, a link to or in the folder, a link further up,
+ *   or an alias the list never gives (`/var/x/...` for a root reported as `/private/var/x`).
+ *   The list gives every file under its root's reported spelling, so what it lists can be read.
+ *   On disk only the roots (as the engine reported them) and the file `<root's real path>/<name>`
+ *   are looked at; the requested spelling is never opened.
  * - the file must be a regular file (not a link, folder or FIFO) with one hard link. It is opened
  *   with O_NOFOLLOW (a link swapped in is not followed) and O_NONBLOCK (a FIFO swapped in cannot
  *   hang the open); the open handle must still be a regular file with one link, and the same file
@@ -142,10 +146,9 @@ function placeRoots(roots: LogRoots): (Root | null)[] {
   });
 }
 
-/** Whether `folder` (already plain) names `root`: the same spelling, or a folder (not a link) with the same real path. */
+/** Whether `folder` (already plain) names `root`, as text only: the root's spelling or its real path. No disk call. */
 function namesRoot(folder: string, root: Root): boolean {
-  if (folder === root.spelled) return true;
-  return placeFolder(folder) === root.real;
+  return folder === root.spelled || folder === root.real;
 }
 
 /** The folder and file name `path` names among the engine's files, or null. Does not look at the file. */
