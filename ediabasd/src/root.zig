@@ -428,9 +428,10 @@ fn mainDeviceOpens(a: std.mem.Allocator, text: [:0]const u8) ![]const []const []
 test "the device-open needles are one list in three places: testing/symbols.zig, main.zig and this file" {
     // The symbol check's needles (testing/symbols.zig's `device_opens`) are the list. main.zig's
     // copy (for the installed executable, read whole) must hold the same pieces in the same order,
-    // and this file's source needles must be the same opens in the same order, each the tail of
-    // its symbol (the source needle is the symbol's last part, the session's open without its
-    // `session.Session.` prefix). A needle added to one copy and not the others fails here.
+    // and this file's source needles must be the same opens in the same order, each exactly the
+    // join of its symbol's last pieces as source spells the name: the session's open without
+    // `session.Session.`, the port's open with its type, the C export whole. A needle added to one
+    // copy and not the others, or a source needle longer or shorter than that, fails here.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -445,9 +446,13 @@ test "the device-open needles are one list in three places: testing/symbols.zig,
         for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
     }
     try std.testing.expectEqual(list.len, device_open_needles.len);
-    for (try testing.symbols.joined(a, &list), device_open_needles) |symbol, source| {
-        if (!std.mem.endsWith(u8, symbol, source)) {
-            std.debug.print("the source needle \"{s}\" is not the symbol \"{s}\"\n", .{ source, symbol });
+    // Where in each symbol's pieces its source spelling starts.
+    const source_from = [_]usize{ 2, 1, 0 };
+    try std.testing.expectEqual(list.len, source_from.len);
+    for (list, source_from, device_open_needles) |pieces, from, source| {
+        const want = try std.mem.concat(a, u8, pieces[from..]);
+        if (!std.mem.eql(u8, want, source)) {
+            std.debug.print("the source needle \"{s}\" is not \"{s}\"\n", .{ source, want });
             return error.TestUnexpectedResult;
         }
     }

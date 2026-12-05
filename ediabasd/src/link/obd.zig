@@ -370,9 +370,10 @@ pub const Obd = struct {
     }
 
     /// SendData of the first `length` bytes of `buf` (the transmit sends from its buffer a
-    /// length it read from the telegram): as `sendData`, and when `length` is more than `buf`
-    /// holds, the binding refuses the send after the inter-byte time and the purge (Io,
-    /// KlineTransport.cs:329), so nothing is read outside `buf`.
+    /// length it read from the telegram): as `sendData`, then the binding's InterfaceSendDataFunc
+    /// (KlineTransport.cs:319) with its guards in its order (:328-329): latched, the refusal again
+    /// and no libkline call; a `length` more than `buf` holds, Io, so nothing is read outside
+    /// `buf`. Both come after the inter-byte time and the purge, as in the .NET engine.
     fn sendPrefix(self: *Obd, buf: []const u8, length: usize, interbyte_time: i32) Done {
         if (length == 0) return .ok;
         if (self.cancelRequested()) return .canceled;
@@ -384,10 +385,10 @@ pub const Obd = struct {
             .ok => {},
             else => |d| return d,
         }
-        // The binding's order (KlineTransport.cs:328-329): the latch, then the length.
         if (self.latched) return self.check(.gate_refused);
         if (length > buf.len) return self.check(.io);
-        return self.send(buf[0..length]);
+        const s = self.session orelse return self.check(.io);
+        return self.checkOn(s, s.send(buf[0..length]));
     }
 
     /// ReceiveData, Obd:3381, through the binding's (KlineTransport.cs:336): nothing for an
@@ -427,18 +428,15 @@ pub const Obd = struct {
     /// use (UseExtInterfaceFunc), so IFH-0019 is not reached; no transmit function (the reset
     /// after a refused block, ruling P4-R9) is IFH-0006.
     fn obdTrans(self: *Obd, send_len: usize) Transmit {
-        if (self.par_state.transmit == null) return .{ .raise = errors.ifh_0006 };
-        return self.transOnce(send_len);
+        const concept = self.par_state.transmit orelse return .{ .raise = errors.ifh_0006 };
+        return self.transOnce(concept, send_len);
     }
 
-    /// One attempt, without retries: ParTransmitFunc (Obd:3664) on the first `send_len` bytes of
-    /// the send buffer (`transmitData` put the request there; 0 is a receive only). BMW-FAST is
-    /// TransBmwFast (Obd:3768) over TransKwp2000 (Obd:4110). The response is valid until the next
-    /// call.
-    pub fn transOnce(self: *Obd, send_len: usize) Transmit {
-        const concept = self.par_state.transmit orelse return .{ .raise = errors.ifh_0006 };
-        // transmitData refused a longer request (IFH-0031), as this does.
-        if (send_len > self.send_buffer.len) return .{ .raise = errors.ifh_0031 };
+    /// One attempt, without retries: ParTransmitFunc (Obd:3664), `concept`'s transmit, on the
+    /// first `send_len` bytes of the send buffer (`transmitData` put the request there and
+    /// refused one longer than the buffer; 0 is a receive only). BMW-FAST is TransBmwFast
+    /// (Obd:3768) over TransKwp2000 (Obd:4110). The response is valid until the next call.
+    fn transOnce(self: *Obd, concept: params.Concept, send_len: usize) Transmit {
         return switch (concept) {
             .bmw_fast => self.transKwp2000(send_len),
             // TransKwp2000S (Obd:4762) is task 7's. Until then this concept's transmit is
@@ -724,13 +722,6 @@ pub const Obd = struct {
     fn purge(self: *Obd) Done {
         const s = self.session orelse return self.check(.io);
         return self.checkOn(s, s.purge());
-    }
-
-    /// InterfaceSendDataFunc, KlineTransport.cs:319: latched, the refusal again and no call.
-    fn send(self: *Obd, bytes: []const u8) Done {
-        if (self.latched) return self.check(.gate_refused);
-        const s = self.session orelse return self.check(.io);
-        return self.checkOn(s, s.send(bytes));
     }
 
     /// `check`, reading the refusal from the session that latched while it is open
@@ -1486,6 +1477,76 @@ test "the regeneration wait is counted from the last response, and slept on the 
     }
 }
 
+test "the regeneration wait counts from the last response: a receive-only answer restarts it, a failed transmit does not" {
+    // Obd:4127 compares the clock with LastResponseTick, which only a transmit that ends with a
+    // response sets (Obd:4261), a receive-only one too; a send sets nothing it reads (LastCommTick,
+    // Obd:4131, is other concepts'). So neither the last send nor a failed transmit restarts the
+    // wait.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer(ident_answer, 1220);
+    // No answer: IFH-0009.
+    try s.sendEchoed("8212F11A801F");
+    try s.miss(4, 1220, 30);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer(ident_answer, 1220);
+    // A receive only, answered.
+    try s.answer(ident_answer, 1220);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer(ident_answer, 1220);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    const fixed = &b.rig.fixed;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    // The clock reads 0: 20 ms, and the response at 20.
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try testing.expectEqualSlices(u64, &.{20}, fixed.slept.items);
+    // At 25: 15 ms, sent at 40, no answer.
+    fixed.mono_ms += 5;
+    try expectRaise(errors.ifh_0009, o.transmitData(&ident5));
+    try testing.expectEqualSlices(u64, &.{ 20, 15 }, fixed.slept.items);
+    // At 45: 25 ms since the response at 20, so no wait, though the failed one was sent 5 ms
+    // ago. Answered at 45.
+    fixed.mono_ms += 5;
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try testing.expectEqual(2, fixed.slept.items.len);
+    // At 95, a receive only, answered: no wait (nothing is sent), and the last response is 95.
+    fixed.mono_ms += 50;
+    try expectResponse(ident_answer, o.transmitData(&.{}));
+    try testing.expectEqual(2, fixed.slept.items.len);
+    // At 100: 5 ms since that response, 55 since the last send: 15 ms.
+    fixed.mono_ms += 5;
+    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try testing.expectEqualSlices(u64, &.{ 20, 15, 15 }, fixed.slept.items);
+    try b.expectAllUsed();
+}
+
+test "KWP2000*'s transmit answers IFH-0006 with no cable call until it is ported" {
+    // The stopgap in transOnce: TransKwp2000S (Obd:4762) is task 7's, which replaces this test
+    // with the port. Until then nothing is framed on a KWP2000* line: the strict replay holds
+    // only the setter's calls, and every one is used.
+    var b: Bench = undefined;
+    try b.init(
+        \\[{"op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000]},
+        \\ {"op": "line", "baud": 9600, "bits": 8, "parity": "even"},
+        \\ {"op": "dtr", "on": false}, {"op": "rts", "on": false}, {"op": "interbyte", "ms": 0}]
+    , true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&.{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 }));
+    try expectRaise(errors.ifh_0006, o.transmitData(&.{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x00 }));
+    try expectRaise(errors.ifh_0006, o.transmitData(&.{}));
+    try b.expectAllUsed();
+    try testing.expectEqual(0, b.rig.fixed.slept.items.len);
+    try testing.expectEqual(Reason.ok, o.lastReason());
+}
+
 /// The ident request without its checksum, as an SGBD hands it over.
 const ident5 = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80 };
 
@@ -1748,7 +1809,9 @@ test "transact: a request shorter than its header, or whose length byte disagree
         // Longer than its length byte says: the checksum is written over byte 5; byte 6 stays
         // in the buffer, unsent.
         "8212F11A801F",
-        // "85" alone: eight bytes, the last two left by the two requests before.
+        // "85" alone: eight bytes and the checksum FC. Bytes 1 to 6 are the third request's
+        // (1F its checksum, BB its extra byte); byte 7, 00, was never written (the buffer starts
+        // zeroed, as upstream's new byte[]).
         "8512F11A801FBB00FC",
     };
     for (sent) |hex| {
@@ -1810,6 +1873,10 @@ test "transact: a header that says 0x800 or more is .NET's index exception, or w
     for ([_][]const u8{ &.{ 0x80, 0x12, 0xF1, 0x00, 0x07, 0xFA }, &.{ 0x80, 0x12, 0xF1, 0x00, 0xFF, 0xFF } }) |request| {
         try testing.expectEqualDeep(Transmit{ .failed = "Index was outside the bounds of the array." }, o.transmitData(request));
     }
+    // The checksum is written before the regeneration wait (Obd:4122, :4127): the exception
+    // comes first, so nothing was slept, where the first request after the setter waits 20 ms
+    // (the clock reads 0).
+    try testing.expectEqual(0, b.rig.fixed.slept.items.len);
     try expectRaise(errors.ifh_0009, o.transmitData(full[0..8]));
     try b.expectAllUsed();
     try testing.expectEqual(Reason.ok, o.lastReason());
