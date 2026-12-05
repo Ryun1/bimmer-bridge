@@ -23,13 +23,13 @@ differ from the first.
 | M0 census and cable bring-up | done (Linux hardware half deferred) | `docs/native/m0-results.md` |
 | M1 `.NET ediabasd` at the desk | done | `docs/native/m1-results.md` |
 | M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
-| Native as default backend | PR #49 **open** against `design/native-engine` | one line of `mac-mcp/src/config.ts` plus docs |
+| Native as default backend | PR #49 **open**, retargeted to `main` 2026-12-05; one conflict to resolve (`config.local.example.json`) | one line of `mac-mcp/src/config.ts` plus docs |
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
-| M3.3 interpreter in Zig | **core built** (I1 to I5, plan 2, 2026-12-05, branch `native/zig-4-interp-core`), I6 to I8 **not started** | `docs/native/m3-results.md` part 3: 97 opcodes, 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions followed with no mismatch. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig:187`) |
+| M3.3 interpreter in Zig | **core built** (I1 to I5, plan 2, PR #61, on `main` 2026-12-05), I6 to I8 **not started** | `docs/native/m3-results.md` part 3: 97 opcodes, 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions followed with no mismatch. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig:187`) |
 | M3.4 BMW-FAST and DS2 in Zig | **not started** | |
 | Zig job service (the `job`/`jobs` path) | **not started**; parts exist for `describe` and `health` | table in phase 4 |
 | M4 publish | **not started** | no CI, no native install docs, `release.sh` knows only the VM agent |
-| `design/native-engine` → `main` | **not merged**: 159 commits ahead, 4 behind; `main` is still MIT | |
+| `design/native-engine` → `main` | done: `main` holds all of it (0 commits ahead as of 2026-12-05) and is GPL-3.0 | reached `main` with PR #55, which carried the #51 to #54 review merges |
 
 Facts that shape the plan:
 
