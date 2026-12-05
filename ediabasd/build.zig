@@ -14,6 +14,8 @@ pub fn build(b: *std.Build) void {
     mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/policy-cases.json") });
     mod.addAnonymousImport("policy_parse_cases", .{ .root_source_file = b.path("../policy/policy-parse-cases.json") });
     mod.addAnonymousImport("screen_cases", .{ .root_source_file = b.path("../policy/screen-cases.json") });
+    // Upstream's opcode table, for the BEST/2 assembler that writes test SGBDs (src/testing).
+    mod.addAnonymousImport("opcodes_json", .{ .root_source_file = b.path("../dev/golden/opcodes.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.
@@ -64,6 +66,22 @@ pub fn build(b: *std.Build) void {
     const install_exe = b.addInstallArtifact(exe, .{});
     install_exe.step.dependOn(test_step);
     b.getInstallStep().dependOn(&install_exe.step);
+
+    // The hand-assembled test SGBDs (src/testing/fixtures.zig), for the .NET engine to run as the
+    // reference: zig-out/fixtures/Ecu. Never installed when a test fails.
+    const fixtures_mod = b.createModule(.{
+        .root_source_file = b.path("src/testing/fixtures.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "ediabasd", .module = mod }},
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fixtures_mod })).step);
+    const fixtures_exe = b.addExecutable(.{ .name = "fixtures", .root_module = fixtures_mod });
+    const write_fixtures = b.addRunArtifact(fixtures_exe);
+    const fixtures_dir = write_fixtures.addOutputDirectoryArg("Ecu");
+    const install_fixtures = b.addInstallDirectory(.{ .source_dir = fixtures_dir, .install_dir = .prefix, .install_subdir = "fixtures/Ecu" });
+    install_fixtures.step.dependOn(test_step);
+    b.step("fixtures", "Write the test SGBD fixtures to zig-out/fixtures/Ecu").dependOn(&install_fixtures.step);
 
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Coverage;
 
 namespace Coverage.Tests;
@@ -100,6 +101,69 @@ public sealed class GoldenTests : IDisposable
         Assert.Equal(fromSubmodule, fromCopy);
 
         Golden.Check("coverage-offline.jsonl", fromSubmodule);
+    }
+
+    /// ediabasd/zig-out/fixtures/Ecu, written by `zig build fixtures` (this project's build runs it).
+    static string FixtureEcu()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            if (!Directory.Exists(System.IO.Path.Combine(dir.FullName, "ediabasd", "src"))) continue;
+            var p = System.IO.Path.Combine(dir.FullName, "ediabasd", "zig-out", "fixtures", "Ecu");
+            Assert.True(Directory.Exists(p), p + " does not exist; (cd ediabasd && zig build fixtures) writes it");
+            return p;
+        }
+
+        throw new DirectoryNotFoundException("ediabasd not found above " + AppContext.BaseDirectory);
+    }
+
+    static string FixtureJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs.json");
+
+    /// The mnemonics the trace shows run for one job, in order, without those of the jobs it
+    /// runs inside it (INITIALISIERUNG). Instruction lines are "&gt;XXXXXXXX: mnemonic args".
+    static List<string> TracedMnemonics(string trace, string job)
+    {
+        var stack = new Stack<string>();
+        var ran = new List<string>();
+        foreach (var line in File.ReadLines(trace))
+        {
+            var start = Regex.Match(line, @"^executeJob\('[^']*'\): '([^']*)'");
+            if (start.Success) stack.Push(start.Groups[1].Value);
+            else if (line.StartsWith("executeJob successfull", StringComparison.Ordinal)) stack.Pop();
+            else if (stack.Count > 0 && stack.Peek() == job)
+            {
+                var op = Regex.Match(line, "^>[0-9A-F]{8}: (\\S+)");
+                if (op.Success) ran.Add(op.Groups[1].Value);
+            }
+        }
+
+        return ran;
+    }
+
+    [Fact]
+    public void Fixtures_offline_is_what_the_engine_gives()
+    {
+        var trace = System.IO.Path.Combine(_dir, "trace");
+        var fromBuild = Cli("fixtures.jsonl", "run", "--interface", "offline", "--ecu", FixtureEcu(), "--jobs", FixtureJobs(), "--trace", trace);
+        Assert.Equal(3, fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        // The assembler's proof: upstream's own decoder read back the listing in fixtures.zig.
+        Assert.Equal(
+            ["cfgsg", "scat", "fopen", "freadln", "ergs", "freadln", "ergs", "ftell", "ergl", "ftellln", "ergl",
+             "fseek", "fread", "ergb", "fseekln", "freadln", "ergs", "ergi", "fclose", "eoj"],
+            TracedMnemonics(System.IO.Path.Combine(trace, "fix_files.trc"), "FILE_READ"));
+
+        // The same text from another folder: nothing in it depends on where the Ecu folder is.
+        var copy = Directory.CreateDirectory(System.IO.Path.Combine(_dir, "elsewhere", "Ecu")).FullName;
+        foreach (var f in new[] { "fix_files.prg", "fixture.txt" })
+        {
+            File.Copy(System.IO.Path.Combine(FixtureEcu(), f), System.IO.Path.Combine(copy, f));
+        }
+
+        var fromCopy = Cli("fixtures-copy.jsonl", "run", "--interface", "offline", "--ecu", copy, "--jobs", FixtureJobs());
+        Assert.Equal(fromBuild, fromCopy);
+
+        Golden.Check("fixtures-offline.jsonl", fromBuild);
     }
 
     [Fact]

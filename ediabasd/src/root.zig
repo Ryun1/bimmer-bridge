@@ -15,10 +15,17 @@ pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");
 
+/// Helpers that write test SGBD files, for tests and for src/testing/fixtures.zig.
+pub const testing = struct {
+    pub const best_asm = @import("testing/best_asm.zig");
+    pub const sgbd_builder = @import("testing/sgbd_builder.zig");
+};
+
 const std = @import("std");
 
 test {
     std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(testing);
 }
 
 /// The parts of libkline that open the cable or write a session's recording. Built from pieces

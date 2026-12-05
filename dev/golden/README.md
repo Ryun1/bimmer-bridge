@@ -8,6 +8,13 @@ against these files.
 - `coverage-replay.jsonl`: the same jobs on an empty libkline replay (`coverage run --interface
   replay`, no recording named): the M1 configuration, where an xconnect opens no device and every
   send fails.
+- `fixtures-offline.jsonl`: `dev/coverage/fixture-jobs.json` run by `coverage run --interface
+  offline --ecu ediabasd/zig-out/fixtures/Ecu`: this repo's own hand-assembled fixture SGBDs, for
+  the ops upstream's coverage jobs never run (so far `fix_files.prg`: the file ops). The fixture
+  SGBDs are built by `zig build fixtures` in `ediabasd/` (from `ediabasd/src/testing/fixtures.zig`,
+  with the BEST/2 assembler `best_asm.zig`) and never tracked; building `dev/coverage.Tests` runs
+  it. The test also checks, from the run's trace, that the engine ran `FILE_READ`'s instructions as
+  listed in `fixtures.zig`.
 - `opcodes.json`: upstream's opcode table (`coverage opcodes`, EdiabasNet's private `OcList` read by
   reflection), in table order: code, mnemonic, and whether EdiabasLib implements it.
 - `numeric-cases.json`: fixed inputs and what .NET gives for them: EdiabasNet's `StringToValue`,
@@ -51,6 +58,9 @@ They hold no path, clock value or process id: the Ecu folder is written `<ECU>`,
 depends on where the checkout is (`results10`'s `CFGSG_ECUPATH_Y`) `<volatile>`. The test proves it by
 running the jobs again on a copy of the SGBDs in another folder and getting the same text.
 
-The corpus is upstream's own test SGBDs only (`cmd_test1.prg`, `cmd_test2.prg`, `base1.prg`,
+The corpus is upstream's own test SGBDs (`cmd_test1.prg`, `cmd_test2.prg`, `base1.prg`,
 `base2.prg`, `cmd_ident.grp` and the two test text files, in place from
-`third_party/ediabaslib/EdiabasLib/Test/Ecu/`). No BMW SGBD is run, and no BMW file is kept here.
+`third_party/ediabaslib/EdiabasLib/Test/Ecu/`), plus the fixture SGBDs this repo's own builder
+writes (`fixtures-offline.jsonl`, proved machine-independent the same way, from a copy of
+`fix_files.prg` and `fixture.txt` in another folder). No BMW SGBD is run, and no BMW file is kept
+here.

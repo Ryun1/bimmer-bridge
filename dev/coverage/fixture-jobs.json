@@ -1,0 +1,15 @@
+{
+ "comment": "The hand-assembled fixture SGBDs (ediabasd/src/testing/fixtures.zig, written by `zig build fixtures` to ediabasd/zig-out/fixtures/Ecu, never tracked), for the ops upstream's coverage jobs never run. Run with --ecu ediabasd/zig-out/fixtures/Ecu; golden file dev/golden/fixtures-offline.jsonl.",
+ "runs": [
+  {
+   "run": "fix_files",
+   "sgbd": "fix_files",
+   "jobs": [
+    "FILE_READ",
+    "FILE_MISSING",
+    "FILE_OUTSIDE"
+   ],
+   "note": "The file ops (fopen, freadln, ftell, ftellln, fseek, fread, fseekln, fclose) on fixture.txt beside the SGBD; a missing file under a trap mask; and a path outside the Ecu folder, which EdiabasLib opens"
+  }
+ ]
+}
