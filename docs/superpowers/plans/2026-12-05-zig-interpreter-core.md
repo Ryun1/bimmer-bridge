@@ -268,18 +268,20 @@ git commit -m "fixtures: fix_core.prg runs the 22 opcodes corpus a cannot reach 
 ```
 census listing FILE                    BESTDIS's listing of one SGBD to stdout, its bytes unchanged (Windows-1252)
 census listing-hashes DIR --out FILE   one line per .prg/.grp of DIR (the files SgbdFiles.Find gives `census opcodes`), sorted by file name (ordinal):
-                                       "<sha256 hex, lower case>  <file name>\n", or "error  <file name>  <reason>\n"
-                                       for a file CheckLayout refuses or BESTDIS throws on
+                                       "<sha256 hex, lower case>  <file name>\n", or "error  <file name>\n" for a file
+                                       CheckLayout refuses or BESTDIS throws on (the reason goes to stderr: the Zig tool
+                                       must write the same lines and cannot reproduce .NET's exception text)
 ```
 
-  The hash is of the listing file's bytes as BESTDIS wrote them. `bestdis-listings.json` is `[{"file": "cmd_test1.prg", "bytes": 123456, "sha256": "…"}]` for upstream's five test SGBDs and the two fixture SGBDs, sorted by file name; `bytes` is the listing's length.
+  The hash is of the listing file's bytes as BESTDIS wrote them. `bestdis-listings.json` is `[{"file": "cmd_test1.prg", "bytes": 123456, "sha256": "…"}]` for upstream's five test SGBDs, sorted by file name; `bytes` is the listing's length. The two fixture SGBDs are not in it: BESTDIS cannot list a file with no version info or no uses list (`dumpInfo` and `dumpUses` seek to a −1 offset, `Program.cs:527` and `:501`; found while building this task), which the builder's files lack. A test pins that as two `error` lines, and the Zig side refuses the same files.
 
 - [ ] **Step 1: Write the failing tests** in `ListingTests.cs`:
 
 ```csharp
 [Fact] public void Listing_hashes_of_the_test_SGBDs_are_the_golden_file()   // BIMMER_WRITE_FIXTURES=1 writes it
 [Fact] public void A_listing_is_the_same_from_another_folder()              // copy the five files elsewhere; same hashes
-[Fact] public void A_truncated_file_is_an_error_line_not_a_hash()           // 2-byte file -> "error  x.prg  …"
+[Fact] public void A_truncated_file_is_an_error_line_not_a_hash()           // 2-byte file -> "error  x.prg"
+[Fact] public void The_fixture_SGBDs_are_error_lines()                      // no version info, no uses list: BESTDIS cannot list them
 [Fact] public void Hash_lines_are_sorted_by_file_name()
 ```
 
@@ -590,7 +592,7 @@ ediabasd-run listing-hashes DIR --out FILE   census listing-hashes's lines for t
 ```zig
 test "the listing of each of upstream's five test SGBDs has the golden hash and length"   // pins 5
 // and in testing/fixtures.zig:
-test "the listings of fix_core.prg and fix_files.prg have the golden hash and length"
+test "fix_core.prg and fix_files.prg are refused, as BESTDIS refuses a file with no version info or uses list"
 test "a file shorter than its header, and one whose job table runs past the end, are NotSgbd"
 test "ediabasd-run listing-hashes on upstream's folder writes the golden hashes, sorted"      // CLI test
 test "ediabasd-run with no command, or an unknown one, is exit 2 with usage on stderr"
