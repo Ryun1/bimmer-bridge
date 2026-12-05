@@ -21,14 +21,16 @@ the E61's modules, and could the bridge ever do any of it safely?
   argument: "write back exactly the bytes read in this session", or "a reviewed bit change of
   them". It can be undone from a read-back backup. **Feasible only after a coding trace, and
   third.**
-- **Flashing changes session (`10 85`), switches off normal messages on the whole bus (`28` sent
-  to the functional address `EF`), authenticates with a seed and a key (`31 07` / `31 08`, 24 of
-  the 43 SGBDs name asymmetric keys), then erases and writes the flash.** The key depends on the
+- **Flashing changes session (`10 85`), switches off normal messages (`28`, to one module or,
+  with an argument, to the functional address `EF` and so to every module), authenticates with
+  a seed and a key (`31 07` / `31 08`), then erases and writes the flash.** The key depends on the
   seed, so the messages can't be reviewed in advance, and losing power or the connection partway
   through leaves a module with an erased program. **It stays in WinKFP.**
 
-None of the E61's 43 modules uses `$27` SecurityAccess anywhere in its SGBD. On this car the
-only thing that needs a key is flashing, through the `$31 07`/`$31 08` routines.
+No job on the E61's 43 modules sends `$27` SecurityAccess. No request in any job's code uses
+it, and where a description mentions `$27` it is a local identifier (`$30 $27 …`,
+"LocalIdentifier $27"), not the service. On this car the only thing that needs a key is
+flashing, through the `$31 07`/`$31 08` routines.
 
 ## Status
 
@@ -128,7 +130,7 @@ seen.
 | `SZL_60 ABGLEICH_LENKWINKELSENSOR` | `82 02 F1 31 43` | needs `…_RUECKSETZEN` first and the wheel straight |
 | `RLS_E65 INIT_REGENSENSOR` | `82 45 F1 31 FA` | |
 | `GS19B STEUERN_LERNFUNKTIONEN_RUECKSETZEN` | `82 18 F1 31 0F` | resets all gearbox adaptations |
-| `EHC_E65 FAHRZEUG_HOEHE_ABGLEICHEN 5;5;2` | 8 reads (`22 38 21` … `22 31 02`), then `30 42 08 …`, `30 43 08 …`, then `11 01` | several steps; it measures, adjusts, then resets the module |
+| `EHC_E65 FAHRZEUG_HOEHE_ABGLEICHEN 5;5;2` | 9 reads (`22 38 21` … `22 31 26`), then `30 42 08 …`, `30 43 08 …`, then `11 01` | several steps; it measures, adjusts, then resets the module. The dry run stopped with a data error after the 8th read; the rest is from the static decode |
 
 - **Sequence:** mostly one telegram in the default session, no authentication. Some are several
   steps and end with an ECU reset (`EHC_E65`, `GS19B RESET_EGS` = `11 01`).
@@ -152,7 +154,7 @@ job description says, and requires the buffer length to be the data length + 22.
 
 | Job | Sends | Notes |
 |---|---|---|
-| `C_C_LESEN` (block `3000`) | `83 xx F1 22 30 00` | read one coding block (`3000`–`3EFF`) |
+| `C_C_LESEN` (block `3000`) | `83 xx F1 22 30 00` | read one coding block (`3000`–`3EFF`); the job then returned `ERROR_BIN_BUFFER`, as the fake answer's length did not match the 8 bytes asked for |
 | `C_C_SCHREIBEN` (block `3000`, 8 bytes) | `8B xx F1 2E 30 00 11 22 33 44 55 66 77 88` | one telegram, the block as given |
 | `C_C_AUFTRAG` (same) | the same `2E`, then `22 30 00` | reads back and returns `ERROR_VERIFY` if it differs (the fake ECU's answer did) |
 | `C_AEI_LESEN` / `C_AEI_SCHREIBEN` | `22 3F FF` / `2E 3F FF <2 bytes>` | the coding change index |
@@ -180,17 +182,19 @@ job description says, and requires the buffer length to be the data length + 22.
 | Job | Sends |
 |---|---|
 | `AUTHENTISIERUNG_ZUFALLSZAHL_LESEN 3` | `83 xx F1 31 07 03`: the module answers a random number (the seed) |
-| `AUTHENTISIERUNG_START` | `80 xx F1 42 31 08 <64 key bytes>` in the dry run: the key, which the tester computes from the seed |
+| `AUTHENTISIERUNG_START` | `80 xx F1 42 31 08 <key bytes>`: the key, which the tester computes from the seed. The dry run was given 64 made-up bytes and sent them all; the real key length was not checked |
 | `DIAGNOSE_MODE ECUPM` | `82 xx F1 10 85`: programming session; the module resets and is unreachable for its reset time |
-| `NORMALER_DATENVERKEHR nein;nein;ja` | `C2 EF F1 28 02`, functional, with no answer: **every module stops its normal messages** |
+| `NORMALER_DATENVERKEHR nein;ja;nein` | `82 xx F1 28 01`: that module stops its normal messages (`ja` sends `29 01` to start them again) |
+| `NORMALER_DATENVERKEHR nein;nein;ja` | `C2 EF F1 28 02`, functional, with no answer: **every module stops its normal messages**. Which form WinKFP uses was not observed |
 | `FLASH_LOESCHEN` | `31 02 …`: erases the flash |
 | `FLASH_SCHREIBEN_ADRESSE` / `FLASH_SCHREIBEN` / `FLASH_SCHREIBEN_ENDE` | `34 …` / `36 …` (repeated) / `37 …` |
 | `FLASH_SIGNATUR_PRUEFEN`, `FLASH_PROGRAMMIER_STATUS_LESEN` | `31 09 …`, `31 0A` |
 | `STEUERGERAETE_RESET` | `11 01` |
-| `SPEICHER_SCHREIBEN` (32 modules) | `3D …`: raw write to a memory address. Not a flashing step, but in the same class |
+| `SPEICHER_SCHREIBEN` (38 modules; the static decode saw its `3D` request in 32) | `3D …`: raw write to a memory address. Not a flashing step, but in the same class |
 
-24 of the 43 SGBDs name asymmetric authentication in their `Authentisierung` table and 7 name
-symmetric. For the other 12, a plain search of the file didn't find the table.
+Every one of the 43 SGBDs has an `Authentisierung` table listing four kinds (`Keine`,
+`Simple`, `Symetrisch`, `Asymetrisch`). Which kind a module uses is chosen in the job's code
+and was not worked out per module. Every kind except `Keine` is a seed and key.
 
 - **State read first:** yes. The key depends on the seed, and the bridge does not have the key
   material and must not get it.
@@ -207,7 +211,7 @@ symmetric. For the other 12, a plain search of the file didn't find the table.
 | Fault clear | yes: one fixed telegram per address | no | none; back up by reading first | KL15 on; engine state to confirm | **yes, first** |
 | Single adaptation / reset | yes per argument set; some are multi-step with a reset | usually no | none | physical, per job | **yes, second, job by job** |
 | Coding | one `2E` per block, plus a read-back | the bytes are data | yes, from a read-back backup | module reachable; voltage support | **maybe, third**, under a new argument (restore exactly what was read, or a reviewed bit change), after a coding trace |
-| Flashing | no: seed and key, programming session, whole-bus `28` | yes | no | stable power and connection | **no** |
+| Flashing | no: seed and key, programming session, `28` (possibly to every module) | yes | no | stable power and connection | **no** |
 
 ## 5. What it means for a design (following #46)
 
@@ -230,15 +234,22 @@ symmetric. For the other 12, a plain search of the file didn't find the table.
 ## 6. Step 2, at the car, by the owner (not done)
 
 One fault clear, traced, on a low-stakes module whose faults the bridge has already read and
-stored:
+stored. `IfhTrace` is already 3 in the VM's `EDIABAS.INI`, because the bridge's telegram check
+needs it ([install.md](../install.md), step 3a). **Leave it at 3**: below 3 the bridge refuses
+every EDIABAS request. Tool32 runs on `STD:OBD`, not through the bridge's gate, and writes the
+same `IFH.trc`.
 
 1. With the bridge, read that module's faults (`ediabas_read_faults`), so they are in the history.
-2. In the VM, the owner sets `IfhTrace = 3` in `EDIABAS.INI` (the owner's file to edit).
-3. In **Tool32**, the owner loads the module's SGBD and runs `FS_LESEN`, `FS_LOESCHEN`, then
-   `FS_LESEN` again. Optionally they repeat it in INPA, to see whether INPA's "clear" also calls
-   `IS_LOESCHEN` or other jobs.
-4. The owner sets `IfhTrace = 0` again. Then read `IFH.trc` with `vm_logs_read` and decode it
-   with `dev/telegrams.ts`.
+2. In **Tool32**, the owner loads the module's SGBD and runs `FS_LESEN`, `FS_LOESCHEN`, then
+   `FS_LESEN` again, then closes Tool32. Optionally they repeat it in INPA, to see whether
+   INPA's "clear" also calls `IS_LOESCHEN` or other jobs.
+3. **Before any other `ediabas_*` call**, read `IFH.trc` with `vm_logs_read` and save a copy
+   before the bridge's next request adds to it. It is in the `TracePath` folder:
+   `C:\EDIABAS\TRACE` by default, one of the agent's log roots. List its requests and answers with `parseIfhTrace` from
+   `dev/telegrams-lib.ts`. `dev/telegrams.ts` itself only compares a trace with a libkline
+   recording.
+   The agent's telegram check judges only what each of its own requests adds to the trace, so
+   Tool32's clear between requests doesn't latch it.
 
 What to check in the trace:
 
