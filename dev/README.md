@@ -4,3 +4,284 @@
 scrubber and their tests. What each file is and how to run it:
 [docs/development.md](../docs/development.md#the-dev-folder). The deploy server's contract:
 [docs/deploy.md](../docs/deploy.md). Recorded fixtures: [fixtures/README.md](fixtures/README.md).
+
+## Car comparison (`car-compare.ts`, M2)
+
+`run` sends a job list (`dev/m2/session-b.json`, `session-c.json`) through one side, each job
+alone and once, one JSON line per job. **It talks to the car**: only at the car, with Ryan's go
+for that session (M2 plan, tasks 8 and 9). Before the first job it checks the side: the VM agent
+answers and no BMW tool holds the cable, or `ediabasd`'s cable is `free`. An existing `--out` is
+never overwritten. `compare` pairs two runs job by job: result sets per set by field name (type
+and value), system results and `durationMs` ignored, EdiabasLib's extra `GRUPPE`/`FAMILIE`
+ignored, `variant` and `jobStatus` compared, and a native `BIP-0007`/`BIP-0011` noted as the
+EDIABAS 7.7.3 emulation difference. It also counts IFH-0003 per side.
+
+```sh
+node dev/car-compare.ts run --side vm --jobs dev/m2/session-c.json --out ~/m2/c-vm.jsonl
+node dev/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs dev/m2/session-c.json --out ~/m2/c-native.jsonl
+node dev/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
+```
+
+Needs `mac-mcp` built (`npm run build`) and, for native, `ediabasd`'s Release build. Outputs stay
+under `~/m2/`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
+
+## Gate screen (`gate-screen/`, M2)
+
+Opens no device. For each SGBD named, runs every job the policy allows by name that takes no
+argument through EdiabasLib and `KlineInterface` into an empty libkline replay, and reports what
+libkline's frame gate did with the first telegram: refused (with its service byte), let through,
+or nothing sent. An SGBD whose `INITIALISIERUNG` sends first is reported as not screened past
+it; a group is screened by its identification telegram. `--with-args SGBD:JOB` also runs a job
+whose arguments are optional. `--refused` writes the refused pairs for `dev/m2/gate-refused.json`
+(names and service bytes only), which the job-list test checks every M2 list against. Results:
+[m2-results.md](../docs/native/m2-results.md), section 2.
+
+```sh
+DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build dev/gate-screen
+DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec dev/gate-screen/bin/Debug/net10.0/gate-screen \
+  --ecu ~/ediabas-ecu/Ecu --out ~/m2/gate-screen.json --refused dev/m2/gate-refused.json \
+  --with-args E60:IDENT_FUNKTIONAL --with-args E60:FS_LESEN_FUNKTIONAL NVE_65 CAS …
+```
+
+## Telegrams (`telegrams.ts`, M2)
+
+Reads files only. `compare` sets EDIABAS's IFH trace from the VM (`IfhTrace = 3`) against a
+`libkline` recording of the same read: one exchange per `SENDECUTEL` block on the VM side, one
+per `send` natively, checksums and the K-line echo aside; it prints the first exchange where they
+diverge, with both sides' bytes. `timing` prints, per recording, its latency label, echo and
+reply times (min / median / max ms), short reads and refusals.
+
+```sh
+node dev/telegrams.ts compare ~/m2/b-ifh.trc ~/m2/b/kline-….jsonl
+node dev/telegrams.ts timing ~/m2/b/*.jsonl
+```
+
+## Describe comparison (`describe-diff.ts`)
+
+M1 acceptance: `describe` from `ediabasd` matches the VM agent's for every `.prg`. For each
+`.prg` (as `ediabasd ecus` lists them), it runs a list-mode describe with comments on both, and
+compares them with `describe-diff-lib.ts`: durations are ignored; `ecu`, `variant`, `jobCount`,
+job names in order, comments and verdicts are compared; when either side did not read a job's
+description (`not_checked`), only the name and the verdict's `allowed` and `rule` are. One
+JSON line per ECU goes to `--out` with its `kind` (`match`, `differ`, `verdict_only`, `vm_error`,
+`native_error`, `both_error`); a second run skips ECUs already there.
+
+**It runs EDIABAS in the VM** (and real EDIABAS runs each SGBD's INIT first), so it is a desk
+session: the cable unplugged from the car, Ryan's go-ahead. Build `engine/ediabasd-net` and
+`mac-mcp` (`npm ci && npm run build`) first: the tool loads the agent client from `mac-mcp/dist`.
+
+```sh
+node dev/describe-diff.ts --ecu-path ~/ediabas-ecu/Ecu --out describe-diff.jsonl [--only NVE_65] [--limit 20]
+```
+
+**Sample mode** for jobs a list run could not check (the VM agent's 60 s budget ran out before
+their comments; issue #16): `--sample N --from FILE…` reads earlier `--out` files (a later
+file's row for an ECU replaces an earlier one's) and, for each `differ` row, sends single-job
+describes for N of the jobs whose comment only the VM lacked, spread over the SGBD. Each has its
+own budget. One line per job, with `kind` as above plus `not_checked` (the VM still did not read
+the description).
+
+```sh
+node dev/describe-diff.ts --ecu-path ~/ediabas-ecu/Ecu --out sample.jsonl --sample 3 --from full.jsonl --from recheck.jsonl
+```
+
+## Engine comparison (`engine-diff.ts`, M3)
+
+Asks the .NET `ediabasd` (the reference, on EdiabasLib) and the Zig `ediabasd` (reads SGBD
+files directly) the same read-only questions about every file `ecus` lists, and reports where
+the answers differ (`engine-diff-lib.ts`). **It sends only `ecus`, `describe` and
+`describeFile`**, which read files and open no cable; the client cannot send `job` or `jobs`.
+Each engine runs with `XDG_STATE_HOME` set to a fresh temp directory of its own, so no audit
+log, latch or variant cache of the owner's is touched (and a group's `describe` is `needs_car`).
+
+Both engines must list the same files first. Per file: the `describeFile` and `describe` lists,
+compared whole; for `--jobs N` jobs spread over the file, `describe` and `describeFile` of the
+job; for `--tables N` tables, `describeFile` of the table. `durationMs` is not compared; two
+errors that differ only in `message` are counted as `message_only`. One JSON line per ECU
+(`same`, the first 20 `differences` as `{ request, path, net, zig }`, `differenceCount`, counts
+per method, and `classes`: differences counted by method and path without indexes); ECUs
+already in `--out` are skipped, so a run resumes. It ends with a tally of the whole file and
+exits 1 when anything differed, 2 when the listings differ. Results:
+[m3-results.md](../docs/native/m3-results.md). Outputs from the owner's Ecu folder stay under
+`~/m3/`, never in the repo.
+
+```sh
+(cd ediabasd && zig build)
+DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build engine/ediabasd-net -c Release
+node dev/engine-diff.ts --net engine/ediabasd-net/bin/Release/net10.0/ediabasd \
+  --zig ediabasd/zig-out/bin/ediabasd --config CONFIG.json --out ~/m3/engine-diff.jsonl \
+  --jobs 3 --tables 2 [--only NAME]… [--limit N] [--dotnet-root DIR] [--timeout SECONDS]
+```
+
+## Parity harness (M3)
+
+These tools judge the Zig engine against the .NET engine (EdiabasLib on libkline), which is the
+reference. **None of them opens a device**: every engine run uses the offline interface or a
+libkline replay file. Results: [m3-results.md](../docs/native/m3-results.md#part-2-the-parity-harness).
+In the commands below, `D=/opt/homebrew/opt/dotnet@10/bin/dotnet` with
+`DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec`.
+
+### `coverage run`
+
+```sh
+$D run --project dev/coverage -- run --out FILE [--jobs FILE] [--ecu DIR] [--interface replay|offline] \
+  [--replay FILE | --strict-replay FILE] [--record DIR] [--trace DIR]
+```
+
+Runs a job list through the .NET engine, using a fresh EdiabasNet for each run of the list. It
+writes one JSON line per job: run, index, SGBD, job, ok, error, and every result set. Each result
+has its type, its value and the formatted text of each format the run asks for.
+
+- `--out FILE`: required. An existing file is overwritten.
+- `--jobs FILE`: the job list. The default is `dev/coverage/jobs.json` (corpus a: 217 jobs in 125
+  runs). `dev/coverage/fixture-jobs.json` is the list for this repo's fixture SGBDs.
+- `--ecu DIR`: the Ecu folder. The default is upstream's `third_party/ediabaslib/EdiabasLib/Test/Ecu`.
+  In that folder, only upstream's five test SGBDs may run (`cmd_test1`, `cmd_test2`, `base1`,
+  `base2`, `cmd_ident`); the BMW-derived files beside them may not. Any other folder lifts
+  that guard.
+- `--interface replay|offline`: `offline` is EdiabasLib's offline interface. `replay` (the
+  default) is `KlineInterface` over a libkline replay. With no recording named, the replay is
+  empty: an xconnect opens nothing, and every send fails.
+- `--replay FILE`: a lenient replay of a libkline recording. Each send must match the next
+  recorded send, and a receive returns what was recorded after it.
+- `--strict-replay FILE`: a strict replay. Every cable call must be the recording's next event,
+  with the same values. The rules are in [kline/README.md](../kline/README.md). At the end of
+  each run, the replay must have been opened, have had no mismatch, and have no event left over.
+- `--record DIR`: record each replay session to `DIR/kline-<time>-<pid>.jsonl`. This is a
+  version-2 recording, in which every receive has its `want` and timeouts. A missing DIR is
+  created; a DIR that is a file is a usage error (exit 2, "could not record to DIR"), before any
+  job. libkline refuses to open a replay it cannot record, so if the file cannot be created in
+  DIR (a folder it may not write to), no session opens: a strict replay reports "never opened"
+  (exit 3), and on a lenient one every job that connects fails.
+- `--trace DIR`: write EdiabasLib's level-3 job trace (`IfhTrace 3`) for each run to
+  `DIR/<run>.trc`.
+
+`--replay` and `--strict-replay` cannot be used together. Neither of them, nor `--record`, goes
+with `--interface offline`.
+
+The output holds no path and no time. The Ecu folder is written `<ECU>` in every text, and a
+result named in its run's `volatile` list is written `<volatile>`. A real that is not finite is
+written as the text `NaN`, `Infinity` or `-Infinity`.
+
+Exit codes: 0 written; 1 an error (a missing recording, folder or job list, or an SGBD outside
+the guard); 2 usage; 3 a strict replay did not go as recorded. With exit 3 the output is still
+written. Each problem is printed to stderr with its run's name: the replay was never opened, it
+mismatched (with the event's index), it opened the recording more than once ("opened the
+recording N times"), or events were left over, with the first one the engine did not reach
+("has 2 events left over, the first unused is event 7 (send)", numbered as a mismatch is).
+
+### `coverage compare`
+
+```sh
+$D run --project dev/coverage -- compare A.jsonl B.jsonl [--labels a,b] [--exact]
+```
+
+Pairs two runs' records by run and index. For each pair it compares ok, the error code, and
+every set's results by name: type, value, and each formatted text. Without `--exact`, the order
+of results within a set and the case of their names are ignored. A real is compared as a number
+(`1E+20` equals `1e20`). A real that is not finite is compared as its text. `--exact` also
+compares the error text, and each set's names in order and as spelled. This is the mode for Zig
+against .NET. Without it, the 2026-11-23 VM run can be compared (EDIABAS and EdiabasLib word
+errors differently). `--labels` names the two sides in the output (default `vm,mac`). Exit 0
+when every job matches, 1 when any differs, 2 on a usage error.
+
+### `coverage opcodes`
+
+```sh
+$D run --project dev/coverage -- opcodes --out FILE
+```
+
+Writes upstream's opcode table as a JSON array in table order: code, mnemonic, and whether
+EdiabasLib implements it. The table is EdiabasNet's private `OcList`, read by reflection. Exit
+0; 1 if a member it reads is gone; 2 on a usage error. The committed copy is
+`dev/golden/opcodes.json`.
+
+### Golden files (`dev/golden/`)
+
+What each file is, its count, which test writes it, and the order to follow when the job list
+changes: [dev/golden/README.md](golden/README.md). Each file is written by a .NET test when
+`BIMMER_WRITE_FIXTURES=1`, and compared by the same test otherwise. A golden file is never
+edited by hand; only the `given` part of the link and request cases is. To regenerate them:
+
+```sh
+BIMMER_WRITE_FIXTURES=1 $D test dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests"
+BIMMER_WRITE_FIXTURES=1 $D test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"
+BIMMER_WRITE_FIXTURES=1 $D test vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"
+git diff dev/golden
+```
+
+`dotnet test dev/coverage.Tests` runs `zig build fixtures` in `ediabasd/` first, to write the
+fixture SGBDs into `ediabasd/zig-out/fixtures/Ecu`. That step runs the ediabasd Zig tests first,
+about 3 s when they are cached. A failing Zig test stops the .NET tests from building.
+
+### `trace-diff.ts`
+
+```sh
+node dev/trace-diff.ts A.trc B.trc [--context N]
+```
+
+Finds the first instruction where two level-3 job traces disagree, for example the .NET engine
+and the Zig interpreter running the same job. The steps are the `>` and `<` lines, compared by
+phase, address and text; line numbers are not compared. A register holding another value after
+an instruction is found at that instruction. A trace that is a prefix of the other differs at
+its end. On a difference the tool prints the N steps before it (default 5) from A, then each
+side's step as `FILE:LINE` and the line. Exit 0 the same (`same: N steps`), 1 different, 2 on a
+usage error, a file that cannot be read, or a file with no instruction line. Two empty traces
+are never "the same".
+
+### `trace-opcodes.ts`
+
+```sh
+node dev/trace-opcodes.ts --table dev/golden/opcodes.json [--json] TRACE...
+```
+
+Counts the opcodes a set of traces executed, most frequent first. It then lists the implemented
+opcodes of the table that never ran, in table order, and then any mnemonic that ran but is not
+in the table. `--json` writes one object: `traces`, `steps`, `counts`, `distinct`,
+`neverExecuted`, `notInTable`. A trace with no instruction counts as a trace (corpus a has one:
+job `MISSING`). A mnemonic not in the table is reported in `notInTable` with exit 0; it means a
+line was misread or the table is incomplete. Exit 2 on a usage error, a file that cannot be
+read, a table that is not a list of `{mnemonic, implemented}`, or when no trace at all has an
+instruction. The account for corpus a:
+
+```sh
+$D run --project dev/coverage -- run --interface offline --trace /tmp/trc-a --out /tmp/a.jsonl
+node dev/trace-opcodes.ts --table dev/golden/opcodes.json --json /tmp/trc-a/*.trc > /tmp/opcodes-a.json
+```
+
+### Make a strict recording from an old one
+
+libkline refuses a strict replay of a recording made before 2026-12-04: its receives have no
+`want`, and a receive that got nothing has no event. Instead, replay the old recording leniently
+with `--record`, and then replay the new recording strictly. Use a job list of the one run the
+recording belongs to, and `--ecu` naming the Ecu folder the recording was made with (a trip's
+SGBDs are not upstream's test SGBDs, and the default folder's guard refuses them). `/tmp/rec`
+must be an empty folder (or missing), so that the glob names only the new recording:
+
+```sh
+$D run --project dev/coverage -- run --jobs ONE-RUN.json --ecu ECU --replay OLD.jsonl --record /tmp/rec --out /tmp/r1.jsonl
+$D run --project dev/coverage -- run --jobs ONE-RUN.json --ecu ECU --strict-replay /tmp/rec/kline-*.jsonl --out /tmp/r2.jsonl
+```
+
+The glob must name one file. The new recording may be more than one file (one per second in
+which a session opened), or one file with more than one session (several `open` events) if the
+run connected more than once: a strict replay is one session (see "Known limits"), so split it
+first. The second command must exit 0. The new recording holds only the calls the lenient replay
+accepted. A send the old recording does not hold is a mismatch, and it is not written; every
+later send fails too. In that case the strict replay stops at the first missing send (exit 3,
+`the strict replay did not go as recorded: event N …`). The old recording did not cover what
+the engine did.
+
+### Known limits
+
+- A strict replay is one session. Every open of the recording starts again at its first event:
+  each run of the job list opens it afresh, and so does a run whose SGBD hangs up and connects
+  again. A run that opened it more than once exits 3 with "opened the recording N times"; on a job
+  list of more than one run, every run that never connects reports "never opened" and the
+  command exits 3. A strict recording is for a one-run job list whose run connects once. A
+  recording file can also hold several sessions (libkline appends every session a process opens
+  within the same second to one file, each beginning with an `open` event): split it into one
+  file per session before replaying it strictly ([kline/README.md](../kline/README.md), replay
+  rule 7).
+- The SGBD guard of `--ecu` compares full paths without resolving symlinks. A symlink to
+  upstream's folder lifts the guard.

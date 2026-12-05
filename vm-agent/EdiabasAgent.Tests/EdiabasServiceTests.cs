@@ -236,6 +236,56 @@ public class EdiabasServiceTests
         Assert.Equal(0, _api.Count("End")); // the job never stopped: no unbounded apiEnd on it
     }
 
+    // ---- native engine: a frame refused by the cable layer fails the whole request ----
+
+    [Fact]
+    public void FrameRefused_FailsTheWholeBatch_AndStartsNothingMore()
+    {
+        _api.On("NVE_65 IDENT", FakeJob.Error(NativeErrorCodes.GateRefused, "IFH-0003 (libkline: gate_refused)"));
+        _api.On("NVE_65 FS_LESEN", FakeJob.Ok());
+        var r = Service().RunJobs([new("NVE_65", "IDENT"), new("NVE_65", "FS_LESEN")], null, _audit, default);
+
+        Assert.False(r.Ok);
+        Assert.Equal(ApiErrors.FrameRefused, r.Failure!.Error.Code);
+        Assert.Single(_api.JobCalls);
+        Assert.Equal(1, _api.Count("End"));
+    }
+
+    [Fact]
+    public void FrameRefused_FailsASingleJob()
+    {
+        _api.On("NVE_65 IDENT", FakeJob.Error(NativeErrorCodes.GateRefused, "x"));
+        var r = Service().RunJob(new JobRequest("NVE_65", "IDENT"), null, _audit, default);
+
+        Assert.Equal(ApiErrors.FrameRefused, r.Failure!.Error.Code);
+        Assert.Equal(403, r.Failure.Status);
+    }
+
+    [Fact]
+    public void AFrameRefusal_FromTheScreensOwnRead_FailsTheWholeRequest()
+    {
+        // A group resolved at the car for the description read can send a frame the gate refuses.
+        _api.On("NVE_65 _JOBCOMMENTS STATUS_X", FakeJob.Error(NativeErrorCodes.GateRefused, "IFH-0003 (libkline: gate_refused)"));
+        _api.On("NVE_65 IDENT", FakeJob.Ok());
+        var r = Service().RunJobs([new("NVE_65", "STATUS_X"), new("NVE_65", "IDENT")], null, _audit, default);
+
+        Assert.False(r.Ok);
+        Assert.Equal(ApiErrors.FrameRefused, r.Failure!.Error.Code);
+        Assert.Equal(403, r.Failure.Status);
+        Assert.Equal(["Job NVE_65 _JOBCOMMENTS [STATUS_X] []"], _api.JobCalls);
+        Assert.Equal(ApiErrors.FrameRefused, Assert.Single(_audit.Items).ErrorCode);
+    }
+
+    [Fact]
+    public void AFrameRefusal_FromTheScreensOwnRead_FailsASingleJob()
+    {
+        _api.On("NVE_65 _JOBCOMMENTS STATUS_X", FakeJob.Error(NativeErrorCodes.GateRefused, "x"));
+        var r = Service().RunJob(new JobRequest("NVE_65", "STATUS_X"), null, _audit, default);
+
+        Assert.Equal(ApiErrors.FrameRefused, r.Failure!.Error.Code);
+        Assert.Single(_api.JobCalls);
+    }
+
     // ---- description screen ----
 
     [Fact]

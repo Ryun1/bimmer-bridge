@@ -1,0 +1,477 @@
+// NativeClient against a scripted stand-in for `ediabasd serve` (test/fakeEdiabasd.ts). Never
+// starts the real engine or opens a device. Every response is synthetic.
+import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BridgeError, engineError } from "../src/errors.js";
+import { CHILD_ENV_KEYS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
+
+const FAKE = fileURLToPath(new URL("./fakeEdiabasd.ts", import.meta.url));
+
+let dir: string;
+let logPath: string;
+const clients: NativeClient[] = [];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "native-client-"));
+  logPath = join(dir, "log.jsonl");
+});
+
+afterEach(() => {
+  for (const c of clients.splice(0)) c.close();
+  rmSync(dir, { recursive: true, force: true });
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+interface LogEntry {
+  kind: "req" | "ans";
+  index: number;
+  line?: string;
+  argv?: string[];
+  dotnetRoot?: string | null;
+  pid?: number;
+}
+
+function readLog(): LogEntry[] {
+  if (!existsSync(logPath)) return [];
+  return readFileSync(logPath, "utf8")
+    .split("\n")
+    .filter((l) => l.trim())
+    .map((l) => JSON.parse(l) as LogEntry);
+}
+
+/** Runs the fake with Node in place of the binary; the binary's arguments are passed on. */
+function fakeSpawn(script: unknown[]): SpawnFn {
+  return (_command, args, options) =>
+    nodeSpawn(process.execPath, [FAKE, ...args], {
+      ...options,
+      env: { ...options.env, FAKE_EDIABASD_SCRIPT: JSON.stringify(script), FAKE_EDIABASD_LOG: logPath },
+    });
+}
+
+function client(script: unknown[], extra: Partial<ConstructorParameters<typeof NativeClient>[0]> = {}): NativeClient {
+  const c = new NativeClient({ binary: "/fake/ediabasd", spawn: fakeSpawn(script), log: () => {}, ...extra });
+  clients.push(c);
+  return c;
+}
+
+const describeList = { ecu: "NVE_65", variant: "NVE_65", jobCount: 1, jobs: [{ name: "IDENT", comment: "Identdaten", verdict: { allowed: true, rule: "read", review: "none" } }] };
+const ecus = { ecuPath: "/ecu", count: 1, truncated: false, files: [{ name: "NVE_65", type: "prg" }] };
+const jobResult = { ecu: "NVE_65", job: "IDENT", variant: "NVE_65", jobStatus: "OKAY", systemResults: null, sets: [{ JOB_STATUS: "OKAY" }] };
+
+async function rejection(p: Promise<unknown>): Promise<BridgeError> {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(BridgeError);
+    return e as BridgeError;
+  }
+  throw new Error("expected a rejection");
+}
+
+describe("NativeClient", () => {
+  it("sends one JSON line per request and parses the result", async () => {
+    const c = client([{ answer: { ok: true, result: describeList } }]);
+    const r = await c.describeJobs({ ecu: "NVE_65" });
+    expect(r.jobs[0]?.name).toBe("IDENT");
+    const reqs = readLog().filter((e) => e.kind === "req");
+    expect(reqs).toHaveLength(1);
+    expect(JSON.parse(reqs[0]!.line!)).toEqual({ id: 1, method: "describe", params: { ecu: "NVE_65" } });
+    expect(reqs[0]!.argv).toEqual(["serve"]);
+  });
+
+  it("the file reads are describeFile requests; a job's carries code: true", async () => {
+    const fileJob = { ecu: "NVE_65", variant: "NVE_65", job: "IDENT", verdict: { allowed: true, rule: "read", review: "none" }, arguments: [], results: [], file: "nve_65.prg", source: "file", code: "AQI=" };
+    const fileList = { ecu: "NVE_65", variant: "NVE_65", jobCount: 0, jobs: [], file: "nve_65.prg", source: "file", info: {}, tables: ["FORTTEXTE"] };
+    const table = { ecu: "NVE_65", file: "nve_65.prg", source: "file", table: "FORTTEXTE", columns: ["ORT", "ORTTEXT"], rowCount: 1, matched: 1, rows: [["0x1", "synthetic"]], truncated: false };
+    const c = client([{ answer: { ok: true, result: fileJob } }, { answer: { ok: true, result: fileList } }, { answer: { ok: true, result: table } }]);
+    expect((await c.describeFileJob({ ecu: "NVE_65", job: "IDENT" })).code).toBe("AQI=");
+    expect((await c.describeFileJobs({ ecu: "NVE_65", filter: "ID", code: true })).tables).toEqual(["FORTTEXTE"]);
+    expect((await c.describeFileTable({ ecu: "NVE_65", table: "FORTTEXTE" })).rows).toEqual([["0x1", "synthetic"]]);
+    const params = readLog()
+      .filter((e) => e.kind === "req")
+      .map((e) => JSON.parse(e.line!) as { method: string; params: unknown });
+    expect(params).toEqual([
+      { id: 1, method: "describeFile", params: { ecu: "NVE_65", job: "IDENT", code: true } },
+      { id: 2, method: "describeFile", params: { ecu: "NVE_65", filter: "ID", code: true } },
+      { id: 3, method: "describeFile", params: { ecu: "NVE_65", table: "FORTTEXTE" } },
+    ]);
+  });
+
+  it("a job list with detail is bad_request before anything is sent, as from an agent before 0.12.0", async () => {
+    const c = client([]);
+    const e = await rejection(c.describeFileJobs({ ecu: "NVE_65", detail: true }));
+    expect(e.code).toBe("bad_request");
+    expect(readLog()).toEqual([]);
+  });
+
+  it("passes --config when a config path is set", async () => {
+    const c = client([{ answer: { ok: true, result: ecus } }], { configPath: "/cfg/ediabasd.json" });
+    await c.listEcus();
+    expect(readLog()[0]!.argv).toEqual(["serve", "--config", "/cfg/ediabasd.json"]);
+  });
+
+  it("an engine error becomes a BridgeError with its code", async () => {
+    const c = client([{ answer: { ok: false, error: { code: "cable_not_found", message: "m" } } }]);
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("cable_not_found");
+    expect(e.message).toContain("UTM");
+  });
+
+  it("an item's error in a jobs batch gets the engine's text, and a text sent on the wire is dropped", async () => {
+    const details = { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" };
+    const c = client([
+      {
+        answer: {
+          ok: true,
+          result: {
+            items: [
+              { ok: true, result: jobResult },
+              { ok: false, result: null, error: { code: "ediabas_error", message: "m", details, text: "from the wire" } },
+            ],
+          },
+        },
+      },
+    ]);
+    const r = await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }]);
+    expect(r.items[0]!.error).toBeUndefined();
+    expect(r.items[1]!.error).toEqual({ code: "ediabas_error", message: "m", details, text: engineError("ediabas_error", "m", details, true).message });
+    expect(r.items[1]!.error!.text).toContain("plugged into this Mac");
+  });
+
+  it("a jobs answer with a different number of items is the engine's bad_response", async () => {
+    const c = client([{ answer: { ok: true, result: { items: [{ ok: true, result: jobResult }] } } }]);
+    const e = await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }]));
+    expect(e.code).toBe("bad_response");
+    expect(e.message).toBe("The native engine's response to jobs did not match the expected format. ediabasd and this server may be different versions.");
+  });
+
+  it("two calls at once reach the child one after the other", async () => {
+    const c = client([
+      { delayMs: 150, answer: { ok: true, result: jobResult } },
+      { answer: { ok: true, result: ecus } },
+    ]);
+    const [job, list] = await Promise.all([c.runJob({ ecu: "NVE_65", job: "IDENT" }), c.listEcus()]);
+    expect(job.job).toBe("IDENT");
+    expect(list.count).toBe(1);
+    expect(readLog().map((e) => `${e.kind}${e.index}`)).toEqual(["req0", "ans0", "req1", "ans1"]);
+  });
+
+  it("the child exiting during a job is ediabas_request_lost and is not resent", async () => {
+    const c = client([{ exit: 3 }, { answer: { ok: true, result: ecus } }]);
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("ediabas_request_lost");
+    expect(e.message).toContain("bridge_health");
+    const list = await c.listEcus();
+    expect(list.count).toBe(1);
+    const reqs = readLog().filter((x) => x.kind === "req");
+    expect(reqs.map((r) => (JSON.parse(r.line!) as { method: string }).method)).toEqual(["job", "ecus"]);
+    expect(reqs[0]!.pid).not.toBe(reqs[1]!.pid);
+  });
+
+  it("the child exiting during a jobs batch is ediabas_request_lost", async () => {
+    const c = client([{ exit: 1 }]);
+    const e = await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }]));
+    expect(e.code).toBe("ediabas_request_lost");
+  });
+
+  it("no answer within the timeout during a job is ediabas_request_lost, and the child is killed", async () => {
+    const c = client([{ hang: true }, { answer: { ok: true, result: ecus } }], { requestTimeoutMs: 200 });
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("ediabas_request_lost");
+    const hungPid = readLog()[0]!.pid!;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(alive(hungPid)).toBe(false);
+    expect((await c.listEcus()).count).toBe(1);
+  });
+
+  it("the child exiting during describe is engine_unavailable", async () => {
+    const c = client([{ exit: 3 }]);
+    const e = await rejection(c.describeJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("engine_unavailable");
+  });
+
+  it("the child exiting during health is engine_unavailable", async () => {
+    const c = client([{ exit: 78 }]);
+    const e = await rejection(c.health());
+    expect(e.code).toBe("engine_unavailable");
+  });
+
+  it("a child that exits without a word on stderr gives the text it always gave", async () => {
+    const c = client([{ exit: 78 }]);
+    const e = await rejection(c.health());
+    expect(e.message).toBe(
+      "The native engine (ediabasd at /fake/ediabasd) is not available: ediabasd exited with code 78. Nothing reached the car. " +
+        "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built; run bridge_health. Do not retry in a loop.",
+    );
+  });
+
+  it("a child that exits before answering gives its last line on stderr, cleaned and cut", async () => {
+    const said = "ediabasd: config: /cfg/config.json: invalid JSON (a trailing comma at line 3, column 1; comments and trailing commas are not JSON)";
+    const c = client([{ stderr: `ediabasd: warning: an earlier line\n${said}\u001b[2J\n\n  \n`, exit: 78 }]);
+    const e = await rejection(c.health());
+    expect(e.code).toBe("engine_unavailable");
+    expect(e.message).toBe(
+      `The native engine (ediabasd at /fake/ediabasd) is not available: ediabasd exited with code 78 (its last line on stderr: ${said} [2J). Nothing reached the car. ` +
+        "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built; run bridge_health. Do not retry in a loop.",
+    );
+  });
+
+  it("the stderr line in engine_unavailable is cut at 300 characters", async () => {
+    const long = client([{ stderr: `${"x".repeat(1000)}\n`, exit: 3 }]);
+    const cut = await rejection(long.describeJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(cut.code).toBe("engine_unavailable");
+    expect(cut.message).toContain(`ediabasd exited with code 3 (its last line on stderr: ${"x".repeat(299)}…). Nothing reached the car.`);
+  });
+
+  it("what the child said on stderr for an earlier request is not given as why a later one failed", async () => {
+    // The answer comes after the stderr line has been read, so the line belongs to the first request.
+    const c = client([{ stderr: "ediabasd: reviewedJobs re-read: 1 pinned, 0 ignored\n", delayMs: 50, answer: { ok: true, result: ecus } }, { exit: 3 }]);
+    await c.listEcus();
+    const e = await rejection(c.listEcus());
+    expect(e.code).toBe("engine_unavailable");
+    expect(e.message).toContain("is not available: ediabasd exited with code 3. Nothing reached the car.");
+  });
+
+  it("a missing binary is engine_unavailable with the path in the message", async () => {
+    const c = new NativeClient({ binary: join(dir, "no-such-ediabasd"), log: () => {} });
+    clients.push(c);
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("engine_unavailable");
+    expect(e.message).toContain(join(dir, "no-such-ediabasd"));
+  });
+
+  it("an answer that fails its schema is bad_response", async () => {
+    const c = client([{ answer: { ok: true, result: { nonsense: true } } }]);
+    const e = await rejection(c.listEcus());
+    expect(e.code).toBe("bad_response");
+  });
+
+  it("a line that is not JSON is skipped while the answer is awaited", async () => {
+    const c = client([{ raw: "not json" }], { requestTimeoutMs: 200 });
+    const e = await rejection(c.listEcus());
+    expect(e.code).toBe("engine_unavailable");
+  });
+
+  it("env is passed to the child", async () => {
+    const c = client([{ answer: { ok: true, result: ecus } }], { env: { DOTNET_ROOT: "/opt/dotnet-test" } });
+    await c.listEcus();
+    expect(readLog()[0]!.dotnetRoot).toBe("/opt/dotnet-test");
+  });
+
+  it("health parses the engine's health", async () => {
+    const health = {
+      engine: "ediabasd-net",
+      version: "0.1.0",
+      kline: "0.1.0",
+      ecuPath: "/ecu",
+      cable: { state: "free", port: "/dev/cu.usbserial-X", latency: null },
+      policyVersion: 4,
+      policySha256: "a".repeat(64),
+    };
+    const c = client([{ answer: { ok: true, result: health } }]);
+    const h = await c.health();
+    expect(h.cable.state).toBe("free");
+    expect(h.policySha256).toBe("a".repeat(64));
+    expect(h.approvalsProblem).toBeUndefined();
+    expect(h.latchPath).toBeUndefined();
+  });
+
+  it("health parses approvalsProblem and latchPath, null or a string", async () => {
+    const health = {
+      engine: "ediabasd-net",
+      version: "0.1.0",
+      kline: "0.1.0",
+      ecuPath: "/ecu",
+      cable: { state: "free", port: null, latency: null },
+      approvalsProblem: "/cfg/config.json: config: invalid JSON",
+      latchPath: "/state/bimmer-bridge/latch.json",
+    };
+    const c = client([{ answer: { ok: true, result: health } }, { answer: { ok: true, result: { ...health, approvalsProblem: null, latchPath: null } } }]);
+    const h = await c.health();
+    expect(h.approvalsProblem).toBe("/cfg/config.json: config: invalid JSON");
+    expect(h.latchPath).toBe("/state/bimmer-bridge/latch.json");
+    const nulls = await c.health();
+    expect(nulls.approvalsProblem).toBeNull();
+    expect(nulls.latchPath).toBeNull();
+  });
+
+  it("kind is native", () => {
+    expect(client([]).kind).toBe("native");
+  });
+});
+
+/** A child in this process: what the client writes to it, and a way to answer. Needs no real time. */
+interface MemoryChild {
+  proc: ChildProcess;
+  env: NodeJS.ProcessEnv;
+  /** Every line written to the child's stdin so far. */
+  written(): string[];
+  /** Answers the request with this id. */
+  answer(id: number, result: unknown): void;
+}
+
+function memorySpawn(): { spawn: SpawnFn; children: MemoryChild[] } {
+  const children: MemoryChild[] = [];
+  const spawn: SpawnFn = (_command, _args, options) => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const proc = Object.assign(new EventEmitter(), { stdin, stdout, stderr, killed: false }) as unknown as ChildProcess;
+    (proc as unknown as { kill: (s?: string) => boolean }).kill = (signal?: string) => {
+      (proc as unknown as { killed: boolean }).killed = true;
+      queueMicrotask(() => proc.emit("exit", null, signal ?? "SIGTERM"));
+      return true;
+    };
+    let text = "";
+    stdin.on("data", (d: Buffer) => (text += d.toString("utf8")));
+    children.push({
+      proc,
+      env: options.env,
+      written: () => text.split("\n").filter((l) => l.trim()),
+      answer: (id, result) => stdout.write(`${JSON.stringify({ id, ok: true, result })}\n`),
+    });
+    queueMicrotask(() => proc.emit("spawn"));
+    return proc;
+  };
+  return { spawn, children };
+}
+
+function memoryClient(extra: Partial<ConstructorParameters<typeof NativeClient>[0]> = {}) {
+  const m = memorySpawn();
+  const c = new NativeClient({ binary: "/fake/ediabasd", spawn: m.spawn, log: () => {}, ...extra });
+  clients.push(c);
+  return { client: c, children: m.children };
+}
+
+function idOf(line: string): number {
+  return (JSON.parse(line) as { id: number }).id;
+}
+
+describe("NativeClient queue", () => {
+  // Long enough that the request in front does not time out first; the wait limit is what is tested.
+  const requestTimeoutMs = 600_000;
+
+  it("a request that waits 120 s behind another is ediabas_busy and is never written", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient({ requestTimeoutMs });
+    const first = c.runJob({ ecu: "A", job: "IDENT" }); // never answered
+    first.catch(() => {});
+    const second = c.runJob({ ecu: "B", job: "IDENT" });
+    const secondError = rejection(second);
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(children[0]!.written()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const e = await secondError;
+    expect(e.code).toBe("ediabas_busy");
+    expect(children).toHaveLength(1);
+    expect(children[0]!.written().filter((l) => l.includes('"B"'))).toHaveLength(0);
+    expect(children[0]!.written().filter((l) => l.includes('"A"'))).toHaveLength(1);
+  });
+
+  it("every queued method is covered by the wait", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient({ queueWaitMs: 1_000, requestTimeoutMs });
+    c.health().catch(() => {});
+    const waiting = [c.listEcus(), c.describeJobs({ ecu: "X" }), c.describeJob({ ecu: "X", job: "J" }), c.runJob({ ecu: "X", job: "J" }), c.runJobs([{ ecu: "X", job: "J" }])];
+    const errors = waiting.map((p) => rejection(p));
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (const e of await Promise.all(errors)) expect(e.code).toBe("ediabas_busy");
+    expect(children[0]!.written()).toHaveLength(1);
+  });
+
+  it("a request that gave up waiting does not hold up the one after it", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient({ requestTimeoutMs });
+    const first = c.runJob({ ecu: "A", job: "IDENT" });
+    const second = c.runJob({ ecu: "B", job: "IDENT" });
+    const secondError = rejection(second);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const third = c.listEcus("C");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await secondError).code).toBe("ediabas_busy");
+    // The third still waits for the first, in front of it.
+    expect(children[0]!.written()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const child = children[0]!;
+    child.answer(idOf(child.written()[0]!), jobResult);
+    expect((await first).job).toBe("IDENT");
+    await vi.advanceTimersByTimeAsync(0);
+    // Its turn came 90 s after it was queued: within the limit, so it is written and answered.
+    expect(child.written()).toHaveLength(2);
+    const sent = JSON.parse(child.written()[1]!) as { method: string; params: unknown };
+    expect(sent).toMatchObject({ method: "ecus", params: { filter: "C" } });
+    child.answer(idOf(child.written()[1]!), ecus);
+    expect((await third).count).toBe(1);
+    expect(child.written().filter((l) => l.includes('"B"'))).toHaveLength(0);
+    expect(children).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("the request timeout starts when the request is written, not when it is queued", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient({ requestTimeoutMs: 75_000 });
+    const first = c.runJob({ ecu: "A", job: "IDENT" });
+    const second = c.listEcus();
+    await vi.advanceTimersByTimeAsync(70_000);
+    const child = children[0]!;
+    child.answer(idOf(child.written()[0]!), jobResult);
+    await first;
+    await vi.advanceTimersByTimeAsync(74_000);
+    // 144 s after it was queued, 74 s after it was written: still waiting for its answer.
+    expect(child.written()).toHaveLength(2);
+    child.answer(idOf(child.written()[1]!), ecus);
+    expect((await second).count).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("NativeClient child environment", () => {
+  it("the child gets only the listed environment", async () => {
+    const { client: c, children } = memoryClient();
+    // Read when the child starts, not when the client is made.
+    vi.stubEnv("KLINE_LIB", "/tmp/evil-libkline.dylib");
+    vi.stubEnv("EDIABAS_AGENT_TOKEN", "secret-token");
+    vi.stubEnv("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib");
+    vi.stubEnv("LD_PRELOAD", "/tmp/evil.so");
+    vi.stubEnv("HOME", "/Users/test-home");
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    const answered = c.listEcus();
+    await vi.waitFor(() => expect(children[0]?.written()).toHaveLength(1));
+    children[0]!.answer(idOf(children[0]!.written()[0]!), ecus);
+    await answered;
+    const env = children[0]!.env;
+    expect(env.HOME).toBe("/Users/test-home");
+    expect(env.PATH).toBe("/usr/bin:/bin");
+    for (const k of ["KLINE_LIB", "EDIABAS_AGENT_TOKEN", "DYLD_INSERT_LIBRARIES", "LD_PRELOAD"]) expect(env).not.toHaveProperty(k);
+    for (const k of Object.keys(env)) expect(CHILD_ENV_KEYS as readonly string[]).toContain(k);
+    for (const k of CHILD_ENV_KEYS) expect(env[k]).toBe(process.env[k]);
+  });
+
+  it("opts.env is added to the child's environment, over a listed variable of the same name", async () => {
+    vi.stubEnv("DOTNET_ROOT", "/from/process");
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    const { client: c, children } = memoryClient({ env: { DOTNET_ROOT: "/opt/dotnet-test" } });
+    const answered = c.listEcus();
+    await vi.waitFor(() => expect(children[0]?.written()).toHaveLength(1));
+    children[0]!.answer(idOf(children[0]!.written()[0]!), ecus);
+    await answered;
+    expect(children[0]!.env.DOTNET_ROOT).toBe("/opt/dotnet-test");
+    expect(children[0]!.env.PATH).toBe("/usr/bin:/bin");
+  });
+});
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

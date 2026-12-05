@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import type { EdiabasBackend } from "./backend.js";
 import type { Config } from "./config.js";
 import {
   BridgeError,
@@ -135,7 +136,12 @@ export type WindowList = z.infer<typeof WindowsSchema>;
 // `details` may be absent (older agent) or null.
 const ErrorInfoSchema = z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() });
 const ErrorBodySchema = z.object({ error: ErrorInfoSchema });
-export type AgentErrorInfo = z.infer<typeof ErrorInfoSchema>;
+/**
+ * An error as the agent or the engine sent it. `text` never comes from the wire (the schema drops
+ * it): this server sets it when it has already described the error for the backend that answered,
+ * and the error is then shown with that text as it is.
+ */
+export type AgentErrorInfo = z.infer<typeof ErrorInfoSchema> & { text?: string | undefined };
 
 /** A result set: field name to value (string, number, hex string or null). */
 const ResultSet = z.record(z.string(), z.unknown());
@@ -156,10 +162,10 @@ export const BatchItemSchema = z.object({
   result: JobResultSchema.nullable().optional(),
   error: ErrorInfoSchema.nullable().optional(),
 });
-export type BatchItem = z.infer<typeof BatchItemSchema>;
+export type BatchItem = Omit<z.infer<typeof BatchItemSchema>, "error"> & { error?: AgentErrorInfo | null | undefined };
 
 export const JobsResponseSchema = z.object({ items: z.array(BatchItemSchema), durationMs: z.number().nullable().optional() });
-export type JobsResponse = z.infer<typeof JobsResponseSchema>;
+export type JobsResponse = Omit<z.infer<typeof JobsResponseSchema>, "items"> & { items: BatchItem[] };
 
 export const EcusSchema = z.object({
   ecuPath: z.string().nullable(),
@@ -423,7 +429,8 @@ function decodeTitle(v: string | undefined): string | null {
 }
 
 /** HTTP client for the VM agent. Every method throws BridgeError with an actionable message. */
-export class AgentClient {
+export class AgentClient implements EdiabasBackend {
+  readonly kind = "vm" as const;
   private readonly locator: VmLocator;
   private readonly fetchFn: typeof fetch;
   private readonly requestTimeoutMs: number;

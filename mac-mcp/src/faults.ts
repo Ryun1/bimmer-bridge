@@ -1,6 +1,7 @@
 import type { Meaning } from "./valueMeanings.js";
 import { lowVoltageWarning } from "./batteryGuard.js";
-import type { AgentClient, BatchItem, JobResult, JobsResponse } from "./agentClient.js";
+import type { BatchItem, JobResult, JobsResponse } from "./agentClient.js";
+import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
 import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
@@ -20,7 +21,7 @@ export const BATCH_MAX = 20;
 export { MAX_DETAILS };
 
 export interface BatchDeps {
-  client: Pick<AgentClient, "runJobs">;
+  client: Pick<EdiabasBackend, "runJobs">;
   policy: PolicyGuard;
   /** Called with the ECU of each item that ran. */
   onOk?: ((ecu: string) => void) | undefined;
@@ -105,7 +106,7 @@ export function checkAll(policy: PolicyGuard, items: JobRequest[]): void {
     const list = refused.map((r) => `${cleanText(r.ecu, 80) || "(empty)"} ${cleanText(r.job, 80) || "(empty)"} (rule ${r.rule}${r.reason ? `: ${cleanText(r.reason, 300)}` : ""})`).join("; ");
     const e = new BridgeError(
       "job_not_allowed",
-      `Refused by the job policy: ${list}. Nothing was sent to the VM. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.`,
+      `Refused by the job policy: ${list}. Nothing was sent. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.`,
     );
     e.rule = refused[0]!.rule;
     throw e;
@@ -247,4 +248,36 @@ export async function runJobBatch(
   const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
   const warning = lowVoltageWarning(batch, deps.warnBelowVolts);
   return { text: [...r.warnings, ...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
+}
+
+/**
+ * ediabas_vehicle_status on the native backend: the fixed readings (ignition, battery, the
+ * cable's KL30 and KL15) in one request, then the voltage sources in a second. The engine's
+ * frame gate fails a whole request, so a refused source must not take the fixed readings with
+ * it; a whole-request failure of the second request stands in for each source. Answers in
+ * vehicleBatch's order, as formatVehicle reads it.
+ */
+export async function runVehicleSplit(deps: BatchDeps, sources: JobRequest[]): Promise<Pick<JobsResponse, "items"> & { warnings: string[] }> {
+  const fixed: JobRequest[] = [
+    { ecu: "UTILITY", job: "STATUS_ZUENDUNG" },
+    { ecu: "UTILITY", job: "STATUS_UBATT" },
+    { ecu: "TMODE", job: "LESE_SPANNUNG_KL30" },
+    { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
+  ];
+  checkAll(deps.policy, [...fixed, ...sources]);
+  await deps.beforeSend?.();
+  // Every job of both requests, before the first is sent: a would-latch source stops the call.
+  const warnings = (await deps.preflight?.([...fixed, ...sources])) ?? [];
+  const f = (await runChunk(deps, fixed)).items;
+  let s: BatchItem[] = [];
+  if (sources.length) {
+    try {
+      s = (await runChunk(deps, sources)).items;
+    } catch (e) {
+      // The message is already the finished text for this backend: shown as it is, not described again.
+      const err = toBridgeError(e);
+      s = sources.map(() => ({ ok: false, result: null, error: { code: err.code, message: err.message, text: err.message } }));
+    }
+  }
+  return { items: [f[0]!, f[1]!, ...s, f[2]!, f[3]!], warnings };
 }

@@ -170,6 +170,11 @@ public sealed record EdiabasErrorDetails(
 
 public sealed record ReasonDetails(string Reason);
 
+/// <summary>The native engine's frame gate refused a telegram: <c>What</c> (<c>send</c>, <c>concept</c> or
+/// <c>break</c>), the gate's <c>Reason</c>, the <c>Concept</c> (four hex digits, or null) and the <c>Frame</c> as hex.
+/// <c>Latched</c>: the refusal was earlier and is still latched, so this job was refused without using the cable.</summary>
+public sealed record FrameRefusalDetails(string What, string Reason, string? Concept, string Frame, bool Latched);
+
 public sealed record TimeoutDetails(int TimeoutSeconds);
 
 /// <summary>A failure with its HTTP status, for handlers to write as an error body.</summary>

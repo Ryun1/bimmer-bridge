@@ -642,7 +642,8 @@ header up to `0xA0` and every later byte XOR `0xF7`. At `0x88` the offset of the
 plain int32 count, then 0x44-byte entries: the name in 0x40 bytes, the code's offset); at
 `0x90` the info section (a plain int32 length, then Windows-1252 text, one `KEY:value` a line:
 the file's own lines, then `JOBNAME:`, `JOBCOMMENT:`, `ARG:`/`ARGTYPE:`/`ARGCOMMENT:`,
-`RESULT:`/`RESULTTYPE:`/`RESULTCOMMENT:`); at `0x84` the table index (an int32 count, XORed,
+`RESULT:`/`RESULTTYPE:`/`RESULTCOMMENT:`; a negative offset there means the file has no info
+section, and its jobs have no descriptions); at `0x84` the table index (an int32 count, XORed,
 then 0x50-byte entries: name, cell offset, unused, columns, rows; the cells are NUL-terminated
 strings, column names first). Empty comment lines are dropped, as the agent drops empty values
 of `_JOBCOMMENTS`. Checked on 2026-11-29 against seven of the E61's files, a group file among
@@ -775,3 +776,176 @@ requests write one line per item plus one for the request. Control characters an
 format characters (U+202E, U+200B, U+2066 …) in a field are replaced with `_`. A last field,
 `telegrams`, holds the number of telegrams the telegram check judged for an EDIABAS request
 (`-` when it did not check), and each telegram check finding adds a line of its own.
+
+## `ediabasd` stdio (native engine)
+
+`ediabasd` (`engine/ediabasd-net`, stage 1 of the native engine) runs the same service as the
+VM agent's `/ediabas/*` endpoints, on EdiabasLib and the cable layer `libkline` instead of
+`api32.dll` in a VM. It has no listener: the MCP server starts `ediabasd serve` as a child
+process and speaks JSON lines on its stdin and stdout, one request at a time. A job is never
+resent. Log lines go to stderr.
+
+Request, one per line: `{"id": <any JSON value>, "method": "<name>", "params": {…}}`.
+Response, one per line: `{"id": <the same>, "ok": true, "result": {…}}` or
+`{"id": <the same>, "ok": false, "error": {"code", "message", "details"}}`. A line that is not a
+request object gets `bad_request` with `"id": null`; the server carries on.
+
+| `method` | `params` | `result` |
+|---|---|---|
+| `ecus` | `{ "filter"? }` | as `GET /ediabas/ecus` |
+| `describe` | `{ "ecu", "job"?, "filter"?, "comments"?: bool }` | as `GET /ediabas/describe` |
+| `describeFile` | `{ "ecu", "job"?, "table"?, "filter"?, "code"?: bool }` | as `GET /ediabas/describe-file` (the SGBD file read directly; `code` is a JSON boolean) |
+| `job` | the body of `POST /ediabas/job` | as `POST /ediabas/job` |
+| `jobs` | the body of `POST /ediabas/jobs` | as `POST /ediabas/jobs` |
+| `health` | `{}` | `{ "engine": "ediabasd-net", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath" }` |
+
+Unknown params are `bad_request`. `health` never opens the cable: it reads USB identities and
+try-locks the cable's lock file in `/tmp`, releasing it at once. `locked` means another session
+holds the cable; `unsupported`, that the device is not an FTDI FT232R. `latency` is what the
+last live session in this process applied (`"1ms"`, `"16ms"`, `"unsupported"`), null before any.
+`policySha256` is the SHA-256 of the embedded policy file, as the VM agent's `/health` gives it.
+- `cable.holders`: this user's other processes that have the cable's device open (libkline's
+  `kline_cable_holders`; `name` is `"?"` when it cannot be read). Empty when there are none,
+  when there is no single cable to check, or when the lookup failed (logged on stderr). libkline
+  sees only processes of the user it runs as (all of them as root), so an empty list does not
+  mean nobody.
+- `latch`: the frame-gate refusal that stops every job, or `null`. `{ "at", "ecu", "job", "what",
+  "reason", "concept", "frame", "frameLength" }`: `at` is UTC, ISO 8601 to the second; `ecu`
+  and `job` are the request's (`job` is `ENDE` for a refusal found as the live instance closed;
+  either may be null); `what` is `send`, `concept` or `break`; `reason` is the rule's reason
+  (as in `policy/telegram-cases.json`); `concept` is four hex digits or null; `frame` is the
+  refused frame's first 64 bytes as spaced hex, checksum included (`""` for a concept or break);
+  `frameLength` is its whole length. A latch file that cannot be read or parsed reads as
+  `{ "at": "", "what": "latch", "reason": "latch_file_unreadable", "frame": "", "frameLength": 0 }`
+  with the rest null, and is a latch all the same.
+- `gate`: the rule version and the first 12 hex digits of the allow-list's SHA-256 that
+  libkline's frame gate was built with (`kline_rule_version`, `kline_list_sha256_12`), both
+  null when libkline could not be asked; `matches` is true when both are this engine's own
+  (its embedded `policy/telegrams.json`).
+- `approvals`: the `reviewedJobs` list in force, as the last request read it: `pinned` and
+  `ignored` counts, the `entries` and a `hash`, as in the VM agent's `/health`.
+- `approvalsProblem`: why the last re-read of the config failed (the file's path, then what was
+  wrong), or `null` when it was good or the config is never re-read (one built in code). While it
+  is set, `approvals` is the last good list, and a removed approval is not applied yet.
+  `bridge_health` warns with it before the approved jobs.
+- `latchPath`: the latch file this process reads and writes, or `null` for a latch kept in
+  memory. `bridge_health` prints it in the LATCHED line, so the owner can compare it with the path
+  `ediabasd unlatch` prints.
+There is no `vehicle` method, as the agent has no vehicle endpoint: the MCP server reads vehicle
+status as `jobs` batches (one on the VM; on native two, the voltage sources apart, so a gate
+refusal of one cannot fail the fixed readings).
+
+**The Zig engine.** `ediabasd/` builds a second `ediabasd`, whose `health` gives
+`"engine": "ediabasd-zig"`. It serves `ecus`, `describe`, `describeFile` and `health` on the same
+stdio lines and the same command line (with `unlatch`), reading SGBD files directly, and opens
+no cable. It differs from the .NET engine in these ways:
+- D1: it runs no job. `job` and `jobs` answer `ediabas_unavailable` with `details.reason`
+  `no_interpreter`, and `ediabasd job` is a usage error.
+- D4: the job policy's patterns must be in a small subset; any other pattern makes every verdict
+  `policy_unavailable`.
+- D5: policy text outside Windows-1252 is refused, and a `reviewedJobs` entry holding such a
+  character is counted as ignored.
+- D6: `config.json` must be strict JSON; comments and trailing commas are refused with a message
+  that says so.
+- D7: in audit lines every character outside printable ASCII becomes `_`.
+- Its audit lines give `zig-stdio` or `zig-cli` as the remote address, so that the log both
+  engines append to tells them apart.
+- `describe` of a file the Ecu folder's listing shows but that cannot be read or cannot be
+  parsed as an SGBD file answers `sgbd_unreadable` (reason as `describeFile` gives it), where the
+  .NET engine answers `ediabas_error` (EdiabasLib's error 90 for a file that is not an SGBD). Both refuse; the Zig
+  answer is the one both engines' `describeFile` give. The not-an-SGBD case is the one difference
+  in `describe`'s answers the M3 comparison found ([m3-results.md](native/m3-results.md),
+  section 4); accepted 2026-12-01. An Ecu folder that cannot be listed is `ecu_not_found` from
+  `describe` and `sgbd_unreadable` ("the file could not be read") from `describeFile`, as from
+  the .NET engine.
+
+**What differs from the VM.**
+- **Describe never touches the cable.** `_` jobs (`_JOBS`, `_JOBCOMMENTS`, `_ARGUMENTS`,
+  `_RESULTS`, …) run on an offline EdiabasLib instance that does not run `INITIALISIERUNG`.
+  Real EDIABAS runs it first even for `_JOBS`; for an SGBD whose INIT sends a telegram, the
+  native describe therefore works without the car where the VM's does not. Deliberate.
+- **Group files** (`.grp`): describe uses the variant the group last resolved to at the car,
+  cached in `$XDG_STATE_HOME/bimmer-bridge/variants.json` and keyed by the `.grp` file's hash.
+  With no entry it fails with `needs_car`. A `job` or `jobs` request on a group
+  resolves it at the car (EdiabasLib runs its `IDENTIFIKATION`, as EDIABAS does) and stores it.
+  A cache file that cannot be read or parsed, or that names a group twice in any ASCII case,
+  counts as empty. A store that fails (an unwritable state directory, a full disk) is a warning
+  on stderr, and the job goes on.
+- No process conflict check: the cable's lock (`flock` and exclusive open) does that job, and a
+  cable held by another program is `cable_in_use`. Before a request opens the cable, `ediabasd`
+  also asks libkline which of this user's other processes have it open; one that does fails the
+  job with `cable_in_use`, its message naming it (`screen (pid 4242) has the cable open; close
+  it first.`), and a lookup that fails refuses the job too. With no single cable to resolve
+  there is nothing to check, and opening fails with its own reason.
+- **`describe` runs no live job.** On the native backend the Mac's `ediabas_describe` always
+  reads the SGBD this way; `fromFile` is ignored and `table` is refused (VM backend only).
+
+**Errors only the native engine gives** (the reason comes from `libkline`):
+
+| `code` | When |
+|---|---|
+| `cable_unsupported` | the serial device is not an FTDI FT232R (USB `0403:6001`) |
+| `cable_permission` | the device cannot be opened for lack of permission (on Linux, the udev rule) |
+| `frame_refused` (403) | the cable layer's frame gate refused a telegram the telegram rule does not allow (see "Telegram rule"), a concept it does not read, or a break with no accepted concept. The whole request fails, whatever the SGBD made of the send error. Nothing more is sent, and no line is changed except to release a break. The refusal is then **latched** (below). `details` is `{ errorCode: 9005, errorText }`. While latched, every `job` and `jobs` request gets `frame_refused` before anything else, with `details` `{ what, reason, concept, frame, latched: true }` (`FrameRefusalDetails`; the fields as in `health`'s `latch`) and a message saying since when and that the owner must run `ediabasd unlatch`. A refusal in a job that then runs out of time is answered `job_timeout`, not `frame_refused`; the latch is set all the same, and `health` shows it |
+| `needs_car` (409) | a describe on a group file whose variant is not cached yet |
+| `variant_changed` (409) | a job on a group file was screened against the variant cached from an earlier session, and at the car the group resolves to another. The job is not run, nor the new variant's `INITIALISIERUNG`; the cache now holds the new variant, so the same call then works. `details` is `{ errorCode: 9008, errorText }`; the text names the group, the new and the old variant. In `jobs` it is that item's error. The guard relies on the screen and the job running in one request, which the service always does |
+| `telegram_check_unavailable` (503), `details.reason` `gate_mismatch` | libkline's frame gate is not this engine's own: its rule version or allow-list hash differs from the engine's embedded `policy/telegrams.json`, or it could not be asked (checked once, at start). Every `job` and `jobs` request is refused; `ecus`, `describe` and `health` still answer, and `health`'s `gate.matches` is false. The Mac server refuses every `ediabas_*` tool itself with its own `gate_mismatch` when `health` reports no `gate`, no `gate.list`, or `gate.matches` false, or when `gate.list` is not the first 12 hex digits of the SHA-256 of the Mac's own `policy/telegrams.json` (or the Mac cannot read that file) ([tools.md](tools.md)) |
+
+**The latch.** A frame-gate refusal is written to `latch.json` in the state directory
+(`$XDG_STATE_HOME/bimmer-bridge`, mode 0600) the moment the cable binding first meets it, while
+the job is still running, so a kill before the job ends still leaves the file. It is set again
+after the job, after the SGBD's `ENDE` at the end of a request, and before a stuck exit. A
+refusal in the description screen's own read fails the whole request too. The first refusal is
+kept. While the file exists, `job` and `jobs` are refused at once (above), in this process and
+every later one; `ecus`, `describe` and `health` still answer. A file that exists but cannot be
+read, parsed or reached is a latch. If the file cannot be written, or cannot be read when a
+refusal is met (an unreadable file is left as it is), the process stays latched from memory and
+says so on stderr; that latch ends with the process. There is no stdio method
+to clear it: the owner runs `ediabasd unlatch` in a terminal (below). Any other process of the
+same user can remove the file too; the bridge does not stop that ([safety.md](safety.md#native-engine)).
+
+An `ediabas_error` for IFH-0003 with no cable-layer reason says to check the cable switch is on
+K-line. In `details`, `errorCode` is EDIABAS's code, or one of 9001–9008 when the cable layer
+or the engine gave the reason (`no_device`, `locked` or another process holding the cable,
+`not_ftdi`, `permission`, `gate_refused`, a group with no cached variant, an echo mismatch, a
+changed variant; `NativeErrorCodes` in `vm-agent/EdiabasAgent.Core/EdiabasErrorMap.cs`).
+
+**A job that does not stop.** If a job is still busy 10 s after it was broken off
+(`EdiabasService.BreakGraceMs`), `ediabasd` writes that request's response, latches any refusal
+its cable holds, and exits with code 3; the next request starts a fresh one.
+
+**Config** (`$XDG_CONFIG_HOME/bimmer-bridge/config.json`, default `~/.config/…`): `ecuPath`
+(required), `port` (optional when exactly one cable is present), `jobTimeoutSeconds` (30),
+`maxJobTimeoutSeconds` (60, at most 60), `reviewedJobs`,
+`traceDir`, `recordDir`, `latencyMs` (1 or 16, default 1: the FTDI latency timer set when the
+cable opens; 16 is for M2's echo measurement). Unknown keys are errors, and so is a key given
+twice. `reviewedJobs` is re-read from the file before every request, `health` included, so an
+approval added or removed applies without a restart; nothing else is taken from the re-read.
+The whole file must still be valid: if it is not (an `ecuPath` that does not exist, say), the
+previous list stays in force, with a warning on stderr, until the file validates. The audit log is
+`$XDG_STATE_HOME/bimmer-bridge/audit.log` (default `~/.local/state/…`), in the format below,
+with `stdio` or `cli` as the remote address (`zig-stdio` or `zig-cli` from the Zig engine)
+and the method as the request. The state directory
+is created 0700 and `audit.log`, `variants.json` and `latch.json` 0600. A state directory or
+`audit.log` from an older build keeps its mode; the other two are replaced whole at each write.
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` are used only when they are absolute paths, and so is
+`HOME` for the defaults; when neither gives the config path or the state directory, that is a
+config error (exit 78 from the command line).
+
+The same methods run from a shell: `ediabasd ecus [FILTER]`, `ediabasd describe ECU [JOB]
+[--filter X] [--no-comments]`, `ediabasd job ECU JOB [--args A] [--results R] [--timeout N]`,
+`ediabasd health`, each with `--config PATH`. Exit 0 ok, 1 error response,
+2 usage, 3 stuck, 78 config error.
+
+`ediabasd unlatch [--config PATH]` is a command line only, for the owner. It prints the latch as
+JSON and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`, and exits 0. A latch
+file it cannot remove (a directory at that path, a read-only state directory) prints the latch,
+then `ediabasd: cannot remove <path>: <why>` on stderr, and exits 1; the latch stays. It needs
+neither the cable nor libkline. The config only has to load (a config error exits 78); it does
+not choose the latch file. The state directory comes from `XDG_STATE_HOME` (an absolute path),
+else an absolute `HOME` (`~/.local/state/bimmer-bridge`); with neither it is a config error
+(78), never a directory relative to the current one. So it must be run with those as the server's child
+has them (the Mac server passes its own `XDG_STATE_HOME` and `HOME` to the child). The Mac's
+`bridge_health` prints the command with the server's `ediabasd` and `--config`, not its
+environment. A run that looks at another directory prints `not latched (<path>)` and the latch
+stays: compare the path it prints with the latch file `bridge_health` names (`latchPath`).

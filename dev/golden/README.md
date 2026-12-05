@@ -1,0 +1,90 @@
+# Golden files
+
+What the .NET engine (EdiabasLib on libkline, the reference) gives. The Zig engine is judged
+against these files.
+
+- `coverage-offline.jsonl`: `dev/coverage/jobs.json` (upstream's coverage jobs) run by
+  `coverage run --interface offline`, one JSON record per job (217 jobs in 125 runs).
+- `coverage-replay.jsonl`: the same jobs on an empty libkline replay (`coverage run --interface
+  replay`, no recording named): the M1 configuration, where an xconnect opens no device and every
+  send fails.
+- `fixtures-offline.jsonl`: `dev/coverage/fixture-jobs.json` run by `coverage run --interface
+  offline --ecu ediabasd/zig-out/fixtures/Ecu`: this repo's own hand-assembled fixture SGBDs, for
+  the ops upstream's coverage jobs never run (so far `fix_files.prg`: the file ops). The fixture
+  SGBDs are built by `zig build fixtures` in `ediabasd/` (from `ediabasd/src/testing/fixtures.zig`,
+  with the BEST/2 assembler `best_asm.zig`) and never tracked; building `dev/coverage.Tests` runs
+  it. The test also checks, from the run's trace, that the engine ran `FILE_READ`'s instructions as
+  listed in `fixtures.zig`.
+- `opcodes.json`: upstream's opcode table (`coverage opcodes`, EdiabasNet's private `OcList` read by
+  reflection), in table order: code, mnemonic, and whether EdiabasLib implements it.
+- `numeric-cases.json`: fixed inputs and what .NET gives for them: EdiabasNet's `StringToValue`,
+  `StringToFloat`, `FormatResult` (every result type, value and format) and `GetErrorDescription`
+  (every `ErrorCodes` member), System.Text.Json's text for a real, and the engine's double to `long`
+  to narrower integer casts. Integers are decimal strings, doubles their 16 hex digits. Written by
+  `dev/coverage.Tests/NumericCasesTests.cs`, which also builds it under other cultures and gets the
+  same text. Error codes that share a number (the `*_LAST` aliases) appear in `Enum.GetNames` order:
+  a reader keys on `name`, not on position.
+- `link-cases.json`: 20 hand-written BMW-FAST link scenarios. Each case's `given` (the
+  parameters, a libkline recording, the calls) is written by hand; `expect` is what the engine
+  gives on a lenient replay of the recording: the results, the transport's last reason, and
+  `strict`, every cable call it made (the replay's own recording, `open` and `close` dropped,
+  `t_us` and `start_us` removed), which replays strictly with the same results. Written by
+  `engine/EdiabasLib.Native.Tests/LinkCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"`), which keeps
+  each `given` byte for byte, replaces only `expect`, and builds the text twice in separate temp
+  folders to prove it the same.
+- `request-cases.json`: 46 job and jobs request bodies and what the agent's parser
+  (`RequestParsing.ParseJob`, `ParseJobs`) gives for each. Each case's `given` is written by hand:
+  `body`, the body as text (parsed as its UTF-8 bytes), or `bodyHex`, the bytes as hex for a body
+  that is not valid UTF-8. `expect` is `ok`, the parsed request, or `error`, the error as the
+  stdio front writes it, preceded by the failure's HTTP status. One case, `64 KiB + 1`, holds its
+  65537-byte body written out, so the file is about 80 KB. Written by
+  `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs`, which keeps each `given` byte for byte and
+  replaces only `expect`.
+- `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
+  from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
+  with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status. Written by
+  `vm-agent/EdiabasAgent.Tests/ErrorCasesTests.cs`.
+
+  Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test vm-agent/EdiabasAgent.Tests --filter
+  "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
+
+The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and
+`dev/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
+write back byte for byte, and each pins its own count (217 records in each file; 217 jobs in 125
+runs in the job list). `dev/coverage.Tests` builds through `zig build fixtures`, which runs those
+tests first, so a failing Zig test stops the .NET tests from building.
+
+Changing the job list, in this order:
+
+1. Edit `dev/coverage/jobs.json`; in the same change update the job-list count in
+   `coverage_model.zig` ("the job list names ...") and the counts `GoldenTests.cs` asserts before it
+   writes (217 lines, 125 runs). The Zig record count still matches the old golden files, so
+   `zig build fixtures` passes.
+2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command below).
+3. Update the Zig record count (217) in `coverage_model.zig` to the new files'. Until then the Zig
+   tests, and so every `dev/coverage.Tests` build, fail. If a new record does not write back byte
+   for byte, fix `writeRecord` there.
+
+A new key in a run of `jobs.json` must also be added to `RawRun` in
+`ediabasd/src/testing/coverage_model.zig`: the Zig reader refuses keys it does not know, and the
+.NET test project's build runs the Zig tests.
+
+Updating the Zig record count before regenerating deadlocks: the Zig test fails on the old files,
+so the .NET tests that would write the new ones never build.
+
+The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs` and
+`NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests --filter
+"FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests"`), which otherwise check that
+the engine still gives exactly these files. Never edit them by hand.
+
+They hold no path, clock value or process id: the Ecu folder is written `<ECU>`, and a result that
+depends on where the checkout is (`results10`'s `CFGSG_ECUPATH_Y`) `<volatile>`. The test proves it by
+running the jobs again on a copy of the SGBDs in another folder and getting the same text.
+
+The corpus is upstream's own test SGBDs (`cmd_test1.prg`, `cmd_test2.prg`, `base1.prg`,
+`base2.prg`, `cmd_ident.grp` and the two test text files, in place from
+`third_party/ediabaslib/EdiabasLib/Test/Ecu/`), plus the fixture SGBDs this repo's own builder
+writes (`fixtures-offline.jsonl`, proved machine-independent the same way, from a copy of
+`fix_files.prg` and `fixture.txt` in another folder). No BMW SGBD is run, and no BMW file is kept
+here.

@@ -25,7 +25,36 @@ to the VM: [install.md](install.md#updating).
 | MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub agent, policy (every shared case), VM lookup, token, formatting (km to miles), audit |
 | deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
 | dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | replay agent, scrubber, and a session of the real MCP server answering tool calls from the replay agent, all on synthetic recordings in temporary folders; and a check that every committed fixture needs no scrubbing |
-| everything | `./release.sh --no-build` | the four above plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and, when `pwsh` is installed, a parse check of the `vm-setup/*.ps1` scripts |
+| cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
+| Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process |
+| telegram gate | `(cd gate && zig build test --summary all)` | `XGate32.dll`'s rule and handler, every case in `policy/telegram-cases.json` |
+| native engine | `$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST link cases (`dev/golden/link-cases.json`) |
+| parity harness | `$D test dev/coverage.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, the opcode table, the numeric cases, the fixture SGBDs ([dev/README.md](../dev/README.md#parity-harness-m3)) |
+| everything | `./release.sh --no-build` | the four VM-side suites above (agent, MCP server, deploy server, dev tools) plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and, when `pwsh` is installed, a parse check of the `vm-setup/*.ps1` scripts |
+
+The native suites need Zig 0.16 (`/opt/homebrew/bin/zig`) and the .NET 10 SDK; `release.sh`
+does not run them. For `dotnet` by hand:
+
+```sh
+(cd kline && zig build test --summary all)
+(cd gate && zig build test --summary all)
+(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)
+export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
+$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests && $D test dev/coverage.Tests
+(cd mac-mcp && npx vitest run && npm run test:dev)
+dev/check-no-bmw-files.sh
+python3 -m unittest dev/test_serve.py
+```
+
+`-Drequire_test_ecu=true` makes a missing `third_party/ediabaslib` submodule a failure. Without
+it, the one test that reads upstream's test SGBDs is skipped, which suits a build made only to
+install. `$D test dev/coverage.Tests` runs `zig build fixtures` in `ediabasd/` first, which runs
+the ediabasd Zig tests.
+
+`zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
+building `engine/` runs it, so a failing kline test fails the engine build too. `zig build` in
+`ediabasd/` likewise runs its tests first and installs `ediabasd/zig-out/bin/ediabasd` (the Zig
+engine) only if they pass.
 
 The agent tests cover only `EdiabasAgent.Core`, which has no Windows dependencies. The Windows
 host (`vm-agent/EdiabasAgent/`: Kestrel, P/Invoke into `api32.dll`, window capture, file
@@ -44,6 +73,8 @@ handles) is built by `vm-agent/build.sh` but can only be exercised in the VM, by
 | `sgbd-sweep.ts` | reads copies of the VM's SGBD and group files (`.prg`, `.grp`), decodes each job's code (instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every job the job policy allows, under the SGBD's name or any group that resolves to it, that sends something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)) |
 | `scrub-fixtures.ts` | copies a raw recording (`EDIABAS_RECORD_DIR`) into `fixtures/<scenario>/` with identifiers removed |
 | `fixtures/` | recorded scenarios (`idle`, `inpa-open`): [dev/fixtures/README.md](../dev/fixtures/README.md) |
+| `coverage/`, `coverage.Tests/`, `golden/` | the parity harness's runner (`coverage run`, `compare`, `opcodes`), its tests, and the golden files: [dev/README.md](../dev/README.md#parity-harness-m3) |
+| `trace-diff.ts`, `trace-opcodes.ts`, `trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([dev/README.md](../dev/README.md#trace-diffts)) |
 | `test/` | vitest tests for the replay agent, scrubber and SGBD sweep, run from `mac-mcp`; `fixtures-clean.test.ts` checks that every committed fixture needs no scrubbing; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
 
 ```sh
@@ -62,6 +93,46 @@ root (git-ignored; see `config.local.example.json`), else the first network card
 these it stops and says to set `EDIABAS_VM_MAC` or `EDIABAS_VM_NAME`. A broken
 `config.local.json` is a warning, not an error. The TypeScript tools have no dependencies and
 need Node 24+ (they run through type stripping).
+
+## Trying the native backend
+
+The VM stays the default. To try the native engine (`ediabasd`) from Claude, with the cable on
+the Mac (unticked in UTM's USB menu):
+
+1. Build it: `DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net`,
+   and `cd mac-mcp && npm run build`.
+2. Give `ediabasd` a config (`~/.config/bimmer-bridge/config.json`, at least `"ecuPath"`; see
+   [api.md](api.md#ediabasd-stdio-native-engine)), and check it with `ediabasd health`.
+3. In `config.local.json`: `"backend": "native"` and `"dotnetRoot": "/opt/homebrew/opt/dotnet@10/libexec"`
+   (`ediabasd` exits at once without it), plus `ediabasdPath` / `ediabasdConfig` if they are not
+   the defaults. Or register a second MCP server with `EDIABAS_BACKEND=native` in its environment.
+4. Restart Claude. `bridge_health` replaces `vm_health`; there are no `vm_*` tools.
+
+To have the Zig engine answer `ediabas_list_ecus` and `ediabas_describe` (jobs stay on the .NET
+engine), build it with `(cd ediabasd && zig build)` and add
+`"describeEnginePath": "<repo>/ediabasd/zig-out/bin/ediabasd"` to `config.local.json` (or set
+`EDIABASD_DESCRIBE_PATH`), then restart Claude. `bridge_health` shows a `Describe engine:` line;
+both engines read the same `ediabasdConfig` and must carry this checkout's `policy/policy.json`.
+The Zig engine reads that config as strict JSON (decision D6): a comment or a trailing comma stops
+it while the .NET engine carries on. It then exits 78 at start, with the reason in
+`engine_unavailable`, or, while running, keeps its previous `reviewedJobs`. `bridge_health` warns
+when the describe engine's approved jobs are not the job engine's or it could not re-read them,
+and `ediabas_describe` and `ediabas_list_ecus` then start with a `WARNING` line: the review states
+they show may not be what a run applies. Keep `ediabasdConfig` strict JSON.
+
+A frame-gate refusal latches until the owner runs `ediabasd unlatch` in a terminal, with
+`XDG_STATE_HOME` and `HOME` as the server's child has them (they choose the state directory;
+`--config` does not). `bridge_health` shows the latch and prints the command with the server's
+`ediabasd` and `--config`, not its environment; a run that prints `not latched (<path>)` looked
+at another directory ([engine/README.md](../engine/README.md#the-latch-and-the-state-files)).
+
+The frame gate enforces the shared telegram rule ([api.md "Telegram rule"](api.md#telegram-rule)):
+a `$30`/`$31` read runs natively only once its exact telegram is on `policy/telegrams.json`
+(`NVE_65 STATUS_BORDNETZSPANNUNG` and `IHKA60 STATUS_VERBRAUCHERREDUZIERUNG` are; `NVE_65
+STATUS_PAIRING` was from 2026-11-24 and was taken off on 2026-11-29). The others stay on the VM backend; `dev/m2/gate-refused.json`
+lists the refused first telegrams (regenerated with policy version 5 and the new rule:
+253 pairs). The M1 results ([m1-results.md](native/m1-results.md), section 2) record the
+earlier deny-list gate.
 
 ## Policy fixtures: both sides must agree
 

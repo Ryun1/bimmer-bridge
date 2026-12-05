@@ -56,6 +56,10 @@ describe("expectedList", () => {
 });
 
 describe("readVehicleOrder", () => {
+  it("on the native backend (no agent) says there is no VM to read it from", async () => {
+    expect(await readVehicleOrder(undefined)).toEqual({ missing: "the native backend has no VM to read it from" });
+  });
+
   // The agent refuses length without offset (vm-agent LogService.cs): ask for both.
   it("returns the order and when it was written", async () => {
     const r = await readVehicleOrder({ readLog: async (q) => { expect(q).toEqual({ path: FA_TRC_PATH, offset: 0, length: 4096 }); return logRead(OWNER); } });

@@ -759,7 +759,7 @@ describe("ediabas_vehicle_status", () => {
     );
     const r = await call("ediabas_vehicle_status");
     expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/^\[job_not_allowed\] config\.local\.json voltageSources\[0\] \(NVE_65 STEUERN_X\) is refused by the job policy \(rule deny\.substring:STEUER\)\. Nothing was sent to the VM\./);
+    expect(r.text).toMatch(/^\[job_not_allowed\] config\.local\.json voltageSources\[0\] \(NVE_65 STEUERN_X\) is refused by the job policy \(rule deny\.substring:STEUER\)\. Nothing was sent\./);
     expect(r.text).toMatch(/fix voltageSources in config\.local\.json on the Mac/);
     expect(agent.requests.filter((q) => q.path.startsWith("/ediabas/"))).toEqual([]);
   });

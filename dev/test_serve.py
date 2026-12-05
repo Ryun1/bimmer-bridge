@@ -536,6 +536,14 @@ class BindAndClients(unittest.TestCase):
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', block)), serve.LOCAL_KEYS)
         self.assertIn('vmName: "%s"' % serve.VM_NAME_DEFAULT, config_ts)
 
+    def test_native_backend_keys_are_known_and_left_to_the_mcp_server(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "config.local.json"
+            path.write_text(json.dumps({"vmName": "Win11", "backend": "native", "ediabasdPath": "/x/ediabasd",
+                                        "ediabasdConfig": "~/c.json", "dotnetRoot": 5}),
+                            encoding="utf-8")
+            self.assertEqual(serve.read_local_config(path), ({"vmName": "Win11"}, []))
+
     def test_read_local_config(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "config.local.json"

@@ -96,6 +96,8 @@ export const FINAL_CODES: ReadonlySet<string> = new Set([
   "cable_in_use",
   "ediabas_request_lost",
   "job_timeout",
+  // Native: the engine's frame gate refused a telegram and has latched until the owner clears it.
+  "frame_refused",
 ]);
 
 /**
@@ -117,6 +119,13 @@ const NOT_SENT_CODES: ReadonlySet<string> = new Set([
   "config_error",
   // EDIABAS could not open the interface (IFH-0018): nothing went out on the cable.
   "cable_not_found",
+  // Native: the engine could not start, its gate is not this Mac's, the cable could not be opened,
+  // or a group file now answers as another variant (the job was not run; the same call again runs it).
+  "engine_unavailable",
+  "gate_mismatch",
+  "cable_unsupported",
+  "cable_permission",
+  "variant_changed",
 ]);
 
 const callAgain = (w: LoopWords) => `call ${w.tool} again.`;
@@ -137,7 +146,7 @@ function finalStop(e: BridgeError, req: Request, w: LoopWords): Stop {
 export function errorStop(e: BridgeError, req: Request, w: LoopWords = SWEEP_WORDS): Stop | null {
   if (FINAL_CODES.has(e.code)) return finalStop(e, req, w);
   if (NOT_SENT_CODES.has(e.code)) {
-    return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job}; it did not reach the car)`, final: false, advice: `deal with the cause (vm_health), then ${callAgain(w)}`, label: "stopped" };
+    return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job}; it did not reach the car)`, final: false, advice: `deal with the cause (vm_health, or bridge_health on native), then ${callAgain(w)}`, label: "stopped" };
   }
   return null;
 }
@@ -211,7 +220,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     }
     const out = await send(VOLTAGE);
     if ("latched" in out) {
-      const why = `${VOLTAGE_NAME} would latch the agent's telegram gate: ${out.latched}`;
+      const why = `${VOLTAGE_NAME} would latch the telegram gate: ${out.latched}`;
       if (first) throw new BridgeError("job_would_latch", `${notStarted}: ${why}. Nothing was sent.`);
       return { reason: errorText("job_would_latch", why), final: false, advice: IGNITION_OFF, label: "stopped" };
     }

@@ -1,0 +1,238 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using EdiabasLib;
+
+namespace Coverage.Tests;
+
+/// dev/golden/numeric-cases.json: what EdiabasLib gives for number parsing, result formatting and
+/// error texts, what System.Text.Json writes for a real, and the double-to-integer casts the engine
+/// does. The inputs are fixed here; the outputs are whatever .NET gives. Read by the Zig tests,
+/// which must give the same. Every integer is a decimal string and every double its 16 hex digits.
+public sealed class NumericCasesTests
+{
+    const string FileName = "numeric-cases.json";
+
+    /// EdiabasNet's static fields need code page 1252; the engine registers it first
+    /// (EdiabasFactory.EnsureEncoding). Without it EdiabasNet's type initializer throws, and .NET
+    /// keeps that failure for the life of the process, so it is registered before any test runs.
+    static NumericCasesTests() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
+    static readonly string[] StringToValueInputs =
+    [
+        "", " ", "0", "7", "-5", " -5", "-5 ", "+5", "--5", "-",
+        "0x10 ", "0X1f", "0x", "0xG", "-0x10", "0xFFFFFFFF", "0xFFFFFFFFFFFFFFFF", "0x10000000000000000",
+        "0y011001 ", "0Y1", "0y", "0y2",
+        "4294967295", "4294967296", "-2147483649", "9223372036854775807", "9223372036854775808",
+        "1e3", "1.9", "1,5", "12abc", "abc", "a1", "7 8", "\t7", "7\n", "０", "٣", "0b101", "017",
+    ];
+
+    static readonly string[] StringToFloatInputs =
+    [
+        "", " ", "1", "-1", "+1", "--1", "1.5", "1,5", "1,5,5", ".5", "5.", "-.5",
+        "1e3", "1E-5", "1e", "1e+", "1.2e308", "1e309", "-1e309", "4.9e-324", "1e-400",
+        "NaN", "Infinity", "-0", "0x10", " 1 ", "1 2", "abc", "1abc", "ä1", "１",
+    ];
+
+    /// The Int64 the engine stores for a B W D C I L result.
+    static readonly long[] Integers =
+        [0, 1, -1, 127, 128, 255, 256, 32767, 32768, 65535, 65536, 2147483647, 2147483648, 4294967295, -2147483648];
+
+    static readonly double[] Reals =
+    [
+        0.0, -0.0, 1, -1, 0.1, 1.5, 2.5, 1e20, 1e21, 1e-5, 1e-7, 123456789.125, 1.7976931348623157e308, 5e-324,
+        double.NaN, double.PositiveInfinity, double.NegativeInfinity,
+    ];
+
+    static readonly string[] Texts = ["", "abc", "12", " 12 ", "0x1F", "1.5", "äöü"];
+
+    static readonly string[] Binaries = ["", "00", "41424300", "FF"];
+
+    static readonly string[] ExtraFormats =
+        ["D", "5D", "-5D", "05D", "X", "08X", "-8X", "5.2R", "E", "12.4E", "10T", "-10T", "3T", "Q", "5", " 5 D "];
+
+    static readonly double[] ExtraJsonReals =
+        [100, 1e15, 1e16, 1e17, 123456789012345680, 0.000001, 1.0 / 3, 2.0 / 3, 12.5];
+
+    static readonly double[] ExtraCasts = [255.9, -0.5, 2147483648, -2147483649, 4294967296, 1e19, -1e19, 9.3e18];
+
+    static readonly JsonSerializerOptions StringJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    static double[] JsonRealInputs() => [.. Reals.Where(double.IsFinite), .. ExtraJsonReals];
+
+    static double[] CastInputs() => [.. Reals, .. ExtraCasts];
+
+    /// "" first, then every distinct format of dev/coverage/jobs.json's runs (the text after "="),
+    /// then the extra ones, each once, in that order.
+    static List<string> Formats()
+    {
+        var fromJobs = JobList.Load(JobList.DefaultPath())
+            .SelectMany(r => r.Formats ?? [])
+            .Select(f => f[(f.IndexOf('=') + 1)..]);
+        return new[] { "" }.Concat(fromJobs).Concat(ExtraFormats).Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    static string Str(string? s) => s == null ? "null" : JsonSerializer.Serialize(s, StringJson);
+
+    static string Int(long v) => Str(v.ToString(CultureInfo.InvariantCulture));
+
+    static string Bits(double d) => Str(BitConverter.DoubleToInt64Bits(d).ToString("X16", CultureInfo.InvariantCulture));
+
+    static string Bool(bool b) => b ? "true" : "false";
+
+    /// The outcome's fields, or "throws" with the exception's type name.
+    static string Outcome(Func<string> fields)
+    {
+        try
+        {
+            return fields();
+        }
+        catch (Exception ex)
+        {
+            return "\"throws\": " + Str(ex.GetType().Name);
+        }
+    }
+
+    static void Section(StringBuilder sb, string name, List<string> cases, bool last = false)
+    {
+        sb.Append("  ").Append(Str(name)).Append(": [\n");
+        for (var i = 0; i < cases.Count; i++)
+        {
+            sb.Append("    {").Append(cases[i]).Append('}').Append(i < cases.Count - 1 ? ",\n" : "\n");
+        }
+
+        sb.Append("  ]").Append(last ? "\n" : ",\n");
+    }
+
+    static List<string> StringToValueCases() => StringToValueInputs.Select(s => "\"in\": " + Str(s) + ", " + Outcome(() =>
+    {
+        var v = EdiabasNet.StringToValue(s, out var valid);
+        return "\"value\": " + Int(v) + ", \"valid\": " + Bool(valid);
+    })).ToList();
+
+    static List<string> StringToFloatCases() => StringToFloatInputs.Select(s => "\"in\": " + Str(s) + ", " + Outcome(() =>
+    {
+        var v = EdiabasNet.StringToFloat(s, out var valid);
+        return "\"bits\": " + Bits(v) + ", \"valid\": " + Bool(valid);
+    })).ToList();
+
+    static List<string> FormatResultCases()
+    {
+        var values = new List<(string Type, EdiabasNet.ResultType ResType, string Value, object OpData)>();
+        foreach (var (letter, type) in new[]
+                 {
+                     ("B", EdiabasNet.ResultType.TypeB), ("W", EdiabasNet.ResultType.TypeW), ("D", EdiabasNet.ResultType.TypeD),
+                     ("C", EdiabasNet.ResultType.TypeC), ("I", EdiabasNet.ResultType.TypeI), ("L", EdiabasNet.ResultType.TypeL),
+                 })
+        {
+            values.AddRange(Integers.Select(v => (letter, type, Int(v), (object)v)));
+        }
+
+        values.AddRange(Reals.Select(d => ("R", EdiabasNet.ResultType.TypeR, Bits(d), (object)d)));
+        values.AddRange(Texts.Select(s => ("S", EdiabasNet.ResultType.TypeS, Str(s), (object)s)));
+        values.AddRange(Binaries.Select(h => ("Y", EdiabasNet.ResultType.TypeY, Str(h), (object)Convert.FromHexString(h))));
+
+        var formats = Formats();
+        var cases = new List<string>();
+        foreach (var (type, resType, value, opData) in values)
+        {
+            foreach (var format in formats)
+            {
+                cases.Add("\"type\": " + Str(type) + ", \"value\": " + value + ", \"format\": " + Str(format) + ", " + Outcome(() =>
+                    "\"out\": " + Str(EdiabasNet.FormatResult(new EdiabasNet.ResultData(resType, "RESULT", opData), format))));
+            }
+        }
+
+        return cases;
+    }
+
+    /// As the service writes a real result: System.Text.Json's number text.
+    static List<string> JsonRealCases() =>
+        JsonRealInputs().Select(d => "\"bits\": " + Bits(d) + ", \"text\": " + Str(JsonSerializer.Serialize(d))).ToList();
+
+    /// As NativeEdiabasApi's Int64 and dev/coverage's Int: (long)d, then each result accessor's
+    /// unchecked narrowing of that long.
+    static List<string> CastCases() => CastInputs().Select(d =>
+    {
+        var l = unchecked((long)d);
+        return "\"bits\": " + Bits(d) + ", \"long\": " + Int(l)
+               + ", \"int\": " + Int(unchecked((int)l)) + ", \"uint\": " + Int(unchecked((uint)l))
+               + ", \"short\": " + Int(unchecked((short)l)) + ", \"ushort\": " + Int(unchecked((ushort)l))
+               + ", \"sbyte\": " + Int(unchecked((sbyte)l)) + ", \"byte\": " + Int(unchecked((byte)l));
+    }).ToList();
+
+    /// Every member of ErrorCodes in numeric order (Enum.GetNames is sorted by value).
+    static List<string> ErrorTextCases() => Enum.GetNames<EdiabasNet.ErrorCodes>().Select(name =>
+    {
+        var code = Enum.Parse<EdiabasNet.ErrorCodes>(name);
+        return "\"code\": " + ((uint)code).ToString(CultureInfo.InvariantCulture) + ", \"name\": " + Str(name) + ", "
+               + Outcome(() => "\"text\": " + Str(EdiabasNet.GetErrorDescription(code)));
+    }).ToList();
+
+    static string Build()
+    {
+        var sb = new StringBuilder();
+        sb.Append("{\n");
+        sb.Append("  \"comment\": ").Append(Str(
+            "What the .NET engine (EdiabasLib) gives, written by dev/coverage.Tests/NumericCasesTests.cs; never edit by hand. "
+            + "Integers are decimal strings, doubles their 16 hex digits (IEEE 754 bits, upper case). "
+            + "stringToValue/stringToFloat: EdiabasNet.StringToValue/StringToFloat(in, out valid). "
+            + "formatResult: EdiabasNet.FormatResult on a result of that type (B W D C I L store an Int64, R a double, S the text, Y bytes given as hex); out null when it returns null. "
+            + "jsonReal: System.Text.Json's text for the double, as the service writes a real result. "
+            + "casts: (long)d, then that long narrowed unchecked to each type, as the engine's result accessors do. "
+            + "errorTexts: EdiabasNet.GetErrorDescription for every ErrorCodes member, in numeric order. "
+            + "\"throws\" names the exception a case threw.")).Append(",\n");
+        Section(sb, "stringToValue", StringToValueCases());
+        Section(sb, "stringToFloat", StringToFloatCases());
+        Section(sb, "formatResult", FormatResultCases());
+        Section(sb, "jsonReal", JsonRealCases());
+        Section(sb, "casts", CastCases());
+        Section(sb, "errorTexts", ErrorTextCases(), last: true);
+        sb.Append("}\n");
+        return sb.ToString();
+    }
+
+    static string BuildUnder(string culture)
+    {
+        var old = CultureInfo.CurrentCulture;
+        var oldUi = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(culture);
+            return Build();
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = old;
+            CultureInfo.CurrentUICulture = oldUi;
+        }
+    }
+
+    [Fact]
+    public void Fixture_is_what_dotnet_gives()
+    {
+        var text = BuildUnder("");
+
+        // The same bytes under cultures with another decimal separator and other casing rules:
+        // nothing in the file depends on the machine's culture.
+        Assert.Equal(text, BuildUnder("de-DE"));
+        Assert.Equal(text, BuildUnder("tr-TR"));
+
+        using (JsonDocument.Parse(text)) { }
+
+        Golden.Check(FileName, text);
+    }
+
+    [Fact]
+    public void The_input_lists_are_all_there()
+    {
+        Assert.Equal(40, StringToValueInputs.Length);
+        Assert.Equal(31, StringToFloatInputs.Length);
+        Assert.Equal(23, JsonRealInputs().Length);
+        Assert.Equal(25, CastInputs().Length);
+        var errorTexts = ErrorTextCases();
+        Assert.Equal(Enum.GetValues<EdiabasNet.ErrorCodes>().Length, errorTexts.Count);
+        Assert.DoesNotContain(errorTexts, c => c.Contains("\"throws\"", StringComparison.Ordinal));
+    }
+}

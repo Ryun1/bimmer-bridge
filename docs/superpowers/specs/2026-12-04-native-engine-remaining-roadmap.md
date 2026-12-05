@@ -1,0 +1,490 @@
+# Native engine: the remaining road to a Zig-only engine
+
+Date: 2026-12-04. Status: **approved** (Ryan, 2026-12-04), with decisions A to K as proposed below.
+Follows the [native engine design](2026-11-22-native-engine-design.md) (M3 items 3 and 4, and
+M4). Where this document proposes something the design does not say, it is listed under
+"Decisions" and is Ryan's to change.
+
+This is a roadmap, not a task list. Each phase below gets its own implementation plan in
+`docs/superpowers/plans/` when it starts; the list of those plans is at the end.
+
+## Intent
+
+Finish the native engine: one Zig binary reads the car, with no .NET runtime and no Windows VM
+behind the bridge, on macOS and Linux, published under GPL-3.0. The work left is almost all
+*porting with proof*: the cable risk was retired at the car (M2), and what remains is making a
+second implementation of EdiabasLib's interpreter and BMW-FAST handling that cannot quietly
+differ from the first.
+
+## Where things stand
+
+| Milestone | State | Evidence |
+|---|---|---|
+| M0 census and cable bring-up | done (Linux hardware half deferred) | `docs/native/m0-results.md` |
+| M1 `.NET ediabasd` at the desk | done | `docs/native/m1-results.md` |
+| M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
+| Native as default backend | PR #49 **open** against `design/native-engine` | one line of `mac-mcp/src/config.ts` plus docs |
+| M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
+| M3.3 interpreter in Zig | **not started** | Zig `job`/`jobs` answer `no_interpreter` (`ediabasd/src/front.zig:187`) |
+| M3.4 BMW-FAST and DS2 in Zig | **not started** | |
+| Zig job service (the `job`/`jobs` path) | **not started**; parts exist for `describe` and `health` | table in phase 4 |
+| M4 publish | **not started** | no CI, no native install docs, `release.sh` knows only the VM agent |
+| `design/native-engine` → `main` | **not merged**: 159 commits ahead, 4 behind; `main` is still MIT | |
+
+Facts that shape the plan:
+
+- **The port's size.** `EdiabasNet.cs` 7,617 lines and `EdOperations.cs` 3,278: 184 opcodes, 166
+  handlers, 16 unimplemented upstream (none used by any of the 1,604 files in the owner's Ecu
+  folder, M0 section 3). BMW-FAST in `EdInterfaceObd.cs` is about 300 lines, 150 to 200 of
+  logic. The C# job path the Zig service must match is `EdiabasService.cs` (1,534) and
+  `NativeEdiabasApi.cs` (674).
+- **This car is BMW-FAST, with one KWP2000\* fallback.** All 43 `expectedModules`, their option
+  modules, `E60` and the engine and gearbox variants set concept `0x010F` at 115200 in their
+  `INITIALISIERUNG` (`~/ediabas-ecu-census.json`, checked 2026-12-04); `UTILITY` and `TMODE`
+  set none. But the census sees only the first `xsetpar`: at the car, `D_PGS`'s SGBD went on to
+  try KWP2000\* (`0x010D`, 9600 baud) when the module did not answer (M2 results, section 4).
+  So KWP2000\* is reachable on this car, and M0's "BMW-FAST and DS2 only" needs it added
+  (decision J). No D-CAN or DS2 is needed to read this car.
+- **DS2 is refused by the gate today.** Telegram rule version 2 refuses concept `0x0006` when it
+  is set (`gate/src/rule.zig:53`), yet the design's publish scope requires DS2 for the E46 M3.
+  One of the two has to change (decision B).
+- **libkline is already a Zig module** that `ediabasd/` imports (`ediabasd/build.zig:24`); the
+  Zig engine needs no C ABI to use it. Its replay checks sends only: it ignores line settings,
+  DTR and the concept, reads DSR as false, and replays a late byte as on time.
+- **The M2 recordings are local only** (`~/m2/{b,c,d}`, they hold the VIN). There is no
+  scrubber for them and no `.sim` exporter; nothing recorded at the car can run in CI today.
+- **Four things only the VM backend can do**: the `vm_*` tools (which the owner's own
+  `bmw-standard-tools` and `tool32-battery-registration` skills use for watching mode),
+  `fa.trc`-based option checks, reading IFH traces, and `describeFile`'s `detail`, which
+  `ediabas_find_jobs` uses to search arguments and results
+  (`mac-mcp/src/nativeClient.ts:165`). M4 as written deletes all four (P8; decisions E and F).
+
+## Goals, non-goals, anti-goals
+
+**Done means:**
+
+1. The Zig `ediabasd` runs `job` and `jobs` on the E61 with the telegrams and result sets the
+   .NET engine gives, proven at the desk on every corpus below and once at the car.
+2. The MCP server starts only that binary. The .NET engine is a test reference, built by dev
+   tooling only.
+3. The bridge has no VM backend; what the owner still needs from the VM has a home.
+4. Linux works with the same cable.
+5. Published: CI, install docs, release artifacts, a support table that says what was tested on
+   a car and what only by replay.
+
+**Non-goals:** writing to the car; widening the telegram rule for `0x30` "report current state"
+(264 reads on this car at the 2026-11-24 screen; separate work, and cheaper after M4 when the
+rule lives in fewer places); D-CAN, fast init, 5-baud; the Bluetooth OBD issues (#38 to #45);
+activations (#46); improving on EdiabasLib before parity.
+
+**Anti-goals, added to the design's:**
+
+- A commit at which the Zig engine can open a real device without also writing the latch,
+  checking the gate's identity and checking for other holders of the cable.
+- A replay switch in the installed binary: a recording must never be able to stand in for a
+  car in a build a user runs.
+- A screen difference: the Zig engine running a job the .NET engine's description or argument
+  screen would have refused.
+
+## Approach
+
+- **A. Oracle first, inside out (proposed).** Build the comparison harness and the instruction
+  trace first, port the interpreter bottom-up with no cable, then BMW-FAST on replay, then the
+  service, then one trip to the car. Every unit lands against a reference run of the .NET
+  engine on the same input.
+- **B. A vertical slice first:** only the opcodes `NVE_65 IDENT` needs, at the car early, widen
+  afterwards. It would prove the thing M2 already proved (the cable and libkline are shared),
+  put a partial interpreter on the car with the ignition on, and cost extra trips on a battery
+  that does not like them.
+- **C. Translate bimmerscope's Rust interpreter** (GPL-3) instead of EdiabasLib. Two sources of
+  truth, and the design pins EdiabasLib's quirks as the reference. It stays a reading aid.
+
+A is proposed because the remaining risk is divergence, not the cable, and because the engine
+needs the car once (Linux needs it once more, briefly).
+
+## The phases
+
+```
+P0 land ──> P1 harness ──> P2 interpreter ──> P3 BMW-FAST ──> P4 job service ──> P5 desk gate
+                                                                                     │
+        P9 Linux (any time after P0) ─────────────────────────────┐                  v
+        P8 native replacements (any time after P0) ───────────────┤            P6 trip E (car)
+                                                                  v                  │
+                              P11 publish <── trip F (Linux) <── P7 switch-over <────┘
+                                                  ^
+                                 P10 DS2 (before or after P11: decision B)
+```
+
+Only P6 (trip E) and P9's last step (trip F) need the car. Everything else never runs a job
+against a device; the global
+constraints of the [Zig front plan](../plans/2026-12-01-zig-policy-sgbd-front.md) (no car, no
+`ssh ediabas-vm` for BMW tools, no BMW file in the repo, upstream unmodified, tests before
+install) carry over to every plan.
+
+### P0. Land what is finished
+
+1. Merge PR #49 into `design/native-engine`; merge `main`'s four commits (#47, #48) back.
+2. Merge `design/native-engine` into `main` (decision A). `main` becomes GPL-3.0 with it, and
+   a session with no `backend` named goes native.
+3. The owner's `config.local.json` names `"backend": "vm"` until the first full sweep
+   (`docs/history/plans/2026-12-04-first-full-sweep.md`) has run, because that plan was desk
+   checked on the VM and native has no `fa.trc` (decision I).
+
+### P1. The parity harness
+
+Nothing in the engine changes behaviour; this phase builds what every later phase is judged by.
+
+| Unit | What |
+|---|---|
+| H1. A direct runner for each engine | A dev-only Zig executable (not installed) and the matching mode of `dev/coverage`: SGBD, job, text or binary arguments, standard arguments, results request, interface = offline, capture or a replay file, trace level; output in `dev/coverage`'s JSONL (every result with its type and raw value). The stdio `job` contract cannot carry what `coverage.bat`'s jobs need |
+| H2. Compare | `dev/coverage compare` with the Zig run as a column. Zig against .NET must be exact, `GRUPPE`/`FAMILIE` included. The 2026-11-23 VM run stays as the third column; the VM is not re-run |
+| H3. Trace diff | EdiabasLib's level-3 trace (`>`/`<` per instruction, `GetOpText` format) is the divergence finder. A tool that aligns two traces and prints the first instruction whose registers differ |
+| H4. Golden vectors | A small .NET program writes shared case files (as `policy/win1252-cases.json` does today) for everything .NET formats or parses on the engine's behalf: `flt2a`, the `""` result format (`0.000000E+000`), `StringToValue`, `StringToFloat`, `a2fix` saturation, float-to-integer casts, `date`'s week of year, and how a real is written to JSON. Run by a C# test and a Zig test |
+| H5. Strict replay | libkline's replay gains an opt-in mode that also checks line settings, DTR, RTS, concept, inter-byte time, purge and each receive's asked length and timeouts against the recording, in order; the recorder writes DSR reads and replay returns them. Without this a port with the wrong parity or a wrong timeout replays cleanly. Trips B and C were recorded before receives carried their timeouts (`f7d9768`), so that part of the check has only trip D's recordings until trip E |
+| H6. Synthetic recordings | Committed JSONL for the paths no car trip produced: no echo, wrong echo, bad checksum, `7F xx 78` pending up to the limit, the 16-bit length form, a short answer, a functional request with several answers, DSR high (no M2 recording holds a DSR read, so `xbatt`/`xignit` reading "powered" is otherwise first seen at the car) |
+| H7. Job-path cases | A shared case file for the `job`/`jobs` path (request parsing, timeouts, batch rules, result shaping, error mapping), filled from `vm-agent/EdiabasAgent.Tests` (`EdiabasServiceTests`, `RequestParsingTests`, `ResultShapingTests`, `ApprovalTests`, `NativeErrorMapTests`) and `engine/ediabasd-net.Tests`, so C# and Zig run the same cases. Today those cases exist only as C# tests |
+| H8. Hand-assembled jobs | Small synthetic SGBD files from `ediabasd/src/testing/sgbd_builder.zig`, written to a temp folder and run by both engines, for what no corpus reaches. First, an account of which opcodes corpora a, c and d execute on the .NET engine (from its level-3 traces); every implemented opcode they never execute gets a job here. The file ops are known members: upstream's `TEST_FILES` builds a Windows path and fails on Unix, so nothing opens a file successfully or tests decision C's confinement |
+
+The corpora, all offline, none sending anything:
+
+| | Corpus | Where it runs |
+|---|---|---|
+| a | `dev/coverage/jobs.json`: 217 jobs on upstream's test SGBDs, used in place | tests, CI |
+| b | Disassembly of all 1,604 files against BESTDIS (90 million instructions) | desk; output outside the repo |
+| c | `INITIALISIERUNG` of all 1,251 `.prg` on a capture interface: parameters, calls and result sets | desk |
+| d | The gate screen: every allowed argument-free job of the 43 modules into an empty replay; first telegram, refusal and error. The reference is a fresh .NET run under the current policy and rule (the 2026-11-24 run, 930 jobs with 264 refused, was policy v4 and an earlier gate) | desk |
+| e | The M2 recordings with `dev/m2/*.json`: sends (replay enforces them) and result sets | desk; local files |
+| f | The synthetic recordings (H6) and hand-assembled jobs (H8) | tests, CI |
+
+**Where the .NET column comes from away from the desk.** The design says a user needs no .NET
+and no release holds the submodule. Proposed (decision K): the .NET engine's outputs for
+corpus a, H4, H7 and H8 are committed as golden files, with a CI job that rebuilds them from
+.NET and fails on any difference. A Zig test that needs the submodule's test SGBDs is skipped
+when the submodule is absent (today `ediabasd/src/sgbd.zig`'s fail); CI fails if any test was
+skipped. A from-source user build then needs neither .NET nor the submodule.
+
+### P2. The interpreter
+
+Ported 1:1 from the pinned EdiabasLib, quirks included: emulated version 7.7.3 and
+`CompatMode` 1 are pinned. Units in dependency order:
+
+| Unit | Contents | Proven by |
+|---|---|---|
+| I1. Container, run-time view | What `sgbd.zig` does not read yet: uses list (`0x7C`), version (`0x94`), string register size (`0x18`), file type (`0x10`); base-job merge (own jobs first, first name wins, base `INITIALISIERUNG`/`ENDE` left out); tables as EdiabasLib reads them at run time (lazy index, 1,024-byte cells, first row wins a seek, a miss selects the last row) | builder fixtures; `describe` over the whole folder stays at zero new differences |
+| I2. Machine core | The 32-byte shared integer register file (B, A, I, L views), 8 floats, 16 string registers with length and capacity, flags, stack, the 16 addressing modes, trap mask and bit, an error type that is an EDIABAS code or a generic failure | unit tests per mode |
+| I3. Text and numbers | The helpers of H4 | golden vectors |
+| I4. Decoder and trace | Instruction decode, disassembly, the trace writer. Built before the opcodes because it finds every later bug | corpus b; H3 on corpus a |
+| I5. Pure opcodes and the run loop | About 95: moves, arithmetic, logic, shifts, jumps, flags, traps, strings, conversions, floats, stack | corpus a (the flag, `a2fix`, trap and error jobs) |
+| I6. Results and data | The 12 result ops and set 0, arguments, config reads, the 8 table ops, progress, shared memory, the 10 plugin ops as upstream leaves them | corpus a |
+| I7. Job orchestration | Open and close, `INITIALISIERUNG` (needs `DONE` = 1) and `ENDE`, jobs in a base file, group resolution through `IDENTIFIKATION`, and the virtual jobs corpus a calls (`_JOBS` at least) | corpus a; corpus c |
+| I8. The outside | The 23 implemented interface ops behind an interface table (offline and capture first; the live one is P3), the 8 file ops, clock and sleep through `std.Io` | corpus c; a scripted fake |
+
+Rules for this phase:
+
+- **Quirks are copied and named.** Each known one gets a test with its upstream line: the
+  operand check that tests the wrong field (`EdiabasNet.cs:340`), the group map storing the file
+  name as the family (`:5368`), `strcmp` setting Zero when strings *differ*, `strcat` counting
+  the terminator, indexed reads seeing stale bytes past a string's length, `divs` on
+  zero-extended operands, C#'s 5-bit shift mask, the differing off-by-one on string capacity.
+  Fixing any of them is work for after P7.
+- **The 16 unimplemented opcodes stay unimplemented**, failing as EdiabasLib does.
+- **Wrapping arithmetic is explicit** (`+%`, masked shifts); no `unreachable` and no unchecked
+  cast on anything from a file, as the Zig conventions here already say.
+- **Bounds EdiabasLib does not have** are added where their absence would be a crash or
+  unbounded memory in Zig: the program counter stays inside the file, the stack has a cap.
+  Each is a documented difference that no real SGBD reaches (corpus b and c show it).
+
+Pass: corpus a identical to .NET for all 217 jobs, both engines on the offline interface (the
+M1 run used an empty libkline replay, whose `XBATT`/`XSTATE` answers belong to P3; that run is
+repeated there); b and c identical for every file; H8 identical; any difference is fixed or
+ruled on by Ryan as in M3 results section 4.
+
+### P3. BMW-FAST on libkline
+
+The Zig engine calls `kline.Session` directly, synchronously; EdiabasLib's comm thread adds
+nothing for BMW-FAST. It ports the external-transport semantics, which are what the M2
+recordings hold.
+
+| Unit | Contents |
+|---|---|
+| L1. Parameters | `xsetpar`'s element width, the `0x010F` table (baud, TimeoutStd, Regen, TelEnd, RetryNr78, TimeoutNr78, optional checksum flags), `IFH-0041`/`IFH-0014`/`IFH-0006`. Any concept other than `0x010F` is refused here before libkline is asked |
+| L2. Link | Concept declared before the line is touched; 8N1, DTR on, RTS off; purge before send; the regeneration wait; +20 ms on receive timeouts; the echo timeout of 100 ms; first failure reason kept |
+| L3. Transact | Length from the header (three forms), sum checksum, echo read and compare, the receive loop, `7F xx 78` counted per source address, receive-only calls for further functional answers, `IFH-0003`/`IFH-0009` |
+| L4. Retries and constants | `CommRepeats`; `xbatt`/`xignit`/`xstate` from DSR; `xtype`, `xvers`, `xraw`, `xreset`, `xkeyb` as EdiabasLib answers them on this cable |
+| L5. KWP2000\* | The same flow with 8E1, DTR off, length always byte 3 + 4, an XOR checksum and inter-byte pacing (about 40 lines over L3). Needed because a group's SGBD falls back to it on this car (decision J) |
+
+**Other concepts.** Every concept an SGBD sets is declared to libkline before anything else, as
+the .NET engine does, so what the rule refuses today (`0x0006`, `0x010C`, any unknown concept)
+is still refused and latched by the gate, with the same `frame_refused`. A concept the rule
+reads but the Zig engine has no transport for (`0x0110`, D-CAN) fails the job with `IFH-0014`
+as EdiabasLib does for a concept it lacks: nothing sent, no latch. That is a deliberate step
+down from the .NET engine, which would run a D-CAN SGBD.
+
+Until P4 lands, this code is only ever given a replay session. The test that forbids the Zig
+engine naming libkline's cable-opening parts (`ediabasd/src/root.zig:24`, D1) is narrowed to
+"only the link module names them", not removed.
+
+Pass: corpus a again, on an empty replay; corpus d identical to the fresh .NET run (first
+telegrams, refusals and their reasons, silent jobs); corpus e identical result sets on strict
+replay, `D_PGS`'s KWP2000\* attempt included; corpus f.
+
+### P4. The job service and front
+
+What a native `job` or `jobs` request goes through, and what the Zig side has:
+
+| Behaviour | Zig today |
+|---|---|
+| Stdio framing; `reviewedJobs` re-read per request | has |
+| Latch checked first; gate identity checked (`gate_mismatch`) | reads both for `health`; refuses nothing |
+| Request parsing (known keys, 1 to 20 items, `timeoutSeconds`), timeout clamp and the request's time budget | lacks |
+| Policy verdict; Ecu file exists | has |
+| Run-time description screen, pinned approval, argument screen | has the screen for `describe`; lacks the run-time checks and their messages |
+| Group variants: cached for the screen, resolved live when none, stored, `variant_changed` | lookup only |
+| Cable-holder check before opening | computed for `health` only |
+| Cable per request: opened at the SGBD's `xconnect`, `recordDir`/`latencyMs`/`traceDir`, closed after `ENDE` | lacks |
+| Run on a worker; timeout, then cancel, then `job_timeout`; 10 s grace, then answer and exit 3 | lacks |
+| Result shaping (set 0 as `systemResults`, first duplicate wins, non-finite real is null, upper-case hex) | lacks |
+| Error mapping, reserved codes 9001 to 9008, a cable reason overriding what the SGBD reported | 9006 only |
+| `frame_refused`: latch written at the refusal, after the job, after `ENDE`, at a stuck exit; whole request fails | reads and clears the latch; never writes it |
+| Batch rules; one audit line per request and per item; CLI `job` | lacks |
+
+Order inside the phase: parsing, screen, shaping and group variants first, on replay through
+the dev runner; then the latch write, gate identity refusal and holder check; **the real
+device open lands last**, in the commit that has all three (first anti-goal).
+
+The run-time screen is the part to distrust. The .NET engine screens what `_JOBCOMMENTS` and
+`_ARGUMENTS` return; the Zig engine screens text read from the file. M3 compared 3 jobs per
+file. Before P5, the screen verdict and description hash are compared for **every** job of
+every file, and with approvals and a cached group variant, which M3 did not exercise.
+
+Policy decisions D4 to D7 of the Zig front plan (pattern subset, Windows-1252 only, strict
+JSON config, ASCII audit lines) become the engine's only behaviour once .NET goes. All four
+fail closed, so they stay as they are; `docs/api.md` states them as the rule instead of as
+differences.
+
+### P5. Desk gate
+
+All six corpora, the full-folder screen comparison, and `dev/engine-diff.ts` extended to `job`
+and `jobs`. For those and for the MCP server's own tests, each engine gets a **separately
+built dev binary** whose cable is a replay file fixed at build or start; it is never
+installed, `health` reports the cable as `replay`, and the Mac server prints a warning on it
+(second anti-goal). Through the MCP server with the Zig dev binary: `ediabas_read_faults` and
+the vehicle status on session C's recording, and the sweep's and census's job lists into an
+empty replay (no recording of a sweep exists), compared with the .NET dev binary's first
+telegrams and errors. Written up as `docs/native/m3-results.md` part 2. Ryan reads it before
+P6.
+
+### P6. Trip E: the Zig engine at the car
+
+Ryan present, charger on, voltage logged, sshd in the VM off; planned like trip BC, one
+ignition window of about six minutes:
+
+1. .NET `NVE_65 IDENT` (the reference in the same window; M2 already tied .NET to the VM
+   telegram for telegram, so the VM is not needed).
+2. Zig `NVE_65 IDENT`, twice.
+3. Zig session C (the 20 jobs of `dev/m2/session-c.json`).
+4. One `ediabas_read_faults` through the MCP server on the Zig binary.
+
+Compared at the desk: telegrams recording against recording (`dev/telegrams.ts` gains that
+mode), results with `dev/car-compare.ts`. Pass: telegrams identical, results equal apart from
+live values, no `IFH-0003`, no `frame_refused`, timings within what M2 saw. Stop rules as trip
+BC. A failure is diagnosed at the desk from the recording, never by retrying at the car.
+
+### P7. Switch-over
+
+- `ediabasdPath` defaults to the Zig binary. `splitBackend.ts`, `describeEnginePath`, the
+  describe-engine health lines and `dotnetRoot` go.
+- `ediabas_describe`'s `table` and "Sends" lines are enabled on native (the engine has served
+  them since M3.2; only the Mac held them back).
+- `dev/update-mac.sh` builds `kline/` and `ediabasd/`. The .NET engine is built only by the
+  parity tools.
+- Docs, the `bimmer-bridge` skill (rebuilt; the owner uploads it to Desktop).
+
+### P8. What only the VM does today
+
+To settle before the VM backend can go (decisions E and F):
+
+- **Option-based expected modules.** `fa.trc` is an NCS Expert file in the VM. Proposed: read
+  the vehicle order from the car (`CAS C_FA_LESEN`, a `$22` read already in session C) and keep
+  it in the Mac's store; a copied `fa.trc` path stays as a fallback.
+- **Reading traces from a Desktop session.** Proposed: a small read-only `bridge_logs` pair
+  over the engine's state, trace and record folders.
+- **Watching mode** (`vm_screenshot`, `vm_list_windows`, `vm_logs_*` for NCS Expert traces).
+  Proposed: split, not delete. They move to a separate small VM-watch server that has no
+  EDIABAS path; the published bridge has none of it.
+- **`describeFile` `detail`.** Added to the Zig engine's `describeFile` (arguments and results
+  in the job list), so `ediabas_find_jobs` searches them natively. Not a decision: it is file
+  reading the engine already does for one job at a time.
+
+### P9. Linux
+
+Independent of P1 to P7. The hardware half of M0 section 7 (`kline probe`, latency through
+sysfs, the udev rule) on a Linux machine or a UTM Linux VM with the cable passed through; the
+Mac server's `~/Library` paths and keep-awake given Linux equivalents; SGBD names on a
+case-sensitive file system (the Zig engine matches by directory listing; test it); a Linux CI
+job. That much can run at any time after P0. Its last step is **trip F**, after P7: one
+`NVE_65 IDENT` at the car from Linux with the Zig engine, compared with trip E's recording
+(decision G). It is a second, shorter trip, not part of trip E, so that trip E changes one
+thing at a time.
+
+### P10. DS2
+
+Blocked on decision B. When it runs:
+
+1. A static census of what the read-class jobs (`IDENT`, `FS_LESEN`, `STATUS_*`) of the 367 DS2
+   files send, from the SGBD code, with `xawlen` values and any use of `xsendf`.
+2. Telegram rule version 3. The gate can check a DS2 frame's length byte, XOR and address but
+   cannot tell a read from a write (commands are per ECU), so DS2 is allowed **by exact
+   reviewed telegram only**. The rule changes in every place it is enforced at once: `gate/`,
+   `kline/`, the Mac's `telegramRule.ts`, `preflight.ts` (which judges every send as BMW-FAST)
+   and `sgbdCode.ts`, the case files, and, if the VM backend still exists, `XGate` and
+   `TelegramRule.cs`.
+3. DS2 parameters (9600 8E1, DTR off, inter-byte time), transact with the answer-length rule,
+   frequent mode only if the census finds a read job that needs it.
+4. Proof by synthetic recordings and EdiabasLib `.sim` files; labelled "replay-tested" until an
+   E46 owner turns up.
+
+### P11. Publish (M4)
+
+- Remove the VM backend: `agentClient.ts`, the `vm_*` tools (per decision F), `vm-agent/`'s
+  EDIABAS path with `TelegramCheck.cs`, `vm-setup/`, `XGate` (`gate/src/dll.zig` and its export
+  check), the replay agent and its fixtures. What libkline builds from stays in `gate/`:
+  `rule.zig`, `policy.zig`, `allowlist_json.zig` and `tools/gen_allowlist.zig`.
+- `EdiabasAgent.Core` moves to `engine/Core` beside the .NET reference, with the tests of it
+  the reference still needs (the job-path tests in `vm-agent/EdiabasAgent.Tests`) and
+  `TelegramRule.cs`, which the .NET host uses to check libkline's identity
+  (`engine/ediabasd-net/EdiabasdHost.cs:210`). Or the reference is retired, and the golden
+  files of decision K are frozen (Ryan's call at the time).
+- CI (there is none): macOS and Linux; `zig build test` for `gate/`, `kline/`, `ediabasd/`;
+  vitest; `dev/check-no-bmw-files.sh`. It runs corpora a and f only.
+- A mutation or fuzz pass over the SGBD reader and the interpreter: they parse files a stranger
+  supplies.
+- Release: `release.sh` takes the version from `VERSION`; ReleaseSafe builds only. Proposed:
+  a Homebrew tap that builds from source (no notarisation needed) and Linux tarballs
+  (decision H).
+- `docs/install.md` for native macOS and Linux (your own Ecu folder, the switch position, the
+  udev rule); `docs/safety.md`; a support table: E61 on a car, everything else untested or
+  replay-tested.
+
+## Decisions
+
+| | Question | Proposed | Why |
+|---|---|---|---|
+| A | When does `design/native-engine` reach `main`? | Now (P0) | 159 commits of divergence; every `main` change is merged twice until it does |
+| B | DS2 and the publish scope | Publish the BMW-FAST engine first; DS2 (P10) follows as its own release, allowed by exact telegram only | DS2 has no recording, no car, a rule change in up to eight places, and commands the gate cannot classify. It would hold the proven part behind the least proven. After P11 the rule lives in three places, not eight. This amends the design's "M4 after DS2" |
+| C | File ops and bounds in the Zig interpreter | `fopen` opens read-only and only under `ecuPath`; program counter and stack are bounded | EdiabasLib opens any path that exists; safety rule 7 says the engine reads only `ecuPath` |
+| D | Virtual jobs in Zig | Only those corpus a calls | `describe` reads the file (D3); nothing else needs them |
+| E | Option checks without `fa.trc` | Read the vehicle order from the car, cached | No VM file to read natively |
+| F | The `vm_*` tools at M4 | Split into a VM-watch server; not in the published bridge | The owner's manual INPA/NCS/Tool32 work uses watching mode |
+| G | Linux proof at publish | Bench (probe, loopback) plus one `IDENT` at the car | M2's Linux repeat was dropped; "builds in Docker" is not a car read |
+| H | Packaging | Homebrew tap from source; Linux tarballs | A downloaded unsigned macOS binary is quarantined; notarising needs a developer account |
+| I | The first full sweep | On the VM as planned, before the owner's config goes native | Its desk check was done on the VM; native lacks `fa.trc` until P8 |
+| J | Concepts in the Zig engine | BMW-FAST and KWP2000\*; D-CAN answers `IFH-0014`; DS2 per decision B | `D_PGS` reached KWP2000\* at the car, so session C cannot replay without it; it is about 40 lines. This amends M0's decision 9 |
+| K | Reference outputs in the repo | Commit the .NET engine's outputs as golden files; CI regenerates and compares | Otherwise every build needs .NET and the submodule. The corpus a outputs are job results from upstream's own GPL test SGBDs (text such as result names and test strings), not compiler output; whether that sits inside the "no BMW-derived file" rule is Ryan's to say |
+
+## Risks, ranked
+
+1. **Number and text formatting.** .NET's shortest round-trip doubles, saturating casts and
+   week-of-year are easy to get nearly right. H4 exists for this and runs before any opcode.
+2. **The run-time screen.** A difference here is a safety difference, not a formatting one.
+   The every-job comparison in P4 is a gate, not a spot check.
+3. **Replay's blind spots.** Timing, line settings and DSR. H5 closes the last two; timing is
+   proven only by trip E, which is why it measures echo and answer times as M2 did.
+4. **A job that will not stop**, in Zig: a worker thread, a cancel flag polled per instruction
+   and passed to libkline, and exiting the process with the thread still blocked.
+5. **Two readers of one file format.** `sgbd.zig` is stricter than EdiabasLib (UTF-8 text,
+   dropped empty comments, no cell cap). The run-time view must match EdiabasLib where a real
+   SGBD depends on it without changing a `describe` answer.
+6. **The long-lived branch**, until decision A.
+7. **DS2**, until decision B.
+
+## The plans to write, in order
+
+1. Parity harness (P1). It starts with decision K, which shapes H1 and H2.
+2. Zig interpreter, core: I1 to I5.
+3. Zig interpreter, jobs and the outside: I6 to I8.
+4. BMW-FAST link (P3).
+5. Job service and front (P4), ending with the desk gate (P5).
+6. Trip E (P6), as a section of `docs/native/m3-results.md`, like M2's trips. Trip F (P9)
+   likewise, later.
+7. Switch-over (P7).
+8. Native replacements (P8). Its design is short; decisions E and F first.
+9. Linux (P9).
+10. DS2 (P10): its own design first.
+11. Publish (P11).
+
+## Amendments from the P1 plan (2026-12-04)
+
+Found while writing the [parity harness plan](../plans/2026-12-04-parity-harness.md). Where the
+P1 section above says otherwise, these hold. Checked line by line against what was built on
+2026-12-05; where the work went another way it is said here, and in
+[m3-results.md, part 2](../../native/m3-results.md#part-2-the-parity-harness).
+
+- **H5, strict replay.** A strict replay needs every receive recorded with what it asked for.
+  Trips B and C (recorded before `f7d9768`) cannot be replayed strictly as they are: libkline
+  refuses a strict open of a recording with a receive that has no `want`. A replay session can
+  itself be recorded, so running the .NET engine on any recording, those included, gives a
+  strict-capable recording of every call it made; the Zig engine replays that one
+  (`coverage run --replay OLD --record DIR`). The derived recording holds only the calls the
+  lenient replay accepted: where the engine sends something the old recording lacks, that send
+  is a mismatch and is not written, so the strict replay of the derived recording stops there.
+- **H5, one session per strict replay.** A strict replay is one session: each open starts the
+  recording again at its first event. M2's recordings hold several sessions per file (8 of 21
+  hold 2 or 3 `open` events; the final review counted them), because the recorder appends every
+  session a process opens within the same second to one file. Plan 4, which builds corpus e from
+  them, must split recordings by session (or libkline gains one file per session, which is a
+  device-path change for that plan to decide). `coverage run` reports a strict replay opened
+  more than once as a failure (exit 3).
+- **H1.** The Zig runner executable arrives with plan 2, when it has something to run. P1 fixes
+  its flags (`coverage run`'s) and its record model in Zig
+  (`ediabasd/src/testing/coverage_model.zig`, which reads both coverage golden files and the
+  job list).
+- **H2.** `coverage compare` takes two files at a time (`--labels`, `--exact`): the three
+  columns are pairs, Zig against .NET with `--exact`, the 2026-11-23 VM run against either
+  without it.
+- **H4.** The golden vectors are `dev/golden/numeric-cases.json`: `StringToValue`,
+  `StringToFloat`, `FormatResult` (the `""` format included), System.Text.Json's text for a
+  real, the double-to-integer casts, and every error code's text (added). `flt2a`, `a2fix`'s
+  clamp beyond `StringToValue`, and `date`'s week of year have no case yet; they go with those
+  opcodes into plans 2 and 3.
+- **H6.** The synthetic recordings are a shared case file at the interface level (parameters,
+  requests, a recording; the answers and every cable call), with no SGBD:
+  `dev/golden/link-cases.json`, 20 cases. The one beyond the plan's 19 is "response pending four
+  times (RetryNr78 2)": EdiabasLib gives up on the fourth pending answer, not the third.
+- **H7.** P1 covers request parsing and the error map. Result shaping and the batch, timeout
+  and screen cases go to plan 5, with the Zig service's test seam.
+- **H8.** P1 delivers the assembler, the opcode account for corpus a, and the file-op fixture.
+  Corpus a executes 118 of the 168 implemented opcodes; the file-op fixture runs 7 more, which
+  leaves 43. Plans 2 and 3 add a fixture for each opcode they port that no corpus executes.
+  The fixture's `FILE_OUTSIDE` shows EdiabasLib opening a file outside the Ecu folder: under
+  decision C the Zig engine refuses it, the one expected difference there.
+- **Decision K.** The repo has no CI yet. Each golden file's .NET test compares against it on
+  every suite run, and `zig build test -Drequire_test_ecu=true` makes a missing submodule a
+  failure instead of a skip: the suite commands use it. The CI job is left to the builder.
+- **libkline.** The device path changed in a third way, beyond the `open` event's `"v":2` and
+  the recorded DSR read: recording a send or receive of 256 bytes or more overflowed
+  (`7eebbdc`, found by a link case).
+- **Corpora b to e.** Their reference runs (the owner's Ecu folder, the M2 recordings) are made
+  by the plan that first compares against them: b and c in plans 2 and 3, d and e in plan 4,
+  which also builds the runner that maps M2's recordings to their job lists.
+
+### Follow-ups the P1 reviews left for later plans
+
+- **Plan 2.** A fixture case that records `TRAPPED=0` (the same `move`/`jt`/`move` after a
+  successful `fopen`): today's `FILE_MISSING` cannot tell a `jt` that tests the trap bit from
+  one that always jumps. And check once that the service writes reals with the default
+  `System.Text.Json` options the `jsonReal` cases assume (`ApiJson.Options`).
+- **Plan 4.** Split M2's recordings by session (H5, one session per strict replay). Have
+  `coverage run --replay … --record` warn when the lenient replay mismatched, so the re-record
+  recipe's first command shows the problem itself.
+- **Plan 5.** Add an accepted request case of exactly 65,536 bytes beside the refused 65,537
+  one (a `>=` in a port's size check passes every current case). Decide how the cases the stdio
+  front cannot deliver (BOM, invalid UTF-8, empty body, `[]`/`null`, nesting: the front hands
+  the parser `params.GetRawText()`) are used by the Zig service's tests.
+
+## Left to the builder
+
+Module layout inside `ediabasd/src/`; whether the run-time container view extends `sgbd.zig`
+or sits beside it; the dev runner's flags; how the golden-vector program is built; the shape
+of the strict-replay option; thread and cancel mechanics within Zig 0.16's `std.Io`; CI
+provider details.

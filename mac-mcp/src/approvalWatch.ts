@@ -1,6 +1,6 @@
 import { localTime } from "./formatCommon.js";
 
-/** Strips control characters from entries that came from the VM. */
+/** Strips control characters from entries that came from the VM or the engine. */
 function clean(s: string): string {
   // eslint-disable-next-line no-control-regex
   return s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
@@ -44,10 +44,17 @@ export class ApprovalWatch {
   private hash: string | undefined;
   private entries: string[] = [];
   private seenAt: Date | undefined;
+  /** Where reviewedJobs lives, as the notice says it: "in the VM", or ediabasd's config on native. */
+  private readonly where: string;
+
+  constructor(where = "in the VM") {
+    this.where = where;
+  }
 
   /**
-   * The agent's /health `approvals.hash` and `entries`, or undefined from an older agent; `at` is
-   * the time of this look, which the next notice quotes as the last time the old list was seen.
+   * The agent's (or engine's) health `approvals.hash` and `entries`, or undefined from an older
+   * one; `at` is the time of this look, which the next notice quotes as the last time the old
+   * list was seen.
    */
   observe(a: { hash: string; entries: string[] } | undefined, at: Date = new Date()): string | null {
     if (a === undefined) return null;
@@ -63,6 +70,6 @@ export class ApprovalWatch {
     const added = [...has].filter((e) => !had.has(e));
     const removed = [...had].filter((e) => !has.has(e));
     const pinned = a.entries.filter(isPinned).length;
-    return `[approvals changed] reviewedJobs in the VM changed since ${localTime(since)}: added ${listOf(added)}; removed ${listOf(removed)}; now ${pinned} pinned. Only the owner should change it.`;
+    return `[approvals changed] reviewedJobs ${this.where} changed since ${localTime(since)}: added ${listOf(added)}; removed ${listOf(removed)}; now ${pinned} pinned. Only the owner should change it.`;
   }
 }

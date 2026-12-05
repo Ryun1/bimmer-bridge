@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../coverage/Coverage.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <!-- The hand-assembled fixture SGBDs (ediabasd/src/testing/fixtures.zig), written to
+       ediabasd/zig-out/fixtures/Ecu for GoldenTests. zig build fixtures runs the ediabasd Zig tests
+       first (cached when nothing changed) and writes nothing when one fails. -->
+  <PropertyGroup>
+    <EdiabasdDir>$(MSBuildThisFileDirectory)../../ediabasd</EdiabasdDir>
+    <ZigExe Condition="'$(ZigExe)' == '' And Exists('/opt/homebrew/bin/zig')">/opt/homebrew/bin/zig</ZigExe>
+    <ZigExe Condition="'$(ZigExe)' == ''">zig</ZigExe>
+  </PropertyGroup>
+  <Target Name="BuildFixtures" BeforeTargets="BeforeBuild">
+    <Exec Command="&quot;$(ZigExe)&quot; build fixtures" WorkingDirectory="$(EdiabasdDir)" IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="FixturesExitCode" />
+    </Exec>
+    <Error Condition="'$(FixturesExitCode)' != '0'"
+           Text="'zig build fixtures' in ediabasd/ failed (exit $(FixturesExitCode)): the ediabasd Zig tests or the fixture writer failed, so the fixture SGBDs were not written. See the Zig output above, or run: cd ediabasd &amp;&amp; $(ZigExe) build test -Drequire_test_ecu=true --summary all" />
+  </Target>
+</Project>

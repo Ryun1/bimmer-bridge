@@ -1,0 +1,64 @@
+//! ediabasd: the Zig engine's read-only layers.
+
+pub const audit = @import("audit.zig");
+pub const config = @import("config.zig");
+pub const describe = @import("describe.zig");
+pub const ecu_folder = @import("ecu_folder.zig");
+pub const front = @import("front.zig");
+pub const health = @import("health.zig");
+pub const latch = @import("latch.zig");
+pub const pattern = @import("pattern.zig");
+pub const policy = @import("policy.zig");
+pub const screen = @import("screen.zig");
+pub const sgbd = @import("sgbd.zig");
+pub const stdio = @import("stdio.zig");
+pub const variants = @import("variants.zig");
+pub const win1252 = @import("win1252.zig");
+
+/// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the
+/// coverage record model the golden files are read with, and the opener of upstream's test SGBDs.
+pub const testing = struct {
+    pub const best_asm = @import("testing/best_asm.zig");
+    pub const coverage_model = @import("testing/coverage_model.zig");
+    pub const ecu = @import("testing/ecu.zig");
+    pub const sgbd_builder = @import("testing/sgbd_builder.zig");
+};
+
+const std = @import("std");
+
+test {
+    std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(testing);
+}
+
+/// The parts of libkline that open the cable or write a session's recording. Built from pieces
+/// so that this file does not name them itself.
+const cable_openers = [_][]const u8{ "port", "session", "Port", "Session", "recording" };
+
+test "D1: no source file reaches the parts of libkline that open the cable" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dir = try std.Io.Dir.cwd().openDir(io, @import("build_options").src_dir, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(a);
+    defer walker.deinit();
+    var files: usize = 0;
+    var found: usize = 0;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        files += 1;
+        const text = try entry.dir.readFileAlloc(io, entry.basename, a, .unlimited);
+        for (cable_openers) |name| {
+            const needle = try std.mem.concat(a, u8, &.{ "kline.", name });
+            if (std.mem.indexOf(u8, text, needle) != null) {
+                found += 1;
+                std.debug.print("{s} names {s}\n", .{ entry.path, needle });
+            }
+        }
+    }
+    // The scan saw this folder's files (main.zig, root.zig, health.zig and the rest).
+    try std.testing.expect(files >= 15);
+    try std.testing.expectEqual(0, found);
+}

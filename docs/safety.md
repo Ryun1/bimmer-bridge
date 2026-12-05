@@ -3,7 +3,8 @@
 The bridge is read-only by construction. [The table below](#the-rules-and-what-enforces-them)
 is the list of rules and says which code enforces each one. They are enforced in code on both
 sides, not only in tool descriptions or skills, which are guidance. Check any change against
-this list.
+this list. The native engine (opt-in, on the Mac) keeps the same rules with its own code:
+[Native engine](#native-engine).
 
 **Anything that runs against the car is run by the owner, at the car.** Claude Code may run only jobs that
 cannot reach a module: the `TMODE` and `UTILITY` info jobs, and `ediabas_describe` (the `_JOBS`
@@ -63,6 +64,61 @@ Two more limits follow from the timeouts: with `maxJobTimeoutSeconds` above 60 t
 not start serving (it keeps running, logs why in `agent.log` and re-reads the config every
 30 s), and the Mac never sends a request that runs an EDIABAS job a
 second time, so a job cannot run twice because a connection broke.
+
+## Native engine
+
+With `EDIABAS_BACKEND=native` the Mac server starts `ediabasd` (`engine/ediabasd-net`) as a
+child process and talks to it over stdin and stdout ([api.md](api.md#ediabasd-stdio-native-engine)).
+`ediabasd` runs the VM agent's service and job policy on EdiabasLib and the cable layer
+`libkline` (`kline/`), with the cable plugged into the Mac. The rules above hold; this table
+says what enforces each one natively, and what is absent.
+
+| # | Enforced natively in |
+|---|---|
+| 1 | There is no VM and no input route. `ediabasd`'s methods are `ecus`, `describe`, `describeFile` (it reads the SGBD file, offline, like `describe`), `job`, `jobs` and `health`, and `engine/ediabasd-net/Front.cs` is the whole list; `unlatch` is a command line only (rule 3a). The Mac server registers only read-only tools on native too (`mac-mcp/src/server.ts`). `bridge_health` warns about this user's other processes that have the cable open, naming at most five and then saying how many more: `kline/src/holders.zig` finds them, `Health` in `Front.cs` reports them. Any process of the owner's user (a shell, or a Claude Code session with a shell tool) is outside the bridge and goes around every native rule: it can remove `latch.json`, edit the config, or open the cable itself. Car sessions run in Claude Desktop, which has no shell |
+| 2 | No method for a write (`Front.cs`); the job policy refuses them by name (rule 3); the frame gate refuses write services by their bytes (rule 3a) |
+| 3 | The same `policy/policy.json` and the same `JobPolicy` and `CommentScreen` from `vm-agent/EdiabasAgent.Core`, which `engine/ediabasd-net/EdiabasdHost.cs` builds the service on. The Mac checks the policy before it asks the engine anything (`policy.check` in `mac-mcp/src/server.ts`, from `mac-mcp/src/policy.ts`), and refuses every `ediabas_*` tool with `[policy_mismatch]` when the engine's policy hash and this Mac's differ (an engine that reports no hash is not refused; `ediabasd` always reports one). `ediabasd` re-reads `reviewedJobs` before every request (`EdiabasdHost.RefreshApprovals`), and the Mac announces a change as it does for the VM |
+| 3a | `kline/src/gate.zig` judges every whole telegram with the concept the SGBD declared, under telegram rule version 2 (`policy/telegrams.json`, built in), **before a byte is written**. BMW-FAST (`0x010F`), KWP2000\* (`0x010D`) and D-CAN (`0x0110`) are read; DS2 (`0x0006`), KWP2000 BMW (`0x010C`), no concept and an unknown one are refused. `kline/src/session.zig` judges the concept when it is set (`setConcept`, with `gate.conceptRefusal`), so a refused concept latches before any line signal. The first refusal latches the handle: every later send, concept, line setting, DTR, RTS and break is refused without touching the port; a break with no accepted concept is refused and latches; releasing a break always passes. The binding refuses the same signals once latched, and opens nothing when the SGBD connects again, so a hang-up and reconnect cannot set the line or raise DTR or RTS (`engine/EdiabasLib.Native/KlineTransport.cs`). `ediabasd` writes the refusal to a latch file (`engine/ediabasd-net/RefusalLatch.cs`, `latch.json` in the state directory) the moment the binding first meets it (`KlineTransport.OnRefused`, set in `NativeEdiabasApi.Live`), while the job is still running, so a kill before the job ends still leaves the file. It sets it again after the job, after the SGBD's `ENDE` at the end of a request, and before a stuck exit; the first refusal is kept. If the file cannot be written, the process stays latched from memory, and that latch lasts only as long as the process: a kill or a stuck exit leaves nothing behind. While the file exists, `job` and `jobs` answer `frame_refused` before anything else, in this process and every later one. The bridge's own tools cannot clear it; `ediabasd unlatch`, run in a terminal, does. Nothing stops another process of the same user from removing the file (rule 1). A latch file that cannot be read counts as a latch. A refusal in a job that then runs out of time is answered `job_timeout`, not `frame_refused`: the latch is set all the same, and `bridge_health` shows it. Gate identity: at start `ediabasd` compares libkline's rule version and list hash with its own copy of `policy/telegrams.json` and refuses every job when they differ or cannot be asked (`EdiabasdHost.GateProblem`); the Mac refuses every `ediabas_*` tool with `[gate_mismatch]` when the engine reports no gate or no list, says `matches: false`, or reports a list that is not the first 12 hex digits of this Mac's `policy/telegrams.json` hash, and when the Mac cannot read that file (`gateMatches` in `mac-mcp/src/nativeClient.ts`, applied in `mac-mcp/src/server.ts`). libkline is loaded only from beside the assembly (`engine/EdiabasLib.Native/KlineNative.cs`). Absent: a second, independent check of what was sent. The VM has the trace check beside the gate; natively the gate is the only check |
+| 4 | `kline/src/port.zig`: an `flock` on `/tmp/kline-<device>.lock` and exclusive open (`TIOCEXCL`). No override. Before a request opens the cable, `ediabasd` asks libkline which of this user's other processes have it open (`EdiabasdHost.CableBusy`, asked by `engine/ediabasd-net/NativeEdiabasApi.cs`): one that does fails the job with `cable_in_use`, naming it, and a lookup that fails refuses too. A cable passed through to the VM is absent on the Mac (`cable_not_found`) |
+| 5 | EdiabasLib opens the port when the SGBD's `xconnect` asks for it and closes it at the request's `End` (`NativeEdiabasApi.cs`); `Port.close` releases a held break first (`kline/src/port.zig`). A job still busy 10 s after it was broken off (`EdiabasService.BreakGraceMs`) ends the process: `ediabasd` answers, latches any refusal, and exits with code 3 (`engine/ediabasd-net/StdioServer.cs`); the Mac starts a fresh one for the next request |
+| 6 | No listener: stdin and stdout of a child process. The child gets only a short list of environment variables (`CHILD_ENV_KEYS` in `mac-mcp/src/nativeClient.ts`) and is stopped when the Mac server closes |
+| 7 | `ediabasd` reads `ecuPath` and its config. It writes only the state directory (`audit.log`, `variants.json`, `latch.json`; `$XDG_STATE_HOME/bimmer-bridge`, default `~/.local/state/bimmer-bridge`), `traceDir` (EdiabasLib's traces) and `recordDir` (libkline's recordings), and libkline's lock file in `/tmp`. The state directory is created 0700 and its files 0600 (`OwnerOnly` in `engine/ediabasd-net/NativeConfig.cs`); recordings are created 0600 (`kline/src/recording.zig`). Two writes are not owner-only: EdiabasLib's trace files in `traceDir` follow the umask, and the lock file in `/tmp` is mode 0666 by design, so a run under another user meets the same lock. A state directory or `audit.log` from an older build keeps its mode; `variants.json` and `latch.json` are replaced whole, 0600, at each write |
+| 8 | No setter in the protocol or the command line (`Front.cs`, `engine/ediabasd-net/Cli.cs`); the config is the owner's file. The transport opens the port path it was built with, not EdiabasLib's `ComPort` (`KlineTransport.cs`) |
+| 9 | `engine/ediabasd-net/AuditLog.cs` (one `AuditLine` per request and per batch item, `stdio` or `cli` as the address) and the Mac's `mac-mcp/src/audit.ts`. The latch file holds what was refused, the reason, the concept, the refused frame's first 64 bytes and its whole length |
+| 10 | Unchanged: a working rule, not a code check |
+
+**The describe engine (opt-in).** With `describeEnginePath` set, `ediabas_list_ecus` and
+`ediabas_describe` go to a second engine, the Zig `ediabasd` (`ediabasd/`), so the verdicts and
+review states `ediabas_describe` shows come from its policy and description screen
+(`ediabasd/src/policy.zig`, `ediabasd/src/screen.zig`). Before every `ediabas_*` tool the Mac
+checks that its policy file is this Mac's (`[policy_mismatch]` otherwise) and compares its approved
+jobs with the job engine's, warning when they differ or it could not re-read them
+(`mac-mcp/src/server.ts`, `mac-mcp/src/format.ts`); the job engine still decides every run. It runs
+no job: `job` and `jobs` answer `ediabas_unavailable` (`ediabasd/src/front.zig`). Of libkline it
+uses only queries that open nothing: the version, the cable's state (a try-lock of the lock file,
+which it never creates), finding the cable, the holders and the frame gate's identity
+(`ediabasd/src/health.zig`). It never opens the device, and a test fails if any of its source files
+names libkline's port, session or recording (`ediabasd/src/root.zig`). It reads `ecuPath`, the
+config, `latch.json` and `variants.json`, and writes only `audit.log`, which both engines append to
+(its lines say `zig-stdio` or `zig-cli`). `ediabasd unlatch` exists in both binaries, a command line
+only, for the owner.
+
+**What differs from the VM, accepted.**
+- No second, independent check of what was sent (rule 3a). The gate stops a refused telegram
+  before it is sent; nothing checks its work afterwards.
+- A job that does not stop ends the process, and a fresh one starts for the next request. The
+  VM agent refuses every EDIABAS request until it is restarted. On that exit `Port.close` does
+  not run (`NativeEdiabasApi.Dispose` leaves a job that is still running alone): the operating
+  system closes the device when the process exits.
+- The holder check sees only this user's processes (libkline can inspect no others unless it
+  runs as root), so an empty list means none of this user's other processes, not nobody. The
+  lock file and the exclusive open guard against the rest.
+- If the latch file cannot be written, the process stays latched from memory and says so on
+  stderr; that latch lasts only as long as the process.
+- A refusal in a job that then runs out of time is answered `job_timeout`, not
+  `frame_refused`. The latch is set at the refusal all the same, and `bridge_health` shows it.
+- The Mac's queue for the native engine is a copy of the VM client's queue code, not shared
+  with it.
 
 ## The job policy in plain words
 

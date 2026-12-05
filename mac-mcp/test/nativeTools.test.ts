@@ -1,0 +1,1360 @@
+// The tool set and behaviour of each backend, through buildServer with stub backends. Nothing
+// here starts ediabasd or reaches a VM. Every response is synthetic.
+import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { describe, expect, it } from "vitest";
+import type { DescribeFileJob, DescribeFileList, FileTable, JobResult, JobsResponse } from "../src/agentClient.js";
+import type { EdiabasBackend, JobRequest } from "../src/backend.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { BridgeError, describeAgentError, engineError } from "../src/errors.js";
+import { loadConfig } from "../src/config.js";
+import { itemErrorText } from "../src/formatEdiabas.js";
+import type { KeepAwake } from "../src/keepAwake.js";
+import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
+import { PolicyGuard, fileSha256 } from "../src/policy.js";
+import { DESCRIBE_ENGINE_TIMEOUT_MS, NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
+import { jobResult, phase2Health } from "./stubAgent.js";
+
+const policy = PolicyGuard.load();
+/** This checkout's policy/telegrams.json, as createAppServer reads it. */
+const TELEGRAMS_SHA = fileSha256()!;
+
+function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth["cable"]> = {}): NativeHealth {
+  return {
+    engine: "ediabasd-net",
+    version: "0.1.0",
+    kline: "0.1.0",
+    ecuPath: "/Users/test/ediabas-ecu/Ecu",
+    cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", holders: [], ...cable },
+    policyVersion: policy.version,
+    policySha256: policy.sha256,
+    gate: { ruleVersion: 2, list: TELEGRAMS_SHA.slice(0, 12), matches: true },
+    latch: null,
+    approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+    ...o,
+  };
+}
+
+/** The Zig engine's health: the same shape, its own name. */
+function zigHealth(o: Partial<NativeHealth> = {}): NativeHealth {
+  return nativeHealth({ engine: "ediabasd-zig", version: "0.2.0", ...o });
+}
+
+/** A backend that answers every item OKAY, or as `answer` says, and records each runJobs call and each describe. */
+class StubBackend implements EdiabasBackend {
+  readonly kind: "vm" | "native";
+  constructor(kind: "vm" | "native" = "native") {
+    this.kind = kind;
+  }
+  readonly batches: JobRequest[][] = [];
+  readonly jobs: string[] = [];
+  readonly describes: { ecu: string; job?: string }[] = [];
+  ecuLists = 0;
+  answer: (items: JobRequest[], call: number) => JobsResponse = (items) => ({
+    items: items.map((i) => ({ ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 12.4 }]) as JobResult })),
+  });
+
+  async listEcus() {
+    this.ecuLists++;
+    return { ecuPath: "/ecu", count: 1, truncated: false, files: [{ name: "NVE_65", type: "prg" }] };
+  }
+  async describeJobs(q: { ecu: string }) {
+    this.describes.push({ ecu: q.ecu });
+    return { ecu: q.ecu, variant: q.ecu, jobCount: 0, jobs: [] };
+  }
+  async describeJob(q: { ecu: string; job: string }) {
+    this.describes.push({ ecu: q.ecu, job: q.job });
+    return { ecu: q.ecu, job: q.job, verdict: { allowed: true, rule: "read", review: "none" }, arguments: [], results: [] };
+  }
+  /** The file reads the pre-flight and the file tools make; the job's code is not given, so nothing is judged. */
+  readonly fileReads: string[] = [];
+  async describeFileJobs(q: { ecu: string }): Promise<DescribeFileList> {
+    this.fileReads.push(`${q.ecu}`);
+    return { ecu: q.ecu, variant: q.ecu, jobCount: 0, jobs: [] } as unknown as DescribeFileList;
+  }
+  async describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {
+    this.fileReads.push(`${q.ecu} ${q.job}`);
+    return { ecu: q.ecu, job: q.job, arguments: [], results: [], code: null } as unknown as DescribeFileJob;
+  }
+  async describeFileTable(q: { ecu: string; table: string }): Promise<FileTable> {
+    this.fileReads.push(`${q.ecu} (table ${q.table})`);
+    return { ecu: q.ecu, table: q.table, columns: [], rows: [], truncated: false } as unknown as FileTable;
+  }
+  async runJob(body: { ecu: string; job: string }) {
+    this.jobs.push(`${body.ecu} ${body.job}`);
+    return jobResult(body.ecu, body.job, [{ STAT_WERT: 1 }]) as JobResult;
+  }
+  async runJobs(items: JobRequest[]) {
+    this.batches.push(items.map((i) => ({ ecu: i.ecu, job: i.job })));
+    return this.answer(items, this.batches.length);
+  }
+}
+
+async function connect(parts: Partial<ServerParts> & Pick<ServerParts, "ediabas">) {
+  const server = buildServer({ policy, audit: { record: async () => {} }, redact: (t) => t, log: () => {}, telegramsSha256: TELEGRAMS_SHA, ...parts });
+  const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await server.connect(serverT);
+  await client.connect(clientT);
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text?: string }[] };
+    return { ...r, text: r.content.map((c) => c.text ?? "").join("\n") };
+  };
+  return { client, call, instructions: client.getInstructions() };
+}
+
+const EDIABAS_TOOLS = [
+  "ediabas_census",
+  "ediabas_changes",
+  "ediabas_describe",
+  "ediabas_fault_history",
+  "ediabas_fault_text",
+  "ediabas_find_jobs",
+  "ediabas_job",
+  "ediabas_jobs",
+  "ediabas_list_ecus",
+  "ediabas_module_check",
+  "ediabas_read_faults",
+  "ediabas_session_report",
+  "ediabas_sweep",
+  "ediabas_trend",
+  "ediabas_vehicle_status",
+  "ediabas_watch",
+];
+
+describe("tool set by backend", () => {
+  it("native registers bridge_health and the ediabas tools, no vm tools", async () => {
+    const { client, instructions } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
+    const names = (await client.listTools()).tools.map((t) => t.name).sort();
+    expect(names).toEqual(["bridge_health", ...EDIABAS_TOOLS].sort());
+    expect(instructions).toBe(NATIVE_INSTRUCTIONS);
+    expect(instructions).toContain("bridge_health");
+    expect(instructions).not.toContain("vm_");
+  });
+
+  it("vm registers today's tools and no bridge_health", async () => {
+    const vm = new StubBackend("vm");
+    const client = { ...stubVmClient(), ...bind(vm) };
+    const { client: mcp } = await connect({ ediabas: vm, client });
+    const names = (await mcp.listTools()).tools.map((t) => t.name).sort();
+    expect(names).toEqual([...EDIABAS_TOOLS, "vm_health", "vm_list_windows", "vm_logs_list", "vm_logs_read", "vm_screenshot"].sort());
+  });
+
+  it("the native instructions say a WARNING in bridge_health means no read", async () => {
+    const { instructions } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
+    expect(instructions).toContain(
+      "Call bridge_health first and on its own; read its answer before any other tool: it says whether the engine runs and whether the cable is on this Mac and free. " +
+        "Any WARNING line in it means no read until the user has dealt with it. " +
+        "[frame_refused] ends the session: the bridge is latched until the user clears it.",
+    );
+    expect(instructions?.match(/Call bridge_health first/g)).toHaveLength(1);
+    // What was there stays.
+    expect(instructions).toContain("Never retry a refusal ([job_not_allowed], [job_needs_review], [job_would_latch], [frame_refused])");
+  });
+
+  it("ediabas_describe's parameter hints on native say what the engine does with them", async () => {
+    const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
+    const tool = (await client.listTools()).tools.find((t) => t.name === "ediabas_describe")!;
+    const props = tool.inputSchema.properties as Record<string, { description?: string }>;
+    expect(props.namesOnly!.description).toBe("Job list only: names without descriptions (faster; not screened).");
+    expect(props.fromFile!.description).toBe("Ignored on the native backend: the engine always reads the SGBD file offline.");
+    expect(props.table!.description).toBe("Not available on the native backend (VM backend only).");
+    for (const p of ["namesOnly", "fromFile", "table"]) {
+      expect(props[p]!.description).not.toMatch(/fromFile: false|needs the cable|start-up telegrams|needs fromFile/);
+    }
+  });
+
+  it("ediabas_describe's parameter hints on the VM backend are as before", async () => {
+    const vm = new StubBackend("vm");
+    const { client } = await connect({ ediabas: vm, client: { ...stubVmClient(), ...bind(vm) } });
+    const tool = (await client.listTools()).tools.find((t) => t.name === "ediabas_describe")!;
+    const props = tool.inputSchema.properties as Record<string, { description?: string }>;
+    expect(props.namesOnly!.description).toBe("Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise.");
+    expect(props.fromFile!.description).toBe("Default true: read the SGBD file; false asks EDIABAS (needs the cable; sends the SGBD's start-up telegrams).");
+    expect(props.table!.description).toBe("One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell).");
+  });
+
+  it("no tool description on native says the VM, but for naming the VM backend", async () => {
+    const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
+    for (const t of (await client.listTools()).tools) expect(t.description ?? "").not.toMatch(/\bVM\b(?! backend)/);
+  });
+});
+
+describe("bridge_health", () => {
+  it("shows engine, version, ecuPath, cable state and latency, and policy version", async () => {
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
+    const r = await call("bridge_health");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("ediabasd-net 0.1.0");
+    expect(r.text).toContain("/Users/test/ediabas-ecu/Ecu");
+    expect(r.text).toContain("cable: free (/dev/cu.usbserial-X, latency 1ms)");
+    expect(r.text).toContain(`version ${policy.version}`);
+  });
+
+  it("an absurdly long engine field cannot push the gate and latch warnings out", async () => {
+    const huge = "x".repeat(100_000);
+    const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: null, frameLength: null };
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () =>
+        nativeHealth({ ecuPath: huge, engine: huge, version: huge, kline: huge, gate: { ruleVersion: 2, list: "000000000000", matches: true }, latch }, { port: huge, latency: huge }),
+    });
+    const r = await call("bridge_health");
+    const lines = r.text.split("\n");
+    expect(lines.find((l) => l.startsWith("Ecu folder: "))!.length).toBeLessThanOrEqual("Ecu folder: ".length + 200);
+    expect(lines.find((l) => l.startsWith("Engine: "))!.length).toBeLessThanOrEqual(700);
+    expect(lines.find((l) => l.startsWith("cable: free"))!.length).toBeLessThanOrEqual(500);
+    expect(lines.some((l) => l.startsWith("WARNING:") && l.includes("[gate_mismatch]"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("WARNING: LATCHED"))).toBe(true);
+  });
+
+  it("an absurdly long cable state is cut too", async () => {
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth({}, { state: "y".repeat(100_000) as never }) });
+    const line = (await call("bridge_health")).text.split("\n").find((l) => l.startsWith("cable: "))!;
+    expect(line.length).toBeLessThanOrEqual(600);
+  });
+
+  it("shows the latch file and a failed config re-read from the engine's health", async () => {
+    const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: null, frameLength: null };
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () => nativeHealth({ latch, latchPath: "/Users/o/.local/state/bimmer-bridge/latch.json", approvalsProblem: "/cfg/config.json: config: invalid JSON" }),
+    });
+    const lines = (await call("bridge_health")).text.split("\n");
+    expect(lines.find((l) => l.startsWith("WARNING: LATCHED"))).toMatch(
+      /in a terminal\. Do not run it yourself\. The latch file is \/Users\/o\/\.local\/state\/bimmer-bridge\/latch\.json\.$/,
+    );
+    const warning = lines.findIndex((l) => l.startsWith("WARNING: ediabasd could not re-read its config (/cfg/config.json: config: invalid JSON)."));
+    expect(warning).toBeGreaterThan(0);
+    expect(lines[warning + 1]).toBe("Approved jobs: 0 pinned, 0 ignored.");
+  });
+
+  it("on a cable passed to the VM says absent and how to fix it", async () => {
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth({}, { state: "absent", port: null, latency: null }) });
+    const r = await call("bridge_health");
+    expect(r.text).toContain("cable: absent");
+    expect(r.text).toMatch(/not on this Mac/);
+    expect(r.text).toMatch(/untick it in UTM's USB menu/);
+  });
+
+  it("an engine that will not start is its error", async () => {
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () => {
+        throw new BridgeError("engine_unavailable", "no engine");
+      },
+    });
+    const r = await call("bridge_health");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[engine_unavailable\]/);
+  });
+});
+
+describe("native preflight", () => {
+  it("a job whose code sends $31 is job_would_latch on native too: the engine's gate would latch, and nothing is sent", async () => {
+    // BEST2 code as preflight.test.ts builds it: move S0, "<83 12 F1 31 2A 01>", then xsend S1, S0. Synthetic.
+    const bytes = [0x83, 0x12, 0xf1, 0x31, 0x2a, 0x01];
+    const codeBytes = [0x00, 0x18, 0x1c, bytes.length, 0, ...bytes, 0x2a, 0x11, 0x1d, 0x1c, 0x1d, 0x00, 0x01, 0x10, 0x1d, 0x00];
+    const backend = new StubBackend();
+    backend.describeFileJob = async (q: { ecu: string; job: string }) =>
+      ({ ecu: q.ecu, variant: q.ecu, job: q.job, verdict: { allowed: true, rule: "read", review: "none" }, arguments: [], results: [], file: "x.prg", source: "file", code: Buffer.from(codeBytes).toString("base64") }) as unknown as DescribeFileJob;
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_would_latch\]/);
+    expect(r.text).toContain("sends $31 2A");
+    expect(r.text).toContain("The engine's frame gate would refuse this request and latch until the owner clears it (ediabasd unlatch).");
+    expect(r.text).not.toContain("agent");
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
+  });
+
+  it("a different policy SHA refuses with policy_mismatch and sends nothing", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth({ policySha256: "0".repeat(64) }) });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.text).toMatch(/^\[policy_mismatch\] The engine's \(ediabasd-net\) job policy \(sha256 000000000000\) differs/);
+    // Native has no VM agent: the fix is the engine's, not the Update line's.
+    expect(r.text).toContain("rebuild ediabasd from this checkout and restart Claude");
+    expect(r.text).not.toMatch(/agent|Update line|vm_health/);
+    expect(backend.jobs).toEqual([]);
+  });
+
+  /** One call of each ediabas_* tool, with arguments that pass the policy. */
+  const EVERY_TOOL: [string, Record<string, unknown>][] = [
+    ["ediabas_list_ecus", {}],
+    ["ediabas_describe", { ecu: "NVE_65" }],
+    ["ediabas_job", { ecu: "NVE_65", job: "IDENT" }],
+    ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
+    ["ediabas_read_faults", { ecus: ["NVE_65"] }],
+    ["ediabas_vehicle_status", {}],
+  ];
+
+  /** Every ediabas_* tool refuses with gate_mismatch, and the backend is asked nothing. */
+  async function expectGateMismatchEverywhere(parts: Partial<ServerParts>) {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, ...parts });
+    for (const [tool, args] of EVERY_TOOL) {
+      const r = await call(tool, args);
+      expect(r.text, tool).toMatch(/\[gate_mismatch\] The engine's frame gate \(list /);
+      expect(r.text, tool).toContain("Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.");
+    }
+    expect(backend.ecuLists).toBe(0);
+    expect(backend.describes).toEqual([]);
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
+    return call;
+  }
+
+  it("a gate list that is not the Mac's refuses every ediabas_* tool with gate_mismatch and sends nothing", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: "000000000000", matches: true } }) });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[gate_mismatch\]/);
+    expect(r.text).toContain(
+      `The engine's frame gate (list 000000000000) is not built from this Mac's policy/telegrams.json (list ${TELEGRAMS_SHA.slice(0, 12)}). ` +
+        "Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.",
+    );
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
+    await expectGateMismatchEverywhere({ nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: "000000000000", matches: true } }) });
+  });
+
+  it("an engine that reports no gate is a gate_mismatch", async () => {
+    const { gate: _gate, ...old } = nativeHealth();
+    const call = await expectGateMismatchEverywhere({ nativeHealth: async () => old });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toContain("(list not reported)");
+    await expectGateMismatchEverywhere({ nativeHealth: async () => nativeHealth({ gate: { ruleVersion: null, list: null, matches: false } }) });
+  });
+
+  it("a gate whose own check fails is a gate_mismatch, even with the Mac's list", async () => {
+    await expectGateMismatchEverywhere({ nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: TELEGRAMS_SHA.slice(0, 12), matches: false } }) });
+  });
+
+  it("a Mac that cannot read its own policy/telegrams.json is a gate_mismatch", async () => {
+    const call = await expectGateMismatchEverywhere({ telegramsSha256: null, nativeHealth: async () => nativeHealth() });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toContain("(list unreadable)");
+  });
+
+  it("the gate's list is compared without regard to case", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({
+      ediabas: backend,
+      telegramsSha256: TELEGRAMS_SHA.toUpperCase(),
+      nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: TELEGRAMS_SHA.slice(0, 12).toUpperCase(), matches: true } }),
+    });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBeFalsy();
+    expect(backend.jobs).toEqual(["NVE_65 IDENT"]);
+  });
+
+  it("a policy mismatch is reported before a gate mismatch", async () => {
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () => nativeHealth({ policySha256: "0".repeat(64), gate: { ruleVersion: 2, list: "000000000000", matches: true } }),
+    });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toMatch(/^\[policy_mismatch\]/);
+  });
+
+  it("bridge_health still answers when the gate is not this checkout's", async () => {
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: "000000000000", matches: true } }) });
+    const r = await call("bridge_health");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain(`Frame gate: rule v2, list 000000000000; Mac list ${TELEGRAMS_SHA.slice(0, 12)}.`);
+    expect(r.text).toContain("every ediabas_* tool refuses with [gate_mismatch]");
+  });
+
+  it("a change to reviewedJobs between two calls is announced once", async () => {
+    const backend = new StubBackend();
+    const hashes = ["h0", "h1", "h1"];
+    let n = 0;
+    const { call } = await connect({
+      ediabas: backend,
+      nativeHealth: async () => nativeHealth({ approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:IDENT@b8ae0dd9d242"], hash: hashes[n++]! } }),
+    });
+    const first = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const second = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const third = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(first.text).not.toContain("[approvals changed]");
+    expect(second.text).toMatch(
+      /^\[approvals changed\] reviewedJobs in ediabasd's config on this Mac changed since \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}: added none; removed none; now 1 pinned\. Only the owner should change it\.$/m,
+    );
+    expect(third.text).not.toContain("[approvals changed]");
+    expect(backend.jobs).toHaveLength(3);
+  });
+
+  it("bridge_health announces a change to reviewedJobs, as vm_health does", async () => {
+    const hashes = ["h0", "h1", "h1"];
+    let n = 0;
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () => nativeHealth({ approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:IDENT@b8ae0dd9d242"], hash: hashes[n++]! } }),
+    });
+    expect((await call("bridge_health")).text).not.toContain("[approvals changed]");
+    const second = await call("bridge_health");
+    expect(second.text).toMatch(/^\[approvals changed\] reviewedJobs in ediabasd's config on this Mac changed since \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}: added none; removed none; now 1 pinned\./);
+    expect(second.text).toContain("Frame gate:");
+    expect((await call("bridge_health")).text).not.toContain("[approvals changed]");
+  });
+
+  it("a describe engine whose policy differs, or did not load, refuses every ediabas_* tool with policy_mismatch and sends nothing", async () => {
+    for (const policySha256 of ["0".repeat(64), null]) {
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), describeHealth: async () => zigHealth({ policySha256 }) });
+      for (const [tool, args] of EVERY_TOOL) {
+        const r = await call(tool, args);
+        expect(r.text, tool).toMatch(/^\[policy_mismatch\] The describe engine's \(ediabasd-zig\) job policy /);
+      }
+      expect(backend.ecuLists).toBe(0);
+      expect(backend.describes).toEqual([]);
+      expect(backend.jobs).toEqual([]);
+      expect(backend.batches).toEqual([]);
+    }
+  });
+
+  it("the job engine's own policy and gate are checked before the describe engine's", async () => {
+    const { call } = await connect({
+      ediabas: new StubBackend(),
+      nativeHealth: async () => nativeHealth({ gate: { ruleVersion: 2, list: "000000000000", matches: true } }),
+      describeHealth: async () => zigHealth({ policySha256: null }),
+    });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toMatch(/^\[gate_mismatch\]/);
+  });
+
+  it("a describe engine that cannot be asked is logged once per distinct failure, and the job tools go on", async () => {
+    const logged: string[] = [];
+    const failures = ["gone A", "gone A", "gone B", "gone B"];
+    let n = 0;
+    const backend = new StubBackend();
+    const { call } = await connect({
+      ediabas: backend,
+      log: (m) => logged.push(m),
+      nativeHealth: async () => nativeHealth(),
+      describeHealth: async () => {
+        throw new BridgeError("engine_unavailable", failures[n++]!);
+      },
+    });
+    for (let i = 0; i < failures.length; i++) expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+    expect(backend.jobs).toHaveLength(4);
+    expect(logged).toEqual([
+      "describe engine not available; the job tools go on without it: gone A",
+      "describe engine not available; the job tools go on without it: gone B",
+    ]);
+  });
+
+  it("a describe engine with the Mac's policy lets every tool through", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), describeHealth: async () => zigHealth() });
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+    expect((await call("ediabas_describe", { ecu: "NVE_65" })).isError).toBeFalsy();
+    expect(backend.jobs).toEqual(["NVE_65 IDENT"]);
+    expect(backend.describes).toEqual([{ ecu: "NVE_65" }]);
+  });
+
+  describe("a describe engine whose approvals are not the job engine's", () => {
+    const DIFFER_LINE =
+      "WARNING: the describe engine's approved-jobs list is not the job engine's, so the review states shown may not be what a run applies; see bridge_health.";
+    const differ = zigHealth({ approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:IDENT@b8ae0dd9d242"], hash: "h1" } });
+    const problem = zigHealth({ approvalsProblem: "/cfg/config.json: config: invalid JSON: a trailing comma" });
+    const PROBLEM_LINE =
+      "WARNING: the describe engine could not re-read its approved-jobs list (/cfg/config.json: config: invalid JSON: a trailing comma), " +
+      "so the review states shown may not be what a run applies; see bridge_health.";
+
+    for (const [what, d, line] of [
+      ["a differing approvals hash", differ, DIFFER_LINE],
+      ["an approvalsProblem", problem, PROBLEM_LINE],
+    ] as const) {
+      it(`${what}: ediabas_describe and ediabas_list_ecus start with one WARNING line, the job tools do not`, async () => {
+        const backend = new StubBackend();
+        const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), describeHealth: async () => d });
+        for (const args of [{ ecu: "NVE_65" }, { ecu: "NVE_65", job: "IDENT" }]) {
+          const r = await call("ediabas_describe", args);
+          expect(r.isError).toBeFalsy();
+          expect(r.text.split("\n")[0]).toBe(line);
+          expect(r.text.split("\n").filter((l) => l.startsWith("WARNING"))).toHaveLength(1);
+        }
+        const ecus = await call("ediabas_list_ecus");
+        expect(ecus.text.split("\n")[0]).toBe(line);
+        const job = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+        expect(job.isError).toBeFalsy();
+        expect(job.text).not.toContain("WARNING");
+        // Warnings only: everything was asked of its engine.
+        expect(backend.describes).toHaveLength(2);
+        expect(backend.ecuLists).toBe(1);
+        expect(backend.jobs).toEqual(["NVE_65 IDENT"]);
+      });
+
+      it(`${what}: bridge_health warns, naming the describe engine`, async () => {
+        const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), describeHealth: async () => d });
+        const r = await call("bridge_health");
+        expect(r.isError).toBeFalsy();
+        expect(r.text).toMatch(/\nWARNING: the describe engine('s)? \(ediabasd-zig\) (approved jobs are not the job engine's|could not re-read its config)/);
+      });
+    }
+
+    it("the same approvals and no problem: no warning anywhere", async () => {
+      const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), describeHealth: async () => zigHealth() });
+      expect((await call("ediabas_describe", { ecu: "NVE_65" })).text).not.toContain("WARNING");
+      expect((await call("ediabas_list_ecus")).text).not.toContain("WARNING");
+      expect((await call("bridge_health")).text).not.toContain("WARNING");
+    });
+  });
+
+  it("a matching policy runs the job", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBeFalsy();
+    expect(backend.jobs).toEqual(["NVE_65 IDENT"]);
+  });
+});
+
+describe("ediabas_describe on native", () => {
+  it("ediabas_describe on native reads through the engine whatever fromFile says", async () => {
+    for (const fromFile of [undefined, true, false]) {
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+      const r = await call("ediabas_describe", { ecu: "NVE_65", ...(fromFile === undefined ? {} : { fromFile }) });
+      expect(r.isError).toBeFalsy();
+      expect(backend.describes).toEqual([{ ecu: "NVE_65" }]);
+    }
+  });
+
+  it("ediabas_describe table on native is refused before anything is asked", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", table: "FORTTEXTE" });
+    expect(r.text).toMatch(/^\[invalid_arguments\]/);
+    expect(r.text).toContain("VM backend");
+    expect(backend.describes).toEqual([]);
+  });
+});
+
+describe("what the model is told on native", () => {
+  /** ediabas_job on a server whose engine answers the job with this error, as NativeClient builds it. */
+  async function jobError(code: string, message: string | undefined, details?: unknown) {
+    const backend = new StubBackend();
+    backend.runJob = async () => {
+      throw engineError(code, message, details, true);
+    };
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBe(true);
+    return r.text.split("\n\n")[0]!;
+  }
+
+  const REFUSED =
+    "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
+    'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
+    "Do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself.";
+
+  it("frame_refused says the bridge has stopped and that earlier jobs may have run", async () => {
+    const details = { what: "send", reason: "service", concept: "6", frame: "83 57 F1 2E 01 02 2D", latched: false };
+    expect(await jobError("frame_refused", "frame gate refused a send (service)", details)).toBe(`[frame_refused] ${REFUSED}`);
+    // An engine that leaves latched out means the same.
+    const { latched: _l, ...older } = details;
+    expect(await jobError("frame_refused", "frame gate refused a send (service)", older)).toBe(`[frame_refused] ${REFUSED}`);
+  });
+
+  it("a latched frame_refused says not to retry", async () => {
+    const said =
+      'The bridge stopped using the cable at 2026-12-01T10:00:00Z: the frame gate refused a send during NVE_65 STATUS_X. Every job is refused until the owner runs "ediabasd unlatch" in a terminal.';
+    const details = { what: "send", reason: "service", concept: null, frame: null, latched: true };
+    expect(await jobError("frame_refused", said, details)).toBe(
+      `[frame_refused] ${said} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself.`,
+    );
+    // The engine's text is cleaned and cut like any other.
+    const t = await jobError("frame_refused", `bad\u0007\ntext ${"z".repeat(5000)}`, details);
+    expect(t).toMatch(/^\[frame_refused\] bad text z+… Do not retry\. Tell the user; only they can clear it\. bridge_health shows the exact command\. Do not run it yourself\.$/);
+    expect(t.length).toBeLessThan(700);
+  });
+
+  it("variant_changed says to run the same call once more", async () => {
+    const said = "The group D_MOTOR is now variant N62_TUE2, not N62_TUE; the job was not run. Run the same call once more.";
+    expect(await jobError("variant_changed", said, { group: "D_MOTOR" })).toBe(`[variant_changed] ${said} This is not a refusal: run the same call once more.`);
+  });
+
+  // The engine sends variant_changed per item (error number 9008), not as a whole-request failure.
+  const LONG_VARIANT =
+    `The group D_MOTOR is now variant N62_TUE2, not N62_TUE ${"(detail) ".repeat(80)}; the job was not run. Run the same call once more.`;
+  const variantItem = { ok: false, result: null, error: { code: "variant_changed", message: LONG_VARIANT, details: { errorCode: 9008 } } };
+  const VARIANT_END = "This is not a refusal: run the same call once more.";
+
+  it("a variant_changed item in ediabas_jobs gets the whole sentence, and the other items still show", async () => {
+    const backend = new StubBackend();
+    backend.answer = (items) => ({
+      items: items.map((i) => (i.ecu === "D_MOTOR" ? variantItem : { ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 12.4 }]) as JobResult })),
+    });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "D_MOTOR", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }] });
+    const line = r.text.split("\n").find((l) => l.includes("[variant_changed]"))!;
+    expect(line).toBeDefined();
+    expect(line).toContain("The group D_MOTOR is now variant N62_TUE2");
+    expect(line.endsWith(`… ${VARIANT_END}`)).toBe(true);
+    expect(r.text).toMatch(/NVE_65 IDENT[\s\S]*STAT_WERT/);
+    expect(r.text).toMatch(/CAS IDENT[\s\S]*STAT_WERT/);
+  });
+
+  it("a variant_changed item in ediabas_read_faults gets the whole sentence, and the other ECUs still show", async () => {
+    const backend = new StubBackend();
+    backend.answer = (items) => ({
+      items: items.map((i) => (i.ecu === "D_MOTOR" ? variantItem : { ok: true, result: jobResult(i.ecu, i.job, []) as JobResult })),
+    });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_read_faults", { ecus: ["NVE_65", "D_MOTOR"] });
+    const line = r.text.split("\n").find((l) => l.includes("[variant_changed]"))!;
+    expect(line).toBeDefined();
+    expect(line.endsWith(`… ${VARIANT_END}`)).toBe(true);
+    expect(r.text).toContain("NVE_65");
+    expect(backend.batches.flat().map((i) => i.ecu)).toEqual(expect.arrayContaining(["NVE_65", "D_MOTOR"]));
+  });
+
+  it("sgbd_unreadable on native says the engine could not read the file; the VM's text is unchanged", async () => {
+    const backend = new StubBackend();
+    backend.describeJobs = async () => {
+      throw engineError("sgbd_unreadable", "not an SGBD", { ecu: "NVE_65", reason: "not an EDIABAS object file" });
+    };
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    expect((await call("ediabas_describe", { ecu: "NVE_65" })).text).toBe(
+      "[sgbd_unreadable] The engine could not read NVE_65's SGBD file (not an EDIABAS object file). Nothing was sent. Tell the user; do not retry.",
+    );
+    expect(describeAgentError("sgbd_unreadable", "x", { ecu: "NVE_65", reason: "not an EDIABAS object file" })).toBe(
+      "The agent could not read NVE_65's SGBD file (not an EDIABAS object file). Nothing was sent. Tell the user; do not retry.",
+    );
+  });
+
+  it("telegram_check_unavailable on native says to rebuild ediabasd", async () => {
+    const said = "The engine's libkline is not the one it was built with; nothing was sent.";
+    expect(await jobError("telegram_check_unavailable", said, { reason: "gate_mismatch" })).toBe(
+      `[telegram_check_unavailable] ${said} Tell the user to rebuild ediabasd; nothing can be read until then.`,
+    );
+  });
+
+  it("the approval line on native names ediabasd's config, not the VM's", async () => {
+    const backend = new StubBackend();
+    backend.describeJob = async (q: { ecu: string; job: string }) => ({
+      ecu: q.ecu,
+      job: q.job,
+      comment: "Liest Status",
+      descriptionHash: "0123456789ab",
+      verdict: { allowed: true, rule: "allow.pattern", review: "needs_review" },
+      arguments: [],
+      results: [],
+    });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", job: "STATUS_X" });
+    expect(r.text).toContain(
+      'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
+        "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.",
+    );
+    expect(r.text).not.toContain("ProgramData");
+  });
+});
+
+describe("error texts on native name the engine, the cable on this Mac and bridge_health", () => {
+  /** Words that send the reader to the VM backend. */
+  const VM_WORDS = /\bVM\b|\bUTM\b|vm_health|\bvm_[a-z_]+|\bthe agent\b|\bagent's\b|\bWindows\b/i;
+  const IGNITION =
+    "Ask the user whether the ignition is on: ediabas_vehicle_status shows the car is awake only through a configured voltage source (its battery and KL30 readings come from the cable).";
+  const ECU_OR_CAR = "Otherwise the ECU did not answer (ignition off, cable not plugged into the car, or that ECU is not fitted). ";
+
+  // Every code the native engines answer for a request the ediabas_* tools send, with details as they give them.
+  const NATIVE_CASES: [string, string | undefined, unknown][] = [
+    ["bad_request", "unknown param", { parameter: "foo" }],
+    ["job_not_allowed", "refused", { ecu: "NVE_65", job: "STEUERN_X", rule: "deny.ecuJob" }],
+    ["job_needs_review", "review", { ecu: "NVE_65", job: "STATUS_X", description: "Steuern", matched: ["steuern"] }],
+    ["job_needs_review", "review", { ecu: "NVE_65", job: "STATUS_X", description: "" }],
+    ["ecu_not_found", "no such file", { ecu: "NVE_66" }],
+    ["job_not_found", "no such job", { ecu: "NVE_65", job: "X" }],
+    ["table_not_found", "no such table", { ecu: "NVE_65", job: "T" }],
+    ["sgbd_unreadable", "unreadable", { ecu: "NVE_65", reason: "the file could not be read" }],
+    ["cable_in_use", "screen (pid 4242) has the cable open; close it first.", { errorCode: 9002, errorText: "locked" }],
+    ["ediabas_error", "x", { errorCode: 12, errorText: "IFH-0002: NO RESPONSE FROM INTERFACE" }],
+    ["ediabas_error", "x", { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" }],
+    ["ediabas_error", "x", { errorCode: 16, errorText: "IFH-0006: COMMAND NOT ACCEPTED" }],
+    ["ediabas_error", "x", { errorCode: 48, errorText: "IFH-0038: INTERFACE COMMAND NOT IMPLEMENTED" }],
+    ["ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }],
+    ["ediabas_error", "x", { errorCode: 9007, errorText: "echo_mismatch" }],
+    ["ediabas_unavailable", "The Ecu folder cannot be read.", { reason: "Ecu folder cannot be read" }],
+    ["ediabas_unavailable", "EDIABAS cannot be used: x", { reason: "apiInit failed (error 20: IFH-0010)" }],
+    ["ediabas_unavailable", "no interpreter", { reason: "no_interpreter" }],
+    ["job_timeout", "timeout", { timeoutSeconds: 30 }],
+    ["not_run", "The request reached its 60 s limit before IDENT started.", null],
+    ["not_run", undefined, null],
+    ["needs_car", "needs car", null],
+    ["variant_changed", "The group D_MOTOR is now variant N62_TUE2, not N62_TUE.", { errorCode: 9008 }],
+    ["frame_refused", "refused", { errorCode: 9005, errorText: "gate_refused" }],
+    ["frame_refused", "latched", { latched: true }],
+    ["telegram_check_unavailable", "gate", { reason: "gate_mismatch" }],
+    ["cable_unsupported", "not ftdi", { errorCode: 9003 }],
+    ["cable_permission", "permission", { errorCode: 9004 }],
+    ["policy_unavailable", "The job policy refuses this job (rule policy_unavailable).", { rule: "policy_unavailable" }],
+    ["internal_error", "ediabasd failed while handling the request; see its stderr.", null],
+  ];
+
+  it.each(NATIVE_CASES)("%s (%s) names nothing of the VM, for a whole request and for an item", (code, message, details) => {
+    const whole = engineError(code, message, details, true).message;
+    expect(whole).not.toMatch(VM_WORDS);
+    expect(itemErrorText({ code, message: message ?? "", details, text: whole })).toBe(`[${code}] ${whole}`);
+  });
+
+  it("cable_not_found on native says the cable is not on this Mac, and the VM may hold it", () => {
+    expect(engineError("cable_not_found", "No K+DCAN cable was found.", { errorCode: 9001, errorText: "no_device" }).message).toBe(
+      "No K+DCAN cable is attached to this Mac. If the Windows VM has it, ask the user to untick it in UTM's USB menu so the Mac gets it back; " +
+        "otherwise to plug it in. Run bridge_health to check (it says absent until then). Do not retry until the user says it is connected.",
+    );
+  });
+
+  it("ediabas_unavailable says the engine could not start EDIABAS and to run bridge_health", () => {
+    expect(engineError("ediabas_unavailable", "The Ecu folder cannot be read.", { reason: "Ecu folder cannot be read" }).message).toBe(
+      "The native engine (ediabasd) could not start EDIABAS (Ecu folder cannot be read). Run bridge_health to see the engine, its Ecu folder and the cable; " +
+        "the user may need to check ecuPath in ediabasd's config. Do not retry in a loop.",
+    );
+    expect(engineError("ediabas_unavailable", undefined, null).message).toBe(
+      "The native engine (ediabasd) could not start EDIABAS. Run bridge_health to see the engine, its Ecu folder and the cable; " +
+        "the user may need to check ecuPath in ediabasd's config. Do not retry in a loop.",
+    );
+  });
+
+  it("ediabas_unavailable for no_interpreter says ediabasdPath names the Zig engine, which runs no jobs", () => {
+    expect(engineError("ediabas_unavailable", "no interpreter", { reason: "no_interpreter" }).message).toBe(
+      "The engine that answered runs no jobs (no_interpreter): it is the Zig ediabasd, which only reads SGBD files. Nothing was sent. " +
+        "ediabasdPath in config.local.json (or EDIABASD_PATH) must name the .NET ediabasd; the Zig one belongs in describeEnginePath. Tell the user; do not retry.",
+    );
+  });
+
+  it("ecu_not_found names the engine's Ecu folder", () => {
+    expect(engineError("ecu_not_found", "x", { ecu: "NVE_66" }).message).toBe(
+      "There is no SGBD or group file named NVE_66 in the engine's Ecu folder (bridge_health shows which folder). Use ediabas_list_ecus to find the right name; never guess names.",
+    );
+  });
+
+  it("not_run passes on what the engine said, without the BMW-tool advice", () => {
+    expect(engineError("not_run", "The request reached its 60 s limit before IDENT started.", null).message).toBe(
+      'Not run: the engine said: "The request reached its 60 s limit before IDENT started." If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.',
+    );
+    expect(engineError("not_run", undefined, null).message).toBe(
+      "Not run: the engine did not start this job and gave no reason. If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.",
+    );
+  });
+
+  it("job_needs_review and bad_request say the engine", () => {
+    expect(engineError("job_needs_review", "x", { ecu: "NVE_65", job: "STATUS_X", description: "Steuern", matched: ["steuern"] }).message).toBe(
+      'The engine did not run NVE_65 STATUS_X: its description suggests it may do more than read (matched: steuern). Description: "Steuern". ' +
+        "The user decides whether this job is safe to run; do not try to get the same reading another way.",
+    );
+    expect(engineError("job_needs_review", "x", { ecu: "NVE_65", job: "STATUS_X", description: "" }).message).toBe(
+      "The engine did not run NVE_65 STATUS_X: the job has no description, so the engine cannot tell that it only reads. " +
+        "The user decides whether this job is safe to run; do not try to get the same reading another way.",
+    );
+    expect(engineError("bad_request", "unknown param", { parameter: "foo" }).message).toBe(
+      'The engine rejected the request as malformed (parameter foo). The engine said: "unknown param". Check the arguments.',
+    );
+  });
+
+  it("the cable-side EDIABAS errors point at the cable on this Mac", () => {
+    const text = (n: number, t: string) => engineError("ediabas_error", "x", { errorCode: n, errorText: t }, true).message;
+    expect(text(12, "IFH-0002: NO RESPONSE FROM INTERFACE")).toBe(
+      "EDIABAS reported error 12: IFH-0002: NO RESPONSE FROM INTERFACE. The cable itself did not answer, so nothing reached the car: check that it is firmly in the car's OBD port " +
+        "(it is powered from there) and plugged into this Mac (bridge_health shows the cable). Ask the user before trying again.",
+    );
+    expect(text(13, "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED")).toBe(
+      "EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED. The exchange with the cable failed, which points at the cable before the ECU. " +
+        "Check that it is firmly in the car's OBD port and plugged into this Mac, and that its switch is set to K-line (bridge_health shows the cable). " +
+        "If all are fine and the ignition is on, this module may not have answered; say so rather than retrying. Ask the user before trying again.",
+    );
+    const notAccepted =
+      "The cable did not accept the command: check that it is plugged into this Mac and firmly in the car's OBD port, and run bridge_health to see whether the engine finds it. ";
+    expect(text(16, "IFH-0006: COMMAND NOT ACCEPTED")).toBe(
+      `EDIABAS reported error 16: IFH-0006: COMMAND NOT ACCEPTED. ${notAccepted}${ECU_OR_CAR}Ask the user before trying again.`,
+    );
+    expect(text(48, "IFH-0038: INTERFACE COMMAND NOT IMPLEMENTED")).toBe(
+      `EDIABAS reported error 48: IFH-0038: INTERFACE COMMAND NOT IMPLEMENTED. ${notAccepted}${ECU_OR_CAR}Ask the user before trying again.`,
+    );
+    // The other codes' advice names neither backend, and is the same on both.
+    expect(text(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT")).toBe(
+      describeAgentError("ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }, true),
+    );
+    expect(text(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT")).toContain(IGNITION);
+  });
+
+  it("the VM's texts are unchanged", () => {
+    const vm = (code: string, message: string | undefined, details: unknown) => describeAgentError(code, message, details, true);
+    expect(vm("ediabas_unavailable", "EDIABAS cannot be used: x", { reason: "Ecu folder cannot be read" })).toBe(
+      "EDIABAS could not be started in the VM (Ecu folder cannot be read). Check vm_health (EDIABAS DLL); the user may need to check the EDIABAS installation in the VM.",
+    );
+    expect(vm("ecu_not_found", "x", { ecu: "NVE_66" })).toBe(
+      "There is no SGBD or group file named NVE_66 in the VM's EDIABAS Ecu folder. Use ediabas_list_ecus to find the right name; never guess names.",
+    );
+    expect(vm("not_run", "The request reached its 60 s limit before IDENT started.", null)).toBe(
+      'Not run: the agent said: "The request reached its 60 s limit before IDENT started." If a BMW tool was opened in the VM, ask the user to close it before asking again. ' +
+        "If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.",
+    );
+    expect(vm("ediabas_error", "x", { errorCode: 16, errorText: "IFH-0006: COMMAND NOT ACCEPTED" })).toBe(
+      "EDIABAS reported error 16: IFH-0006: COMMAND NOT ACCEPTED. The cable may not be attached to the VM: after it is unplugged and plugged back in, UTM does not hand it back by itself " +
+        "(the user ticks it in UTM's USB menu). Otherwise the ECU did not answer (ignition off, cable not plugged into the car, or that ECU is not fitted). Ask the user before trying again.",
+    );
+    expect(vm("ediabas_error", "x", { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" })).toBe(
+      "EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED. The exchange with the cable failed, which points at the cable before the ECU: at the desk every job " +
+        "on a real SGBD or group file gave this with the cable in the VM but not plugged into the car. Check that it is firmly in the car's OBD port and still ticked for the VM in UTM's USB menu. " +
+        "If both are fine and the ignition is on, this module may not have answered; say so rather than retrying. Ask the user before trying again.",
+    );
+    expect(vm("cable_in_use", "x", null)).toBe("The diagnostic cable is in use by a BMW tool in the VM. Ask the user to close it, then ask again once. Do not retry in a loop.");
+    expect(vm("job_needs_review", "x", { ecu: "NVE_65", job: "STATUS_X", description: "Steuern", matched: ["steuern"] })).toBe(
+      'The agent did not run NVE_65 STATUS_X: its description suggests it may do more than read (matched: steuern). Description: "Steuern". ' +
+        "The user decides whether this job is safe to run; do not try to get the same reading another way.",
+    );
+    expect(vm("bad_request", "unknown param", { parameter: "foo" })).toBe('The agent rejected the request as malformed (parameter foo). The agent said: "unknown param". Check the arguments.');
+    // An item error from the VM, which carries no text of this server's, is described as before.
+    expect(itemErrorText({ code: "cable_in_use", message: "x" })).toBe(
+      "[cable_in_use] The diagnostic cable is in use by a BMW tool in the VM. Ask the user to close it, then ask again once. Do not retry in a loop.",
+    );
+  });
+});
+
+describe("vehicle status", () => {
+  const sources = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
+
+  it("native sends voltage sources in a second request", async () => {
+    const backend = new StubBackend();
+    backend.answer = (items, n) => {
+      if (n === 2) throw new BridgeError("frame_refused", "refused");
+      return { items: items.map((i) => ({ ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 12.4 }]) as JobResult })) };
+    };
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), voltageSources: sources });
+    const r = await call("ediabas_vehicle_status");
+    expect(backend.batches).toEqual([
+      [
+        { ecu: "UTILITY", job: "STATUS_ZUENDUNG" },
+        { ecu: "UTILITY", job: "STATUS_UBATT" },
+        { ecu: "TMODE", job: "LESE_SPANNUNG_KL30" },
+        { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
+      ],
+      sources,
+    ]);
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/Ignition \(UTILITY STATUS_ZUENDUNG\): job status OKAY/);
+    expect(r.text).toMatch(/Cable supply \(UTILITY STATUS_UBATT; from the cable, not a battery reading\): job status OKAY/);
+    expect(r.text).toMatch(/Voltage \(NVE_65 STATUS_BORDNETZSPANNUNG\): error: \[frame_refused\]/);
+    expect(r.text).toMatch(/Cable KL15 \(TMODE LESE_SPANNUNG_KL15\): job status OKAY/);
+  });
+
+  describe("a second request that fails as a whole shows the engine's own text once against each source", () => {
+    const latched =
+      'The bridge stopped using the cable at 2026-12-01T10:00:00Z: the frame gate refused a send during NVE_65 STATUS_X. Every job is refused until the owner runs "ediabasd unlatch" in a terminal.';
+    const cases: [string, string, unknown][] = [
+      ["frame_refused", latched, { what: "send", reason: "service", concept: null, frame: null, latched: true }],
+      ["cable_in_use", "screen (pid 4242) has the cable open; close it first.", { errorCode: 9002, errorText: "locked" }],
+      ["cable_not_found", "No K+DCAN cable was found.", { errorCode: 9001, errorText: "no_device" }],
+    ];
+    it.each(cases)("%s", async (code, message, details) => {
+      const sourcesTwo = [...sources, { ecu: "N62_TUE", job: "STATUS_UBATT" }];
+      const backend = new StubBackend();
+      const thrown = engineError(code, message, details, true);
+      backend.answer = (items, n) => {
+        if (n === 2) throw thrown;
+        return { items: items.map((i) => ({ ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 12.4 }]) as JobResult })) };
+      };
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), voltageSources: sourcesTwo });
+      const r = await call("ediabas_vehicle_status");
+      expect(r.isError).toBeFalsy();
+      const lines = r.text.split("\n");
+      for (const s of sourcesTwo) {
+        const line = lines.find((l) => l.includes(`(${s.ecu} ${s.job})`))!;
+        expect(line.endsWith(`: error: [${code}] ${thrown.message}`)).toBe(true);
+      }
+      expect(r.text.split(thrown.message)).toHaveLength(sourcesTwo.length + 1);
+      expect(r.text).not.toContain("in use by a BMW tool in the VM");
+      expect(r.text).not.toContain("pass it through to the Windows VM");
+      expect(r.text).toMatch(/Ignition \(UTILITY STATUS_ZUENDUNG\): job status OKAY/);
+      expect(r.text).toMatch(/Cable KL15 \(TMODE LESE_SPANNUNG_KL15\): job status OKAY/);
+    });
+  });
+
+  it("native with no sources sends one request", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    await call("ediabas_vehicle_status");
+    expect(backend.batches).toHaveLength(1);
+  });
+
+  it("vm vehicle status is unchanged: one request", async () => {
+    const vm = new StubBackend("vm");
+    const { call } = await connect({ ediabas: vm, client: { ...stubVmClient(), ...bind(vm) }, voltageSources: sources });
+    const r = await call("ediabas_vehicle_status");
+    expect(r.isError).toBeFalsy();
+    expect(vm.batches).toEqual([
+      [
+        { ecu: "UTILITY", job: "STATUS_ZUENDUNG" },
+        { ecu: "UTILITY", job: "STATUS_UBATT" },
+        ...sources,
+        { ecu: "TMODE", job: "LESE_SPANNUNG_KL30" },
+        { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
+      ],
+    ]);
+  });
+});
+
+/** The VM client's non-EDIABAS calls, for a vm-backend server. */
+function stubVmClient() {
+  return {
+    health: async () => phase2Health() as never,
+    listWindows: async () => ({ windows: [] }),
+    capture: async () => {
+      throw new Error("no capture in this test");
+    },
+    listLogs: async () => ({ roots: [], files: [] }) as never,
+    readLog: async () => {
+      throw new Error("no logs in this test");
+    },
+    describeFileJobs: async () => {
+      throw new Error("no file describe in this test");
+    },
+    describeFileJob: async () => {
+      throw new Error("no file describe in this test");
+    },
+    describeFileTable: async () => {
+      throw new Error("no file describe in this test");
+    },
+  };
+}
+
+function bind(b: StubBackend) {
+  return {
+    listEcus: b.listEcus.bind(b),
+    describeJobs: b.describeJobs.bind(b),
+    describeJob: b.describeJob.bind(b),
+    runJob: b.runJob.bind(b),
+    runJobs: b.runJobs.bind(b),
+  };
+}
+
+/**
+ * The pre-flight's read of a job's code (describeFile, to the job engine): this file has no such
+ * job, so nothing is judged. A job tool asks twice: before the job, and for the value meanings
+ * after it, once the read has stored the module's variant.
+ */
+const NO_CODE = { answer: { ok: false, error: { code: "job_not_found", message: "synthetic: no code" } } };
+
+describe("createAppServer", () => {
+  const FAKE = fileURLToPath(new URL("./fakeEdiabasd.ts", import.meta.url));
+
+  /** The describe engine's path in these tests; its children get `describeScript` and their own log. */
+  const ZIG = "/zig/ediabasd";
+
+  async function app(
+    env: Record<string, string>,
+    local: Record<string, unknown>,
+    script: unknown[],
+    extra: { keepAwake?: KeepAwake; describeScript?: unknown[]; describeEngineTimeoutMs?: number } = {},
+  ) {
+    const dir = mkdtempSync(join(tmpdir(), "native-app-"));
+    const logPath = join(dir, "log.jsonl");
+    const describeLogPath = join(dir, "describe-log.jsonl");
+    const localPath = join(dir, "config.local.json");
+    writeFileSync(localPath, JSON.stringify(local));
+    const { config } = loadConfig({ EDIABAS_AUDIT_LOG: join(dir, "audit.log"), ...env }, dir, localPath);
+    const spawned: ChildProcess[] = [];
+    const commands: string[] = [];
+    const { describeScript, ...deps } = extra;
+    const spawnEdiabasd: SpawnFn = (c, args, options) => {
+      const zig = c === ZIG;
+      const proc = nodeSpawn(process.execPath, [FAKE, ...args], {
+        ...options,
+        env: { ...options.env, FAKE_EDIABASD_SCRIPT: JSON.stringify(zig ? (describeScript ?? []) : script), FAKE_EDIABASD_LOG: zig ? describeLogPath : logPath },
+      });
+      spawned.push(proc);
+      commands.push(c);
+      return proc;
+    };
+    const server = createAppServer(config, {
+      execFile: async () => {
+        throw new Error("no commands in this test");
+      },
+      readFile: async () => "",
+      networkInterfaces: () => ({}) as never,
+      log: () => {},
+      spawnEdiabasd,
+      ...deps,
+    });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await server.connect(serverT);
+    await client.connect(clientT);
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text?: string }[] };
+      return { ...r, text: r.content.map((c) => c.text ?? "").join("\n") };
+    };
+    const read = (path: string) =>
+      existsSync(path)
+        ? readFileSync(path, "utf8")
+            .split("\n")
+            .filter((l) => l.trim())
+            .map((l) => JSON.parse(l) as { kind: string; line?: string; argv: string[]; dotnetRoot: string | null })
+        : [];
+    const log = () => read(logPath);
+    const describeLog = () => read(describeLogPath);
+    /** The methods a log's engine was asked, in order. */
+    const methods = (entries: ReturnType<typeof read>) => entries.filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { method: string }).method);
+    return { client, call, log, describeLog, methods, spawned, commands, dir, close: () => rmSync(dir, { recursive: true, force: true }) };
+  }
+
+  describe("describeEnginePath", () => {
+    const describeList = { ecu: "NVE_65", variant: "NVE_65", jobCount: 1, jobs: [{ name: "STATUS_FROM_ZIG", comment: "synthetic", verdict: { allowed: true, rule: "read", review: "none" } }] };
+
+    it("ediabas_describe is answered by the describe engine and ediabas_job by the job engine", async () => {
+      const a = await app(
+        { EDIABAS_BACKEND: "native" },
+        { ediabasdConfig: "/m2/e.json", dotnetRoot: "/opt/dotnet10", describeEnginePath: ZIG },
+        [{ answer: { ok: true, result: nativeHealth() } }, { answer: { ok: true, result: nativeHealth() } }, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE],
+        { describeScript: [{ answer: { ok: true, result: zigHealth() } }, { answer: { ok: true, result: describeList } }, { answer: { ok: true, result: zigHealth() } }] },
+      );
+      try {
+        const d = await a.call("ediabas_describe", { ecu: "NVE_65" });
+        expect(d.isError).toBeFalsy();
+        expect(d.text).toContain("STATUS_FROM_ZIG");
+        const j = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+        expect(j.isError).toBeFalsy();
+        expect(a.methods(a.log())).toEqual(["health", "health", "describeFile", "job", "describeFile"]);
+        expect(a.methods(a.describeLog())).toEqual(["health", "describe", "health"]);
+        // The same config for both; DOTNET_ROOT from dotnetRoot for the .NET engine only.
+        expect(a.log()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: "/opt/dotnet10" });
+        expect(a.describeLog()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: process.env.DOTNET_ROOT ?? null });
+      } finally {
+        a.close();
+      }
+    });
+
+    it("bridge_health shows the describe engine's line", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], {
+        describeScript: [{ answer: { ok: true, result: zigHealth() } }],
+      });
+      try {
+        const lines = (await a.call("bridge_health")).text.split("\n");
+        const engine = lines.findIndex((l) => l.startsWith("Engine: ediabasd-net"));
+        expect(lines[engine + 1]).toBe(`Describe engine: ediabasd-zig 0.2.0, policy v${policy.version}`);
+      } finally {
+        a.close();
+      }
+    });
+
+    for (const [what, policySha256] of [
+      ["whose policySha256 differs", "0".repeat(64)],
+      ["reporting policySha256 null", null],
+    ] as const) {
+      it(`a describe engine ${what} makes ediabas_job refuse with policy_mismatch and sends nothing to either`, async () => {
+        const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], {
+          describeScript: [{ answer: { ok: true, result: zigHealth({ policySha256 }) } }],
+        });
+        try {
+          const r = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+          expect(r.isError).toBe(true);
+          expect(r.text).toMatch(/^\[policy_mismatch\] The describe engine's \(ediabasd-zig\) job policy/);
+          expect(a.methods(a.log())).toEqual(["health"]);
+          expect(a.methods(a.describeLog())).toEqual(["health"]);
+        } finally {
+          a.close();
+        }
+      });
+    }
+
+    it("a describe engine that exits at start fails ediabas_describe and ediabas_list_ecus, naming its path, and ediabas_job still runs", async () => {
+      const health = { answer: { ok: true, result: nativeHealth() } };
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, health, health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE], {
+        describeScript: [{ exit: 1 }, { exit: 1 }, { exit: 1 }],
+      });
+      try {
+        for (const [tool, args] of [
+          ["ediabas_describe", { ecu: "NVE_65" }],
+          ["ediabas_list_ecus", {}],
+        ] as const) {
+          const r = await a.call(tool, args);
+          expect(r.isError, tool).toBe(true);
+          expect(r.text, tool).toMatch(/^\[engine_unavailable\] The native engine \(ediabasd at \/zig\/ediabasd\) is not available/);
+          expect(r.text, tool).toContain(
+            "Nothing reached the car. Check describeEnginePath in config.local.json (or EDIABASD_DESCRIBE_PATH) and that the Zig ediabasd is built (cd ediabasd && zig build), " +
+              "or remove the key; run bridge_health. Do not retry in a loop.",
+          );
+          expect(r.text, tool).not.toMatch(/dotnetRoot|EDIABASD_PATH/);
+        }
+        const j = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+        expect(j.isError).toBeFalsy();
+        expect(a.methods(a.log())).toEqual(["health", "health", "health", "describeFile", "job", "describeFile"]);
+        expect(a.methods(a.describeLog())).toEqual(["health", "health", "health"]);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("a describe engine that exits 78 on a config error says what was wrong", async () => {
+      const said = "ediabasd: config: /m2/e.json: invalid JSON: a trailing comma at line 3, column 1 (comments and trailing commas are not JSON)";
+      const health = { answer: { ok: true, result: nativeHealth() } };
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, health], {
+        describeScript: [{ stderr: `${said}\n`, exit: 78 }, { stderr: `${said}\n`, exit: 78 }],
+      });
+      try {
+        const r = await a.call("ediabas_describe", { ecu: "NVE_65" });
+        expect(r.isError).toBe(true);
+        expect(r.text).toMatch(/^\[engine_unavailable\] The native engine \(ediabasd at \/zig\/ediabasd\) is not available: ediabasd exited with code 78 \(its last line on stderr: /);
+        expect(r.text).toContain(`(its last line on stderr: ${said}). Nothing reached the car.`);
+        // bridge_health's line keeps it too: it is before the advice that line leaves out.
+        expect((await a.call("bridge_health")).text).toContain("exited with code 78 (its last line on stderr: ediabasd: config: /m2/e.json: invalid JSON");
+      } finally {
+        a.close();
+      }
+    });
+
+    it("the job engine's unavailable text is unchanged", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd", describeEnginePath: ZIG }, [{ exit: 1 }], { describeScript: [] });
+      try {
+        expect((await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toMatch(
+          /^\[engine_unavailable\] The native engine \(ediabasd at \/opt\/eb\/ediabasd\) is not available: ediabasd exited with code 1\. Nothing reached the car\. Check ediabasdPath and dotnetRoot in config\.local\.json \(or EDIABASD_PATH\), and that ediabasd is built; run bridge_health\. Do not retry in a loop\./,
+        );
+      } finally {
+        a.close();
+      }
+    });
+
+    it("a describe engine that never answers holds a job tool no longer than its own request timeout, 10 s by default", async () => {
+      expect(DESCRIBE_ENGINE_TIMEOUT_MS).toBe(10_000);
+      const health = { answer: { ok: true, result: nativeHealth() } };
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE], {
+        describeScript: [{ hang: true }],
+        describeEngineTimeoutMs: 300,
+      });
+      try {
+        const started = performance.now();
+        const j = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+        const waited = performance.now() - started;
+        expect(j.isError).toBeFalsy();
+        expect(a.methods(a.log())).toEqual(["health", "describeFile", "job", "describeFile"]);
+        expect(a.methods(a.describeLog())).toEqual(["health"]);
+        expect(waited).toBeGreaterThanOrEqual(290);
+        expect(waited).toBeLessThan(3_000);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("bridge_health says the describe engine is not available when it exits at start", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], { describeScript: [{ exit: 1 }] });
+      try {
+        const r = await a.call("bridge_health");
+        expect(r.isError).toBeFalsy();
+        expect(r.text).toMatch(/\nDescribe engine: not available \(.*\/zig\/ediabasd.*exited with code 1.*\)\n/);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("with the key unset no second child is started", async () => {
+      const health = { answer: { ok: true, result: nativeHealth() } };
+      const a = await app({ EDIABAS_BACKEND: "native" }, {}, [health, { answer: { ok: true, result: describeList } }, health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE, health], {
+        describeScript: [{ answer: { ok: true, result: zigHealth() } }],
+      });
+      try {
+        expect((await a.call("ediabas_describe", { ecu: "NVE_65" })).isError).toBeFalsy();
+        expect((await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+        const h = await a.call("bridge_health");
+        expect(h.text).not.toContain("Describe engine");
+        expect(a.spawned).toHaveLength(1);
+        expect(a.commands).not.toContain(ZIG);
+        expect(a.methods(a.log())).toEqual(["health", "describe", "health", "describeFile", "job", "describeFile", "health"]);
+        expect(a.describeLog()).toEqual([]);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("closing the server stops both engines", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], {
+        describeScript: [{ answer: { ok: true, result: zigHealth() } }],
+      });
+      try {
+        await a.call("bridge_health"); // starts both children
+        expect(a.commands).toHaveLength(2);
+        expect(a.commands).toContain(ZIG);
+        const exits = a.spawned.map((p) => new Promise<NodeJS.Signals | null>((resolve) => p.once("exit", (_code, signal) => resolve(signal))));
+        await a.client.close();
+        expect(a.spawned.every((p) => p.killed)).toBe(true);
+        expect(await Promise.all(exits)).toEqual(["SIGKILL", "SIGKILL"]);
+      } finally {
+        a.close();
+      }
+    });
+  });
+
+  it("EDIABAS_BACKEND=native starts ediabasd with its config and DOTNET_ROOT, and bridge_health answers", async () => {
+    const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdConfig: "/m2/e.json", dotnetRoot: "/opt/dotnet10" }, [
+      { answer: { ok: true, result: nativeHealth() } },
+    ]);
+    try {
+      const names = (await a.client.listTools()).tools.map((t) => t.name);
+      expect(names).toContain("bridge_health");
+      expect(names).not.toContain("vm_health");
+      const r = await a.call("bridge_health");
+      expect(r.text).toContain("cable: free");
+      // From the Mac's own policy file, as in vm_health.
+      expect(r.text).toMatch(/Job policy: .*\nPolicy revision: \S/);
+      expect(a.log()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: "/opt/dotnet10" });
+    } finally {
+      a.close();
+    }
+  });
+
+  it("bridge_health names the unlatch command for the server's own ediabasd and config", async () => {
+    const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: "83 57 F1 2E 01 02 2D", frameLength: 7 };
+    const withConfig = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd", ediabasdConfig: "/m2/e.json" }, [
+      { answer: { ok: true, result: nativeHealth({ latch }) } },
+    ]);
+    try {
+      const r = await withConfig.call("bridge_health");
+      expect(r.text).toContain('Every job is refused until the owner runs "/opt/eb/ediabasd --config /m2/e.json unlatch" in a terminal.');
+    } finally {
+      withConfig.close();
+    }
+    const without = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd" }, [{ answer: { ok: true, result: nativeHealth({ latch }) } }]);
+    try {
+      const r = await without.call("bridge_health");
+      expect(r.text).toContain('Every job is refused until the owner runs "/opt/eb/ediabasd unlatch" in a terminal.');
+    } finally {
+      without.close();
+    }
+  });
+
+  it("the unlatch command quotes a path the shell would split", async () => {
+    const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: null, frameLength: null };
+    const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/Users/me/My Tools/ediabasd", ediabasdConfig: "/m2/it's.json" }, [
+      { answer: { ok: true, result: nativeHealth({ latch }) } },
+    ]);
+    try {
+      const r = await a.call("bridge_health");
+      expect(r.text).toContain(`runs "'/Users/me/My Tools/ediabasd' --config '/m2/it'\\''s.json' unlatch" in a terminal.`);
+    } finally {
+      a.close();
+    }
+  });
+
+  it("on native a car read keeps the Mac awake, and a history job's read is stored", async () => {
+    let touches = 0;
+    const keepAwake = { touch: () => void touches++, stop: () => {} } as unknown as KeepAwake;
+    const job = "STATUS_SYSTEMCHECK_PM_INFO_1";
+    const a = await app(
+      { EDIABAS_BACKEND: "native" },
+      {},
+      [{ answer: { ok: true, result: nativeHealth() } }, NO_CODE, { answer: { ok: true, result: jobResult("N62_TUE", job, [{ STAT_X: 1 }]) } }, NO_CODE],
+      { keepAwake },
+    );
+    try {
+      const r = await a.call("ediabas_job", { ecu: "N62_TUE", job });
+      expect(r.isError).toBeFalsy();
+      expect(touches).toBe(1);
+      // The default store, under the test's own home directory.
+      const store = JSON.parse(readFileSync(join(a.dir, "Library/Application Support/ediabas-bridge/last-reads.json"), "utf8")) as Record<string, unknown>;
+      expect(Object.keys(store)).toEqual([`N62_TUE:${job}`]);
+    } finally {
+      a.close();
+    }
+  });
+
+  it("an item's error in ediabas_jobs on native names the cable on this Mac, not the VM", async () => {
+    const details = { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" };
+    const a = await app({ EDIABAS_BACKEND: "native" }, {}, [
+      { answer: { ok: true, result: nativeHealth() } },
+      NO_CODE,
+      { answer: { ok: true, result: { items: [{ ok: false, result: null, error: { code: "ediabas_error", message: "EDIABAS reported error 13", details } }] } } },
+    ]);
+    try {
+      const r = await a.call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+      expect(a.methods(a.log())).toEqual(["health", "describeFile", "jobs"]);
+      expect(r.text).toContain(`NVE_65 IDENT: [ediabas_error] ${engineError("ediabas_error", "EDIABAS reported error 13", details, true).message}`);
+      expect(r.text).toContain("plugged into this Mac");
+      expect(r.text).not.toMatch(/\bVM\b|UTM/);
+    } finally {
+      a.close();
+    }
+  });
+
+  it("closing the server stops the engine", async () => {
+    const a = await app({ EDIABAS_BACKEND: "native" }, {}, [{ answer: { ok: true, result: nativeHealth() } }]);
+    try {
+      await a.call("bridge_health"); // starts the child
+      expect(a.spawned).toHaveLength(1);
+      const exited = new Promise<NodeJS.Signals | null>((resolve) => a.spawned[0]!.once("exit", (_code, signal) => resolve(signal)));
+      expect(a.spawned[0]!.killed).toBe(false);
+      await a.client.close();
+      expect(a.spawned[0]!.killed).toBe(true);
+      expect(await exited).toBe("SIGKILL");
+    } finally {
+      a.close();
+    }
+  });
+
+  it("an earlier onclose that throws does not stop the engine being stopped", async () => {
+    // Every Server built while this is in place starts with an onclose that throws; the first
+    // assignment (createAppServer's own hook) replaces it on that instance.
+    const throwing = () => {
+      throw new Error("earlier onclose failed");
+    };
+    Object.defineProperty(Server.prototype, "onclose", {
+      configurable: true,
+      get: () => throwing,
+      set(this: object, v: unknown) {
+        Object.defineProperty(this, "onclose", { value: v, writable: true, configurable: true, enumerable: true });
+      },
+    });
+    let a!: Awaited<ReturnType<typeof app>>;
+    try {
+      a = await app({ EDIABAS_BACKEND: "native" }, {}, [{ answer: { ok: true, result: nativeHealth() } }]);
+    } finally {
+      delete (Server.prototype as { onclose?: unknown }).onclose;
+    }
+    try {
+      await a.call("bridge_health"); // starts the child
+      expect(a.spawned).toHaveLength(1);
+      expect(a.spawned[0]!.killed).toBe(false);
+      await expect(a.client.close()).rejects.toThrow("earlier onclose failed");
+      expect(a.spawned[0]!.killed).toBe(true);
+    } finally {
+      a.close();
+    }
+  });
+
+  it("a relative engine path keeps the native tools, starts no engine, and bridge_health and every ediabas tool say config_error", async () => {
+    for (const local of [{ ediabasdPath: "ediabasd" }, { ediabasdConfig: "m2/e.json" }, { dotnetRoot: "dotnet" }, { describeEnginePath: "zig/ediabasd" }]) {
+      const a = await app({ EDIABAS_BACKEND: "native" }, local, [{ answer: { ok: true, result: nativeHealth() } }]);
+      try {
+        const names = (await a.client.listTools()).tools.map((t) => t.name);
+        expect(names).toContain("bridge_health");
+        expect(names).not.toContain("vm_health");
+        const key = Object.keys(local)[0]!;
+        for (const tool of ["bridge_health", "ediabas_list_ecus", "ediabas_job"]) {
+          const r = await a.call(tool, tool === "ediabas_job" ? { ecu: "NVE_65", job: "IDENT" } : {});
+          expect(r.isError).toBe(true);
+          expect(r.text).toMatch(new RegExp(`^\\[config_error\\] config\\.local\\.json ${key} is "`));
+        }
+        expect(a.spawned).toHaveLength(0);
+      } finally {
+        a.close();
+      }
+    }
+  });
+
+  it("an unknown backend keeps the VM tools, and every ediabas tool says config_error before sending anything", async () => {
+    const a = await app({ EDIABAS_BACKEND: "wine", EDIABAS_AGENT_URL: "http://127.0.0.1:9", EDIABAS_AGENT_TOKEN: "t" }, {}, []);
+    try {
+      const names = (await a.client.listTools()).tools.map((t) => t.name);
+      expect(names).toContain("vm_health");
+      const r = await a.call("ediabas_list_ecus");
+      expect(r.text).toMatch(/^\[config_error\] EDIABAS_BACKEND is "wine"/);
+    } finally {
+      a.close();
+    }
+  });
+});

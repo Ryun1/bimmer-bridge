@@ -1,0 +1,185 @@
+# kline
+
+The cable layer of the native engine: a Zig library for the K+DCAN cable (FTDI FT232R, USB
+`0403:6001`) on macOS and Linux, its C ABI (`libkline`, used by `ediabasd`), and a `kline` CLI
+for bringing the cable up at a desk.
+
+**Never run `kline` with the cable plugged into a car.** `probe` toggles DTR and holds a
+25 ms break on the K-line, and a break is how a fast-init wake-up starts. `loopback` is for a
+bench 12 V supply only.
+
+## Build and test
+
+Zig 0.16.0.
+
+```sh
+cd kline
+zig build test          # unit tests (pty-based; nothing touches a real device)
+zig build check-linux   # from a Mac: type-check the Linux tests, verifying every
+                        # hand-declared Linux constant against the kernel headers
+zig build               # runs the tests first, installs only if they pass: zig-out/bin/kline, zig-out/lib/libkline.a and libkline.dylib (.so on Linux)
+```
+
+## Commands
+
+### `kline list`
+
+One line per `/dev/cu.usbserial-*` (macOS) or `/dev/ttyUSB*` (Linux), with the USB `VID:PID`
+and `ftdi` or `other`. With no cable it prints nothing and exits 0. On macOS, a cable passed
+through to the UTM VM is absent here; detach it from the VM first.
+
+### `kline probe <device>`
+
+Opens the device and prints one `ok`/`FAIL` line per check:
+
+| Check | What it does |
+|---|---|
+| `identity 0403:6001` | USB IDs via IOKit (macOS) or sysfs (Linux) |
+| `lock` | holds the device, then tries a second open twice: under the same lock file (refused by `flock`) and under a different lock directory (refused by `TIOCEXCL`) |
+| `line 9600 8E1`, `line 115200 8N1`, `line 10400 8N1` | sets each and prints what the driver reads back. 10400 uses `IOSSIOSPEED` (macOS) or termios2 `BOTHER` (Linux) |
+| `latency 1ms` | `IOSSDATALAT` = 1 ms (macOS; resets on replug) or `ASYNC_LOW_LATENCY` (Linux) |
+| `dtr on/off` | raises then drops DTR |
+| `dsr` | prints DSR |
+| `break 25ms` | holds a break for 25 ms on the monotonic clock and prints how long it was held by the host clock (the line itself needs a scope) |
+
+It exits 0 only if identity, lock and all three line settings pass. Latency, DTR, DSR and break
+are reported but do not change the exit code.
+
+### `kline loopback <device> --bench [--latency 1|16] [--count N]`
+
+**Bench 12 V supply only, never a car.** Power the cable with 12 V on OBD pin 16 and ground on
+pins 4/5, with nothing else connected; the cable then echoes every byte it sends on the
+K-line. `loopback` sends `N` single bytes 0x55 at 115200 8N1 (default 100) and times each
+echo, then prints min/median/max round trip in ms. `--latency 1` (default) sets the latency timer to
+1 ms first; `--latency 16` sets it back to 16 ms (the FTDI default) explicitly, since a 1 ms
+setting from `probe` or an earlier run lasts until the cable is replugged. It refuses to run without
+`--bench`.
+
+## Linux permissions
+
+Install a udev rule so the logged-in user can open the cable without root, then replug it:
+
+```
+# /etc/udev/rules.d/70-kline.rules
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", TAG+="uaccess"
+```
+
+```sh
+sudo udevadm control --reload && sudo udevadm trigger
+```
+
+## Errors
+
+`Port.open` returns `NoDevice` (missing or unplugged), `Locked` (another process or tool holds
+it), `NotFtdi`, `Permission` or `Io`.
+
+The device path is resolved first, so a symlink such as Linux's `/dev/serial/by-id/usb-FTDI_…`
+is identified and locked as the `/dev/ttyUSB*` node it points to.
+
+The lock file is always `/tmp/kline-<device>.lock` (macOS's `cu.`/`tty.` prefix dropped),
+never taken from the environment, so a run under `sudo` or from another session meets the same
+lock. It is an `flock`, released by the kernel when its holder exits, so a lock file left by a
+crashed run never blocks the next open. Root bypasses the device's own exclusive-access flag
+(`TIOCEXCL`) on both macOS and Linux; the lock file still applies.
+
+`/tmp` is shared, so what is already at the lock path is not trusted. The lock file is created
+exclusively, and only a file the open created is made readable and lockable by everyone (0666);
+an existing one is opened as it is and its mode never changed. A symlink at the path, or
+anything but a regular file with exactly one link (a hard link to someone else's file), is
+`Io`. Closing the port releases a held break before it lets the device go.
+
+## C ABI (`include/kline.h`)
+
+One handle per open cable, or per replayed recording. Every call on a handle that returns an
+`int` returns a reason (`KLINE_OK`, `KLINE_NO_DEVICE`, … `KLINE_UNSUPPORTED`); `kline_last_error` gives the last
+failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`,
+`cable_in_use`, `cable_unsupported`, `cable_permission`, `frame_refused`).
+
+- **Frame gate** (`src/gate.zig`). Every send is checked, with the concept the SGBD declared
+  with `kline_set_concept`, against the shared telegram rule ([docs/api.md "Telegram
+  rule"](../docs/api.md#telegram-rule), version 2): read services by service ID, anything else
+  only as an exact reviewed telegram to its address from `policy/telegrams.json`, and `F1→F1`
+  adapter commands only as the FA/FD/FE reads. It is the same rule and embedded list as the VM's
+  `XGate32.dll` (`gate/`, built in from `gate/src/policy.zig` by `build.zig`). It fails closed:
+  no concept, an unknown one, DS2 or KWP2000 BMW (0x010C) or a malformed frame refuses. The
+  concept is judged when it is set: `kline_set_concept` with one the rule refuses returns
+  `KLINE_GATE_REFUSED`, before any line signal. Setting a break with no accepted concept is
+  refused too. The first refusal **latches** until `kline_close`: every later send, concept,
+  break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches nothing. Releasing a
+  break, reading DSR, purge, receive and cancel still work, and clearing the concept (count 0)
+  never clears the latch. `kline_refusal` says what was refused first: `what` (`send`,
+  `concept` or `break`), the rule's `reason`, the concept, and for a send the frame's whole
+  length and its first 64 bytes, as it was sent, checksum byte included.
+- **Gate identity.** `kline_rule_version()` is the telegram rule version the gate enforces (2),
+  and `kline_list_sha256_12()` the first 12 lower-case hex digits of the SHA-256 of the
+  `policy/telegrams.json` built in. `ediabasd` compares both with its own copy at start and
+  refuses every job when they differ; `kline_version()` is the library's version only.
+- **Inter-byte time.** With `kline_set_interbyte(ms)` the bytes of one send are paced as
+  EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
+  sees whole telegrams.
+- **Cancel.** `kline_cancel(k, 1)` makes a blocked send or receive return `KLINE_CANCELLED`
+  within about 10 ms, also while a paced send waits out a long inter-byte time;
+  `kline_cancel(k, 0)` clears it.
+- **Latency.** `kline_open` sets the FTDI latency timer to 1 ms; `kline_open_ex` takes 1 or
+  16 (anything else is `KLINE_UNSUPPORTED` before anything opens), for M2's echo measurement.
+  `kline_latency` returns what the open applied (`"1ms"`, `"16ms"`, or `"unsupported"` when
+  the driver refused), which is also the recording's `open` event `latency`.
+- **Cable state.** `kline_cable_state(path)` answers absent, free, locked (another session
+  holds it), not FTDI or I/O error from the USB identity and a try-lock of the lock file,
+  released at once. It never opens the tty and never creates the lock file.
+- **Cable holders.** `kline_cable_holders(path, pids, cap)` lists the other processes that
+  have the device open (`proc_listpidspath` on macOS, `/proc/<pid>/fd` on Linux), so the engine
+  can refuse a cable something else is holding. It returns the whole count, writes the first
+  `cap` pids, and opens nothing. On macOS a serial device has two nodes, `/dev/cu.X` and
+  `/dev/tty.X`; the holders of both are listed, each pid once. On both systems only processes
+  the caller may inspect are seen (its own user's, unless it is root), so an empty list means
+  none of this user's other processes, not nobody; the lock file and the exclusive open remain
+  the guard against the rest.
+- **Recorder.** With a record directory, every line setting, modem-line and break edge,
+  concept, byte sent or received, purge and refusal goes to a JSON-lines file
+  (`src/recording.zig` lists the events). Recordings can hold a VIN and other identifiers;
+  keep them local unless scrubbed.
+- **Replay.** `kline_open_replay` opens a recording in place of the cable, leniently;
+  `kline_open_replay_ex(path, flags, record_dir, &k)` can make it strict
+  (`KLINE_REPLAY_STRICT`) and record it. Nothing ever falls back to a device. The rules:
+  1. *Recording a replay.* With a `record_dir`, a replay session writes the same events a
+     device session writes, through the same code: an `open` event (`"path":"replay","v":2`),
+     then one event per call. So a recorded replay of any recording is a version-2 recording in
+     which every receive has `want`, `timeout_ms` and `tel_end_ms`, and a failed receive has its
+     `reason`. If the recording cannot be created there (`record_dir` is not a folder, say), the
+     replay does not open (`KLINE_IO`); a device open in the same case opens and records nothing.
+  2. *Lenient replay.* Each send must match the next recorded send, and receive returns the
+     bytes recorded after it (a receive asking for more than is left is `KLINE_TIMEOUT`). A DSR
+     read returns the `on` of the next unused `dsr` event, in order, and false when none is
+     left. Anything else is accepted and does nothing.
+  3. *Strict replay.* A cursor walks the events; `open`, `close` and `refused` are skipped.
+     Each call must be the next event, with the same values: `line` baud, bits and parity;
+     `dtr`, `rts` and `break` on; an accepted `concept`'s params; `interbyte` ms; `purge`; an
+     accepted `send`'s bytes; a `recv`'s want (the buffer length), `timeout_ms` and
+     `tel_end_ms`; a DSR read returns the `dsr` event's `on`. A matching `recv` with no reason
+     returns its bytes (fewer than `want` is a bad recording, a mismatch); one with a reason
+     puts the bytes it holds at the start of the buffer and returns that reason
+     (`KLINE_TIMEOUT`, `KLINE_CANCELLED`, any other name `KLINE_IO`).
+     A strict open needs every `recv` to have its `want`. A recording from before 2026-12-04
+     (no `v`, no `want`, no event for a receive that got nothing) is refused as a bad
+     recording (`KLINE_IO`). To replay one strictly, re-record it through a replay: open it
+     leniently with a `record_dir`, make the same calls, and replay the recording that writes.
+  4. *A mismatch* (another call, another value, or no event left) returns
+     `KLINE_REPLAY_MISMATCH`, breaks the replay (strict, every later call that reaches it
+     returns `KLINE_REPLAY_MISMATCH`; lenient, every later send, as before) and keeps the first mismatch's text, which
+     `kline_replay_mismatch` returns: `event 7 (line): recorded 9600 8 even, asked 115200 8
+     none`, or `recording ended: asked send 8212F11A80A0`. The index is the event's 1-based
+     position in the file. Values print as: line `baud bits parity`; `on`/`off`; concept params
+     comma-separated; interbyte its ms; bytes upper-case hex; recv `want N timeout T tel_end E`.
+     When the call is another op than the event, both sides carry their op
+     (`recorded dtr on, asked purge`). A mismatched call is not written to a recording of the
+     replay.
+  5. The gate runs before the replay in both modes: a refused send or concept uses no event
+     (and, once latched, later sends are `KLINE_GATE_REFUSED`, not a mismatch).
+  6. `kline_replay_remaining`: strict, the events after the cursor other than `open`, `close`
+     and `refused`; lenient, the recorded sends not yet matched; 0 on a device.
+  7. *A replay is one session.* Every open of a recording starts at its first event. A
+     recording file can hold more than one session: the recorder appends every session a
+     process opens within the same second to one file, each beginning with an `open` event. A
+     strict replay of such a file compares each new session with the first one's events, so
+     split it into one file per session first.

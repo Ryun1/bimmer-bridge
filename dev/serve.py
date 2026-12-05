@@ -61,10 +61,12 @@ VM_NAME_ENV = "EDIABAS_VM_NAME"
 VM_NAME_DEFAULT = "Windows"
 LOCAL_CONFIG_PATH = REPO_ROOT / "config.local.json"
 # Keys config.local.json may set (keys starting with "_" are comments). agentPort and
-# the keys after them are for the MCP server; serve.py accepts them without using them.
+# the keys after them (the native backend's included) are for the MCP server; serve.py accepts
+# them without using them (it serves the VM only).
+NATIVE_KEYS = ("backend", "ediabasdPath", "ediabasdConfig", "dotnetRoot", "describeEnginePath")
 LOCAL_KEYS = ("vmName", "vmMac", "agentPort", "voltageSources", "odometerOffsets", "battery",
               "expectedSilent", "pinNotes", "capturesDir", "expectedModules", "preflight",
-              "preflightExceptions", "trend", "moduleLabels", "optionChecks")
+              "preflightExceptions", "trend", "moduleLabels", "optionChecks") + NATIVE_KEYS
 MCP_ONLY_KEYS = LOCAL_KEYS[3:]
 UTM_DOCUMENTS = Path.home() / "Library" / "Containers" / "com.utmapp.UTM" / "Data" / "Documents"
 

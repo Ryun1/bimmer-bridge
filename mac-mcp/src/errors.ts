@@ -3,6 +3,7 @@
  * user (through Claude) as the text of a failed tool call, so each says what to do.
  */
 
+import type { Backend } from "./config.js";
 import type { OlderSide } from "./versions.js";
 import { hostPort } from "./vmAddress.js";
 
@@ -27,6 +28,9 @@ export const MESSAGES = {
   ediabasRequestLost:
     "The connection to the VM agent broke or timed out after this EDIABAS request may already have reached it, so the job may have run in the VM. " +
     "It was not sent again. Run vm_health to see whether the agent is still up; ask again only if the result is still needed.",
+  engineRequestLost:
+    "The native engine (ediabasd) exited or stopped answering after this request reached it, so the job may have run on the car. " +
+    "It was not sent again. Run bridge_health to see the engine and cable; ask again only if the result is still needed.",
   ediabasBusy:
     "Another EDIABAS request is still running; this one was not sent. Wait for the other call's answer, then ask again once if the result is still needed.",
 } as const;
@@ -40,6 +44,7 @@ export const LOCAL_ERROR_CODES = [
   "agent_not_answering",
   "ediabas_request_lost",
   "ediabas_busy",
+  "engine_unavailable",
   "local_network_blocked",
   "unauthorized",
   "forbidden",
@@ -51,6 +56,8 @@ export const LOCAL_ERROR_CODES = [
   "agent_outdated",
   "policy_unavailable",
   "policy_mismatch",
+  "gate_mismatch",
+  "variant_changed",
   "job_not_allowed",
   "job_would_latch",
   "internal_error",
@@ -91,6 +98,43 @@ export function policyMismatch(agentSha256: string, macSha256: string, side: Old
 }
 
 /**
+ * Native: the engine's job policy file differs from this Mac's. There is no VM agent to update:
+ * the engine embeds the policy when it is built. Nothing was sent.
+ */
+export function enginePolicyMismatch(engine: string, engineSha256: string, macSha256: string): BridgeError {
+  return new BridgeError(
+    "policy_mismatch",
+    `The engine's (${cleanText(engine, 40)}) job policy (sha256 ${cleanText(engineSha256.slice(0, 12), 40)}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
+      "They must carry the same policy/policy.json: rebuild ediabasd from this checkout and restart Claude (Cmd+Q).",
+  );
+}
+
+/**
+ * Native with describeEnginePath: the describe engine's job policy file differs from this Mac's,
+ * or it did not load one (null). `engine` is the name it reports (ediabasd-zig). Nothing was sent.
+ */
+export function describePolicyMismatch(engine: string, engineSha256: string | null, macSha256: string): BridgeError {
+  const theirs = engineSha256 ? `sha256 ${cleanText(engineSha256.slice(0, 12), 40)}` : "not loaded";
+  return new BridgeError(
+    "policy_mismatch",
+    `The describe engine's (${cleanText(engine, 40)}) job policy (${theirs}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
+      "Rebuild the Zig ediabasd from this checkout, or remove describeEnginePath from config.local.json (and EDIABASD_DESCRIBE_PATH), and restart Claude.",
+  );
+}
+
+/**
+ * Native: the engine's frame gate (libkline) is not built from this Mac's policy/telegrams.json,
+ * or does not report its list (null), or the Mac could not read its own file (null). Nothing is sent.
+ */
+export function gateMismatch(engineList: string | null, macList: string | null): BridgeError {
+  return new BridgeError(
+    "gate_mismatch",
+    `The engine's frame gate (list ${engineList ? cleanText(engineList, 40) : "not reported"}) is not built from this Mac's policy/telegrams.json ` +
+      `(list ${macList ?? "unreadable"}). Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.`,
+  );
+}
+
+/**
  * A request that runs an EDIABAS job failed after it may have reached the agent. With `http`:
  * the address (which proved it is the agent in this call) answered a non-200 without the
  * agent's error shape, so whether the job ran is unknown.
@@ -103,6 +147,95 @@ export function ediabasRequestLost(http?: { baseUrl: string; status: number }): 
       "so it is not known whether the agent handled it: the job may have run in the VM. It was not sent again. " +
       "Run vm_health to see whether the agent is still up; ask again only if the result is still needed.",
   );
+}
+
+/** The native engine exited or stopped answering during a request that runs a job. */
+export function engineRequestLost(): BridgeError {
+  return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
+}
+
+/** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
+export const ENGINE_UNAVAILABLE_HINT = "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built;";
+
+/** The same, for the describe engine (describeEnginePath, the Zig ediabasd). */
+export const DESCRIBE_ENGINE_UNAVAILABLE_HINT =
+  "Check describeEnginePath in config.local.json (or EDIABASD_DESCRIBE_PATH) and that the Zig ediabasd is built (cd ediabasd && zig build), or remove the key;";
+
+/**
+ * The native engine could not be started, or failed a request that cannot reach the car. `hint`
+ * says which settings to check; it ends in ";" and is followed by "run bridge_health". `stderrLine`
+ * is the child's last line on stderr when it exited before answering (a config error says what
+ * was wrong there); without one the text is as it always was.
+ */
+export function engineUnavailable(binary: string, detail?: string, hint: string = ENGINE_UNAVAILABLE_HINT, stderrLine?: string): BridgeError {
+  const said = stderrLine ? cleanText(stderrLine, 300) : "";
+  return new BridgeError(
+    "engine_unavailable",
+    `The native engine (ediabasd at ${cleanText(binary, 200)}) is not available${detail ? `: ${cleanText(detail, 300)}` : ""}${said ? ` (its last line on stderr: ${said})` : ""}. ` +
+      `Nothing reached the car. ${hint} ` +
+      "run bridge_health. Do not retry in a loop.",
+  );
+}
+
+/** ediabasd answered in a shape this server does not expect. */
+export function engineBadResponse(what: string): BridgeError {
+  return new BridgeError("bad_response", `The native engine's response to ${what} did not match the expected format. ediabasd and this server may be different versions.`);
+}
+
+/**
+ * An error ediabasd answered, worded for the native backend: the engine, the cable on this Mac
+ * and bridge_health, never the VM. A whole request's error and each item's in a jobs batch.
+ */
+export function engineError(code: string | undefined, message: string | undefined, details?: unknown, run = false): BridgeError {
+  const safeCode = (code ? cleanText(code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") : "") || "engine_error";
+  const known = describeAgentError(safeCode, message, details, run, "native");
+  if (known) {
+    const e = new BridgeError(safeCode, known);
+    const rule = detailString(details, "rule");
+    if (rule) e.rule = cleanText(rule, 80);
+    return e;
+  }
+  return new BridgeError(safeCode, `The native engine reported an error: ${safeCode} — ${message ? cleanText(message) : "(no message)"}.`);
+}
+
+/** The reserved EDIABAS error numbers the native engine gives for libkline's reasons (NativeErrorCodes). */
+const NATIVE_CODE_MIN = 9001;
+const NATIVE_CODE_MAX = 9007;
+
+function describeEngineError(code: string, message: string | undefined, details: unknown): string | null {
+  const said = message ? ` The engine said: "${cleanText(message, 200)}".` : "";
+  switch (code) {
+    case "cable_not_found":
+      return (
+        "No K+DCAN cable is attached to this Mac. If the Windows VM has it, ask the user to untick it in UTM's USB menu so the Mac gets it back; " +
+        "otherwise to plug it in. Run bridge_health to check (it says absent until then). Do not retry until the user says it is connected."
+      );
+    case "cable_in_use":
+      return `Another program on this Mac holds the cable (another ediabasd or kline session).${said} Ask the user to close it, then ask again once. Do not retry in a loop.`;
+    case "frame_refused":
+      // latched: the bridge was latched before this call, and the engine's message says since when and how to clear it.
+      if (detailsObject(details)?.latched === true) {
+        return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself.`;
+      }
+      return (
+        "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
+        'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
+        "Do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself."
+      );
+    case "variant_changed":
+      return `${engineSaid(message, "The group's variant changed since it was screened, so the job was not run.")} This is not a refusal: run the same call once more.`;
+    case "telegram_check_unavailable":
+      // On native the engine's own libkline is not the one it was built with (reason gate_mismatch).
+      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to rebuild ediabasd; nothing can be read until then.`;
+    default:
+      return null;
+  }
+}
+
+/** The engine's own message, cleaned and cut, or `fallback` when it sent none. */
+function engineSaid(message: string | undefined, fallback: string): string {
+  const said = message ? cleanText(message, 500) : "";
+  return said || fallback;
 }
 
 /** An EDIABAS request waited too long behind another one on this Mac and was never sent. */
@@ -289,7 +422,11 @@ const ECU_OR_CAR = "Otherwise the ECU did not answer (ignition off, cable not pl
  * "desk" were seen on this setup; the others take EDIABAS's own meaning of the code, so the
  * advice stays with what the code says.
  */
-function ediabasErrorAdvice(id: string | null): string {
+function ediabasErrorAdvice(id: string | null, backend: Backend): string {
+  if (backend === "native") {
+    const native = nativeCableAdvice(id);
+    if (native !== null) return native;
+  }
   switch (id) {
     // Desk, 2026-11-21/22: every real SGBD after the cable was replugged into the Mac.
     case "IFH-0006":
@@ -341,18 +478,60 @@ function ediabasErrorAdvice(id: string | null): string {
 }
 
 /**
- * The user-facing message for a known agent error code, or null for codes without one. None
+ * The cable-side EDIABAS codes on the native backend, where the cable is on this Mac and no VM
+ * takes it; null for the codes whose advice names neither backend.
+ */
+function nativeCableAdvice(id: string | null): string | null {
+  switch (id) {
+    case "IFH-0006":
+    case "IFH-0038":
+      return (
+        "The cable did not accept the command: check that it is plugged into this Mac and firmly in the car's OBD port, " +
+        "and run bridge_health to see whether the engine finds it. " + ECU_OR_CAR
+      );
+    case "IFH-0002":
+      return (
+        "The cable itself did not answer, so nothing reached the car: check that it is firmly in the car's OBD port (it is powered from there) " +
+        "and plugged into this Mac (bridge_health shows the cable). "
+      );
+    // The native engine's own text for IFH-0003 says to check the cable's switch (docs/api.md).
+    case "IFH-0003":
+      return (
+        "The exchange with the cable failed, which points at the cable before the ECU. Check that it is firmly in the car's OBD port and plugged into this Mac, " +
+        "and that its switch is set to K-line (bridge_health shows the cable). " +
+        "If all are fine and the ignition is on, this module may not have answered; say so rather than retrying. "
+      );
+    default:
+      return null;
+  }
+}
+
+/**
+ * The user-facing message for a known error code, or null for codes without one, worded for the
+ * backend that answered (`native`: the engine, the cable on this Mac, bridge_health). None
  * suggests a way around a refusal.
  */
-export function describeAgentError(code: string, message: string | undefined, details: unknown, run = false): string | null {
-  const agentSaid = message ? ` The agent said: "${cleanText(message, 200)}".` : "";
+export function describeAgentError(code: string, message: string | undefined, details: unknown, run = false, backend: Backend = "vm"): string | null {
+  const native = backend === "native";
+  // The native engine's own codes and reasons (9001-9007): the cable is on the Mac, not in the VM.
+  const n = detailNumber(details, "errorCode");
+  if (native || (n !== null && n >= NATIVE_CODE_MIN && n <= NATIVE_CODE_MAX)) {
+    const own = describeEngineError(code, message, details);
+    if (own) return own;
+  }
+  const who = native ? "engine" : "agent";
+  const agentSaid = message ? ` The ${who} said: "${cleanText(message, 200)}".` : "";
   // The telegram check's own account (what was refused, when) is longer than most.
-  const longSaid = message ? ` The agent said: "${cleanText(message, 500)}".` : "";
+  const longSaid = message ? ` The ${who} said: "${cleanText(message, 500)}".` : "";
   switch (code) {
+    // Only the native engine sends this, per item in a batch too (error number 9008, outside the
+    // range above): the same text as for a whole request, the fixed sentence never cut.
+    case "variant_changed":
+      return describeEngineError(code, message, details);
     case "job_not_allowed": {
       const rule = detailString(details, "rule");
       return (
-        `The agent refused ${ecuJob(details)} under its job policy${rule ? ` (rule ${cleanText(rule, 80)})` : ""}. ` +
+        `The ${who} refused ${ecuJob(details)} under its job policy${rule ? ` (rule ${cleanText(rule, 80)})` : ""}. ` +
         "The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused."
       );
     }
@@ -361,13 +540,13 @@ export function describeAgentError(code: string, message: string | undefined, de
       const matchedRaw = detailsObject(details)?.matched;
       const matched = Array.isArray(matchedRaw) ? matchedRaw.filter((m): m is string => typeof m === "string").map((m) => cleanText(m, 40)) : [];
       const why = !description?.trim()
-        ? "the job has no description, so the agent cannot tell that it only reads"
+        ? `the job has no description, so the ${who} cannot tell that it only reads`
         : matched.length === 0
           ? // Blank once descriptionScreen.ignore is applied, e.g. only "Jobbeschreibung".
-            `its description has nothing in it but a label ("${cleanText(description, 300)}"), so the agent cannot tell that it only reads`
+            `its description has nothing in it but a label ("${cleanText(description, 300)}"), so the ${who} cannot tell that it only reads`
           : `its description suggests it may do more than read (matched: ${matched.join(", ")}). Description: "${cleanText(description, 300)}"`;
       return (
-        `The agent did not run ${ecuJob(details)}: ${why}. ` +
+        `The ${who} did not run ${ecuJob(details)}: ${why}. ` +
         "The user decides whether this job is safe to run; do not try to get the same reading another way."
       );
     }
@@ -380,7 +559,8 @@ export function describeAgentError(code: string, message: string | undefined, de
     }
     case "ecu_not_found": {
       const ecu = detailString(details, "ecu");
-      return `There is no SGBD or group file${ecu ? ` named ${cleanText(ecu, 80)}` : ""} in the VM's EDIABAS Ecu folder. Use ediabas_list_ecus to find the right name; never guess names.`;
+      const folder = native ? "the engine's Ecu folder (bridge_health shows which folder)" : "the VM's EDIABAS Ecu folder";
+      return `There is no SGBD or group file${ecu ? ` named ${cleanText(ecu, 80)}` : ""} in ${folder}. Use ediabas_list_ecus to find the right name; never guess names.`;
     }
     case "job_not_found": {
       const ecu = detailString(details, "ecu");
@@ -403,7 +583,7 @@ export function describeAgentError(code: string, message: string | undefined, de
           "Describe the SGBD itself (find it with ediabas_list_ecus), or pass fromFile: false to describe it through EDIABAS, at the car with the module answering. Nothing was sent."
         );
       }
-      return `The agent could not read ${ecu ? `${cleanText(ecu, 80)}'s` : "the"} SGBD file${reason ? ` (${cleanText(reason, 200)})` : ""}. Nothing was sent. Tell the user; do not retry.`;
+      return `The ${who} could not read ${ecu ? `${cleanText(ecu, 80)}'s` : "the"} SGBD file${reason ? ` (${cleanText(reason, 200)})` : ""}. Nothing was sent. Tell the user; do not retry.`;
     }
     case "ediabas_error": {
       const n = detailNumber(details, "errorCode");
@@ -421,7 +601,7 @@ export function describeAgentError(code: string, message: string | undefined, de
       // No IFH code comes from a wrong job name (EDIABAS gives SYS-0008 for that).
       const hint = run && !id?.startsWith("IFH-") ? " If the job name may be wrong, check it with ediabas_describe." : "";
       const next = checkStatus ? `${IGNITION_CHECK} Ask the user before trying again.` : "Ask the user before trying again.";
-      return `EDIABAS reported ${what}. ${ediabasErrorAdvice(id)}${next}${hint}`;
+      return `EDIABAS reported ${what}. ${ediabasErrorAdvice(id, backend)}${next}${hint}`;
     }
     case "cable_not_found": {
       // EDIABAS error 28 (IFH-0018): seen at the desk on 2026-11-21 with the cable unplugged.
@@ -435,8 +615,32 @@ export function describeAgentError(code: string, message: string | undefined, de
         "Windows VM in UTM. Do not retry until the user says it is connected."
       );
     }
+    case "cable_unsupported":
+      return "The serial device is not an FTDI FT232R K+DCAN cable (USB 0403:6001); only that cable is supported. Tell the user; do not retry.";
+    case "cable_permission":
+      return "No permission to open the cable. On Linux the user installs the udev rule from kline/README.md and replugs the cable. Do not retry until that is done.";
+    case "frame_refused":
+      return (
+        "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable, so the whole request failed and nothing more was sent. " +
+        "The bridge is read-only; do not look for another job, ECU or tool to get the same reading. Tell the user it was refused."
+      );
+    case "needs_car":
+      return "This is a group file: which variant it means is found only by asking the car. Run a job on it first (with the ignition on), then describe it. Ask the user before doing so.";
     case "ediabas_unavailable": {
       const reason = detailString(details, "reason");
+      if (native && reason === "no_interpreter") {
+        // The Zig engine answers job and jobs so (docs/api.md, D1): ediabasdPath names it.
+        return (
+          "The engine that answered runs no jobs (no_interpreter): it is the Zig ediabasd, which only reads SGBD files. Nothing was sent. " +
+          "ediabasdPath in config.local.json (or EDIABASD_PATH) must name the .NET ediabasd; the Zig one belongs in describeEnginePath. Tell the user; do not retry."
+        );
+      }
+      if (native) {
+        return (
+          `The native engine (ediabasd) could not start EDIABAS${reason ? ` (${cleanText(reason, 200)})` : ""}. ` +
+          "Run bridge_health to see the engine, its Ecu folder and the cable; the user may need to check ecuPath in ediabasd's config. Do not retry in a loop."
+        );
+      }
       return `EDIABAS could not be started in the VM${reason ? ` (${cleanText(reason, 200)})` : ""}. Check vm_health (EDIABAS DLL); the user may need to check the EDIABAS installation in the VM.`;
     }
     case "telegram_not_allowed": {
@@ -494,15 +698,14 @@ export function describeAgentError(code: string, message: string | undefined, de
     case "not_run": {
       // The agent says why: its time budget, a BMW tool that started during the request, an
       // earlier job that ignored apiBreak, or an abandoned request. Pass that through.
-      const why = message?.trim() ? `the agent said: "${cleanText(message, 200)}"` : "the agent did not start this job and gave no reason.";
-      return (
-        `Not run: ${why} ` +
-        "If a BMW tool was opened in the VM, ask the user to close it before asking again. If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop."
-      );
+      const why = message?.trim() ? `the ${who} said: "${cleanText(message, 200)}"` : `the ${who} did not start this job and gave no reason.`;
+      // The native engine has no BMW tools beside it to start during a request.
+      const tool = native ? "" : "If a BMW tool was opened in the VM, ask the user to close it before asking again. ";
+      return `Not run: ${why} ${tool}If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.`;
     }
     case "bad_request": {
       const p = detailString(details, "parameter");
-      return `The agent rejected the request as malformed${p ? ` (parameter ${cleanText(p, 60)})` : ""}.${agentSaid} Check the arguments.`;
+      return `The ${who} rejected the request as malformed${p ? ` (parameter ${cleanText(p, 60)})` : ""}.${agentSaid} Check the arguments.`;
     }
     default:
       return null;

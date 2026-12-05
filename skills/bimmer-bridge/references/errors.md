@@ -27,6 +27,43 @@ never look for another tool, job or route (and never computer use on the VM wind
   an HTTP error that is not in the agent's format. Run `vm_health`, then ask again once if the
   result is still needed.
 
+## The native backend (`bridge_health` in place of `vm_health`)
+
+- **`[engine_unavailable]`**: the engine on the Mac (`ediabasd`) did not start or stopped
+  answering during a call that cannot reach the car. Nothing reached the car. Relay the message
+  (it names the path); the user checks the build and `dotnetRoot` in `config.local.json`.
+- **`[config_error]` from `bridge_health` and every `ediabas_*` tool on native**: an engine path
+  (`ediabasdPath`, `ediabasdConfig`, `dotnetRoot`, `describeEnginePath`, or `EDIABASD_PATH` /
+  `EDIABASD_DESCRIBE_PATH`) is not absolute; the message names it. No engine was started and
+  nothing reached the car. The user writes the full path (or one starting `~/`) and restarts Claude.
+- **Every error on native names the engine (`ediabasd`), the cable on this Mac and
+  `bridge_health`.** The VM advice further down (ticking the cable for the VM in UTM, restarting
+  Windows, `vm_health`) is for the VM backend only; on native relay the message as given.
+- **`[ediabas_unavailable]` on native**: the engine could not start EDIABAS (the message gives
+  the reason); run `bridge_health` and relay it. With reason `no_interpreter`, `ediabasdPath`
+  names the Zig `ediabasd`, which runs no jobs: tell the user it must name the .NET one.
+- **`[cable_not_found]`** on native: the cable is not on the Mac. Most often UTM still passes it
+  to the VM: ask the user to untick it in UTM's USB menu, then call `bridge_health` once.
+- **`[gate_mismatch]`**: the engine's frame gate (libkline) is not built from this Mac's
+  `policy/telegrams.json`, or does not report its allow-list. Nothing was sent. Tell the user to
+  rebuild `ediabasd` from this checkout and restart Claude; `bridge_health` shows both lists. Do
+  not retry. **`[telegram_check_unavailable]`** on native is the engine's own version of this: it
+  found its libkline is not its own. Tell the user to rebuild `ediabasd`; nothing can be read
+  until then.
+- **`[frame_refused]`**: the cable layer refused a telegram that could write. It is a refusal,
+  and it ends the session: the bridge is latched from then on, and every job is refused until the
+  owner runs `ediabasd unlatch` in a terminal (`bridge_health` shows the latch and the exact
+  command). Never run that command yourself. Earlier jobs in the same request may already have
+  run. Say so and stop; do not look for another job, ECU or tool. In `ediabas_vehicle_status` it shows against one voltage source
+  only; the other readings are good.
+- **`[frame_refused]` when the bridge was already latched** (the message starts "The bridge
+  stopped using the cable"): an earlier refusal latched it, and this call was refused for that.
+  Do not retry; tell the user that only they can clear it, with the exact command
+  `bridge_health` shows. Never run it or suggest a way round it.
+- **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
+  screened (the message names the group and both variants), so the job was not run. Run the same
+  call once more; if it comes back again, tell the user rather than looping.
+
 ## Refusals
 
 - **`[policy_mismatch]`.** Nothing was sent. Tell the user the agent or the Mac server is out
@@ -37,7 +74,7 @@ never look for another tool, job or route (and never computer use on the VM wind
   `returns immobiliser/key secrets …`); relay it as given.
 - **`[job_would_latch]`.** Nothing was sent. The Mac's pre-flight read the job's code from its SGBD
   file and found a request the agent's telegram gate refuses; sent, it would have shut the agent
-  until it restarts. Report the job and what it sends, as the message gives them. Never retry it
+  until it restarts (on native, the engine's frame gate, until the owner runs `ediabasd unlatch`). Report the job and what it sends, as the message gives them. Never retry it
   or look for another job that reads the same thing. If the user thinks it is a false alarm, that
   is checked at the desk; `preflightExceptions` (one job) or `"preflight": "warn"` in
   `config.local.json` are the owner's, never Claude's suggestion to get a reading.
@@ -137,7 +174,8 @@ never look for another tool, job or route (and never computer use on the VM wind
   that did not stop, or an abandoned request. Read what was not run in a later, smaller call
   only if it is still needed, keeping the car-session clock in mind.
 - **`[job_timeout]`.** Do not rerun straight away; each attempt costs ignition-on time. Check
-  `ediabas_vehicle_status` or ask the user whether the ignition is on.
+  `ediabas_vehicle_status` or ask the user whether the ignition is on. On the native backend,
+  call `bridge_health` first: a job that timed out may have latched the bridge.
 - **`[ediabas_unavailable]`, or `vm_health` says "EDIABAS: STUCK".** A job did not stop when
   asked, so the agent leaves EDIABAS alone until it restarts. The user restarts Windows in the VM.
   The bridge never changes EDIABAS's configuration.

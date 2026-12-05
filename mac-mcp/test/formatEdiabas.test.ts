@@ -376,6 +376,19 @@ describe("describe / ecus", () => {
       expect(lines[at + 2]).toBe(approve);
     });
 
+    it("the approval line on native names ediabasd's config, not the VM's", () => {
+      const lines = formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac, { native: true }).split("\n");
+      const at = lines.indexOf("Description: Liest Status");
+      expect(lines[at + 1]).toBe("Description hash: 0123456789ab");
+      expect(lines[at + 2]).toBe(
+        'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
+          "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.",
+      );
+      expect(lines.join("\n")).not.toContain("ProgramData");
+      // Without the option, or with native false, the VM line as before.
+      expect(formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac, { native: false }).split("\n")[at + 2]).toBe(approve);
+    });
+
     it("reviewed: only the hash", () => {
       const t = formatDescribeJob(DescribeJobSchema.parse(body("reviewed", "0123456789ab")), mac);
       expect(t).toContain("\nDescription hash: 0123456789ab\n");
@@ -533,6 +546,25 @@ describe("vehicle status", () => {
   it("formatVehicle says where voltage sources are configured when there are none", () => {
     const item = { ok: true, result: JobResultSchema.parse(jobResult("TMODE", "X", [])) };
     expect(formatVehicle({ items: [item, item, item, item] }, [])).toContain("Voltage sources: none configured (voltageSources in config.local.json on the Mac).");
+  });
+});
+
+describe("native cable errors in a batch item", () => {
+  it("cable_not_found from the native engine (error 9001) says to untick the cable in UTM", () => {
+    const t = itemErrorText({ code: "cable_not_found", message: "No K+DCAN cable was found.", details: { errorCode: 9001, errorText: "no_device" } });
+    expect(t).toMatch(/^\[cable_not_found\]/);
+    expect(t).toMatch(/untick it in UTM's USB menu/);
+    expect(t).not.toMatch(/pass it through/);
+  });
+
+  it("cable_not_found from the VM (error 28) still says to pass the cable through", () => {
+    const t = itemErrorText({ code: "cable_not_found", message: "m", details: { errorCode: 28, errorText: "IFH-0018" } });
+    expect(t).toMatch(/pass it through/);
+  });
+
+  it("cable_in_use from the native engine (error 9002) names no BMW tool", () => {
+    const t = itemErrorText({ code: "cable_in_use", message: "Another program is using the cable.", details: { errorCode: 9002, errorText: "locked" } });
+    expect(t).toMatch(/Another program on this Mac holds the cable/);
   });
 });
 

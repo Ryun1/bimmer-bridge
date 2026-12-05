@@ -49,8 +49,24 @@ is a decision, not an obstacle. Report it.
 | `ediabas_module_check` | the owner's expected modules against the ones that answered, with `fa.trc`'s option codes: missing, silent, answering but not expected; and, for each `optionChecks` entry, whether that option is in the vehicle order. Nothing is sent to the car |
 | `ediabas_watch` | one allowed status job every 1–10 s for at most 45 s, printing only what changed: for a status while the user presses a key or button |
 
+**Native backend.** If the session offers `bridge_health` and no `vm_*` tools, the bridge runs
+its own engine on the Mac (`EDIABAS_BACKEND=native`) instead of the VM. Then call `bridge_health`
+wherever this skill says `vm_health`: it shows the engine, the Ecu folder and the cable. If it
+says the cable is absent, the VM may still have it: ask the user to untick it in UTM's USB menu.
+There are no VM windows, screenshots or logs to read in that mode, and a read the cable layer
+refuses is `[frame_refused]`: final, like any refusal. Call `bridge_health` first and read it
+before any other tool: any `WARNING` line in it means no read until the user has dealt with it.
+`[frame_refused]` ends the session: the bridge is latched until the user clears it, so tell them
+and stop. `ediabas_describe` on native always reads the file offline: `table` and
+`fromFile: false` are for the VM backend only, and `namesOnly` works on any job list. The
+file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read the SGBD files
+through the engine; `ediabas_find_jobs` searches names and descriptions only there, and
+`ediabas_module_check` has no `fa.trc` (it lives in the VM), so only `always` modules are expected. The
+verdicts `ediabas_describe` shows may come from a second engine (`bridge_health` then has a
+`Describe engine:` line), whose policy is checked to be the same file as the Mac's.
+
 Names are base names; the prefix differs between Claude Code and the desktop app. All twenty-one
-are built. If a session offers fewer, Claude is running an old Mac server: ask the user to
+are built on the VM backend (seventeen on native: no `vm_*` tools, `bridge_health` in their place). If a session offers fewer, Claude is running an old Mac server: ask the user to
 restart Claude. `[agent_outdated]` means the VM agent is older than the Mac server (`vm_health` shows
 both): it needs the Update line; say so and stop. Do not get the result another way.
 
@@ -101,7 +117,7 @@ turns it on.
    its whole timeout.
 4. **Keep the Mac awake before going to the car:** on power, lid open, and the Claude app open
    (the Mac server holds `caffeinate -i` during a car session, which stops idle sleep but not
-   sleep when the lid is closed; a sleeping Mac gets the cable back from the VM). Remind the user
+   sleep when the lid is closed; on the VM backend a sleeping Mac gets the cable back from the VM). Remind the user
    if they have not said it is so.
    **State the plan:** which ECUs and jobs, in how many calls, and a rough time. Then ask the
    user to switch the ignition on and say when it is. Suggest a battery charger or support unit on
@@ -221,7 +237,7 @@ where the message is not enough. The ones that need judgement here:
   suggest INPA, Tool32 or another route to read them.
 - **`[job_would_latch]`** — nothing was sent: the Mac read the job's code from its SGBD file and
   found a request the agent's telegram gate would refuse, which would have shut the agent until
-  it restarts. In a batch the whole call was refused (the message names each job); re-send the
+  it restarts (on native: the engine's frame gate, latched until the owner runs `ediabasd unlatch`). In a batch the whole call was refused (the message names each job); re-send the
   batch without those jobs only if the user wants the rest. The sweep and census mark that module
   and go on. Never retry it, never look for another job or route, and never suggest
   `preflightExceptions` or `"preflight": "warn"` to get it run: those are the owner's, for a

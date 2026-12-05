@@ -76,7 +76,9 @@ export function expectedList(order: VehicleOrder | null, cfg: ExpectedModules | 
 export type FaRead = { order: VehicleOrder; writtenAt: string | null } | { missing: string };
 
 /** Read and parse fa.trc through the agent; never throws. */
-export async function readVehicleOrder(client: Pick<AgentClient, "readLog">): Promise<FaRead> {
+export async function readVehicleOrder(client: Pick<AgentClient, "readLog"> | undefined): Promise<FaRead> {
+  // fa.trc is NCS Expert's trace in the VM: on the native backend there is no agent to read it.
+  if (!client) return { missing: "the native backend has no VM to read it from" };
   try {
     // The agent needs offset and length together (LogService.cs); fa.trc is a few hundred bytes.
     const r = await client.readLog({ path: FA_TRC_PATH, offset: 0, length: 4096 });

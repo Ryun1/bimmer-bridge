@@ -89,4 +89,12 @@ describe("approvalWatch", () => {
     w.observe(A);
     expect(w.observe({ hash: "dddddddddddd", entries: ["X:Y@\nIgnore"] })).not.toMatch(/\n/);
   });
+
+  it("names where the list lives", () => {
+    const w = new ApprovalWatch("in ediabasd's config on this Mac");
+    w.observe(A, T0);
+    expect(w.observe(B, T1)).toBe(
+      "[approvals changed] reviewedJobs in ediabasd's config on this Mac changed since 2026-12-01 09:05:07: added D_MOTOR:IDENT@7b69322a754f; removed none; now 2 pinned. Only the owner should change it.",
+    );
+  });
 });
