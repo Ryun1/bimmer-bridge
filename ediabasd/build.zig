@@ -108,9 +108,10 @@ pub fn build(b: *std.Build) void {
     install_fixtures.step.dependOn(core_tests);
     b.step("fixtures", "Write the test SGBD fixtures to zig-out/fixtures/Ecu").dependOn(&install_fixtures.step);
 
-    // The dev runner, ediabasd-run (src/dev/run_main.zig): BESTDIS's listing in Zig. Never
-    // installed by the default step; `zig build runner` installs zig-out/dev/ediabasd-run once
-    // every test passes. Its CLI tests run the compiled executable, as ediabasd's do.
+    // The dev runner, ediabasd-run (src/dev/run_main.zig): BESTDIS's listing in Zig, and the
+    // interpreter followed against a steps file. Never installed by the default step; `zig build
+    // runner` installs zig-out/dev/ediabasd-run once every test passes. Its CLI tests run the
+    // compiled executable, as ediabasd's do.
     const runner = b.addExecutable(.{
         .name = "ediabasd-run",
         .root_module = b.createModule(.{
@@ -122,6 +123,8 @@ pub fn build(b: *std.Build) void {
     });
     const runner_options = b.addOptions();
     runner_options.addOptionPath("exe_path", runner.getEmittedBin());
+    // The .NET engine's steps file of corpus a, which the CLI tests of `follow` hand the runner.
+    runner_options.addOptionPath("trace_offline_gz", b.path("../dev/golden/trace-offline.txt.gz"));
     const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/dev/run_main.zig"),
         .target = target,

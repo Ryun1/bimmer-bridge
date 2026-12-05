@@ -25,7 +25,7 @@ differ from the first.
 | M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
 | Native as default backend | PR #49 **open** against `design/native-engine` | one line of `mac-mcp/src/config.ts` plus docs |
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
-| M3.3 interpreter in Zig | **not started** | Zig `job`/`jobs` answer `no_interpreter` (`ediabasd/src/front.zig:187`) |
+| M3.3 interpreter in Zig | **core built** (I1 to I5, plan 2, 2026-12-05, branch `native/zig-4-interp-core`), I6 to I8 **not started** | `docs/native/m3-results.md` part 3: 97 opcodes, 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions followed with no mismatch. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig:187`) |
 | M3.4 BMW-FAST and DS2 in Zig | **not started** | |
 | Zig job service (the `job`/`jobs` path) | **not started**; parts exist for `describe` and `health` | table in phase 4 |
 | M4 publish | **not started** | no CI, no native install docs, `release.sh` knows only the VM agent |
@@ -481,6 +481,94 @@ P1 section above says otherwise, these hold. Checked line by line against what w
   one (a `>=` in a port's size check passes every current case). Decide how the cases the stdio
   front cannot deliver (BOM, invalid UTF-8, empty body, `[]`/`null`, nesting: the front hands
   the parser `params.GetRawText()`) are used by the Zig service's tests.
+
+## Amendments from plan 2 (2026-12-05)
+
+Found while writing the [interpreter core plan](../plans/2026-12-05-zig-interpreter-core.md) (its
+"What this plan changes in the roadmap's P2") and while building it. Where the P2 section above
+says otherwise, these hold. Each is recorded as built. The counts and the findings are in
+[m3-results.md, part 3](../../native/m3-results.md#part-3-the-interpreter-core).
+
+- **How the core is judged before results exist.** I5's proof was corpus a's jobs, but a job's
+  results need I6 and I7. Plan 2 compares traces instead: the .NET engine's level-3 trace of
+  corpus a and of the fixture SGBDs is committed as steps files (`dev/golden/trace-offline.txt.gz`,
+  `trace-fixtures.txt.gz`), and a Zig follower runs the same jobs and compares every `>`, `<` and
+  `SetError:` line and each job's end. The 11 result-storing opcodes, the 3 progress opcodes and
+  the 2 waits change nothing in the machine, so the follower runs them as nothing ("quiet") and
+  still compares their operands. The steps file has four job kinds (`own`, `init`, `exit` and
+  `ident`, for `IDENTIFIKATION`), writes the Ecu folder `<ECU>`, and leaves a job the trace stops
+  inside without an end line.
+- **Arguments and shared memory moved from I6 into plan 2** (`parb parw parl pars parr pary parn
+  shmset shmget`): 99 of corpus a's 125 runs read an argument within their first instructions.
+  Without them the core reached 615 steps, with them 1,447 and 108 runs to their end.
+- **Run-time tables moved from I1 to plan 3**, with the table opcodes. I1 as built is the uses
+  list, BIP version, string register size, file type and the base-job merge. Uses are read one
+  level deep, as `ReadAllJobs` does (`EdiabasNet.cs:4842`): a used file's own uses list is never
+  read, so there is no chain and no depth cap. A used file is looked for as `name.prg` only, and a
+  missing or unreadable one is left out. A used file's string register size is its own.
+- **A run is followed only up to its first opcode outside the port.** The integer and float
+  registers survive from job to job, so nothing after a skipped instruction can be trusted. With
+  97 opcodes, 122 of the 125 runs are followed to their end and 43,040 of the 58,920 steps are
+  compared. `results10`, `results11` and `results32` stop at `tabset` or `tabcols`.
+- **The 22 opcodes corpus a does not reach that way** (5 it never runs, 17 it runs only after a
+  table opcode) have a fixture SGBD, `fix_core.prg`: 13 jobs, three of them `_ERR` jobs where
+  upstream ends a job early. Corpus a runs 75 of the 97 under comparison and the fixtures 52, all
+  97 between them.
+- **I4's proof by corpus b** is BESTDIS's listing: the Zig port of upstream's disassembler gives
+  the same bytes as BESTDIS run by reflection, for each of the owner's 1,604 files (the folder is
+  `~/ediabas-ecu/Ecu`). BESTDIS cannot list a file with -1 at header 0x94, 0x7C or 0x84, which
+  includes the fixture SGBDs, so the golden listing file holds upstream's five files only.
+- **H1, the Zig runner,** arrived as `ediabasd-run` with `listing`, `listing-hashes` and
+  `follow` (with `--trace` for `dev/trace-diff.ts`). It is not installed by `zig build`: a
+  `core-tests` step lets the default install wait for every test but the runner's CLI tests,
+  and `zig build runner` installs it. `run --jobs … --out` (`coverage run`'s flags) needs results
+  and orchestration and goes to plan 3.
+- **H4.** `flt2a` and `a2fix`'s clamp are covered by fixture jobs run by the real handlers, not
+  by entries in `numeric-cases.json`. `numeric-cases.json` gained `errorNames` and `trapBits`.
+  `date`'s week of year goes to plan 3 with the `date` opcode. .NET's `{0}` of a double switches
+  to exponent form at 1E+17 on dotnet 10, and custom-format rounding is two steps.
+- **The quirks P2 names, as found.** Copied, each with a test: the operand check that tests the
+  wrong field (`EdiabasNet.cs:340`), `strcmp` setting Zero when strings differ, `strcat`
+  counting the terminator, indexed reads seeing stale bytes, `divs` on zero-extended operands,
+  and the string capacity edge (`ssize` 1,024, every opcode stopping at 1,023). C#'s 5-bit shift
+  mask cannot be observed: every shift handler guards a count at or past the width before it
+  shifts. The group map storing the file name as the family (`:5368`) belongs to I7.
+- **Bounds EdiabasLib does not have**, as built: the stack holds 65,536 bytes, the program
+  counter and every operand stay inside the file, a string register size above `Int32.MaxValue`
+  fails the job, and a program holds at most 65,536 units. Each is in `ediabasd/README.md`.
+- **The P1 follow-ups for plan 2 are done.** `FILE_PRESENT` records `TRAPPED=0` after an `fopen`
+  that succeeds. `vm-agent/EdiabasAgent.Tests/JsonRealTests.cs` checks that `ApiJson.Options`
+  writes every `jsonReal` case's text.
+
+### Follow-ups for plan 3
+
+- Raise the pins to all 125 runs and 58,920 steps once the table opcodes are ported, and follow
+  `fix_files` past its first `cfgsg`.
+- Run-time tables (I1's rest), `date`'s week of year, and `run --jobs … --out` for
+  `ediabasd-run`.
+- A reference for the jobs of `results11` after `TEST_CFG_FLAGS`: the SGBD closes the trace
+  there (`EdiabasNet.cs:3705`), so the steps file holds nothing of them.
+- The `<ECU>` substitution in the follower, once `cfgsg` is ported: the follower must write its
+  own Ecu folder as the steps file does.
+- `Machine.compat_mode` stands in for the `CompatMode` config property: the config opcodes must
+  set it.
+- `TraceSteps.cs` could record the file an exit job closes, so that the follower need not infer
+  it from the run's previous job (task 8's review, Minor 1).
+- The follower keeps one shared memory per run, where upstream keeps one per process. No
+  reference run reads another run's key.
+- Caps EdiabasLib does not have, open for Ryan: a header's string register size (16 buffers of
+  up to 2 GiB), the shared memory's size, and a format's width in `formatResult` (plan 5 decides
+  that one when the service takes formats). Each is bounded today only by memory or the step
+  count.
+- Changing `fix_core.prg` is a loop as the build stands, open for Ryan: the follower's fixture
+  test, which `zig build fixtures` waits for, fails on the old trace, and the .NET test that
+  writes the new trace builds through `zig build fixtures`.
+- Minor notes the reviews left: `Machine.scratch` is public (passing its bytes back to a setter
+  would alias), the flags functions fail without a message, `TestRig` is public in
+  `operand.zig`, some handler and follower error paths have no test, `move`'s two value branches
+  repeat five lines, no test pins the bytes of a successful self-aliasing string operation
+  (task 10's review), and arithmetic has no test of mixed-width or indexed second operands
+  (task 11's review).
 
 ## Left to the builder
 

@@ -39,6 +39,20 @@ fn quietExec(ctx: *anyopaque, m: *Machine, op: *const run.Opcode, ins: *const in
 /// loop wrote there (a trace line, or the job's outcome as an end line).
 pub const Mismatch = struct { run: []const u8, job: []const u8, line: u32, expected: []const u8, got: []const u8 };
 
+/// One run as followed: its ">" lines compared, and where it stopped when it was not followed to
+/// its end (as in Followed.stopped_at, without the run's name).
+pub const Run = struct { name: []const u8, steps: u32, stopped_at: ?[]const u8 };
+
+/// Where the lines the Zig run loop writes go, run by run, besides the comparison (the dev
+/// runner's `follow --trace`): `beginFn` at each run, which gives the writer for that run's lines
+/// (null: none), `endFn` once the run is over. Each line is written whole, with its newline,
+/// before it is compared, so a run's last line is the one that differed, if one did.
+pub const TraceSink = struct {
+    ctx: *anyopaque,
+    beginFn: *const fn (ctx: *anyopaque, run: []const u8) anyerror!?*std.Io.Writer,
+    endFn: *const fn (ctx: *anyopaque) anyerror!void,
+};
+
 pub const Followed = struct {
     runs: u32 = 0,
     /// Runs every job of which was followed to its end line.
@@ -50,6 +64,8 @@ pub const Followed = struct {
     /// "results10: tabset", one per run not followed to its end: the opcode it stopped at, or
     /// "end of the trace" for a run whose trace stops inside a job.
     stopped_at: []const []const u8 = &.{},
+    /// Every run followed, in the file's order; a run that ends in a mismatch is not in it.
+    per_run: []const Run = &.{},
     /// The first line that differs; following stops there.
     mismatch: ?Mismatch = null,
 
@@ -88,6 +104,11 @@ pub fn follow(arena: Allocator, loader: container.Loader, steps_gz: []const u8) 
     return followText(arena, loader, try gunzip(arena, steps_gz));
 }
 
+/// follow, each run's lines also written to `sink`.
+pub fn followTo(arena: Allocator, loader: container.Loader, steps_gz: []const u8, sink: ?TraceSink) !Followed {
+    return followTextTo(arena, loader, try gunzip(arena, steps_gz), sink);
+}
+
 /// The steps file's text, gunzipped.
 pub fn gunzip(arena: Allocator, gz: []const u8) ![]const u8 {
     var in: std.Io.Reader = .fixed(gz);
@@ -99,13 +120,21 @@ pub fn gunzip(arena: Allocator, gz: []const u8) ![]const u8 {
 
 /// follow, over the steps text itself.
 pub fn followText(arena: Allocator, loader: container.Loader, text: []const u8) !Followed {
+    return followTextTo(arena, loader, text, null);
+}
+
+/// followText, each run's lines also written to `sink`.
+pub fn followTextTo(arena: Allocator, loader: container.Loader, text: []const u8, sink: ?TraceSink) !Followed {
     var lines: Lines = .{ .text = text };
     var f: Followed = .{};
     var stops: std.ArrayList([]const u8) = .empty;
+    var per_run: std.ArrayList(Run) = .empty;
     var programs: std.StringHashMapUnmanaged(container.Program) = .empty;
     while (lines.next()) |run_line| {
         const run_name = after(run_line, "run ") orelse return error.InvalidSteps;
         f.runs += 1;
+        const steps_before = f.steps;
+        const tee: ?*std.Io.Writer = if (sink) |k| try k.beginFn(k.ctx, run_name) else null;
         // A fresh engine per run: the integer and float registers carry from job to job only
         // within it.
         const shared = try arena.create(interp.machine.SharedMemory);
@@ -121,6 +150,7 @@ pub fn followText(arena: Allocator, loader: container.Loader, text: []const u8) 
             const job_line = after(l, "job ") orelse return error.InvalidSteps;
             const j = try parseJob(arena, job_line);
             var cmp: Comparer = .init(arena, &lines, run_name, j.name, &f.opcodes);
+            cmp.tee = tee;
 
             // Quirk of upstream's log, not of its engine: the exit job an SGBD change runs is
             // ENDE of the file being closed, but it is logged under the new file's name
@@ -135,7 +165,7 @@ pub fn followText(arena: Allocator, loader: container.Loader, text: []const u8) 
                     error.OutOfMemory => return error.OutOfMemory,
                     error.FileNotFound, error.NotSgbd => {
                         f.mismatch = try cmp.mismatchAt(lines.number, l, diag.message);
-                        return finish(arena, &f, &stops);
+                        return finishAt(arena, &f, &stops, &per_run, sink);
                     },
                 };
                 try programs.put(arena, file, p);
@@ -143,7 +173,7 @@ pub fn followText(arena: Allocator, loader: container.Loader, text: []const u8) 
             };
             const job = program.job(j.name) orelse {
                 f.mismatch = try cmp.mismatchAt(lines.number, l, "no such job");
-                return finish(arena, &f, &stops);
+                return finishAt(arena, &f, &stops, &per_run, sink);
             };
 
             const outcome: run.Outcome = begun: {
@@ -157,10 +187,11 @@ pub fn followText(arena: Allocator, loader: container.Loader, text: []const u8) 
                     error.OutOfMemory => return error.OutOfMemory,
                     error.WriteFailed => {
                         if (cmp.out_of_memory) return error.OutOfMemory;
+                        if (cmp.tee_failed) return error.TraceWriteFailed;
                         f.steps += cmp.steps;
                         if (cmp.mismatch) |mm| {
                             f.mismatch = mm;
-                            return finish(arena, &f, &stops);
+                            return finishAt(arena, &f, &stops, &per_run, sink);
                         }
                         stopped = "end of the trace"; // cmp.closed
                         continue;
@@ -188,7 +219,7 @@ pub fn followText(arena: Allocator, loader: container.Loader, text: []const u8) 
             }
             if (!std.mem.eql(u8, next, got)) {
                 f.mismatch = try cmp.mismatchAt(lines.number + 1, next, got);
-                return finish(arena, &f, &stops);
+                return finishAt(arena, &f, &stops, &per_run, sink);
             }
             _ = lines.next();
         }
@@ -197,12 +228,17 @@ pub fn followText(arena: Allocator, loader: container.Loader, text: []const u8) 
         } else {
             f.runs_complete += 1;
         }
+        try per_run.append(arena, .{ .name = run_name, .steps = f.steps - steps_before, .stopped_at = stopped });
+        if (sink) |k| try k.endFn(k.ctx);
     }
-    return finish(arena, &f, &stops);
+    return finishAt(arena, &f, &stops, &per_run, null);
 }
 
-fn finish(arena: Allocator, f: *Followed, stops: *std.ArrayList([]const u8)) !Followed {
+/// The result as it stands; `sink` (when a run is open at a mismatch) is told the run is over.
+fn finishAt(arena: Allocator, f: *Followed, stops: *std.ArrayList([]const u8), per_run: *std.ArrayList(Run), sink: ?TraceSink) !Followed {
+    if (sink) |k| try k.endFn(k.ctx);
     f.stopped_at = try stops.toOwnedSlice(arena);
+    f.per_run = try per_run.toOwnedSlice(arena);
     return f.*;
 }
 
@@ -278,6 +314,9 @@ const Comparer = struct {
     mismatch: ?Mismatch = null,
     closed: bool = false,
     out_of_memory: bool = false,
+    /// Where each whole line is also written (TraceSink), and whether that write failed.
+    tee: ?*std.Io.Writer = null,
+    tee_failed: bool = false,
 
     const vtable: std.Io.Writer.VTable = .{ .drain = drain };
 
@@ -326,6 +365,16 @@ const Comparer = struct {
     /// holding <ECU> (the Ecu folder, after cfgsg) never matches: this engine does not write it.
     fn line(c: *Comparer) std.Io.Writer.Error!void {
         const got = c.got.items;
+        if (c.tee) |t| {
+            t.writeAll(got) catch {
+                c.tee_failed = true;
+                return error.WriteFailed;
+            };
+            t.writeByte('\n') catch {
+                c.tee_failed = true;
+                return error.WriteFailed;
+            };
+        }
         const expected = c.lines.peek() orelse {
             c.closed = true;
             return error.WriteFailed;
@@ -471,6 +520,65 @@ test "follow: two jobs that agree with the steps, the registers carried from one
     try testing.expectEqual(0, f.stopped_at.len);
     try testing.expectEqual(2, f.opcodes.count()); // move, eoj
     try testing.expect(f.opcodes.isSet(0x00) and f.opcodes.isSet(0x1D));
+}
+
+test "follow: each run's steps and stop, and the lines the run loop wrote, run by run" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Collect = struct {
+        out: std.Io.Writer.Allocating,
+        begun: std.ArrayList(u8) = .empty,
+        ended: u32 = 0,
+        fn begin(ctx: *anyopaque, run_name: []const u8) anyerror!?*std.Io.Writer {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            try self.begun.appendSlice(self.out.allocator, run_name);
+            try self.out.writer.print("== {s}\n", .{run_name});
+            return &self.out.writer;
+        }
+        fn end(ctx: *anyopaque) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.ended += 1;
+        }
+    };
+    var c: Collect = .{ .out = .init(a) };
+    const sink: TraceSink = .{ .ctx = &c, .beginFn = Collect.begin, .endFn = Collect.end };
+    var files: FilesLoader = .{ .files = &.{.{ .name = "t.prg", .data = twoJobs(a) }} };
+    // r1 as two_jobs_steps; r2 stops at a job the file has no end line for.
+    const steps = two_jobs_steps ++
+        \\run r2
+        \\job t.prg A own -
+        \\>000000A0: move B0: $0, #$1.B
+        \\
+    ;
+    const f = try followTextTo(a, files.loader(), steps, sink);
+    try testing.expectEqual(null, f.mismatch);
+    try testing.expectEqual(2, f.per_run.len);
+    try testing.expectEqualStrings("r1", f.per_run[0].name);
+    try testing.expectEqual(4, f.per_run[0].steps);
+    try testing.expectEqual(null, f.per_run[0].stopped_at);
+    try testing.expectEqualStrings("r2", f.per_run[1].name);
+    try testing.expectEqual(1, f.per_run[1].steps);
+    try testing.expectEqualStrings("end of the trace", f.per_run[1].stopped_at.?);
+    try testing.expectEqual(2, c.ended);
+    try testing.expectEqualStrings("r1r2", c.begun.items);
+    // The run loop's own lines, r2's fresh machine (B0 is 0) and the line past the file's end
+    // included.
+    try testing.expectEqualStrings(
+        \\== r1
+        \\>000000A0: move B0: $0, #$1.B
+        \\<000000A4: move B0: $1, #$1.B
+        \\>000000A4: eoj
+        \\<000000A6: eoj
+        \\>000000A6: move B1: $0, B0: $1
+        \\<000000AA: move B1: $1, B0: $1
+        \\>000000AA: eoj
+        \\<000000AC: eoj
+        \\== r2
+        \\>000000A0: move B0: $0, #$1.B
+        \\<000000A4: move B0: $1, #$1.B
+        \\
+    , c.out.written());
 }
 
 test "follow reports the first differing line, with both texts" {

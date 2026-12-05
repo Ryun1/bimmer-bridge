@@ -4,12 +4,18 @@
 //!     ediabasd-run listing FILE                    BESTDIS's listing of one SGBD to stdout
 //!     ediabasd-run listing-hashes DIR --out FILE   one line per .prg/.grp of DIR, as
 //!                                                  `census listing-hashes` writes them
+//!     ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
+//!                                                  the interpreter core held to a steps file
+//!                                                  (dev/golden/trace-*.txt.gz), step by step
 //!
-//! Exit 0 ok, 1 an error, 2 usage. Nothing here opens a port or talks to a car.
+//! Exit 0 ok (for follow: no mismatch), 1 an error (for follow: a mismatch), 2 usage. Nothing
+//! here opens a port or talks to a car.
 
 const std = @import("std");
 const ediabasd = @import("ediabasd");
 const listing = ediabasd.dev.listing;
+const trace_follow = ediabasd.testing.trace_follow;
+const container = ediabasd.interp.container;
 const Allocator = std.mem.Allocator;
 
 const exit_ok = 0;
@@ -22,6 +28,7 @@ const max_file_bytes = ediabasd.sgbd.max_file_bytes;
 const usage_text =
     \\usage: ediabasd-run listing FILE
     \\       ediabasd-run listing-hashes DIR --out FILE
+    \\       ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
     \\
     \\listing: upstream BESTDIS's listing of one SGBD to stdout, its bytes as BESTDIS writes them (Windows-1252).
     \\listing-hashes: one line per .prg/.grp of DIR (extension in any case), written to FILE,
@@ -29,6 +36,12 @@ const usage_text =
     \\  whose layout is refused or that BESTDIS throws on (the reason goes to stderr as
     \\  "<file name>: <reason>", never into FILE). Lines are sorted by the file name as on disk, by byte.
     \\  FILE must not be inside DIR.
+    \\follow: runs each job of a steps file (dev/coverage/TraceSteps.cs, as dev/golden/trace-offline.txt.gz)
+    \\  on the Zig interpreter over the SGBDs of --ecu DIR, every trace line held to the file's. A run is
+    \\  followed up to its first opcode the core does not run. Prints a line per run ("NAME: N steps", or
+    \\  "NAME: stopped at OPCODE after N steps"), then the totals; at a mismatch, both lines, and exit 1.
+    \\  --trace DIR: each run's lines as the Zig engine wrote them, to DIR/<run>.trc, for
+    \\  `node dev/trace-diff.ts` against the .NET engine's (dev/coverage run --trace).
     \\
 ;
 
@@ -68,6 +81,29 @@ pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Wr
         }
         if (dir == null or out_file == null) return usage(err, "listing-hashes needs DIR and --out FILE", .{});
         return listingHashes(io, gpa, dir.?, out_file.?, out, err);
+    }
+    if (std.mem.eql(u8, command, "follow")) {
+        var steps: ?[]const u8 = null;
+        var ecu: ?[]const u8 = null;
+        var trace: ?[]const u8 = null;
+        var i: usize = 1;
+        while (i < args.len) : (i += 1) {
+            const slot: ?*?[]const u8 = if (std.mem.eql(u8, args[i], "--ecu"))
+                &ecu
+            else if (std.mem.eql(u8, args[i], "--trace"))
+                &trace
+            else
+                null;
+            if (slot) |s| {
+                if (i + 1 >= args.len or s.* != null) return usage(err, "{s} needs one DIR", .{args[i]});
+                i += 1;
+                s.* = args[i];
+            } else if (steps == null) {
+                steps = args[i];
+            } else return usage(err, "follow takes one STEPS.gz", .{});
+        }
+        if (steps == null or ecu == null) return usage(err, "follow needs STEPS.gz and --ecu DIR", .{});
+        return followCommand(io, gpa, steps.?, ecu.?, trace, out, err);
     }
     return usage(err, "unknown command {s}", .{command});
 }
@@ -211,6 +247,100 @@ fn hashOne(io: std.Io, arena: Allocator, dir: std.Io.Dir, name: []const u8, diag
     return std.fmt.bytesToHex(hashing.hasher.finalResult(), .lower);
 }
 
+/// The largest steps file read (gzipped).
+const max_steps_bytes = 256 << 20;
+
+fn followCommand(io: std.Io, gpa: Allocator, steps_path: []const u8, ecu_path: []const u8, trace_path: ?[]const u8, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cwd = std.Io.Dir.cwd();
+
+    const gz = cwd.readFileAlloc(io, steps_path, arena, .limited(max_steps_bytes)) catch |e| {
+        try err.print("ediabasd-run: cannot read {s}: {s}\n", .{ steps_path, @errorName(e) });
+        try err.flush();
+        return exit_error;
+    };
+    var ecu = cwd.openDir(io, ecu_path, .{ .iterate = true }) catch {
+        try err.print("ediabasd-run: no such folder: {s}\n", .{ecu_path});
+        try err.flush();
+        return exit_error;
+    };
+    defer ecu.close(io);
+    var traces: ?TraceFiles = null;
+    if (trace_path) |p| {
+        traces = .{ .io = io, .dir = cwd.createDirPathOpen(io, p, .{}) catch |e| {
+            try err.print("ediabasd-run: cannot make the folder {s}: {s}\n", .{ p, @errorName(e) });
+            try err.flush();
+            return exit_error;
+        } };
+    }
+    defer if (traces) |*t| t.dir.close(io);
+
+    var loader: container.DirLoader = .{ .io = io, .dir = ecu };
+    const sink: ?trace_follow.TraceSink = if (traces) |*t| t.sink() else null;
+    const f = trace_follow.followTo(arena, .dir(&loader), gz, sink) catch |e| {
+        const what = switch (e) {
+            error.InvalidSteps => "not a steps file",
+            error.BadRunName => "a run name that is not a file name",
+            else => @errorName(e),
+        };
+        try err.print("ediabasd-run: {s}: {s}\n", .{ steps_path, what });
+        try err.flush();
+        return exit_error;
+    };
+
+    for (f.per_run) |r| {
+        if (r.stopped_at) |at| {
+            if (std.mem.eql(u8, at, "end of the trace"))
+                try out.print("{s}: the trace ends inside a job, after {d} steps\n", .{ r.name, r.steps })
+            else
+                try out.print("{s}: stopped at {s} after {d} steps\n", .{ r.name, at, r.steps });
+        } else try out.print("{s}: {d} steps\n", .{ r.name, r.steps });
+    }
+    if (f.mismatch) |mm| {
+        try out.print("{s}: mismatch in job {s}, at line {d} of the steps file\n  expected: {s}\n  got:      {s}\n", .{ mm.run, mm.job, mm.line, mm.expected, mm.got });
+        try out.flush();
+        return exit_error;
+    }
+    try out.print("{d} of {d} runs followed to their end, {d} steps compared\n", .{ f.runs_complete, f.runs, f.steps });
+    try out.flush();
+    return exit_ok;
+}
+
+/// follow --trace: one file per run, DIR/<run>.trc, holding the lines the Zig run loop wrote.
+const TraceFiles = struct {
+    io: std.Io,
+    dir: std.Io.Dir,
+    file: ?std.Io.File = null,
+    writer: std.Io.File.Writer = undefined,
+    buf: [64 * 1024]u8 = undefined,
+
+    fn sink(t: *TraceFiles) trace_follow.TraceSink {
+        return .{ .ctx = t, .beginFn = begin, .endFn = end };
+    }
+
+    fn begin(ctx: *anyopaque, run_name: []const u8) anyerror!?*std.Io.Writer {
+        const t: *TraceFiles = @ptrCast(@alignCast(ctx));
+        // The name comes from the steps file: a plain file name, never a path.
+        if (run_name.len == 0 or run_name.len > 200 or std.mem.eql(u8, run_name, ".") or std.mem.eql(u8, run_name, "..") or
+            std.mem.indexOfAny(u8, run_name, "/\\\x00") != null) return error.BadRunName;
+        var name_buf: [256]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "{s}.trc", .{run_name});
+        t.file = try t.dir.createFile(t.io, name, .{});
+        t.writer = t.file.?.writerStreaming(t.io, &t.buf);
+        return &t.writer.interface;
+    }
+
+    fn end(ctx: *anyopaque) anyerror!void {
+        const t: *TraceFiles = @ptrCast(@alignCast(ctx));
+        const file = t.file orelse return;
+        t.file = null;
+        defer file.close(t.io);
+        try t.writer.interface.flush();
+    }
+};
+
 // ---- tests: the built executable, run as a child process ------------------------------------
 
 const testing = std.testing;
@@ -353,4 +483,116 @@ test "ediabasd-run listing-hashes refuses an --out inside the folder it reads" {
     try testing.expectEqual(@as(u8, 2), r.code);
     try testing.expect(std.mem.indexOf(u8, r.stderr, "--out must not be inside the folder it reads") != null);
     try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "ecu/hashes.txt", .{}));
+}
+
+/// Corpus a's steps file (dev/golden/trace-offline.txt.gz), by its absolute path.
+const offline_gz: []const u8 = @import("cli_options").trace_offline_gz;
+
+/// `text` as a gzip file, for a steps file a test alters.
+fn gzip(a: Allocator, text: []const u8) ![]const u8 {
+    const flate = std.compress.flate;
+    var out: std.Io.Writer.Allocating = try .initCapacity(a, 1 << 20);
+    const window = try a.alloc(u8, flate.max_window_len);
+    const c = try a.create(flate.Compress);
+    c.* = try .init(&out.writer, window, .gzip, .fastest);
+    try c.writer.writeAll(text);
+    try c.finish();
+    return out.written();
+}
+
+test "ediabasd-run follow on corpus a's steps and upstream's folder: a line per run, then the totals" {
+    const c = try Cli.init();
+    defer c.deinit();
+    try c.copyUpstreamFive("ecu");
+    const r = try c.run(&.{ "follow", offline_gz, "--ecu", "ecu" });
+    try testing.expectEqualStrings("", r.stderr);
+    try testing.expectEqual(@as(u8, 0), r.code);
+    // 125 runs, then the totals.
+    try testing.expectEqual(126, std.mem.count(u8, r.stdout, "\n"));
+    try testing.expect(std.mem.endsWith(u8, r.stdout, "\n122 of 125 runs followed to their end, 43040 steps compared\n"));
+    try testing.expect(std.mem.startsWith(u8, r.stdout, "results10: stopped at tabset after "));
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "\nresults11: stopped at tabcols after ") != null);
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "\nresults32: stopped at tabset after ") != null);
+    // results30 runs no instruction.
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "\nresults30: 0 steps\n") != null);
+}
+
+test "ediabasd-run follow --trace writes a file per run, holding the lines the Zig engine wrote" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.copyUpstreamFive("ecu");
+    const r = try c.run(&.{ "follow", offline_gz, "--ecu", "ecu", "--trace", "trc" });
+    try testing.expectEqual(@as(u8, 0), r.code);
+    var dir = try c.tmp.dir.openDir(testing.io, "trc", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var files: usize = 0;
+    var it = dir.iterate();
+    while (try it.next(testing.io)) |e| {
+        try testing.expect(std.mem.endsWith(u8, e.name, ".trc"));
+        files += 1;
+    }
+    try testing.expectEqual(125, files);
+
+    // results12 is followed to its end: its file holds the steps file's lines for the run, but
+    // the job and end lines.
+    const gz = try std.Io.Dir.cwd().readFileAlloc(testing.io, offline_gz, a, .unlimited);
+    const text = try ediabasd.testing.trace_follow.gunzip(a, gz);
+    const start = (std.mem.indexOf(u8, text, "run results12\n") orelse return error.TestUnexpectedResult) + "run results12\n".len;
+    const end = std.mem.indexOfPos(u8, text, start, "\nrun ") orelse return error.TestUnexpectedResult;
+    var expected: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text[start .. end + 1], '\n');
+    while (lines.next()) |l| {
+        if (l.len == 0 or std.mem.startsWith(u8, l, "job ") or std.mem.startsWith(u8, l, "end ")) continue;
+        try expected.print(a, "{s}\n", .{l});
+    }
+    try testing.expect(expected.items.len > 0);
+    const got = try dir.readFileAlloc(testing.io, "results12.trc", a, .unlimited);
+    try testing.expectEqualStrings(expected.items, got);
+    // results10 stops at tabset: its file ends with that step's ">" line, which was compared.
+    const r10 = try dir.readFileAlloc(testing.io, "results10.trc", a, .unlimited);
+    const last = std.mem.lastIndexOfScalar(u8, r10[0 .. r10.len - 1], '\n') orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.indexOf(u8, r10[last..], ": tabset ") != null);
+    try testing.expectEqual('>', r10[last + 1]);
+}
+
+test "ediabasd-run follow: a steps file with one line altered is exit 1, both lines printed" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.copyUpstreamFive("ecu");
+    const gz = try std.Io.Dir.cwd().readFileAlloc(testing.io, offline_gz, a, .unlimited);
+    const text = try ediabasd.testing.trace_follow.gunzip(a, gz);
+    // The first "<" line of the file, its last character changed.
+    const at = (std.mem.indexOf(u8, text, "\n<") orelse return error.TestUnexpectedResult) + 1;
+    const eol = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse return error.TestUnexpectedResult;
+    const original = text[at..eol];
+    const altered = try std.mem.concat(a, u8, &.{ original[0 .. original.len - 1], if (original[original.len - 1] == 'X') "Y" else "X" });
+    const changed = try std.mem.concat(a, u8, &.{ text[0..at], altered, text[eol..] });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "altered.txt.gz", .data = try gzip(a, changed) });
+
+    const r = try c.run(&.{ "follow", "altered.txt.gz", "--ecu", "ecu" });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    try testing.expect(std.mem.indexOf(u8, r.stdout, try std.fmt.allocPrint(a, "expected: {s}\n", .{altered})) != null);
+    try testing.expect(std.mem.indexOf(u8, r.stdout, try std.fmt.allocPrint(a, "got:      {s}\n", .{original})) != null);
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "runs followed to their end") == null);
+}
+
+test "ediabasd-run follow without --ecu, or with a missing value, is exit 2 with usage" {
+    const c = try Cli.init();
+    defer c.deinit();
+    for ([_][]const []const u8{
+        &.{"follow"},
+        &.{ "follow", "steps.gz" },
+        &.{ "follow", "steps.gz", "--ecu" },
+        &.{ "follow", "--ecu", "ecu" },
+        &.{ "follow", "steps.gz", "--ecu", "ecu", "--trace" },
+        &.{ "follow", "steps.gz", "other.gz", "--ecu", "ecu" },
+        &.{ "follow", "steps.gz", "--ecu", "a", "--ecu", "b" },
+    }) |args| {
+        const r = try c.run(args);
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try testing.expectEqualStrings("", r.stdout);
+        try testing.expect(std.mem.indexOf(u8, r.stderr, "ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]") != null);
+    }
 }
