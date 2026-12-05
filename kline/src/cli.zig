@@ -316,9 +316,9 @@ fn loopback(arena: std.mem.Allocator, out: *std.Io.Writer, device: []const u8, l
     try out.print("loopback {s} latency {d}ms: {d}/{d} echoes, {d} timeouts, {d} wrong\n", .{ device, latency_ms, got, count, timeouts, wrong });
     if (got > 0) {
         try out.print("round trip ms: min {d}.{d:0>3}  median {d}.{d:0>3}  max {d}.{d:0>3}\n", .{
-            r[0] / 1000,         r[0] % 1000,
-            r[got / 2] / 1000,   r[got / 2] % 1000,
-            r[got - 1] / 1000,   r[got - 1] % 1000,
+            r[0] / 1000,       r[0] % 1000,
+            r[got / 2] / 1000, r[got / 2] % 1000,
+            r[got - 1] / 1000, r[got - 1] % 1000,
         });
     }
     return if (got == count and wrong == 0) 0 else 1;
