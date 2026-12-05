@@ -4,8 +4,11 @@ What the Mac server (`mac-mcp`) offers Claude. The HTTP side is in [api.md](api.
 are written against this file. Every tool has `readOnlyHint: true`; none is destructive.
 
 **Backends.** `EDIABAS_BACKEND` (else `backend` in `config.local.json`) chooses where the
-`ediabas_*` tools go: `vm` (the default) is the VM agent below; `native` runs `ediabasd serve`
-(the native engine, [api.md](api.md#ediabasd-stdio-native-engine)) as a child process on the Mac.
+`ediabas_*` tools go: `native` (the default) runs `ediabasd serve`
+(the native engine, [api.md](api.md#ediabasd-stdio-native-engine)) as a child process on the Mac; `vm` is the VM agent
+below, and is also the default when `EDIABAS_AGENT_URL` is set (a replay agent or dev shell names an agent).
+Both backends enforce one telegram rule and list (`policy/telegrams.json`): `XGate32.dll` in the VM,
+`libkline`'s frame gate natively.
 Anything else is a start-up warning, and every `ediabas_*` tool answers `config_error` until it
 is fixed (the `vm_*` tools still work). The engine's paths (`ediabasdPath` / `EDIABASD_PATH`,
 `ediabasdConfig`, `dotnetRoot`, `describeEnginePath` / `EDIABASD_DESCRIBE_PATH`) must be absolute

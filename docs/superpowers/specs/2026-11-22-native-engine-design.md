@@ -302,7 +302,8 @@ natively, the cable lock does that job.
 
 ### MCP server
 
-- `EDIABAS_BACKEND=native|vm`. The default is `vm` until M2 passes, then `native`.
+- `EDIABAS_BACKEND=native|vm`. The default is `vm` until M2 passes, then `native`. (Done 2026-12-04:
+  [native default](2026-12-04-native-default-design.md); a set `EDIABAS_AGENT_URL` with no backend still means `vm`.)
 - The native backend spawns `ediabasd` and speaks stdio, one request at a time, never resending
   a job.
 - The seven `ediabas_*` tools are unchanged. `vm_*` tools exist only with the VM backend. A new

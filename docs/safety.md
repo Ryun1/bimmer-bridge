@@ -67,7 +67,7 @@ second time, so a job cannot run twice because a connection broke.
 
 ## Native engine
 
-With `EDIABAS_BACKEND=native` the Mac server starts `ediabasd` (`engine/ediabasd-net`) as a
+On the native backend (the default; `EDIABAS_BACKEND=vm` selects the VM) the Mac server starts `ediabasd` (`engine/ediabasd-net`) as a
 child process and talks to it over stdin and stdout ([api.md](api.md#ediabasd-stdio-native-engine)).
 `ediabasd` runs the VM agent's service and job policy on EdiabasLib and the cable layer
 `libkline` (`kline/`), with the cable plugged into the Mac. The rules above hold; this table

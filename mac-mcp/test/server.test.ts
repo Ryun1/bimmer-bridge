@@ -35,7 +35,8 @@ interface Setup {
 async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
   // With EDIABAS_AGENT_URL set the server uses EDIABAS_AGENT_TOKEN only; "" unsets it.
-  const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, EDIABAS_VM_MAC: TEST_VM_MAC, ...s.env };
+  // These tests drive the VM agent; native is the default backend, so they name vm.
+  const env = { EDIABAS_BACKEND: "vm", EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: AGENT_TOKEN, EDIABAS_AUDIT_LOG: auditPath, EDIABAS_VM_MAC: TEST_VM_MAC, ...s.env };
   const { config } = loadConfig(env, dir);
   const logs: string[] = [];
   const keychain = s.keychain === undefined ? AGENT_TOKEN : s.keychain;

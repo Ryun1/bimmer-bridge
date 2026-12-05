@@ -19,6 +19,11 @@ What you start with:
 Do the steps in order. Every command on the Mac is run from the repo root unless it says
 otherwise.
 
+**Choosing the VM backend.** The native engine is the default backend; these steps set up the
+VM, so `config.local.json` must say `"backend": "vm"` (or the MCP server's environment
+`EDIABAS_BACKEND=vm`). Without it the server starts the native engine and there are no `vm_*`
+tools. The native engine's setup: [development.md](development.md#the-native-backend).
+
 **Pointing the bridge at your VM.** By default the bridge looks for the UTM VM named `Windows`
 and reads its MAC address from UTM's own config for that VM
 (`~/Library/Containers/com.utmapp.UTM/Data/Documents/Windows.utm/config.plist`). If your VM is
@@ -30,7 +35,7 @@ cp config.local.example.json config.local.json   # then edit it
 ```
 
 ```json
-{ "vmName": "My BMW VM" }
+{ "backend": "vm", "vmName": "My BMW VM" }
 ```
 
 `vmName` is the VM's name as UTM shows it; `vmMac` (optional) is its MAC address (UTM > the VM >
