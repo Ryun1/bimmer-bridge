@@ -62,15 +62,35 @@ pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const
         found = .{ .entry = name, .file = .{ .name = name[0..f.name.len], .type = f.type } };
     }
     const chosen = found orelse return null;
+    return .{ .name = chosen.file.name, .type = chosen.file.type, .data = try readEntry(io, arena, dir, chosen.entry) };
+}
 
-    var file = dir.openFile(io, chosen.entry, .{}) catch return error.Unreadable;
+/// The bytes of the file `file_name` (`NAME.prg` or `NAME.grp`, NAME a plain SGBD name as
+/// readSgbd takes it) in `dir`, the name and the extension matched without ASCII case,
+/// read-only. Null when there is no such file or `file_name` is not of that form. `dir` must be
+/// open for iteration. Allocated in `arena`.
+pub fn readFile(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []const u8) ReadError!?[]u8 {
+    const want = ecuFile(file_name) orelse return null;
+    if (!plainName(want.name)) return null;
+    var it = dir.iterate();
+    while (it.next(io) catch return error.FolderUnreadable) |entry| {
+        const f = ecuFile(entry.name) orelse continue;
+        if (!std.mem.eql(u8, f.type, want.type) or !std.ascii.eqlIgnoreCase(f.name, want.name) or !isFile(io, dir, entry)) continue;
+        return try readEntry(io, arena, dir, try arena.dupe(u8, entry.name));
+    }
+    return null;
+}
+
+/// The bytes of the file `entry` names in `dir`.
+fn readEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) ReadError![]u8 {
+    var file = dir.openFile(io, entry, .{}) catch return error.Unreadable;
     defer file.close(io);
     const len = file.length(io) catch return error.Unreadable;
     if (len > sgbd.max_file_bytes) return error.TooLarge;
     const data = try arena.alloc(u8, @intCast(len));
     const got = file.readPositionalAll(io, data, 0) catch return error.Unreadable;
     if (got != data.len) return error.Unreadable;
-    return .{ .name = chosen.file.name, .type = chosen.file.type, .data = data };
+    return data;
 }
 
 /// The name and type of a .prg or .grp file name (the extension matched without ASCII case,
@@ -230,6 +250,23 @@ test "readSgbd: a .prg wins over a .grp, the name matched whole and without case
     try testing.expectEqualSlices(u8, &.{1}, grp.data);
 
     try testing.expect((try readSgbd(testing.io, a, f.path, "NOPE")) == null);
+}
+
+test "readFile: the name and extension matched without case, the extension as given" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    try f.file("x.grp", &.{1});
+    try f.file("X.PRG", &.{ 2, 3 });
+    try f.tmp.dir.createDir(testing.io, "d.prg", .default_dir);
+
+    try testing.expectEqualSlices(u8, &.{ 2, 3 }, (try readFile(testing.io, a, f.tmp.dir, "x.prg")).?);
+    try testing.expectEqualSlices(u8, &.{1}, (try readFile(testing.io, a, f.tmp.dir, "X.Grp")).?);
+    for ([_][]const u8{ "y.prg", "x", "x.txt", "../x.prg", "a.b.prg", "d.prg" }) |name| {
+        try testing.expect((try readFile(testing.io, a, f.tmp.dir, name)) == null);
+    }
 }
 
 test "readSgbd: a name that is not a plain SGBD name never reaches the folder" {

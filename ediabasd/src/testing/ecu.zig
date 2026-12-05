@@ -7,9 +7,10 @@
 const std = @import("std");
 const build_options = @import("build_options");
 
-/// The folder of upstream's test SGBDs (`-Dtest_ecu_dir`, by default the submodule's).
+/// The folder of upstream's test SGBDs (`-Dtest_ecu_dir`, by default the submodule's), open for
+/// iteration (a container.DirLoader lists it to match a name without case).
 pub fn openTestEcu(io: std.Io) !std.Io.Dir {
-    return std.Io.Dir.cwd().openDir(io, build_options.test_ecu_dir, .{}) catch |e| switch (e) {
+    return std.Io.Dir.cwd().openDir(io, build_options.test_ecu_dir, .{ .iterate = true }) catch |e| switch (e) {
         error.FileNotFound, error.NotDir => {
             if (build_options.require_test_ecu) {
                 std.debug.print("{s}: upstream's test SGBDs are missing (-Drequire_test_ecu=true): run git submodule update --init third_party/ediabaslib\n", .{build_options.test_ecu_dir});

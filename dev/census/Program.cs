@@ -3,8 +3,13 @@
 //   census concepts <ecuPath> [--json <out>]   what each .prg's INITIALISIERUNG asks of the cable
 //   census opcodes  <ecuPath> [--json <out>]   opcode counts over every .prg/.grp, flagging the
 //                                              ones EdiabasLib does not implement
+//   census listing FILE                        BESTDIS's listing of one SGBD to stdout, its bytes
+//                                              unchanged (Windows-1252)
+//   census listing-hashes DIR --out FILE       one line per .prg/.grp of DIR: the sha256 of its
+//                                              listing, or "error  <name>"; see Listing.HashLines
 
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
 namespace Census;
@@ -13,8 +18,13 @@ public static class Program
 {
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
-    public static int Main(string[] args)
+    public static int Main(string[] args) => Run(args, Console.OpenStandardOutput);
+
+    /// Main with stdout given, for the tests: `listing` writes its bytes to it.
+    public static int Run(string[] args, Func<Stream> stdout)
     {
+        if (args.Length > 0 && args[0] == "listing") return ListingCommand(args, stdout);
+        if (args.Length > 0 && args[0] == "listing-hashes") return ListingHashes(args);
         if (args.Length < 2) return Usage();
         string json = null;
         var pos = new List<string>();
@@ -42,7 +52,80 @@ public static class Program
     {
         Console.Error.WriteLine("usage: census concepts <ecuPath> [--json <out>]");
         Console.Error.WriteLine("       census opcodes  <ecuPath> [--json <out>]");
+        Console.Error.WriteLine("       census listing FILE");
+        Console.Error.WriteLine("       census listing-hashes DIR --out FILE");
+        Console.Error.WriteLine();
+        Console.Error.WriteLine("listing: upstream BESTDIS's listing of one SGBD to stdout, its bytes unchanged (Windows-1252).");
+        Console.Error.WriteLine("listing-hashes: one line per .prg/.grp of DIR (extension in any case), written to FILE,");
+        Console.Error.WriteLine("  \"<sha256 of the listing, lower-case hex>  <file name>\\n\" or \"error  <file name>\\n\"");
+        Console.Error.WriteLine("  for a file whose layout is refused or that BESTDIS throws on (the reason goes to stderr");
+        Console.Error.WriteLine("  as \"<file name>: <reason>\", never into FILE). Lines are sorted by the file");
+        Console.Error.WriteLine("  name as on disk (no folder, case as is), ordinal: by UTF-16 code unit, which for names");
+        Console.Error.WriteLine("  without characters beyond U+FFFF is UTF-8 byte order. FILE must not be inside DIR; nothing");
+        Console.Error.WriteLine("  is written into DIR (each listing is made in a fresh temporary folder).");
         return 2;
+    }
+
+    static int ListingCommand(string[] args, Func<Stream> stdout)
+    {
+        if (args.Length != 2) return Usage();
+        var file = Path.GetFullPath(ExpandHome(args[1]));
+        if (!File.Exists(file))
+        {
+            Console.Error.WriteLine("census: no such file: " + file);
+            return 1;
+        }
+        byte[] listing;
+        try { listing = Listing.Text(file); }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("census: " + Path.GetFileName(file) + ": " + Listing.Messages(ex));
+            return 1;
+        }
+        var o = stdout();
+        o.Write(listing);
+        o.Flush();
+        return 0;
+    }
+
+    static int ListingHashes(string[] args)
+    {
+        string dir = null, outFile = null;
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (args[i] == "--out")
+            {
+                if (i + 1 >= args.Length || outFile != null) return Usage();
+                outFile = args[++i];
+            }
+            else if (dir == null) dir = args[i];
+            else return Usage();
+        }
+        if (dir == null || outFile == null) return Usage();
+        dir = Path.GetFullPath(ExpandHome(dir));
+        outFile = Path.GetFullPath(ExpandHome(outFile));
+        if (!Directory.Exists(dir))
+        {
+            Console.Error.WriteLine("census: no such folder: " + dir);
+            return 1;
+        }
+        var rel = Path.GetRelativePath(dir, outFile);
+        if (rel != ".." && !rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(rel))
+        {
+            Console.Error.WriteLine("census: --out must not be inside the folder it reads: " + outFile);
+            return 2;
+        }
+        int files = 0, errors = 0;
+        var text = new StringBuilder();
+        foreach (var line in Listing.HashLines(dir, Console.Error))
+        {
+            files++;
+            if (line.StartsWith("error  ", StringComparison.Ordinal)) errors++;
+            text.Append(line);
+        }
+        File.WriteAllText(outFile, text.ToString(), new UTF8Encoding(false));
+        Console.WriteLine($"{files} files, {errors} errors: {outFile}");
+        return 0;
     }
 
     static int Concepts(string ecuPath, string json)

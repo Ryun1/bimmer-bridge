@@ -117,7 +117,8 @@ node dev/engine-diff.ts --net engine/ediabasd-net/bin/Release/net10.0/ediabasd \
 
 These tools judge the Zig engine against the .NET engine (EdiabasLib on libkline), which is the
 reference. **None of them opens a device**: every engine run uses the offline interface or a
-libkline replay file. Results: [m3-results.md](../docs/native/m3-results.md#part-2-the-parity-harness).
+libkline replay file. Results: [m3-results.md](../docs/native/m3-results.md#part-2-the-parity-harness),
+and for the interpreter core held to them, [part 3](../docs/native/m3-results.md#part-3-the-interpreter-core).
 In the commands below, `D=/opt/homebrew/opt/dotnet@10/bin/dotnet` with
 `DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec`.
 
@@ -196,6 +197,78 @@ EdiabasLib implements it. The table is EdiabasNet's private `OcList`, read by re
 0; 1 if a member it reads is gone; 2 on a usage error. The committed copy is
 `dev/golden/opcodes.json`.
 
+### `census listing` and `listing-hashes`
+
+```sh
+$D run --project dev/census -- listing FILE
+$D run --project dev/census -- listing-hashes DIR --out FILE
+```
+
+The reference for the decoder: upstream's disassembler, BESTDIS (`Tools/BESTDIS`), run by
+reflection on a copy of the file in a fresh temporary folder. `listing` writes one SGBD's listing
+to stdout, its bytes as BESTDIS writes them (Windows-1252), exit 0, or exit 1 with the reason on
+stderr. `listing-hashes` writes one line per `.prg` or `.grp` at the top of DIR (the extension in
+any case) to FILE: `<sha256 of the listing>  <file name>`, or `error  <file name>` for a file
+whose layout is refused or that BESTDIS throws on, the reason on stderr only. Lines are sorted by
+the file name as on disk, ordinal. It prints `N files, M errors: FILE`. FILE inside DIR is exit 2.
+BESTDIS cannot list a file with -1 at header 0x94, 0x7C or 0x84 (it seeks there unchecked), which
+includes this repo's fixture SGBDs. `census concepts` and `census opcodes` are the M0 census.
+
+### `ediabasd-run`: the Zig runner
+
+The Zig interpreter's developer runner (H1). It is never installed by `zig build`'s default step:
+
+```sh
+(cd ediabasd && zig build runner)       # runs every test first, then zig-out/dev/ediabasd-run
+ediabasd/zig-out/dev/ediabasd-run listing FILE
+ediabasd/zig-out/dev/ediabasd-run listing-hashes DIR --out FILE
+ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
+```
+
+- `listing` and `listing-hashes`: BESTDIS's listing in Zig (`ediabasd/src/dev/listing.zig`), with
+  the arguments, line format, sort and exit codes of `census listing` and `listing-hashes`. The
+  two hash files of a folder must be byte-identical. For the owner's folder (corpus b), outputs
+  stay outside the repo:
+
+  ```sh
+  $D run --project dev/census -c Release -- listing-hashes ~/ediabas-ecu/Ecu --out ~/ediabas-ecu-listings-net.txt
+  (cd ediabasd && zig build runner -Doptimize=ReleaseSafe)
+  ediabasd/zig-out/dev/ediabasd-run listing-hashes ~/ediabas-ecu/Ecu --out ~/ediabas-ecu-listings-zig.txt
+  cmp ~/ediabas-ecu-listings-net.txt ~/ediabas-ecu-listings-zig.txt
+  ```
+
+- `follow`: runs each job of a steps file (`dev/golden/trace-offline.txt.gz` or
+  `trace-fixtures.txt.gz`) on the Zig interpreter over the SGBDs of `--ecu DIR`, in the file's
+  order, and holds every line the run loop writes (`>`, `<` and `SetError:`) and each job's end to
+  the file's. A run is followed up to its first opcode the core does not run (a table, config,
+  file or interface opcode). The 16 result, progress and wait opcodes run as nothing, and their
+  operands are still compared. It prints a line per run, `results12: 23 steps` or `results11:
+  stopped at tabcols after 37776 steps`, then `122 of 125 runs followed to their end, 43040 steps
+  compared`. Steps are compared `>` lines. At the first line that differs it prints both lines,
+  `expected:` from the file and `got:` from the engine, and exits 1. Exit 0 no mismatch, 1 a
+  mismatch or an error (a steps file or folder it cannot read, or a steps file whose text is
+  larger than 256 MiB once gunzipped), 2 usage.
+- `follow --trace DIR`: also writes each run's lines as the Zig engine wrote them to
+  `DIR/<run>.trc`, one file per run (a run with no job gets an empty file), for `trace-diff.ts`
+  against the .NET engine's trace of the same run. A run that stopped ends at the `>` line of
+  the opcode it stopped at, a run that mismatched at the line that differed, a run cut short by
+  an error at the last line written:
+
+  ```sh
+  $D run --project dev/coverage -- run --interface offline --trace /tmp/trc-net --out /tmp/a.jsonl
+  ediabasd/zig-out/dev/ediabasd-run follow dev/golden/trace-offline.txt.gz \
+    --ecu third_party/ediabaslib/EdiabasLib/Test/Ecu --trace /tmp/trc-zig
+  node dev/trace-diff.ts /tmp/trc-net/results12.trc /tmp/trc-zig/results12.trc   # same: 46 steps
+  node dev/trace-diff.ts /tmp/trc-net/results11.trc /tmp/trc-zig/results11.trc   # differs at the Zig trace's end, at tabcols
+  ```
+
+  `trace-diff` counts `>` and `<` lines, `follow` only `>` lines, so `results12`'s 23 steps are
+  46 there. The fixtures: `(cd ediabasd && zig build fixtures)`, then `follow
+  dev/golden/trace-fixtures.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu`.
+
+`run --jobs … --out` (`coverage run`'s flags) needs results and job orchestration, and arrives
+with plan 3.
+
 ### Golden files (`dev/golden/`)
 
 What each file is, its count, which test writes it, and the order to follow when the job list
@@ -204,7 +277,8 @@ changes: [dev/golden/README.md](golden/README.md). Each file is written by a .NE
 edited by hand; only the `given` part of the link and request cases is. To regenerate them:
 
 ```sh
-BIMMER_WRITE_FIXTURES=1 $D test dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests"
+BIMMER_WRITE_FIXTURES=1 $D test dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests|FullyQualifiedName~TraceGoldenTests"
+BIMMER_WRITE_FIXTURES=1 $D test dev/census.Tests --filter "FullyQualifiedName~ListingTests"
 BIMMER_WRITE_FIXTURES=1 $D test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"
 BIMMER_WRITE_FIXTURES=1 $D test vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"
 git diff dev/golden
@@ -212,7 +286,10 @@ git diff dev/golden
 
 `dotnet test dev/coverage.Tests` runs `zig build fixtures` in `ediabasd/` first, to write the
 fixture SGBDs into `ediabasd/zig-out/fixtures/Ecu`. That step runs the ediabasd Zig tests first,
-about 3 s when they are cached. A failing Zig test stops the .NET tests from building.
+about 3 s when they are cached. A failing Zig test stops the .NET tests from building. Under
+`BIMMER_WRITE_FIXTURES=1` the step is `zig build fixtures -Dfixtures_untested=true`, which skips
+the Zig tests, so that a changed fixture can get its new trace. The steps to change a fixture are
+in [dev/golden/README.md](golden/README.md).
 
 ### `trace-diff.ts`
 
