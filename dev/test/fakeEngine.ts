@@ -7,7 +7,7 @@
  *   engines can be made to differ in one place.
  * FAKE_ENGINE_DETAIL_ARG_TYPE: the type of job 1's first argument in `describeFile` with
  *   `detail: true` (default `string`); the plain list is the same either way.
- * FAKE_ENGINE_LOG: a file; each request is appended as {"method", "stateHome", "dotnetRoot"}.
+ * FAKE_ENGINE_LOG: a file; each request is appended as {"method", "stateHome", "dotnetRoot", "pid"}.
  * FAKE_ENGINE_HANG: a method this engine never answers.
  * FAKE_ENGINE_EXIT: a method on which this engine exits (code 3) without answering.
  * FAKE_ENGINE_EXIT_AT_START: when set, the engine exits (code 78) before reading anything.
@@ -65,7 +65,7 @@ function answer(method: string, p: Record<string, unknown>): Answer {
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   const req = JSON.parse(line) as { id: unknown; method: string; params?: Record<string, unknown> };
-  if (log) appendFileSync(log, `${JSON.stringify({ method: req.method, stateHome: process.env.XDG_STATE_HOME ?? null, dotnetRoot: process.env.DOTNET_ROOT ?? null })}\n`);
+  if (log) appendFileSync(log, `${JSON.stringify({ method: req.method, stateHome: process.env.XDG_STATE_HOME ?? null, dotnetRoot: process.env.DOTNET_ROOT ?? null, pid: process.pid })}\n`);
   if (req.method === process.env.FAKE_ENGINE_EXIT) process.exit(3);
   if (req.method === process.env.FAKE_ENGINE_HANG) return;
   process.stdout.write(`${JSON.stringify({ id: req.id, ...answer(req.method, req.params ?? {}) })}\n`);
