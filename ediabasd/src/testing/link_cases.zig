@@ -361,6 +361,11 @@ fn runObd(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u
     }
     const last_reason = obd.reasonName(r.obd.lastReason());
     _ = r.obd.disconnect();
+    return finish(arena, r, &closed, results, last_reason);
+}
+
+/// A run's Outcome, read from `r`'s replay after the disconnect; then `r` is closed.
+fn finish(arena: std.mem.Allocator, r: anytype, closed: *bool, results: []const Result, last_reason: []const u8) !Outcome {
     const mismatch = if (r.replay.mismatch()) |m| try arena.dupe(u8, m) else null;
     const outcome: Outcome = .{
         .results = results,
@@ -369,7 +374,7 @@ fn runObd(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u
         .remaining = r.replay.remaining(),
         .opens = r.replay.opens(),
     };
-    closed = true;
+    closed.* = true;
     r.deinit();
     return outcome;
 }
@@ -413,17 +418,7 @@ fn runLive(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const 
     }
     const last_reason = obd.reasonName(r.live.lastReason());
     if (!try i.disconnect(m)) return error.DisconnectFailed;
-    const mismatch = if (r.replay.mismatch()) |mm| try arena.dupe(u8, mm) else null;
-    const outcome: Outcome = .{
-        .results = results,
-        .last_reason = last_reason,
-        .mismatch = mismatch,
-        .remaining = r.replay.remaining(),
-        .opens = r.replay.opens(),
-    };
-    closed = true;
-    r.deinit();
-    return outcome;
+    return finish(arena, r, &closed, results, last_reason);
 }
 
 /// Bytes as Convert.ToHexString writes them: upper-case hex digits, no separators.

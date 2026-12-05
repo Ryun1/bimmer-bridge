@@ -65,8 +65,9 @@ pub const Live = struct {
     /// connect while latched fails with the session that latched still open (KlineTransport.cs:242).
     is_connected: bool = false,
     /// CommAnswerLenProtected (Base:680): the first two of the last array of two or more; set to
-    /// 0 0 by a connect (Base:162) and by every setter (Obd:415). Nothing on this cable reads it
-    /// (only EDIC's TransmitData does).
+    /// 0 0 by a connect (Base:162) and by every setter (Obd:415). Nothing this engine ports reads it
+    /// (upstream's EDIC TransmitData and TransDs2 do; DS1 and DS2 set it to -1 0 at Obd:691,
+    /// which is not mirrored, as there is no DS transport).
     comm_answer_len: [2]i16 = .{ 0, 0 },
     /// ParSupportFrequent as upstream holds it for a block whose concept this engine has no
     /// transport for (DS1, DS2, 0x010C: params.parse's `upstream_only`, each of which sets it,
@@ -629,7 +630,8 @@ test "reset and boot clear the parameters: a transmit after either is IFH-0006" 
     // is declared to the open session (KlineTransport.cs:160) and the reset clears the Par*
     // state and CommAnswerLen. Not connected, reset sets IFH-0056 first; boot does not look.
     var b: Bench = undefined;
-    try b.initJson("[" ++ fast_setter ++ ", {\"op\": \"concept\", \"params\": []}, " ++ fast_setter ++ ", {\"op\": \"concept\", \"params\": []}]", true);
+    const cleared = ", {\"op\": \"concept\", \"params\": []}";
+    try b.initJson("[" ++ fast_setter ++ cleared ++ ", " ++ fast_setter ++ cleared ++ ", " ++ fast_setter ++ cleared ++ "]", true);
     defer b.deinit();
     const i = b.i();
     try testing.expect(try i.connect(&b.m));
@@ -643,6 +645,18 @@ test "reset and boot clear the parameters: a transmit after either is IFH-0006" 
     try testing.expectEqual([2]i16{ 0, 0 }, b.live.comm_answer_len);
     try testing.expectEqual(params.cleared, b.live.link.par());
     try expectRaised(&b.m, errors.ifh_0006, i.transmitData(&b.m, &ident));
+    // Not connected with the session still open (as after a latched connect): under a trap the
+    // reset goes on past IFH-0056 and still clears (Obd:1658 runs after a trapped SetError).
+    try i.setCommParameter(&b.m, &fast_block);
+    b.live.is_connected = false;
+    b.trapAll(true);
+    try testing.expect(try i.reset(&b.m));
+    try testing.expectEqual(errors.trapBit(errors.ifh_0056), b.m.trap_bit);
+    try testing.expectEqual(params.cleared, b.live.link.par());
+    try testing.expectEqual(null, b.live.link.commParameter());
+    b.trapAll(false);
+    b.m.error_last = errors.err_none;
+    b.live.is_connected = true;
     try b.expectAllUsed();
     // Not connected: reset is IFH-0056 (raised, so nothing more is done); under a trap it goes
     // on and answers true. Boot answers true. Neither reaches the closed session.
@@ -685,6 +699,13 @@ test "a refused concept latches: the job gets IFH-0041 and the calls are the ref
     try expectRaised(&b.m, errors.ifh_0006, i.transmitData(&b.m, &ident));
     try expectRaised(&b.m, errors.ifh_0006, i.transmitFrequent(&b.m, &ident));
     try expectRaised(&b.m, errors.ifh_0006, i.receiveFrequent(&b.m));
+    try b.expectAllUsed();
+    // A later BMW-FAST block (its declaration refused inside libkline, session.zig:484, and its
+    // line calls by the binding's latch check: no cable call) has no frequent support:
+    // ParSupportFrequent is false again (the reset, Obd:443), so xrequf answers the empty array.
+    try expectRaised(&b.m, errors.ifh_0041, i.setCommParameter(&b.m, &fast_block));
+    try testing.expectEqualSlices(u8, &.{}, (try i.receiveFrequent(&b.m)).?);
+    try expectRaised(&b.m, errors.ifh_0006, i.transmitFrequent(&b.m, &ident));
     try b.expectAllUsed();
     // P4-F3 and P4-R10 c: the latch outlives the session; a connect opens nothing.
     const info = b.live.refusal().?;
@@ -939,4 +960,22 @@ test "firstSent: the first telegram handed to the binding's send, a refused one 
     b.live.clearReason();
     try testing.expectEqual(null, b.live.firstSent());
     try testing.expectEqual(kline.session.Reason.gate_refused, b.live.lastReason());
+}
+
+test "close hands an opened session back once, and nothing when none was opened" {
+    // KlineInterface.Dispose (P4-R11 c): the session goes back to the opener exactly once.
+    var b: Bench = undefined;
+    try b.initJson("[]", true);
+    defer b.deinit();
+    b.live.close();
+    try testing.expectEqual(0, b.counting.closes);
+    const i = b.i();
+    try testing.expect(try i.connect(&b.m));
+    try testing.expectEqual(1, b.counting.opens);
+    b.live.close();
+    try testing.expectEqual(1, b.counting.closes);
+    try testing.expect(!i.connected());
+    b.live.close();
+    try testing.expect(try i.disconnect(&b.m));
+    try testing.expectEqual(1, b.counting.closes);
 }
