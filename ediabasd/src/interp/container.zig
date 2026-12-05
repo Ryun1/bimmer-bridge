@@ -181,7 +181,35 @@ pub fn open(arena: Allocator, loader: Loader, name: []const u8, diag: *Diagnosti
         },
         else => |other| return loadFailed(arena, diag, other, prg),
     };
+    return openData(arena, loader, file_name, data, diag);
+}
 
+/// OpenSgbdFs (:3926) as the engine runs it: exactly `file_name`, SgbdFileName with its
+/// extension (`x.prg`, or `x.grp` while a group's IDENTIFIKATION runs), lower-cased; no other
+/// extension is tried, as Path.Combine(EcuPath, SgbdFileName) tries none. So a group whose
+/// IDENTIFIKATION names the group itself (SgbdFileName `x.prg`, with only `x.grp` in the folder)
+/// opens nothing, as upstream's. The name goes through the loader's lookup like any other: a
+/// name that is not a plain file name of the folder is FileNotFound.
+pub fn openFile(arena: Allocator, loader: Loader, file_name: []const u8, diag: *Diagnostic) Error!Program {
+    const name = try lowerAlloc(arena, file_name);
+    const data = loader.load(arena, name) catch |e| return loadFailed(arena, diag, e, name);
+    return openData(arena, loader, name, data, diag);
+}
+
+/// GetJobList's names (:4897) of `unit`, in its job table's order, every entry: what ReadAllJobs'
+/// JobInfoArray holds of the file (:4887), repeated names included (Program.jobs leaves them
+/// out; `_JOBS` lists them). Read from the bytes the open read the same table from.
+pub fn jobNames(arena: Allocator, unit: *const Unit) Error![]const []const u8 {
+    var diag: Diagnostic = .{};
+    const r: Reader = .{ .data = unit.data, .arena = arena, .diag = &diag, .file = unit.name };
+    const list = try readJobList(r);
+    const out = try arena.alloc([]const u8, list.jobs.len);
+    for (out, list.jobs) |*n, j| n.* = j.name;
+    return out;
+}
+
+/// The rest of open and openFile: `data` is `file_name`'s.
+fn openData(arena: Allocator, loader: Loader, file_name: []const u8, data: []const u8, diag: *Diagnostic) Error!Program {
     // OpenSgbdFs's order (:3942): uses, version, then the jobs; GetFileType ran before it.
     const r: Reader = .{ .data = data, .arena = arena, .diag = diag, .file = file_name };
     if (data.len > sgbd.max_file_bytes) return r.fail("the file is larger than {d} bytes", .{sgbd.max_file_bytes});

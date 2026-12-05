@@ -182,6 +182,33 @@ pub const Store = struct {
         self.open.clearRetainingCapacity();
     }
 
+    /// The bytes this job may still store before max_bytes (D18).
+    pub fn room(self: *const Store) usize {
+        return max_bytes - self.bytes;
+    }
+
+    /// A set built whole, as the virtual jobs build theirs (`resultSets.Add(new
+    /// Dictionary(resultDict))`, Net:5944): not through the open set, so names that differ only
+    /// by case are two entries, as an ordinal dictionary keeps them. `entries` already live in
+    /// the store's arena and took `cost` bytes, counted as `put` counts them. TooManySets and
+    /// TooLarge: the caps (D17, D18), the store left as it was.
+    pub fn appendSet(self: *Store, entries: []const Entry, cost: usize) error{ OutOfMemory, TooManySets, TooLarge }!void {
+        if (self.sets.items.len >= max_sets) return error.TooManySets;
+        if (cost > max_bytes - self.bytes) return error.TooLarge;
+        try self.sets.append(self.arena, .{ .entries = entries });
+        self.bytes += cost;
+    }
+
+    /// What one entry costs against max_bytes: its name twice (the name and the key `put`
+    /// keeps), its value's bytes and the entry itself.
+    pub fn entryCost(e: Entry) usize {
+        const payload: usize = switch (e.value) {
+            .integer, .real => 0,
+            .text, .binary => |b| b.len,
+        };
+        return 2 * e.name.len + payload + @sizeOf(Entry);
+    }
+
     /// The finally of ExecuteJobPrivate (:5873): set 0 (CreateSystemResultDict, :4616) put
     /// before the closed sets. Set 0 is VARIANTE, GRUPPE and FAMILIE (EdiabasVersion 0x773 is
     /// at least 7.6.0, :4634), OBJECT, JOBNAME, SAETZE (the closed sets, type W), then with
@@ -216,13 +243,9 @@ pub const Store = struct {
     }
 
     fn putInto(self: *Store, map: *Map, e: Entry) error{ OutOfMemory, TooLarge }!void {
-        const payload: usize = switch (e.value) {
-            .integer, .real => 0,
-            .text, .binary => |b| b.len,
-        };
         // The name, its upper-cased key, the value's bytes, the entry.
-        const cost = 2 * e.name.len + payload + @sizeOf(Entry);
-        if (cost > max_bytes - self.bytes) return error.TooLarge;
+        const c = entryCost(e);
+        if (c > max_bytes - self.bytes) return error.TooLarge;
         const key = try upperAlloc(self.arena, e.name);
         const copy: Entry = .{ .name = try self.arena.dupe(u8, e.name), .type = e.type, .value = switch (e.value) {
             .integer, .real => e.value,
@@ -233,7 +256,7 @@ pub const Store = struct {
         // entry, name included, is the new one.
         const gop = try map.getOrPut(self.arena, key);
         gop.value_ptr.* = copy;
-        self.bytes += cost;
+        self.bytes += c;
     }
 };
 

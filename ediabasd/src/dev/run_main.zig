@@ -36,14 +36,17 @@ const usage_text =
     \\  whose layout is refused or that BESTDIS throws on (the reason goes to stderr as
     \\  "<file name>: <reason>", never into FILE). Lines are sorted by the file name as on disk, by byte.
     \\  FILE must not be inside DIR.
-    \\follow: runs each job of a steps file (dev/coverage/TraceSteps.cs, as dev/golden/trace-offline.txt.gz)
-    \\  on the Zig interpreter's job host over the SGBDs of --ecu DIR (its EcuPath, and the folder fopen
-    \\  reads), every trace line held to the file's with the folder as <ECU>, and fix_files'
-    \\  FILE_OUTSIDE to what this engine does (decision C, README D22). Prints a line per run
-    \\  ("NAME: N steps", or "NAME: the trace ends inside a job, after N steps"), then the totals; at
-    \\  a mismatch, both lines, and exit 1.
-    \\  --jobs FILE: the job list the steps file was traced from (dev/coverage/*.json), for the
-    \\  results requests a steps file does not carry; without it no job has one.
+    \\follow: runs the jobs of a steps file (dev/coverage/TraceSteps.cs, as dev/golden/trace-offline.txt.gz)
+    \\  on the Zig interpreter over the SGBDs of --ecu DIR (its EcuPath, and the folder fopen reads),
+    \\  every trace line held to the file's with the folder as <ECU>, and fix_files' FILE_OUTSIDE to
+    \\  what this engine does (decision C, README D22). Prints a line per run ("NAME: N steps", or
+    \\  "NAME: the trace ends inside a job, after N steps"), then the totals; at a mismatch, both
+    \\  lines, and exit 1.
+    \\  --jobs FILE: the job list the steps file was traced from (dev/coverage/*.json). The engine
+    \\  runs each run's jobs from it, with its config and results requests, and decides itself
+    \\  which jobs run (INITIALISIERUNG, ENDE, IDENTIFIKATION, the virtual jobs); the file's job
+    \\  and end lines are compared too, and their counts printed before the totals. Without it,
+    \\  each job the steps file names runs on the job host, with no results request.
     \\  --interface: the interface each run gets, fresh, as the trace's (default offline).
     \\  --trace DIR: each run's lines as the Zig engine wrote them, to DIR/<run>.trc, for
     \\  `node dev/trace-diff.ts` against the .NET engine's (dev/coverage run --trace).
@@ -333,26 +336,27 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
         try err.flush();
         return exit_error;
     };
-    var requests: []const trace_follow.RunRequests = &.{};
+    var list: ?[]const ediabasd.testing.coverage_model.CoverageRun = null;
     if (args.jobs) |p| {
         const json = cwd.readFileAlloc(io, p, arena, .limited(max_file_bytes)) catch |e| {
             try err.print("ediabasd-run: cannot read {s}: {s}\n", .{ p, @errorName(e) });
             try err.flush();
             return exit_error;
         };
-        const list = ediabasd.testing.coverage_model.readJobList(arena, json) catch |e| {
+        list = ediabasd.testing.coverage_model.readJobList(arena, json) catch |e| {
             try err.print("ediabasd-run: {s}: not a job list: {s}\n", .{ p, @errorName(e) });
             try err.flush();
             return exit_error;
         };
-        requests = trace_follow.requestsOf(arena, list) catch |e| {
-            try err.print("ediabasd-run: {s}: {s}\n", .{ p, @errorName(e) });
-            try err.flush();
-            return exit_error;
-        };
     }
-    const setup: trace_follow.Setup = .{ .ecu_path = real, .interface = args.interface, .files_dir = ecu, .io = io, .requests = requests };
-    const f = trace_follow.followTextTo(arena, .dir(&loader), text, setup, sink) catch |e| {
+    const setup: trace_follow.Setup = .{ .ecu_path = real, .interface = args.interface, .files_dir = ecu, .io = io };
+    // With a job list the engine decides which jobs run (followJobs); without one, each job the
+    // steps file names runs on the job host (followText).
+    const followed = if (list) |l|
+        trace_follow.followJobsTextTo(arena, .dir(&loader), text, l, setup, sink)
+    else
+        trace_follow.followTextTo(arena, .dir(&loader), text, setup, sink);
+    const f = followed catch |e| {
         const what = switch (e) {
             error.InvalidSteps => "not a steps file",
             error.InvalidRequests => "the job list's results requests do not fit the steps file (--jobs)",
@@ -376,6 +380,10 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
         try out.print("{s}: mismatch in job {s}, at line {d} of the steps file\n  expected: {s}\n  got:      {s}\n", .{ mm.run, mm.job, mm.line, mm.expected, mm.got });
         try out.flush();
         return exit_error;
+    }
+    if (list != null) {
+        const j = f.job_lines;
+        try out.print("{d} job lines ({d} own, {d} init, {d} exit, {d} ident), {d} end lines\n", .{ j[0] + j[1] + j[2] + j[3], j[0], j[1], j[2], j[3], f.end_lines });
     }
     try out.print("{d} of {d} runs followed to their end, {d} steps compared\n", .{ f.runs_complete, f.runs, f.steps });
     try out.flush();
@@ -593,7 +601,10 @@ test "ediabasd-run follow on corpus a's steps and upstream's folder: a line per 
 }
 
 test "ediabasd-run follow on every committed golden trace, with its job list, interface and folder: exit 0, each pin" {
-    // What dev/README.md's recipes run. The fixtures' folder is `zig build fixtures`' output
+    // What dev/README.md's recipes run. With --jobs the engine decides which jobs run
+    // (followJobs), and the job and end lines it wrote are counted: corpus a's 424 job lines
+    // are the plan's (128 init, 176 own, 119 exit, 1 ident); its 423 end lines are one fewer,
+    // results11's last job (the trace closes inside it). The fixtures' folder is `zig build fixtures`' output
     // (here the build's own copy of it), the others upstream's test SGBDs. Every run is followed
     // to its end but results11 (TEST_CFG_FLAGS closed its .NET trace); the fixtures' FILE_OUTSIDE
     // is held to this engine's lines (decision C), so their steps are 3 short of the file's.
@@ -606,19 +617,22 @@ test "ediabasd-run follow on every committed golden trace, with its job list, in
     // A build output's path is relative to the build's folder, the test's own; the runner runs
     // in a temp folder.
     const fixtures_ecu = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.fixtures_ecu, c.arena.allocator());
-    const Case = struct { steps: []const u8, ecu: []const u8, jobs: []const u8, interface: []const u8, totals: []const u8 };
+    const Case = struct { steps: []const u8, ecu: []const u8, jobs: []const u8, interface: []const u8, totals: []const u8, job_lines: []const u8 };
+    const tail_lines = "\n37 job lines (24 own, 8 init, 4 exit, 1 ident), 37 end lines\n";
+    const fixture_lines = "\n54 job lines (50 own, 4 init, 0 exit, 0 ident), 54 end lines\n";
     for ([_]Case{
-        .{ .steps = o.trace_offline_gz, .ecu = upstream_path, .jobs = o.coverage_jobs, .interface = "offline", .totals = "\n125 of 125 runs followed to their end, 58920 steps compared\n" },
-        .{ .steps = o.trace_tail_offline_gz, .ecu = upstream_path, .jobs = o.tail_jobs, .interface = "offline", .totals = "\n2 of 2 runs followed to their end, 10991 steps compared\n" },
-        .{ .steps = o.trace_tail_capture_gz, .ecu = upstream_path, .jobs = o.tail_jobs, .interface = "capture", .totals = "\n2 of 2 runs followed to their end, 20390 steps compared\n" },
-        .{ .steps = o.trace_fixtures_gz, .ecu = fixtures_ecu, .jobs = o.fixture_jobs, .interface = "offline", .totals = "\n4 of 4 runs followed to their end, 1827 steps compared\n" },
-        .{ .steps = o.trace_fixtures_capture_gz, .ecu = fixtures_ecu, .jobs = o.fixture_jobs, .interface = "capture", .totals = "\n4 of 4 runs followed to their end, 1840 steps compared\n" },
+        .{ .steps = o.trace_offline_gz, .ecu = upstream_path, .jobs = o.coverage_jobs, .interface = "offline", .totals = "\n125 of 125 runs followed to their end, 58920 steps compared\n", .job_lines = "\n424 job lines (176 own, 128 init, 119 exit, 1 ident), 423 end lines\n" },
+        .{ .steps = o.trace_tail_offline_gz, .ecu = upstream_path, .jobs = o.tail_jobs, .interface = "offline", .totals = "\n2 of 2 runs followed to their end, 10991 steps compared\n", .job_lines = tail_lines },
+        .{ .steps = o.trace_tail_capture_gz, .ecu = upstream_path, .jobs = o.tail_jobs, .interface = "capture", .totals = "\n2 of 2 runs followed to their end, 20390 steps compared\n", .job_lines = tail_lines },
+        .{ .steps = o.trace_fixtures_gz, .ecu = fixtures_ecu, .jobs = o.fixture_jobs, .interface = "offline", .totals = "\n4 of 4 runs followed to their end, 1827 steps compared\n", .job_lines = fixture_lines },
+        .{ .steps = o.trace_fixtures_capture_gz, .ecu = fixtures_ecu, .jobs = o.fixture_jobs, .interface = "capture", .totals = "\n4 of 4 runs followed to their end, 1840 steps compared\n", .job_lines = fixture_lines },
     }) |k| {
         const r = try c.run(&.{ "follow", k.steps, "--ecu", k.ecu, "--jobs", k.jobs, "--interface", k.interface });
         if (r.code != 0) std.debug.print("{s}:\n{s}{s}\n", .{ k.steps, r.stdout, r.stderr });
         try testing.expectEqualStrings("", r.stderr);
         try testing.expectEqual(@as(u8, 0), r.code);
         try testing.expect(std.mem.endsWith(u8, r.stdout, k.totals));
+        try testing.expect(std.mem.indexOf(u8, r.stdout, k.job_lines) != null);
     }
 }
 

@@ -32,7 +32,7 @@
 //! sets resultSets() still gives into memory of its own, so they stay what upstream's
 //! ResultSets would give: the last job's, whatever ran since. A failure message the engine
 //! returns is its own copy (ruling R-failmsg). Both are valid until the next call that runs a
-//! job (executeJob, close, resolveSgbd of a group file once task 11 resolves them).
+//! job (call, executeJob, close, resolveSgbd of a group file, which runs IDENTIFIKATION).
 //!
 //! The Ecu folder (README D24): the engine serves the folder it is made with
 //! (Options.ecu_path: the loader's and the user files' folder). Upstream reads EcuPath at each
@@ -54,6 +54,8 @@ const iface = @import("iface.zig");
 const run = @import("run.zig");
 const host = @import("host.zig");
 const ops_tables = @import("ops_tables.zig");
+const vjobs = @import("vjobs.zig");
+const ops_results = @import("ops_results.zig");
 const win1252 = @import("../win1252.zig");
 const Allocator = std.mem.Allocator;
 const Machine = machine.Machine;
@@ -94,6 +96,19 @@ pub const JobSink = struct {
     endFn: *const fn (ctx: *anyopaque, outcome: run.Outcome) anyerror!void,
 };
 
+/// One job for Engine.call, as a job list's job string gives it (dev/coverage's JobString).
+pub const Call = struct {
+    /// The SGBD or group, as ResolveSgbdFile is given it.
+    sgbd: []const u8,
+    job: []const u8,
+    /// ArgString (text) or ArgBinary; null: none.
+    args: ?Args = null,
+    /// ArgStringStd or ArgBinaryStd; null: none.
+    std_args: ?Args = null,
+    /// ResultsRequests, "" for none.
+    results: []const u8 = "",
+};
+
 pub const Options = struct {
     /// The user files' bytes (files.zig frees each when it is closed, so it needs an allocator
     /// that frees).
@@ -115,7 +130,7 @@ pub const Options = struct {
     clock: ?clock.Clock = null,
     /// SharedDataDict, one per process (the caller's).
     shared: *machine.SharedMemory,
-    /// NoInitForVJobs (Net:5889): the virtual jobs (plan 3, task 11) run without
+    /// NoInitForVJobs (Net:5889): the virtual jobs (`vjobs.zig`) run without
     /// INITIALISIERUNG.
     no_init_for_vjobs: bool = false,
     sink: ?JobSink = null,
@@ -149,12 +164,26 @@ pub const nesting_message = "engine: jobs nested more than 8 deep (an engine fau
 pub const exit_wrapper_message = "ExecuteExitJob";
 /// .NET's NullReferenceException.
 pub const null_reference_message = "Object reference not set to an instance of an object.";
-/// Until plan 3, task 11 resolves group files.
-pub const group_message = "ResolveSgbdFile: group files are not resolved yet (plan 3, task 11)";
+/// ResolveSgbdFile's exception when a group's IDENTIFIKATION gives no VARIANTE text (Net:5361;
+/// the ArgumentOutOfRangeException's parameter name left out, as elsewhere in this port).
+pub const no_variant_message = "ResolveSgbdFile: No variant found";
+/// ExecuteIdentJob's wrapper of an exception that is not an EDIABAS error (Net:5559).
+pub const ident_wrapper_message = "executeIdentJob";
+/// ExecuteVJob's wrapper of the delegate's exception (Net:5904).
+pub const vjob_wrapper_message = "executeVJob";
+/// The ResultsRequests setter's Dictionary.Add of a word given twice (an ArgumentException).
+pub const duplicate_request_message = "An item with the same key has already been added.";
+const job_ident = "IDENTIFIKATION";
 
-/// An open SGBD (OpenSgbdFs): its program, its tables, the host its jobs run on. Lives in the
-/// engine's SGBD arena until the next open reuses it.
-const Open = struct { program: container.Program, cache: ops_tables.Cache, host: host.JobHost };
+/// An open SGBD (OpenSgbdFs): its program, its tables, the host its jobs run on, and whether
+/// a virtual job has read its info section since the open (_descriptionInfos, which OpenSgbdFs
+/// empties and ReadDescriptions fills). Lives in the engine's SGBD arena until the next open
+/// reuses it.
+const Open = struct { program: container.Program, cache: ops_tables.Cache, host: host.JobHost, descriptions_read: bool = false };
+
+/// One entry of _groupMappingDict (VariantInfo, Net:2288): the variant IDENTIFIKATION gave, and
+/// as its family the name ResolveSgbdFile was given (the quirk, Net:5368), both as resolved.
+const Variant = struct { variant: []const u8, family: []const u8 };
 
 const Error = error{ OutOfMemory, WriteFailed };
 
@@ -181,6 +210,11 @@ pub const Engine = struct {
     family_name: std.ArrayList(u8) = .empty,
     /// _sgbdFileResolveLast: the last name resolved, lower case, without its extension.
     resolve_last: std.ArrayList(u8) = .empty,
+    /// _groupMappingDict: a group file's name (lower case, no extension) to its variant. One
+    /// entry per group file of the folder resolved since the last ClearGroupMapping, in
+    /// group_arena, which ClearGroupMapping resets.
+    groups: std.StringHashMapUnmanaged(Variant) = .empty,
+    group_arena: *std.heap.ArenaAllocator,
     /// The loader's listing was taken afresh by the resolve just made: the open that follows
     /// uses it (one listing per open, ruling F16).
     listing_fresh: bool = false,
@@ -239,6 +273,7 @@ pub const Engine = struct {
             .sgbd_arena = try childArena(arena),
             .kept_arena = try childArena(arena),
             .scratch = try childArena(arena),
+            .group_arena = try childArena(arena),
         };
     }
 
@@ -301,9 +336,11 @@ pub const Engine = struct {
     /// lower-cased) becomes SgbdFileName, `name.prg`, when the folder's `name.prg` (else
     /// `name.grp`) has file type 1; the SGBD closes at the next job when the name changed. The
     /// name resolved last is taken again at once (Net:5328) until an error is set. A group file
-    /// (type 0) fails until task 11. A failure empties SgbdFileName, GroupName, FamilyName and
-    /// the last name (without asking for a close, as upstream writes the field), and is the
-    /// result; null is success.
+    /// (type 0) names its variant: the one the group map holds for it, else the one its
+    /// IDENTIFIKATION gives (resolveGroup), which runs here, a job like any other (ENDE of the
+    /// SGBD open before it, the group's INITIALISIERUNG, each through the sink). A failure
+    /// empties SgbdFileName, GroupName, FamilyName and the last name (without asking for a
+    /// close, as upstream writes the field), and is the result; null is success.
     pub fn resolveSgbd(self: *Engine, name: []const u8) Error!?Failure {
         if (self.config.clear_groups) {
             self.config.clear_groups = false;
@@ -330,7 +367,10 @@ pub const Engine = struct {
                 .failure => |f| if (f == .cancelled) return .cancelled else break :failure f,
                 .file_type => |t| t,
             };
-            if (file_type == 0) break :failure .{ .failed = group_message };
+            if (file_type == 0) {
+                if (try self.resolveGroup(sa, base, name)) |f| break :failure f;
+                return null;
+            }
             self.group_name.clearRetainingCapacity();
             self.family_name.clearRetainingCapacity();
             try self.setSgbdFileName(base, ".prg");
@@ -342,6 +382,27 @@ pub const Engine = struct {
         self.sgbd_file_name.clearRetainingCapacity();
         self.resolve_last.clearRetainingCapacity();
         return try self.keep(failure);
+    }
+
+    /// One job as a client of the API runs it: what dev/coverage/Program.cs does for each job
+    /// of a job list (RunOne: both argument sets cleared, ResultsRequests, ArgString or
+    /// ArgBinary, ArgStringStd or ArgBinaryStd, ResolveSgbdFile, ExecuteJob), written once for
+    /// every runner of a job list (ruling F9: trace_follow.followJobs and the dev runner's
+    /// `run`). The first exception ends it, as Program.cs's catch takes it: a word the request
+    /// names twice (`failed`, duplicate_request_message, the setter's ArgumentException), the
+    /// resolve's failure, or the job's. What the result holds is valid until the next call
+    /// that runs a job.
+    pub fn call(self: *Engine, c: Call) Error!JobResult {
+        self.args.clearRetainingCapacity();
+        self.std_args.clearRetainingCapacity();
+        self.setResultsRequest(c.results) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.DuplicateName => return .{ .failure = try self.keep(.{ .failed = duplicate_request_message }) },
+        };
+        if (c.args) |a| try self.setArgs(a);
+        if (c.std_args) |a| try self.setStdArgs(a);
+        if (try self.resolveSgbd(c.sgbd)) |f| return .{ .failure = f };
+        return self.executeJob(c.job);
     }
 
     /// ExecuteJob (Net:5716): the job `name` of SgbdFileName (opened if it is not open; the
@@ -384,7 +445,8 @@ pub const Engine = struct {
     // ---- ExecuteJobPrivate and what it calls ----------------------------------------------
 
     /// ExecuteJobPrivate(jobName, recursive) (Net:5604): the pending close, the open, the BIP
-    /// version (BIP-0009), the job (SYS-0008; the virtual jobs are task 11's), then the job
+    /// version (BIP-0009), the job (a virtual job when the SGBD has none of the name, else
+    /// SYS-0008), then the job
     /// itself. A SetError trapped by the mask the last job left goes on as upstream's does:
     /// the call ends with no job run and nothing failed.
     fn executeNamed(self: *Engine, name: []const u8, kind: machine.JobKind, recursive: bool) Error!?Failure {
@@ -403,7 +465,11 @@ pub const Engine = struct {
         };
         if (o.program.units.len == 0) return try self.keep(.{ .failed = open_failed_message });
         if (o.program.units[0].bip_version > ediabas_bip_version) return self.setError(errors.bip_0009);
-        const job = o.program.job(name) orelse return self.setError(errors.sys_0008);
+        const job = o.program.job(name) orelse {
+            // VJobList (Net:5658): the three ported; the other four are SYS-0008 (README D29).
+            if (vjobs.find(name)) |which| return self.executeVJob(o, which);
+            return self.setError(errors.sys_0008);
+        };
         return self.executeJobInfo(o, job, kind, recursive);
     }
 
@@ -507,6 +573,116 @@ pub const Engine = struct {
         return self.setError(errors.sys_0010);
     }
 
+    /// ResolveSgbdFile's group route (Net:5339): the variant the group map holds for `base`,
+    /// else the one IDENTIFIKATION gives, run with SgbdFileName `base.grp` (so the SGBD open
+    /// before closes first, ENDE and all, and the group opens with its INITIALISIERUNG). A new
+    /// variant goes into the map with `name`, as given, as its family: the quirk of Net:5368,
+    /// so the group resolved again (after another SGBD; the same name again is the short cut)
+    /// has as FamilyName the name it was asked for by, not IDENTIFIKATION's FAMILIE. Then
+    /// GroupName is `base`, FamilyName the family, SgbdFileName `<variant>.prg` (the group
+    /// closes before the next job).
+    ///
+    /// The variant comes from an SGBD's result, so it is input. It is never joined to a path:
+    /// SgbdFileName is opened by the loader's lookup (container.openFile), with the folder's
+    /// name rules (a plain file name; one with a separator, `..`, or a second dot opens
+    /// nothing), its letter-case rule (D16) and the size cap. A variant naming a group (itself,
+    /// or another that names it back) gives `<group>.prg`, which opens nothing: no resolve is
+    /// entered again, so nothing recurses, as upstream's (it appends ".prg" and opens that).
+    fn resolveGroup(self: *Engine, sa: Allocator, base: []const u8, name: []const u8) Error!?Failure {
+        var variant: []const u8 = "";
+        var family: []const u8 = "";
+        if (self.groups.get(base)) |v| {
+            variant = v.variant;
+            family = v.family;
+        }
+        if (variant.len == 0) {
+            try self.setSgbdFileName(base, ".grp");
+            const found = switch (try self.executeIdentJob(sa)) {
+                .failure => |f| return f,
+                .found => |x| x,
+            };
+            variant = try container.lowerAlloc(sa, found.variant);
+            if (found.family.len > 0) family = try container.lowerAlloc(sa, found.family);
+            if (variant.len == 0) return try self.keep(.{ .failed = no_variant_message });
+            const ga = self.group_arena.allocator();
+            try self.groups.put(ga, try ga.dupe(u8, base), .{ .variant = try ga.dupe(u8, variant), .family = try ga.dupe(u8, name) });
+        }
+        try replace(self.arena, &self.group_name, base);
+        try replace(self.arena, &self.family_name, family);
+        try self.setSgbdFileName(variant, ".prg");
+        try replace(self.arena, &self.resolve_last, base);
+        return null;
+    }
+
+    const Ident = union(enum) { found: struct { variant: []const u8, family: []const u8 }, failure: Failure };
+
+    /// ExecuteIdentJob (Net:5542): IDENTIFIKATION as ExecuteJobPrivate(JobNameIdent) (not
+    /// recursive: INITIALISIERUNG first while _requestInit is set), with the standard
+    /// arguments; its failure as ExecuteIdentJob's catch passes it on (an EDIABAS error as it
+    /// is, any other exception as "executeIdentJob"; a cancel and the step bound as they are,
+    /// README D27). Then set 1's FAMILIE and VARIANTE when each is a text (`OpData is
+    /// string`), "" otherwise: read from the last result sets, whatever ran (a trapped SetError
+    /// runs nothing and leaves the last job's; none at all is .NET's NullReferenceException,
+    /// thrown outside the catch, so not wrapped). Both are decoded from Windows-1252 and copied
+    /// into `sa` before anything else runs (ruling R-resultlife).
+    fn executeIdentJob(self: *Engine, sa: Allocator) Error!Ident {
+        if (try self.executeNamed(job_ident, .ident, false)) |f| return .{ .failure = switch (f) {
+            .failed => try self.keep(.{ .failed = ident_wrapper_message }),
+            .raised, .cancelled, .step_limit => f,
+        } };
+        const sets = self.result_sets orelse return .{ .failure = try self.keep(.{ .failed = null_reference_message }) };
+        var variant: []const u8 = "";
+        var family: []const u8 = "";
+        if (sets.len > 1) {
+            if (sets[1].get("FAMILIE")) |e| switch (e.value) {
+                .text => |t| family = try win1252.decodeAlloc(sa, t),
+                .integer, .real, .binary => {},
+            };
+            if (sets[1].get("VARIANTE")) |e| switch (e.value) {
+                .text => |t| variant = try win1252.decodeAlloc(sa, t),
+                .integer, .real, .binary => {},
+            };
+        }
+        return .{ .found = .{ .variant = variant, .family = family } };
+    }
+
+    /// ExecuteVJob (Net:5887): INITIALISIERUNG first while _requestInit is set, unless
+    /// NoInitForVJobs; then the virtual job (vjobs.zig) with the own arguments, its sets after
+    /// a new set 0 (JOBNAME its listed name, OBJECT SgbdFileName's), whatever it did; BipEcuFile
+    /// set around it. Nothing goes to the sink: it runs no instruction. Its exception is
+    /// "executeVJob" (a cap's is the cap's message). After a SYS-0010 that INITIALISIERUNG left
+    /// trapped, the SGBD's stream is closed: a virtual job that would read the info section
+    /// from it then fails as upstream's read of the closed stream does, unless it was read
+    /// since the open (upstream keeps _descriptionInfos); `_JOBS` reads the job list kept in
+    /// memory and runs.
+    fn executeVJob(self: *Engine, o: *Open, which: usize) Error!?Failure {
+        if (o.host.request_init and !self.options.no_init_for_vjobs) {
+            if (try self.executeInitJob(o)) |f| return f;
+        }
+        const closed = self.open != o;
+        self.result_sets = null;
+        self.sets_kept = false;
+        const h = &o.host;
+        h.sgbd_file_name = self.sgbd_file_name.items;
+        if (try h.beginVirtualJob()) |message| return try self.keep(.{ .failed = message });
+        const a = h.store.arena;
+        const args = try vjobs.splitArgs(a, self.args.items);
+        const reads = vjobs.readsDescriptions(which, args);
+        var failure: ?Failure = null;
+        if (closed and reads and !o.descriptions_read) {
+            failure = .{ .failed = vjob_wrapper_message };
+        } else if (vjobs.run(a, which, &o.program, args, &h.store)) {
+            if (reads) o.descriptions_read = true;
+        } else |e| failure = switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Failed => .{ .failed = vjob_wrapper_message },
+            error.TooManySets => .{ .failed = ops_results.sets_cap_message },
+            error.TooLarge => .{ .failed = ops_results.bytes_cap_message },
+        };
+        self.result_sets = try h.finishVirtualJob(&self.m, vjobs.names[which], self.group_name.items, self.family_name.items);
+        return if (failure) |f| try self.keep(f) else null;
+    }
+
     /// CloseSgbdFs (Net:3960): ENDE of the open SGBD when its INITIALISIERUNG was done (not
     /// _requestInit), then the SGBD dropped, whatever ENDE did. ENDE's failure is the result
     /// (an error it raises is SYS-0018: Machine.raise in an exit job).
@@ -558,12 +734,13 @@ pub const Engine = struct {
         const a = self.sgbd_arena.allocator();
         const o = try a.create(Open);
         var diag: container.Diagnostic = .{};
-        o.program = container.open(a, self.options.loader, self.sgbd_file_name.items, &diag) catch |e| return switch (e) {
+        o.program = container.openFile(a, self.options.loader, self.sgbd_file_name.items, &diag) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.Canceled => .{ .failure = .cancelled },
             error.FileNotFound => .{ .failure = try self.keep(.{ .failed = open_failed_message }) },
             error.NotSgbd, error.Ambiguous => .{ .failure = try self.keep(.{ .failed = diag.message }) },
         };
+        o.descriptions_read = false;
         o.cache = ops_tables.Cache.init(a, &o.program) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.Corrupt => .{ .failure = try self.keep(.{ .failed = ops_tables.list_message }) },
@@ -633,10 +810,11 @@ pub const Engine = struct {
         self.resolve_last.clearRetainingCapacity();
     }
 
-    /// ClearGroupMapping (Net:3424): the last name resolved forgotten (the group map is task
-    /// 11's).
+    /// ClearGroupMapping (Net:3424): the last name resolved and the group map forgotten.
     fn clearGroupMapping(self: *Engine) void {
         self.resolve_last.clearRetainingCapacity();
+        self.groups = .empty;
+        _ = self.group_arena.reset(.retain_capacity);
     }
 
     /// SgbdFileName's setter (Net:2981): a name that differs, ignoring case, asks for the SGBD
@@ -782,24 +960,46 @@ const Spec = struct {
     raw: ?[]const u8 = null,
     /// Tables of one cell each, by name.
     tables: []const []const u8 = &.{},
+    /// The info section's text before the first JOBNAME line (the file's own comments).
+    info: []const u8 = "",
+    /// Each job's description lines after its JOBNAME line, by job name.
+    described: []const struct { []const u8, []const u8 } = &.{},
+    /// The rest of the version info, written with `bip` (Revision's two int16s at 0x04 and
+    /// 0x06, Author at 0x08, From at 0x48, Package at 0x68).
+    version: ?struct { author: []const u8 = "", from: []const u8 = "", minor: i16 = 0, major: i16 = 0, package: i32 = 0 } = null,
 };
 
 fn build(a: Allocator, spec: Spec) ![]const u8 {
     if (spec.raw) |r| return r;
     var b: SgbdBuilder = .init(a);
-    for (spec.jobs) |j| _ = b.job(j[0], "", j[1]);
+    _ = b.info(spec.info);
+    for (spec.jobs) |j| {
+        var description: []const u8 = "";
+        for (spec.described) |d| {
+            if (std.mem.eql(u8, d[0], j[0])) description = d[1];
+        }
+        _ = b.job(j[0], description, j[1]);
+    }
     _ = b.uses(spec.uses).stringSize(spec.string_size).fileType(spec.file_type);
     for (spec.tables) |name| _ = b.table(name, &.{ &.{"A"}, &.{"1"} });
     const data = b.build();
-    if (spec.bip == 0) return data;
+    if (spec.bip == 0 and spec.version == null) return data;
     // ReadVersionInfos (Net:4749): 0x6C bytes at the offset 0x94 gives, XORed; the first three
     // are BipVersion, low byte first.
+    var info = [_]u8{0} ** 0x6C;
+    info[0] = @truncate(spec.bip);
+    info[1] = @truncate(spec.bip >> 8);
+    info[2] = @truncate(spec.bip >> 16);
+    if (spec.version) |v| {
+        std.mem.writeInt(i16, info[4..6], v.minor, .little);
+        std.mem.writeInt(i16, info[6..8], v.major, .little);
+        @memcpy(info[0x08..][0..v.author.len], v.author);
+        @memcpy(info[0x48..][0..v.from.len], v.from);
+        std.mem.writeInt(i32, info[0x68..0x6C], v.package, .little);
+    }
     const out = try a.alloc(u8, data.len + 0x6C);
     @memcpy(out[0..data.len], data);
-    @memset(out[data.len..], sgbd.xor);
-    out[data.len] = @as(u8, @truncate(spec.bip)) ^ sgbd.xor;
-    out[data.len + 1] = @as(u8, @truncate(spec.bip >> 8)) ^ sgbd.xor;
-    out[data.len + 2] = @as(u8, @truncate(spec.bip >> 16)) ^ sgbd.xor;
+    for (out[data.len..], info) |*o, i| o.* = i ^ sgbd.xor;
     std.mem.writeInt(i32, out[0x94..][0..4], @intCast(data.len), .little);
     return out;
 }
@@ -1310,7 +1510,7 @@ test "max_steps: a job that loops for ever ends with step_limit" {
     try testing.expectEqualStrings("step_limit", try t.job("LOOP"));
 }
 
-test "resolveSgbd: the same name is taken at once; no file, a group file or one too short fails and empties the names" {
+test "resolveSgbd: the same name is taken at once; no file or one too short fails and empties the names" {
     // ResolveSgbdFile (Net:5321) and GetFileType (Net:5408). The catch (Net:5397) writes
     // _sgbdFileName itself: no close is asked for, so the SGBD open stays open and the next
     // job runs on it, as upstream's does.
@@ -1319,7 +1519,6 @@ test "resolveSgbd: the same name is taken at once; no file, a group file or one 
     const a = arena.allocator();
     const t = try Rig.create(&.{
         .{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } } },
-        .{ .name = "g.grp", .jobs = &.{.{ "J", plain(a) }}, .file_type = 0 },
         .{ .name = "short.prg", .jobs = &.{}, .raw = "BEST/short" },
     });
     defer t.destroy();
@@ -1331,7 +1530,6 @@ test "resolveSgbd: the same name is taken at once; no file, a group file or one 
     try testing.expectEqualStrings("ok", try t.job("J"));
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "missing", file_not_found_message },
-        .{ "g", group_message },
         .{ "short", unreadable_message },
     };
     for (cases) |c| {
@@ -1913,4 +2111,600 @@ test "README D24: the close an EcuPath not the folder forces runs ENDE once and 
         try testing.expectEqualStrings("", try t.steps.take());
         try p.set("EcuPath", "", false);
     }
+}
+
+// ---- task 11: groups and the virtual jobs ------------------------------------------------
+
+/// IDENTIFIKATION writing VARIANTE (and FAMILIE when not null) as texts.
+fn ident(a: Allocator, variant: []const u8, family: ?[]const u8) []const u8 {
+    var x = asm_(a);
+    _ = x.op("ergs", str("VARIANTE"), .{ .imm_str = std.mem.concat(a, u8, &.{ variant, "\x00" }) catch @panic("oom") });
+    if (family) |f| _ = x.op("ergs", str("FAMILIE"), .{ .imm_str = std.mem.concat(a, u8, &.{ f, "\x00" }) catch @panic("oom") });
+    return eoj(&x);
+}
+
+const numbers = @import("numbers.zig");
+const JobEntry = @typeInfo(@FieldType(Spec, "jobs")).pointer.child;
+
+/// An SGBD with INITIALISIERUNG (DONE 1) and a job J that does nothing.
+fn prgSpec(a: Allocator, name: []const u8) Spec {
+    return .{ .name = name, .jobs = a.dupe(JobEntry, &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } }) catch @panic("oom") };
+}
+
+/// A group file (type 0) with INITIALISIERUNG and the given IDENTIFIKATION.
+fn group(a: Allocator, name: []const u8, ident_code: ?[]const u8) Spec {
+    const jobs = a.alloc(JobEntry, if (ident_code == null) 1 else 2) catch @panic("oom");
+    jobs[0] = .{ "INITIALISIERUNG", initDone(a, 1) };
+    if (ident_code) |c| jobs[1] = .{ "IDENTIFIKATION", c };
+    return .{ .name = name, .jobs = jobs, .file_type = 0 };
+}
+
+test "resolve: a group runs IDENTIFIKATION with the standard arguments and takes VARIANTE and FAMILIE from set 1" {
+    // ResolveSgbdFile's group route (Net:5339): SgbdFileName `g.grp`, so the SGBD open before
+    // closes first (its ENDE), the group opens and runs INITIALISIERUNG, then
+    // ExecuteIdentJob (Net:5542) runs IDENTIFIKATION as a std job (the standard arguments,
+    // kind ident). Set 1's VARIANTE, lower-cased, is the variant: SgbdFileName `v_one.prg`;
+    // FAMILIE, lower-cased, is FamilyName; GroupName is the group's name. The group closes at
+    // the next job (its ENDE), then the variant opens. The engine's own jobs nest no deeper
+    // than 2 (the rule executeJob's doc states: only the top level forces a close).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var g = group(a, "g.grp", ident(a, "V_ONE", "Fam"));
+    g.jobs = &.{ g.jobs[0], g.jobs[1], .{ "ENDE", plain(a) } };
+    var get = asm_(a);
+    _ = get.op("ergs", str("X"), str("x"));
+    const t = try Rig.create(&.{
+        .{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", plain(a) }, .{ "J", plain(a) } } },
+        g,
+        .{ .name = "v_one.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", eoj(&get) } } },
+    });
+    defer t.destroy();
+    try t.resolve("t");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end ok; job t.prg J own; end ok", try t.steps.take());
+    try t.e.setStdArgs(.{ .text = "S" });
+    try t.e.setArgs(.{ .text = "OWN" });
+    t.e.deepest = 0;
+    try t.resolve("G");
+    try testing.expectEqualStrings("job t.prg ENDE exit S; end ok; job g.grp INITIALISIERUNG init S; end ok; job g.grp IDENTIFIKATION ident S; end ok", try t.steps.take());
+    try testing.expectEqual(2, t.e.deepest);
+    try testing.expectEqualStrings("v_one.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings("g", t.e.group_name.items);
+    try testing.expectEqualStrings("fam", t.e.family_name.items);
+    try testing.expectEqualStrings("g", t.e.resolve_last.items);
+    try testing.expect(t.e.config.close_sgbd);
+    // The own arguments wait for the own job.
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("job g.grp ENDE exit S; end ok; job v_one.prg INITIALISIERUNG init S; end ok; job v_one.prg J own OWN; end ok", try t.steps.take());
+    const zero = t.e.resultSets().?[0];
+    try testing.expectEqualStrings("V_ONE", zero.get("VARIANTE").?.value.text);
+    try testing.expectEqualStrings("g", zero.get("GRUPPE").?.value.text);
+    try testing.expectEqualStrings("fam", zero.get("FAMILIE").?.value.text);
+    try testing.expectEqualStrings("v_one", zero.get("OBJECT").?.value.text);
+    try testing.expectEqualStrings("x", t.e.resultSets().?[1].get("X").?.value.text);
+    // No FAMILIE: FamilyName is "".
+    const u = try Rig.create(&.{ group(a, "h.grp", ident(a, "v_one", null)), prgSpec(a, "v_one.prg") });
+    defer u.destroy();
+    try u.resolve("h");
+    try testing.expectEqualStrings("", u.e.family_name.items);
+    try testing.expectEqualStrings("h", u.e.group_name.items);
+}
+
+test "resolve: the same name again runs nothing" {
+    // Net:5328: _sgbdFileResolveLast is the group's name: no lookup, no IDENTIFIKATION. In any
+    // case, with an extension or a folder (only the name without its extension counts).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{ group(a, "g.grp", ident(a, "v", "f")), prgSpec(a, "v.prg") });
+    defer t.destroy();
+    try t.resolve("g");
+    _ = try t.steps.take();
+    const loads = t.folder.loads;
+    for ([_][]const u8{ "g", "g.grp", "/x/g.GRP" }) |n| try t.resolve(n);
+    try testing.expectEqual(loads, t.folder.loads);
+    try testing.expectEqualStrings("", try t.steps.take());
+    try testing.expectEqualStrings("v.prg", t.e.sgbd_file_name.items);
+}
+
+test "resolve: a group resolved a second time, after another SGBD, has the name it was asked for by as the family" {
+    // The quirk of Net:5368: _groupMappingDict.Add(key, new VariantInfo(variantName, fileName))
+    // keeps, as the family, the name ResolveSgbdFile was given the first time (as given: case,
+    // extension and all), not FAMILIE. Resolved again after another SGBD (no short cut), the
+    // map answers: no IDENTIFIKATION, and FamilyName is that name; set 0's FAMILIE its lower
+    // case. tail-jobs.json's group_twice does this on upstream's cmd_ident (its third record).
+    // ClearGroupMapping (EcuPath set, ruling R-propflags) empties the map: IDENTIFIKATION again.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{
+        group(a, "g.grp", ident(a, "v", "Fam")),
+        prgSpec(a, "v.prg"),
+        prgSpec(a, "t.prg"),
+    });
+    defer t.destroy();
+    try t.resolve("G.GRP");
+    try testing.expectEqualStrings("fam", t.e.family_name.items);
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("fam", t.e.resultSets().?[0].get("FAMILIE").?.value.text);
+    try t.resolve("t");
+    try testing.expectEqualStrings("", t.e.family_name.items);
+    try testing.expectEqualStrings("", t.e.group_name.items);
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    _ = try t.steps.take();
+    try t.resolve("/elsewhere/g");
+    try testing.expectEqualStrings("", try t.steps.take()); // no IDENTIFIKATION
+    try testing.expectEqualStrings("G.GRP", t.e.family_name.items);
+    try testing.expectEqualStrings("g", t.e.group_name.items);
+    try testing.expectEqualStrings("v.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    const zero = t.e.resultSets().?[0];
+    try testing.expectEqualStrings("g.grp", zero.get("FAMILIE").?.value.text);
+    try testing.expectEqualStrings("g", zero.get("GRUPPE").?.value.text);
+    try testing.expectEqualStrings("V", zero.get("VARIANTE").?.value.text);
+    // EcuPath changed (away and back to the folder, which then serves again) clears the map.
+    try t.resolve("t");
+    try t.e.props().set("EcuPath", "/other", false);
+    try t.e.props().set("EcuPath", "/ecu", false);
+    _ = try t.steps.take();
+    try t.resolve("g");
+    try testing.expectEqualStrings("job g.grp INITIALISIERUNG init; end ok; job g.grp IDENTIFIKATION ident; end ok", try t.steps.take());
+    try testing.expectEqualStrings("fam", t.e.family_name.items);
+}
+
+test "resolve: IDENTIFIKATION without VARIANTE, or naming a missing file, fails as upstream does" {
+    // Review Focus 4. ExecuteIdentJob gives "" unless set 1's VARIANTE is a text (`OpData is
+    // string`); "" is "ResolveSgbdFile: No variant found" (Net:5361). An EDIABAS error in
+    // IDENTIFIKATION (or SYS-0008, none at all) is passed on as it is; any other exception is
+    // "executeIdentJob" (Net:5559). Every failure empties SgbdFileName, GroupName, FamilyName
+    // and the last name (the catch, Net:5390), without a close: the group stays open, as
+    // upstream's _sgbdFs. A variant that names a missing file resolves (no file is looked up:
+    // `variantName + ".prg"`), and the next job's open fails, after the group's close.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var number = asm_(a);
+    _ = number.op("move", .{ .reg_l = reg.L0 }, .{ .imm32 = 5 }).op("ergl", str("VARIANTE"), .{ .reg_l = reg.L0 });
+    var only_family = asm_(a);
+    _ = only_family.op("ergs", str("FAMILIE"), str("f"));
+    var brk = asm_(a);
+    _ = brk.op("break", .none, .none);
+    var long_wait = asm_(a);
+    _ = long_wait.op("waitex", .{ .imm32 = 0xFFFFFFFF }, .none); // README D21: fails, sleeps nothing
+    var other_set = asm_(a);
+    _ = other_set.op("ergs", str("A"), str("a")).op("enewset", .none, .none).op("ergs", str("VARIANTE"), str("t"));
+    const t = try Rig.create(&.{
+        group(a, "nov.grp", eoj(&only_family)),
+        group(a, "empty.grp", ident(a, "", "f")),
+        group(a, "num.grp", eoj(&number)),
+        group(a, "set2.grp", eoj(&other_set)),
+        group(a, "none.grp", null),
+        group(a, "brk.grp", eoj(&brk)),
+        group(a, "wait.grp", eoj(&long_wait)),
+        group(a, "absent.grp", ident(a, "nothere", null)),
+        prgSpec(a, "t.prg"),
+    });
+    defer t.destroy();
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "nov", no_variant_message },
+        .{ "empty", no_variant_message },
+        .{ "num", no_variant_message },
+        .{ "set2", no_variant_message }, // VARIANTE in set 2: only set 1 is read
+        .{ "none", "EDIABAS_SYS_0008" },
+        .{ "brk", "EDIABAS_BIP_0008" },
+        .{ "wait", ident_wrapper_message },
+    };
+    for (cases) |c| {
+        try t.resolve("t");
+        try testing.expectEqualStrings("ok", try t.job("J"));
+        const f = (try t.e.resolveSgbd(c[0])) orelse return error.TestUnexpectedResult;
+        const got = switch (f) {
+            .raised => |code| errors.name(code).?,
+            .failed => |text| text,
+            .cancelled, .step_limit => return error.TestUnexpectedResult,
+        };
+        try testing.expectEqualStrings(c[1], got);
+        try testing.expectEqualStrings("", t.e.sgbd_file_name.items);
+        try testing.expectEqualStrings("", t.e.group_name.items);
+        try testing.expectEqualStrings("", t.e.family_name.items);
+        try testing.expectEqualStrings("", t.e.resolve_last.items);
+        try testing.expect(!t.e.config.close_sgbd);
+        // The group is still the open SGBD.
+        const name = try std.mem.concat(a, u8, &.{ c[0], ".grp" });
+        try testing.expectEqualStrings(name, t.e.open.?.program.units[0].name);
+        try testing.expect(t.e.groups.get(c[0]) == null);
+    }
+    // A variant that names a missing file: resolved; the open after the group's close fails.
+    try t.resolve("absent");
+    try testing.expectEqualStrings("nothere.prg", t.e.sgbd_file_name.items);
+    _ = try t.steps.take();
+    try testing.expectEqualStrings(open_failed_message, try t.job("J"));
+    try testing.expectEqual(null, t.e.open);
+}
+
+test "resolve: a name with no .prg and no .grp fails as upstream's GetFileType does" {
+    // GetFileType (Net:5408) looks for `name.prg`, then `name.grp`, whatever extension the name
+    // had: neither is "GetFileType: File not found". The file type decides, not the extension:
+    // a `.grp` of type 1 resolves to `name.prg`, which OpenSgbdFs opens as named (no `.grp`
+    // tried), so the job fails "Open SGBD failed"; a group asked for as `g.prg` is the group.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{
+        .{ .name = "odd.grp", .jobs = &.{.{ "J", plain(a) }}, .file_type = 1 },
+        group(a, "g.grp", ident(a, "v", null)),
+        prgSpec(a, "v.prg"),
+    });
+    defer t.destroy();
+    for ([_][]const u8{ "missing", "missing.prg", "missing.grp" }) |n| {
+        const f = (try t.e.resolveSgbd(n)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings(file_not_found_message, f.failed);
+        try testing.expectEqualStrings("", t.e.sgbd_file_name.items);
+    }
+    try t.resolve("odd");
+    try testing.expectEqualStrings("odd.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings(open_failed_message, try t.job("J"));
+    try t.resolve("g.prg");
+    try testing.expectEqualStrings("v.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings("g", t.e.group_name.items);
+}
+
+test "resolve: a variant that names a group (itself, or two that name each other), a folder or a second extension opens nothing; nothing recurses" {
+    // The variant is input (an SGBD's result). Upstream appends ".prg" and opens
+    // Path.Combine(EcuPath, that) at the next job (Net:5380); it never resolves the variant
+    // again, so a group naming itself or another group ends there. Here SgbdFileName goes
+    // through the folder's lookup with its name rules: `sub/t.prg`, `../t.prg` and
+    // `t.grp.prg` are not plain file names of the folder, so nothing opens, even where a file
+    // of that path exists (sub/t.prg); upstream would open sub/t.prg.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try DiskRig.create(&.{
+        group(a, "self.grp", ident(a, "SELF", null)),
+        group(a, "ga.grp", ident(a, "gb", null)),
+        group(a, "gb.grp", ident(a, "ga", null)),
+        group(a, "dir.grp", ident(a, "sub/t", null)),
+        group(a, "up.grp", ident(a, "../t", null)),
+        group(a, "twice.grp", ident(a, "t.grp", null)),
+        prgSpec(a, "t.prg"),
+    });
+    defer t.destroy();
+    try t.tmp.dir.createDir(testing.io, "sub", .default_dir);
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "sub/t.prg", .data = try build(a, prgSpec(a, "t.prg")) });
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "t.grp.prg", .data = try build(a, prgSpec(a, "t.prg")) });
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "self", "self.prg" },
+        .{ "ga", "gb.prg" },
+        .{ "gb", "ga.prg" },
+        .{ "dir", "sub/t.prg" },
+        .{ "up", "../t.prg" },
+        .{ "twice", "t.grp.prg" },
+    };
+    for (cases) |c| {
+        t.e.deepest = 0;
+        try testing.expectEqual(null, try t.e.resolveSgbd(c[0]));
+        try testing.expectEqualStrings(c[1], t.e.sgbd_file_name.items);
+        try testing.expectEqualStrings(open_failed_message, try t.job("J"));
+        try testing.expectEqual(null, t.e.open);
+        try testing.expect(t.e.deepest <= 2);
+    }
+    // The plain name opens.
+    try testing.expectEqual(null, try t.e.resolveSgbd("t"));
+    try testing.expectEqualStrings("ok", try t.job("J"));
+}
+
+test "R-basecancel: a cancel during IDENTIFIKATION ends the resolve cancelled, never as No variant found" {
+    // Upstream's abort is a plain exception, which ExecuteIdentJob wraps as "executeIdentJob"
+    // (README D27). Here the resolve ends cancelled; the catch's part is as for any failed
+    // resolve (the names emptied), since the SGBD open before the group may already be closed.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var conn = asm_(a);
+    _ = conn.op("xconnect", .none, .none).op("ergs", str("VARIANTE"), str("t"));
+    const t = try Rig.create(&.{ group(a, "g.grp", eoj(&conn)), prgSpec(a, "t.prg") });
+    defer t.destroy();
+    t.flag_iface.flag = &t.cancel;
+    const f = (try t.e.resolveSgbd("g")) orelse return error.TestUnexpectedResult;
+    try testing.expect(f == .cancelled);
+    try testing.expectEqualStrings("job g.grp INITIALISIERUNG init; end ok; job g.grp IDENTIFIKATION ident; end cancelled", try t.steps.take());
+    try testing.expectEqualStrings("", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings("", t.e.resolve_last.items);
+    t.cancel.store(false, .release);
+    t.flag_iface.flag = null;
+    try testing.expectEqual(null, try t.e.resolveSgbd("g")); // looks again
+    try testing.expectEqualStrings("t.prg", t.e.sgbd_file_name.items);
+}
+
+/// The JOBNAME values of each set after set 0.
+fn jobNamesOf(a: Allocator, sets: []const results.Set) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (sets[1..], 0..) |s, i| {
+        if (i > 0) try out.append(a, ' ');
+        try testing.expectEqual(1, s.entries.len);
+        try out.appendSlice(a, s.get("JOBNAME").?.value.text);
+    }
+    return out.items;
+}
+
+test "_JOBS lists a file's own jobs, and with ALL the base file's too, each name once" {
+    // VJobJobs (Net:5927) over _jobInfos.JobInfoArray (own jobs, then each used file's, every
+    // entry). Without ALL: the own jobs. With ALL (any case): a used file's job whose name (any
+    // case) is not listed yet joins, its INITIALISIERUNG and ENDE included when the SGBD has
+    // none of its own. The name is found in any case (VJobList, OrdinalIgnoreCase). Set 0's
+    // JOBNAME is "_JOBS", OBJECT the SGBD. An SGBD with two own jobs of one name (any case)
+    // throws at Dictionary.Add: "executeVJob", set 0 and the sets before it kept.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{
+        .{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "A", plain(a) }, .{ "B", plain(a) } }, .uses = &.{ "base", "base" } },
+        .{ .name = "base.prg", .jobs = &.{ .{ "INITIALISIERUNG", plain(a) }, .{ "ENDE", plain(a) }, .{ "b", plain(a) }, .{ "C", plain(a) } } },
+        .{ .name = "dup.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "X", plain(a) }, .{ "x", plain(a) } } },
+    });
+    defer t.destroy();
+    try t.resolve("t");
+    try testing.expectEqualStrings("ok", try t.job("_JOBS"));
+    var sets = t.e.resultSets().?;
+    try testing.expectEqualStrings("INITIALISIERUNG A B", try jobNamesOf(a, sets));
+    try testing.expectEqualStrings("_JOBS", sets[0].get("JOBNAME").?.value.text);
+    try testing.expectEqualStrings("t", sets[0].get("OBJECT").?.value.text);
+    try testing.expectEqualStrings("T", sets[0].get("VARIANTE").?.value.text);
+    try testing.expectEqual(3, sets[0].get("SAETZE").?.value.integer);
+    try t.e.setArgs(.{ .text = "all;more" });
+    try testing.expectEqualStrings("ok", try t.job("_jobs"));
+    sets = t.e.resultSets().?;
+    try testing.expectEqualStrings("INITIALISIERUNG A B ENDE C", try jobNamesOf(a, sets));
+    try testing.expectEqualStrings("_JOBS", sets[0].get("JOBNAME").?.value.text);
+    try t.resolve("dup");
+    try testing.expectEqualStrings(vjob_wrapper_message, try t.job("_JOBS"));
+    sets = t.e.resultSets().?;
+    try testing.expectEqualStrings("INITIALISIERUNG X", try jobNamesOf(a, sets));
+}
+
+test "_JOBCOMMENTS of a job, of a missing job, and with no argument" {
+    // VJobJobComments (Net:5953), the three shapes results13 and results14 call. The comments
+    // of the job the first argument names (its upper case, against the text after "JOBNAME:"
+    // as written): each JOBCOMMENT line, any case, as "<key as written><n>", empty values
+    // kept, a name already in the set left out. A job named in lower case after JOBNAME: is
+    // never found (the dictionary key is not upper-cased); of two descriptions of one name the
+    // first counts. A missing job, or no argument, gives set 0 only.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{.{
+        .name = "t.prg",
+        .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "A", plain(a) }, .{ "low", plain(a) } },
+        .described = &.{
+            .{ "A", "JOBCOMMENT:first\nJOBCOMMENT:\nARG:X\njobcomment:third\nJOBCOMMENT0:not numbered\nRESULT:R\nJOBCOMMENT:last\n" },
+            .{ "low", "JOBCOMMENT:never\n" },
+        },
+        .info = "ECU:t\n",
+    }});
+    defer t.destroy();
+    try t.resolve("t");
+    try t.e.setArgs(.{ .text = "a" });
+    try testing.expectEqualStrings("ok", try t.job("_JOBCOMMENTS"));
+    const sets = t.e.resultSets().?;
+    try testing.expectEqual(2, sets.len);
+    try testing.expectEqualStrings("_JOBCOMMENTS", sets[0].get("JOBNAME").?.value.text);
+    try testing.expectEqual(1, sets[0].get("SAETZE").?.value.integer);
+    const want = [_]struct { []const u8, []const u8 }{
+        .{ "JOBCOMMENT0", "first" },
+        .{ "JOBCOMMENT1", "" },
+        .{ "jobcomment2", "third" },
+        .{ "JOBCOMMENT3", "last" },
+    };
+    try testing.expectEqual(want.len, sets[1].entries.len);
+    for (want, sets[1].entries) |w, e| {
+        try testing.expectEqualStrings(w[0], e.name);
+        try testing.expectEqualStrings(w[1], e.value.text);
+        try testing.expectEqual(numbers.ResultType.S, e.type);
+    }
+    for ([_]?[]const u8{ "MISSING", "low", "LOW", null }) |arg| {
+        if (arg) |x| try t.e.setArgs(.{ .text = x });
+        try testing.expectEqualStrings("ok", try t.job("_JOBCOMMENTS"));
+        try testing.expectEqual(1, t.e.resultSets().?.len);
+        try testing.expectEqual(0, t.e.resultSets().?[0].get("SAETZE").?.value.integer);
+    }
+}
+
+test "_VERSIONINFO: BIP_VERSION as a.b.c, AUTHOR, REVISION, FROM, PACKAGE, then the file's comments with ECUCOMMENT and USES numbered" {
+    // VJobVerInfos (Net:6159) and ReadVersionInfos (Net:4724): REVISION is the int16 at 0x06,
+    // a dot, the int16 at 0x04; the texts trimmed of trailing NULs. Then each comment line
+    // before the first JOBNAME line that has a ':', key as written: ECUCOMMENT and USES (any
+    // case) numbered from 0 each, a key already present (byte-equal: AUTHOR, but not author)
+    // left out, a line without ':' skipped. Without version info (its offset negative) the
+    // defaults: "0.0.0", texts and REVISION "", PACKAGE 0.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{
+        .{
+            .name = "t.prg",
+            .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "A", plain(a) } },
+            .info = "ECU:Test\nECUCOMMENT:one\nUSES:base\necucomment:two\nAUTHOR:dup\nauthor:kept\nNO COLON\nUses:x\n",
+            .described = &.{.{ "A", "ECUCOMMENT:of a job\n" }},
+            .bip = 0x070100,
+            .version = .{ .author = "me", .from = "Mon Dec  1", .major = 1, .minor = -3, .package = 7 },
+        },
+        prgSpec(a, "bare.prg"),
+    });
+    defer t.destroy();
+    try t.resolve("t");
+    try testing.expectEqualStrings("ok", try t.job("_VERSIONINFO"));
+    const sets = t.e.resultSets().?;
+    try testing.expectEqualStrings("_VERSIONINFO", sets[0].get("JOBNAME").?.value.text);
+    const want = [_]struct { []const u8, []const u8 }{
+        .{ "BIP_VERSION", "7.1.0" }, .{ "AUTHOR", "me" },  .{ "REVISION", "1.-3" },
+        .{ "FROM", "Mon Dec  1" },   .{ "PACKAGE", "" },   .{ "ECU", "Test" },
+        .{ "ECUCOMMENT0", "one" },   .{ "USES0", "base" }, .{ "ecucomment1", "two" },
+        .{ "author", "kept" },       .{ "Uses1", "x" },
+    };
+    try testing.expectEqual(want.len, sets[1].entries.len);
+    for (want, sets[1].entries) |w, e| {
+        try testing.expectEqualStrings(w[0], e.name);
+        if (std.mem.eql(u8, w[0], "PACKAGE")) {
+            try testing.expectEqual(numbers.ResultType.L, e.type);
+            try testing.expectEqual(7, e.value.integer);
+        } else try testing.expectEqualStrings(w[1], e.value.text);
+    }
+    try t.resolve("bare");
+    try testing.expectEqualStrings("ok", try t.job("_versioninfo"));
+    const bare = t.e.resultSets().?[1];
+    try testing.expectEqual(5, bare.entries.len);
+    try testing.expectEqualStrings("0.0.0", bare.get("BIP_VERSION").?.value.text);
+    try testing.expectEqualStrings("", bare.get("REVISION").?.value.text);
+    try testing.expectEqual(0, bare.get("PACKAGE").?.value.integer);
+}
+
+test "a virtual job runs INITIALISIERUNG first unless no_init_for_vjobs" {
+    // ExecuteVJob (Net:5889): ExecuteInitJob while _requestInit, unless NoInitForVJobs. The
+    // virtual job itself runs no instruction: no line. With NoInitForVJobs, INITIALISIERUNG is
+    // still asked for and runs before the next real job.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const specs = [_]Spec{.{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } } }};
+    const t = try Rig.create(&specs);
+    defer t.destroy();
+    try t.resolve("t");
+    try testing.expectEqualStrings("ok", try t.job("_JOBS"));
+    try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end ok", try t.steps.take());
+    try testing.expectEqualStrings("ok", try t.job("_JOBS"));
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("job t.prg J own; end ok", try t.steps.take());
+    const u = try Rig.create(&specs);
+    defer u.destroy();
+    u.e.options.no_init_for_vjobs = true;
+    try u.resolve("t");
+    try testing.expectEqualStrings("ok", try u.job("_VERSIONINFO"));
+    try testing.expectEqualStrings("", try u.steps.take());
+    try testing.expectEqualStrings("ok", try u.job("J"));
+    try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end ok; job t.prg J own; end ok", try u.steps.take());
+    // A failed INITIALISIERUNG is the virtual job's failure, with no set 0 of its own.
+    const v = try Rig.create(&.{.{ .name = "t.prg", .jobs = &.{.{ "INITIALISIERUNG", plain(a) }} }});
+    defer v.destroy();
+    try v.resolve("t");
+    try testing.expectEqualStrings("EDIABAS_SYS_0010", try v.job("_JOBS"));
+    try testing.expectEqualStrings("INITIALISIERUNG", v.e.resultSets().?[0].get("JOBNAME").?.value.text);
+}
+
+test "_ARGUMENTS, _RESULTS, _TABLES and _TABLE are SYS-0008: not ported" {
+    // Decision D (README D29): upstream answers these four from the info section and the
+    // tables; this engine does not know them.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{.{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } }, .tables = &.{"T"} }});
+    defer t.destroy();
+    try t.resolve("t");
+    for (vjobs.unported) |name| {
+        try t.e.setArgs(.{ .text = "J" });
+        try testing.expectEqualStrings("EDIABAS_SYS_0008", try t.job(name));
+    }
+}
+
+test "the virtual jobs on upstream's test SGBDs give the golden records' sets (results13, results14)" {
+    // dev/golden/coverage-offline.jsonl is the .NET engine's: every job of results13 and
+    // results14 (corpus a's _VERSIONINFO, _JOBS and _JOBCOMMENTS calls, results14 with
+    // SystemResults 0, and its last, real job) run here through Engine.call on
+    // upstream's cmd_test1 and cmd_test2: each set, each result's name, type and value equal.
+    const coverage_model = @import("../testing/coverage_model.zig");
+    const trace_follow = @import("../testing/trace_follow.zig");
+    const test_ecu = @import("../testing/ecu.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    var dir = try test_ecu.openTestEcu(io);
+    defer dir.close(io);
+    var loader: container.DirLoader = .{ .io = io, .dir = dir };
+    const path = try dir.realPathFileAlloc(io, ".", a);
+    const runs = try coverage_model.readJobList(a, @embedFile("coverage_jobs"));
+    var golden: std.ArrayList(coverage_model.JobRecord) = .empty;
+    var lines = std.mem.splitScalar(u8, @embedFile("coverage_offline"), '\n');
+    while (lines.next()) |l| {
+        if (l.len == 0) continue;
+        const r = try coverage_model.readRecord(a, l);
+        if (std.mem.eql(u8, r.run, "results13") or std.mem.eql(u8, r.run, "results14")) try golden.append(a, r);
+    }
+    try testing.expectEqual(9, golden.items.len);
+    var compared: usize = 0;
+    var shared: machine.SharedMemory = .init(a);
+    for (runs) |r| {
+        if (!std.mem.eql(u8, r.run, "results13") and !std.mem.eql(u8, r.run, "results14")) continue;
+        var off: iface_offline.Offline = .{};
+        var fixed: clock.Fixed = .{ .gpa = a, .local = .{ .year = 2026, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .ticks_ms = 0 } };
+        var e: Engine = try .init(a, .{ .gpa = a, .loader = .dir(&loader), .ecu_path = path, .files_io = io, .files_dir = dir, .interface = off.interface(), .clock = fixed.clock(), .shared = &shared });
+        defer e.deinit();
+        for (r.config) |c| try e.props().set(c.name, c.value, false);
+        for (r.jobs, 0..) |s, i| {
+            const want = for (golden.items) |g| {
+                if (std.mem.eql(u8, g.run, r.run) and g.index == i) break g;
+            } else return error.TestUnexpectedResult;
+            const sets = switch (try e.call(trace_follow.callOf(try coverage_model.parseJobString(a, s), r.sgbd))) {
+                .ok => |sets| sets,
+                .failure => return error.TestUnexpectedResult,
+            };
+            try testing.expect(want.ok);
+            try testing.expectEqual(want.sets.len, sets.len);
+            for (want.sets, sets) |ws, zs| {
+                try testing.expectEqual(ws.len, zs.entries.len);
+                for (ws, zs.entries) |w, z| {
+                    try testing.expectEqualStrings(w.name, z.name);
+                    const type_name = switch (z.type) {
+                        .S => "text",
+                        .L => "long",
+                        .W => "word",
+                        .I => "integer",
+                        else => "other",
+                    };
+                    try testing.expectEqualStrings(w.type, type_name);
+                    switch (z.value) {
+                        .text => |t| try testing.expectEqualStrings(w.value.text, try win1252.decodeAlloc(a, t)),
+                        .integer => |n| try testing.expectEqual(w.value.integer, n),
+                        .real, .binary => return error.TestUnexpectedResult,
+                    }
+                }
+            }
+            compared += 1;
+        }
+        try e.close();
+    }
+    try testing.expectEqual(9, compared);
+}
+
+test "R-hostgrowth: groups, the group map and the virtual jobs: the engine's memory after 200 rounds is what it was after 20" {
+    // Each round: a group resolved (every fifth round after EcuPath changed and back, which
+    // empties the map: IDENTIFIKATION again), its variant's job, the three virtual jobs, and a
+    // second SGBD. The map's room and the virtual jobs' sets are reused.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{
+        group(a, "g.grp", ident(a, "v", "f")),
+        .{ .name = "v.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } }, .described = &.{.{ "J", "JOBCOMMENT:one\nJOBCOMMENT:two\n" }}, .info = "ECU:v\nUSES:x\n", .bip = 0x010203 },
+        prgSpec(a, "t.prg"),
+    });
+    defer t.destroy();
+    t.e.options.sink = null;
+    var after_20: usize = 0;
+    for (0..200) |i| {
+        if (i % 5 == 0) {
+            try t.e.props().set("EcuPath", "/other", false);
+            try t.e.props().set("EcuPath", "/ecu", false);
+        }
+        try t.resolve(if (i % 2 == 0) "g" else "G.GRP");
+        try testing.expectEqualStrings("ok", try t.job("J"));
+        try testing.expectEqualStrings("ok", try t.job("_JOBS"));
+        try t.e.setArgs(.{ .text = "J" });
+        try testing.expectEqualStrings("ok", try t.job("_JOBCOMMENTS"));
+        try testing.expectEqualStrings("ok", try t.job("_VERSIONINFO"));
+        try t.resolve("t");
+        try testing.expectEqualStrings("ok", try t.job("J"));
+        if (i == 19) after_20 = t.engine_arena.queryCapacity();
+    }
+    try testing.expectEqual(after_20, t.engine_arena.queryCapacity());
 }

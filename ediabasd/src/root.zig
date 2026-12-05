@@ -44,6 +44,7 @@ pub const interp = struct {
     pub const tables = @import("interp/tables.zig");
     pub const run = @import("interp/run.zig");
     pub const trace = @import("interp/trace.zig");
+    pub const vjobs = @import("interp/vjobs.zig");
 };
 
 /// Developer tools, reached only from tests and the dev runner (src/dev/run_main.zig).

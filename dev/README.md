@@ -261,11 +261,16 @@ ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--int
   written `<ECU>` before it is compared, as `TraceSteps.cs` writes it. It prints a line per run,
   `results12: 23 steps` or `results11: the trace ends inside a job, after N steps` (its
   `TEST_CFG_FLAGS` closes the .NET trace), then `125 of 125 runs followed to their end, 58920
-  steps compared`. Steps are compared `>` lines. A steps file does not carry an own job's results
-  request: `--jobs FILE`, the job list the trace was made from (`dev/coverage/jobs.json`,
-  `tail-jobs.json`, `fixture-jobs.json`), gives each own job line its list entry's, the next of
-  its run with its name, "" when none is left; a request no line took at a run's end is an
-  error. Without `--jobs` no job has a request (the fixtures' second `HOST_ETAG` then differs).
+  steps compared`. Steps are compared `>` lines. With `--jobs FILE`, the job list the trace was
+  made from (`dev/coverage/jobs.json`, `tail-jobs.json`, `fixture-jobs.json`), the engine
+  (`ediabasd/src/interp/engine.zig`, `trace_follow.followJobs`) runs each run's jobs from the
+  list, with the run's config and each job's results request and standard arguments, and itself
+  decides which jobs run: INITIALISIERUNG, ENDE, a group's IDENTIFIKATION, the virtual jobs. The
+  file's job lines (`job FILE NAME KIND ARGS`) and end lines are then compared as well, and their
+  counts printed before the totals (corpus a: `424 job lines (176 own, 128 init, 119 exit, 1
+  ident), 423 end lines`; results11's last job has no end line, its trace closed inside it).
+  Without `--jobs` each job the steps file names runs on the job host in the file's order, with
+  no results request (the fixtures' second `HOST_ETAG` then differs).
   `FILE_OUTSIDE`, which the .NET engine opened and this engine refuses (decision C, README D22),
   is held to this engine's lines by `trace_follow.withFileOutside`, the one named exception, in
   `follow` and in the Zig tests alike. With the right flags, `follow` exits 0 on each committed

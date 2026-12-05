@@ -81,8 +81,11 @@ trace, committed as `dev/golden/trace-offline.txt.gz`, `trace-tail-*.txt.gz` and
 `trace-fixtures*.txt.gz`: `src/testing/trace_follow.zig` runs the same jobs through the job host
 (`src/interp/host.zig`, which runs the 71 opcodes outside the machine) and compares every line the
 run loop writes. Above the job host, `src/interp/engine.zig` is EdiabasNet's job level: it
-resolves an SGBD by name, opens it, runs INITIALISIERUNG before the first job and ENDE when the
-SGBD closes, and runs a job of the SGBD or of a file it uses; it too is reached only from tests.
+resolves an SGBD by name (a group by its IDENTIFIKATION), opens it, runs INITIALISIERUNG before
+the first job and ENDE when the SGBD closes, and runs a job of the SGBD or of a file it uses, or
+one of the virtual jobs `_JOBS`, `_JOBCOMMENTS` and `_VERSIONINFO` (D29); it too is reached only
+from tests and the runner, whose `follow --jobs` holds the order of the jobs it runs, their job
+lines and their end lines to the .NET engine's trace.
 Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-the-interpreter-core). The
 runner: [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
 
@@ -228,3 +231,16 @@ interpreter reachable:
   listing, so a file added to or removed from the folder after the listing is not seen until the
   next open. Upstream checks the disk at each lookup. User files (`fopen`) are looked up on disk
   each time, as before.
+- D29 (the roadmap's decision D): of upstream's seven virtual jobs (`src/interp/vjobs.zig`) the
+  engine runs `_JOBS`, `_JOBCOMMENTS` and `_VERSIONINFO`, 1:1, quirks included (`_JOBS` fails
+  on an SGBD with two jobs of one name, `_JOBCOMMENTS` never finds a job written in lower case
+  after `JOBNAME:`). `_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` are not ported: like any job
+  the SGBD does not have, they fail `EDIABAS_SYS_0008`, after INITIALISIERUNG. Upstream answers
+  them from the SGBD's info section and tables; the bridge describes SGBDs with
+  `src/describe.zig` instead.
+- D30 (proposed, to be confirmed by Ryan): a group's variant (IDENTIFIKATION's `VARIANTE`, an
+  SGBD's result) names a file of the Ecu folder: `<variant>.prg` opens only by the folder's own
+  name rules (D16, the size cap), so a variant holding a path separator or `..` (`sub/x`,
+  `../x`) opens nothing ("ExecuteJobPrivate: Open SGBD failed"). Upstream joins it to EcuPath
+  and opens whatever file that path names. As upstream, the variant is never resolved again: a
+  variant that names a group (itself included) fails at its open; nothing recurses.

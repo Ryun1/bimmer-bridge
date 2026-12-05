@@ -108,7 +108,8 @@ pub const Run = struct {
     max_steps: ?u64 = null,
     /// AbortJobFunc: set, the job ends cancelled before its next instruction (run.Options.cancel).
     cancel: ?*const std.atomic.Value(bool) = null,
-    /// GroupName and FamilyName, set 0's GRUPPE and FAMILIE: the engine's ("" with no group).
+    /// GroupName and FamilyName, set 0's GRUPPE and FAMILIE: the engine's ("" with no group),
+    /// as UTF-8 (the engine's names are; set 0 gets their Windows-1252 bytes).
     group: []const u8 = "",
     family: []const u8 = "",
 };
@@ -136,6 +137,9 @@ pub const JobHost = struct {
     /// as upstream drops _resultSets then (:5768). Its room is kept, so jobs of the same size
     /// take no more memory one after another.
     job_arena: std.heap.ArenaAllocator,
+    /// The system results a virtual job carries over the job arena's reset
+    /// (beginVirtualJob): reset at each one, its room kept.
+    carry: std.heap.ArenaAllocator,
     options: Options,
     store: results.Store,
     progress: results.Progress = .{},
@@ -157,7 +161,7 @@ pub const JobHost = struct {
     /// A host for the open SGBD. Everything it keeps lives in `arena` (the job arena's room
     /// included). A job's results (Ended) are valid until the next job begins on the host.
     pub fn init(arena: Allocator, options: Options) JobHost {
-        return .{ .arena = arena, .job_arena = .init(arena), .options = options, .store = .init(arena) };
+        return .{ .arena = arena, .job_arena = .init(arena), .carry = .init(arena), .options = options, .store = .init(arena) };
     }
 
     /// The run loop's Host: each host opcode to its ops file.
@@ -259,14 +263,66 @@ pub const JobHost = struct {
         self.store.job_status = m.job_status.items;
         const sets = try self.store.finish(.{
             .variant = try bytes1252(self.job_arena.allocator(), stem(self.fileName())),
-            .group = r.group,
-            .family = r.family,
+            .group = try bytes1252(self.job_arena.allocator(), r.group),
+            .family = try bytes1252(self.job_arena.allocator(), r.family),
             .object = try bytes1252(self.job_arena.allocator(), objectName(o.program, self.fileName(), job)),
             .job = try bytes1252(self.job_arena.allocator(), job.name),
             .system_results = o.props.systemResults(),
         });
         self.endJob();
         return .{ .outcome = outcome, .sets = sets };
+    }
+
+    /// What ExecuteVJob (Net:5887) does before a virtual job's delegate: _resultSets dropped
+    /// and a new _resultSetsTemp (the last job's sets are dropped, their room reused), and
+    /// BipEcuFile set. Unlike ExecuteJobPrivate it clears neither _resultSysDict nor
+    /// _resultJobStatus, so set 0 carries the system results (ergsysi's) and JOBSTATUS of the
+    /// last job run: the system results are copied over the reset, JOBSTATUS is the machine's
+    /// (finishVirtualJob). Upstream's two are the engine's, here the host's and the machine's:
+    /// the system results of a job run on another SGBD are not carried (a virtual job runs
+    /// INITIALISIERUNG first on a new SGBD unless NoInitForVJobs). No TransmitCancel, no
+    /// table selection or user files touched (ExecuteVJob does neither). The delegate's sets go
+    /// into `store` (Store.appendSet), in the job arena. A failure message (null: none) only as
+    /// the BipEcuFile set fails, at the config cap; then no set 0 is built, as upstream sets it
+    /// before its try.
+    pub fn beginVirtualJob(self: *JobHost) error{OutOfMemory}!?[]const u8 {
+        _ = self.carry.reset(.retain_capacity);
+        const kept = try self.carry.allocator().dupe(results.Entry, self.store.system.values());
+        for (kept) |*e| e.* = try copyEntry(self.carry.allocator(), e.*);
+        _ = self.job_arena.reset(.retain_capacity);
+        self.store.rebase(self.job_arena.allocator());
+        self.store.beginJob();
+        for (kept) |e| self.store.putSystem(e) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.TooLarge => return ops_results.bytes_cap_message, // they fitted in one job before
+        };
+        self.options.props.set("BipEcuFile", try bytes1252(self.job_arena.allocator(), stem(self.fileName())), true) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooLarge => ops_env.too_large_message,
+            error.JobRunning => props.job_running_message, // not for BipEcuFile
+            error.NullValue => "Object reference not set to an instance of an object.", // not for a value
+        };
+        return null;
+    }
+
+    /// ExecuteVJob's finally (Net:5911): set 0 for the virtual job `name` (CreateSystemResultDict
+    /// with a JobInfo that has no UsesInfo: OBJECT is SgbdFileName's), with the last JOBSTATUS
+    /// the machine holds, before the closed sets; BipEcuFile removed. The sets are valid until
+    /// the next job begins on the host.
+    pub fn finishVirtualJob(self: *JobHost, m: *const Machine, name: []const u8, group: []const u8, family: []const u8) error{OutOfMemory}![]const results.Set {
+        const a = self.job_arena.allocator();
+        self.store.job_status = m.job_status.items;
+        const variant = try bytes1252(a, stem(self.fileName()));
+        const sets = try self.store.finish(.{
+            .variant = variant,
+            .group = try bytes1252(a, group),
+            .family = try bytes1252(a, family),
+            .object = variant,
+            .job = name,
+            .system_results = self.options.props.systemResults(),
+        });
+        self.options.props.set("BipEcuFile", null, true) catch {}; // as endJob: only marks it removed
+        return sets;
     }
 
     /// SgbdFileName: the engine's, else the program's own name.
@@ -334,8 +390,20 @@ fn sgbdFileName(program: *const container.Program) []const u8 {
     return if (program.units.len > 0) program.units[0].name else "";
 }
 
-/// Path.GetFileNameWithoutExtension: the name up to its last dot.
-fn stem(name: []const u8) []const u8 {
+/// `e` with its name and value copied into `a`.
+fn copyEntry(a: Allocator, e: results.Entry) error{OutOfMemory}!results.Entry {
+    return .{ .name = try a.dupe(u8, e.name), .type = e.type, .value = switch (e.value) {
+        .integer, .real => e.value,
+        .text => |t| .{ .text = try a.dupe(u8, t) },
+        .binary => |b| .{ .binary = try a.dupe(u8, b) },
+    } };
+}
+
+/// Path.GetFileNameWithoutExtension: the name after its last `/` (the one separator on Linux
+/// and the Mac), up to its last dot. A variant name an IDENTIFIKATION gives may hold a `/`
+/// (it opens nothing, but an ENDE runs under it as the SGBD closes).
+fn stem(path: []const u8) []const u8 {
+    const name = path[if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0..];
     return name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse name.len];
 }
 
