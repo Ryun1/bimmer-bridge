@@ -110,3 +110,10 @@ interpreter reachable:
   either fails the job and changes nothing; EdiabasLib's dictionary grows without end.
 - D15: a format whose width or digit count (`L1` or `L2`) is above 1,024 is null in
   `formatResult`. EdiabasLib pads to any width.
+- D16 (proposed, to be confirmed by Ryan): a job holds at most 65,536 result sets besides set 0.
+  The `enewset` that would close one more fails the job. EdiabasLib's list grows without end, so
+  a job that calls `enewset` in a loop takes all the memory there is.
+- D17 (proposed, to be confirmed by Ryan): a job stores at most 64 MiB of results: every name and
+  value an `erg*` or `ergsysi` stores (a replaced value still counts), with each result's own
+  bookkeeping. The store that would pass it fails the job and changes nothing. EdiabasLib's
+  dictionaries grow without end.
