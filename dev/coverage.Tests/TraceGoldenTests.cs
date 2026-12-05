@@ -485,10 +485,10 @@ public sealed class TraceGoldenTests : IDisposable
     [Fact]
     public void Trace_fixtures_replay_is_what_the_engine_gives()
     {
-        var fromBuild = Steps("fixtures-replay", Golden.FixtureEcu(), Golden.FixtureJobs(), "replay");
+        var fromBuild = Steps("fixtures-replay", Golden.FixtureEcu(), Golden.FixtureJobsReplay(), "replay");
 
         var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), Golden.FixtureFiles);
-        Assert.Equal(fromBuild, Steps("fixtures-replay-copy", copy, Golden.FixtureJobs(), "replay"));
+        Assert.Equal(fromBuild, Steps("fixtures-replay-copy", copy, Golden.FixtureJobsReplay(), "replay"));
 
         Golden.CheckGz("trace-fixtures-replay.txt.gz", fromBuild);
     }
@@ -566,15 +566,55 @@ public sealed class TraceGoldenTests : IDisposable
             Count("trace-tail-replay.txt.gz"));
     }
 
-    /// The same on an empty libkline replay: fix_iface runs 315 steps and every one of its jobs
-    /// ends ok. Its first xsetpar block, [5, 255, 10], declares DS1, which libkline's gate refuses:
-    /// the transport stays latched for the rest of the run (KlineTransport.Connect), so each later
-    /// job's xconnect sets IFH-0018 and the calls after it run on an unconnected interface.
+    /// The same on an empty libkline replay, from the replay job list (fixture-jobs-replay.json):
+    /// fix_iface runs 315 steps in 29 jobs. The ends beyond fix_core's: on fix_iface the odd
+    /// xawlen (EdOperations' own length check) and the 7-value KWP2000* xsetpar
+    /// (IndexOutOfRangeException at EdInterfaceObd.cs:795, which no trap mask holds) end failed, and
+    /// the three xsends, the xsendf and the xrequf end in IFH-0006 (no parameters, no cable call).
     [Fact]
     public void The_fixtures_replay_trace_holds_1895_steps_in_4_runs()
     {
-        Assert.Equal(new StepCounts(Runs: 4, Init: 4, Own: 50, Exit: 0, Ident: 0, EndOk: 50, EndError: 3, EndFailed: 1, Steps: 1895, SetErrors: 70),
+        Assert.Equal(new StepCounts(Runs: 4, Init: 4, Own: 52, Exit: 0, Ident: 0, EndOk: 46, EndError: 7, EndFailed: 3, Steps: 1895, SetErrors: 38),
             Count("trace-fixtures-replay.txt.gz"));
+    }
+
+    /// In the replay fixtures trace every one of the 23 interface opcodes has a `&gt;` line on a
+    /// connected interface (no IFH-0056 after it) before the first block the gate refuses (DS1,
+    /// 05FF0A); after it the transport stays latched, and each of the two jobs that connect again
+    /// gets IFH-0018: the refusal outlives the session.
+    [Fact]
+    public void The_fixtures_replay_trace_runs_each_interface_opcode_connected_then_latches()
+    {
+        var lines = Golden.ReadGz("trace-fixtures-replay.txt.gz").Split('\n');
+        var start = Array.IndexOf(lines, "run fix_iface");
+        var latch = Array.IndexOf(lines, "job fix_iface.prg IFACE_SETPAR own 05FF0A");
+        Assert.True(start >= 0 && latch > start);
+        var end = Array.FindIndex(lines, latch, l => l.StartsWith("run ", StringComparison.Ordinal));
+        if (end < 0) end = lines.Length;
+
+        var connected = new HashSet<string>(StringComparer.Ordinal);
+        string? last = null;
+        for (var i = start; i < latch; i++)
+        {
+            if (Regex.Match(lines[i], "^>[0-9A-F]{8}: (x[a-z]+)") is { Success: true } m)
+            {
+                if (last != null) connected.Add(last);
+                last = InterfaceOps.Contains(m.Groups[1].Value) ? m.Groups[1].Value : null;
+            }
+            else if (lines[i].StartsWith('>') || lines[i].StartsWith("job ", StringComparison.Ordinal))
+            {
+                if (last != null) connected.Add(last);
+                last = null;
+            }
+            else if (lines[i] == "SetError: EDIABAS_IFH_0056" || lines[i] == "SetError: EDIABAS_IFH_0018")
+            {
+                last = null;
+            }
+        }
+
+        Assert.Equal([], InterfaceOps.Except(connected));
+        Assert.DoesNotContain("SetError: EDIABAS_IFH_0018", lines[start..latch]);
+        Assert.Equal(2, lines[latch..end].Count(l => l == "SetError: EDIABAS_IFH_0018"));
     }
 
     /// The mnemonics of the `&gt;` lines of a steps file's run.

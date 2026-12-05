@@ -548,6 +548,19 @@
       }
     },
     {
+      "name": "0x0001010F, a concept above 0xFFFF",
+      "given": { "params": [65807, 115200, 1200, 20, 10, 2, 5000] },
+      "expect": {
+        "error": "EDIABAS_IFH_0014",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 65807 }
+        ]
+      }
+    },
+    {
       "name": "0x010F, baud 0",
       "given": { "params": [271, 0, 1200, 20, 10, 2, 5000] },
       "expect": {

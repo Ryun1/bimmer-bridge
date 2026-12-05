@@ -1,0 +1,99 @@
+{
+ "comment": "The fixture job list (fixture-jobs.json) as run on the replay interface (coverage run --interface replay --ecu ediabasd/zig-out/fixtures/Ecu): golden files dev/golden/fixtures-replay.jsonl and trace-fixtures-replay.txt.gz. Only fix_iface differs: see its note. A run with \"trace\": false is recorded but not traced, so it is in no steps file.",
+ "runs": [
+  {
+   "run": "fix_core",
+   "sgbd": "fix_core",
+   "jobs": [
+    "CORE_MISC",
+    "CORE_MISC_ERR",
+    "CORE_STRINGS",
+    "CORE_INDEXED",
+    "CORE_SHIFTS",
+    "CORE_DIVS",
+    "CORE_DIVS_ERR",
+    "CORE_DIV0",
+    "CORE_FLOATS",
+    "CORE_FLOATS_ERR",
+    "CORE_A2FIX",
+    "CORE_BYTES"
+   ],
+   "note": "For the Zig interpreter core (plan 2): the ported opcodes upstream's coverage jobs never reach (nop, swap, gettmr, the string, shift, division, float and byte conversions) and their quirks: trap bits read with jt and jnt, stale bytes past a string's length, the string register's 1023-byte limit, shift counts past the width, zero-extended divs, flt2a's precisions, a2fix's clamp. Each _ERR job, and CORE_DIV0, ends in the error upstream raises. Each job keeps to the Core group, the result-storing opcodes and the group it is about, in this order"
+  },
+  {
+   "run": "fix_files",
+   "sgbd": "fix_files",
+   "jobs": [
+    "FILE_READ",
+    "FILE_MISSING",
+    "FILE_OUTSIDE",
+    "FILE_PRESENT"
+   ],
+   "note": "The file ops (fopen, freadln, ftell, ftellln, fseek, fread, fseekln, fclose) on fixture.txt beside the SGBD; a missing file under a trap mask; and a path outside the Ecu folder, which EdiabasLib opens; FILE_MISSING's trap test after an fopen that succeeds (FILE_PRESENT)"
+  },
+  {
+   "run": "fix_host",
+   "sgbd": "fix_host",
+   "jobs": [
+    "HOST_ETAG",
+    "HOST_ETAG##WANTED;ETAG_WANTED;ETAG_WANTED_LOWER;ETAG_UNWANTED",
+    "HOST_PLUGIN",
+    "HOST_WAIT",
+    "HOST_CFG",
+    "HOST_SYSRES",
+    "HOST_RESULTS"
+   ],
+   "note": "The host opcodes no coverage job runs that are not the interface's: etag without a results request (no jump) and with one that leaves out UNWANTED (its etag jumps; the request itself filters nothing, so UNWANTED is stored either way); the 9 plugin opcodes, which EdiabasLib ignores but for the pops' zeros and cleared overflow; wait 0 and waitex 0; cfgsg and cfgig of the constructor's defaults (not TracePath or IfhTrace, which the runner sets), Interface, IfhVersion, BipEcuFile and a missing name, cfgis of a new name and of CompatMode; ergsysi with a plain name (set 0); a result name twice, names that differ in case, enewset on an empty set"
+  },
+  {
+   "run": "fix_iface",
+   "sgbd": "fix_iface",
+   "jobs": [
+    "IFACE_CONNECT",
+    "IFACE_SETPAR#|",
+    "IFACE_SETPAR#|FF",
+    "IFACE_SETPAR#|0002",
+    "IFACE_SETPAR#|010002",
+    "IFACE_SETPAR#|000100000000",
+    "IFACE_AWLEN#|0100FFFF",
+    "IFACE_AWLEN#|",
+    "IFACE_AWLEN#|010203",
+    "IFACE_XSEND",
+    "IFACE_XSENDF",
+    "IFACE_XREQUF",
+    "IFACE_XRAW",
+    "IFACE_XKEYB",
+    "IFACE_XSTATE",
+    "IFACE_XBATT",
+    "IFACE_XIGNIT",
+    "IFACE_XLOOPT",
+    "IFACE_XGETPORT",
+    "IFACE_XSETPORT",
+    "IFACE_XPROG",
+    "IFACE_XSIRESET",
+    "IFACE_XRESET",
+    "IFACE_XBOOT",
+    "IFACE_SETPAR#|0D01000080250000B0040000140000000A0000000500000002000000",
+    "IFACE_XSEND",
+    "IFACE_SETPAR#|05FF0A",
+    "IFACE_SETPAR#|10003412",
+    "IFACE_SETPAR#|1001000078563412"
+   ],
+   "note": "The fixture list's fix_iface jobs reordered for the replay interface, and two added. On an empty libkline replay a concept the gate refuses latches the transport for the rest of the run (KlineTransport.Connect): each later xconnect sets IFH-0018. So every job that runs on a connected interface comes first, with no concept declared but the empty one: each of the 23 interface opcodes runs on a connected EdInterfaceObd (xsend, xsendf and xrequf stop at IFH-0006, no parameters, before any cable call). Then IFACE_SETPAR of a 7-value KWP2000* block (long words: 0x010D, 9600, 1200, 20, 10, 5, 2), which upstream reads past its end (EdInterfaceObd.cs:795, IndexOutOfRangeException): the job fails whatever its trap mask, the concept declared to libkline and accepted, no line call. IFACE_XSEND again: its xconnect clears the parameters (EdInterfaceBase.InterfaceConnect), so its xsend is IFH-0006 with no cable call, as before. Last, the fixture list's three refused blocks: 05FF0A (DS1) latches the transport, and 10003412 and 1001000078563412 each connect after it and get IFH-0018: the latch outlives the session."
+  },
+  {
+   "run": "fix_clock",
+   "sgbd": "fix_clock",
+   "jobs": [
+    "CLOCK_READ"
+   ],
+   "volatile": [
+    "DATE",
+    "TIME",
+    "TICKS"
+   ],
+   "trace": false,
+   "note": "date, time and ticks read the clock: their values are volatile and the run is not traced (a steps file holds no clock value); their lengths are kept"
+  }
+ ]
+}

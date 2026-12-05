@@ -52,7 +52,7 @@ public sealed class ConceptCasesTests
     public void Every_case_name_is_unique()
     {
         var names = Parse(File.ReadAllText(GoldenPath())).Select(c => c.Name).ToList();
-        Assert.Equal(40, names.Count);
+        Assert.Equal(41, names.Count);
         Assert.Equal(names.Count, names.Distinct().Count());
     }
 
