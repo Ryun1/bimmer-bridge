@@ -272,29 +272,44 @@ pub const Outcome = struct {
 };
 
 /// Runs one case's calls against an Obd over a replay of `events` (written to `dir` as `name`),
-/// as LinkCasesTests.Run does against KlineInterface: connect, the case's block, then each call.
-/// A transmit is TransmitData as BEST's xsend calls it in that test: the request with one byte
-/// of room for the checksum (LinkCasesTests.Transmit); an empty request is a receive only.
-/// Everything is allocated in `arena`. A case whose block does not pass, or that needs what
-/// later tasks port (CommRepeats above 0 and the readings: task 6), is an error.
+/// as LinkCasesTests.Run does against KlineInterface: connect, the case's block, its CommRepeats,
+/// then each call. A transmit is TransmitData as BEST's xsend calls it in that test: the request
+/// with one byte of room for the checksum (LinkCasesTests.Transmit), with RetryComm unset (so
+/// repeated); an empty request is a receive only. A reading is the property's value as the test
+/// prints it: BatteryVoltage and IgnitionVoltage are the fixed value while the DSR line is high
+/// and 0 otherwise (Obd:1128, :1152), State its two bytes in hex (Obd:1082); an error a failed
+/// DSR read sets is not part of the result, as it is not of the .NET test's. Everything is
+/// allocated in `arena`. A case whose block does not pass is an error.
 pub fn runCase(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, c: LinkCase, events: []const std.json.Value, strict: bool, through: Through) !Outcome {
     switch (through) {
         .obd => {},
     }
-    if (c.repeats != 0) return error.NotPortedYet;
     const r = try Rig.create(arena, arena, io, dir, name, events, strict);
     var closed = false;
     defer if (!closed) r.deinit();
     if (!r.obd.connect()) return error.ConnectFailed;
     if (try r.obd.setCommParameter(c.params) != .ok) return error.SetterFailed;
+    r.obd.setCommRepeats(c.repeats);
     const results = try arena.alloc(Result, c.calls.len);
     for (c.calls, results) |call_, *out| {
         const request = switch (call_) {
             .transmit => |t| t,
-            .battery, .ignition, .state => return error.NotPortedYet,
+            .battery, .ignition => {
+                const high = switch (r.obd.dsr()) {
+                    .state => |on| on,
+                    .raise => false,
+                };
+                const value: i64 = if (!high) 0 else if (call_ == .battery) obd.battery_voltage_value else obd.ignition_voltage_value;
+                out.* = .{ .value = try std.fmt.allocPrint(arena, "{d}", .{value}) };
+                continue;
+            },
+            .state => {
+                out.* = .{ .value = try upperHex(arena, &r.obd.stateBytes().bytes) };
+                continue;
+            },
         };
         const buf = if (request.len == 0) request else try std.mem.concat(arena, u8, &.{ request, &.{0} });
-        out.* = switch (r.obd.transmitData(buf)) {
+        out.* = switch (r.obd.transmit(buf, true)) {
             .response => |bytes| .{ .ok = try upperHex(arena, bytes) },
             .raise => |code| .{ .@"error" = errors.name(code) orelse return error.UnknownCode },
             // Neither is an EDIABAS error the golden file could hold.
@@ -850,10 +865,28 @@ test "link cases: on a strict replay of each case's calls the setter makes its f
     try testing.expectEqual(5, per_layer.get(.l5_kwp2000_star));
 }
 
-test "link cases, L3: the fifteen, each on a strict replay of its expect.strict and on a lenient replay of its given.recording" {
-    // LinkCasesTests.Build's checks of each case, on this engine's link: the .NET engine's
-    // results and last reason, no mismatch, every event used, one open. The cases are those
-    // named for this layer above, so a case nobody placed still fails the placement test.
+/// LinkCasesTests.Build's checks of one case, on this engine's link: on a strict replay of its
+/// expect.strict and on a lenient replay of its given.recording, the .NET engine's results and
+/// last reason, no mismatch, every event used, one open. One exception, as that test makes it
+/// (LinkCasesTests.cs:137-139): a refused send consumes no event, so "refused write" leaves its
+/// recording's one send unused on the lenient replay.
+fn expectCase(a: std.mem.Allocator, dir: std.Io.Dir, c: LinkCase, index: usize) !void {
+    errdefer std.debug.print("link case \"{s}\"\n", .{c.name});
+    for ([_]bool{ true, false }) |strict| {
+        errdefer std.debug.print("on a {s} replay\n", .{if (strict) "strict" else "lenient"});
+        const name = try std.fmt.allocPrint(a, "case-{d}-{}.jsonl", .{ index, strict });
+        const out = try runCase(a, testing.io, dir, name, c, if (strict) c.strict else c.recording, strict, .obd);
+        try testing.expectEqualDeep(c.results, out.results);
+        try testing.expectEqualStrings(c.last_reason, out.last_reason);
+        try testing.expectEqual(null, out.mismatch);
+        const unused: usize = if (!strict and std.mem.eql(u8, c.name, "refused write")) 1 else 0;
+        try testing.expectEqual(unused, out.remaining);
+        try testing.expectEqual(1, out.opens);
+    }
+}
+
+/// The cases named for `layer` above, each run by `expectCase`; the number run.
+fn expectLayer(layer: Layer) !usize {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -862,22 +895,53 @@ test "link cases, L3: the fifteen, each on a strict replay of its expect.strict 
     const cases = try readLinkCases(a, @embedFile("link_cases"));
     var ran: usize = 0;
     for (layer_of) |l| {
-        if (l.layer != .l3_transact) continue;
-        const c = try linkCase(cases, l.name);
-        errdefer std.debug.print("link case \"{s}\"\n", .{c.name});
-        for ([_]bool{ true, false }) |strict| {
-            errdefer std.debug.print("on a {s} replay\n", .{if (strict) "strict" else "lenient"});
-            const name = try std.fmt.allocPrint(a, "l3-{d}-{}.jsonl", .{ ran, strict });
-            const out = try runCase(a, testing.io, tmp.dir, name, c, if (strict) c.strict else c.recording, strict, .obd);
-            try testing.expectEqualDeep(c.results, out.results);
-            try testing.expectEqualStrings(c.last_reason, out.last_reason);
-            try testing.expectEqual(null, out.mismatch);
-            try testing.expectEqual(0, out.remaining);
-            try testing.expectEqual(1, out.opens);
-        }
+        if (l.layer != layer) continue;
+        try expectCase(a, tmp.dir, try linkCase(cases, l.name), ran);
         ran += 1;
     }
-    try testing.expectEqual(15, ran);
+    return ran;
+}
+
+test "link cases, L3: the fifteen, each on a strict replay of its expect.strict and on a lenient replay of its given.recording" {
+    // The cases are those named for this layer above, so a case nobody placed still fails the
+    // placement test.
+    try testing.expectEqual(15, try expectLayer(.l3_transact));
+}
+
+test "link cases, L4: a retry that succeeds; a retry that is not made after an echo failure; DSR high; DSR low" {
+    // Strict and lenient, as the L3 cases.
+    try testing.expectEqual(4, try expectLayer(.l4_retries));
+}
+
+test "link cases: all 20 BMW-FAST cases" {
+    // The whole file, by concept: every case whose block is BMW-FAST (0x010F) runs through the
+    // link, whatever layer it is named for, so none is left out by a name list. The others must
+    // be the five KWP2000* cases task 7 ports, by name; a case that is neither fails here.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cases = try readLinkCases(a, @embedFile("link_cases"));
+    var fast: usize = 0;
+    var kwp: usize = 0;
+    for (cases, 0..) |c, i| {
+        if (c.params.len > 0 and c.params[0] == 0x010F) {
+            try expectCase(a, tmp.dir, c, i);
+            fast += 1;
+            continue;
+        }
+        const task7 = for (layer_of) |l| {
+            if (std.mem.eql(u8, l.name, c.name)) break l.layer == .l5_kwp2000_star;
+        } else false;
+        if (!task7 or c.params.len == 0 or c.params[0] != 0x010D) {
+            std.debug.print("link case \"{s}\": neither BMW-FAST nor one of task 7's KWP2000* cases\n", .{c.name});
+            return error.TestUnexpectedResult;
+        }
+        kwp += 1;
+    }
+    try testing.expectEqual(20, fast);
+    try testing.expectEqual(5, kwp);
 }
 
 test "runCase: a result the golden file does not hold is told apart from a match" {

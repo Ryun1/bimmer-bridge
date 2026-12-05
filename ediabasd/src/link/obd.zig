@@ -3,7 +3,9 @@
 //! to libkline (engine/EdiabasLib.Native/KlineInterface.cs and KlineTransport.cs). L2 is the
 //! communication-parameter setter that declares the block to libkline and sets the line, and the
 //! raw send and receive. L3 is TransmitData over a send buffer that outlives each request, and one
-//! BMW-FAST attempt (`transOnce`); the retries (task 6) and KWP2000* (task 7) build on it.
+//! BMW-FAST attempt (`transOnce`). L4 is ObdTrans's retries around the attempt, and what the
+//! cable answers with no telegram: the DSR line and the state bytes. KWP2000* (task 7) builds on
+//! them.
 //!
 //! An `Obd` is the interface's state, not a session's: it lives as long as the interface (one per
 //! live interface, ruling P4-F19) and holds a session only between a connect and a disconnect.
@@ -40,6 +42,17 @@ pub const trans_buffer_size = 0x800;
 pub const add_rec_timeout = 20;
 /// EchoTimeout, Obd:164: how long the transmit waits for the cable's echo of a request.
 pub const echo_timeout = 100;
+
+/// BatteryVoltageValue, Obd:161: what BatteryVoltage answers (in mV) while the DSR line is high
+/// (Obd:1128; 0 while it is low). A fixed answer, not a reading: nothing in this engine measures
+/// a voltage, and the cable has no line that could. Upstream reads it from the config property
+/// ObdBatteryVoltage (Obd:370), which the .NET engine never sets.
+pub const battery_voltage_value = 12000;
+/// IgnitionVoltageValue, Obd:162: what IgnitionVoltage answers (in mV) while the DSR line is high
+/// (Obd:1152; the binding leaves HasIgnitionStatus unset, so it is always taken from the DSR
+/// line). A fixed answer, not a reading, as `battery_voltage_value`; from ObdIgnitionVoltage
+/// (Obd:376), which the .NET engine never sets.
+pub const ignition_voltage_value = 12000;
 
 /// What an opener answers: an open session, or libkline's reason for the open that failed
 /// (KlineTransport.Connect, KlineTransport.cs:250-253).
@@ -96,6 +109,15 @@ pub const Transmit = union(enum) {
     /// The job was cancelled (ruling P4-F2): not an EDIABAS error.
     canceled,
 };
+
+/// What GetDsrState (Obd:2905) answers: the DSR line, or the error it sets when the line cannot
+/// be read (IFH-0019), in which case upstream answers false.
+pub const Dsr = union(enum) { state: bool, raise: errors.Code };
+
+/// What the State property (Obd:1082) answers once connected: byte 0 is 0x00; byte 1 is 0x00
+/// while the DSR line is high and 0x30 while it is low or cannot be read. `raise` is the error
+/// GetDsrState set (IFH-0019), the bytes answered all the same.
+pub const StateBytes = struct { bytes: [2]u8, raise: ?errors.Code };
 
 /// TelLengthBmwFast, Base:881: a BMW-FAST telegram's length without its checksum, read from the
 /// header at the start of `buffer`: the low 6 bits of byte 0 plus the 3 header bytes; if they
@@ -221,6 +243,11 @@ pub const Obd = struct {
     /// LastResponseTick (Obd:238), on `clock`'s monotonic count: set when a transmit ends with a
     /// response; 0 (DateTime.MinValue's ticks) after the setter's reset (Obd:451).
     last_response_ms: u64 = 0,
+    /// CommRepeatsProtected (Base:67): how many times a failed transmit is repeated. Upstream's
+    /// UInt32, set by the SGBD's xreps whole (EdOperations.cs:3016); 0 until set. Neither the
+    /// setter nor a transmit changes it; the interface's connect sets it to 0 (Base:161, the live
+    /// interface's, task 8).
+    comm_repeats: u32 = 0,
 
     /// `arena` holds the copy of the parameter block; it must outlive the Obd. Nothing is
     /// connected: `connect` asks `opener` for a session.
@@ -407,33 +434,88 @@ pub const Obd = struct {
     // L3, the transact (task 5): TransmitData's own checks over the persistent send buffer, and
     // one attempt of the BMW-FAST transmit, TransBmwFast over TransKwp2000.
 
+    /// CommRepeats' setter (Base:672): kept whole, as upstream's UInt32 keeps it.
+    pub fn setCommRepeats(self: *Obd, repeats: u32) void {
+        self.comm_repeats = repeats;
+    }
+
     /// TransmitData, Obd:1674, on this cable (no EDIC, no simulation, no transmit cache): no
     /// parameter block is IFH-0006 (Obd:1861); a request longer than the send buffer is IFH-0031
     /// (Obd:1867); otherwise the request is copied to the front of the send buffer, over whatever
     /// an earlier request left there (Obd:2015, then the comm thread's copy into its own buffer,
-    /// Obd:3093), and the transmit runs (ObdTrans). An empty request is a receive only. The
-    /// response lies in this Obd's receive buffer: valid until the next transmit.
+    /// Obd:3093), once for the call, and the transmit runs with its retries (ObdTrans).
+    /// `retry_comm` is the config property RetryComm as ObdTrans reads it (Obd:3653,
+    /// props.Props.retryComm): false makes one attempt whatever CommRepeats is. An empty request
+    /// is a receive only. The response lies in this Obd's receive buffer: valid until the next
+    /// transmit.
     ///
     /// Frequent mode is never active here (SendBufferFrequentLength, Obd:1854: neither concept
     /// offers it), the transmit cache is off (EnableTransmitCache is never set), and the comm
     /// thread adds nothing for BMW-FAST (CommThreadFunc, Obd:3074): there is no thread here.
-    pub fn transmitData(self: *Obd, request: []const u8) Transmit {
+    pub fn transmit(self: *Obd, request: []const u8, retry_comm: bool) Transmit {
         if (self.comm_parameter == null) return .{ .raise = errors.ifh_0006 };
         if (request.len > self.send_buffer.len) return .{ .raise = errors.ifh_0031 };
         @memcpy(self.send_buffer[0..request.len], request);
-        return self.obdTrans(request.len);
+        return self.obdTrans(request.len, retry_comm);
     }
 
-    /// ObdTrans, Obd:3632, without its retries (task 6 adds them): the external interface is in
-    /// use (UseExtInterfaceFunc), so IFH-0019 is not reached; no transmit function (the reset
-    /// after a refused block, ruling P4-R9) is IFH-0006.
-    fn obdTrans(self: *Obd, send_len: usize) Transmit {
+    /// ObdTrans, Obd:3632: the external interface is in use (UseExtInterfaceFunc), so IFH-0019
+    /// is not reached; no transmit function (the reset after a refused block, ruling P4-R9) is
+    /// IFH-0006, with no attempt; otherwise `retryLoop` over `transOnce` with CommRepeats, or 0
+    /// repeats when RetryComm says no (Obd:3652-3660).
+    fn obdTrans(self: *Obd, send_len: usize, retry_comm: bool) Transmit {
         const concept = self.par_state.transmit orelse return .{ .raise = errors.ifh_0006 };
-        return self.transOnce(concept, send_len);
+        const retries: u32 = if (retry_comm) self.comm_repeats else 0;
+        return self.retryLoop(concept, send_len, retries, transOnce);
+    }
+
+    /// One attempt of a transmit, as `retryLoop` calls it (`transOnce`; tests give their own).
+    const Attempt = *const fn (self: *Obd, concept: params.Concept, send_len: usize) Transmit;
+
+    /// ObdTrans's loop, Obd:3662: `attempt` up to `1 + retries` times. An answer ends it; so does
+    /// IFH-0003 (an interface error: a failed send, a missing or wrong echo), IFH-0011, and any
+    /// error of a receive-only call (`send_len` 0). Every other error is attempted again: from
+    /// BMW-FAST's transmit that is IFH-0009 (no answer, a short one, a bad header or checksum).
+    /// The last attempt's error is the answer, IFH-0011 reported as IFH-0010 (Obd:3683).
+    ///
+    /// Each attempt is the whole transmit again (TransKwp2000 from its start, on the send buffer
+    /// as TransmitData left it): the pending addresses are forgotten, the checksum is written
+    /// again at the same place, the regeneration wait runs again (from the last response, which
+    /// a failed attempt does not move, so on a monotonic clock it never waits a second time),
+    /// then the inter-byte time, the purge and the send.
+    ///
+    /// The count is upstream's arithmetic, quirks included: `retries + 1` is C#'s unchecked
+    /// UInt32 addition, so CommRepeats 0xFFFFFFFF makes no attempt at all, and the transmit
+    /// answers ERR_NONE with an empty response, nothing sent (quirk test below); the counter is
+    /// an `int` compared as a `long`, so from 0x7FFFFFFF repeats it wraps before it reaches the
+    /// count and the loop has no end of its own (EdicSimulation is false here, so
+    /// ParEdicAddRetries adds 0). What bounds the attempts is the job: each attempt reaches the
+    /// cable only after looking at the job's cancel (its timeout too, plan 3's at most 60 s,
+    /// cancelling through std.Io), and it is looked at before every repeat as well, so an attempt
+    /// that makes no cable call still ends with the job (ruling P4-F2: `canceled`, never an
+    /// EDIABAS error). An attempt that ends `failed` (.NET's exception) or `canceled` ends the
+    /// loop at once: an exception leaves ObdTrans, and a cancel is not a failure to repeat.
+    fn retryLoop(self: *Obd, concept: params.Concept, send_len: usize, retries: u32, attempt: Attempt) Transmit {
+        const count: i64 = retries +% 1;
+        var last: ?errors.Code = null;
+        var i: i32 = 0;
+        while (@as(i64, i) < count) : (i +%= 1) {
+            if (last != null and self.cancelRequested()) return .canceled;
+            const code = switch (attempt(self, concept, send_len)) {
+                .raise => |code| code,
+                else => |t| return t,
+            };
+            last = code;
+            if (code == errors.ifh_0003 or code == errors.ifh_0011 or send_len == 0) break;
+        }
+        // No attempt: ObdTrans's ERR_NONE with receiveLength 0 (Obd:3634), which TransmitData
+        // answers with an empty response.
+        const code = last orelse return .{ .response = self.rec_buffer[0..0] };
+        return .{ .raise = if (code == errors.ifh_0011) errors.ifh_0010 else code };
     }
 
     /// One attempt, without retries: ParTransmitFunc (Obd:3664), `concept`'s transmit, on the
-    /// first `send_len` bytes of the send buffer (`transmitData` put the request there and
+    /// first `send_len` bytes of the send buffer (`transmit` put the request there and
     /// refused one longer than the buffer; 0 is a receive only). BMW-FAST is TransBmwFast
     /// (Obd:3768) over TransKwp2000 (Obd:4110). The response is valid until the next call.
     fn transOnce(self: *Obd, concept: params.Concept, send_len: usize) Transmit {
@@ -582,6 +664,37 @@ pub const Obd = struct {
         // checksum index was checked to lie inside the buffer.
         const response_len = telLengthBmwFast(&self.rec_buffer) + 1;
         return .{ .response = self.rec_buffer[0..response_len] };
+    }
+
+    /// GetDsrState, Obd:2905, over ReadDsrRaw (Obd:2876) and the binding's GetDsr
+    /// (KlineTransport.cs:313): libkline's DSR line. The binding checks no latch and libkline's
+    /// read refuses none, so a latched interface with its session open still reads the line, as
+    /// does one whose last block left no transmit function (ruling P4-R9: the line does not
+    /// depend on the concept). With no session the read is libkline's null handle, Io (kept as
+    /// the first failure); Io and a replay's mismatch are a failed read: IFH-0019, and upstream
+    /// answers false. libkline's getDsr cannot answer `cancelled` (kline/src/session.zig:450: a
+    /// port's IoError holds no Cancelled, a replay answers ok or a mismatch); if it did, this
+    /// would be a failed read. "Not connected" (IFH-0056, Obd:1088, :1121, :1145) is the live
+    /// interface's check, before this one (task 8).
+    pub fn dsr(self: *Obd) Dsr {
+        const s = self.session orelse {
+            _ = self.check(.io);
+            return .{ .raise = errors.ifh_0019 };
+        };
+        var on = false;
+        return switch (self.checkOn(s, s.getDsr(&on))) {
+            .ok => .{ .state = on },
+            .failed, .canceled => .{ .raise = errors.ifh_0019 },
+        };
+    }
+
+    /// The State property's bytes, Obd:1082, once connected: { 0x00, DSR high ? 0x00 : 0x30 },
+    /// with GetDsrState's error when the line cannot be read (then 0x30, as for a low line).
+    pub fn stateBytes(self: *Obd) StateBytes {
+        return switch (self.dsr()) {
+            .state => |on| .{ .bytes = .{ 0x00, if (on) 0x00 else 0x30 }, .raise = null },
+            .raise => |code| .{ .bytes = .{ 0x00, 0x30 }, .raise = code },
+        };
     }
 
     /// The wait before a request (Obd:4127): until RegenTime has passed since the last response
@@ -1412,7 +1525,7 @@ test "the request's checksum is appended unless the block says by-user; the answ
         try b.init(try s.json(), true);
         defer b.deinit();
         try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&block));
-        const got = b.rig.obd.transmitData(c.request);
+        const got = b.rig.obd.transmit(c.request, true);
         if (c.want) |w| try expectResponse(w, got) else try expectRaise(errors.ifh_0009, got);
         try b.expectAllUsed();
         try testing.expectEqual(Reason.ok, b.rig.obd.lastReason());
@@ -1440,21 +1553,21 @@ test "the regeneration wait is counted from the last response, and slept on the 
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
     // Quirk: after the setter the last response is DateTime.MinValue's 0 ticks (Obd:451), so the
     // first request waits until the clock reads RegenTime (20 ms): from 0 here.
-    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
     try testing.expectEqualSlices(u64, &.{20}, fixed.slept.items);
     // 5 ms after the response: 15 more.
     fixed.mono_ms += 5;
-    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
     try testing.expectEqualSlices(u64, &.{ 20, 15 }, fixed.slept.items);
     // 30 ms after: none.
     fixed.mono_ms += 30;
-    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
     try testing.expectEqual(2, fixed.slept.items.len);
     // The setter's reset puts the last response back at 0 (Obd:451): 10 ms after a response
     // the next request does not wait, as the clock reads more than 20.
     fixed.mono_ms += 10;
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
-    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
     try testing.expectEqual(2, fixed.slept.items.len);
     try b.expectAllUsed();
 
@@ -1472,7 +1585,7 @@ test "the regeneration wait is counted from the last response, and slept on the 
         var block = fast_block;
         block[3] = c.regen;
         try testing.expectEqual(SetResult.ok, try l.rig.obd.setCommParameter(&block));
-        _ = l.rig.obd.transmitData(&ident5);
+        _ = l.rig.obd.transmit(&ident5, true);
         try testing.expectEqualSlices(u64, c.slept, l.rig.fixed.slept.items);
     }
 }
@@ -1505,24 +1618,24 @@ test "the regeneration wait counts from the last response: a receive-only answer
     const fixed = &b.rig.fixed;
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
     // The clock reads 0: 20 ms, and the response at 20.
-    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
     try testing.expectEqualSlices(u64, &.{20}, fixed.slept.items);
     // At 25: 15 ms, sent at 40, no answer.
     fixed.mono_ms += 5;
-    try expectRaise(errors.ifh_0009, o.transmitData(&ident5));
+    try expectRaise(errors.ifh_0009, o.transmit(&ident5, true));
     try testing.expectEqualSlices(u64, &.{ 20, 15 }, fixed.slept.items);
     // At 45: 25 ms since the response at 20, so no wait, though the failed one was sent 5 ms
     // ago. Answered at 45.
     fixed.mono_ms += 5;
-    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
     try testing.expectEqual(2, fixed.slept.items.len);
     // At 95, a receive only, answered: no wait (nothing is sent), and the last response is 95.
     fixed.mono_ms += 50;
-    try expectResponse(ident_answer, o.transmitData(&.{}));
+    try expectResponse(ident_answer, o.transmit(&.{}, true));
     try testing.expectEqual(2, fixed.slept.items.len);
     // At 100: 5 ms since that response, 55 since the last send: 15 ms.
     fixed.mono_ms += 5;
-    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
     try testing.expectEqualSlices(u64, &.{ 20, 15, 15 }, fixed.slept.items);
     try b.expectAllUsed();
 }
@@ -1540,8 +1653,8 @@ test "KWP2000*'s transmit answers IFH-0006 with no cable call until it is ported
     defer b.deinit();
     const o = &b.rig.obd;
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&.{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 }));
-    try expectRaise(errors.ifh_0006, o.transmitData(&.{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x00 }));
-    try expectRaise(errors.ifh_0006, o.transmitData(&.{}));
+    try expectRaise(errors.ifh_0006, o.transmit(&.{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x00 }, true));
+    try expectRaise(errors.ifh_0006, o.transmit(&.{}, true));
     try b.expectAllUsed();
     try testing.expectEqual(0, b.rig.fixed.slept.items.len);
     try testing.expectEqual(Reason.ok, o.lastReason());
@@ -1569,8 +1682,8 @@ test "the echo is read with 100 ms and compared; a wrong or missing echo is IFH-
     defer b.deinit();
     const o = &b.rig.obd;
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
-    try expectRaise(errors.ifh_0003, o.transmitData(&ident5));
-    try expectRaise(errors.ifh_0003, o.transmitData(&ident5));
+    try expectRaise(errors.ifh_0003, o.transmit(&ident5, true));
+    try expectRaise(errors.ifh_0003, o.transmit(&ident5, true));
     try b.expectAllUsed();
     // Timeouts are not kept as the first failure.
     try testing.expectEqual(Reason.ok, o.lastReason());
@@ -1603,14 +1716,14 @@ test "the header is read with TimeoutStd, or TimeoutNr78 when a pending address 
     defer b.deinit();
     const o = &b.rig.obd;
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
-    try expectResponse(ident_answer, o.transmitData(&ident5));
-    try expectResponse("82F1135A8060", o.transmitData(&.{}));
-    try expectResponse(ident_answer, o.transmitData(&ident5));
-    try expectResponse(ident_answer, o.transmitData(&ident5));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
+    try expectResponse("82F1135A8060", o.transmit(&.{}, true));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
     try testing.expect(o.nr78.any());
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
     try testing.expect(!o.nr78.any());
-    try expectRaise(errors.ifh_0009, o.transmitData(&.{}));
+    try expectRaise(errors.ifh_0009, o.transmit(&.{}, true));
     try b.expectAllUsed();
 }
 
@@ -1633,7 +1746,7 @@ test "a first byte whose top two bits are not 10 is IFH-0009" {
     try b.init(try s.json(), true);
     defer b.deinit();
     try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
-    for (0..4) |_| try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
+    for (0..4) |_| try expectRaise(errors.ifh_0009, b.rig.obd.transmit(&ident5, true));
     try b.expectAllUsed();
 }
 
@@ -1660,7 +1773,7 @@ test "nr78: pending past the limit ends the transmit; the count is per source ad
             try b.init(try s.json(), true);
             defer b.deinit();
             try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&block));
-            try expectResponse(pend12, b.rig.obd.transmitData(&ident5));
+            try expectResponse(pend12, b.rig.obd.transmit(&ident5, true));
             try b.expectAllUsed();
         }
     }
@@ -1687,8 +1800,8 @@ test "nr78: pending past the limit ends the transmit; the count is per source ad
         try b.init(try s.json(), true);
         defer b.deinit();
         try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&block));
-        try expectResponse("82F1135A8060", b.rig.obd.transmitData(&ident5));
-        try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
+        try expectResponse("82F1135A8060", b.rig.obd.transmit(&ident5, true));
+        try expectRaise(errors.ifh_0009, b.rig.obd.transmit(&ident5, true));
         try b.expectAllUsed();
     }
     {
@@ -1707,7 +1820,7 @@ test "nr78: pending past the limit ends the transmit; the count is per source ad
         try b.init(try s.json(), true);
         defer b.deinit();
         try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
-        try expectResponse("82F1F15A803E", b.rig.obd.transmitData(&ident5));
+        try expectResponse("82F1F15A803E", b.rig.obd.transmit(&ident5, true));
         try b.expectAllUsed();
         try testing.expectEqual(255, b.rig.obd.nr78.present.count());
     }
@@ -1741,7 +1854,7 @@ test "transact: a length the buffer cannot hold, or bytes that never come, end i
         try b.init(try s.json(), true);
         defer b.deinit();
         try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
-        try expectResponse(tel, b.rig.obd.transmitData(&ident5));
+        try expectResponse(tel, b.rig.obd.transmit(&ident5, true));
         try b.expectAllUsed();
     }
     try testing.expectEqual(2 * trans_buffer_size, (try hexOf(a, try telegram(a, &.{ 0x80, 0xF1, 0x12, 0x00, 0x07, 0xF9 }, 0x7F9))).len);
@@ -1755,7 +1868,7 @@ test "transact: a length the buffer cannot hold, or bytes that never come, end i
         try b.init(try s.json(), true);
         defer b.deinit();
         try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
-        try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
+        try expectRaise(errors.ifh_0009, b.rig.obd.transmit(&ident5, true));
         // No tail read was made: the strict replay is used up, with no mismatch.
         try b.expectAllUsed();
         try testing.expectEqual(Reason.io, b.rig.obd.lastReason());
@@ -1775,8 +1888,8 @@ test "transact: a length the buffer cannot hold, or bytes that never come, end i
         try b.init(try s.json(), true);
         defer b.deinit();
         try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
-        try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
-        try expectRaise(errors.ifh_0009, b.rig.obd.transmitData(&ident5));
+        try expectRaise(errors.ifh_0009, b.rig.obd.transmit(&ident5, true));
+        try expectRaise(errors.ifh_0009, b.rig.obd.transmit(&ident5, true));
         try b.expectAllUsed();
         try testing.expectEqual(Reason.ok, b.rig.obd.lastReason());
     }
@@ -1787,7 +1900,7 @@ test "transact: a length the buffer cannot hold, or bytes that never come, end i
     , false);
     defer l.deinit();
     try testing.expectEqual(SetResult.ok, try l.rig.obd.setCommParameter(&fast_block));
-    try expectRaise(errors.ifh_0009, l.rig.obd.transmitData(&ident5));
+    try expectRaise(errors.ifh_0009, l.rig.obd.transmit(&ident5, true));
     try testing.expectEqual(null, l.rig.replay.mismatch());
 }
 
@@ -1826,7 +1939,7 @@ test "transact: a request shorter than its header, or whose length byte disagree
     const o = &b.rig.obd;
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
     for ([_][]const u8{ &ident5, &.{0x83}, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0xAA, 0xBB }, &.{0x85}, &.{} }) |request| {
-        try expectRaise(errors.ifh_0009, o.transmitData(request));
+        try expectRaise(errors.ifh_0009, o.transmit(request, true));
     }
     try b.expectAllUsed();
 
@@ -1842,8 +1955,8 @@ test "transact: a request shorter than its header, or whose length byte disagree
     , true);
     defer n.deinit();
     try testing.expectEqual(SetResult.ok, try n.rig.obd.setCommParameter(&fast_block));
-    try expectRaise(errors.ifh_0031, n.rig.obd.transmitData(big));
-    try expectRaise(errors.ifh_0003, n.rig.obd.transmitData(big[0..trans_buffer_size]));
+    try expectRaise(errors.ifh_0031, n.rig.obd.transmit(big, true));
+    try expectRaise(errors.ifh_0003, n.rig.obd.transmit(big[0..trans_buffer_size], true));
     try n.expectAllUsed();
 }
 
@@ -1871,13 +1984,13 @@ test "transact: a header that says 0x800 or more is .NET's index exception, or w
     const o = &b.rig.obd;
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
     for ([_][]const u8{ &.{ 0x80, 0x12, 0xF1, 0x00, 0x07, 0xFA }, &.{ 0x80, 0x12, 0xF1, 0x00, 0xFF, 0xFF } }) |request| {
-        try testing.expectEqualDeep(Transmit{ .failed = "Index was outside the bounds of the array." }, o.transmitData(request));
+        try testing.expectEqualDeep(Transmit{ .failed = "Index was outside the bounds of the array." }, o.transmit(request, true));
     }
     // The checksum is written before the regeneration wait (Obd:4122, :4127): the exception
     // comes first, so nothing was slept, where the first request after the setter waits 20 ms
     // (the clock reads 0).
     try testing.expectEqual(0, b.rig.fixed.slept.items.len);
-    try expectRaise(errors.ifh_0009, o.transmitData(full[0..8]));
+    try expectRaise(errors.ifh_0009, o.transmit(full[0..8], true));
     try b.expectAllUsed();
     try testing.expectEqual(Reason.ok, o.lastReason());
 
@@ -1892,7 +2005,7 @@ test "transact: a header that says 0x800 or more is .NET's index exception, or w
     try bu.init(try u.json(), true);
     defer bu.deinit();
     try testing.expectEqual(SetResult.ok, try bu.rig.obd.setCommParameter(&by_user));
-    try expectRaise(errors.ifh_0003, bu.rig.obd.transmitData(&.{ 0x80, 0x12, 0xF1, 0x00, 0xFF, 0xFF }));
+    try expectRaise(errors.ifh_0003, bu.rig.obd.transmit(&.{ 0x80, 0x12, 0xF1, 0x00, 0xFF, 0xFF }, true));
     try bu.expectAllUsed();
     try testing.expectEqual(Reason.io, bu.rig.obd.lastReason());
 }
@@ -1907,17 +2020,17 @@ test "transmit before any parameters is IFH-0006" {
     , true);
     defer b.deinit();
     const o = &b.rig.obd;
-    try expectRaise(errors.ifh_0006, o.transmitData(&ident5));
-    try expectRaise(errors.ifh_0006, o.transmitData(&.{}));
+    try expectRaise(errors.ifh_0006, o.transmit(&ident5, true));
+    try expectRaise(errors.ifh_0006, o.transmit(&.{}, true));
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
     // Too short: IFH-0041, and the reset.
     try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try o.setCommParameter(&.{0x010F}));
-    try expectRaise(errors.ifh_0006, o.transmitData(&ident5));
+    try expectRaise(errors.ifh_0006, o.transmit(&ident5, true));
     o.clearCommParameter();
-    try expectRaise(errors.ifh_0006, o.transmitData(&ident5));
+    try expectRaise(errors.ifh_0006, o.transmit(&ident5, true));
     // IFH-0006 comes before IFH-0031 (Obd:1861, :1867).
     var big: [trans_buffer_size + 1]u8 = @splat(0);
-    try expectRaise(errors.ifh_0006, o.transmitData(&big));
+    try expectRaise(errors.ifh_0006, o.transmit(&big, true));
     try b.expectAllUsed();
 
     // A concept the gate refuses (DS2): the reset holds, so IFH-0006 with no cable call, where
@@ -1926,7 +2039,7 @@ test "transmit before any parameters is IFH-0006" {
     try l.init("[]", true);
     defer l.deinit();
     try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try l.rig.obd.setCommParameter(&.{ 6, 9600, 0, 0, 0, 1200, 20, 10 }));
-    try expectRaise(errors.ifh_0006, l.rig.obd.transmitData(&ident5));
+    try expectRaise(errors.ifh_0006, l.rig.obd.transmit(&ident5, true));
     try testing.expectEqual(null, l.rig.replay.mismatch());
 }
 
@@ -1944,7 +2057,7 @@ test "latched: the transmit's send makes no libkline call, and is IFH-0003" {
     defer b.deinit();
     try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
     b.rig.obd.latched = true;
-    try expectRaise(errors.ifh_0003, b.rig.obd.transmitData(&ident5));
+    try expectRaise(errors.ifh_0003, b.rig.obd.transmit(&ident5, true));
     try b.expectAllUsed();
 }
 
@@ -1959,7 +2072,7 @@ test "a cancel from the cable ends the transmit as canceled, never as IFH-0003 o
     const o = &b.rig.obd;
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
     try testing.expect(o.transmitCancel(true));
-    try testing.expectEqual(Transmit.canceled, o.transmitData(&ident5));
+    try testing.expectEqual(Transmit.canceled, o.transmit(&ident5, true));
     try testing.expectEqual(Reason.ok, o.lastReason());
     try testing.expect(o.transmitCancel(false));
     // A recorded cancelled answer, in the header read.
@@ -1971,14 +2084,14 @@ test "a cancel from the cable ends the transmit as canceled, never as IFH-0003 o
     , true);
     defer r.deinit();
     try testing.expectEqual(SetResult.ok, try r.rig.obd.setCommParameter(&fast_block));
-    try testing.expectEqual(Transmit.canceled, r.rig.obd.transmitData(&ident5));
+    try testing.expectEqual(Transmit.canceled, r.rig.obd.transmit(&ident5, true));
     try r.expectAllUsed();
     try testing.expectEqual(Reason.ok, r.rig.obd.lastReason());
 }
 
 /// Whether a transmit of the ident ended as cancelled.
 fn transmitCanceled(o: *Obd) bool {
-    return o.transmitData(&ident5) == .canceled;
+    return o.transmit(&ident5, true) == .canceled;
 }
 
 test "a job's std.Io cancel request ends the regeneration wait: canceled, nothing sent" {
@@ -1997,4 +2110,304 @@ test "a job's std.Io cancel request ends the regeneration wait: canceled, nothin
     var f = try testing.io.concurrent(transmitCanceled, .{o});
     try testing.expect(f.cancel(testing.io));
     try testing.expectEqual(Reason.ok, o.lastReason());
+}
+
+// L4, the retries (task 6).
+
+/// The pending answer from 12 (`7F 1A 78`).
+const pending12 = "83F1127F1A7897";
+
+test "transmit: repeats 1 makes a second attempt after a timeout; the second attempt's calls start at inter-byte" {
+    // Obd:3662: IFH-0009 is attempted again, the whole TransKwp2000 from its start: the
+    // inter-byte time, the purge, the send and its echo again (the strict case "a retry that
+    // succeeds"). The regeneration wait runs again too, from the last response, which the failed
+    // attempt did not move: the first attempt waited it out, so the second sleeps nothing.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.sendEchoed("8212F11A801F");
+    try s.miss(4, 1220, 30);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer(ident_answer, 1220);
+    try s.setter(&fast_block);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    o.setCommRepeats(1);
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
+    try testing.expectEqualSlices(u64, &.{20}, b.rig.fixed.slept.items);
+    try testing.expectEqual(Reason.ok, o.lastReason());
+    // CommRepeats outlives the transmit and the setter (only the interface's connect clears it).
+    try testing.expectEqual(1, o.comm_repeats);
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    try testing.expectEqual(1, o.comm_repeats);
+    try b.expectAllUsed();
+}
+
+test "transmit: no retry after an echo failure" {
+    // Obd:3671: IFH-0003 is an interface error and ends the loop: a missing echo, a wrong one,
+    // and a send the binding refuses (latched), each one attempt whatever CommRepeats is.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    // Missing: drain with EchoTimeout.
+    try s.send("8212F11A801F");
+    try s.miss(6, 120, 30);
+    try s.miss(trans_buffer_size, 120, 30);
+    // Wrong: drain with TimeoutStd.
+    try s.send("8212F11A801F");
+    try s.recv("8212F11A8000", 120, 30);
+    try s.miss(trans_buffer_size, 1220, 30);
+    // Latched: the inter-byte time and the purge, no send.
+    try s.add("{{\"op\": \"interbyte\", \"ms\": 0}}", .{});
+    try s.add("{{\"op\": \"purge\"}}", .{});
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    o.setCommRepeats(3);
+    try expectRaise(errors.ifh_0003, o.transmit(&ident5, true));
+    try expectRaise(errors.ifh_0003, o.transmit(&ident5, true));
+    o.latched = true;
+    try expectRaise(errors.ifh_0003, o.transmit(&ident5, true));
+    try b.expectAllUsed();
+}
+
+test "transmit: RetryComm 0 makes one attempt whatever CommRepeats is" {
+    // Obd:3653-3660: RetryComm "0" sets the repeats to 0 for this transmit; CommRepeats is kept.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.sendEchoed("8212F11A801F");
+    try s.miss(4, 1220, 30);
+    // With RetryComm, the same CommRepeats: three attempts.
+    for (0..3) |_| {
+        try s.sendEchoed("8212F11A801F");
+        try s.miss(4, 1220, 30);
+    }
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    o.setCommRepeats(2);
+    try expectRaise(errors.ifh_0009, o.transmit(&ident5, false));
+    // One attempt used: the three others' five calls each are left.
+    try testing.expectEqual(15, b.rig.replay.remaining());
+    try expectRaise(errors.ifh_0009, o.transmit(&ident5, true));
+    try b.expectAllUsed();
+}
+
+/// A scripted attempt for `retryLoop`: answers `answers` in turn (the last one again once they
+/// run out) and counts its calls.
+const Fake = struct {
+    var answers: []const Transmit = &.{};
+    var calls: u64 = 0;
+
+    fn reset(list: []const Transmit) void {
+        answers = list;
+        calls = 0;
+    }
+
+    fn attempt(_: *Obd, _: params.Concept, _: usize) Transmit {
+        const t = answers[@min(calls, answers.len - 1)];
+        calls += 1;
+        return t;
+    }
+};
+
+test "transmit: IFH-0011 from an attempt is reported as IFH-0010" {
+    // Obd:3675 and :3681: IFH-0011 (an unknown interface) ends the loop, and is hidden as
+    // IFH-0010. BMW-FAST's transmit never gives it; the loop is shown it by a scripted attempt.
+    var b: Bench = undefined;
+    try b.init("[]", false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    Fake.reset(&.{.{ .raise = errors.ifh_0011 }});
+    try expectRaise(errors.ifh_0010, o.retryLoop(.bmw_fast, 6, 5, Fake.attempt));
+    try testing.expectEqual(1, Fake.calls);
+    // Reached after other errors too.
+    Fake.reset(&.{ .{ .raise = errors.ifh_0009 }, .{ .raise = errors.ifh_0011 } });
+    try expectRaise(errors.ifh_0010, o.retryLoop(.bmw_fast, 6, 5, Fake.attempt));
+    try testing.expectEqual(2, Fake.calls);
+}
+
+test "transmit: a receive-only call is not retried" {
+    // Obd:3679: with nothing to send the first error ends the loop.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.miss(4, 1220, 30);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    o.setCommRepeats(3);
+    try expectRaise(errors.ifh_0009, o.transmit(&.{}, true));
+    try b.expectAllUsed();
+    // Whatever the error is.
+    Fake.reset(&.{.{ .raise = errors.ifh_0006 }});
+    try expectRaise(errors.ifh_0006, o.retryLoop(.bmw_fast, 0, 3, Fake.attempt));
+    try testing.expectEqual(1, Fake.calls);
+}
+
+test "retries: every error but IFH-0003 and IFH-0011 is attempted again, 1 + CommRepeats times; an answer, an exception or a cancel ends the loop at once" {
+    var b: Bench = undefined;
+    try b.init("[]", false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    const Case = struct { answers: []const Transmit, retries: u32, calls: u64, want: Transmit };
+    const failed: Transmit = .{ .failed = params.index_out_of_range };
+    for ([_]Case{
+        // IFH-0009 (and any code but the two) is attempted 1 + retries times; the last error is
+        // the answer.
+        .{ .answers = &.{.{ .raise = errors.ifh_0009 }}, .retries = 0, .calls = 1, .want = .{ .raise = errors.ifh_0009 } },
+        .{ .answers = &.{.{ .raise = errors.ifh_0009 }}, .retries = 4, .calls = 5, .want = .{ .raise = errors.ifh_0009 } },
+        .{ .answers = &.{ .{ .raise = errors.ifh_0009 }, .{ .raise = errors.ifh_0006 } }, .retries = 2, .calls = 3, .want = .{ .raise = errors.ifh_0006 } },
+        // IFH-0003 ends it, after other errors too.
+        .{ .answers = &.{ .{ .raise = errors.ifh_0009 }, .{ .raise = errors.ifh_0003 } }, .retries = 4, .calls = 2, .want = .{ .raise = errors.ifh_0003 } },
+        // An answer ends it.
+        .{ .answers = &.{ .{ .raise = errors.ifh_0009 }, .{ .response = "" } }, .retries = 4, .calls = 2, .want = .{ .response = "" } },
+        // .NET's exception leaves ObdTrans; a cancel is never repeated (ruling P4-F2).
+        .{ .answers = &.{failed}, .retries = 4, .calls = 1, .want = failed },
+        .{ .answers = &.{ .{ .raise = errors.ifh_0009 }, .canceled }, .retries = 4, .calls = 2, .want = .canceled },
+    }) |c| {
+        Fake.reset(c.answers);
+        try testing.expectEqualDeep(c.want, o.retryLoop(.bmw_fast, 6, c.retries, Fake.attempt));
+        try testing.expectEqual(c.calls, Fake.calls);
+    }
+    // A large CommRepeats is attempted as upstream attempts it: no bound of the loop's own
+    // (the job's cancel bounds it; see retryLoop). Here 2,000 failures, then an answer.
+    var many: [2001]Transmit = @splat(.{ .raise = errors.ifh_0009 });
+    many[2000] = .{ .response = "" };
+    Fake.reset(&many);
+    try testing.expectEqualDeep(Transmit{ .response = "" }, o.retryLoop(.bmw_fast, 6, 0xFFFFFFFE, Fake.attempt));
+    try testing.expectEqual(2001, Fake.calls);
+}
+
+test "quirk: CommRepeats 0xFFFFFFFF makes no attempt, and the transmit answers an empty response" {
+    // Obd:3662: `retries + 1` is C#'s unchecked UInt32 addition, 0 here, so the loop body never
+    // runs and ObdTrans answers ERR_NONE with receiveLength 0: TransmitData succeeds with an
+    // empty response and nothing reaches the cable. RetryComm 0 makes one attempt as usual.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer(ident_answer, 1220);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    o.setCommRepeats(0xFFFFFFFF);
+    try expectResponse("", o.transmit(&ident5, true));
+    try expectResponse("", o.transmit(&.{}, true));
+    try testing.expectEqual(0, b.rig.fixed.slept.items.len);
+    try expectResponse(ident_answer, o.transmit(&ident5, false));
+    try b.expectAllUsed();
+}
+
+test "retries: the pending addresses are forgotten by each attempt" {
+    // TransKwp2000 clears Nr78Dict at the start of every attempt that sends (Obd:4117): after a
+    // pending answer and then silence (IFH-0009, its header read with TimeoutNr78), the second
+    // attempt reads its header with TimeoutStd.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer(pending12, 1220);
+    try s.miss(4, 5020, 30);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer(ident_answer, 1220);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    o.setCommRepeats(1);
+    try expectResponse(ident_answer, o.transmit(&ident5, true));
+    try b.expectAllUsed();
+}
+
+test "retries: a job's std.Io cancel request is looked at before each repeat" {
+    // Ruling P4-F2: an attempt that makes no cable call (here a scripted one) still ends with the
+    // job. clock.System with a cancel already requested; only the outcome is asserted (P4-R3).
+    var b: Bench = undefined;
+    try b.init("[]", false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    var system: clock.System = .{ .io = testing.io };
+    o.clock = system.clock();
+    Fake.reset(&.{.{ .raise = errors.ifh_0009 }});
+    var f = try testing.io.concurrent(retryCanceled, .{o});
+    try testing.expect(f.cancel(testing.io));
+    try testing.expect(Fake.calls >= 1);
+}
+
+/// Whether a loop of failing attempts with no end of its own ended as cancelled.
+fn retryCanceled(o: *Obd) bool {
+    return o.retryLoop(.bmw_fast, 6, 0x7FFFFFFF, Fake.attempt) == .canceled;
+}
+
+test "dsr: a read the session fails is IFH-0019 and false" {
+    // GetDsrState, Obd:2905: a failed read sets IFH-0019 and answers false; the state bytes say
+    // low (0x30) with the error. A strict replay's mismatch, and no session (libkline's null
+    // handle: Io, kept as the first failure).
+    var b: Bench = undefined;
+    try b.init(fast_setter ++
+        \\, {"op": "dsr", "on": true}, {"op": "purge"}]
+    , true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    try testing.expectEqual(Dsr{ .state = true }, o.dsr());
+    try testing.expectEqual(Dsr{ .raise = errors.ifh_0019 }, o.dsr());
+    try testing.expectEqual(Reason.replay_mismatch, o.lastReason());
+    _ = o.disconnect();
+    o.clearReason();
+    try testing.expectEqual(Dsr{ .raise = errors.ifh_0019 }, o.dsr());
+    try testing.expectEqual(StateBytes{ .bytes = .{ 0x00, 0x30 }, .raise = errors.ifh_0019 }, o.stateBytes());
+    try testing.expectEqual(Reason.io, o.lastReason());
+}
+
+test "dsr and the state bytes: high and low; read while latched with the session open, and after a refused concept" {
+    // The binding's GetDsr checks no latch (KlineTransport.cs:313) and the line does not depend
+    // on the concept (ruling P4-R9: a refused DS2 block leaves no transmit function). After the
+    // latched session is closed a connect opens nothing, and the read is Io: IFH-0019. (The
+    // refused declaration reaches no replay call: libkline's gate refuses it first.)
+    var b: Bench = undefined;
+    try b.init(
+        \\[{"op": "dsr", "on": true}, {"op": "dsr", "on": false},
+        \\ {"op": "dsr", "on": true}, {"op": "dsr", "on": false}]
+    , true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(StateBytes{ .bytes = .{ 0x00, 0x00 }, .raise = null }, o.stateBytes());
+    try testing.expectEqual(StateBytes{ .bytes = .{ 0x00, 0x30 }, .raise = null }, o.stateBytes());
+    try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try o.setCommParameter(&.{ 6, 9600, 0, 0, 0, 1200, 20, 10 }));
+    try testing.expect(o.isLatched());
+    try testing.expectEqual(Dsr{ .state = true }, o.dsr());
+    try testing.expectEqual(Dsr{ .state = false }, o.dsr());
+    try testing.expectEqual(null, b.rig.replay.mismatch());
+    try testing.expectEqual(0, b.rig.replay.remaining());
+    _ = o.disconnect();
+    try testing.expect(!o.connect());
+    try testing.expectEqual(Dsr{ .raise = errors.ifh_0019 }, o.dsr());
+    try testing.expectEqual(1, b.rig.replay.opens());
 }
