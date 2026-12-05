@@ -39,9 +39,13 @@ interface LogEntry {
   pid?: number;
 }
 
+/** Whole lines only: tests poll this while the fake may be between creating the file and
+ * finishing its line. */
 function readLog(): LogEntry[] {
   if (!existsSync(logPath)) return [];
-  return readFileSync(logPath, "utf8")
+  const text = readFileSync(logPath, "utf8");
+  return text
+    .slice(0, text.lastIndexOf("\n") + 1)
     .split("\n")
     .filter((l) => l.trim())
     .map((l) => JSON.parse(l) as LogEntry);

@@ -1042,9 +1042,11 @@ describe("createAppServer", () => {
       const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text?: string }[] };
       return { ...r, text: r.content.map((c) => c.text ?? "").join("\n") };
     };
+    // Whole lines only: a test polls this while a fake may be mid-line.
     const read = (path: string) =>
       existsSync(path)
         ? readFileSync(path, "utf8")
+            .replace(/[^\n]*$/, "")
             .split("\n")
             .filter((l) => l.trim())
             .map((l) => JSON.parse(l) as { kind: string; line?: string; argv: string[]; dotnetRoot: string | null })
@@ -1178,13 +1180,15 @@ describe("createAppServer", () => {
       // 300 ms passes when the test says, after its fake has the health request, and never while
       // that fake is starting (the client's timer starts at "spawn", and Node plus type stripping
       // took over 300 ms with the pre-push suites starting together).
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const health = { answer: { ok: true, result: nativeHealth() } };
       const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE], {
         describeScript: [{ hang: true }],
         describeEngineTimeoutMs: 300,
       });
+      // After app(): it starts no request timer, and inside the try the finally restores the clock
+      // on every path (this file has no afterEach that would).
       try {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         let j: Awaited<ReturnType<typeof a.call>> | undefined;
         void a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" }).then((r) => (j = r));
         // Real time (node:timers/promises is not faked), as long as the fakes take to start; the

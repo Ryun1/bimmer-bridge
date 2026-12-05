@@ -106,11 +106,11 @@ afterEach(() => {
 
 const WRAPPER = join(DEV, "test/fakeEngine.sh");
 
-// The engine timeouts below (300 ms, 1 s) are meant to time the fake's answer, not macOS's scan
-// of a new executable on its first exec, which waits behind every other new binary on the
-// machine (fakeEngine.sh says more). So no test writes an executable: each fake engine is a
-// link to fakeEngine.sh, whose one scan is paid here, untimed (the long hook timeout is only a
-// hang guard).
+// The CLI tests run on a real clock (the timing-out one with a 2 s budget), which must not
+// include macOS's scan of a new executable on its first exec, which waits behind every other new
+// binary on the machine (fakeEngine.sh says more). So no test writes an executable: each fake
+// engine is a link to fakeEngine.sh, whose one scan is paid here, untimed (the long hook timeout
+// is only a hang guard). The Engine timeout test owns its clock and does not depend on this.
 beforeAll(() => {
   const r = spawnSync(WRAPPER, ["--warm"]);
   if (r.status !== 0) throw new Error(`${WRAPPER} --warm: ${r.error?.message ?? `exit ${r.status}`}`);
@@ -123,11 +123,21 @@ const fake = (name: string, env: Record<string, string>): string => {
   writeFileSync(
     `${path}.env`,
     Object.entries(vars)
-      .map(([k, v]) => `${k}='${v}'\n`)
+      .map(([k, v]) => `${k}='${v.replaceAll("'", "'\\''")}'\n`)
       .join(""),
   );
   symlinkSync(WRAPPER, path);
   return path;
+};
+
+/** Whether a process is still there (a killed child is gone once it is reaped). */
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 describe("Engine", () => {
@@ -141,25 +151,25 @@ describe("Engine", () => {
     expect(existsSync(log)).toBe(false);
   });
 
-  it("a request with no answer is engine_timeout, and the next request gets a fresh child", async () => {
+  it("a request with no answer is engine_timeout, the hung child is killed, and the next request gets a fresh child", async () => {
     // The test owns the engine's clock: only setTimeout/clearTimeout are faked, so the 300 ms
     // budget passes when the test says, after the fake has the request, and never while a child
     // is starting (Node plus type stripping took up to 350 ms with the pre-push suites starting
     // together, which a real clock would count against the budget).
+    const log = join(dir, "requests.jsonl");
+    const engine = new Engine(fake("e", { FAKE_ENGINE_HANG: "describe", FAKE_ENGINE_LOG: log }), join(dir, "config.json"), process.env, 300);
+    // Whole lines only: the poll below can read the file between the fake creating it and
+    // writing its line.
+    const logged = () => {
+      const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+      return text
+        .slice(0, text.lastIndexOf("\n") + 1)
+        .split("\n")
+        .filter((l) => l)
+        .map((l) => JSON.parse(l) as { method: string; pid: number });
+    };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const log = join(dir, "requests.jsonl");
-      const engine = new Engine(fake("e", { FAKE_ENGINE_HANG: "describe", FAKE_ENGINE_LOG: log }), join(dir, "config.json"), process.env, 300);
-      // Whole lines only: the poll below can read the file between the fake creating it and
-      // writing its line.
-      const logged = () => {
-        const text = existsSync(log) ? readFileSync(log, "utf8") : "";
-        return text
-          .slice(0, text.lastIndexOf("\n") + 1)
-          .split("\n")
-          .filter((l) => l)
-          .map((l) => JSON.parse(l) as { method: string; pid: number });
-      };
       let a: Answer | undefined;
       void engine.request("describe", { ecu: "SYN" }).then((x) => (a = x));
       // Real time (node:timers/promises is not faked; vi.waitFor would advance the fake clock), as
@@ -170,14 +180,18 @@ describe("Engine", () => {
       expect(a).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
       expect(a).toMatchObject({ ok: false, error: { code: "engine_timeout", message: "no answer in 300 ms" } });
+      // The hung child is killed (real time until it is reaped; the deadline is only a hang guard).
+      const hungPid = logged()[0]!.pid;
+      for (const end = Date.now() + 30_000; alive(hungPid) && Date.now() < end; ) await sleep(20);
+      expect(alive(hungPid)).toBe(false);
       // The clock stands still now, so the fresh child answers however long it takes to start.
       expect((await engine.request("ecus", {})).ok).toBe(true);
       const [hung, next] = logged();
       expect(next).toMatchObject({ method: "ecus" });
       expect(next!.pid).not.toBe(hung!.pid);
-      await engine.close();
     } finally {
       vi.useRealTimers();
+      await engine.close();
     }
   }, 60_000);
 
