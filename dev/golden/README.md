@@ -26,6 +26,21 @@ against these files.
   engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"`), which keeps
   each `given` byte for byte, replaces only `expect`, and builds the text twice in separate temp
   folders to prove it the same.
+- `request-cases.json`: 46 job and jobs request bodies and what the agent's parser
+  (`RequestParsing.ParseJob`, `ParseJobs`) gives for each. Each case's `given` is written by hand:
+  `body`, the body as text (parsed as its UTF-8 bytes), or `bodyHex`, the bytes as hex for a body
+  that is not valid UTF-8. `expect` is `ok`, the parsed request, or `error`, the failure as the
+  stdio front writes its error with its HTTP status first. One case, `64 KiB + 1`, holds its
+  65537-byte body written out, so the file is about 80 KB. Written by
+  `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs`, which keeps each `given` byte for byte and
+  replaces only `expect`.
+- `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
+  from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
+  with the text `T`, as the stdio front writes it with its HTTP status first. Written by
+  `vm-agent/EdiabasAgent.Tests/ErrorCasesTests.cs`.
+
+  Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test vm-agent/EdiabasAgent.Tests --filter
+  "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
 
 The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs` and
 `NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests --filter
