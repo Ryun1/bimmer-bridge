@@ -556,21 +556,9 @@ const Rig = struct {
         r.t.destroy();
     }
 
-    /// Runs the instruction at m.pc as the run loop does.
-    fn step(r: *Rig) iface.Error!void {
-        const m = &r.t.m;
-        const i = try operand.decode(m, run.isNear);
-        m.pc = i.next;
-        const op = run.opcode(i.opcode).?;
-        switch (op.kind) {
-            .core => |h| try h(m, &i),
-            .host => try exec(.{ .interface = r.interface, .buffers = &r.buffers }, m, op, &i),
-            .unimplemented => return error.NotPorted,
-        }
-    }
-
-    fn long(r: *Rig, l: usize) u32 {
-        return std.mem.readInt(u32, r.t.m.ints[l * 4 ..][0..4], .little);
+    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
+    fn step(r: *Rig) !void {
+        return r.t.stepHost(exec, Ctx{ .interface = r.interface, .buffers = &r.buffers });
     }
 };
 
@@ -638,7 +626,7 @@ test "the ten opcodes that need a connection raise IFH-0056 on an interface that
     }
     try testing.expectEqual(0, s.calls);
     try testing.expectEqualStrings("unset", r.t.content(reg.S1));
-    try testing.expectEqual(0x7FFF_FFFF, r.long(1));
+    try testing.expectEqual(0x7FFF_FFFF, r.t.long(1));
 }
 
 test "the thirteen others call the interface whether it is connected or not" {
@@ -806,16 +794,16 @@ test "xbatt, xignit: a null voltage leaves the register; a value is stored" {
     try r.t.setReg(reg.L2, 0x7FFF_FFFF);
     try r.step();
     try r.step();
-    try testing.expectEqual(0x7FFF_FFFF, r.long(1));
-    try testing.expectEqual(0x7FFF_FFFF, r.long(2));
+    try testing.expectEqual(0x7FFF_FFFF, r.t.long(1));
+    try testing.expectEqual(0x7FFF_FFFF, r.t.long(2));
     s.voltage = 12000;
     try r.step();
     try r.step();
-    try testing.expectEqual(12000, r.long(1));
-    try testing.expectEqual(12000, r.long(2));
+    try testing.expectEqual(12000, r.t.long(1));
+    try testing.expectEqual(12000, r.t.long(2));
     s.voltage = -1;
     try r.step();
-    try testing.expectEqual(0xFFFF_FFFF, r.long(1));
+    try testing.expectEqual(0xFFFF_FFFF, r.t.long(1));
     s.voltage = (1 << 32) + 0x10005;
     try r.step();
     // A word register keeps the low 16 bits of the value.
@@ -836,7 +824,7 @@ test "xgetport masks the port index to 8 bits; xsetport takes the index from byt
     defer r.destroy();
     try r.step();
     try testing.expectEqual(0x34, s.index.?);
-    try testing.expectEqual(0xFFFF_FFFE, r.long(1));
+    try testing.expectEqual(0xFFFF_FFFE, r.t.long(1));
     try r.step();
     try testing.expectEqual(7, s.index.?);
     try testing.expectEqual(0xABCD, s.value.?);
@@ -883,7 +871,7 @@ test "xtype stores the interface type as a string; xvers its version as a value"
     try r.step();
     try testing.expectEqualStrings("SCRIPT\x00", r.t.content(reg.S1));
     try r.step();
-    try testing.expectEqual(0x0123_4567, r.long(1));
+    try testing.expectEqual(0x0123_4567, r.t.long(1));
     try r.step();
     try testing.expectEqual(0x4567, std.mem.readInt(u16, r.t.m.ints[0..2], .little));
     // On the two interfaces of this plan.
@@ -935,7 +923,7 @@ test "xreps, xprog, xsireset, xloopt hand on and store values as they are" {
     try r.step();
     try testing.expectEqual(0xFFFF_FFFF, s.value.?);
     try r.step();
-    try testing.expectEqual(0x8000_0001, r.long(1));
+    try testing.expectEqual(0x8000_0001, r.t.long(1));
 }
 
 test "a member that fails the job is not caught by a trap mask (F3)" {
@@ -974,7 +962,7 @@ test "xsend: a Canceled from the interface is the job cancelled, never a cable f
     for (0..3) |_| try testing.expectError(error.Canceled, r.step());
     try testing.expectEqual(3, s.calls);
     try testing.expectEqualStrings("unset", r.t.content(reg.S1));
-    try testing.expectEqual(0x7FFF_FFFF, r.long(1));
+    try testing.expectEqual(0x7FFF_FFFF, r.t.long(1));
     try testing.expectEqual(errors.err_none, m.raised);
     try testing.expectEqual(-1, m.trap_bit);
     try testing.expectEqualStrings("", m.failure);

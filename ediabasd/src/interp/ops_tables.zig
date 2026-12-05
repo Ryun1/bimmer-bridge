@@ -385,26 +385,13 @@ const Rig = struct {
         return .{ .program = &r.program, .job = &r.job, .loader = r.folder orelse r.files.loader(), .cache = &r.cache, .selection = &r.selection };
     }
 
-    /// Runs the instruction at m.pc as the run loop does: decode, pc past it, then a core
-    /// opcode's handler or this file's exec.
+    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
     fn step(r: *Rig) !void {
-        const m = &r.t.m;
-        const i = try operand.decode(m, run.isNear);
-        m.pc = i.next;
-        const op = run.opcode(i.opcode).?;
-        switch (op.kind) {
-            .core => |h| try h(m, &i),
-            .host => try exec(r.ctx(), m, op, &i),
-            .unimplemented => return error.TestUnexpectedResult,
-        }
+        return r.t.stepHost(exec, r.ctx());
     }
 
     fn mask(r: *Rig, code: errors.Code) void {
         r.t.m.trap_mask |= @as(u32, 1) << errors.trapBit(code);
-    }
-
-    fn long(r: *Rig, i: usize) u32 {
-        return std.mem.readInt(u32, r.t.m.ints[i * 4 ..][0..4], .little);
     }
 };
 
@@ -762,8 +749,8 @@ test "quirk: tabset finds a table whose row count $FFFFFFFF wraps Rows + 1 to 0:
     try testing.expectEqual(Selection{ .table = 0 }, r.selection);
     try r.step();
     try r.step();
-    try testing.expectEqual(0, r.long(0));
-    try testing.expectEqual(1, r.long(1));
+    try testing.expectEqual(0, r.t.long(0));
+    try testing.expectEqual(1, r.t.long(1));
     for (0..3) |_| {
         m.trap_bit = -1;
         try r.step();
@@ -838,15 +825,15 @@ test "tabrows is the row count plus one, as upstream answers" {
     for ([_]u8{ reg.L0, reg.L1, reg.L2, reg.L3 }) |l| try r.t.setReg(l, 0x7777);
     try r.step();
     try r.step();
-    try testing.expectEqual(0, r.long(0));
-    try testing.expectEqual(0, r.long(1));
+    try testing.expectEqual(0, r.t.long(0));
+    try testing.expectEqual(0, r.t.long(1));
     for (0..3) |_| try r.step();
-    try testing.expectEqual(3, r.long(0));
-    try testing.expectEqual(2, r.long(1));
+    try testing.expectEqual(3, r.t.long(0));
+    try testing.expectEqual(2, r.t.long(1));
     r.mask(errors.bip_0010);
     for (0..3) |_| try r.step(); // Huge, selected by the miss and never walked
-    try testing.expectEqual(0, r.long(2));
-    try testing.expectEqual(1, r.long(3));
+    try testing.expectEqual(0, r.t.long(2));
+    try testing.expectEqual(1, r.t.long(3));
 }
 
 test "tabseek and tabseeku: a hit selects its row and clears Zero; a miss selects the last row and sets it" {
@@ -921,8 +908,8 @@ test "tables at run time: a table that lies about itself fails the job, or is SY
     try testing.expectEqualSlices(u8, "", r.t.content(reg.S1));
     try r.step();
     try r.step();
-    try testing.expectEqual(1, r.long(0));
-    try testing.expectEqual(0, r.long(1));
+    try testing.expectEqual(1, r.t.long(0));
+    try testing.expectEqual(0, r.t.long(1));
     m.trap_bit = -1;
     try r.step();
     try testing.expectEqual(@as(i32, errors.trapBit(errors.bip_0010)), m.trap_bit);

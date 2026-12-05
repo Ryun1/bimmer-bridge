@@ -1093,6 +1093,32 @@ test "follow checks a job's end line: ok against a raised error is a mismatch" {
     try testing.expectEqualStrings("end error EDIABAS_BIP_0008", h.mismatch.?.got);
 }
 
+test "follow: a job line whose file does not open, whose job the file lacks, or whose table list is corrupt is a mismatch at that line" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var jb: best_asm.Asm = .init(a);
+    _ = jb.op("eoj", .none, .none);
+    var b: SgbdBuilder = .init(a);
+    const broken = b.job("A", "", jb.bytes()).table("T", &.{ &.{"K"}, &.{"a"} }).build();
+    std.mem.writeInt(i32, broken[0x84..][0..4], @intCast(broken.len), .little); // the list past the end
+    var files: FilesLoader = .{ .files = &.{ .{ .name = "t.prg", .data = twoJobs(a) }, .{ .name = "broken.prg", .data = broken } } };
+    const cases = [_]struct { line: []const u8, got: []const u8 }{
+        .{ .line = "job gone.prg A own -", .got = "gone.prg and gone.grp are not in the folder" },
+        .{ .line = "job t.prg Z own -", .got = "no such job" },
+        .{ .line = "job broken.prg A own -", .got = "the table list is corrupt" },
+    };
+    for (cases) |c| {
+        const steps = try std.mem.concat(a, u8, &.{ "run r1\n", c.line, "\n>000000A0: eoj\n<000000A2: eoj\nend ok\n" });
+        const f = try followText(a, files.loader(), steps, test_setup);
+        const mm = f.mismatch orelse return error.TestExpectedMismatch;
+        try testing.expectEqual(2, mm.line);
+        try testing.expectEqualStrings(c.line, mm.expected);
+        try testing.expectEqualStrings(c.got, mm.got);
+        try testing.expectEqual(0, f.runs_complete);
+    }
+}
+
 test "follow: a job with no end line is compared as far as its lines go and ends its run, which is complete" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

@@ -51,27 +51,27 @@ pub const Flags = struct {
     overflow: bool = false,
 
     /// UpdateFlags (:2175). A length other than 1, 2 or 4 is upstream's
-    /// ArgumentOutOfRangeException ("Flags.UpdateFlags: Invalid length"): Failed, and the flags
-    /// are left as they were. Flags does not see the machine, so Machine.failure is not set:
-    /// a handler that wants the message calls Machine.fail itself.
-    pub fn update(self: *Flags, value: u32, len: u32) error{Failed}!void {
+    /// ArgumentOutOfRangeException: InvalidLength, and the flags are left as they were. Flags
+    /// does not see the machine, so its three length checks are private: everything else calls
+    /// Machine.updateFlags, setOverflow and setCarry, which fail with upstream's message.
+    fn update(self: *Flags, value: u32, len: u32) error{InvalidLength}!void {
         const value_mask: u32, const sign_mask: u32 = switch (len) {
             1 => .{ 0x000000FF, 0x00000080 },
             2 => .{ 0x0000FFFF, 0x00008000 },
             4 => .{ 0xFFFFFFFF, 0x80000000 },
-            else => return error.Failed,
+            else => return error.InvalidLength,
         };
         self.zero = (value & value_mask) == 0;
         self.sign = (value & sign_mask) != 0;
     }
 
     /// SetOverflow (:2204): set when both operands have the same sign and the result another.
-    pub fn setOverflow(self: *Flags, v1: u32, v2: u32, result: u32, len: u32) error{Failed}!void {
+    fn setOverflow(self: *Flags, v1: u32, v2: u32, result: u32, len: u32) error{InvalidLength}!void {
         const sign_mask: u32 = switch (len) {
             1 => 0x00000080,
             2 => 0x00008000,
             4 => 0x80000000,
-            else => return error.Failed,
+            else => return error.InvalidLength,
         };
         if ((v1 & sign_mask) != (v2 & sign_mask)) {
             self.overflow = false;
@@ -83,12 +83,12 @@ pub const Flags = struct {
     }
 
     /// SetCarry (:2239): the bit just above the length.
-    pub fn setCarry(self: *Flags, value: u64, len: u32) error{Failed}!void {
+    fn setCarry(self: *Flags, value: u64, len: u32) error{InvalidLength}!void {
         const carry_mask: u64 = switch (len) {
             1 => 0x000000100,
             2 => 0x000010000,
             4 => 0x100000000,
-            else => return error.Failed,
+            else => return error.InvalidLength,
         };
         self.carry = (value & carry_mask) != 0;
     }
@@ -448,11 +448,17 @@ pub const Machine = struct {
 
     /// The string immediates of the instruction last decoded, arg 0's and arg 1's (operand.zig).
     imm: [2]std.ArrayList(u8) = .{ .empty, .empty },
-    /// Room operand.zig builds a write's bytes in before they reach a register.
+    /// operand.zig's own: the room its setters (setString, and setRaw through an index) build a
+    /// write's bytes in before they reach a register. Nothing else writes it; a handler builds
+    /// in `work`. Zig cannot hide a field, so the hazard is removed instead: a setter handed
+    /// bytes that lie in this buffer moves them before it writes over them (operand.zig's
+    /// scratchHolding; test "a setter given the scratch buffer's own bytes copies before it
+    /// writes").
     scratch: std.ArrayList(u8) = .empty,
-    /// Room an opcode handler builds a new byte[] in (ops_string.zig), reused from step to step
-    /// so a loop does not grow the arena. No operand accessor touches it, so a handler may pass
-    /// it to setString, setArray or setRaw, which copy through `scratch` or into a register.
+    /// Room an opcode handler builds a new byte[] in (ops_string.zig, ops_convert.zig,
+    /// ops_files.zig's freadln), reused from step to step so a loop does not grow the arena. No
+    /// operand accessor touches it, so a handler may pass it to setString, setArray or setRaw,
+    /// which copy through `scratch` or into a register.
     work: std.ArrayList(u8) = .empty,
 
     /// A bound upstream lacks (its Stack<byte> grows without end): a push past it is Failed.
@@ -504,6 +510,24 @@ pub const Machine = struct {
         self.args = args;
         self.raised = errors.err_none;
         self.failure = "";
+    }
+
+    /// Flags.UpdateFlags (:2175) on this machine's flags; a length other than 1, 2 or 4 is
+    /// Failed with upstream's message, the flags unchanged.
+    pub fn updateFlags(self: *Machine, value: u32, len: u32) OpError!void {
+        self.flags.update(value, len) catch return self.fail("Flags.UpdateFlags: Invalid length");
+    }
+
+    /// Flags.SetOverflow (:2204) on this machine's flags; a length other than 1, 2 or 4 is
+    /// Failed with upstream's message, the flags unchanged.
+    pub fn setOverflow(self: *Machine, v1: u32, v2: u32, result: u32, len: u32) OpError!void {
+        self.flags.setOverflow(v1, v2, result, len) catch return self.fail("Flags.SetOverflow: Invalid length");
+    }
+
+    /// Flags.SetCarry (:2239) on this machine's flags; a length other than 1, 2 or 4 is Failed
+    /// with upstream's message, the flags unchanged.
+    pub fn setCarry(self: *Machine, value: u64, len: u32) OpError!void {
+        self.flags.setCarry(value, len) catch return self.fail("Flags.SetCarry: Invalid length");
     }
 
     /// ArrayMaxSize (:2935): _arrayMaxBufSize - 1, unchecked.
@@ -660,7 +684,7 @@ test "flags: update, overflow and carry for lengths 1, 2 and 4" {
     try testing.expect(f.zero and !f.sign);
     try f.update(0x80000000, 4);
     try testing.expect(!f.zero and f.sign);
-    try testing.expectError(error.Failed, f.update(0, 3));
+    try testing.expectError(error.InvalidLength, f.update(0, 3));
     try testing.expect(!f.zero and f.sign); // unchanged by the failed call
 
     // SetOverflow (:2204): operands of one sign, a result of the other.
@@ -678,7 +702,7 @@ test "flags: update, overflow and carry for lengths 1, 2 and 4" {
     try testing.expect(f.overflow);
     try f.setOverflow(0xFFFFFFFF, 1, 0, 4);
     try testing.expect(!f.overflow);
-    try testing.expectError(error.Failed, f.setOverflow(0, 0, 0, 8));
+    try testing.expectError(error.InvalidLength, f.setOverflow(0, 0, 0, 8));
 
     // SetCarry (:2239): the bit above the length.
     try f.setCarry(0x100, 1);
@@ -693,7 +717,37 @@ test "flags: update, overflow and carry for lengths 1, 2 and 4" {
     try testing.expect(f.carry);
     try f.setCarry(0x200000000, 4); // only bit 32 counts
     try testing.expect(!f.carry);
-    try testing.expectError(error.Failed, f.setCarry(0, 0));
+    try testing.expectError(error.InvalidLength, f.setCarry(0, 0));
+}
+
+test "updateFlags: a length other than 1, 2 or 4 is Failed with UpdateFlags' message, the flags unchanged" {
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    try m.updateFlags(0x80, 1);
+    try testing.expectError(error.Failed, m.updateFlags(0, 3));
+    try testing.expectEqualStrings("Flags.UpdateFlags: Invalid length", m.failure);
+    try testing.expect(!m.flags.zero and m.flags.sign);
+}
+
+test "setOverflow: a length other than 1, 2 or 4 is Failed with SetOverflow's message, the flag unchanged" {
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    try m.setOverflow(0x7F, 0x01, 0x80, 1);
+    try testing.expectError(error.Failed, m.setOverflow(0, 0, 0, 8));
+    try testing.expectEqualStrings("Flags.SetOverflow: Invalid length", m.failure);
+    try testing.expect(m.flags.overflow);
+}
+
+test "setCarry: a length other than 1, 2 or 4 is Failed with SetCarry's message, the flag unchanged" {
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    try m.setCarry(0x100, 1);
+    try testing.expectError(error.Failed, m.setCarry(0x100, 0));
+    try testing.expectEqualStrings("Flags.SetCarry: Invalid length", m.failure);
+    try testing.expect(m.flags.carry);
 }
 
 test "flags to a value and back" {
@@ -917,6 +971,19 @@ test "a string register size above the cap fails the job at its start; the cap i
     const at = testUnit(Machine.string_size_cap);
     try m.beginJob(&at, &job, .own, "");
     for (m.strings) |s| try testing.expectEqual(Machine.string_size_cap, s.data.len);
+}
+
+test "a string register size past Int32.MaxValue fails the job at its start with ArrayMaxBufSize's overflow" {
+    // A header's 0x18 (any u32): .NET's `new byte[n]` cannot take it, before the cap (D13) is
+    // asked.
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    const job: container.Job = .{ .name = "J", .unit = 0, .offset = 0 };
+    const over = testUnit(@as(u32, std.math.maxInt(i32)) + 1);
+    try testing.expectError(error.Failed, m.beginJob(&over, &job, .own, ""));
+    try testing.expectEqualStrings("ArrayMaxBufSize: Arithmetic operation resulted in an overflow", m.failure);
+    for (m.strings) |s| try testing.expectEqual(1024, s.data.len);
 }
 
 test "shared memory: past max_keys or max_bytes a set is Full and changes nothing" {

@@ -242,8 +242,10 @@ ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--int
 
 - `listing` and `listing-hashes`: BESTDIS's listing in Zig (`ediabasd/src/dev/listing.zig`), with
   the arguments, line format, sort and exit codes of `census listing` and `listing-hashes`. The
-  two hash files of a folder must be byte-identical. For the owner's folder (corpus b), outputs
-  stay outside the repo:
+  two hash files of a folder must be byte-identical. On a hostile file the listing's time grows
+  with the square of the file's job and table counts, though its memory stays bounded: for a dev
+  tool that is stated, not fixed. For the owner's folder (corpus b), outputs stay outside the
+  repo:
 
   ```sh
   $D run --project dev/census -c Release -- listing-hashes ~/ediabas-ecu/Ecu --out ~/ediabas-ecu-listings-net.txt
