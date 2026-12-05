@@ -861,3 +861,55 @@ test "the fixtures: CORE_MISC and CORE_MISC_ERR are followed to their ends with 
     // move, nop, eoj, jt, jnt, pushf, pop, gettmr, settmr, sett, clrt, swap, break.
     try testing.expectEqual(13, f.opcodes.count());
 }
+
+const listing = ediabasd.dev.listing;
+
+/// listing.write on `data`; the error, or null when it lists it.
+fn listingError(a: std.mem.Allocator, data: []const u8, diag: *listing.Diagnostic) ?anyerror {
+    var out: std.Io.Writer.Allocating = .init(a);
+    listing.writeDiagnosed(&out.writer, a, data, diag) catch |e| return e;
+    return null;
+}
+
+test "fix_core.prg and fix_files.prg are refused, as BESTDIS refuses a file with no version info or uses list" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The builder leaves the version info offset (0x94) at -1 and, with no uses, 0x7C too:
+    // BESTDIS seeks to -1 there without checking and throws (Program.cs:527-531).
+    for ([_][]u8{ fixCore(a), fixFiles(a) }) |data| {
+        var diag: listing.Diagnostic = .{};
+        try testing.expectEqual(error.NotSgbd, listingError(a, data, &diag).?);
+        try testing.expect(std.mem.indexOf(u8, diag.message, "0x94") != null);
+    }
+    // With the version info there, the uses list at -1 is the next refusal (Program.cs:501-504).
+    var diag: listing.Diagnostic = .{};
+    const data = fixFiles(a);
+    std.mem.writeInt(i32, data[0x94..][0..4], 0x9C, .little);
+    try testing.expectEqual(error.NotSgbd, listingError(a, data, &diag).?);
+    try testing.expect(std.mem.indexOf(u8, diag.message, "0x7C") != null);
+}
+
+test "a file shorter than its header, and one whose job table runs past the end, are NotSgbd" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: listing.Diagnostic = .{};
+    const data = fixFiles(a);
+    try testing.expectEqual(error.NotSgbd, listingError(a, data[0..0x9B], &diag).?);
+    try testing.expect(std.mem.indexOf(u8, diag.message, "header") != null);
+    try testing.expectEqual(error.NotSgbd, listingError(a, "", &diag).?);
+
+    // The job table's count says more jobs than the file can hold.
+    const at: usize = @intCast(std.mem.readInt(i32, data[0x88..][0..4], .little));
+    std.mem.writeInt(i32, data[at..][0..4], @intCast(data.len / 0x44), .little);
+    diag = .{};
+    try testing.expectEqual(error.NotSgbd, listingError(a, data, &diag).?);
+    try testing.expect(std.mem.indexOf(u8, diag.message, "job table") != null);
+    // A negative count is refused too (CheckLayout), though BESTDIS would list no jobs.
+    std.mem.writeInt(i32, data[at..][0..4], -1, .little);
+    try testing.expectEqual(error.NotSgbd, listingError(a, data, &diag).?);
+    // A job table pointer past the end.
+    std.mem.writeInt(i32, data[0x88..][0..4], @intCast(data.len), .little);
+    try testing.expectEqual(error.NotSgbd, listingError(a, data, &diag).?);
+}

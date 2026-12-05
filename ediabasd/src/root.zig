@@ -27,6 +27,11 @@ pub const interp = struct {
     pub const trace = @import("interp/trace.zig");
 };
 
+/// Developer tools, reached only from tests and the dev runner (src/dev/run_main.zig).
+pub const dev = struct {
+    pub const listing = @import("dev/listing.zig");
+};
+
 /// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the
 /// coverage record model the golden files are read with, and the opener of upstream's test SGBDs.
 pub const testing = struct {
@@ -43,6 +48,7 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(testing);
     std.testing.refAllDecls(interp);
+    std.testing.refAllDecls(dev);
 }
 
 /// The parts of libkline that open the cable or write a session's recording. Built from pieces
