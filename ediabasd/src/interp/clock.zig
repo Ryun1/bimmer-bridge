@@ -20,6 +20,10 @@ pub const Clock = struct {
     nowFn: *const fn (ctx: *anyopaque) Local,
     sleepFn: *const fn (ctx: *anyopaque, ms: u64) void,
     monotonicMsFn: *const fn (ctx: *anyopaque) u64,
+    /// The Io a job on this clock is cancelled through: System's own, null for Fixed. The run
+    /// loop checks it before each instruction (run.Options.io), so a cancel that System's sleep
+    /// re-arms (Io.recancel) is always seen: the clock that re-arms it names the Io checked.
+    io: ?std.Io = null,
 
     pub fn now(self: Clock) Local {
         return self.nowFn(self.ctx);
@@ -55,7 +59,7 @@ pub const System = struct {
     io: std.Io,
 
     pub fn clock(self: *System) Clock {
-        return .{ .ctx = self, .nowFn = now, .sleepFn = sleep, .monotonicMsFn = monotonicMs };
+        return .{ .ctx = self, .nowFn = now, .sleepFn = sleep, .monotonicMsFn = monotonicMs, .io = self.io };
     }
 
     fn now(ctx: *anyopaque) Local {

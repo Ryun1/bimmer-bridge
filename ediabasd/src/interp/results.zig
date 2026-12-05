@@ -75,7 +75,10 @@ pub const max_bytes = 64 << 20;
 const Map = std.StringArrayHashMapUnmanaged(Entry);
 
 pub const Store = struct {
+    /// The job's results, set 0 and the closed sets (rebase moves them to a new arena).
     arena: std.mem.Allocator,
+    /// The results request, kept from job to job.
+    long: std.mem.Allocator,
     /// _resultJobStatus: what eoj's operand gave (OpEoj, EdOperations.cs:958), set 0's JOBSTATUS.
     /// The caller keeps the bytes alive until `finish`.
     job_status: []const u8 = "",
@@ -85,14 +88,26 @@ pub const Store = struct {
     system: Map = .empty,
     /// _resultSetsTemp, set 0 not yet in it.
     sets: std.ArrayList(Set) = .empty,
-    /// _resultsRequestDict's keys (upper-cased), in the order given.
+    /// _resultsRequestDict's keys (upper-cased), in the order given: slices of request_text.
     requests: std.ArrayList([]const u8) = .empty,
+    /// The upper-cased request, its room reused from one setRequests to the next.
+    request_text: std.ArrayList(u8) = .empty,
     /// Bytes stored in this job, against max_bytes.
     bytes: usize = 0,
 
     /// An empty store. Everything it keeps lives in `arena`.
     pub fn init(arena: std.mem.Allocator) Store {
-        return .{ .arena = arena };
+        return .{ .arena = arena, .long = arena };
+    }
+
+    /// The job's part of the store moves to `arena`: the open set, the system results and the
+    /// closed sets start empty there. What lived in the old arena is dropped, so the caller may
+    /// reset it; the results request (in `long`) stays.
+    pub fn rebase(self: *Store, arena: std.mem.Allocator) void {
+        self.arena = arena;
+        self.open = .empty;
+        self.system = .empty;
+        self.sets = .empty;
     }
 
     /// What ExecuteJobPrivate resets before a job (:5765 to :5785): _resultSetsTemp is a new
@@ -112,13 +127,18 @@ pub const Store = struct {
     /// (DuplicateName).
     pub fn setRequests(self: *Store, text: []const u8) error{ OutOfMemory, DuplicateName }!void {
         self.requests.clearRetainingCapacity();
+        self.request_text.clearRetainingCapacity();
+        // Room for every word first: the keys are slices of it, so it must not move.
+        try self.request_text.ensureTotalCapacity(self.long, text.len);
         var it = std.mem.splitScalar(u8, text, ';');
         while (it.next()) |word| {
             if (word.len == 0) continue;
             for (self.requests.items) |k| {
                 if (eqlUpper(k, word)) return error.DuplicateName;
             }
-            try self.requests.append(self.arena, try upperAlloc(self.arena, word));
+            const start = self.request_text.items.len;
+            for (word) |c| self.request_text.appendAssumeCapacity(upper_table[c]);
+            try self.requests.append(self.long, self.request_text.items[start..]);
         }
     }
 

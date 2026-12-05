@@ -99,8 +99,6 @@ pub const Run = struct {
     args: []const u8 = "",
     trace: ?*std.Io.Writer = null,
     max_steps: ?u64 = null,
-    /// The engine's Io, checked for a cancel before each instruction (run.Options.io).
-    io: ?std.Io = null,
     /// GroupName and FamilyName, set 0's GRUPPE and FAMILIE: the engine's ("" with no group).
     group: []const u8 = "",
     family: []const u8 = "",
@@ -108,7 +106,8 @@ pub const Run = struct {
 
 /// How a job ended, and _resultSets.
 pub const Ended = struct {
-    /// A `failed` message is the JobHost's copy (ruling R-failmsg): it lives in the host's arena.
+    /// A `failed` message is the JobHost's copy (ruling R-failmsg): it lives in the job arena,
+    /// until the next job begins.
     outcome: run.Outcome,
     /// Set 0 (CreateSystemResultDict) then the closed sets, as ExecuteJobPrivate's finally leaves
     /// them for every job whose loop began, however it ended. Null for a job that failed before
@@ -119,7 +118,13 @@ pub const Ended = struct {
 
 /// What one job reaches outside the machine. Lives as long as the SGBD is open.
 pub const JobHost = struct {
+    /// What is kept from job to job: the results request (store.long), as upstream keeps
+    /// ResultsRequests.
     arena: Allocator,
+    /// Each job's results, set 0, failure message and names: reset when the next job begins,
+    /// as upstream drops _resultSets then (:5768). Its room is kept, so jobs of the same size
+    /// take no more memory one after another.
+    job_arena: std.heap.ArenaAllocator,
     options: Options,
     store: results.Store,
     progress: results.Progress = .{},
@@ -133,9 +138,10 @@ pub const JobHost = struct {
     /// file).
     job: ?*const container.Job = null,
 
-    /// A host for the open SGBD. Everything it keeps lives in `arena`.
+    /// A host for the open SGBD. Everything it keeps lives in `arena` (the job arena's room
+    /// included). A job's results (Ended) are valid until the next job begins on the host.
     pub fn init(arena: Allocator, options: Options) JobHost {
-        return .{ .arena = arena, .options = options, .store = .init(arena) };
+        return .{ .arena = arena, .job_arena = .init(arena), .options = options, .store = .init(arena) };
     }
 
     /// The run loop's Host: each host opcode to its ops file.
@@ -153,9 +159,12 @@ pub const JobHost = struct {
     pub fn beginJob(self: *JobHost, job: *const container.Job) props.SetError!void {
         const o = self.options;
         _ = o.interface.transmitCancel(false);
+        // _resultSets = null (:5768): the last job's results are dropped, their room kept.
+        _ = self.job_arena.reset(.retain_capacity);
+        self.store.rebase(self.job_arena.allocator());
         self.store.beginJob();
         self.progress.beginJob();
-        try o.props.set("BipEcuFile", try bytes1252(self.arena, stem(sgbdFileName(o.program))), true);
+        try o.props.set("BipEcuFile", try bytes1252(self.job_arena.allocator(), stem(sgbdFileName(o.program))), true);
         self.selection.close();
         o.files.closeAll();
         o.files.ecu_path = o.props.get("EcuPath", .operation) orelse "";
@@ -207,7 +216,8 @@ pub const JobHost = struct {
         } };
         errdefer self.endJob();
 
-        var outcome = try run.runJob(m, .{ .host = self.host(), .trace = r.trace, .max_steps = r.max_steps, .io = r.io });
+        // The cancel is checked on the clock's Io (Clock.io): the one a wait re-arms it on.
+        var outcome = try run.runJob(m, .{ .host = self.host(), .trace = r.trace, .max_steps = r.max_steps, .io = o.clock.io });
         switch (outcome) {
             .done => self.store.newSet() catch |e| {
                 outcome = .{ .failed = switch (e) {
@@ -217,15 +227,21 @@ pub const JobHost = struct {
                 } };
             },
             .failed => |message| outcome = .{ .failed = try self.keep(message) },
-            .raised, .not_ported, .step_limit, .cancelled => {},
+            // Upstream's abort (:5815 to :5823): TransmitCancel(true) before the exception, so
+            // before the finally's part below (ruling R-canceltx). Every cancel route ends here:
+            // the loop's check before an instruction, a cancel a wait re-armed (seen by that
+            // check), and error.Canceled from the interface. On the cable it stops a
+            // transmission in flight; the next job's beginJob calls TransmitCancel(false).
+            .cancelled => _ = o.interface.transmitCancel(true),
+            .raised, .not_ported, .step_limit => {},
         }
         self.store.job_status = m.job_status.items;
         const sets = try self.store.finish(.{
-            .variant = try bytes1252(self.arena, stem(sgbdFileName(o.program))),
+            .variant = try bytes1252(self.job_arena.allocator(), stem(sgbdFileName(o.program))),
             .group = r.group,
             .family = r.family,
-            .object = try bytes1252(self.arena, objectName(o.program, job)),
-            .job = try bytes1252(self.arena, job.name),
+            .object = try bytes1252(self.job_arena.allocator(), objectName(o.program, job)),
+            .job = try bytes1252(self.job_arena.allocator(), job.name),
             .system_results = o.props.systemResults(),
         });
         self.endJob();
@@ -234,7 +250,7 @@ pub const JobHost = struct {
 
     /// A failure message copied out of the machine (Machine.failFmt's room is reused).
     fn keep(self: *JobHost, message: []const u8) error{OutOfMemory}![]const u8 {
-        return self.arena.dupe(u8, message);
+        return self.job_arena.allocator().dupe(u8, message);
     }
 
     fn exec(ctx: *anyopaque, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
@@ -334,7 +350,8 @@ const Rig = struct {
     props: props.Props,
     files: files.Files,
     fixed: clock.Fixed,
-    offline: iface_offline.Offline = .{},
+    system: clock.System = .{ .io = std.Io.failing },
+    rec: RecordingInterface,
     host: JobHost,
 
     const Job = struct { name: []const u8, code: []const u8 };
@@ -358,7 +375,7 @@ const Rig = struct {
         t.props = try .init(a, "/ecu");
         t.files = .init(a, std.Io.failing, std.Io.Dir.cwd(), "");
         t.fixed = .{ .gpa = a, .local = .{ .year = 2026, .month = 12, .day = 5, .hour = 12, .minute = 0, .second = 0, .ticks_ms = 0 } };
-        t.offline = .{};
+        t.rec = .init(false);
         t.shared = .init(a);
         t.m = try .init(a, &t.shared);
         t.host = .init(a, .{
@@ -368,7 +385,7 @@ const Rig = struct {
             .props = &t.props,
             .files = &t.files,
             .clock = t.fixed.clock(),
-            .interface = t.offline.interface(),
+            .interface = t.rec.interface(),
         });
         return t;
     }
@@ -560,16 +577,15 @@ test "R-jobstatus: set 0's JOBSTATUS is eoj's status, copied; with SystemResults
     _ = n.op("eoj", .none, .none);
     const t = try Rig.create(&.{ .{ .name = "REG", .code = j.bytes() }, .{ .name = "IMM", .code = k.bytes() }, .{ .name = "NONE", .code = n.bytes() } });
     defer t.destroy();
+    // Each job's set 0 holds its own status, not the last job's. (A job's sets live until the
+    // next job begins, so each is read before the next runs.)
     const reg_sets = (try t.run("REG")).sets.?;
-    const imm_sets = (try t.run("IMM")).sets.?;
-    const none_sets = (try t.run("NONE")).sets.?;
-    // Each job's set 0 holds its own status, not the next job's.
     try testing.expectEqualStrings("FROM_S0", reg_sets[0].get("JOBSTATUS").?.value.text);
-    try testing.expectEqualStrings("IMMEDIATE", imm_sets[0].get("JOBSTATUS").?.value.text);
-    try testing.expectEqualStrings("", none_sets[0].get("JOBSTATUS").?.value.text);
     try testing.expectEqualStrings("REG", reg_sets[0].get("JOBNAME").?.value.text);
     try testing.expectEqualStrings("T", reg_sets[0].get("VARIANTE").?.value.text);
     try testing.expectEqualStrings("t", reg_sets[0].get("OBJECT").?.value.text);
+    try testing.expectEqualStrings("IMMEDIATE", (try t.run("IMM")).sets.?[0].get("JOBSTATUS").?.value.text);
+    try testing.expectEqualStrings("", (try t.run("NONE")).sets.?[0].get("JOBSTATUS").?.value.text);
     try t.props.set("SystemResults", "0", false);
     try testing.expectEqual(null, (try t.run("IMM")).sets.?[0].get("JOBSTATUS"));
 }
@@ -688,27 +704,145 @@ test "a job that fails before its loop has no result sets, as upstream's ResultS
     try testing.expectEqual(null, e.sets);
 }
 
-/// An offline interface whose InterfaceConnect returns error.Canceled, as a cable read would
-/// when the job is cancelled while it waits.
-const CancellingInterface = struct {
+/// An offline interface that records each TransmitCancel, with whether a job was running at
+/// the call (BipEcuFile set: between beginJob and endJob), and whose InterfaceConnect returns
+/// error.Canceled when `cancel_connect` is set, as a cable read would when the job is cancelled
+/// while it waits. Every other member is the offline interface's, which reads no ctx (the
+/// offline interface has no state), so the recorder is the ctx of them all.
+const RecordingInterface = struct {
     vtable: iface.VTable,
-    offline: iface_offline.Offline = .{},
+    base: *const iface.VTable,
+    cancel_connect: bool,
+    props: ?*const props.Props = null,
+    calls: [8]Call = undefined,
+    n: usize = 0,
 
-    fn init() CancellingInterface {
+    const Call = struct { cancel: bool, in_job: bool };
+
+    fn init(cancel_connect: bool) RecordingInterface {
         var o: iface_offline.Offline = .{};
-        var v = o.interface().vtable.*;
+        const base = o.interface().vtable;
+        var v = base.*;
         v.connect = connect;
-        return .{ .vtable = v };
+        v.transmit_cancel = transmitCancel;
+        return .{ .vtable = v, .base = base, .cancel_connect = cancel_connect };
     }
 
-    fn interface(self: *CancellingInterface) iface.Interface {
-        return .{ .ctx = &self.offline, .vtable = &self.vtable };
+    fn interface(self: *RecordingInterface) iface.Interface {
+        return .{ .ctx = self, .vtable = &self.vtable };
     }
 
-    fn connect(_: *anyopaque, _: *Machine) iface.Error!bool {
-        return error.Canceled;
+    fn of(ctx: *anyopaque) *RecordingInterface {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn connect(ctx: *anyopaque, m: *Machine) iface.Error!bool {
+        const self = of(ctx);
+        if (self.cancel_connect) return error.Canceled;
+        return self.base.connect(ctx, m);
+    }
+
+    fn transmitCancel(ctx: *anyopaque, cancel: bool) bool {
+        const self = of(ctx);
+        const in_job = if (self.props) |p| p.get("BipEcuFile", .operation) != null else false;
+        if (self.n < self.calls.len) self.calls[self.n] = .{ .cancel = cancel, .in_job = in_job };
+        self.n += 1;
+        return true;
+    }
+
+    fn recorded(self: *const RecordingInterface) []const Call {
+        return self.calls[0..@min(self.n, self.calls.len)];
     }
 };
+
+/// The three ways a job is cancelled (ruling R-canceltx).
+const CancelRoute = enum {
+    /// error.Canceled from the interface (R-cancelcable, R-cancelhost): xconnect.
+    interface,
+    /// The run loop's check before an instruction (AbortJobFunc's place, :5815): a job that
+    /// loops for ever until the cancel.
+    instruction,
+    /// A cancel taken by a wait and re-armed (R-clockhost): waitex for the longest wait.
+    wait,
+};
+
+fn cancelledJob(t: *Rig) !run.Outcome {
+    return (try t.run("J")).outcome;
+}
+
+test "R-canceltx: every cancel route calls TransmitCancel(true) before the job's end, and the next job starts clean" {
+    // Upstream's abort (EdiabasNet.cs:5815 to :5823): TransmitCancel(true), then the exception,
+    // whose finally closes the tables and files, builds set 0 and removes BipEcuFile; the next
+    // job's start calls TransmitCancel(false) (:5757). J opens a file, selects TAB and stores
+    // BEFORE, then is cancelled; N, on the same host, must see none of it: handle 0 again
+    // (files closed), no table selected (ROWS 0), only its own results.
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "f.txt", .data = "x\n" });
+    const ecu_path = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(ecu_path);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]CancelRoute{ .interface, .instruction, .wait }) |route| {
+        var j = code(a);
+        _ = j.op("cfgsg", .{ .reg_s = reg.S1 }, str("EcuPath"))
+            .op("scat", .{ .reg_s = reg.S1 }, str("/f.txt"))
+            .op("fopen", .{ .reg_i = reg.I0 }, .{ .reg_s = reg.S1 })
+            .op("tabset", str("TAB"), .none)
+            .op("ergb", str("BEFORE"), .{ .imm8 = 1 });
+        _ = switch (route) {
+            .interface => j.op("xconnect", .none, .none),
+            .instruction => j.op("jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none), // itself
+            .wait => j.op("waitex", .{ .imm32 = clock.max_wait_ms }, .none),
+        };
+        _ = j.op("ergb", str("AFTER"), .{ .imm8 = 1 }).op("eoj", .none, .none);
+        var n = code(a);
+        _ = n.op("cfgsg", .{ .reg_s = reg.S1 }, str("EcuPath"))
+            .op("scat", .{ .reg_s = reg.S1 }, str("/f.txt"))
+            .op("fopen", .{ .reg_i = reg.I0 }, .{ .reg_s = reg.S1 })
+            .op("ergi", str("HANDLE"), .{ .reg_i = reg.I0 })
+            .op("tabrows", .{ .reg_l = reg.L0 }, .none)
+            .op("ergl", str("ROWS"), .{ .reg_l = reg.L0 })
+            .op("eoj", .none, .none);
+        const t = try Rig.create(&.{ .{ .name = "J", .code = j.bytes() }, .{ .name = "N", .code = n.bytes() } });
+        defer t.destroy();
+        t.files = .init(a, io, tmp.dir, ecu_path);
+        try t.props.set("EcuPath", ecu_path, false);
+        t.rec.props = &t.props;
+        t.rec.cancel_connect = route == .interface;
+        t.system = .{ .io = io };
+        t.host.options.clock = t.system.clock();
+
+        const outcome = switch (route) {
+            .interface => try cancelledJob(t),
+            .instruction, .wait => blk: {
+                var f = try io.concurrent(cancelledJob, .{t});
+                break :blk try f.cancel(io);
+            },
+        };
+        try testing.expectEqual(run.Outcome.cancelled, outcome);
+        // TransmitCancel(false) at the start, before BipEcuFile is set; TransmitCancel(true) at
+        // the cancel, the job still running (BipEcuFile set: before the finally's part).
+        const C = RecordingInterface.Call;
+        try testing.expectEqualSlices(C, &.{ .{ .cancel = false, .in_job = false }, .{ .cancel = true, .in_job = true } }, t.rec.recorded());
+        try testing.expectEqual(null, t.props.get("BipEcuFile", .operation));
+        for (t.files.slots) |s| try testing.expectEqual(null, s);
+        try testing.expectEqual(tables.Selection{}, t.host.selection);
+
+        t.rec.cancel_connect = false;
+        const e = try t.run("N");
+        try testing.expectEqual(run.Outcome.done, e.outcome);
+        try testing.expectEqualSlices(C, &.{ .{ .cancel = false, .in_job = false }, .{ .cancel = true, .in_job = true }, .{ .cancel = false, .in_job = false } }, t.rec.recorded());
+        try testing.expectEqual(2, e.sets.?.len);
+        try testing.expectEqual(1, e.sets.?[0].get("SAETZE").?.value.integer);
+        try testing.expectEqual(0, e.sets.?[1].get("HANDLE").?.value.integer);
+        try testing.expectEqual(0, e.sets.?[1].get("ROWS").?.value.integer);
+        try testing.expectEqual(null, e.sets.?[1].get("BEFORE"));
+        try testing.expectEqual(null, e.sets.?[1].get("AFTER"));
+    }
+}
 
 test "R-cancelhost: error.Canceled from the interface ends a whole job as cancelled, never as an EDIABAS error or a failure" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -721,8 +855,7 @@ test "R-cancelhost: error.Canceled from the interface ends a whole job as cancel
         .op("eoj", .none, .none);
     const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
     defer t.destroy();
-    var cancelling: CancellingInterface = .init();
-    t.host.options.interface = cancelling.interface();
+    t.rec.cancel_connect = true;
     var out: std.Io.Writer.Allocating = .init(a);
     const e = try t.host.runJob(&t.m, t.job("J"), .{ .trace = &out.writer });
     try testing.expectEqual(run.Outcome.cancelled, e.outcome);
@@ -743,18 +876,53 @@ fn cancelledWait(io: std.Io) !run.Outcome {
         .op("eoj", .none, .none);
     const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
     defer t.destroy();
-    var system: clock.System = .{ .io = io };
-    t.host.options.clock = system.clock();
-    return (try t.host.runJob(&t.m, t.job("J"), .{ .io = io })).outcome;
+    t.system = .{ .io = io };
+    t.host.options.clock = t.system.clock();
+    // No Run.io: the cancel is checked on the clock's own Io, so it cannot be left out.
+    return (try t.run("J")).outcome;
 }
 
 test "R-clockhost: a cancel that arrives during a wait ends the job as cancelled at the next instruction" {
     // clock.System re-arms the cancel the sleep took (Io.recancel); the run loop's check before
-    // the next instruction (run.Options.io) sees it. The cancel may arrive before the wait or
-    // during it; either way the job ends cancelled at once (a lost cancel would wait 60 s and
-    // end the job done).
+    // the next instruction, on the clock's Io (Clock.io), sees it. The cancel may arrive before
+    // the wait or during it; either way the job ends cancelled at once (a lost cancel would
+    // wait 60 s and end the job done).
     var f = try testing.io.concurrent(cancelledWait, .{testing.io});
     try testing.expectEqual(run.Outcome.cancelled, try f.cancel(testing.io));
+}
+
+test "a host's memory does not grow from job to job: a job's results live until the next job begins" {
+    // Upstream keeps across jobs only the results request (ResultsRequests) and _requestInit;
+    // _resultSets is dropped at the next job's start (:5768). The host's own arena (here
+    // `own`) holds the request; each job's results, set 0 and failure message live in the job
+    // arena, reset at each start. 200 jobs, each with its request set again as Program.cs sets
+    // it, 40 results, a set closed and a failure, take no more than the first 20 did.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var j = code(a);
+    _ = j.op("move", .{ .reg_l = reg.L0 }, .{ .imm32 = 40 });
+    var body = code(a);
+    const back: i32 = -@as(i32, @intCast(storeAndClose(&body).bytes().len + 6));
+    _ = storeAndClose(&j)
+        .op("jnz", .{ .imm32 = @bitCast(back) }, .none)
+        .op("ergs", str("TEXT"), str("some text to keep"))
+        .op("waitex", .{ .imm32 = 0x80000000 }, .none) // fails: a kept message (R-failmsg)
+        .op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
+    defer t.destroy();
+    var own = std.heap.ArenaAllocator.init(testing.allocator);
+    defer own.deinit();
+    t.host = .init(own.allocator(), t.host.options);
+    var after_20: usize = 0;
+    for (0..200) |i| {
+        try t.host.store.setRequests("X;TEXT;OTHER");
+        const e = try t.run("J");
+        try testing.expect(e.outcome == .failed);
+        try testing.expectEqual(41, e.sets.?.len);
+        if (i == 19) after_20 = own.queryCapacity();
+    }
+    try testing.expectEqual(after_20, own.queryCapacity());
 }
 
 test "setInterface: Interface and IfhVersion are the interface's names" {
