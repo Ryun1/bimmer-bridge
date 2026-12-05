@@ -115,8 +115,9 @@ export async function startFakeAgent(handler: Handler = contractHandler()): Prom
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
+      // Kept on purpose, though nothing here sends a body: `body` is the witness that no request
+      // carried one (client.test.ts prints any body it finds into the requests it pins).
       const body = Buffer.concat(chunks).toString("utf8");
-      (req as IncomingMessage & { bodyText?: string }).bodyText = body;
       requests.push({ method: req.method ?? "", path: req.url ?? "", authorization: req.headers.authorization, body });
       current(req, res);
     });

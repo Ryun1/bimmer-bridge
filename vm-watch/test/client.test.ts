@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { WATCH_PATHS, WatchClient, helloProof as clientHelloProof, type TokenSource } from "../src/client.js";
 import { BridgeError, MESSAGES, unexpectedStatus } from "../src/errors.js";
 import { loadWatchConfig, type WatchConfig } from "../src/config.js";
@@ -25,8 +25,9 @@ import { agentErr, stubHandler } from "./stubAgent.js";
 
 /**
  * Every request any client in this file made (method and URL, as handed to fetch), and every
- * request any fake agent received. The last test checks that all of them are GETs to the
- * watch paths.
+ * request any fake agent received. The afterAll below checks that all of them are GETs to the
+ * watch paths, after every test that ran (the whole file, one test, or a -t filter), so the check
+ * depends neither on the order of the tests nor on how many ran.
  */
 const sentByClients: { method: string; url: string }[] = [];
 const receivedByAgents: { method: string; path: string }[] = [];
@@ -1182,6 +1183,29 @@ describe("WatchClient, the five watch paths", () => {
     expect(Object.getOwnPropertyNames(WatchClient.prototype).filter((n) => /ediabas|job|describe|ecus/i.test(n))).toEqual([]);
   });
 
+  it("has exactly these methods, private ones included: a new one must be added here, in sight of a reviewer", () => {
+    expect(Object.getOwnPropertyNames(WatchClient.prototype).sort()).toEqual(
+      [
+        "call",
+        "capture",
+        "connectionError",
+        "constructor",
+        "dropIfNotTheAgent",
+        "fetchOnce",
+        "health",
+        "httpError",
+        "json",
+        "listLogs",
+        "listWindows",
+        "probe",
+        "readLog",
+        "request",
+        "resolveProven",
+        "send",
+      ].sort(),
+    );
+  });
+
   it("returns typed answers from each path", async () => {
     const { client } = await stubbed();
     const h = await client.health();
@@ -1299,17 +1323,16 @@ describe("WatchClient, the five watch paths", () => {
   });
 });
 
-describe("across this whole file", () => {
-  it("every request any client sent, and any fake agent received, is a GET to one of the six paths", () => {
-    expect(sentByClients.length).toBeGreaterThan(100);
-    expect(receivedByAgents.length).toBeGreaterThan(50);
-    for (const r of sentByClients) {
-      expect(r.method).toBe("GET");
-      expect(WATCH_PATHS).toContain(new URL(r.url).pathname);
-    }
-    for (const r of receivedByAgents) {
-      expect(r.method).toBe("GET");
-      expect(WATCH_PATHS).toContain(new URL(r.path, "http://stub").pathname);
-    }
-  });
+// Across this whole file: every request any client sent, and any fake agent received, is a GET to
+// one of the six paths. In afterAll, after the top-level afterEach has collected the last fake
+// agent's requests; a failure here fails the file.
+afterAll(() => {
+  for (const r of sentByClients) {
+    expect(r.method, r.url).toBe("GET");
+    expect(WATCH_PATHS, r.url).toContain(new URL(r.url).pathname);
+  }
+  for (const r of receivedByAgents) {
+    expect(r.method, r.path).toBe("GET");
+    expect(WATCH_PATHS, r.path).toContain(new URL(r.path, "http://stub").pathname);
+  }
 });
