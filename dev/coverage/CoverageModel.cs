@@ -115,8 +115,9 @@ public static class Stable
 public static class StrictReplay
 {
     /// null when the replay went as recorded, else the message for exit code 3. opens is how many
-    /// times the recording was opened (KlineTransport.ReplayOpens).
-    public static string? Problem(string run, bool wasOpened, string? mismatch, int remaining, int opens = 1)
+    /// times the recording was opened (KlineTransport.ReplayOpens); firstUnused, FirstUnused's
+    /// answer for the events left over.
+    public static string? Problem(string run, bool wasOpened, string? mismatch, int remaining, int opens = 1, string? firstUnused = null)
     {
         if (!wasOpened)
         {
@@ -139,10 +140,53 @@ public static class StrictReplay
 
         if (remaining > 0)
         {
-            return $"{run}: the strict replay has {remaining} {(remaining == 1 ? "event" : "events")} left over: the engine stopped before the recording did";
+            var first = firstUnused == null ? "" : $", the first unused is {firstUnused}";
+            return $"{run}: the strict replay has {remaining} {(remaining == 1 ? "event" : "events")} left over{first}: the engine stopped before the recording did";
         }
 
         return null;
+    }
+
+    static readonly HashSet<string> Ops = ["open", "line", "dtr", "rts", "break", "concept", "interbyte", "send", "recv", "purge", "refused", "close", "dsr"];
+
+    /// The first event a strict replay left unused, as "event 7 (send)", numbered as libkline
+    /// numbers a mismatch (kline/README.md, replay rules 4 and 6): the event's 1-based position
+    /// among the file's events, where a line is trimmed of spaces, tabs and \r and a blank line is
+    /// no event. remaining is the replay's ReplayRemaining, which counts the events after the
+    /// cursor other than open, close and refused; so the first unused is the remaining-th such
+    /// event from the end. Null when nothing is left, when the text holds fewer such events, or
+    /// when a line is not an event with a known op (libkline refuses that recording whole).
+    public static string? FirstUnused(string recordingText, int remaining)
+    {
+        if (remaining <= 0) return null;
+        var counted = new List<(int Index, string Op)>();
+        var index = 0;
+        foreach (var raw in recordingText.Split('\n'))
+        {
+            var line = raw.Trim(' ', '\r', '\t');
+            if (line.Length == 0) continue;
+            index++;
+            string? op;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object
+                    || !doc.RootElement.TryGetProperty("op", out var o)
+                    || o.ValueKind != JsonValueKind.String) return null;
+                op = o.GetString();
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+
+            if (op == null || !Ops.Contains(op)) return null;
+            if (op is not ("open" or "close" or "refused")) counted.Add((index, op));
+        }
+
+        if (remaining > counted.Count) return null;
+        var (i, first) = counted[counted.Count - remaining];
+        return $"event {i} ({first})";
     }
 }
 

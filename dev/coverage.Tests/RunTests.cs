@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Coverage;
 using EdiabasLib;
+using EdiabasLib.Native;
 
 namespace Coverage.Tests;
 
@@ -87,5 +88,38 @@ public sealed class RunTests : IDisposable
         Assert.True(code == 3, $"exit {code}: {err}");
         Assert.Contains("r1", err);
         Assert.Contains("never opened", err);
+    }
+
+    [Fact]
+    public void First_unused_is_the_event_libkline_names_for_the_next_wrong_call()
+    {
+        // open (1), purge (2), refused (3), dtr (4), purge (5), close (6).
+        var text = "{\"t_us\":0,\"op\":\"open\",\"path\":\"replay\",\"v\":2}\n" +
+                   "{\"t_us\":1,\"op\":\"purge\"}\n" +
+                   "{\"t_us\":2,\"op\":\"refused\",\"hex\":\"\",\"what\":\"concept\",\"reason\":\"x\"}\n" +
+                   "{\"t_us\":3,\"op\":\"dtr\",\"on\":true}\n" +
+                   "{\"t_us\":4,\"op\":\"purge\"}\n" +
+                   "{\"t_us\":5,\"op\":\"close\"}\n";
+        var recording = Write("first-unused.jsonl", text);
+
+        // Stopped early: one purge, then the session ends.
+        var early = KlineTransport.Replay(recording, strict: true);
+        var a = new KlineInterface(early);
+        Assert.True(a.InterfaceConnectFunc("replay", null));
+        Assert.True(a.InterfacePurgeInBufferFunc());
+        Assert.True(a.InterfaceDisconnectFunc());
+        Assert.Null(early.ReplayMismatch);
+        var firstUnused = StrictReplay.FirstUnused(text, early.ReplayRemaining);
+        Assert.NotNull(firstUnused);
+
+        // The same calls, then a wrong one: libkline's mismatch names the same event.
+        var wrong = KlineTransport.Replay(recording, strict: true);
+        var b = new KlineInterface(wrong);
+        Assert.True(b.InterfaceConnectFunc("replay", null));
+        Assert.True(b.InterfacePurgeInBufferFunc());
+        Assert.False(b.InterfacePurgeInBufferFunc());
+        Assert.True(b.InterfaceDisconnectFunc());
+        Assert.StartsWith(firstUnused + ": recorded ", wrong.ReplayMismatch);
+        Assert.Equal("event 4 (dtr)", firstUnused);
     }
 }

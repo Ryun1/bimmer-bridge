@@ -291,6 +291,47 @@ public class CoverageModelTests
         Assert.Contains("coverage run --replay OLD --record DIR", never);
     }
 
+    /// open (1), a blank line (not an event), purge (2), refused (3), dtr (4), send (5), close (6).
+    const string FirstUnusedRecording =
+        "{\"t_us\":0,\"op\":\"open\",\"path\":\"replay\",\"v\":2}\n" +
+        "\n" +
+        "{\"t_us\":1,\"op\":\"purge\"}\n" +
+        "{\"t_us\":2,\"op\":\"refused\",\"hex\":\"\",\"what\":\"concept\",\"reason\":\"x\"}\n" +
+        "  {\"t_us\":3,\"op\":\"dtr\",\"on\":true}\r\n" +
+        "{\"t_us\":4,\"op\":\"send\",\"hex\":\"8212F11A80\"}\n" +
+        "{\"t_us\":5,\"op\":\"close\"}\n";
+
+    [Fact]
+    public void First_unused_event_is_numbered_as_libkline_numbers_a_mismatch()
+    {
+        // Countable (not open, close or refused): purge, dtr, send. Blank lines are not events,
+        // and a line is trimmed of spaces, tabs and \r first, as libkline's loader does.
+        Assert.Equal("event 4 (dtr)", StrictReplay.FirstUnused(FirstUnusedRecording, 2));
+        Assert.Equal("event 5 (send)", StrictReplay.FirstUnused(FirstUnusedRecording, 1));
+        Assert.Equal("event 2 (purge)", StrictReplay.FirstUnused(FirstUnusedRecording, 3));
+        Assert.Null(StrictReplay.FirstUnused(FirstUnusedRecording, 0));
+        Assert.Null(StrictReplay.FirstUnused(FirstUnusedRecording, 4));
+        Assert.Null(StrictReplay.FirstUnused("", 1));
+    }
+
+    [Fact]
+    public void First_unused_of_a_recording_libkline_would_refuse_is_null()
+    {
+        // libkline refuses the whole file for a line that is not an event: no index to give.
+        Assert.Null(StrictReplay.FirstUnused(FirstUnusedRecording + "{\"t_us\":6,\"op\":\"se", 1));
+        Assert.Null(StrictReplay.FirstUnused(FirstUnusedRecording + "{\"t_us\":6,\"op\":\"nope\"}\n", 1));
+        Assert.Null(StrictReplay.FirstUnused("[1,2]\n{\"op\":\"purge\"}\n", 1));
+        Assert.Null(StrictReplay.FirstUnused("{\"op\":7}\n", 1));
+    }
+
+    [Fact]
+    public void Leftover_events_name_the_first_unused()
+    {
+        var left = StrictReplay.Problem("r1", true, null, 2, 1, "event 7 (send)");
+        Assert.Contains("has 2 events left over, the first unused is event 7 (send)", left);
+        Assert.Contains("2 events left over", StrictReplay.Problem("r1", true, null, 2));
+    }
+
     [Fact]
     public void Strict_replay_opened_more_than_once_is_a_failure()
     {

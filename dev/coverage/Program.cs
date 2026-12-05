@@ -211,7 +211,9 @@ public static class Program
 
         if (transport != null && setup.Strict)
         {
-            var problem = StrictReplay.Problem(run.Run, transport.WasOpened, transport.ReplayMismatch, transport.ReplayRemaining, transport.ReplayOpens);
+            var remaining = transport.ReplayRemaining;
+            var firstUnused = remaining > 0 ? StrictReplay.FirstUnused(File.ReadAllText(setup.Recording!), remaining) : null;
+            var problem = StrictReplay.Problem(run.Run, transport.WasOpened, transport.ReplayMismatch, remaining, transport.ReplayOpens, firstUnused);
             if (problem != null) problems.Add(problem);
         }
 

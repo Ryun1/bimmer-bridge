@@ -163,7 +163,8 @@ Exit codes: 0 written; 1 an error (a missing recording, folder or job list, or a
 the guard); 2 usage; 3 a strict replay did not go as recorded. With exit 3 the output is still
 written. Each problem is printed to stderr with its run's name: the replay was never opened, it
 mismatched (with the event's index), it opened the recording more than once ("opened the
-recording N times"), or events were left over.
+recording N times"), or events were left over, with the first one the engine did not reach
+("has 2 events left over, the first unused is event 7 (send)", numbered as a mismatch is).
 
 ### `coverage compare`
 
