@@ -69,7 +69,7 @@ describe("decide", () => {
   });
   it("resumes with the stored list when the list is null", () => {
     const s = stored();
-    expect(decide(s, null, NOW, false)).toEqual({ kind: "resume", state: s, note: "fa.trc could not be read; the sweep's own list is used" });
+    expect(decide(s, null, NOW, false)).toEqual({ kind: "resume", state: s, note: "the vehicle order could not be read; the sweep's own list is used" });
   });
   it("throws when no list can be built", () => {
     expect(() => decide(null, null, NOW, false)).toThrow();
