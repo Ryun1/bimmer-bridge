@@ -87,12 +87,24 @@ describe("config.local.json", () => {
   });
 
   it("passes over a key it does not know in silence too, and a bad value of the bridge's", () => {
-    write({ _comment: "ignored", vmname: "x", capturesDir: "relative", preflight: 7, vmMac: "02:00:00:00:00:01", agentPort: 9002 });
+    write({ _comment: "ignored", vmMacs: "x", capturesDir: "relative", preflight: 7, vmMac: "02:00:00:00:00:01", agentPort: 9002 });
     const { config, warnings } = loadWatchConfig({}, "/h", path);
     expect(warnings).toEqual([]);
     expect(config.vmName).toBe("Windows");
     expect(config.vmMac).toBe("02:00:00:00:00:01");
     expect(config.agentPort).toBe(9002);
+  });
+
+  it("warns about a key that differs from one of this server's only by case, and does not use it", () => {
+    write({ vmname: "Win11", VMMAC: "02:00:00:00:00:09", agentport: 9002, AgentPort: 9003 });
+    const { config, warnings } = loadWatchConfig({}, "/h", path);
+    expect(warnings).toEqual([
+      `${path}: unknown key "vmname" is ignored (did you mean "vmName"? Key names are case-sensitive).`,
+      `${path}: unknown key "VMMAC" is ignored (did you mean "vmMac"? Key names are case-sensitive).`,
+      `${path}: unknown key "agentport" is ignored (did you mean "agentPort"? Key names are case-sensitive).`,
+      `${path}: unknown key "AgentPort" is ignored (did you mean "agentPort"? Key names are case-sensitive).`,
+    ]);
+    expect(config).toMatchObject({ vmName: "Windows", vmMac: undefined, agentPort: 8765 });
   });
 
   it("the environment wins, as in the bridge", () => {

@@ -9,7 +9,7 @@ export const DEFAULT_LOCAL_CONFIG_PATH = fileURLToPath(new URL("../../config.loc
 /**
  * The keys of config.local.json this server reads. The file is shared with the bridge's own MCP
  * server: every other key is the bridge's and is passed over in silence, so no setting of the
- * bridge's ever warns here. Keys starting with "_" are comments.
+ * bridge's ever warns here. A key that differs from one of these only by case is a warning.
  */
 const WATCH_KEYS = ["vmName", "vmMac", "agentPort"] as const;
 
@@ -87,7 +87,11 @@ function readLocalConfig(path: string, warnings: string[]): LocalWatchConfig {
   }
   const out: LocalWatchConfig = {};
   for (const [key, value] of Object.entries(json as Record<string, unknown>)) {
-    if (!(WATCH_KEYS as readonly string[]).includes(key)) continue;
+    if (!(WATCH_KEYS as readonly string[]).includes(key)) {
+      const meant = WATCH_KEYS.find((k) => k.toLowerCase() === key.toLowerCase());
+      if (meant !== undefined) warnings.push(`${path}: unknown key "${key}" is ignored (did you mean "${meant}"? Key names are case-sensitive).`);
+      continue;
+    }
     if (key === "agentPort") {
       if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535) out.agentPort = value;
       else warnings.push(`${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`);
