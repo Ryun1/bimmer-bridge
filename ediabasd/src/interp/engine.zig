@@ -36,10 +36,11 @@
 //!
 //! The Ecu folder (README D24): the engine serves the folder it is made with
 //! (Options.ecu_path: the loader's and the user files' folder). Upstream reads EcuPath at each
-//! open, so an EcuPath the API sets to another folder would open SGBDs and user files there;
-//! here such an EcuPath (`Props.ecu_path`, _ecuPath, no longer the engine's) finds no SGBD and
-//! opens no user file, and a job whose EcuPath property is not exactly the folder's path (one a
-//! refused cfgis left in the config) opens no user file (host.Options.ecu_folder).
+//! open, so an EcuPath the API sets to another folder would open SGBDs and user files there.
+//! Here one byte-equal comparison decides (ruling R-ecupathone): while _ecuPath or the config's
+//! EcuPath (one the API set, or a refused cfgis left) is not exactly the folder's path, the
+//! open SGBD closes, no SGBD resolves or opens, and so no job runs and no user file opens
+//! (host.Options.ecu_folder checks the same for each job's user files).
 
 const std = @import("std");
 const machine = @import("machine.zig");
@@ -66,7 +67,7 @@ pub const Args = union(enum) { text: []const u8, binary: []const u8 };
 /// a job). `cancelled`: Options.cancel was set, or the task's cancel request arrived, before an
 /// instruction or inside an opcode that waits (AbortJobFunc's "executeJob aborted"). `step_limit`:
 /// Options.max_steps instructions ran without the job ending (a bound upstream lacks; ruling
-/// F14 gives it its own variant).
+/// F14 gives it its own variant; README D25).
 pub const Failure = union(enum) { raised: errors.Code, failed: []const u8, cancelled, step_limit };
 
 /// What executeJob gives: the result sets (set 0 first, as ResultSets holds them) or the
@@ -76,8 +77,12 @@ pub const JobResult = union(enum) { ok: []const results.Set, failure: Failure };
 
 /// Each job the engine runs, in order: the job line and the end line of a steps file
 /// (dev/coverage/TraceSteps.cs). `beginFn` is called as the job is handed to the JobHost, with
-/// the file whose code it runs (for an ENDE, the file being closed), its name, its kind and the
-/// argument bytes it reads; the writer it gives (or null) gets the job's trace lines. `endFn`
+/// FILE, its name, its kind and the argument bytes it reads; the writer it gives (or null) gets
+/// the job's trace lines. FILE is the open SGBD's file (`units[0]`), as TraceSteps.cs takes it
+/// from upstream's `executeJob('SgbdFileName')` line: for a used file's job too, not the used
+/// file the code is in; for an ENDE run as the SGBD closes, the file being closed (not yet the
+/// new SgbdFileName). `file`, `job` and `args` point into the open SGBD's memory and the
+/// engine's own lists: valid only during the call, so a sink that keeps them copies them. `endFn`
 /// gets how the job ended. A job that fails before its first instruction (ArrayMaxBufSize) is
 /// begun and ended with no line written: the steps file has no line for it. A job the engine
 /// never hands over (INITIALISIERUNG missing, a version too new, an open that fails) is not
@@ -137,6 +142,8 @@ pub const unreadable_message = "GetFileType: Unable to read file";
 /// The ObjectDisposedException a job meets when INITIALISIERUNG failed with SYS-0010 trapped:
 /// upstream goes on to run the job on the SGBD stream ExecuteInitJob just closed.
 pub const closed_stream_message = "Cannot access a closed Stream.";
+/// ExecuteExitJob's wrapper of an exception that is not an EDIABAS error (Net:5526).
+pub const exit_wrapper_message = "ExecuteExitJob";
 /// .NET's NullReferenceException.
 pub const null_reference_message = "Object reference not set to an instance of an object.";
 /// Until plan 3, task 11 resolves group files.
@@ -189,6 +196,10 @@ pub const Engine = struct {
     disposing: bool = false,
     /// The last failure message returned.
     message: std.ArrayList(u8) = .empty,
+    /// How the open SGBD's memory is reset at the next open. A test sets `.free_all` on an
+    /// sgbd_arena over a freeing allocator, so that anything still pointing into the old
+    /// SGBD's memory reads freed (poisoned) memory.
+    sgbd_reset: std.heap.ArenaAllocator.ResetMode = .retain_capacity,
 
     /// A fresh EdiabasNet on `options.interface` (EdiabasFactory.Create: the constructor's
     /// config, the interface's names as Interface and IfhVersion, EcuPath the Ecu folder). No
@@ -289,15 +300,22 @@ pub const Engine = struct {
         _ = self.scratch.reset(.retain_capacity);
         const sa = self.scratch.allocator();
         const base = try container.lowerAlloc(sa, stem(baseName(name)));
-        if (std.mem.eql(u8, self.resolve_last.items, base)) return null;
+        // Not while EcuPath is not the folder (README D24): the name is refused as any is.
+        if (self.servesEcuPath() and std.mem.eql(u8, self.resolve_last.items, base)) return null;
 
         // This resolve and the open after it are one open: one listing of the folder.
         self.options.loader.forget();
         self.listing_fresh = true;
         const failure: Failure = failure: {
             const file_type = switch (try self.fileType(sa, stem(baseName(name)))) {
+                // A cancel is not an error (no SetError, R-cancelhost) and upstream has none
+                // here (AbortJobFunc is read only between a job's instructions): the resolve
+                // did not happen, so nothing it would change is changed. SgbdFileName, the
+                // group, the family and the last name stay as they were, so the SGBD named
+                // before is still the one the next job runs, and a resolve of the same name
+                // looks the file up again.
+                .failure => |f| if (f == .cancelled) return .cancelled else break :failure f,
                 .file_type => |t| t,
-                .failure => |f| break :failure f,
             };
             if (file_type == 0) break :failure .{ .failed = group_message };
             self.group_name.clearRetainingCapacity();
@@ -348,6 +366,11 @@ pub const Engine = struct {
     /// itself. A SetError trapped by the mask the last job left goes on as upstream's does:
     /// the call ends with no job run and nothing failed.
     fn executeNamed(self: *Engine, name: []const u8, kind: machine.JobKind, recursive: bool) Error!?Failure {
+        // README D24: an EcuPath that is not byte-equal to the folder closes the open SGBD as an
+        // EcuPath change does (one that differs only by case asks for no close upstream, which
+        // would leave the SGBD open and its jobs' cfgsg naming another spelling); the open after
+        // it fails.
+        if (self.open != null and !self.servesEcuPath()) self.config.close_sgbd = true;
         if (self.config.close_sgbd) {
             self.config.close_sgbd = false;
             if (try self.closeSgbdFs()) |f| return f;
@@ -370,9 +393,9 @@ pub const Engine = struct {
         // A used file's job (Net:5672): an exception that is not an EDIABAS error, its
         // INITIALISIERUNG's included, comes out as ArgumentOutOfRangeException("fileName",
         // "ExecuteJobPrivate: SGBD not found: " + Path.Combine(EcuPath, name + ".prg")) (the
-        // parameter name left out of the message, as elsewhere in this port). A cancel and the
-        // step bound stay what they are (upstream's abort, "executeJob aborted", would be
-        // wrapped too).
+        // parameter name left out of the message, as elsewhere in this port). A cancel (README
+        // D27, ruling R-basecancel: upstream's abort, "executeJob aborted", would be wrapped
+        // too) and the step bound (D25) stay what they are.
         return switch (failure) {
             .failed => try self.keepFmt("ExecuteJobPrivate: SGBD not found: {s}{s}{s}", .{
                 self.config.ecu_path,
@@ -471,11 +494,19 @@ pub const Engine = struct {
 
     /// ExecuteExitJob (Net:5507): ENDE, if the SGBD has one of its own (IsJobExisting; a used
     /// file's ENDE never joins), as ExecuteJobPrivate(JobNameExit), with _jobStdExit set.
+    /// Its catch (Net:5521): an EDIABAS error stays itself; any other exception is
+    /// `new Exception("ExecuteExitJob", ex)`, whose message is "ExecuteExitJob". A cancel is
+    /// not wrapped and ends cancelled (README D27; upstream's abort, "executeJob aborted", would
+    /// come out as "ExecuteExitJob"); nor is the step bound, which upstream lacks.
     fn executeExitJob(self: *Engine, o: *Open) Error!?Failure {
         self.std_exit = true;
         defer self.std_exit = false;
         if (o.program.job(job_exit) == null) return null;
-        return self.executeNamed(job_exit, .exit, false);
+        const failure = try self.executeNamed(job_exit, .exit, false) orelse return null;
+        return switch (failure) {
+            .failed => try self.keep(.{ .failed = exit_wrapper_message }),
+            .raised, .cancelled, .step_limit => failure,
+        };
     }
 
     const Opened = union(enum) { open: *Open, failure: Failure };
@@ -483,13 +514,20 @@ pub const Engine = struct {
     /// OpenSgbdFs (Net:3926): the open SGBD, or SgbdFileName opened (the files it uses, its
     /// version, its jobs, its tables: R-tabcache) with _requestInit set (a new JobHost). The
     /// last results upstream would still give are copied out of the memory the open reuses.
+    ///
+    /// A failed open leaves nothing open, whatever failed (the file, a file it uses, its
+    /// version or job list, its table list: README D26, ruling R-tabfail): the next job opens
+    /// again and fails the same way. Upstream assigns _sgbdFs before it reads the rest
+    /// (Net:3937), so after ReadAllTables or ReadAllJobs throws it keeps the half-read SGBD
+    /// open, with the last SGBD's _requestInit and tables, and its next job may run without
+    /// INITIALISIERUNG against stale tables: not copied.
     fn openSgbdFs(self: *Engine) Error!Opened {
         if (self.open) |o| return .{ .open = o };
         if (!self.listing_fresh) self.options.loader.forget();
         self.listing_fresh = false;
         if (!self.servesEcuPath()) return .{ .failure = try self.keep(.{ .failed = open_failed_message }) };
         try self.keepResultSets();
-        _ = self.sgbd_arena.reset(.retain_capacity);
+        _ = self.sgbd_arena.reset(self.sgbd_reset);
         const a = self.sgbd_arena.allocator();
         const o = try a.create(Open);
         var diag: container.Diagnostic = .{};
@@ -587,9 +625,12 @@ pub const Engine = struct {
         try self.sgbd_file_name.appendSlice(self.arena, ext);
     }
 
-    /// EcuPath (_ecuPath) is still the engine's folder (README D24).
+    /// EcuPath is still the engine's folder (README D24): byte-equal, both _ecuPath and the
+    /// config's EcuPath that a job's cfgsg reads (absent is the default, the folder).
     fn servesEcuPath(self: *const Engine) bool {
-        return std.mem.eql(u8, self.config.ecu_path, self.options.ecu_path);
+        if (!std.mem.eql(u8, self.config.ecu_path, self.options.ecu_path)) return false;
+        const value = self.config.get("EcuPath", .api) orelse return true;
+        return std.mem.eql(u8, value, self.options.ecu_path);
     }
 
     /// A failure as the engine returns it: a `failed` message copied into the engine's room.
@@ -712,6 +753,8 @@ const Spec = struct {
     bip: u32 = 0,
     /// The file's bytes as they are, instead of built.
     raw: ?[]const u8 = null,
+    /// Tables of one cell each, by name.
+    tables: []const []const u8 = &.{},
 };
 
 fn build(a: Allocator, spec: Spec) ![]const u8 {
@@ -719,6 +762,7 @@ fn build(a: Allocator, spec: Spec) ![]const u8 {
     var b: SgbdBuilder = .init(a);
     for (spec.jobs) |j| _ = b.job(j[0], "", j[1]);
     _ = b.uses(spec.uses).stringSize(spec.string_size).fileType(spec.file_type);
+    for (spec.tables) |name| _ = b.table(name, &.{ &.{"A"}, &.{"1"} });
     const data = b.build();
     if (spec.bip == 0) return data;
     // ReadVersionInfos (Net:4749): 0x6C bytes at the offset 0x94 gives, XORed; the first three
@@ -802,6 +846,9 @@ const FlagInterface = struct {
 const Counting = struct {
     files: FilesLoader,
     loads: usize = 0,
+    /// Every lookup answers error.Canceled, as one does when the task's cancel request reaches
+    /// the loader's Io.
+    cancel: bool = false,
 
     fn loader(self: *Counting) container.Loader {
         return .{ .ctx = self, .loadFn = load };
@@ -810,6 +857,7 @@ const Counting = struct {
     fn load(ctx: *anyopaque, a: Allocator, name: []const u8) container.Error![]const u8 {
         const self: *Counting = @ptrCast(@alignCast(ctx));
         self.loads += 1;
+        if (self.cancel) return error.Canceled;
         const l = self.files.loader();
         return l.loadFn(l.ctx, a, name);
     }
@@ -1140,7 +1188,8 @@ test "a base-file job runs with the base file's string size; set 0's OBJECT is t
     try testing.expectEqual(16, t.e.resultSets().?[1].get("SIZE").?.value.integer);
     try testing.expectEqualStrings("Base", t.e.resultSets().?[0].get("OBJECT").?.value.text);
     try testing.expectEqualStrings("T", t.e.resultSets().?[0].get("VARIANTE").?.value.text);
-    // The steps file names the file the code is in.
+    // FILE is the open SGBD's file (t.prg), for B too, whose code is base.prg's: TraceSteps.cs
+    // takes it from upstream's executeJob('SgbdFileName') line.
     try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end ok; job t.prg OWN own; end ok; job t.prg B own; end ok", try t.steps.take());
     // A used file's job that fails with an exception that is not an EDIABAS error (Net:5701):
     // the message names the file; an EDIABAS error stays itself.
@@ -1450,12 +1499,14 @@ test "F16: an SGBD whose uses list names 300 files lists the Ecu folder once per
     try testing.expectEqual(3, t.dir_loader.listings);
 }
 
-test "README D24: the engine serves its own Ecu folder: an EcuPath set elsewhere opens no SGBD, a job's EcuPath a refused cfgis left opens no user file" {
-    // Upstream opens SGBDs and user files wherever EcuPath points. Here the API's EcuPath must
-    // be the engine's folder for an SGBD to open, and a job's EcuPath property must be exactly
-    // the folder's path for fopen to open anything (host.Options.ecu_folder). A cfgis of
-    // EcuPath stores its number in the config before it is refused (props.zig): upstream's
-    // next fopen would look in a folder named "5" and fail the same way.
+test "README D24: the engine serves its own Ecu folder: an EcuPath not byte-equal to it, set by the API or left by a refused cfgis, opens nothing" {
+    // Upstream opens SGBDs and user files wherever EcuPath points. Here both _ecuPath and the
+    // config's EcuPath (what a job's cfgsg reads) must be byte-equal to the engine's folder
+    // (ruling R-ecupathone: one comparison, one outcome); else the open SGBD closes and no
+    // SGBD resolves or opens, so no job runs and no user file opens. A cfgis of EcuPath stores
+    // its number in the config before it is refused (props.zig): upstream would go on
+    // running jobs from the folder and fail each fopen (a folder named "5"); here the next job
+    // fails its open until EcuPath is the folder again.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1481,8 +1532,8 @@ test "README D24: the engine serves its own Ecu folder: an EcuPath set elsewhere
     try testing.expect(!std.mem.eql(u8, "ok", try t.job("SPOIL")));
     try testing.expectEqualStrings("5", p.get("EcuPath", .api).?);
     try testing.expectEqualStrings(t.path, p.ecu_path);
-    try testing.expectEqualStrings("EDIABAS_BIP_0006", try t.job("READ"));
-    try testing.expectEqualStrings("", t.e.user_files.ecu_path);
+    try testing.expectEqualStrings(open_failed_message, try t.job("READ"));
+    try testing.expectEqual(null, t.e.open);
     // The folder's path again (the same path: nothing closes).
     try p.set("EcuPath", t.path, false);
     try testing.expect(!p.close_sgbd);
@@ -1499,6 +1550,21 @@ test "README D24: the engine serves its own Ecu folder: an EcuPath set elsewhere
     try testing.expectEqualStrings("EDIABAS_BIP_0006", try t.job("READ"));
     try p.set("EcuPath", t.path, false);
     try testing.expectEqualStrings("ok", try t.job("READ"));
+    // Ruling R-ecupathone: byte-equal or refused. A trailing separator and a case-only
+    // difference (which upstream's setter, comparing without case, would not even close on)
+    // are refused as any other folder: the open SGBD closes, nothing opens or resolves, and
+    // no job runs whose cfgsg would name the other spelling.
+    const variants = [_][]const u8{ try std.mem.concat(a, u8, &.{ t.path, "/" }), try std.ascii.allocUpperString(a, t.path) };
+    for (variants) |v| {
+        try testing.expect(t.e.open != null);
+        try p.set("EcuPath", v, false);
+        try testing.expectEqualStrings(open_failed_message, try t.job("READ"));
+        try testing.expectEqual(null, t.e.open);
+        try testing.expectEqualStrings(file_not_found_message, (try t.e.resolveSgbd("t")).?.failed);
+        try p.set("EcuPath", t.path, false);
+        try testing.expectEqual(null, try t.e.resolveSgbd("t"));
+        try testing.expectEqualStrings("ok", try t.job("READ"));
+    }
 }
 
 test "R-propflags: SimulationPath asks for a close, run before the next job; EcuPath also forgets the last name resolved" {
@@ -1563,4 +1629,214 @@ test "R-hostgrowth: the engine's memory after 200 jobs is what it was after 20" 
         if (i == 19) after_20 = t.engine_arena.queryCapacity();
     }
     try testing.expectEqual(after_20, t.engine_arena.queryCapacity());
+}
+
+test "ExecuteExitJob: an ENDE that fails with an exception that is not an EDIABAS error fails the job as ExecuteExitJob" {
+    // Net:5521-5528: an EdiabasNetException is rethrown, anything else wrapped as
+    // Exception("ExecuteExitJob", ex). Here the ENDE runs inside the next job, which closes the
+    // SGBD after a resolve to another name; the SGBD is dropped and the job after it opens the
+    // new one.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fail = asm_(a);
+    _ = fail.op("waitex", .{ .imm32 = 0x80000000 }, .none);
+    var brk = asm_(a);
+    _ = brk.op("break", .none, .none);
+    const t = try Rig.create(&.{
+        .{ .name = "a.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", eoj(&fail) }, .{ "J", plain(a) } } },
+        .{ .name = "r.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", eoj(&brk) }, .{ "J", plain(a) } } },
+        .{ .name = "b.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } } },
+    });
+    defer t.destroy();
+    try t.resolve("a");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try t.resolve("b");
+    try testing.expectEqualStrings(exit_wrapper_message, try t.job("J"));
+    try testing.expectEqual(null, t.e.open);
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    // An EDIABAS error ENDE raises stays itself (SYS-0018, as any error in an exit job).
+    try t.resolve("r");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try t.resolve("b");
+    try testing.expectEqualStrings("EDIABAS_SYS_0018", try t.job("J"));
+    _ = try t.steps.take();
+}
+
+test "quirk: close() with a close pending re-enters CloseSgbdFs one level deep, as upstream's does" {
+    // Dispose's CloseSgbdFs runs ENDE through ExecuteJobPrivate, which finds _closeSgbdFs (a
+    // resolve to another name, or a config change, with no job since), clears it and closes
+    // the same SGBD again (its ENDE runs there), then opens SgbdFileName and runs ENDE of
+    // that, INITIALISIERUNG first; the outer finally drops whatever is open. The inner call
+    // cleared the flag and no job can set it (Props refuses EcuPath, Simulation and
+    // SimulationPath while a job runs), so it goes one level deep only.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const full = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", plain(a) }, .{ "J", plain(a) } };
+    const t = try Rig.create(&.{
+        .{ .name = "a.prg", .jobs = full },
+        .{ .name = "b.prg", .jobs = full },
+        .{ .name = "noende.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } } },
+    });
+    defer t.destroy();
+    // Another name: a's ENDE, then b's INITIALISIERUNG and ENDE.
+    try t.resolve("a");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    _ = try t.steps.take();
+    try t.resolve("b");
+    try t.e.close();
+    try testing.expectEqualStrings("job a.prg ENDE exit; end ok; job b.prg INITIALISIERUNG init; end ok; job b.prg ENDE exit; end ok", try t.steps.take());
+    try testing.expectEqual(null, t.e.open);
+    try testing.expect(!t.e.config.close_sgbd);
+    try t.e.close(); // nothing pending, nothing open: nothing runs
+    try testing.expectEqualStrings("", try t.steps.take());
+    // A config change: the same SGBD's ENDE, INITIALISIERUNG and ENDE again.
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    _ = try t.steps.take();
+    try t.e.props().set("SimulationPath", "/sim", false);
+    try t.e.close();
+    try testing.expectEqualStrings("job b.prg ENDE exit; end ok; job b.prg INITIALISIERUNG init; end ok; job b.prg ENDE exit; end ok", try t.steps.take());
+    try testing.expectEqual(null, t.e.open);
+    // A file with no ENDE of its own: the missing-job check comes first (before
+    // INITIALISIERUNG): SYS-0008, ignored by Dispose.
+    try t.resolve("a");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    _ = try t.steps.take();
+    try t.resolve("noende");
+    try t.e.close();
+    try testing.expectEqualStrings("job a.prg ENDE exit; end ok", try t.steps.take());
+    // SYS-0008 itself, not SYS-0018: the inner ExecuteExitJob's finally set _jobStdExit to
+    // false (Net:5536), so the outer one's missing-job SetError is raised as it is.
+    try testing.expectEqual(errors.sys_0008, t.e.errorLast());
+    try testing.expectEqual(null, t.e.open);
+}
+
+test "R-tabfail (README D26): a failed open, its table list or its job list corrupt, leaves nothing open; the next job opens again and fails the same way" {
+    // Ruling R-tabcache moved ReadAllTables to the open; upstream keeps the half-read _sgbdFs
+    // after it throws (Net:3937), not copied. No INITIALISIERUNG runs.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } };
+    const bad_jobs = try a.dupe(u8, try build(a, .{ .name = "", .jobs = jobs }));
+    std.mem.writeInt(i32, bad_jobs[0x88..][0..4], 0x7FFFFFF0, .little);
+    const t = try Rig.create(&.{
+        .{ .name = "good.prg", .jobs = jobs },
+        .{ .name = "tabs.prg", .jobs = jobs, .tables = &.{ "T", "T" } },
+        .{ .name = "jobs.prg", .jobs = &.{}, .raw = bad_jobs },
+    });
+    defer t.destroy();
+    for ([_][]const u8{ "tabs", "jobs" }) |name| {
+        try t.resolve("good");
+        try testing.expectEqualStrings("ok", try t.job("J"));
+        _ = try t.steps.take();
+        try t.resolve(name);
+        const first = try t.job("J");
+        if (std.mem.eql(u8, name, "tabs")) try testing.expectEqualStrings(ops_tables.list_message, first);
+        try testing.expect(!std.mem.eql(u8, "ok", first));
+        try testing.expectEqual(null, t.e.open);
+        try testing.expectEqualStrings(first, try t.job("J"));
+        try testing.expectEqual(null, t.e.open);
+        try testing.expectEqualStrings("", try t.steps.take());
+    }
+}
+
+test "R-resultlife: the results of the last job outlive the SGBD memory a reopen frees" {
+    // Job J on t; resolve u; a job on u that ends before its loop (SYS-0008) leaves
+    // _resultSets as J made them, though their SGBD's memory was reset for u. The SGBD memory
+    // is here freed back to the testing allocator at each open (`.free_all`), which poisons
+    // it, so a result still pointing there cannot read right by luck.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var x = asm_(a);
+    _ = x.op("ergs", str("X"), str("a result that must outlive the memory of the SGBD it came from"));
+    const t = try Rig.create(&.{
+        .{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", eoj(&x) } } },
+        .{ .name = "u.prg", .jobs = &.{.{ "INITIALISIERUNG", initDone(a, 1) }} },
+    });
+    defer t.destroy();
+    t.e.sgbd_arena.* = .init(testing.allocator);
+    t.e.sgbd_reset = .free_all;
+    defer t.e.sgbd_arena.deinit();
+    try t.resolve("t");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try t.resolve("u");
+    try testing.expectEqualStrings("EDIABAS_SYS_0008", try t.job("J"));
+    try testing.expect(t.e.sets_kept);
+    try testing.expectEqualStrings("a result that must outlive the memory of the SGBD it came from", t.e.resultSets().?[1].get("X").?.value.text);
+    try testing.expectEqualStrings("t", t.e.resultSets().?[0].get("OBJECT").?.value.text);
+}
+
+test "R-basecancel (README D27): a cancelled job of a used file, and a cancelled ENDE, end cancelled, never wrapped" {
+    // Upstream's abort is Exception("executeJob aborted"), which a used file's job wraps as
+    // "ExecuteJobPrivate: SGBD not found: ..." (Net:5701) and ExecuteExitJob as
+    // "ExecuteExitJob" (Net:5526). Here a cancel is never a failure (R-cancelcable).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var conn = asm_(a);
+    _ = conn.op("xconnect", .none, .none).op("ergs", str("AFTER"), str("x"));
+    const t = try Rig.create(&.{
+        .{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", eoj(&conn) }, .{ "J", plain(a) } }, .uses = &.{"base"} },
+        .{ .name = "base.prg", .jobs = &.{.{ "B", eoj(&conn) }} },
+        .{ .name = "u.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } } },
+    });
+    defer t.destroy();
+    t.flag_iface.flag = &t.cancel;
+    try t.resolve("t");
+    try testing.expectEqualStrings("cancelled", try t.job("B"));
+    t.cancel.store(false, .release);
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try t.resolve("u");
+    try testing.expectEqualStrings("cancelled", try t.job("J"));
+    try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end ok; job t.prg B own; end cancelled; job t.prg J own; end ok; " ++
+        "job t.prg ENDE exit; end cancelled", try t.steps.take());
+    try testing.expectEqual(null, t.e.open);
+}
+
+test "the engine's own cancel routes: a cancel in GetFileType's lookup or in the open ends the call cancelled" {
+    // A cancel during resolveSgbd changes nothing: SgbdFileName and the last name stay (see
+    // resolveSgbd). A cancel in the open leaves nothing open; the next job opens again.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } };
+    const t = try Rig.create(&.{ .{ .name = "t.prg", .jobs = jobs }, .{ .name = "u.prg", .jobs = jobs } });
+    defer t.destroy();
+    try t.resolve("t");
+    t.folder.cancel = true;
+    try testing.expectEqual(Failure.cancelled, (try t.e.resolveSgbd("u")).?);
+    try testing.expectEqualStrings("t.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings("t", t.e.resolve_last.items);
+    try testing.expectEqualStrings("cancelled", try t.job("J")); // the open's lookup
+    try testing.expectEqual(null, t.e.open);
+    try testing.expectEqualStrings("", try t.steps.take());
+    t.folder.cancel = false;
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try t.resolve("u"); // looked up again, now found
+    try testing.expectEqualStrings("u.prg", t.e.sgbd_file_name.items);
+}
+
+test "SetError inside a job empties the last name resolved (Net:4156): the next resolve of it looks again" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var brk = asm_(a);
+    _ = brk.op("break", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) }, .{ "RAISE", eoj(&brk) } } }});
+    defer t.destroy();
+    try t.resolve("t");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("t", t.e.resolve_last.items);
+    var loads = t.folder.loads;
+    try t.resolve("t");
+    try testing.expectEqual(loads, t.folder.loads);
+    try testing.expectEqualStrings("EDIABAS_BIP_0008", try t.job("RAISE"));
+    try testing.expectEqualStrings("", t.e.resolve_last.items);
+    loads = t.folder.loads;
+    try t.resolve("t");
+    try testing.expect(t.folder.loads > loads);
+    try testing.expectEqualStrings("t", t.e.resolve_last.items);
 }

@@ -197,11 +197,32 @@ interpreter reachable:
   does not. No reference run comes near it (fix_iface's run records 16 calls).
 - D24 (proposed, to be confirmed by Ryan): the engine (`src/interp/engine.zig`) serves the one
   Ecu folder it is made with. Upstream reads EcuPath at each open, so an EcuPath the API sets to
-  another folder would open that folder's SGBDs and user files. Here, while EcuPath (the
-  engine's `_ecuPath`) is not the engine's folder, no SGBD resolves ("GetFileType: File not
-  found") or opens ("ExecuteJobPrivate: Open SGBD failed"); setting it back (or to "") serves
-  the folder again. A job's user files open only when the job's EcuPath property is exactly
-  the folder's path: one a refused `cfgis EcuPath` left in the config (its number) opens
-  nothing, every `fopen` BIP-0006, where upstream would look for a folder of that name relative
-  to its working directory and fail the same way. A job's `max_steps` bound, where a caller
-  sets one, ends it with the failure `step_limit`, which upstream lacks.
+  another folder would open that folder's SGBDs and user files. Here one comparison decides:
+  EcuPath (both the engine's `_ecuPath` and the config value a job's `cfgsg` reads, when there
+  is one) must be byte-equal to the folder's path. A trailing separator or a case-only
+  difference is not equal (upstream's setter compares without case and would keep the SGBD
+  open while `cfgsg` gives the new spelling). While it is not, the open SGBD closes before the
+  next job, no SGBD resolves ("GetFileType: File not found") or opens ("ExecuteJobPrivate: Open
+  SGBD failed"), so no job runs and no user file opens; setting it back (or to "") serves the
+  folder again. This covers the number a refused `cfgis EcuPath` leaves in the config: upstream
+  would go on running jobs and fail each `fopen` (a folder named after the number); here the
+  next job fails its open until EcuPath is the folder again.
+- D25 (proposed, to be confirmed by Ryan): a caller may bound the instructions one job runs
+  (`max_steps`); a job that reaches the bound ends with the failure `step_limit`, which upstream
+  lacks (a job that loops for ever runs for ever there).
+- D26 (ruling R-tabfail, proposed, to be confirmed by Ryan): a failed SGBD open (the file, a
+  file it uses, its job list, or its table list, which the engine reads at the open) leaves
+  nothing open: the next job opens again and fails the same way, and no INITIALISIERUNG runs.
+  Upstream keeps the half-read SGBD open after ReadAllJobs or ReadAllTables throws
+  (EdiabasNet.cs:3937), so its next job may run without INITIALISIERUNG against the last SGBD's
+  tables.
+- D27 (ruling R-basecancel, proposed, to be confirmed by Ryan): a cancelled job of a used (base)
+  file and a cancelled ENDE end cancelled. Upstream's abort is a plain exception ("executeJob
+  aborted"), which a used file's job reports as "ExecuteJobPrivate: SGBD not found:
+  <EcuPath>/<file>.prg" and ENDE as "ExecuteExitJob"; any other failure of those jobs is
+  reported with those messages here too.
+- D28 (ruling F16, proposed, to be confirmed by Ryan): the engine lists the Ecu folder at most
+  once per open SGBD and answers the lookups of that open (the uses list, `tabsetex`) from the
+  listing, so a file added to or removed from the folder after the listing is not seen until the
+  next open. Upstream checks the disk at each lookup. User files (`fopen`) are looked up on disk
+  each time, as before.

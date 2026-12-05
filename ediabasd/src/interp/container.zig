@@ -117,8 +117,8 @@ pub const Loader = struct {
 /// lookup after Loader.forget, into `cache` (reset there), and every later lookup (the uses list,
 /// tabsetex) is answered from that listing; only the file found is opened and read. So an SGBD
 /// whose uses list names thousands of files costs one listing, not one per name. A file added
-/// or removed after the listing is not seen until the next open. Without `cache`, each lookup
-/// lists the folder (ecu_folder.readFile).
+/// or removed after the listing is not seen until the next open (README D28). Without
+/// `cache`, each lookup lists the folder (ecu_folder.readFile).
 pub const DirLoader = struct {
     io: std.Io,
     dir: std.Io.Dir,
