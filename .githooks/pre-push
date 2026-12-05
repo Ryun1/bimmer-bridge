@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs before every push (enable once per clone: git config core.hooksPath .githooks): the
+# quick suites, about 20 seconds. CI (.github/workflows/ci.yml) runs these and the Zig and
+# .NET suites too. Skip once with git push --no-verify.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+dev/check-no-bmw-files.sh
+if [ ! -d mac-mcp/node_modules ]; then
+  echo "pre-push: mac-mcp/node_modules is missing: run (cd mac-mcp && npm ci) first" >&2
+  exit 1
+fi
+run() { echo "pre-push: $*"; "$@" >/dev/null 2>&1 || { echo "pre-push: FAILED: $* (rerun it to see why)" >&2; exit 1; }; }
+run npm --prefix mac-mcp run typecheck
+run npm --prefix mac-mcp test
+run npm --prefix mac-mcp run typecheck:dev
+run npm --prefix mac-mcp run test:dev
+run python3 -m unittest dev/test_serve.py
+echo "pre-push: all passed"
