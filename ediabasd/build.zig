@@ -189,6 +189,9 @@ fn addEngineImports(
     mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
     mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
     mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
+    // What `coverage run`'s two JSON writers escape (System.Text.Json's relaxed and default
+    // encoders), which the Zig record and calls writers take their tables from.
+    mod.addAnonymousImport("json_escaping", .{ .root_source_file = b.path("../dev/golden/json-escaping.txt") });
     // The fixtures' records, whose FILE_READ the file opcodes' test is held to
     // (src/interp/ops_files.zig).
     mod.addAnonymousImport("fixtures_offline", .{ .root_source_file = b.path("../dev/golden/fixtures-offline.jsonl") });

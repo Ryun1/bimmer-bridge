@@ -108,7 +108,7 @@ public static class Program
     /// exposes.
     sealed record CallsLine(string Run, int Index, string Job, List<string> Calls, int ParameterSets, uint[]? LastCommParameter, short[]? LastCommAnswerLen);
 
-    static readonly JsonSerializerOptions CallsOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    internal static readonly JsonSerializerOptions CallsOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     static int Run(List<string> args)
     {

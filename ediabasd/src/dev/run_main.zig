@@ -60,13 +60,17 @@ const usage_text =
     \\  (default upstream's test folder, where only its five test SGBDs may be named), a fresh engine
     \\  per run, and writes one JSON line per job to FILE, byte for byte as `dev/coverage run` writes
     \\  the .NET engine's (compare them with `coverage compare A B --exact`). FILE is created, or
-    \\  truncated when it exists; one that is a folder is an error. The run's config is set as given:
-    \\  an EcuPath other than DIR's own path opens nothing (README D24).
+    \\  truncated when it exists; one that is a folder is an error, and so is --out, --calls or a run's
+    \\  trace file naming the same file (exit 2). The run's config is set as given, but a run whose
+    \\  config sets EcuPath to anything but DIR's real path, byte for byte, is refused before anything
+    \\  runs (README D24: this engine serves that one folder); the other runs run, and the exit is 1.
     \\  --interface: offline (default) or capture; replay comes with plan 4.
     \\  --calls FILE (capture only): one line per job, what the interface recorded, as `coverage run`'s.
     \\  --trace DIR: as `coverage run --trace` sets the tracing (but for runs with "trace": false),
     \\  each run's lines as the Zig engine wrote them, to DIR/<run>.trc, as `follow --trace` writes them.
-    \\  Exit 0 when every job ran (whatever its result), 1 on an I/O or job-list error.
+    \\  Exit 0 when every job ran (whatever its result), 1 on an I/O or job-list error or a refused run.
+    \\  An error after the runs began leaves FILE INCOMPLETE (stderr says so and how many records it
+    \\  holds): whole records of the jobs before the failure, as `coverage run` leaves its runs.
     \\
 ;
 
@@ -1100,9 +1104,11 @@ test "ediabasd-run run --calls: what ENDE does at close is on no job's line (R-d
     try testing.expect(std.mem.indexOf(u8, trace[keyb..], ": eoj") != null);
 }
 
-test "ediabasd-run run: a run's config that sets EcuPath to another folder opens nothing there (README D24)" {
-    // coverage run would open the other folder's SGBDs; this engine serves --ecu's folder only.
-    // Set to the folder's own path, byte for byte, the job runs.
+test "ediabasd-run run: a run whose config sets EcuPath to another spelling or folder is refused before anything runs (README D24)" {
+    // coverage run would open the other folder's SGBDs; this engine serves --ecu's folder only,
+    // as its real path. Set to that path, byte for byte (or to "", the default), the run runs; set
+    // to another folder, or to the same folder through a symlink, the run is refused up front, the
+    // others run, and the exit is 1.
     const c = try Cli.init();
     defer c.deinit();
     const a = c.arena.allocator();
@@ -1115,19 +1121,56 @@ test "ediabasd-run run: a run's config that sets EcuPath to another folder opens
     try c.tmp.dir.createDirPath(testing.io, "b");
     try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "a/t.prg", .data = try testSgbd(a, &.{.{ "J", &from_a }}) });
     try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "b/t.prg", .data = try testSgbd(a, &.{.{ "J", &from_b }}) });
+    try c.tmp.dir.symLink(testing.io, "a", "link", .{ .is_directory = true });
     const a_path = try std.fs.path.join(a, &.{ c.root, "a" });
     const b_path = try std.fs.path.join(a, &.{ c.root, "b" });
+    const link_path = try std.fs.path.join(a, &.{ c.root, "link" });
     try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "jobs.json", .data = try std.fmt.allocPrint(a,
-        \\{{"runs":[{{"run":"same","sgbd":"t","jobs":["J"],"config":{{"EcuPath":"{s}"}}}},{{"run":"other","sgbd":"t","jobs":["J"],"config":{{"EcuPath":"{s}"}}}}]}}
-    , .{ a_path, b_path }) });
+        \\{{"runs":[{{"run":"same","sgbd":"t","jobs":["J"],"config":{{"EcuPath":"{s}"}}}},{{"run":"other","sgbd":"t","jobs":["J"],"config":{{"EcuPath":"{s}"}}}},
+        \\{{"run":"link","sgbd":"t","jobs":["J"],"config":{{"ecupath":"{s}"}}}},{{"run":"default","sgbd":"t","jobs":["J"],"config":{{"EcuPath":""}}}}]}}
+    , .{ a_path, b_path, link_path }) });
     const r = try c.run(&.{ "run", "--out", "o.jsonl", "--ecu", "a", "--jobs", "jobs.json" });
-    try testing.expectEqual(@as(u8, 0), r.code);
+    try testing.expectEqual(@as(u8, 1), r.code);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a,
+        \\ediabasd-run: other: refused, its config sets EcuPath to {s}; this engine serves only {s}, spelled so, byte for byte (README D24)
+        \\ediabasd-run: link: refused, its config sets EcuPath to {s}; this engine serves only {s}, spelled so, byte for byte (README D24)
+        \\ediabasd-run: 2 jobs in 2 runs written to o.jsonl
+        \\ediabasd-run: 2 runs refused (above): o.jsonl lacks their jobs
+        \\
+    , .{ b_path, a_path, link_path, a_path }), r.stderr);
     const text = try c.tmp.dir.readFileAlloc(testing.io, "o.jsonl", a, .unlimited);
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    const same = lines.next().?;
-    try testing.expect(std.mem.indexOf(u8, same, "\"ok\":true") != null);
-    try testing.expect(std.mem.indexOf(u8, same, "{\"name\":\"FROM\",\"type\":\"text\",\"value\":\"A\",\"formatted\":{}}") != null);
-    try testing.expectEqualStrings(
-        \\{"run":"other","index":0,"sgbd":"t","job":"J","ok":false,"error":{"code":90,"text":"SYS-0000: INTERNAL ERROR"},"sets":[]}
-    , lines.next().?);
+    try testing.expectEqual(2, std.mem.count(u8, text, "\n"));
+    try testing.expectEqual(2, std.mem.count(u8, text, "\"ok\":true"));
+    try testing.expectEqual(2, std.mem.count(u8, text, "{\"name\":\"FROM\",\"type\":\"text\",\"value\":\"A\",\"formatted\":{}}"));
+    try testing.expect(std.mem.startsWith(u8, text, "{\"run\":\"same\","));
+    try testing.expect(std.mem.indexOf(u8, text, "\n{\"run\":\"default\",") != null);
+}
+
+test "ediabasd-run run: --out, --calls and a trace file on one path is exit 2; a run name no trace file can have is exit 1 before any file is made" {
+    const c = try Cli.init();
+    defer c.deinit();
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "one.json", .data =
+        \\{"runs":[{"run":"one","sgbd":"cmd_test1","jobs":["_JOBS"]}]}
+    });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "slash.json", .data =
+        \\{"runs":[{"run":"one","sgbd":"cmd_test1","jobs":["_JOBS"]},{"run":"a/b","sgbd":"cmd_test1","jobs":["_JOBS"]}]}
+    });
+    try c.tmp.dir.createDirPath(testing.io, "sub");
+    for ([_]struct { []const []const u8, []const u8, u8 }{
+        .{ &.{ "--out", "x.jsonl", "--interface", "capture", "--calls", "sub/../X.jsonl" }, "ediabasd-run: --out and --calls name the same file\n", 2 },
+        .{ &.{ "--out", "sub/one.trc", "--trace", "sub" }, "ediabasd-run: --out is the trace file of run one\n", 2 },
+        .{ &.{ "--out", "y.jsonl", "--interface", "capture", "--calls", "sub/one.trc", "--trace", "sub" }, "ediabasd-run: --calls is the trace file of run one\n", 2 },
+        .{ &.{ "--out", "z.jsonl", "--jobs", "slash.json", "--trace", "trc" }, "ediabasd-run: a/b: a run name that is not a file name, for the trace\n", 1 },
+    }) |k| {
+        const args = try std.mem.concat(c.arena.allocator(), []const u8, &.{ &.{ "run", "--jobs", "one.json" }, k[0] });
+        // --jobs given twice is usage; the last case names its own list.
+        const final = if (std.mem.indexOf(u8, k[1], "a/b") != null) try std.mem.concat(c.arena.allocator(), []const u8, &.{ &.{"run"}, k[0] }) else args;
+        const r = try c.run(final);
+        try testing.expectEqualStrings(k[1], r.stderr);
+        try testing.expectEqual(k[2], r.code);
+    }
+    // Nothing was written but the folders named.
+    for ([_][]const u8{ "x.jsonl", "X.jsonl", "y.jsonl", "z.jsonl", "sub/one.trc", "trc" }) |name| {
+        try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, name, .{}));
+    }
 }

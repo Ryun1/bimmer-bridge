@@ -68,6 +68,14 @@ against these files.
   `dev/census.Tests/ListingTests.cs`.
 - `opcodes.json`: upstream's opcode table (`coverage opcodes`, EdiabasNet's private `OcList` read by
   reflection), in table order: code, mnemonic, and whether EdiabasLib implements it.
+- `json-escaping.txt`: how `coverage run`'s two JSON writers escape a string, as .NET 10 gives
+  it: the calls file's (`Program.CallsOptions`, System.Text.Json's default encoder) and the
+  records' (`Jsonl.Write`, `UnsafeRelaxedJsonEscaping`). `calls FROM-TO` and `record FROM-TO`
+  lines are the ranges of BMP code points each escapes (hex; surrogates left out), then `case HEX
+  TAB CALLS TAB RECORD` lines: a string (its UTF-16 code units in hex), and each writer's text for
+  it: every ASCII character, a sample beyond it (lone surrogates included, which UTF-8 input cannot
+  hold) and a mixed string. The Zig writers (`ediabasd/src/testing/coverage_model.zig`) take their
+  ranges from this file and are held to every case. Written by `JsonEscapingTests.cs`.
 - `numeric-cases.json`: fixed inputs and what .NET gives for them: EdiabasNet's `StringToValue`,
   `StringToFloat`, `FormatResult` (every result type, value and format) and `GetErrorDescription`
   (every `ErrorCodes` member), System.Text.Json's text for a real, and the engine's double to `long`

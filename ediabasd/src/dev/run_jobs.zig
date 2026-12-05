@@ -70,6 +70,7 @@ pub const volatile_mark = "<volatile>";
 
 const exit_ok = 0;
 const exit_error = 1;
+const exit_usage = 2;
 
 /// The largest job list read.
 const max_job_list = 32 << 20;
@@ -111,6 +112,27 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         }
     }
 
+    // The trace's file names, before any file is made.
+    if (setup.trace_dir != null) {
+        for (runs) |r| {
+            if (r.trace and !isFileName(r.run)) return fail(err, "{s}: a run name that is not a file name, for the trace", .{r.run});
+        }
+    }
+    // A run whose config sets EcuPath to anything but the folder's spelling the engine is given
+    // (its real path, byte for byte; "" is the default, the folder) would open nothing (README
+    // D24): it is refused before anything runs, and the others run.
+    const refused = try arena.alloc(bool, runs.len);
+    var refused_runs: usize = 0;
+    for (runs, refused) |r, *no| {
+        no.* = false;
+        for (r.config) |c| {
+            if (!std.ascii.eqlIgnoreCase(c.name, "EcuPath") or c.value.len == 0 or std.mem.eql(u8, c.value, ecu_real)) continue;
+            try err.print("ediabasd-run: {s}: refused, its config sets EcuPath to {s}; this engine serves only {s}, spelled so, byte for byte (README D24)\n", .{ r.run, c.value, ecu_real });
+            no.* = true;
+        }
+        if (no.*) refused_runs += 1;
+    }
+
     var trace_dir: ?std.Io.Dir = null;
     var trace_real: []const u8 = "";
     if (setup.trace_dir) |p| {
@@ -118,6 +140,17 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         trace_real = trace_dir.?.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}", .{ p, @errorName(e) });
     }
     defer if (trace_dir) |*d| d.close(io);
+
+    // No two outputs on one file: --out, --calls, and the trace files of the runs traced.
+    if (try resolveFile(io, arena, setup.out_path)) |o| {
+        if (setup.calls_path) |cp| if (try resolveFile(io, arena, cp)) |c| if (samePath(o, c)) return usageError(err, "--out and --calls name the same file", .{});
+        if (trace_dir != null) for (runs) |r| {
+            if (!r.trace) continue;
+            const t = try std.fmt.allocPrint(arena, "{s}/{s}.trc", .{ trace_real, r.run });
+            if (samePath(o, t)) return usageError(err, "--out is the trace file of run {s}", .{r.run});
+            if (setup.calls_path) |cp| if (try resolveFile(io, arena, cp)) |c| if (samePath(c, t)) return usageError(err, "--calls is the trace file of run {s}", .{r.run});
+        };
+    }
 
     var out: Output = undefined;
     out.open(io, setup.out_path) catch |e| return fail(err, "cannot write {s}: {s}", .{ setup.out_path, @errorName(e) });
@@ -132,6 +165,7 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
 
     var shared: machine.SharedMemory = .init(gpa);
     defer shared.deinit();
+    var written: usize = 0;
     const ctx: Ctx = .{
         .io = io,
         .gpa = gpa,
@@ -143,24 +177,64 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         .calls = if (calls) |c| &c.writer.interface else null,
         .trace_dir = trace_dir,
         .trace_path = trace_real,
+        .written = &written,
     };
     var jobs: usize = 0;
-    for (runs, specs) |r, list| {
-        runOne(ctx, r, list) catch |e| return switch (e) {
-            error.OutWriteFailed => fail(err, "cannot write {s}", .{setup.out_path}),
-            error.CallsWriteFailed => fail(err, "cannot write {s}", .{setup.calls_path.?}),
-            error.TraceWriteFailed => fail(err, "cannot write the trace of {s} in {s}", .{ r.run, setup.trace_dir.? }),
-            error.BadRunName => fail(err, "{s}: a run name that is not a file name, for the trace", .{r.run}),
-            error.ConfigRefused => fail(err, "{s}: its config was refused", .{r.run}),
-            error.OutOfMemory => error.OutOfMemory,
+    var done_runs: usize = 0;
+    for (runs, specs, refused) |r, list, no| {
+        if (no) continue;
+        runOne(ctx, r, list) catch |e| {
+            // What was written stays, flushed: whole records of the jobs before the failure
+            // (coverage run, too, leaves the runs before an exception in its file).
+            out.writer.interface.flush() catch {};
+            if (calls) |c| c.writer.interface.flush() catch {};
+            const why: []const u8 = switch (e) {
+                error.OutWriteFailed => "cannot write the records",
+                error.CallsWriteFailed => "cannot write the calls",
+                error.TraceWriteFailed => "cannot write its trace",
+                error.BadRunName => "a run name that is not a file name, for the trace",
+                error.ConfigRefused => "its config was refused",
+                error.OutOfMemory => "out of memory",
+            };
+            return fail(err, "{s}: {s}; {s} is INCOMPLETE: it holds {d} records, the jobs before the failure", .{ r.run, why, setup.out_path, written });
         };
         jobs += r.jobs.len;
+        done_runs += 1;
     }
-    out.writer.interface.flush() catch return fail(err, "cannot write {s}", .{setup.out_path});
-    if (calls) |c| c.writer.interface.flush() catch return fail(err, "cannot write {s}", .{setup.calls_path.?});
-    try err.print("ediabasd-run: {d} jobs in {d} runs written to {s}\n", .{ jobs, runs.len, setup.out_path });
+    out.writer.interface.flush() catch return fail(err, "cannot write {s}; it is INCOMPLETE", .{setup.out_path});
+    if (calls) |c| c.writer.interface.flush() catch return fail(err, "cannot write {s}; it is INCOMPLETE", .{setup.calls_path.?});
+    try err.print("ediabasd-run: {d} jobs in {d} runs written to {s}\n", .{ jobs, done_runs, setup.out_path });
+    if (refused_runs > 0) return fail(err, "{d} runs refused (above): {s} lacks their jobs", .{ refused_runs, setup.out_path });
     try err.flush();
     return exit_ok;
+}
+
+fn usageError(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 {
+    try err.print("ediabasd-run: " ++ fmt ++ "\n", args);
+    try err.flush();
+    return exit_usage;
+}
+
+/// A file's path as it would be opened: its folder's real path, then its name; null when the
+/// folder does not exist (then nothing can be opened there either).
+fn resolveFile(io: std.Io, arena: Allocator, path: []const u8) !?[]const u8 {
+    const dir = std.Io.Dir.cwd().realPathFileAlloc(io, std.fs.path.dirname(path) orelse ".", arena) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    return try std.fs.path.join(arena, &.{ dir, std.fs.path.basename(path) });
+}
+
+/// Two resolved paths that may be one file: equal but for ASCII case (a Mac's default volume
+/// ignores case; on Linux this refuses two names that differ only by case, which no one needs).
+fn samePath(a: []const u8, b: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(a, b);
+}
+
+/// A run name that can be a trace file's name (DIR/<run>.trc).
+fn isFileName(name: []const u8) bool {
+    return name.len > 0 and name.len <= 200 and !std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, "..") and
+        std.mem.indexOfAny(u8, name, "/\\\x00") == null;
 }
 
 fn fail(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 {
@@ -220,6 +294,8 @@ const Ctx = struct {
     trace_dir: ?std.Io.Dir,
     /// TracePath as Program.cs sets it: the trace folder's full path.
     trace_path: []const u8,
+    /// Records written so far.
+    written: *usize,
 };
 
 const RunError = error{ OutOfMemory, OutWriteFailed, CallsWriteFailed, TraceWriteFailed, BadRunName, ConfigRefused };
@@ -291,6 +367,7 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
         const ja = job_arena.allocator();
         const rec = try record(ja, r.run, index, spec.sgbd orelse r.sgbd, job, result, e.errorLast(), r.formats, r.@"volatile", ctx.ecu_path);
         writeLine(ctx.out, rec) catch |x| return if (x == error.OutOfMemory) error.OutOfMemory else error.OutWriteFailed;
+        ctx.written.* += 1;
         if (capture) |c| if (ctx.calls) |w| writeCalls(w, r.run, index, job, c, mark.?) catch return error.CallsWriteFailed;
         if (trace) |t| {
             if (t.on and tracingChanged(e.props(), ctx.trace_path, trace_name)) t.on = false;
@@ -486,36 +563,10 @@ fn writeNumbers(w: *std.Io.Writer, comptime T: type, items: ?[]const T) !void {
     try w.writeByte(']');
 }
 
-/// A string as System.Text.Json's default encoder (JavaScriptEncoder.Default) writes it: Basic
-/// Latin as it is but for the characters it always escapes (quote and backslash short; & ' + <
-/// > ` as \u00XX), the controls (\b \t \n \f \r short, the rest \u00XX), U+007F and everything
-/// above it as \uXXXX (a surrogate pair above U+FFFF), upper-case hex. The texts written are a
-/// job list's (JSON, so UTF-8) and the capture's call names; anything else is InvalidUtf8.
+/// A string as the calls file has it: System.Text.Json's default encoder (Program.CallsOptions
+/// sets none), held to dev/golden/json-escaping.txt.
 fn writeDefaultString(w: *std.Io.Writer, s: []const u8) !void {
-    try w.writeByte('"');
-    var i: usize = 0;
-    while (i < s.len) {
-        const n = std.unicode.utf8ByteSequenceLength(s[i]) catch return error.InvalidUtf8;
-        if (i + n > s.len) return error.InvalidUtf8;
-        const cp = std.unicode.utf8Decode(s[i..][0..n]) catch return error.InvalidUtf8;
-        switch (cp) {
-            '"' => try w.writeAll("\\\""),
-            '\\' => try w.writeAll("\\\\"),
-            0x08 => try w.writeAll("\\b"),
-            '\t' => try w.writeAll("\\t"),
-            '\n' => try w.writeAll("\\n"),
-            0x0C => try w.writeAll("\\f"),
-            '\r' => try w.writeAll("\\r"),
-            0x20...0x21, 0x23...0x25, 0x28...0x2A, 0x2C...0x3B, '=', 0x3F...0x5B, 0x5D...0x5F, 0x61...0x7E => try w.writeByte(@intCast(cp)),
-            0x10000...0x10FFFF => {
-                const v = cp - 0x10000;
-                try w.print("\\u{X:0>4}\\u{X:0>4}", .{ 0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF) });
-            },
-            else => try w.print("\\u{X:0>4}", .{cp}),
-        }
-        i += n;
-    }
-    try w.writeByte('"');
+    return coverage_model.writeJsonString(w, s, coverage_model.default_encoder);
 }
 
 // ---- the trace ----------------------------------------------------------------------------
@@ -539,8 +590,7 @@ const TraceFile = struct {
     const vtable: std.Io.Writer.VTable = .{ .drain = drain };
 
     fn init(t: *TraceFile, io: std.Io, gpa: Allocator, dir: std.Io.Dir, run_name: []const u8, ecu_path: []const u8) error{ OutOfMemory, BadRunName, TraceWriteFailed }!void {
-        if (run_name.len == 0 or run_name.len > 200 or std.mem.eql(u8, run_name, ".") or std.mem.eql(u8, run_name, "..") or
-            std.mem.indexOfAny(u8, run_name, "/\\\x00") != null) return error.BadRunName;
+        if (!isFileName(run_name)) return error.BadRunName;
         var name_buf: [256]u8 = undefined;
         const name = std.fmt.bufPrint(&name_buf, "{s}.trc", .{run_name}) catch return error.BadRunName;
         t.* = .{
@@ -769,16 +819,6 @@ test "record: formats give each named result its formatted texts" {
     try testing.expectEqualStrings(
         \\[[{"name":"ERGS","type":"text","value":"Ulrich","formatted":{"T":"Ulrich","10.4T":"      Ulri","Q":null," T":"Ulrich"}},{"name":"ERGR","type":"real","value":-13.45,"formatted":{"R":"-13.450000","":"-1.345000E+001","08X":"00000000"}},{"name":"OTHER","type":"long","value":7,"formatted":{}}]]}
     , text[std.mem.indexOf(u8, text, "[[").?..]);
-}
-
-test "the calls line: a job list's text as the default encoder writes it" {
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer out.deinit();
-    try writeDefaultString(&out.writer, "A#|0F#<x>&'+`\"\\\t\x01\x7f\u{e4}\u{20ac}\u{1f600}~");
-    try testing.expectEqualStrings(
-        \\"A#|0F#\u003Cx\u003E\u0026\u0027\u002B\u0060\"\\\t\u0001\u007F\u00E4\u20AC\uD83D\uDE00~"
-    , out.written());
-    try testing.expectError(error.InvalidUtf8, writeDefaultString(&out.writer, "\xff"));
 }
 
 test "isAllowed: upstream's five test SGBDs, any case, with or without .prg or .grp, never in a folder" {
