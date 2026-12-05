@@ -913,35 +913,33 @@ test "link cases, L4: a retry that succeeds; a retry that is not made after an e
     try testing.expectEqual(4, try expectLayer(.l4_retries));
 }
 
-test "link cases: all 20 BMW-FAST cases" {
-    // The whole file, by concept: every case whose block is BMW-FAST (0x010F) runs through the
-    // link, whatever layer it is named for, so none is left out by a name list. The others must
-    // be the five KWP2000* cases task 7 ports, by name; a case that is neither fails here.
+test "link cases, L5: the five KWP2000* cases, strict and lenient" {
+    try testing.expectEqual(5, try expectLayer(.l5_kwp2000_star));
+}
+
+test "link cases: all 25" {
+    // The whole file, by concept: every case whose block is BMW-FAST (0x010F) or KWP2000*
+    // (0x010D) runs through the link, whatever layer it is named for, so none is left out by a
+    // name list. A case of any other concept has no transport here and fails the test.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const cases = try readLinkCases(a, @embedFile("link_cases"));
-    var fast: usize = 0;
-    var kwp: usize = 0;
+    var per_concept: std.enums.EnumArray(params.Concept, usize) = .initFill(0);
     for (cases, 0..) |c, i| {
-        if (c.params.len > 0 and c.params[0] == 0x010F) {
-            try expectCase(a, tmp.dir, c, i);
-            fast += 1;
-            continue;
-        }
-        const task7 = for (layer_of) |l| {
-            if (std.mem.eql(u8, l.name, c.name)) break l.layer == .l5_kwp2000_star;
-        } else false;
-        if (!task7 or c.params.len == 0 or c.params[0] != 0x010D) {
-            std.debug.print("link case \"{s}\": neither BMW-FAST nor one of task 7's KWP2000* cases\n", .{c.name});
+        const concept: ?params.Concept = if (c.params.len == 0) null else std.enums.fromInt(params.Concept, c.params[0]);
+        const known = concept orelse {
+            std.debug.print("link case \"{s}\": no concept this engine has a transport for\n", .{c.name});
             return error.TestUnexpectedResult;
-        }
-        kwp += 1;
+        };
+        try expectCase(a, tmp.dir, c, i);
+        per_concept.getPtr(known).* += 1;
     }
-    try testing.expectEqual(20, fast);
-    try testing.expectEqual(5, kwp);
+    try testing.expectEqual(25, cases.len);
+    try testing.expectEqual(20, per_concept.get(.bmw_fast));
+    try testing.expectEqual(5, per_concept.get(.kwp2000_star));
 }
 
 test "runCase: a result the golden file does not hold is told apart from a match" {
