@@ -1897,6 +1897,81 @@
       }
     },
     {
+      "name": "group: a cached variant answers describe without the car",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": {"FIX_GROUP": {"sha256": "sha256(fix_group.grp)", "variant": "fix_job"}}, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "describe", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_GROUP",
+              "variant": "FIX_JOB",
+              "job": "STATUS_TYPEN",
+              "comment": "Status lesen",
+              "descriptionHash": "b8ae0dd9d242",
+              "verdict": {
+                "allowed": true,
+                "rule": "allow.pattern",
+                "review": "passed"
+              },
+              "arguments": [],
+              "results": []
+            }
+          }
+        ],
+        "audit": [
+          "describe 200 - FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_job"
+          }
+        },
+        "opens": 0
+      }
+    },
+    {
+      "name": "group: no cached variant, describe needs the car",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "describe", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "needs_car",
+              "message": "This is a group file: which variant it means is found only by asking the car. Run a job on it first, then describe it. (EDIABAS error 9006: FIX_GROUP is a group file and its variant is not known yet (needs the car))",
+              "details": {
+                "errorCode": 9006,
+                "errorText": "FIX_GROUP is a group file and its variant is not known yet (needs the car)"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "describe 409 needs_car FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
       "name": "group: variant_changed, and the same call again",
       "given": {
         "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},

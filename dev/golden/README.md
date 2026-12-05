@@ -158,14 +158,15 @@ engines are judged against it.
   for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
   test engine/ediabasd-net.Tests --filter "FullyQualifiedName~StdioCasesTests"`); the Zig front's
   job and jobs tests are to read it.
-- `job-cases.json`: 45 cases of job requests and what the .NET engine's whole front (`Front`
+- `job-cases.json`: 47 cases of job requests and what the .NET engine's whole front (`Front`
   over `EdiabasdHost`, as the installed engine builds it) answers on this repo's job fixtures
   (`fix_job.prg`, `fix_job2.prg`, `fix_ende.prg`, `fix_group.grp` and `fix_job_uses.prg`, from
   `ediabasd/src/testing/fixtures.zig`) and hand-written recordings: results of every type, args,
   the description and argument screen and its pins, EDIABAS errors, the cable (none, held by
-  another process, a holder check that fails, an empty recording, answered), a frame the gate
-  refuses (alone, in a batch, in `ENDE`), the latch, group files and their variant cache,
-  batches and a timeout. `given` is written by hand: the config's keys (its `port` names no
+  another process, a holder check that fails, a recording that ends before the send, answered),
+  a frame the gate refuses (alone, in a batch, in `ENDE`), the latch, group files and their
+  variant cache (a `describe` of the group answers from the cache without the car, and needs
+  the car without it), batches and a timeout. `given` is written by hand: the config's keys (its `port` names no
   device), the state files before the first request (`variants`, `latch`), what the holder
   lookup answers, one recording per open (`{"op":"open","v":2}`, then only ReadECUIdentification
   `82 12 F1 1A 80` sent and echoed and an answer: the refused ClearDiagnosticInformation never

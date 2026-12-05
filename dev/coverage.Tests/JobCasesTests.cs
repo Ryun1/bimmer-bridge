@@ -75,6 +75,8 @@ public sealed class JobCasesTests : IDisposable
         "latched: describe and health still answer",
         "group: no cached variant, resolved at the car and stored",
         "group: a cached variant that the car confirms",
+        "group: a cached variant answers describe without the car",
+        "group: no cached variant, describe needs the car",
         "group: variant_changed, and the same call again",
         "group: a stale .grp hash is a miss",
         "group: IDENTIFIKATION gives no variant",
@@ -93,7 +95,10 @@ public sealed class JobCasesTests : IDisposable
     /// _ARGUMENTS of STATUS_ARGS" (the argument rows), and renamed three to say what they show:
     /// "error: _ARGUMENTS as a job" (it answers ok), "cable: an empty recording" (a replay-only
     /// path), and the used-file case with a term (its description is not found at all: P5-R11 a).
-    const int CaseCount = 45;
+    /// Its re-review added two (47, P5-R12): "group: a cached variant answers describe without
+    /// the car" and "group: no cached variant, describe needs the car", because "a cached variant
+    /// that the car confirms" answers the same whether or not the cache is read.
+    const int CaseCount = 47;
 
     /// Every given.config port: a path that names no device.
     const string NoDevicePort = "/dev/does-not-exist-ediabasd";
@@ -237,7 +242,8 @@ public sealed class JobCasesTests : IDisposable
         // description, no description, a term in an argument's comment, arguments not described,
         // a pin for another text, a job the file does not hold, and both used-file cases, whose
         // descriptions the reference's _JOBCOMMENTS does not find); and the two latched cases
-        // whose every request is a job.
+        // whose every request is a job. The two describe cases of P5-R12 are not refusals (one
+        // answers ok, the other needs_car), so the count stays 11 at 47 cases.
         Assert.Equal(11, refused);
     }
 
