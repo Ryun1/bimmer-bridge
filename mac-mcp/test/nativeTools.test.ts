@@ -1022,6 +1022,46 @@ describe("bridge_logs on native", () => {
     }
   });
 
+  it("an engine that reports some folder keys and not others counts as older too", async () => {
+    const { call } = await logServer({ stateDir, traceDir });
+    const r = await call("bridge_logs_list");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[config_error\]/);
+    expect(r.text).toContain("this ediabasd does not report its folders");
+  });
+
+  it("an engine that reports every folder as null: three not reported, and a read says why nothing is read", async () => {
+    const { call } = await logServer({ stateDir: null, traceDir: null, recordDir: null });
+    const list = await call("bridge_logs_list");
+    expect(list.isError).toBeFalsy();
+    expect(list.text).toContain("[0] state: not reported");
+    expect(list.text).toContain("[1] trace: not reported");
+    expect(list.text).toContain("[2] record: not reported");
+    expect(list.text).toContain("No matching files.");
+    const read = await call("bridge_logs_read", { path: join(stateDir, "audit.log") });
+    expect(read.isError).toBe(true);
+    expect(read.text).toMatch(/^\[invalid_arguments\] The engine reports no state, trace or record folder/);
+    expect(read.text).not.toContain("made-up");
+  });
+
+  it("an engine that cannot be asked: both tools answer its error, as bridge_health does", async () => {
+    const down = async () => {
+      throw new BridgeError("engine_unavailable", "synthetic: ediabasd could not be started");
+    };
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: down });
+    const health = await call("bridge_health");
+    for (const [tool, args] of [
+      ["bridge_logs_list", {}],
+      ["bridge_logs_read", { path: join(stateDir, "audit.log") }],
+    ] as const) {
+      const r = await call(tool, args);
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/^\[engine_unavailable\]/);
+      expect(r.text.split("\n")[0]).toBe(health.text.split("\n")[0]);
+      expect(r.text).not.toContain("made-up");
+    }
+  });
+
   it("a folder reported as null is listed as not reported, and the others are still served", async () => {
     writeFileSync(join(stateDir, "variants.json"), "{}\n");
     const { call } = await logServer({ stateDir, traceDir: null, recordDir });
@@ -1045,7 +1085,7 @@ describe("bridge_logs on native", () => {
     expect(r.isError).toBeFalsy();
     expect(r.text).not.toContain("\u001b");
     expect(r.text).toContain("[0] state: ");
-    expect(r.text).toContain("[1] trace: relative/trace (not read: missing, a link, or not an absolute path)");
+    expect(r.text).toContain("[1] trace: relative/trace (not read: missing, not a folder, a link, or not a plain absolute path)");
     expect(r.text).not.toContain("audit.log");
   });
 

@@ -276,7 +276,7 @@ describe("readBridgeLog", () => {
   it("returns the whole of a short file, a range, and past the end nothing", () => {
     const p = touch(state, "latch.json", 7, "0123456789");
     expect(readBridgeLog(roots, { path: p })).toEqual({
-      path: p, sizeBytes: 10, modifiedAt: "2026-12-01T10:00:07Z", offset: 0, length: 10, encoding: "utf-8", truncated: false, grep: null, text: "0123456789",
+      path: p, sizeBytes: 10, modifiedAt: "2026-12-01T10:00:07Z", offset: 0, length: 10, encoding: "utf-8", truncated: false, grep: null, text: "0123456789", root: 0,
     });
     expect(readBridgeLog(roots, { path: p, offset: 2, length: 3 })).toMatchObject({ offset: 2, length: 3, truncated: true, text: "234" });
     expect(readBridgeLog(roots, { path: p, offset: 7, length: 3 })).toMatchObject({ offset: 7, length: 3, truncated: false, text: "789" });

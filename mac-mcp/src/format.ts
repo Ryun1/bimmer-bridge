@@ -544,7 +544,7 @@ export function formatLogList(l: LogList, rootNames?: readonly string[]): string
       continue;
     }
     const name = rootNames[r.index] ?? "folder";
-    const shown = r.path === "" ? "not reported" : `${truncate(clean(r.path), PATH_MAX)}${r.exists ? "" : " (not read: missing, a link, or not an absolute path)"}`;
+    const shown = r.path === "" ? "not reported" : `${truncate(clean(r.path), PATH_MAX)}${r.exists ? "" : " (not read: missing, not a folder, a link, or not a plain absolute path)"}`;
     out.push(`  [${r.index}] ${name}: ${shown}`);
   }
   const n = l.files.length;

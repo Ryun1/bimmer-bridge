@@ -37,7 +37,7 @@ import { SplitBackend } from "./splitBackend.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
 import { Preflight, createPreflight, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
-import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, holdsCarBytes, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
+import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
@@ -282,6 +282,8 @@ const LOG_ROOT_NAMES = ["state", "trace", "record"] as const;
 const NO_LOG_FOLDERS =
   "The engine is older than this Mac server: this ediabasd does not report its folders, so its log files cannot be listed or read: " +
   "rebuild ediabasd from this checkout and restart Claude (Cmd+Q). Nothing was read.";
+
+const NO_LOG_FOLDER_SET = "The engine reports no state, trace or record folder (bridge_logs_list shows them as not reported), so there is no log file to read. Nothing was read.";
 
 /** Builds the McpServer and registers the tools. No transport is attached. */
 export function buildServer(parts: ServerParts): McpServer {
@@ -609,8 +611,11 @@ export function buildServer(parts: ServerParts): McpServer {
         run("bridge_logs_read", async () => {
           const range = logRange(a);
           const roots = await logRoots();
-          const text = formatLogRead(readBridgeLog(roots, { path: a.path, grep: a.grep, ...range }));
-          return holdsCarBytes(roots, a.path) ? `${VIN_NOTE}\n\n${text}` : text;
+          if (roots.stateDir === null && roots.traceDir === null && roots.recordDir === null) throw invalidArguments(NO_LOG_FOLDER_SET);
+          const read = readBridgeLog(roots, { path: a.path, grep: a.grep, ...range });
+          const text = formatLogRead(read);
+          // From the folder the read itself used, not a second look at the disk; only the state folder goes without the note.
+          return read.root === 0 ? text : `${VIN_NOTE}\n\n${text}`;
         }),
     );
   }

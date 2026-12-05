@@ -264,8 +264,12 @@ export function listBridgeLogs(roots: LogRoots, q: { root?: number; glob?: strin
   };
 }
 
-/** Part of one of the engine's files, decoded as UTF-8 (what is not UTF-8 is replaced). */
-export function readBridgeLog(roots: LogRoots, q: { path: string; tailBytes?: number; offset?: number; length?: number; grep?: string }): LogRead {
+/**
+ * Part of one of the engine's files, decoded as UTF-8 (what is not UTF-8 is replaced), and the
+ * index of the folder it was read from (0 state, 1 trace, 2 record), as the read itself placed it:
+ * whether the text holds car bytes is decided from this, never by looking at the folders again.
+ */
+export function readBridgeLog(roots: LogRoots, q: { path: string; tailBytes?: number; offset?: number; length?: number; grep?: string }): LogRead & { root: number } {
   const range = logRange(q);
   if (q.grep !== undefined && (typeof q.grep !== "string" || q.grep.length < 1 || q.grep.length > PATTERN_MAX)) throw invalidArguments(`grep must be 1 to ${PATTERN_MAX} characters.`);
   const at = locate(placeRoots(roots), q.path);
@@ -324,13 +328,17 @@ export function readBridgeLog(roots: LogRoots, q: { path: string; tailBytes?: nu
       truncated: tail ? start > 0 : start + want < size,
       grep,
       text,
+      root: at.root.index,
     };
   } finally {
     closeSync(fd);
   }
 }
 
-/** True for a file of the trace or record folder. */
+/**
+ * True for a file of the trace or record folder. It places the folders on disk again: a tool
+ * deciding the VIN note for a file it has read uses readBridgeLog's `root` instead.
+ */
 export function holdsCarBytes(roots: LogRoots, path: string): boolean {
   const at = locate(placeRoots(roots), path);
   return at !== null && at.root.index !== 0;
