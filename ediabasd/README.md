@@ -113,5 +113,10 @@ interpreter reachable:
 - D16: two files of one name and type that differ only by letter case (`nve_65.prg` beside
   `NVE_65.PRG`) are refused, never picked by directory order: `describe` and `describeFile` answer
   `sgbd_unreadable`, and an SGBD that uses such a file fails to open rather than running without its
-  base jobs. EdiabasLib on a case-sensitive folder opens only the lower-case name. A Windows or
-  default macOS folder cannot hold both; one file is found whatever the case of its name.
+  base jobs. EdiabasLib asks for the name lower-cased (an SGBD it runs and each file it uses) and
+  opens the file of exactly that name if there is one, otherwise the first file of the folder's
+  listing that matches without letter case (`MemoryStreamReader.GetRealFileName` and `GetDirDict`).
+  It reads the file type first through the name as the caller spelled it (`GetFileType` in
+  `ResolveSgbdFile`), which can be the other file. Which file runs would then depend on the names
+  on disk and on listing order, while this engine's approvals are pinned to one file's contents. A
+  Windows or default macOS folder cannot hold both; one file is found whatever the case of its name.
