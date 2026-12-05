@@ -421,6 +421,16 @@ public sealed class TraceGoldenTests : IDisposable
         Golden.CheckGz("trace-fixtures.txt.gz", fromBuild);
     }
 
+    /// fix_core (12 jobs and its INITIALISIERUNG) and fix_files (4 jobs and its INITIALISIERUNG).
+    [Fact]
+    public void The_fixtures_trace_holds_1335_steps_in_2_runs()
+    {
+        var lines = Golden.ReadGz("trace-fixtures.txt.gz").Split('\n');
+        Assert.Equal(["run fix_core", "run fix_files"], lines.Where(l => l.StartsWith("run ", StringComparison.Ordinal)));
+        Assert.Equal(18, lines.Count(l => l.StartsWith("job ", StringComparison.Ordinal)));
+        Assert.Equal(1335, lines.Count(l => l.StartsWith('>')));
+    }
+
     [Fact]
     public void The_offline_trace_holds_58920_steps_in_125_runs()
     {

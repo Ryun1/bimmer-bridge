@@ -2,14 +2,34 @@
  "comment": "The hand-assembled fixture SGBDs (ediabasd/src/testing/fixtures.zig, written by `zig build fixtures` to ediabasd/zig-out/fixtures/Ecu, never tracked), for the ops upstream's coverage jobs never run. Run with --ecu ediabasd/zig-out/fixtures/Ecu; golden file dev/golden/fixtures-offline.jsonl.",
  "runs": [
   {
+   "run": "fix_core",
+   "sgbd": "fix_core",
+   "jobs": [
+    "CORE_MISC",
+    "CORE_MISC_ERR",
+    "CORE_STRINGS",
+    "CORE_INDEXED",
+    "CORE_SHIFTS",
+    "CORE_DIVS",
+    "CORE_DIVS_ERR",
+    "CORE_DIV0",
+    "CORE_FLOATS",
+    "CORE_FLOATS_ERR",
+    "CORE_A2FIX",
+    "CORE_BYTES"
+   ],
+   "note": "For the Zig interpreter core (plan 2): the ported opcodes upstream's coverage jobs never reach (nop, swap, gettmr, the string, shift, division, float and byte conversions) and their quirks: trap bits read with jt and jnt, stale bytes past a string's length, the string register's 1023-byte limit, shift counts past the width, zero-extended divs, flt2a's precisions, a2fix's clamp. Each _ERR job, and CORE_DIV0, ends in the error upstream raises. Each job keeps to the Core group, the result-storing opcodes and the group it is about, in this order"
+  },
+  {
    "run": "fix_files",
    "sgbd": "fix_files",
    "jobs": [
     "FILE_READ",
     "FILE_MISSING",
-    "FILE_OUTSIDE"
+    "FILE_OUTSIDE",
+    "FILE_PRESENT"
    ],
-   "note": "The file ops (fopen, freadln, ftell, ftellln, fseek, fread, fseekln, fclose) on fixture.txt beside the SGBD; a missing file under a trap mask; and a path outside the Ecu folder, which EdiabasLib opens"
+   "note": "The file ops (fopen, freadln, ftell, ftellln, fseek, fread, fseekln, fclose) on fixture.txt beside the SGBD; a missing file under a trap mask; and a path outside the Ecu folder, which EdiabasLib opens; FILE_MISSING's trap test after an fopen that succeeds (FILE_PRESENT)"
   }
  ]
 }

@@ -115,7 +115,7 @@ public static class Golden
     }
 
     /// The files of the fixture Ecu folder the fixture jobs read.
-    public static readonly string[] FixtureFiles = ["fix_files.prg", "fixture.txt"];
+    public static readonly string[] FixtureFiles = ["fix_core.prg", "fix_files.prg", "fixture.txt"];
 
     /// dev/coverage/fixture-jobs.json.
     public static string FixtureJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs.json");
@@ -184,12 +184,21 @@ public sealed class GoldenTests : IDisposable
         return ran;
     }
 
+    /// The fixture run's records (text) and the folder of its traces.
+    (string Text, string Trace) RunFixtures()
+    {
+        var trace = System.IO.Path.Combine(_dir, "trace");
+        var text = Cli("fixtures.jsonl", "run", "--interface", "offline", "--ecu", Golden.FixtureEcu(), "--jobs", Golden.FixtureJobs(), "--trace", trace);
+        return (text, trace);
+    }
+
     [Fact]
     public void Fixtures_offline_is_what_the_engine_gives()
     {
-        var trace = System.IO.Path.Combine(_dir, "trace");
-        var fromBuild = Cli("fixtures.jsonl", "run", "--interface", "offline", "--ecu", Golden.FixtureEcu(), "--jobs", Golden.FixtureJobs(), "--trace", trace);
-        Assert.Equal(3, fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        var (fromBuild, trace) = RunFixtures();
+        // fix_core's 12 jobs (CORE_MISC_ERR, CORE_DIVS_ERR and CORE_FLOATS_ERR split from their
+        // jobs where upstream ends a job early), then fix_files' 4.
+        Assert.Equal(16, fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
 
         // The assembler's proof: upstream's own decoder read back the listing in fixtures.zig.
         Assert.Equal(
@@ -204,6 +213,126 @@ public sealed class GoldenTests : IDisposable
         Assert.Equal(fromBuild, fromCopy);
 
         Golden.Check("fixtures-offline.jsonl", fromBuild);
+    }
+
+    /// The 97 opcodes the Zig interpreter core ports (plan 2: core, arguments and shared memory,
+    /// strings, arithmetic, conversions and floats) and the 16 its follower lets pass as traced
+    /// no-ops (the result-storing, progress and wait opcodes).
+    static readonly string[] Plan2Ported =
+    [
+        "move", "clear", "swap", "nop", "eoj",
+        "jump", "jc", "jae", "jz", "jnz", "jv", "jnv", "jmi", "jpl", "jt", "jnt", "jg", "jge", "jl", "jle", "ja", "jbe",
+        "clrc", "setc", "clrv", "push", "pop", "pushf", "popf", "atsp", "gettmr", "settmr", "sett", "clrt", "eerr", "generr", "break",
+        "parb", "parw", "parl", "pars", "parr", "pary", "parn", "shmset", "shmget",
+        "scmp", "scat", "scut", "slen", "spaste", "serase", "srevrs", "stoken", "strcat", "strcmp", "strlen", "setspc", "ssize",
+        "comp", "subb", "adds", "mult", "divs", "addc", "subc", "test", "and", "or", "xor", "not", "asr", "lsl", "lsr", "asl",
+        "a2flt", "a2fix", "fix2flt", "fix2hex", "fix2dez", "ufix2dez", "flt2a", "setflt", "a2y", "hex2y", "y2bcd", "y2hex",
+        "flt2fix", "flt2y4", "flt2y8", "y42flt", "y82flt", "fadd", "fsub", "fmul", "fdiv", "fcomp",
+    ];
+
+    static readonly string[] Plan2Quiet =
+        ["ergb", "ergw", "ergd", "ergi", "ergr", "ergs", "ergy", "ergc", "ergl", "enewset", "ergsysi", "iupdate", "irange", "iincpos", "wait", "waitex"];
+
+    /// The ported opcodes corpus a's followed part never runs: fix_core.prg's reason to exist.
+    static readonly string[] CorpusACannotReach =
+    [
+        "a2y", "flt2a", "flt2fix", "flt2y4", "flt2y8", "gettmr", "hex2y", "nop", "scat", "scmp", "scut",
+        "serase", "setflt", "setspc", "slen", "spaste", "srevrs", "stoken", "strlen", "swap", "y42flt", "y82flt",
+    ];
+
+    /// Each fix_core job and the opcodes its trace must show (the plan's table).
+    static readonly (string Job, string[] Ops)[] CoreRows =
+    [
+        ("CORE_MISC", ["nop", "swap", "gettmr", "settmr", "sett", "clrt", "jt", "jnt", "break"]),
+        ("CORE_MISC_ERR", ["settmr", "break"]),
+        ("CORE_STRINGS", ["scmp", "slen", "strlen", "scat", "scut", "serase", "spaste", "srevrs", "stoken", "setspc", "strcat", "strcmp"]),
+        ("CORE_INDEXED", ["move", "ssize"]),
+        ("CORE_SHIFTS", ["lsl", "lsr", "asl", "asr"]),
+        ("CORE_DIVS", ["divs", "mult"]),
+        ("CORE_DIVS_ERR", ["divs"]),
+        ("CORE_DIV0", ["divs"]),
+        ("CORE_FLOATS", ["a2flt", "setflt", "flt2a", "flt2fix", "fix2flt", "flt2y4", "flt2y8", "y42flt", "y82flt", "fadd", "fmul", "fdiv", "fcomp"]),
+        ("CORE_FLOATS_ERR", ["setflt", "flt2a"]),
+        ("CORE_A2FIX", ["a2fix"]),
+        ("CORE_BYTES", ["a2y", "hex2y", "y2bcd", "y2hex"]),
+    ];
+
+    [Fact]
+    public void Fixture_core_runs_every_opcode_corpus_a_cannot_reach()
+    {
+        var (_, trace) = RunFixtures();
+        var file = System.IO.Path.Combine(trace, "fix_core.trc");
+        var byJob = CoreRows.ToDictionary(r => r.Job, r => TracedMnemonics(file, r.Job));
+
+        Assert.Equal([], CorpusACannotReach.Except(byJob.Values.SelectMany(m => m)).Order(StringComparer.Ordinal));
+        foreach (var (job, ops) in CoreRows)
+        {
+            Assert.True(ops.All(byJob[job].Contains), $"{job} ran {string.Join(' ', byJob[job].Distinct())}, not all of {string.Join(' ', ops)}");
+        }
+
+        // CORE_INDEXED's move runs each of the seven indexed modes, as a source or a target.
+        var indexed = File.ReadLines(file).Where(l => Regex.IsMatch(l, "^>[0-9A-F]{8}: move ")).ToList();
+        foreach (var mode in new[] { @"\[#\$[0-9A-F]+\]: ", @"\[[A-Z0-9]+: \$[0-9A-F]+\]: ", @"\[[A-Z0-9]+: \$[0-9A-F]+,#\$[0-9A-F]+\]: ",
+                     @"\[#[0-9A-F]+\],#\$", @"\[#[0-9A-F]+\],[A-Z0-9]+: #\$", @"\[[A-Z0-9]+: \$[0-9A-F]+\],#\$", @"\[[A-Z0-9]+: \$[0-9A-F]+\],[A-Z0-9]+: #\$" })
+        {
+            Assert.Contains(indexed, l => Regex.IsMatch(l, mode));
+        }
+    }
+
+    /// The groups of plan 2's opcodes a fix_core job may run beside the Core group and the
+    /// quiet ones: its row's group, so the follower, which gives up a run at its first opcode
+    /// outside the ported set, reaches each group's jobs once that group is ported.
+    static readonly string[] Arguments = ["parb", "parw", "parl", "pars", "parr", "pary", "parn", "shmset", "shmget"];
+    static readonly string[] Strings = ["scmp", "scat", "scut", "slen", "spaste", "serase", "srevrs", "stoken", "strcat", "strcmp", "strlen", "setspc", "ssize"];
+    static readonly string[] Arithmetic = ["comp", "subb", "adds", "mult", "divs", "addc", "subc", "test", "and", "or", "xor", "not", "asr", "lsl", "lsr", "asl"];
+    static readonly string[] Conversions =
+    [
+        "a2flt", "a2fix", "fix2flt", "fix2hex", "fix2dez", "ufix2dez", "flt2a", "setflt", "a2y", "hex2y", "y2bcd", "y2hex",
+        "flt2fix", "flt2y4", "flt2y8", "y42flt", "y82flt", "fadd", "fsub", "fmul", "fdiv", "fcomp",
+    ];
+
+    [Fact]
+    public void Fixture_core_jobs_keep_to_their_groups()
+    {
+        var (_, trace) = RunFixtures();
+        var file = System.IO.Path.Combine(trace, "fix_core.trc");
+        var core = Plan2Ported.Except(Arguments).Except(Strings).Except(Arithmetic).Except(Conversions).Concat(Plan2Quiet).ToList();
+        Assert.Equal(37 + 16, core.Count);
+        foreach (var (job, _) in CoreRows)
+        {
+            string[] group = job switch
+            {
+                "CORE_MISC" or "CORE_MISC_ERR" => [],
+                "CORE_STRINGS" or "CORE_INDEXED" => Strings,
+                "CORE_SHIFTS" or "CORE_DIVS" or "CORE_DIVS_ERR" or "CORE_DIV0" => Arithmetic,
+                _ => Conversions,
+            };
+            Assert.Equal([], TracedMnemonics(file, job).Distinct().Where(m => !core.Contains(m) && !group.Contains(m)).Order(StringComparer.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void Fixture_core_uses_no_opcode_outside_plan_2()
+    {
+        var (_, trace) = RunFixtures();
+        var allowed = Plan2Ported.Concat(Plan2Quiet).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(97, Plan2Ported.Distinct().Count());
+        Assert.Equal(16, Plan2Quiet.Distinct().Count());
+
+        var ran = File.ReadLines(System.IO.Path.Combine(trace, "fix_core.trc"))
+            .Select(l => Regex.Match(l, "^>[0-9A-F]{8}: (\\S+)")).Where(m => m.Success).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
+        Assert.NotEmpty(ran);
+        Assert.Equal([], ran.Where(m => !allowed.Contains(m)).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Fixture_fopen_traps_only_when_it_fails()
+    {
+        var (text, _) = RunFixtures();
+        var records = text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Jsonl.Read).ToList();
+        int Trapped(string job) => records.Single(r => r.Run == "fix_files" && r.Job == job).Sets[1].Single(v => v.Name == "TRAPPED").Value.GetInt32();
+        Assert.Equal(0, Trapped("FILE_PRESENT"));
+        Assert.Equal(1, Trapped("FILE_MISSING"));
     }
 
     [Fact]

@@ -2,8 +2,15 @@
 //! engine runs them as the reference (dev/coverage/fixture-jobs.json, golden file
 //! dev/golden/fixtures-offline.jsonl); the Zig engine is judged against what it gives.
 //!
-//! `fixtures OUT_DIR` writes `fix_files.prg` and `fixture.txt` into OUT_DIR. `zig build fixtures`
-//! runs it into zig-out/fixtures/Ecu. The files are never tracked.
+//! `fixtures OUT_DIR` writes `fix_core.prg`, `fix_files.prg` and `fixture.txt` into OUT_DIR.
+//! `zig build fixtures` runs it into zig-out/fixtures/Ecu. The files are never tracked.
+//!
+//! fix_core.prg is for the Zig interpreter core (plan 2): its jobs run the ported opcodes upstream's
+//! own test jobs never reach, and the quirks named in the plan, so the .NET engine's trace of them
+//! (dev/golden/trace-fixtures.txt.gz) is what the Zig follower is held to. Each CORE_* job keeps to
+//! the Core group, the result-storing opcodes and the group it is about, in that order, and sets
+//! every register (and the float precision and token separator, which also survive from job to
+//! job) before it reads it.
 //!
 //! Each job is listed with its BEST/2 mnemonics beside it. String immediates carry their
 //! terminating zero inside the length, as upstream's compiled SGBDs do; operand order is as
@@ -101,6 +108,25 @@ fn fileOutside(arena: std.mem.Allocator) []const u8 {
     return end(&a);
 }
 
+/// FILE_MISSING's trap test after an fopen that succeeds: the trap bit stays clear.
+fn filePresent(arena: std.mem.Allocator) []const u8 {
+    var skipped: Asm = .init(arena);
+    const not_trapped = skipped.op("move", .{ .reg_ab = flag }, .{ .imm8 = 0 }).bytes(); // move B2, #0
+
+    var a: Asm = .init(arena);
+    _ = a.op("settmr", .{ .imm32 = 1 << bip_0006_bit }, .none) // settmr  #$40
+        .op("cfgsg", .{ .reg_s = path }, str("EcuPath")) // cfgsg   S1, "EcuPath"
+        .op("scat", .{ .reg_s = path }, str("/fixture.txt")) // scat    S1, "/fixture.txt"
+        .op("fopen", .{ .reg_i = handle }, .{ .reg_s = path }) // fopen   I0, S1
+        .op("ergi", str("HANDLE"), .{ .reg_i = handle }) // ergi    "HANDLE", I0
+        .op("move", .{ .reg_ab = flag }, .{ .imm8 = 1 }) // move    B2, #1
+        .op("jt", .{ .imm32 = @intCast(not_trapped.len) }, .{ .imm8 = bip_0006_bit }) // jt      trapped, #6
+        .op("move", .{ .reg_ab = flag }, .{ .imm8 = 0 }) // move    B2, #0
+        .op("ergb", str("TRAPPED"), .{ .reg_ab = flag }) // trapped: ergb "TRAPPED", B2
+        .op("fclose", .{ .reg_i = handle }, .none); // fclose  I0
+    return end(&a);
+}
+
 /// fix_files.prg: the file ops.
 pub fn fixFiles(arena: std.mem.Allocator) []u8 {
     var b: SgbdBuilder = .init(arena);
@@ -109,6 +135,648 @@ pub fn fixFiles(arena: std.mem.Allocator) []u8 {
         .job("FILE_READ", "JOBCOMMENT:Reads fixture.txt beside the SGBD with fopen, freadln, ftell, ftellln, fseek, fread, fseekln, fclose\n", fileRead(arena))
         .job("FILE_MISSING", "JOBCOMMENT:fopen of a missing file, its error masked; TRAPPED is the trap bit\n", fileMissing(arena))
         .job("FILE_OUTSIDE", "JOBCOMMENT:fopen of a path outside the Ecu folder\n", fileOutside(arena))
+        .job("FILE_PRESENT", "JOBCOMMENT:FILE_MISSING's trap test after an fopen that succeeds; TRAPPED is 0\n", filePresent(arena))
+        .build();
+}
+
+// fix_core.prg. Registers, chosen so none overlaps another in the shared byte file: B0 a byte
+// value, B1 an index, BE a length, BF the probe flag; I4 (B8-B9) and I5 (BA-BB) words; L4 (A0-A3)
+// and L5 (A4-A7) longs; L7 (AC-AF) the flags as pushf leaves them (C 1, Z 2, S 4, V 8).
+const c_b0 = reg.B0;
+const c_idx = reg.B1;
+const c_b2 = reg.B2;
+const c_len = reg.BE;
+const c_probe = reg.BF;
+const c_i4 = reg.I4;
+const c_i5 = reg.I5;
+const c_l4 = reg.L4;
+const c_l5 = reg.L5;
+const c_flags = reg.L7;
+
+/// BIP-0001 (a string index or length out of range) and BIP-0008 (break) are in no trap-bit table
+/// entry: SetError gives them bit 0, which jt reads back as #32 (EdOperations.cs:1555).
+const trap_bit0_mask = 1;
+/// BIP-0011 (a float result that is not finite) is trap bit 8 (EdiabasNet.cs:3204).
+const bip_0011_bit = 8;
+
+/// A string immediate without a terminator: data, not text.
+fn bytesArg(comptime s: []const u8) best_asm.Arg {
+    return .{ .imm_str = s };
+}
+
+/// A result name built at run time, with its terminator.
+fn name(arena: std.mem.Allocator, comptime fmt: []const u8, args: anytype) best_asm.Arg {
+    return .{ .imm_str = std.fmt.allocPrint(arena, fmt ++ "\x00", args) catch @panic("out of memory") };
+}
+
+/// The flags as a result: pushf, pop L7, ergd.
+fn flagsResult(a: *Asm, result: best_asm.Arg) void {
+    _ = a.op("pushf", .none, .none) // pushf
+        .op("pop", .{ .reg_l = c_flags }, .none) // pop     L7
+        .op("ergd", result, .{ .reg_l = c_flags }); // ergd    result, L7
+}
+
+/// Whether a trap jump is taken, as a result: 1 taken, 0 not.
+///   move BF, #1 ; jt|jnt over, bit ; move BF, #0 ; over: ergb result, BF
+fn probe(a: *Asm, result: best_asm.Arg, jump: []const u8, bit: best_asm.Arg) void {
+    var skipped: Asm = .init(a.arena);
+    const not_taken = skipped.op("move", .{ .reg_ab = c_probe }, .{ .imm8 = 0 }).bytes();
+    _ = a.op("move", .{ .reg_ab = c_probe }, .{ .imm8 = 1 }) // move    BF, #1
+        .op(jump, .{ .imm32 = @intCast(not_taken.len) }, bit) // jt|jnt  over, bit
+        .op("move", .{ .reg_ab = c_probe }, .{ .imm8 = 0 }) // move    BF, #0
+        .op("ergb", result, .{ .reg_ab = c_probe }); // over: ergb result, BF
+}
+
+/// Core only. The trap state: a masked error leaves its bit for jt to read (bit 0 as #32), sett
+/// sets any bit number (0 as 0x40000000), jt and jnt with no bit, clrt; swap; gettmr after settmr.
+fn coreMisc(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("nop", .none, .none) // nop
+        .op("settmr", .{ .imm32 = trap_bit0_mask }, .none) // settmr  #$1           ; BIP-0001 and BIP-0008 do not end the job
+        .op("gettmr", .{ .reg_l = c_l4 }, .none) // gettmr  L4
+        .op("ergd", str("TRAP_MASK"), .{ .reg_l = c_l4 }) // ergd    "TRAP_MASK", L4  ; 1
+        .op("move", .{ .reg_s = reg.S1 }, str("ABCDEF")) // move    S1, "ABCDEF"
+        .op("swap", .{ .idx_imm_len_imm = .{ .r = reg.S1, .idx = 1, .len = 4 } }, .none) // swap    S1[#1]#4
+        .op("ergs", str("SWAPPED"), .{ .reg_s = reg.S1 }) // ergs    "SWAPPED", S1    ; "AEDCBF"
+        .op("swap", .{ .idx_imm_len_imm = .{ .r = reg.S1, .idx = 1020, .len = 4 } }, .none) // swap S1[#1020]#4 ; 1024 > 1023: BIP-0001, masked
+        .op("ergs", str("SWAP_PAST"), .{ .reg_s = reg.S1 }); // ergs    "SWAP_PAST", S1  ; unchanged
+    probe(&a, str("SWAP_PAST_JT_32"), "jt", .{ .imm8 = 32 }); // 1: bit 0 is read as #32
+    probe(&a, str("SWAP_PAST_JT"), "jt", .none); // 1: any bit
+    probe(&a, str("SWAP_PAST_JNT"), "jnt", .none); // 1: jnt with no bit tests for 0x40000000 only
+    probe(&a, str("SWAP_PAST_JT_0"), "jt", .{ .imm8 = 0 }); // 0: #0 is sett #0's 0x40000000
+    _ = a.op("clrt", .none, .none); // clrt
+    probe(&a, str("CLRT_JT"), "jt", .none); // 0
+    probe(&a, str("CLRT_JT_32"), "jt", .{ .imm8 = 32 }); // 0
+    _ = a.op("sett", .{ .imm8 = 5 }, .none); // sett    #5
+    probe(&a, str("SETT5_JT_5"), "jt", .{ .imm8 = 5 }); // 1
+    probe(&a, str("SETT5_JNT_5"), "jnt", .{ .imm8 = 5 }); // 0
+    probe(&a, str("SETT5_JT_6"), "jt", .{ .imm8 = 6 }); // 0
+    probe(&a, str("SETT5_JNT_6"), "jnt", .{ .imm8 = 6 }); // 1
+    _ = a.op("sett", .{ .imm8 = 0 }, .none); // sett    #0             ; bit number 0x40000000
+    probe(&a, str("SETT0_JT_0"), "jt", .{ .imm8 = 0 }); // 1
+    probe(&a, str("SETT0_JT"), "jt", .none); // 1
+    probe(&a, str("SETT0_JNT"), "jnt", .none); // 0
+    _ = a.op("clrt", .none, .none) // clrt
+        .op("break", .none, .none); // break                  ; BIP-0008, trap bit 0, masked
+    probe(&a, str("BREAK_JT_32"), "jt", .{ .imm8 = 32 }); // 1
+    probe(&a, str("BREAK_JNT_32"), "jnt", .{ .imm8 = 32 }); // 0
+    _ = a.op("settmr", .{ .imm32 = 0x12345678 }, .none) // settmr  #$12345678
+        .op("gettmr", .{ .reg_l = c_l5 }, .none) // gettmr  L5
+        .op("ergd", str("TRAP_MASK_L"), .{ .reg_l = c_l5 }) // ergd    "TRAP_MASK_L", L5
+        .op("gettmr", .{ .reg_ab = c_b0 }, .none); // gettmr  B0             ; the low byte, $78
+    flagsResult(&a, str("GETTMR_B_FLAGS")); // Z and S from B0
+    _ = a.op("ergb", str("TRAP_MASK_B"), .{ .reg_ab = c_b0 }) // ergb    "TRAP_MASK_B", B0
+        .op("settmr", .{ .imm32 = 0x80000000 }, .none) // settmr  #$80000000
+        .op("gettmr", .{ .reg_l = c_l5 }, .none); // gettmr  L5
+    flagsResult(&a, str("GETTMR_L_FLAGS")); // S set
+    _ = a.op("ergd", str("TRAP_MASK_SIGN"), .{ .reg_l = c_l5 }); // ergd "TRAP_MASK_SIGN", L5
+    return end(&a);
+}
+
+/// Core only. break with its bit unmasked ends the job with BIP-0008.
+fn coreMiscErr(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("settmr", .{ .imm32 = 1 << bip_0006_bit }, .none) // settmr  #$40           ; not bit 0
+        .op("break", .none, .none) // break                  ; BIP-0008: the job ends here
+        .op("ergb", str("AFTER_BREAK"), .{ .imm8 = 1 }); // ergb    "AFTER_BREAK", #1 ; never stored
+    return end(&a);
+}
+
+/// Strings. scmp compares the arrays, strcmp the texts with Zero set when they differ; slen counts
+/// the terminator, strlen does not; scat keeps the first terminator; srevrs reverses it to the
+/// front; stoken with the separators setspc stores, a token past the end and an empty one;
+/// strcat's room check counts the terminator.
+fn coreStrings(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("move", .{ .reg_s = reg.S1 }, str("ABC")) // move    S1, "ABC"
+        .op("move", .{ .reg_s = reg.S2 }, str("ABD")) // move    S2, "ABD"
+        .op("scmp", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S2 }); // scmp    S1, S2
+    flagsResult(&a, str("SCMP_DIFF_FLAGS")); // Z clear
+    _ = a.op("scmp", .{ .reg_s = reg.S1 }, str("ABC")); // scmp    S1, "ABC"
+    flagsResult(&a, str("SCMP_SAME_FLAGS")); // Z set
+    _ = a.op("scmp", .{ .reg_s = reg.S1 }, bytesArg("ABC")); // scmp    S1, {ABC}         ; no terminator: lengths differ
+    flagsResult(&a, str("SCMP_NO_NUL_FLAGS")); // Z clear
+    _ = a.op("strcmp", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S2 }); // strcmp  S1, S2
+    flagsResult(&a, str("STRCMP_DIFF_FLAGS")); // Z set: the strings differ
+    _ = a.op("strcmp", .{ .reg_s = reg.S1 }, bytesArg("ABC")); // strcmp  S1, {ABC}
+    flagsResult(&a, str("STRCMP_SAME_FLAGS")); // Z clear
+    _ = a.op("slen", .{ .reg_l = c_l4 }, .{ .reg_s = reg.S1 }) // slen    L4, S1
+        .op("ergl", str("SLEN"), .{ .reg_l = c_l4 }) // ergl    "SLEN", L4     ; 4
+        .op("strlen", .{ .reg_l = c_l4 }, .{ .reg_s = reg.S1 }) // strlen  L4, S1
+        .op("ergl", str("STRLEN"), .{ .reg_l = c_l4 }) // ergl    "STRLEN", L4   ; 3
+        .op("slen", .{ .reg_l = c_l4 }, bytesArg("")); // slen    L4, {}
+    flagsResult(&a, str("SLEN_EMPTY_FLAGS")); // Z set
+    _ = a.op("ergl", str("SLEN_EMPTY"), .{ .reg_l = c_l4 }) // ergl    "SLEN_EMPTY", L4
+        .op("strlen", .{ .reg_l = c_l4 }, bytesArg("AB")) // strlen  L4, {AB}
+        .op("ergl", str("STRLEN_NO_NUL"), .{ .reg_l = c_l4 }) // ergl    "STRLEN_NO_NUL", L4
+        .op("scat", .{ .reg_s = reg.S1 }, str("DE")) // scat    S1, "DE"       ; "ABC\0DE\0"
+        .op("ergy", str("SCAT_Y"), .{ .reg_s = reg.S1 }) // ergy    "SCAT_Y", S1
+        .op("ergs", str("SCAT_S"), .{ .reg_s = reg.S1 }) // ergs    "SCAT_S", S1   ; "ABC"
+        .op("slen", .{ .reg_l = c_l4 }, .{ .reg_s = reg.S1 }) // slen    L4, S1
+        .op("ergl", str("SCAT_SLEN"), .{ .reg_l = c_l4 }) // ergl    "SCAT_SLEN", L4 ; 7
+        .op("move", .{ .reg_s = reg.S3 }, str("ABCDEF")) // move    S3, "ABCDEF"
+        .op("scut", .{ .reg_s = reg.S3 }, .{ .imm8 = 3 }) // scut    S3, #3         ; "ABCD", no terminator
+        .op("ergy", str("SCUT"), .{ .reg_s = reg.S3 }) // ergy    "SCUT", S3
+        .op("scut", .{ .reg_s = reg.S3 }, .{ .imm8 = 4 }) // scut    S3, #4         ; all of it
+        .op("ergy", str("SCUT_ALL"), .{ .reg_s = reg.S3 }) // ergy    "SCUT_ALL", S3
+        .op("move", .{ .reg_s = reg.S3 }, str("AB")) // move    S3, "AB"
+        .op("scut", .{ .reg_s = reg.S3 }, .{ .imm8 = 9 }) // scut    S3, #9         ; more than it holds
+        .op("ergy", str("SCUT_MORE"), .{ .reg_s = reg.S3 }) // ergy    "SCUT_MORE", S3
+        .op("move", .{ .reg_s = reg.S4 }, str("ABCDEF")) // move    S4, "ABCDEF"
+        .op("serase", .{ .idx_imm = .{ .r = reg.S4, .idx = 1 } }, .{ .imm8 = 2 }) // serase S4[#1], #2 ; "ADEF\0"
+        .op("ergy", str("SERASE"), .{ .reg_s = reg.S4 }) // ergy    "SERASE", S4
+        .op("move", .{ .reg_ab = c_idx }, .{ .imm8 = 3 }) // move    B1, #3
+        .op("serase", .{ .idx_reg = .{ .r = reg.S4, .ri = c_idx } }, .{ .imm8 = 9 }) // serase S4[B1], #9 ; to the end
+        .op("ergy", str("SERASE_TO_END"), .{ .reg_s = reg.S4 }) // ergy    "SERASE_TO_END", S4
+        .op("move", .{ .reg_s = reg.S5 }, str("ABEF")) // move    S5, "ABEF"
+        .op("spaste", .{ .idx_imm = .{ .r = reg.S5, .idx = 2 } }, bytesArg("CD")) // spaste S5[#2], {CD} ; "ABCDEF\0"
+        .op("ergy", str("SPASTE"), .{ .reg_s = reg.S5 }) // ergy    "SPASTE", S5
+        .op("spaste", .{ .idx_imm = .{ .r = reg.S5, .idx = 7 } }, bytesArg("X")) // spaste S5[#7], {X} ; at the end: nothing
+        .op("ergy", str("SPASTE_AT_END"), .{ .reg_s = reg.S5 }) // ergy    "SPASTE_AT_END", S5
+        .op("move", .{ .reg_ab = c_idx }, .{ .imm8 = 0 }) // move    B1, #0
+        .op("spaste", .{ .idx_reg = .{ .r = reg.S5, .ri = c_idx } }, bytesArg("Z")) // spaste S5[B1], {Z}
+        .op("ergy", str("SPASTE_FRONT"), .{ .reg_s = reg.S5 }) // ergy    "SPASTE_FRONT", S5
+        .op("move", .{ .reg_s = reg.S6 }, str("ABC")) // move    S6, "ABC"
+        .op("srevrs", .{ .reg_s = reg.S6 }, .none) // srevrs  S6             ; "\0CBA"
+        .op("ergy", str("SREVRS_Y"), .{ .reg_s = reg.S6 }) // ergy    "SREVRS_Y", S6
+        .op("ergs", str("SREVRS_S"), .{ .reg_s = reg.S6 }) // ergs    "SREVRS_S", S6 ; ""
+        .op("move", .{ .reg_s = reg.S7 }, str("none")) // move    S7, "none"
+        .op("setspc", str(",;"), .{ .imm8 = 2 }) // setspc  ",;", #2
+        .op("stoken", .{ .reg_s = reg.S7 }, str("a,b;c")); // stoken  S7, "a,b;c"
+    flagsResult(&a, str("STOKEN_2_FLAGS")); // Z clear
+    _ = a.op("ergs", str("STOKEN_2"), .{ .reg_s = reg.S7 }) // ergs    "STOKEN_2", S7 ; "b"
+        .op("setspc", str(",;"), .{ .imm8 = 3 }) // setspc  ",;", #3
+        .op("stoken", .{ .reg_s = reg.S7 }, str("a,b;c")) // stoken  S7, "a,b;c"
+        .op("ergs", str("STOKEN_3"), .{ .reg_s = reg.S7 }) // ergs    "STOKEN_3", S7 ; "c"
+        .op("setspc", str(","), .{ .imm8 = 4 }) // setspc  ",", #4
+        .op("stoken", .{ .reg_s = reg.S7 }, str("a,b;c")); // stoken  S7, "a,b;c"   ; past the end
+    flagsResult(&a, str("STOKEN_PAST_FLAGS")); // Z set
+    _ = a.op("ergs", str("STOKEN_PAST"), .{ .reg_s = reg.S7 }) // ergs    "STOKEN_PAST", S7 ; unchanged
+        .op("setspc", str(","), .{ .imm8 = 0 }) // setspc  ",", #0
+        .op("stoken", .{ .reg_s = reg.S7 }, str("a,b;c")); // stoken  S7, "a,b;c"
+    flagsResult(&a, str("STOKEN_0_FLAGS")); // Z set
+    _ = a.op("setspc", str(""), .{ .imm8 = 1 }) // setspc  "", #1
+        .op("stoken", .{ .reg_s = reg.S7 }, str("a,b;c")); // stoken  S7, "a,b;c"   ; no separator
+    flagsResult(&a, str("STOKEN_NO_SEP_FLAGS")); // Z set
+    _ = a.op("setspc", str(","), .{ .imm8 = 2 }) // setspc  ",", #2
+        .op("stoken", .{ .reg_s = reg.S7 }, str("a,,b")) // stoken  S7, "a,,b"    ; the empty token
+        .op("ergy", str("STOKEN_EMPTY"), .{ .reg_s = reg.S7 }) // ergy    "STOKEN_EMPTY", S7
+        .op("move", .{ .reg_s = reg.S8 }, str("AB")) // move    S8, "AB"
+        .op("strcat", .{ .reg_s = reg.S8 }, str("CD")) // strcat  S8, "CD"
+        .op("ergy", str("STRCAT"), .{ .reg_s = reg.S8 }) // ergy    "STRCAT", S8   ; "ABCD\0"
+        .op("move", .{ .reg_s = reg.S9 }, str("A" ** 1019)) // move    S9, "AAA…"     ; 1019 + terminator: 1020 bytes
+        .op("strcat", .{ .reg_s = reg.S9 }, str("WXYZ")) // strcat  S9, "WXYZ"     ; 1020 + 4 > 1023: "WXY"
+        .op("strlen", .{ .reg_l = c_l4 }, .{ .reg_s = reg.S9 }) // strlen  L4, S9
+        .op("ergl", str("STRCAT_FULL_STRLEN"), .{ .reg_l = c_l4 }) // ergl  "STRCAT_FULL_STRLEN", L4 ; 1022
+        .op("move", .{ .reg_s = reg.SA }, .{ .idx_imm_len_imm = .{ .r = reg.S9, .idx = 1016, .len = 7 } }) // move SA, S9[#1016]#7
+        .op("ergy", str("STRCAT_FULL_TAIL"), .{ .reg_s = reg.SA }); // ergy "STRCAT_FULL_TAIL", SA ; "AAAWXY\0"
+    return end(&a);
+}
+
+/// Strings (and move). Each indexed mode of move, as a source and as a target: a read past a
+/// string's length sees the bytes left there before (scut keeps them), a target index past it
+/// pads with zeros; the register's capacity, 1024 by ssize, holds 1023 bytes for an index read or
+/// write (index + length > 1023 is BIP-0001), and move into a longer string keeps its length.
+fn coreIndexed(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("ssize", .{ .reg_l = c_l4 }, .none) // ssize   L4
+        .op("ergl", str("SSIZE"), .{ .reg_l = c_l4 }) // ergl    "SSIZE", L4    ; 1024
+        .op("move", .{ .reg_s = reg.S1 }, str("ABCDEFGH")) // move    S1, "ABCDEFGH"
+        .op("scut", .{ .reg_s = reg.S1 }, .{ .imm8 = 5 }) // scut    S1, #5         ; "ABCD"; "EFGH\0" stays behind
+        .op("ergy", str("CUT"), .{ .reg_s = reg.S1 }) // ergy    "CUT", S1
+        .op("move", .{ .reg_ab = c_b0 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 6 } }) // move B0, S1[#6]
+        .op("ergb", str("PAST_LEN_IDX_IMM"), .{ .reg_ab = c_b0 }) // ergb  "PAST_LEN_IDX_IMM", B0 ; 'G'
+        .op("move", .{ .reg_ab = c_idx }, .{ .imm8 = 5 }) // move    B1, #5
+        .op("move", .{ .reg_ab = c_b0 }, .{ .idx_reg = .{ .r = reg.S1, .ri = c_idx } }) // move B0, S1[B1]
+        .op("ergb", str("PAST_LEN_IDX_REG"), .{ .reg_ab = c_b0 }) // ergb  "PAST_LEN_IDX_REG", B0 ; 'F'
+        .op("move", .{ .reg_ab = c_b0 }, .{ .idx_reg_imm = .{ .r = reg.S1, .ri = c_idx, .inc = 2 } }) // move B0, S1[B1,#2]
+        .op("ergb", str("PAST_LEN_IDX_REG_IMM"), .{ .reg_ab = c_b0 }) // ergb "PAST_LEN_IDX_REG_IMM", B0 ; 'H'
+        .op("move", .{ .reg_i = c_i4 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 4 } }) // move I4, S1[#4]
+        .op("ergw", str("IDX_IMM_WORD"), .{ .reg_i = c_i4 }) // ergw    "IDX_IMM_WORD", I4 ; "EF" little-endian
+        .op("move", .{ .reg_s = reg.S2 }, .{ .idx_imm_len_imm = .{ .r = reg.S1, .idx = 2, .len = 4 } }) // move S2, S1[#2]#4
+        .op("ergy", str("IDX_IMM_LEN_IMM"), .{ .reg_s = reg.S2 }) // ergy  "IDX_IMM_LEN_IMM", S2 ; "CDEF"
+        .op("move", .{ .reg_ab = c_len }, .{ .imm8 = 3 }) // move    BE, #3
+        .op("move", .{ .reg_s = reg.S3 }, .{ .idx_imm_len_reg = .{ .r = reg.S1, .idx = 1, .rl = c_len } }) // move S3, S1[#1]BE
+        .op("ergy", str("IDX_IMM_LEN_REG"), .{ .reg_s = reg.S3 }) // ergy  "IDX_IMM_LEN_REG", S3 ; "BCD"
+        .op("move", .{ .reg_s = reg.S4 }, .{ .idx_reg_len_imm = .{ .r = reg.S1, .ri = c_idx, .len = 3 } }) // move S4, S1[B1]#3
+        .op("ergy", str("IDX_REG_LEN_IMM"), .{ .reg_s = reg.S4 }) // ergy  "IDX_REG_LEN_IMM", S4 ; "FGH"
+        .op("move", .{ .reg_s = reg.S5 }, .{ .idx_reg_len_reg = .{ .r = reg.S1, .ri = c_idx, .rl = c_len } }) // move S5, S1[B1]BE
+        .op("ergy", str("IDX_REG_LEN_REG"), .{ .reg_s = reg.S5 }) // ergy  "IDX_REG_LEN_REG", S5 ; "FGH"
+        .op("move", .{ .reg_s = reg.S6 }, .{ .idx_imm_len_imm = .{ .r = reg.S1, .idx = 6, .len = 5 } }) // move S6, S1[#6]#5
+        .op("ergy", str("PAST_LEN_SLICE"), .{ .reg_s = reg.S6 }) // ergy  "PAST_LEN_SLICE", S6 ; "GH\0\0\0"
+        .op("move", .{ .reg_s = reg.S7 }, str("xyz")) // move    S7, "xyz"
+        .op("move", .{ .idx_imm = .{ .r = reg.S7, .idx = 1 } }, .{ .imm8 = 0x41 }) // move S7[#1], #$41 ; "xAz\0"
+        .op("move", .{ .idx_imm = .{ .r = reg.S7, .idx = 0 } }, .{ .imm16 = 0x3534 }) // move S7[#0], #$3534.I ; one byte, $34
+        .op("move", .{ .reg_ab = c_idx }, .{ .imm8 = 6 }) // move    B1, #6
+        .op("move", .{ .idx_reg = .{ .r = reg.S7, .ri = c_idx } }, .{ .imm8 = 0x42 }) // move S7[B1], #$42 ; past the end: zeros between
+        .op("move", .{ .idx_reg_imm = .{ .r = reg.S7, .ri = c_idx, .inc = 1 } }, .{ .idx_imm_len_imm = .{ .r = reg.S1, .idx = 0, .len = 2 } }) // move S7[B1,#1], S1[#0]#2
+        .op("ergy", str("TARGETS"), .{ .reg_s = reg.S7 }) // ergy    "TARGETS", S7
+        .op("move", .{ .reg_s = reg.S8 }, str("AB")) // move    S8, "AB"
+        .op("move", .{ .reg_s = reg.S8 }, str("X")) // move    S8, "X"        ; keeps the length: "X\0\0"
+        .op("ergy", str("MOVE_SHORTER"), .{ .reg_s = reg.S8 }) // ergy    "MOVE_SHORTER", S8
+        .op("settmr", .{ .imm32 = trap_bit0_mask }, .none) // settmr  #$1            ; BIP-0001 does not end the job
+        .op("move", .{ .idx_imm = .{ .r = reg.S9, .idx = 1022 } }, .{ .imm8 = 0x5A }) // move S9[#1022], #$5A ; 1023 bytes: fits
+        .op("slen", .{ .reg_l = c_l4 }, .{ .reg_s = reg.S9 }) // slen    L4, S9
+        .op("ergl", str("WRITE_1022_SLEN"), .{ .reg_l = c_l4 }); // ergl "WRITE_1022_SLEN", L4 ; 1023
+    probe(&a, str("WRITE_1022_TRAP"), "jt", .{ .imm8 = 32 }); // 0
+    _ = a.op("move", .{ .idx_imm = .{ .r = reg.S9, .idx = 1023 } }, .{ .imm8 = 0x5B }); // move S9[#1023], #$5B ; the last index: BIP-0001
+    probe(&a, str("WRITE_1023_TRAP"), "jt", .{ .imm8 = 32 }); // 1
+    _ = a.op("clrt", .none, .none) // clrt
+        .op("move", .{ .idx_imm = .{ .r = reg.S9, .idx = 1024 } }, .{ .imm8 = 0x5C }); // move S9[#1024], #$5C ; one past: BIP-0001
+    probe(&a, str("WRITE_1024_TRAP"), "jt", .{ .imm8 = 32 }); // 1
+    _ = a.op("clrt", .none, .none) // clrt
+        .op("slen", .{ .reg_l = c_l4 }, .{ .reg_s = reg.S9 }) // slen    L4, S9
+        .op("ergl", str("AFTER_WRITES_SLEN"), .{ .reg_l = c_l4 }) // ergl "AFTER_WRITES_SLEN", L4 ; 1023
+        .op("move", .{ .reg_ab = c_b0 }, .{ .idx_imm = .{ .r = reg.S9, .idx = 1022 } }) // move B0, S9[#1022]
+        .op("ergb", str("READ_1022"), .{ .reg_ab = c_b0 }); // ergb  "READ_1022", B0 ; $5A
+    probe(&a, str("READ_1022_TRAP"), "jt", .{ .imm8 = 32 }); // 0
+    _ = a.op("move", .{ .reg_ab = c_b0 }, .{ .idx_imm = .{ .r = reg.S9, .idx = 1023 } }) // move B0, S9[#1023] ; BIP-0001, reads nothing
+        .op("ergb", str("READ_1023"), .{ .reg_ab = c_b0 }); // ergb  "READ_1023", B0
+    probe(&a, str("READ_1023_TRAP"), "jt", .{ .imm8 = 32 }); // 1
+    _ = a.op("clrt", .none, .none) // clrt
+        .op("move", .{ .reg_ab = c_b0 }, .{ .idx_imm = .{ .r = reg.S9, .idx = 1024 } }) // move B0, S9[#1024]
+        .op("ergb", str("READ_1024"), .{ .reg_ab = c_b0 }); // ergb  "READ_1024", B0
+    probe(&a, str("READ_1024_TRAP"), "jt", .{ .imm8 = 32 }); // 1
+    return end(&a);
+}
+
+const ShiftReg = struct { tag: []const u8, arg: best_asm.Arg, value: best_asm.Arg, width: u8, erg: []const u8 };
+
+/// Arithmetic. lsl, lsr, asl and asr on B, I and L registers by 0, the width - 1, the width and
+/// width + 1, 31, 32 and 33, and by -1 (an imm32 of all ones, which upstream reads as a negative
+/// count and leaves the value and carry alone). Carry is set before each shift, so a cleared carry
+/// is the shift's. Each value is $80..01, so the sign bit and bit 0 both carry out somewhere.
+fn coreShifts(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    const regs = [_]ShiftReg{
+        .{ .tag = "B", .arg = .{ .reg_ab = c_b0 }, .value = .{ .imm8 = 0x81 }, .width = 8, .erg = "ergb" },
+        .{ .tag = "I", .arg = .{ .reg_i = c_i4 }, .value = .{ .imm16 = 0x8001 }, .width = 16, .erg = "ergw" },
+        .{ .tag = "L", .arg = .{ .reg_l = c_l4 }, .value = .{ .imm32 = 0x80000001 }, .width = 32, .erg = "ergd" },
+    };
+    for ([_][2][]const u8{ .{ "lsl", "LSL" }, .{ "lsr", "LSR" }, .{ "asl", "ASL" }, .{ "asr", "ASR" } }) |sh| {
+        const shift = sh[0];
+        const tag = sh[1];
+        for (regs) |r| {
+            var counts: [8]u8 = undefined;
+            var n: usize = 0;
+            for ([_]u8{ 0, r.width - 1, r.width, r.width + 1, 31, 32, 33 }) |c| {
+                if (std.mem.indexOfScalar(u8, counts[0..n], c) == null) {
+                    counts[n] = c;
+                    n += 1;
+                }
+            }
+            for (counts[0..n]) |c| {
+                _ = a.op("move", r.arg, r.value) // move    R, #$80..01
+                    .op("setc", .none, .none) // setc
+                    .op(shift, r.arg, .{ .imm8 = c }) // shift   R, #count
+                    .op(r.erg, name(arena, "{s}_{s}_{d}", .{ tag, r.tag, c }), r.arg); // erg  "SHIFT_R_N", R
+                flagsResult(&a, name(arena, "{s}_{s}_{d}_FLAGS", .{ tag, r.tag, c }));
+            }
+            _ = a.op("move", r.arg, r.value) // move    R, #$80..01
+                .op("setc", .none, .none) // setc
+                .op(shift, r.arg, .{ .imm32 = 0xFFFFFFFF }) // shift   R, #$FFFFFFFF.L ; count -1
+                .op(r.erg, name(arena, "{s}_{s}_M1", .{ tag, r.tag }), r.arg); // erg  "SHIFT_R_M1", R
+            flagsResult(&a, name(arena, "{s}_{s}_M1_FLAGS", .{ tag, r.tag }));
+        }
+    }
+    return end(&a);
+}
+
+/// Arithmetic. divs reads B and I operands zero-extended (so -2 / 2 on bytes is 127), divides as
+/// Int32 and stores the remainder in a register divisor; a divisor read from a wider register keeps
+/// its width, so a byte divided by an L register's -1 has a quotient that does not fit a byte.
+/// mult multiplies signed in the operands' width and stores the high part in a register factor.
+fn coreDivs(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("move", .{ .reg_ab = c_b0 }, .{ .imm8 = 0xFE }) // move    B0, #$FE       ; -2
+        .op("move", .{ .reg_ab = c_idx }, .{ .imm8 = 0x02 }) // move    B1, #$2
+        .op("divs", .{ .reg_ab = c_b0 }, .{ .reg_ab = c_idx }) // divs    B0, B1
+        .op("ergb", str("DIVS_B"), .{ .reg_ab = c_b0 }) // ergb    "DIVS_B", B0   ; 127
+        .op("ergb", str("DIVS_B_REM"), .{ .reg_ab = c_idx }); // ergb "DIVS_B_REM", B1
+    flagsResult(&a, str("DIVS_B_FLAGS"));
+    _ = a.op("move", .{ .reg_ab = c_b0 }, .{ .imm8 = 0xF9 }) // move    B0, #$F9       ; -7
+        .op("move", .{ .reg_ab = c_idx }, .{ .imm8 = 0xFE }) // move    B1, #$FE       ; -2
+        .op("divs", .{ .reg_ab = c_b0 }, .{ .reg_ab = c_idx }) // divs    B0, B1
+        .op("ergb", str("DIVS_B_NEG_NEG"), .{ .reg_ab = c_b0 }) // ergb  "DIVS_B_NEG_NEG", B0 ; 0
+        .op("ergb", str("DIVS_B_NEG_NEG_REM"), .{ .reg_ab = c_idx }) // ergb "DIVS_B_NEG_NEG_REM", B1 ; $F9
+        .op("move", .{ .reg_i = c_i4 }, .{ .imm16 = 0xFFF6 }) // move    I4, #$FFF6     ; -10
+        .op("move", .{ .reg_i = c_i5 }, .{ .imm16 = 0x0003 }) // move    I5, #$3
+        .op("divs", .{ .reg_i = c_i4 }, .{ .reg_i = c_i5 }) // divs    I4, I5
+        .op("ergw", str("DIVS_I"), .{ .reg_i = c_i4 }) // ergw    "DIVS_I", I4   ; 21842
+        .op("ergw", str("DIVS_I_REM"), .{ .reg_i = c_i5 }) // ergw    "DIVS_I_REM", I5
+        .op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0xFFFFFFF6 }) // move    L4, #$FFFFFFF6 ; -10
+        .op("move", .{ .reg_l = c_l5 }, .{ .imm32 = 3 }) // move    L5, #$3
+        .op("divs", .{ .reg_l = c_l4 }, .{ .reg_l = c_l5 }) // divs    L4, L5
+        .op("ergl", str("DIVS_L"), .{ .reg_l = c_l4 }) // ergl    "DIVS_L", L4   ; -3
+        .op("ergl", str("DIVS_L_REM"), .{ .reg_l = c_l5 }); // ergl  "DIVS_L_REM", L5 ; -1
+    flagsResult(&a, str("DIVS_L_FLAGS"));
+    _ = a.op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0xFFFFFFF9 }) // move    L4, #$FFFFFFF9 ; -7
+        .op("divs", .{ .reg_l = c_l4 }, .{ .imm8 = 2 }) // divs    L4, #$2.B      ; no remainder stored
+        .op("ergl", str("DIVS_L_IMM"), .{ .reg_l = c_l4 }) // ergl    "DIVS_L_IMM", L4 ; -3
+        .op("move", .{ .reg_ab = c_b0 }, .{ .imm8 = 0xC8 }) // move    B0, #$C8       ; 200
+        .op("move", .{ .reg_l = c_l5 }, .{ .imm32 = 0xFFFFFFFF }) // move    L5, #$FFFFFFFF ; -1
+        .op("divs", .{ .reg_ab = c_b0 }, .{ .reg_l = c_l5 }) // divs    B0, L5         ; -200 does not fit a byte
+        .op("ergb", str("DIVS_B_BY_L"), .{ .reg_ab = c_b0 }) // ergb    "DIVS_B_BY_L", B0
+        .op("ergl", str("DIVS_B_BY_L_REM"), .{ .reg_l = c_l5 }); // ergl "DIVS_B_BY_L_REM", L5
+    flagsResult(&a, str("DIVS_B_BY_L_FLAGS"));
+    _ = a.op("move", .{ .reg_i = c_i4 }, .{ .imm16 = 0x8000 }) // move    I4, #$8000     ; 32768 zero-extended
+        .op("move", .{ .reg_l = c_l5 }, .{ .imm32 = 0xFFFFFFFF }) // move    L5, #$FFFFFFFF
+        .op("divs", .{ .reg_i = c_i4 }, .{ .reg_l = c_l5 }) // divs    I4, L5
+        .op("ergw", str("DIVS_I_BY_L"), .{ .reg_i = c_i4 }); // ergw    "DIVS_I_BY_L", I4
+    flagsResult(&a, str("DIVS_I_BY_L_FLAGS"));
+    _ = a.op("move", .{ .reg_ab = c_b0 }, .{ .imm8 = 0xFE }) // move    B0, #$FE       ; -2
+        .op("move", .{ .reg_ab = c_idx }, .{ .imm8 = 0x03 }) // move    B1, #$3
+        .op("mult", .{ .reg_ab = c_b0 }, .{ .reg_ab = c_idx }) // mult    B0, B1         ; -6
+        .op("ergb", str("MULT_B"), .{ .reg_ab = c_b0 }) // ergb    "MULT_B", B0
+        .op("ergb", str("MULT_B_HIGH"), .{ .reg_ab = c_idx }); // ergb "MULT_B_HIGH", B1
+    flagsResult(&a, str("MULT_B_FLAGS"));
+    _ = a.op("move", .{ .reg_ab = c_b0 }, .{ .imm8 = 0x7F }) // move    B0, #$7F
+        .op("move", .{ .reg_ab = c_idx }, .{ .imm8 = 0x7F }) // move    B1, #$7F
+        .op("mult", .{ .reg_ab = c_b0 }, .{ .reg_ab = c_idx }) // mult    B0, B1         ; $3F01
+        .op("ergb", str("MULT_B_WIDE"), .{ .reg_ab = c_b0 }) // ergb    "MULT_B_WIDE", B0
+        .op("ergb", str("MULT_B_WIDE_HIGH"), .{ .reg_ab = c_idx }) // ergb "MULT_B_WIDE_HIGH", B1
+        .op("move", .{ .reg_i = c_i4 }, .{ .imm16 = 0x8000 }) // move    I4, #$8000     ; -32768
+        .op("move", .{ .reg_i = c_i5 }, .{ .imm16 = 0x0002 }) // move    I5, #$2
+        .op("mult", .{ .reg_i = c_i4 }, .{ .reg_i = c_i5 }) // mult    I4, I5         ; -65536
+        .op("ergw", str("MULT_I"), .{ .reg_i = c_i4 }) // ergw    "MULT_I", I4
+        .op("ergw", str("MULT_I_HIGH"), .{ .reg_i = c_i5 }); // ergw    "MULT_I_HIGH", I5
+    flagsResult(&a, str("MULT_I_FLAGS"));
+    _ = a.op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0x10000 }) // move    L4, #$10000
+        .op("move", .{ .reg_l = c_l5 }, .{ .imm32 = 0x10000 }) // move    L5, #$10000
+        .op("mult", .{ .reg_l = c_l4 }, .{ .reg_l = c_l5 }) // mult    L4, L5         ; 2^32: wraps to 0
+        .op("ergl", str("MULT_L"), .{ .reg_l = c_l4 }) // ergl    "MULT_L", L4
+        .op("ergl", str("MULT_L_HIGH"), .{ .reg_l = c_l5 }); // ergl    "MULT_L_HIGH", L5
+    flagsResult(&a, str("MULT_L_FLAGS"));
+    _ = a.op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0xFFFFFFFE }) // move    L4, #$FFFFFFFE ; -2
+        .op("move", .{ .reg_l = c_l5 }, .{ .imm32 = 3 }) // move    L5, #$3
+        .op("mult", .{ .reg_l = c_l4 }, .{ .reg_l = c_l5 }) // mult    L4, L5         ; -6
+        .op("ergl", str("MULT_L_NEG"), .{ .reg_l = c_l4 }) // ergl    "MULT_L_NEG", L4
+        .op("ergl", str("MULT_L_NEG_HIGH"), .{ .reg_l = c_l5 }) // ergl "MULT_L_NEG_HIGH", L5
+        .op("move", .{ .reg_ab = c_b0 }, .{ .imm8 = 0xFE }) // move    B0, #$FE
+        .op("mult", .{ .reg_ab = c_b0 }, .{ .imm8 = 0x03 }) // mult    B0, #$3        ; no high part stored
+        .op("ergb", str("MULT_B_IMM"), .{ .reg_ab = c_b0 }); // ergb    "MULT_B_IMM", B0
+    return end(&a);
+}
+
+/// Arithmetic. The one quotient Int32 division cannot hold, MinValue / -1: upstream's divs catches
+/// the exception and, since EDIABAS 7.6, raises BIP-0007 whatever the trap mask.
+fn coreDivsErr(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("settmr", .{ .imm32 = 0xFFFFFFFF }, .none) // settmr  #$FFFFFFFF     ; every bit masked
+        .op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0x80000000 }) // move    L4, #$80000000
+        .op("move", .{ .reg_l = c_l5 }, .{ .imm32 = 0xFFFFFFFF }) // move    L5, #$FFFFFFFF ; -1
+        .op("divs", .{ .reg_l = c_l4 }, .{ .reg_l = c_l5 }) // divs    L4, L5         ; the job ends here
+        .op("ergl", str("AFTER_DIVS"), .{ .reg_l = c_l4 }); // ergl    "AFTER_DIVS", L4 ; never stored
+    return end(&a);
+}
+
+/// Arithmetic. Division by zero: BIP-0007, raised whatever the trap mask.
+fn coreDiv0(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("settmr", .{ .imm32 = 0xFFFFFFFF }, .none) // settmr  #$FFFFFFFF     ; every bit masked
+        .op("move", .{ .reg_ab = c_b0 }, .{ .imm8 = 5 }) // move    B0, #$5
+        .op("move", .{ .reg_ab = c_idx }, .{ .imm8 = 0 }) // move    B1, #$0
+        .op("divs", .{ .reg_ab = c_b0 }, .{ .reg_ab = c_idx }) // divs    B0, B1         ; the job ends here
+        .op("ergb", str("AFTER_DIV0"), .{ .reg_ab = c_b0 }); // ergb    "AFTER_DIV0", B0 ; never stored
+    return end(&a);
+}
+
+const FloatValue = struct { tag: []const u8, text: ?[]const u8 };
+
+/// Conversions and floats. flt2a of each value at precisions 1, 4, 8 and 15 (17 only for the
+/// zeros, which return before Math.Round; see CORE_FLOATS_ERR); flt2fix of 2.5, -2.5, 2^32, -1 and
+/// of NaN and the infinities made by fdiv (BIP-0011 masked); fix2flt of each operand width;
+/// fadd, fmul, fcomp (flags; a NaN sets carry); flt2y4, flt2y8 and back.
+fn coreFloats(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    const f0 = reg.F0;
+    const f1 = reg.F1;
+    const f2 = reg.F2;
+    const f3 = reg.F3;
+    _ = a.op("settmr", .{ .imm32 = 1 << bip_0011_bit }, .none); // settmr  #$100          ; BIP-0011 does not end the job
+    const values = [_]FloatValue{
+        .{ .tag = "ZERO", .text = "0" },
+        .{ .tag = "NEG_ZERO", .text = "-0" },
+        .{ .tag = "TENTH", .text = "0.1" },
+        .{ .tag = "THIRD", .text = null },
+        .{ .tag = "N123456_789", .text = "123456.789" },
+        .{ .tag = "E15", .text = "1e15" },
+        .{ .tag = "E16", .text = "1e16" },
+        .{ .tag = "E_M5", .text = "1e-5" },
+        .{ .tag = "E_M7", .text = "1e-7" },
+        .{ .tag = "E20", .text = "1e20" },
+        .{ .tag = "NEG_1_5E300", .text = "-1.5e300" },
+    };
+    for (values) |v| {
+        if (v.text) |t| {
+            _ = a.op("a2flt", .{ .reg_s = f0 }, .{ .imm_str = std.fmt.allocPrint(arena, "{s}\x00", .{t}) catch @panic("out of memory") }); // a2flt F0, "text"
+        } else {
+            _ = a.op("fix2flt", .{ .reg_s = f0 }, .{ .imm8 = 1 }) // fix2flt F0, #$1.B
+                .op("fix2flt", .{ .reg_s = f1 }, .{ .imm8 = 3 }) // fix2flt F1, #$3.B
+                .op("fdiv", .{ .reg_s = f0 }, .{ .reg_s = f1 }); // fdiv    F0, F1         ; 1/3
+        }
+        _ = a.op("ergr", name(arena, "V_{s}", .{v.tag}), .{ .reg_s = f0 }); // ergr "V_tag", F0
+        const zero = std.mem.endsWith(u8, v.tag, "ZERO");
+        for ([_]u8{ 1, 4, 8, 15, 17 }) |p| {
+            if (p == 17 and !zero) continue;
+            _ = a.op("setflt", .{ .imm8 = p }, .none) // setflt  #p
+                .op("flt2a", .{ .reg_s = reg.S1 }, .{ .reg_s = f0 }) // flt2a   S1, F0
+                .op("ergs", name(arena, "FLT2A_{s}_P{d}", .{ v.tag, p }), .{ .reg_s = reg.S1 }); // ergs "FLT2A_tag_Pp", S1
+        }
+    }
+
+    // flt2fix
+    for ([_]FloatValue{
+        .{ .tag = "2_5", .text = "2.5" },
+        .{ .tag = "NEG_2_5", .text = "-2.5" },
+        .{ .tag = "2P32", .text = "4294967296.0" },
+        .{ .tag = "NEG_1", .text = "-1.0" },
+    }) |v| {
+        _ = a.op("a2flt", .{ .reg_s = f2 }, .{ .imm_str = std.fmt.allocPrint(arena, "{s}\x00", .{v.text.?}) catch @panic("out of memory") }) // a2flt F2, "text"
+            .op("flt2fix", .{ .reg_l = c_l4 }, .{ .reg_s = f2 }) // flt2fix L4, F2
+            .op("ergd", name(arena, "FLT2FIX_{s}", .{v.tag}), .{ .reg_l = c_l4 }); // ergd "FLT2FIX_tag", L4
+        flagsResult(&a, name(arena, "FLT2FIX_{s}_FLAGS", .{v.tag}));
+    }
+    _ = a.op("fix2flt", .{ .reg_s = f2 }, .{ .imm8 = 0 }) // fix2flt F2, #$0.B
+        .op("fix2flt", .{ .reg_s = f3 }, .{ .imm8 = 0 }) // fix2flt F3, #$0.B
+        .op("fdiv", .{ .reg_s = f2 }, .{ .reg_s = f3 }); // fdiv    F2, F3         ; NaN: BIP-0011, masked
+    probe(&a, str("FDIV_NAN_TRAP"), "jt", .{ .imm8 = bip_0011_bit }); // 1
+    _ = a.op("clrt", .none, .none) // clrt
+        .op("ergr", str("FDIV_NAN"), .{ .reg_s = f2 }) // ergr    "FDIV_NAN", F2
+        .op("flt2fix", .{ .reg_l = c_l4 }, .{ .reg_s = f2 }) // flt2fix L4, F2
+        .op("ergd", str("FLT2FIX_NAN"), .{ .reg_l = c_l4 }); // ergd    "FLT2FIX_NAN", L4
+    _ = a.op("clrc", .none, .none) // clrc
+        .op("fcomp", .{ .reg_s = f2 }, .{ .reg_s = f2 }); // fcomp   F2, F2         ; NaN: carry set, not equal
+    flagsResult(&a, str("FCOMP_NAN_FLAGS"));
+    _ = a.op("fix2flt", .{ .reg_s = f2 }, .{ .imm8 = 1 }) // fix2flt F2, #$1.B
+        .op("fdiv", .{ .reg_s = f2 }, .{ .reg_s = f3 }) // fdiv    F2, F3         ; +inf
+        .op("ergr", str("FDIV_INF"), .{ .reg_s = f2 }) // ergr    "FDIV_INF", F2
+        .op("flt2fix", .{ .reg_l = c_l4 }, .{ .reg_s = f2 }) // flt2fix L4, F2
+        .op("ergd", str("FLT2FIX_INF"), .{ .reg_l = c_l4 }) // ergd    "FLT2FIX_INF", L4
+        .op("fix2flt", .{ .reg_s = f2 }, .{ .imm8 = 0xFF }) // fix2flt F2, #$FF.B      ; -1
+        .op("fdiv", .{ .reg_s = f2 }, .{ .reg_s = f3 }) // fdiv    F2, F3         ; -inf
+        .op("ergr", str("FDIV_NEG_INF"), .{ .reg_s = f2 }) // ergr    "FDIV_NEG_INF", F2
+        .op("flt2fix", .{ .reg_l = c_l4 }, .{ .reg_s = f2 }) // flt2fix L4, F2
+        .op("ergd", str("FLT2FIX_NEG_INF"), .{ .reg_l = c_l4 }) // ergd "FLT2FIX_NEG_INF", L4
+        .op("clrt", .none, .none); // clrt
+
+    // fix2flt: the operand's own width, signed.
+    _ = a.op("fix2flt", .{ .reg_s = f2 }, .{ .imm8 = 0xFF }) // fix2flt F2, #$FF.B
+        .op("ergr", str("FIX2FLT_IMM8"), .{ .reg_s = f2 }) // ergr    "FIX2FLT_IMM8", F2 ; -1
+        .op("fix2flt", .{ .reg_s = f2 }, .{ .imm16 = 0x8000 }) // fix2flt F2, #$8000.I
+        .op("ergr", str("FIX2FLT_IMM16"), .{ .reg_s = f2 }) // ergr    "FIX2FLT_IMM16", F2 ; -32768
+        .op("fix2flt", .{ .reg_s = f2 }, .{ .imm32 = 0x80000000 }) // fix2flt F2, #$80000000.L
+        .op("ergr", str("FIX2FLT_IMM32"), .{ .reg_s = f2 }) // ergr    "FIX2FLT_IMM32", F2
+        .op("move", .{ .reg_ab = c_b0 }, .{ .imm8 = 0x80 }) // move    B0, #$80
+        .op("fix2flt", .{ .reg_s = f2 }, .{ .reg_ab = c_b0 }) // fix2flt F2, B0
+        .op("ergr", str("FIX2FLT_B"), .{ .reg_s = f2 }) // ergr    "FIX2FLT_B", F2 ; -128
+        .op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0x7FFFFFFF }) // move    L4, #$7FFFFFFF
+        .op("fix2flt", .{ .reg_s = f2 }, .{ .reg_l = c_l4 }) // fix2flt F2, L4
+        .op("ergr", str("FIX2FLT_L"), .{ .reg_s = f2 }); // ergr    "FIX2FLT_L", F2
+
+    // fadd, fmul, fcomp on 1/3 and 0.1.
+    _ = a.op("fix2flt", .{ .reg_s = f1 }, .{ .imm8 = 1 }) // fix2flt F1, #$1.B
+        .op("fix2flt", .{ .reg_s = f2 }, .{ .imm8 = 3 }) // fix2flt F2, #$3.B
+        .op("fdiv", .{ .reg_s = f1 }, .{ .reg_s = f2 }) // fdiv    F1, F2         ; 1/3
+        .op("a2flt", .{ .reg_s = f2 }, str("0.1")) // a2flt   F2, "0.1"
+        .op("fadd", .{ .reg_s = f2 }, .{ .reg_s = f1 }) // fadd    F2, F1
+        .op("ergr", str("FADD"), .{ .reg_s = f2 }) // ergr    "FADD", F2
+        .op("a2flt", .{ .reg_s = f2 }, str("0.1")) // a2flt   F2, "0.1"
+        .op("fmul", .{ .reg_s = f2 }, .{ .reg_s = f1 }) // fmul    F2, F1
+        .op("ergr", str("FMUL"), .{ .reg_s = f2 }) // ergr    "FMUL", F2
+        .op("a2flt", .{ .reg_s = f2 }, str("1e200")) // a2flt   F2, "1e200"
+        .op("fmul", .{ .reg_s = f2 }, .{ .reg_s = f2 }); // fmul    F2, F2         ; +inf: BIP-0011, masked
+    probe(&a, str("FMUL_INF_TRAP"), "jt", .{ .imm8 = bip_0011_bit }); // 1
+    _ = a.op("clrt", .none, .none) // clrt
+        .op("ergr", str("FMUL_INF"), .{ .reg_s = f2 }) // ergr    "FMUL_INF", F2
+        .op("a2flt", .{ .reg_s = f2 }, str("1e308")) // a2flt   F2, "1e308"
+        .op("fadd", .{ .reg_s = f2 }, .{ .reg_s = f2 }) // fadd    F2, F2         ; +inf: BIP-0011, masked
+        .op("ergr", str("FADD_INF"), .{ .reg_s = f2 }); // ergr    "FADD_INF", F2
+    probe(&a, str("FADD_INF_TRAP"), "jt", .{ .imm8 = bip_0011_bit }); // 1
+    _ = a.op("clrt", .none, .none) // clrt
+        .op("a2flt", .{ .reg_s = f2 }, str("0.1")) // a2flt   F2, "0.1"
+        .op("setc", .none, .none) // setc
+        .op("fcomp", .{ .reg_s = f2 }, .{ .reg_s = f1 }); // fcomp   F2, F1         ; less; carry left alone
+    flagsResult(&a, str("FCOMP_LESS_FLAGS"));
+    _ = a.op("clrc", .none, .none) // clrc
+        .op("fcomp", .{ .reg_s = f1 }, .{ .reg_s = f2 }); // fcomp   F1, F2         ; greater
+    flagsResult(&a, str("FCOMP_GREATER_FLAGS"));
+    _ = a.op("clrc", .none, .none) // clrc
+        .op("fcomp", .{ .reg_s = f1 }, .{ .reg_s = f1 }); // fcomp   F1, F1         ; equal
+    flagsResult(&a, str("FCOMP_EQUAL_FLAGS"));
+
+    // flt2y4, flt2y8 and back: 1/3, and 1e300, which a single holds as +inf.
+    _ = a.op("a2flt", .{ .reg_s = f3 }, str("1e300")) // a2flt   F3, "1e300"
+        .op("flt2y4", .{ .idx_imm = .{ .r = reg.S2, .idx = 0 } }, .{ .reg_s = f1 }) // flt2y4  S2[#0], F1
+        .op("flt2y4", .{ .idx_imm = .{ .r = reg.S2, .idx = 4 } }, .{ .reg_s = f3 }) // flt2y4  S2[#4], F3
+        .op("ergy", str("FLT2Y4"), .{ .reg_s = reg.S2 }) // ergy    "FLT2Y4", S2
+        .op("y42flt", .{ .reg_s = f0 }, .{ .reg_s = reg.S2 }) // y42flt  F0, S2
+        .op("ergr", str("Y42FLT"), .{ .reg_s = f0 }) // ergr    "Y42FLT", F0
+        .op("y42flt", .{ .reg_s = f0 }, .{ .idx_imm = .{ .r = reg.S2, .idx = 4 } }) // y42flt  F0, S2[#4]
+        .op("ergr", str("Y42FLT_INF"), .{ .reg_s = f0 }) // ergr    "Y42FLT_INF", F0
+        .op("y42flt", .{ .reg_s = f0 }, bytesArg("\x00\x00\xC0\x7F")) // y42flt  F0, {00 00 C0 7F}
+        .op("ergr", str("Y42FLT_NAN"), .{ .reg_s = f0 }) // ergr    "Y42FLT_NAN", F0
+        .op("flt2y8", .{ .idx_imm = .{ .r = reg.S3, .idx = 0 } }, .{ .reg_s = f1 }) // flt2y8  S3[#0], F1
+        .op("flt2y8", .{ .idx_imm = .{ .r = reg.S3, .idx = 8 } }, .{ .reg_s = f3 }) // flt2y8  S3[#8], F3
+        .op("ergy", str("FLT2Y8"), .{ .reg_s = reg.S3 }) // ergy    "FLT2Y8", S3
+        .op("y82flt", .{ .reg_s = f0 }, .{ .reg_s = reg.S3 }) // y82flt  F0, S3
+        .op("ergr", str("Y82FLT"), .{ .reg_s = f0 }) // ergr    "Y82FLT", F0
+        .op("y82flt", .{ .reg_s = f0 }, .{ .idx_imm = .{ .r = reg.S3, .idx = 8 } }) // y82flt  F0, S3[#8]
+        .op("ergr", str("Y82FLT_1E300"), .{ .reg_s = f0 }); // ergr    "Y82FLT_1E300", F0
+    return end(&a);
+}
+
+/// Conversions. flt2a at precision 17 of a value that is not zero: Math.Round takes at most 15
+/// digits, so RoundToSignificantDigits throws and the job fails.
+fn coreFloatsErr(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("a2flt", .{ .reg_s = reg.F0 }, str("0.1")) // a2flt   F0, "0.1"
+        .op("setflt", .{ .imm8 = 17 }, .none) // setflt  #17
+        .op("flt2a", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.F0 }) // flt2a   S1, F0         ; the job ends here
+        .op("ergs", str("FLT2A_TENTH_P17"), .{ .reg_s = reg.S1 }); // ergs "FLT2A_TENTH_P17", S1 ; never stored
+    return end(&a);
+}
+
+/// Conversions. a2fix's parse (StringToValue) and its clamp: below Int32.MinValue to MinValue,
+/// above Int32.MaxValue to $FFFFFFFF.
+fn coreA2fix(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    const cases = [_]struct { tag: []const u8, text: []const u8 }{
+        .{ .tag = "INT32_MAX", .text = "2147483647" },
+        .{ .tag = "INT32_MAX_P1", .text = "2147483648" },
+        .{ .tag = "2P32", .text = "4294967296" },
+        .{ .tag = "INT32_MIN_M1", .text = "-2147483649" },
+        .{ .tag = "HEX_7FFFFFFF", .text = "0x7FFFFFFF" },
+        .{ .tag = "HEX_FFFFFFFF", .text = "0xFFFFFFFF" },
+        .{ .tag = "BIN_101", .text = "0y101" },
+        .{ .tag = "SPACED_12", .text = " 12 " },
+        .{ .tag = "12ABC", .text = "12abc" },
+        .{ .tag = "EMPTY", .text = "" },
+    };
+    for (cases) |c| {
+        _ = a.op("a2fix", .{ .reg_l = c_l4 }, .{ .imm_str = std.fmt.allocPrint(arena, "{s}\x00", .{c.text}) catch @panic("out of memory") }) // a2fix L4, "text"
+            .op("ergl", name(arena, "A2FIX_{s}", .{c.tag}), .{ .reg_l = c_l4 }); // ergl "A2FIX_tag", L4
+    }
+    return end(&a);
+}
+
+/// Conversions. hex2y of odd-length (the last digit dropped), non-hex (nothing; carry still
+/// cleared, as HexToByteArray catches its own exception and hex2y's catch never runs), lower-case
+/// and empty text; a2y with separators (an empty field is zeros, one per character
+/// and one more), text cut at the first character that is not a digit, a-f, space, ',' or ';',
+/// and a field over a byte (it stops there); y2bcd with nibbles above 9 ('*'); y2hex.
+fn coreBytes(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    const hex = [_]struct { tag: []const u8, text: []const u8 }{
+        .{ .tag = "ODD", .text = "1A2B3" },
+        .{ .tag = "NOT_HEX", .text = "12ZZ" },
+        .{ .tag = "LOWER", .text = "abcd" },
+        .{ .tag = "EMPTY", .text = "" },
+    };
+    for (hex) |c| {
+        _ = a.op("setc", .none, .none) // setc                   ; hex2y clears it, even for text that is not hex
+            .op("hex2y", .{ .reg_s = reg.S1 }, .{ .imm_str = std.fmt.allocPrint(arena, "{s}\x00", .{c.text}) catch @panic("out of memory") }) // hex2y S1, "text"
+            .op("ergy", name(arena, "HEX2Y_{s}", .{c.tag}), .{ .reg_s = reg.S1 }); // ergy "HEX2Y_tag", S1
+        flagsResult(&a, name(arena, "HEX2Y_{s}_FLAGS", .{c.tag}));
+    }
+    const a2y = [_]struct { tag: []const u8, text: []const u8 }{
+        .{ .tag = "SEPARATORS", .text = "12 34,56;78" },
+        .{ .tag = "EMPTY_FIELD", .text = "12,,34" },
+        .{ .tag = "SPACES_FIELD", .text = "1,  ,2" },
+        .{ .tag = "CUT", .text = "12 xyz" },
+        .{ .tag = "OVER_A_BYTE", .text = "1 123 4" },
+        .{ .tag = "EMPTY", .text = "" },
+    };
+    for (a2y) |c| {
+        _ = a.op("a2y", .{ .reg_s = reg.S2 }, .{ .imm_str = std.fmt.allocPrint(arena, "{s}\x00", .{c.text}) catch @panic("out of memory") }) // a2y S2, "text"
+            .op("ergy", name(arena, "A2Y_{s}", .{c.tag}), .{ .reg_s = reg.S2 }); // ergy "A2Y_tag", S2
+    }
+    _ = a.op("y2bcd", .{ .reg_s = reg.S3 }, bytesArg("\x12\x3A\xF9\xA0")) // y2bcd   S3, {12 3A F9 A0}
+        .op("ergs", str("Y2BCD"), .{ .reg_s = reg.S3 }) // ergs    "Y2BCD", S3    ; "123**9*0"
+        .op("y2hex", .{ .reg_s = reg.S4 }, bytesArg("\x00\xAB\xFF")) // y2hex   S4, {00 AB FF}
+        .op("ergs", str("Y2HEX"), .{ .reg_s = reg.S4 }) // ergs    "Y2HEX", S4    ; "00ABFF"
+        .op("y2hex", .{ .reg_s = reg.S4 }, bytesArg("")) // y2hex   S4, {}
+        .op("ergy", str("Y2HEX_EMPTY"), .{ .reg_s = reg.S4 }); // ergy    "Y2HEX_EMPTY", S4
+    return end(&a);
+}
+
+/// fix_core.prg: the plan-2 opcodes upstream's own test jobs do not reach, and their quirks.
+pub fn fixCore(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_CORE\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
+        .job("CORE_MISC", "JOBCOMMENT:Core: nop, swap, the trap mask and trap bits read with jt and jnt\n", coreMisc(arena))
+        .job("CORE_MISC_ERR", "JOBCOMMENT:Core: break unmasked ends the job\n", coreMiscErr(arena))
+        .job("CORE_STRINGS", "JOBCOMMENT:Strings: compare, length, cut, erase, paste, reverse, tokens, concatenation\n", coreStrings(arena))
+        .job("CORE_INDEXED", "JOBCOMMENT:Strings: move with each indexed mode, stale bytes, the register capacity\n", coreIndexed(arena))
+        .job("CORE_SHIFTS", "JOBCOMMENT:Arithmetic: lsl, lsr, asl, asr by 0 to 33 and -1 on B, I and L\n", coreShifts(arena))
+        .job("CORE_DIVS", "JOBCOMMENT:Arithmetic: divs and mult with negative operands on B, I and L\n", coreDivs(arena))
+        .job("CORE_DIVS_ERR", "JOBCOMMENT:Arithmetic: divs of MinValue by -1 ends the job\n", coreDivsErr(arena))
+        .job("CORE_DIV0", "JOBCOMMENT:Arithmetic: divs by zero ends the job\n", coreDiv0(arena))
+        .job("CORE_FLOATS", "JOBCOMMENT:Conversions: flt2a at each precision, flt2fix, fix2flt, float arithmetic, float bytes\n", coreFloats(arena))
+        .job("CORE_FLOATS_ERR", "JOBCOMMENT:Conversions: flt2a at precision 17 fails\n", coreFloatsErr(arena))
+        .job("CORE_A2FIX", "JOBCOMMENT:Conversions: a2fix's parse and clamp\n", coreA2fix(arena))
+        .job("CORE_BYTES", "JOBCOMMENT:Conversions: hex2y, a2y, y2bcd, y2hex\n", coreBytes(arena))
         .build();
 }
 
@@ -127,6 +795,7 @@ pub fn main(init: std.process.Init) !u8 {
     try cwd.createDirPath(io, argv[1]);
     var dir = try cwd.openDir(io, argv[1], .{});
     defer dir.close(io);
+    try dir.writeFile(io, .{ .sub_path = "fix_core.prg", .data = fixCore(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_files.prg", .data = fixFiles(arena) });
     try dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
     return 0;
@@ -135,16 +804,33 @@ pub fn main(init: std.process.Init) !u8 {
 const testing = std.testing;
 const sgbd = ediabasd.sgbd;
 
-test "fix_files.prg reads back: its four jobs, each ending in eoj" {
+test "fix_files.prg reads back: its five jobs, each ending in eoj" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var diag: sgbd.Diagnostic = .{};
     const f = try sgbd.parse(a, fixFiles(a), &diag);
-    try testing.expectEqual(4, f.jobs.len);
-    for ([_][]const u8{ "INITIALISIERUNG", "FILE_READ", "FILE_MISSING", "FILE_OUTSIDE" }, f.jobs) |e, j| {
+    try testing.expectEqual(5, f.jobs.len);
+    for ([_][]const u8{ "INITIALISIERUNG", "FILE_READ", "FILE_MISSING", "FILE_OUTSIDE", "FILE_PRESENT" }, f.jobs) |e, j| {
         try testing.expectEqualStrings(e, j.name);
         try testing.expect(std.mem.endsWith(u8, try f.jobCode(a, e), &.{ 0x1D, 0x00, 0x1D, 0x00 }));
     }
     try testing.expectEqual(18, fixture_txt.len);
+}
+
+test "fix_core.prg reads back: its jobs, each ending in eoj" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: sgbd.Diagnostic = .{};
+    const f = try sgbd.parse(a, fixCore(a), &diag);
+    const names = [_][]const u8{
+        "INITIALISIERUNG", "CORE_MISC", "CORE_MISC_ERR", "CORE_STRINGS",    "CORE_INDEXED", "CORE_SHIFTS", "CORE_DIVS",
+        "CORE_DIVS_ERR",   "CORE_DIV0", "CORE_FLOATS",   "CORE_FLOATS_ERR", "CORE_A2FIX",   "CORE_BYTES",
+    };
+    try testing.expectEqual(names.len, f.jobs.len);
+    for (names, f.jobs) |e, j| {
+        try testing.expectEqualStrings(e, j.name);
+        try testing.expect(std.mem.endsWith(u8, try f.jobCode(a, e), &.{ 0x1D, 0x00, 0x1D, 0x00 }));
+    }
 }
