@@ -161,9 +161,43 @@ fn write(arena: Allocator, out: *std.Io.Writer, answer: Answer) !void {
             try o.put(arena, "error", try errorValue(arena, f));
         },
     }
-    try std.json.Stringify.value(Value{ .object = o }, .{}, out);
+    try writeJson(arena, .{ .object = o }, .{}, out);
     try out.writeByte('\n');
     try out.flush();
+}
+
+/// Writes `v` as JSON with every string and every key a JSON string: one that is not UTF-8 (a
+/// process or file name, a path from argv or the environment) has each ill-formed sequence
+/// replaced by U+FFFD, by maximal subparts, as .NET's UTF8Encoding decodes it. std.json would
+/// write it as an array of byte values. Every answer, `serve`'s and the command line's, is
+/// written through here.
+pub fn writeJson(arena: Allocator, v: Value, options: std.json.Stringify.Options, out: *std.Io.Writer) !void {
+    try std.json.Stringify.value(try wellFormed(arena, v), options, out);
+}
+
+/// `v` with every string and key well-formed UTF-8; well-formed ones are kept as they are.
+fn wellFormed(arena: Allocator, v: Value) Allocator.Error!Value {
+    switch (v) {
+        .string => |s| return .{ .string = try wellFormedText(arena, s) },
+        .array => |items| {
+            var copy = try std.json.Array.initCapacity(arena, items.items.len);
+            for (items.items) |item| copy.appendAssumeCapacity(try wellFormed(arena, item));
+            return .{ .array = copy };
+        },
+        .object => |o| {
+            var copy: std.json.ObjectMap = .empty;
+            try copy.ensureTotalCapacity(arena, o.count());
+            var it = o.iterator();
+            while (it.next()) |e| try copy.put(arena, try wellFormedText(arena, e.key_ptr.*), try wellFormed(arena, e.value_ptr.*));
+            return .{ .object = copy };
+        },
+        .null, .bool, .integer, .float, .number_string => return v,
+    }
+}
+
+fn wellFormedText(arena: Allocator, s: []const u8) Allocator.Error![]const u8 {
+    if (std.unicode.utf8ValidateSlice(s)) return s;
+    return std.fmt.allocPrint(arena, "{f}", .{std.unicode.fmtUtf8(s)});
 }
 
 /// ErrorDetail: `{ code, message, details }`.
@@ -395,4 +429,43 @@ test "lines read in small pieces: a line split across reads, CR and LF apart, an
     try expectBadRequest("a request line must be at most 65536 bytes.", lines.items[2]);
     try testing.expect((try get(lines.items[2], "id")) == .null);
     try testing.expectEqual(@as(i64, 3), (try get(lines.items[3], "id")).integer);
+}
+
+test "strings and keys that are not UTF-8 are written as strings, each bad sequence as U+FFFD" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var inner: std.json.ObjectMap = .empty;
+    try inner.put(a, "name", .{ .string = "kline\xE2\x82" });
+    try inner.put(a, "k\xFF", .{ .bool = true });
+    var list = std.json.Array.init(a);
+    try list.append(.{ .string = "A\xFFB" });
+    try list.append(.{ .object = inner });
+    try list.append(.{ .string = "\xC0\xAF\xE0\x80\xBF\xF0\x81\x82A" });
+    try list.append(.{ .string = "ok ü" });
+    var o: std.json.ObjectMap = .empty;
+    try o.put(a, "path", .{ .string = "/x/\xED\xA0\x80" });
+    try o.put(a, "list", .{ .array = list });
+
+    var compact: std.Io.Writer.Allocating = .init(a);
+    try writeJson(a, .{ .object = o }, .{}, &compact.writer);
+    try testing.expectEqualStrings(
+        "{\"path\":\"/x/\u{FFFD}\u{FFFD}\u{FFFD}\",\"list\":[\"A\u{FFFD}B\",{\"name\":\"kline\u{FFFD}\",\"k\u{FFFD}\":true}," ++
+            "\"" ++ "\u{FFFD}" ** 8 ++ "A\",\"ok ü\"]}",
+        compact.written(),
+    );
+    var indented: std.Io.Writer.Allocating = .init(a);
+    try writeJson(a, .{ .object = o }, .{ .whitespace = .indent_2 }, &indented.writer);
+    try testing.expect(std.mem.indexOf(u8, indented.written(), "\"A\u{FFFD}B\"") != null);
+}
+
+test "a response line holding a string that is not UTF-8 is still all strings" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var details: std.json.ObjectMap = .empty;
+    try details.put(a, "ecu", .{ .string = "A\xFFB" });
+    var out: std.Io.Writer.Allocating = .init(a);
+    try write(a, &out.writer, .{ .id = .{ .integer = 1 }, .response = .{ .failure = .{ .code = "x", .message = "m\xFF", .details = .{ .object = details } } } });
+    try testing.expectEqualStrings("{\"id\":1,\"ok\":false,\"error\":{\"code\":\"x\",\"message\":\"m\u{FFFD}\",\"details\":{\"ecu\":\"A\u{FFFD}B\"}}}\n", out.written());
 }

@@ -25,7 +25,7 @@ enum kline_reason {
     KLINE_IO = 6,
     KLINE_TIMEOUT = 7,
     KLINE_CANCELLED = 8,
-    KLINE_REPLAY_MISMATCH = 9, /* replay: the send differs from the recording, or it ran out */
+    KLINE_REPLAY_MISMATCH = 9, /* replay: a call differs from the recording, or it ran out */
     KLINE_UNSUPPORTED = 10
 };
 
@@ -37,8 +37,45 @@ int  kline_open(const char *path, const char *record_dir, kline_t **out);
 int  kline_open_ex(const char *path, const char *record_dir, unsigned latency_ms, kline_t **out);
 /* The latency the open applied: "1ms", "16ms" or "unsupported"; "" for a replay or NULL. */
 const char *kline_latency(const kline_t *k);
-/* Opens a recording in place of the cable. */
+/* Opens a recording in place of the cable, replayed leniently: kline_open_replay_ex with
+ * flags 0 and no record dir. */
 int  kline_open_replay(const char *recording_path, kline_t **out);
+/* Replay flags. */
+#define KLINE_REPLAY_STRICT 1u
+/* Opens a recording in place of the cable (see README.md "Replay" for the rules).
+ *
+ * Lenient (flags 0): each send must match the next recorded send, and receive returns the
+ * bytes recorded after it; a DSR read returns the next recorded one, 0 when none is left;
+ * anything else is accepted and does nothing.
+ * Strict (KLINE_REPLAY_STRICT): every call must be the recording's next event (open, close and
+ * refused skipped) with the same values: line baud/bits/parity, DTR/RTS/break on, an accepted
+ * concept's params, the inter-byte ms, purge, an accepted send's bytes, and a receive's length,
+ * timeout_ms and tel_end_ms; a receive returns what was recorded, a recorded failure as its
+ * reason (KLINE_TIMEOUT, KLINE_CANCELLED, else KLINE_IO) with the bytes that did arrive at the
+ * start of buf. The gate still runs first: a refused send or concept uses no event.
+ * Either way, the first mismatch returns KLINE_REPLAY_MISMATCH, and so does every later call
+ * that reaches the replay (lenient: every later send); kline_replay_mismatch says what it was.
+ *
+ * A strict open needs a recording made since 2026-12-04, whose every receive has its want.
+ * One from before (no "v", no "want", no event for an empty receive) is refused as a bad
+ * recording, KLINE_IO. Re-record it through a replay: open it leniently with a record_dir,
+ * make the same calls, and replay the recording that writes strictly.
+ *
+ * record_dir may be NULL; otherwise the replay session is recorded as a device session is,
+ * to <record_dir>/kline-<UTC time>-<pid>.jsonl, its open event with "path":"replay". If that
+ * file cannot be created (record_dir is not a folder, say), the open fails with KLINE_IO and
+ * nothing is opened; a device open in the same case opens and records nothing. A call
+ * that mismatches is not recorded. Any flag but KLINE_REPLAY_STRICT is KLINE_UNSUPPORTED and
+ * nothing is opened. */
+int  kline_open_replay_ex(const char *recording_path, unsigned flags, const char *record_dir, kline_t **out);
+/* The first replay mismatch as text, e.g. "event 7 (line): recorded 9600 8 even, asked
+ * 115200 8 none" or "recording ended: asked send 8212F11A80A0" (the event's 1-based position
+ * in the file). Returns the text's length, 0 when there is none (or on a device or NULL);
+ * writes at most len-1 bytes of it and a NUL to buf. */
+size_t kline_replay_mismatch(kline_t *k, char *buf, size_t len);
+/* The replay's events not yet used: strict, those after the cursor other than open, close and
+ * refused; lenient, the recorded sends not yet matched. 0 on a device or NULL. */
+size_t kline_replay_remaining(kline_t *k);
 void kline_close(kline_t *k);
 /* Line settings, DTR and RTS: KLINE_GATE_REFUSED once latched, and nothing reaches the port. */
 int  kline_set_line(kline_t *k, uint32_t baud, uint8_t data_bits, uint8_t parity /* 0 none, 1 even, 2 odd */);

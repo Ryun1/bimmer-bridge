@@ -19,6 +19,9 @@ pub const SgbdBuilder = struct {
     tables: std.ArrayList(TableSpec) = .empty,
     info_text: std.ArrayList(u8) = .empty,
     no_info: bool = false,
+    file_type: u32 = 1,
+    string_size: u32 = 0,
+    uses_names: []const []const u8 = &.{},
 
     pub fn init(arena: Allocator) SgbdBuilder {
         return .{ .arena = arena };
@@ -61,6 +64,24 @@ pub const SgbdBuilder = struct {
     /// The column names, then the rows.
     pub fn table(self: *SgbdBuilder, name: []const u8, header_then_rows: []const []const []const u8) *SgbdBuilder {
         self.tables.append(self.arena, .{ .name = name, .cells = header_then_rows }) catch oom();
+        return self;
+    }
+
+    /// The file type at 0x10: 1 is a .prg (the default), 0 a group file.
+    pub fn fileType(self: *SgbdBuilder, t: u32) *SgbdBuilder {
+        self.file_type = t;
+        return self;
+    }
+
+    /// The string register size at 0x18. The default 0 is read by EdiabasLib as 1024.
+    pub fn stringSize(self: *SgbdBuilder, n: u32) *SgbdBuilder {
+        self.string_size = n;
+        return self;
+    }
+
+    /// The SGBDs this one uses (their jobs join its own), at 0x7C. Default none.
+    pub fn uses(self: *SgbdBuilder, names: []const []const u8) *SgbdBuilder {
+        self.uses_names = names;
         return self;
     }
 
@@ -114,9 +135,23 @@ pub const SgbdBuilder = struct {
             w.xorBytes(text);
         }
 
+        // The uses list: a plain count, then each name NUL-padded to 0x100 (EdiabasNet.ReadAllUses).
+        var uses_at: i32 = -1;
+        if (self.uses_names.len > 0) {
+            uses_at = w.here();
+            w.plainInt(@intCast(self.uses_names.len));
+            for (self.uses_names) |name| w.xorField(name, 0x100);
+        }
+
         const out = a.alloc(u8, plain_header + w.bytes.items.len) catch oom();
         @memset(out[0..plain_header], 0);
         @memcpy(out[0..magic.len], magic);
+        // What EdiabasLib reads when it opens the file (EdiabasNet.GetFileType, GetJobList,
+        // ReadAllUses, ReadVersionInfos): a negative version-info offset is no version info.
+        std.mem.writeInt(u32, out[0x10..][0..4], self.file_type, .little);
+        std.mem.writeInt(u32, out[0x18..][0..4], self.string_size, .little);
+        std.mem.writeInt(i32, out[0x7C..][0..4], uses_at, .little);
+        std.mem.writeInt(i32, out[0x94..][0..4], -1, .little);
         std.mem.writeInt(i32, out[0x84..][0..4], table_index_at, .little);
         std.mem.writeInt(i32, out[0x88..][0..4], job_table_at, .little);
         std.mem.writeInt(i32, out[0x90..][0..4], info_at, .little);
@@ -152,8 +187,13 @@ const Body = struct {
 
     /// The name, NUL-padded to 0x40.
     fn xorName(w: *Body, name: []const u8) void {
-        var field = [_]u8{0} ** 0x40;
-        const bytes = latin1(w.a, name);
+        w.xorField(name, 0x40);
+    }
+
+    /// The text, NUL-padded to `size` bytes.
+    fn xorField(w: *Body, text: []const u8, comptime size: usize) void {
+        var field = [_]u8{0} ** size;
+        const bytes = latin1(w.a, text);
         @memcpy(field[0..bytes.len], bytes);
         w.xorBytes(&field);
     }
@@ -171,4 +211,54 @@ fn latin1(a: Allocator, utf8: []const u8) []u8 {
 
 fn oom() noreturn {
     @panic("out of memory");
+}
+
+const testing = std.testing;
+const sgbd = @import("../sgbd.zig");
+
+fn headerI32(data: []const u8, at: usize) i32 {
+    return std.mem.readInt(i32, data[at..][0..4], .little);
+}
+
+test "a built file has the run-time header: file type 1, no uses, and the reader still reads it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b: SgbdBuilder = .init(a);
+    const data = b.job("INITIALISIERUNG", "", &.{ 0x1D, 0x00 }).job("FILE_READ", "", null).bareJob("X").build();
+
+    try testing.expectEqual(1, headerI32(data, 0x10));
+    try testing.expectEqual(0, headerI32(data, 0x18));
+    try testing.expectEqual(-1, headerI32(data, 0x7C));
+    try testing.expectEqual(-1, headerI32(data, 0x94));
+
+    var diag: sgbd.Diagnostic = .{};
+    const f = try sgbd.parse(a, data, &diag);
+    try testing.expectEqual(3, f.jobs.len);
+    for ([_][]const u8{ "INITIALISIERUNG", "FILE_READ", "X" }, f.jobs) |e, j| try testing.expectEqualStrings(e, j.name);
+    try testing.expectEqualSlices(u8, &.{ 0x1D, 0x00 }, try f.jobCode(a, "INITIALISIERUNG"));
+}
+
+test "file type, string size and uses are written where EdiabasLib reads them" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b: SgbdBuilder = .init(a);
+    const data = b.fileType(0).stringSize(2048).uses(&.{ "base1", "base2" }).job("A", "", null).build();
+
+    try testing.expectEqual(0, headerI32(data, 0x10));
+    try testing.expectEqual(2048, headerI32(data, 0x18));
+    const at: usize = @intCast(headerI32(data, 0x7C));
+    try testing.expectEqual(2, headerI32(data, at));
+    for ([_][]const u8{ "base1", "base2" }, 0..) |name, i| {
+        const field = data[at + 4 + i * 0x100 ..][0..0x100];
+        var plain: [0x100]u8 = undefined;
+        for (field, &plain) |x, *p| p.* = x ^ xor;
+        try testing.expectEqualStrings(name, std.mem.sliceTo(&plain, 0));
+    }
+    try testing.expectEqual(data.len, at + 4 + 2 * 0x100);
+
+    var diag: sgbd.Diagnostic = .{};
+    const f = try sgbd.parse(a, data, &diag);
+    try testing.expectEqualStrings("A", f.jobs[0].name);
 }

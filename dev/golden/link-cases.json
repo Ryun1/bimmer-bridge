@@ -1,0 +1,659 @@
+{
+  "comment": "BMW-FAST link cases. given (params, a libkline recording, the calls) is written by hand; expect is what the .NET engine (EdiabasLib on libkline) gives on a lenient replay of the recording: the results, the transport\u0027s last reason, and strict, every cable call it made (the recording of the replay, open and close dropped, t_us and start_us removed), which replays strictly. Written and checked by engine/EdiabasLib.Native.Tests/LinkCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).",
+  "cases": [
+    {
+      "name": "ident answered",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "82F1125A805F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "82F1125A805F" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "800 ms module",
+      "given": {
+        "params": [271, 115200, 800, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "82F1125A805F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "82F1125A805F" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 800, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 820, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "no echo",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0003" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "", "want": 6, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout" },
+          { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "wrong echo",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A811F" },
+          { "op": "recv", "hex": "82F1125A805F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0003" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A811F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "no answer",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0009" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "short answer",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "82F112" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0009" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "bad checksum",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "82F1125A8060" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0009" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "8060", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "length in byte 3",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8012F1021A801F" },
+          { "op": "recv", "hex": "8012F1021A801F" },
+          { "op": "recv", "hex": "80F112035A800060" }
+        ],
+        "calls": [ { "transmit": "8012F1021A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "80F112035A800060" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8012F1021A801F" },
+          { "op": "recv", "hex": "8012F1021A801F", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "80F11203", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "5A800060", "want": 4, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "16-bit length",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "80F1120001045A80000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF0001E3" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "80F1120001045A80000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF0001E3" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "80F11200", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "0104", "want": 2, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "5A80000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF0001E3", "want": 261, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "response pending, then the answer",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "83F1127F1A7897" },
+          { "op": "recv", "hex": "82F1125A805F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "82F1125A805F" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 5020, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "response pending three times (RetryNr78 2)",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "83F1127F1A7897" },
+          { "op": "recv", "hex": "83F1127F1A7897" },
+          { "op": "recv", "hex": "83F1127F1A7897" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0009" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 5020, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 5020, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 4, "timeout_ms": 5020, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "response pending four times (RetryNr78 2)",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "83F1127F1A7897" },
+          { "op": "recv", "hex": "83F1127F1A7897" },
+          { "op": "recv", "hex": "83F1127F1A7897" },
+          { "op": "recv", "hex": "83F1127F1A7897" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "83F1127F1A7897" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 5020, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 5020, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 5020, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "pending from another address",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "83F1137F1A7898" },
+          { "op": "recv", "hex": "82F1125A805F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "82F1125A805F" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "83F1137F", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "1A7898", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 5020, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "two functional answers",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "82EFF11A80FC" },
+          { "op": "recv", "hex": "82EFF11A80FC" },
+          { "op": "recv", "hex": "82F1125A805F" },
+          { "op": "recv", "hex": "82F1135A8060" }
+        ],
+        "calls": [ { "transmit": "82EFF11A80" }, { "transmit": "" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "82F1125A805F" },
+          { "ok": true, "hex": "82F1135A8060" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "82EFF11A80FC" },
+          { "op": "recv", "hex": "82EFF11A80FC", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1135A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "8060", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "a retry that succeeds",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 1,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "82F1125A805F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "82F1125A805F" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "a retry that is not made after an echo failure",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 1,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0003" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "", "want": 6, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout" },
+          { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "header that is not a response",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "02F1125A" }
+        ],
+        "calls": [ { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0009" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "02F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "DSR high",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "dsr", "on": true },
+          { "op": "dsr", "on": true },
+          { "op": "dsr", "on": true }
+        ],
+        "calls": [ { "battery": true }, { "ignition": true }, { "state": true } ]
+      },
+      "expect": {
+        "results": [
+          { "value": "12000" },
+          { "value": "12000" },
+          { "value": "0000" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "dsr", "on": true },
+          { "op": "dsr", "on": true },
+          { "op": "dsr", "on": true }
+        ]
+      }
+    },
+    {
+      "name": "DSR low",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [],
+        "calls": [ { "battery": true }, { "ignition": true }, { "state": true } ]
+      },
+      "expect": {
+        "results": [
+          { "value": "0" },
+          { "value": "0" },
+          { "value": "0030" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "dsr", "on": false },
+          { "op": "dsr", "on": false },
+          { "op": "dsr", "on": false }
+        ]
+      }
+    },
+    {
+      "name": "refused write",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" }
+        ],
+        "calls": [ { "transmit": "8312F114FFFF" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0003" }
+        ],
+        "lastReason": "GateRefused",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "refused", "hex": "8312F114FFFF98", "what": "send", "reason": "service", "concept": 271 }
+        ]
+      }
+    }
+  ]
+}

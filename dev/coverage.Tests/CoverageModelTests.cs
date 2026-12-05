@@ -185,4 +185,170 @@ public class CoverageModelTests
         var back = Jsonl.Read(line);
         Assert.Equal(1, Comparison.Run([rec], [back]).Matched);
     }
+
+    [Fact]
+    public void Stable_text_replaces_the_ecu_path_with_or_without_its_separator()
+    {
+        Assert.Equal("<ECU>/base1.prg and <ECU>", Stable.Text("/tmp/x/Ecu/base1.prg and /tmp/x/Ecu", "/tmp/x/Ecu/"));
+        Assert.Equal("<ECU>/base1.prg", Stable.Text("/tmp/x/Ecu/base1.prg", "/tmp/x/Ecu"));
+        Assert.Equal("no path here", Stable.Text("no path here", "/tmp/x/Ecu"));
+    }
+
+    static ResultValue Real(string name, string rawJson) =>
+        new(name, "real", JsonDocument.Parse(rawJson).RootElement.Clone(), []);
+
+    [Fact]
+    public void Compare_treats_reals_as_numbers()
+    {
+        var same = Comparison.Run([Rec("a", 0, Real("R", "1E+20"))], [Rec("a", 0, Real("R", "1e20"))]);
+        Assert.Equal(1, same.Matched);
+        Assert.Empty(same.Differences);
+
+        var near = Comparison.Run([Rec("a", 0, Real("R", "0.1"))], [Rec("a", 0, Real("R", "0.10000000000000002"))]);
+        Assert.Equal(0, near.Matched);
+        Assert.Single(near.Differences);
+
+        var text = Comparison.Run([Rec("a", 0, Real("R", "\"NaN\""))], [Rec("a", 0, Real("R", "\"NaN\""))]);
+        Assert.Equal(1, text.Matched);
+        var textDiff = Comparison.Run([Rec("a", 0, Real("R", "\"NaN\""))], [Rec("a", 0, Real("R", "\"Infinity\""))]);
+        Assert.Single(textDiff.Differences);
+    }
+
+    [Fact]
+    public void Exact_compare_sees_order_name_case_and_error_text()
+    {
+        JobRecord[] xy = [Rec("a", 0, V("X", 1), V("Y", 2))];
+        JobRecord[] yx = [Rec("a", 0, V("Y", 2), V("X", 1))];
+        Assert.Equal(1, Comparison.Run(xy, yx).Matched);
+        Assert.Equal(0, Comparison.Run(xy, yx, exact: true).Matched);
+        Assert.Single(Comparison.Run(xy, yx, exact: true).Differences);
+
+        JobRecord[] done = [Rec("a", 0, V("Done", 1))];
+        JobRecord[] upper = [Rec("a", 0, V("DONE", 1))];
+        Assert.Equal(1, Comparison.Run(done, upper).Matched);
+        Assert.Equal(0, Comparison.Run(done, upper, exact: true).Matched);
+        Assert.Single(Comparison.Run(done, upper, exact: true).Differences);
+
+        var e1 = new JobRecord("a", 0, "cmd_test1", "T", false, new ErrorInfo(91, "BIP-0001"), []);
+        var e2 = e1 with { Error = new ErrorInfo(91, "BIP-0001: other text") };
+        Assert.Equal(1, Comparison.Run([e1], [e2]).Matched);
+        Assert.Equal(0, Comparison.Run([e1], [e2], exact: true).Matched);
+        Assert.Contains("BIP-0001: other text", Assert.Single(Comparison.Run([e1], [e2], exact: true).Differences));
+
+        Assert.Equal(1, Comparison.Run(xy, xy, exact: true).Matched);
+    }
+
+    [Fact]
+    public void Compare_prints_the_labels_it_was_given()
+    {
+        var r = Comparison.Run([Rec("a", 0, V("X", 1))], [Rec("a", 0, V("X", 2))], "net", "zig");
+        var d = Assert.Single(r.Differences);
+        Assert.Contains("net=", d);
+        Assert.Contains("zig=", d);
+        Assert.Contains(Comparison.Run([Rec("a", 0)], [], "net", "zig").Differences, l => l.Contains("zig"));
+    }
+
+    [Fact]
+    public void A_job_list_outside_upstreams_folder_may_name_any_sgbd()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
+        File.WriteAllText(path, "{\"runs\":[{\"run\":\"x\",\"sgbd\":\"fix_files\",\"jobs\":[\"_JOBS\"],\"volatile\":[\"TIME\"]}]}");
+        try
+        {
+            var run = Assert.Single(JobList.Load(path, checkSgbds: false));
+            Assert.Equal("fix_files", run.Sgbd);
+            Assert.Equal(["TIME"], run.Volatile!);
+            Assert.Throws<InvalidOperationException>(() => JobList.Load(path, checkSgbds: true));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Strict_replay_problem_names_the_run_and_what_went_wrong()
+    {
+        Assert.Null(StrictReplay.Problem("r1", true, null, 0));
+
+        var mismatch = StrictReplay.Problem("r1", true, "event 3 (send): recorded 81, asked 82", 0);
+        Assert.NotNull(mismatch);
+        Assert.Contains("r1", mismatch);
+        Assert.Contains("event 3 (send)", mismatch);
+
+        var left = StrictReplay.Problem("r1", true, null, 2);
+        Assert.NotNull(left);
+        Assert.Contains("r1", left);
+        Assert.Contains("2 events", left);
+
+        var never = StrictReplay.Problem("r1", false, null, 0);
+        Assert.NotNull(never);
+        Assert.Contains("r1", never);
+        Assert.Contains("never opened", never);
+        // What to do when the recording predates "want" (libkline refuses it as a bad recording).
+        Assert.Contains("want", never);
+        Assert.Contains("2026-12-04", never);
+        Assert.Contains("coverage run --replay OLD --record DIR", never);
+    }
+
+    /// open (1), a blank line (not an event), purge (2), refused (3), dtr (4), send (5), close (6).
+    const string FirstUnusedRecording =
+        "{\"t_us\":0,\"op\":\"open\",\"path\":\"replay\",\"v\":2}\n" +
+        "\n" +
+        "{\"t_us\":1,\"op\":\"purge\"}\n" +
+        "{\"t_us\":2,\"op\":\"refused\",\"hex\":\"\",\"what\":\"concept\",\"reason\":\"x\"}\n" +
+        "  {\"t_us\":3,\"op\":\"dtr\",\"on\":true}\r\n" +
+        "{\"t_us\":4,\"op\":\"send\",\"hex\":\"8212F11A80\"}\n" +
+        "{\"t_us\":5,\"op\":\"close\"}\n";
+
+    [Fact]
+    public void First_unused_event_is_numbered_as_libkline_numbers_a_mismatch()
+    {
+        // Countable (not open, close or refused): purge, dtr, send. Blank lines are not events,
+        // and a line is trimmed of spaces, tabs and \r first, as libkline's loader does.
+        Assert.Equal("event 4 (dtr)", StrictReplay.FirstUnused(FirstUnusedRecording, 2));
+        Assert.Equal("event 5 (send)", StrictReplay.FirstUnused(FirstUnusedRecording, 1));
+        Assert.Equal("event 2 (purge)", StrictReplay.FirstUnused(FirstUnusedRecording, 3));
+        Assert.Null(StrictReplay.FirstUnused(FirstUnusedRecording, 0));
+        Assert.Null(StrictReplay.FirstUnused(FirstUnusedRecording, 4));
+        Assert.Null(StrictReplay.FirstUnused("", 1));
+    }
+
+    [Fact]
+    public void First_unused_of_a_recording_libkline_would_refuse_is_null()
+    {
+        // libkline refuses the whole file for a line that is not an event: no index to give.
+        Assert.Null(StrictReplay.FirstUnused(FirstUnusedRecording + "{\"t_us\":6,\"op\":\"se", 1));
+        Assert.Null(StrictReplay.FirstUnused(FirstUnusedRecording + "{\"t_us\":6,\"op\":\"nope\"}\n", 1));
+        Assert.Null(StrictReplay.FirstUnused("[1,2]\n{\"op\":\"purge\"}\n", 1));
+        Assert.Null(StrictReplay.FirstUnused("{\"op\":7}\n", 1));
+    }
+
+    [Fact]
+    public void Leftover_events_name_the_first_unused()
+    {
+        var left = StrictReplay.Problem("r1", true, null, 2, 1, "event 7 (send)");
+        Assert.Contains("has 2 events left over, the first unused is event 7 (send)", left);
+        Assert.Contains("2 events left over", StrictReplay.Problem("r1", true, null, 2));
+    }
+
+    [Fact]
+    public void Strict_replay_opened_more_than_once_is_a_failure()
+    {
+        var twice = StrictReplay.Problem("r1", true, null, 0, 2);
+        Assert.NotNull(twice);
+        Assert.Contains("r1", twice);
+        Assert.Contains("2 times", twice);
+        Assert.Contains("one session", twice);
+        Assert.Contains("split", twice);
+
+        // A mismatch is reported before the opens.
+        var both = StrictReplay.Problem("r1", true, "event 3 (send): recorded 81, asked 82", 0, 2);
+        Assert.Contains("event 3 (send)", both);
+        Assert.DoesNotContain("2 times", both);
+
+        // And the opens before events left over.
+        Assert.Contains("2 times", StrictReplay.Problem("r1", true, null, 4, 2));
+        Assert.Null(StrictReplay.Problem("r1", true, null, 0, 1));
+    }
 }

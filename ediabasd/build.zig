@@ -14,6 +14,20 @@ pub fn build(b: *std.Build) void {
     mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/policy-cases.json") });
     mod.addAnonymousImport("policy_parse_cases", .{ .root_source_file = b.path("../policy/policy-parse-cases.json") });
     mod.addAnonymousImport("screen_cases", .{ .root_source_file = b.path("../policy/screen-cases.json") });
+    // Upstream's opcode table, for the BEST/2 assembler that writes test SGBDs (src/testing).
+    mod.addAnonymousImport("opcodes_json", .{ .root_source_file = b.path("../dev/golden/opcodes.json") });
+    // The coverage golden files and their job list, read by the coverage record model's tests
+    // (src/testing/coverage_model.zig); numeric-cases.json for System.Text.Json's text of a real.
+    mod.addAnonymousImport("coverage_offline", .{ .root_source_file = b.path("../dev/golden/coverage-offline.jsonl") });
+    mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
+    mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
+    mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
+    // The .NET engine's level-3 trace of corpus a as a steps file, which the interpreter's
+    // follower (src/testing/trace_follow.zig) holds the Zig run loop to.
+    mod.addAnonymousImport("trace_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-offline.txt.gz") });
+    // BESTDIS's listings of upstream's five test SGBDs (their hashes and lengths), which the Zig
+    // listing (src/dev/listing.zig) is held to.
+    mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.
@@ -24,10 +38,14 @@ pub fn build(b: *std.Build) void {
     const kline = b.dependency("kline", .{ .target = target, .optimize = optimize });
     mod.addImport("kline", kline.module("kline"));
 
-    // Upstream's test SGBDs, read in place from the submodule by the SGBD reader's tests.
+    // Upstream's test SGBDs, read in place from the submodule by the SGBD reader's tests
+    // (src/testing/ecu.zig). Without the folder those tests are skipped, unless
+    // -Drequire_test_ecu=true: this checkout's suite command sets it (a CI, when there is one,
+    // should too); a build only to install need not.
     const options = b.addOptions();
     options.addOption([]const u8, "test_ecu_dir", b.option([]const u8, "test_ecu_dir", "Folder of upstream's test SGBD files") orelse
         b.pathFromRoot("../third_party/ediabaslib/EdiabasLib/Test/Ecu"));
+    options.addOption(bool, "require_test_ecu", b.option(bool, "require_test_ecu", "Fail, not skip, the tests that need upstream's test SGBDs when their folder is missing") orelse false);
     // This engine's own sources, scanned by the D1 test in src/root.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
     mod.addOptions("build_options", options);
@@ -35,6 +53,10 @@ pub fn build(b: *std.Build) void {
     const tests = b.addTest(.{ .root_module = mod });
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    // Every test but the dev runner's: what installing ediabasd and the fixtures waits for, so
+    // that the default install step does not build ediabasd-run.
+    const core_tests = b.step("core-tests", "Run the unit tests, without the dev runner's");
+    core_tests.dependOn(&b.addRunArtifact(tests).step);
 
     const exe = b.addExecutable(.{
         .name = "ediabasd",
@@ -59,11 +81,68 @@ pub fn build(b: *std.Build) void {
         },
     }) });
     test_step.dependOn(&b.addRunArtifact(cli_tests).step);
+    core_tests.dependOn(&b.addRunArtifact(cli_tests).step);
 
     // No ediabasd is installed whose tests fail.
     const install_exe = b.addInstallArtifact(exe, .{});
-    install_exe.step.dependOn(test_step);
+    install_exe.step.dependOn(core_tests);
     b.getInstallStep().dependOn(&install_exe.step);
+
+    // The hand-assembled test SGBDs (src/testing/fixtures.zig), for the .NET engine to run as the
+    // reference: zig-out/fixtures/Ecu. Never installed when a test fails.
+    const fixtures_mod = b.createModule(.{
+        .root_source_file = b.path("src/testing/fixtures.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "ediabasd", .module = mod }},
+    });
+    // The .NET engine's trace of the fixtures, which the follower holds the Zig run loop to.
+    fixtures_mod.addAnonymousImport("trace_fixtures_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures.txt.gz") });
+    const fixtures_tests = b.addRunArtifact(b.addTest(.{ .root_module = fixtures_mod }));
+    test_step.dependOn(&fixtures_tests.step);
+    core_tests.dependOn(&fixtures_tests.step);
+    const fixtures_exe = b.addExecutable(.{ .name = "fixtures", .root_module = fixtures_mod });
+    const write_fixtures = b.addRunArtifact(fixtures_exe);
+    const fixtures_dir = write_fixtures.addOutputDirectoryArg("Ecu");
+    const install_fixtures = b.addInstallDirectory(.{ .source_dir = fixtures_dir, .install_dir = .prefix, .install_subdir = "fixtures/Ecu" });
+    // -Dfixtures_untested=true writes the fixtures without waiting for the tests. It exists for
+    // rewriting the golden files after a fixture changes: the fixtures' own follower test compares
+    // fix_core.prg with the committed trace, so with the gate the new trace could never be written.
+    // The .NET tests pass it only when BIMMER_WRITE_FIXTURES=1, and the next ordinary run gates again.
+    const fixtures_untested = b.option(bool, "fixtures_untested", "Write the fixtures without running the tests first, for rewriting the golden files after a fixture changes") orelse false;
+    if (!fixtures_untested) install_fixtures.step.dependOn(core_tests);
+    b.step("fixtures", "Write the test SGBD fixtures to zig-out/fixtures/Ecu").dependOn(&install_fixtures.step);
+
+    // The dev runner, ediabasd-run (src/dev/run_main.zig): BESTDIS's listing in Zig, and the
+    // interpreter followed against a steps file. Never installed by the default step; `zig build
+    // runner` installs zig-out/dev/ediabasd-run once every test passes. Its CLI tests run the
+    // compiled executable, as ediabasd's do.
+    const runner = b.addExecutable(.{
+        .name = "ediabasd-run",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/dev/run_main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "ediabasd", .module = mod }},
+        }),
+    });
+    const runner_options = b.addOptions();
+    runner_options.addOptionPath("exe_path", runner.getEmittedBin());
+    // The .NET engine's steps file of corpus a, which the CLI tests of `follow` hand the runner.
+    runner_options.addOptionPath("trace_offline_gz", b.path("../dev/golden/trace-offline.txt.gz"));
+    const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/dev/run_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = mod },
+            .{ .name = "cli_options", .module = runner_options.createModule() },
+        },
+    }) });
+    test_step.dependOn(&b.addRunArtifact(runner_tests).step);
+    const install_runner = b.addInstallArtifact(runner, .{ .dest_dir = .{ .override = .{ .custom = "dev" } } });
+    install_runner.step.dependOn(test_step);
+    b.step("runner", "Install the dev runner to zig-out/dev/ediabasd-run").dependOn(&install_runner.step);
 
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);

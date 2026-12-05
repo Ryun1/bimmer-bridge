@@ -15,6 +15,10 @@ group file's `describe` is `needs_car` on both engines.
 Status: done (2026-12-01). `describeFile`: no difference. `describe`: one difference, in one
 file, one class (section 4), accepted as a documented difference (the ruling is in section 4).
 
+This file has three parts. Sections 1 to 5 are this comparison. Sections 6 to 10,
+[part 2](#part-2-the-parity-harness), are the parity harness (2026-12-05). Sections 11 to 19,
+[part 3](#part-3-the-interpreter-core), are the interpreter core (2026-12-05).
+
 ---
 
 ## 1. Commands and versions
@@ -143,3 +147,825 @@ a `describe` of such a file.
   approvals (the scratch config has none).
 - Groups were compared only with an empty variant cache (`needs_car`); a group `describe`
   through a cached variant was not.
+
+---
+
+# Part 2: the parity harness
+
+Plan: [parity harness](../superpowers/plans/2026-12-04-parity-harness.md), the roadmap's phase P1
+([remaining roadmap](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md), units
+H1 to H8, corpora a and f, decision K). The plan changes no engine: it builds what the Zig
+interpreter, the BMW-FAST link and the job service will be judged against. The .NET engine
+(EdiabasLib on libkline) is the reference. Its answers are committed as golden files under
+[`dev/golden/`](../../dev/golden/README.md). The .NET test that writes each file compares
+against it on every run of the suite. libkline's replay can now check every cable call against a
+recording, and can record what an engine did on a replay. There are tools that find the first
+instruction where two engines differ and count which opcodes ran. How to run the tools:
+[dev/README.md](../../dev/README.md#parity-harness-m3).
+
+**Nothing here talks to a car.** Every engine run used the offline interface or a replay file.
+No device was opened, and the VM was not used.
+
+Status: done (2026-12-05). Every suite passes. The golden files are the .NET engine's answers
+after upstream's review fixes (PRs #51 to #54).
+
+## 6. Commands, versions and the suites
+
+| | |
+|---|---|
+| Repo | branch `native/zig-3-harness`, at `3e4ee28` (task 11's commit; this write-up changes no engine or test code, only the error text of `Coverage.Tests.csproj`'s `zig build fixtures` step) |
+| Zig | 0.16.0 |
+| .NET | SDK 10.0.404, EdiabasLib at `third_party/ediabaslib` `5e9efc532` |
+| Node | v24.16.0, vitest 5.1.0 |
+
+The branch was cut from `design/native-engine` at `c31674c`. After task 4, the review fixes of
+PRs #51 to #54 (`5289057`) were merged in (`8f16fc7`), so that every golden file is the fixed
+engine's answer. All golden files were written after that merge.
+
+The suite commands, run once from the repo root on 2026-12-05 at `3e4ee28`, and again after the
+final review's fixes, whose counts the table holds (they added one `kline` test, two in
+`engine/EdiabasLib.Native.Tests` and six in `dev/coverage.Tests`). They ran on the checkout's
+existing build folders, so the builds were incremental, but every test ran:
+
+```sh
+(cd kline && zig build test --summary all)
+(cd gate && zig build test --summary all)
+(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)
+export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
+$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests && $D test dev/coverage.Tests
+(cd mac-mcp && npx vitest run && npm run test:dev)
+dev/check-no-bmw-files.sh
+```
+
+| Suite | Passed | Skipped |
+|---|---|---|
+| `kline` (Zig) | 122 of 125 | 3: platform skips (tests for Linux, and for what a macOS pty cannot do) |
+| `gate` (Zig) | 47 of 47 | 0 |
+| `ediabasd` (Zig, `-Drequire_test_ecu=true`) | 172 of 172 | 0 |
+| `engine/EdiabasLib.Native.Tests` | 43 of 43 | 0 |
+| `engine/ediabasd-net.Tests` | 191 of 191 | 0 |
+| `vm-agent/EdiabasAgent.Tests` | 2,044 of 2,044 | 0 |
+| `dev/coverage.Tests` | 49 of 49 | 0 |
+| `mac-mcp`: `npx vitest run` | 1,924 in 45 files | 0 |
+| `mac-mcp`: `npm run test:dev` | 244 in 13 files | 0 |
+| `dev/check-no-bmw-files.sh` | exit 0 | |
+
+The opcode account (section 8) comes from these two commands. A plain `--trace` run writes one
+level-3 trace per run of the job list:
+
+```sh
+$D run --project dev/coverage -- run --interface offline --trace /tmp/trc-a --out /tmp/a.jsonl
+node dev/trace-opcodes.ts --table dev/golden/opcodes.json --json /tmp/trc-a/*.trc > /tmp/opcodes-a.json
+```
+
+## 7. The golden files
+
+Every count below was taken from the files at `3e4ee28`.
+
+| File | What | Count | Written by |
+|---|---|---|---|
+| `coverage-offline.jsonl` | `dev/coverage/jobs.json` (corpus a: upstream's coverage jobs on its own test SGBDs) on the offline interface | 217 records in 125 runs; 97 ok, 120 failed | `dev/coverage.Tests/GoldenTests.cs` |
+| `coverage-replay.jsonl` | the same jobs on an empty libkline replay (the M1 configuration) | 217 records in 125 runs; 98 ok, 119 failed | `GoldenTests.cs` |
+| `opcodes.json` | upstream's opcode table (`coverage opcodes`) | 184 opcodes, 168 implemented | `GoldenTests.cs` |
+| `numeric-cases.json` | what .NET gives for number parsing and formatting | 40 `stringToValue`, 31 `stringToFloat`, 7,434 `formatResult` (118 values over 9 result types, times 63 formats), 23 `jsonReal`, 25 `casts`, 400 `errorTexts` (every `ErrorCodes` name, 391 distinct codes) | `NumericCasesTests.cs` |
+| `link-cases.json` | hand-written BMW-FAST link scenarios: parameters, a recording and calls; the results, the transport's last reason and every cable call | 20 cases | `engine/EdiabasLib.Native.Tests/LinkCasesTests.cs` |
+| `request-cases.json` | job and jobs request bodies and what the agent's parser gives | 46 cases | `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs` |
+| `error-cases.json` | the failure the error map gives for each EDIABAS code | 412 cases (codes 0 to 400 and 9000 to 9010) | `ErrorCasesTests.cs` |
+| `fixtures-offline.jsonl` | `dev/coverage/fixture-jobs.json` on this repo's hand-assembled fixture SGBD `fix_files.prg` | 3 jobs (`FILE_READ`, `FILE_MISSING`, `FILE_OUTSIDE`), all ok | `GoldenTests.cs` |
+
+The two coverage files differ in one job: `results11` #32 `TEST_IFACE_FLAGS` fails offline
+(error 90) and succeeds on the replay with 22 result sets (`coverage compare
+dev/golden/coverage-offline.jsonl dev/golden/coverage-replay.jsonl --exact`: 216 of 217 match).
+Each file holds `<ECU>` in one record, twice (its `CFGSG_ECUPATH` and `CFGSG_ECUPATH_S`
+results), and `<volatile>` once.
+
+How the tests show the files hold nothing of this machine: the offline coverage file and the
+fixture file are run from their own folder and again from a copy of the SGBDs in another folder,
+and must come out the same. The numeric file is built under the invariant culture, `de-DE` and
+`tr-TR`. The link, request and error files are each built twice. The replay coverage file gets
+the same `<ECU>` and `<volatile>` handling, but no second run (task 5's note), and
+`opcodes.json` holds only the table. Two coverage runs a minute apart differed in nothing (task
+4's check). The Zig engine's tests read both coverage files and the job list
+(`ediabasd/src/testing/coverage_model.zig`). All 434 records read and write back byte for byte.
+
+## 8. The opcode account
+
+Corpus a on the .NET engine, from the commands in section 6: 125 traces, 58,920 instructions
+executed, 118 distinct opcodes, all in the table and all implemented (`notInTable` is empty). So
+corpus a executes **118 of the 168 implemented opcodes**. The 50 it never executes, in table
+order:
+
+```
+nop scmp slen xconnect xhangup xsetpar xawlen xsend xsendf xrequf xstopf xkeyb xstate xboot
+xreset xtype xvers etag xreps fclose fread freadln fseek fseekln ftell ftellln wait date time
+xbatt xgetport xignit xloopt xprog xraw xsetport xsireset strlen ergsysi flt2fix plink plinkv
+ppush ppop ppushflt ppopflt ppushy ppopy pjtsr ticks
+```
+
+The fixture `fix_files.prg` (task 10) runs seven of them: `fclose`, `fread`, `freadln`,
+`fseek`, `fseekln`, `ftell` and `ftellln` (`fopen` runs once in corpus a, in upstream's
+`TEST_FILES`, which fails there with BIP-0006). With the fixture's trace added (`coverage run --interface offline --ecu
+ediabasd/zig-out/fixtures/Ecu --jobs dev/coverage/fixture-jobs.json --trace DIR`), 125 opcodes
+have run and 43 implemented opcodes still have not run. Plans 2 and 3 add a fixture for each of
+those 43 as they port it. The 16 opcodes EdiabasLib does not implement are `jtsr`, `ret`,
+`tosp`, `xdownl`, `xstoptr`, `xsendr`, `xrecv`, `xinfo`, `xparraw`, `pcall`, `xopen`, `xclose`,
+`xcloseex`, `xswitch`, `xsendex` and `xrecvex`.
+
+## 9. What was found and decided
+
+### libkline and the strict replay
+
+- **libkline changed in a third way.** The plan allowed two changes on the device path: the
+  `open` event carries `"v":2`, and a DSR read is recorded. A third came from the "16-bit
+  length" link case: `recording.zig`'s `bytesEvent` overflowed (its count was a `u9`) when it
+  recorded a send or receive of 256 bytes or more. That was true on the device path too,
+  since 2026-11-22. The fix is one line and a test (`7eebbdc`).
+- **The gate runs before the replay.** After a strict mismatch at or before the concept, a
+  later send is refused by the gate, since no concept was accepted. A refused send latches
+  the gate. Two of the plan's test sketches were rewritten to match. Evidence of a mismatch is
+  `kline_replay_mismatch` (`KlineTransport.ReplayMismatch`), not the last error.
+- **A wrong baud mismatches at the concept event, not the line.** `KlineInterface` declares
+  the concept, whose parameters hold the baud, before it sets the line.
+- **An old recording.** libkline refuses a strict open of a recording made before 2026-12-04
+  (a receive with no `want`) as a bad recording. The C ABI returns only a code, so the hint to
+  re-record it through a replay is in `kline.h`, `kline/README.md` and the "never opened"
+  message of `coverage run` (exit 3).
+- **Re-recording gives a strict recording only where the lenient replay matched every send.**
+  On a lenient replay, a send the recording does not hold is a mismatch. A mismatched call is
+  not written to the new recording, and every later send fails too. If the engine sends
+  something the old recording lacks, the new recording is missing those sends, and its strict
+  replay stops at the first one. This was seen while writing this part: run `results11` was
+  re-recorded from an empty recording, and its strict replay mismatched at event 12 (`recorded
+  dsr off, asked send …`). The recipe in `dev/README.md` says to check that the strict replay
+  exits 0.
+- **A strict replay is one session** (found by the final review). Each open of a recording
+  starts at its first event, and a recording file can hold several sessions: the recorder
+  appends every session a process opens within the same second to one file. An SGBD that hangs
+  up and connects again opens a second session, which a strict replay compared with the first
+  session's events; and `KlineTransport.Disconnect` kept only the last session's mismatch, so a
+  second session could erase the first one's and report a false pass. Now `KlineTransport` keeps
+  the first mismatch across sessions and counts its opens (`ReplayOpens`), and `coverage run`
+  reports a strict replay opened more than once as a failure (exit 3, "opened the recording N
+  times"). The link cases pin one open each. The recorder is unchanged; plan 4 must split M2's
+  recordings by session (roadmap, H5).
+- **DSR on macOS.** A pty cannot answer a DSR read (`TIOCMGET`). The device-side test of a
+  recorded DSR read checks the event only when the read succeeds. The writing of a `dsr` event
+  is tested by the recorded-replay test.
+
+### Volatile results
+
+There is exactly one: `results10`'s `TEST_SREG` result `CFGSG_ECUPATH_Y`, the Ecu folder's path
+as binary bytes. `Stable.Text` writes the folder as `<ECU>` in text, which already covers its
+text twins `CFGSG_ECUPATH` and `CFGSG_ECUPATH_S`. A binary value is not text, so this one is
+written `<volatile>`. No result depends on the clock: two runs a minute apart were the same (task 4).
+The JSONL writer uses relaxed escaping, so `<ECU>` is written as it is and non-ASCII text as
+UTF-8.
+
+### Number parsing and formatting (task 6)
+
+These are recorded as .NET gives them. None was changed. The implementer reported 25 surprises
+in all; these are the ones a Zig port must copy:
+
+- EdiabasNet's type initializer needs code page 1252 registered first. Without it every helper
+  throws. The test registers it in a static constructor, as the engine does.
+- EdiabasNet does not depend on the current culture. The file is identical under invariant,
+  `de-DE` and `tr-TR`.
+- `StringToValue`: `"+5"`, `"\t7"` and `"7\n"` are valid. `"1.9"` and `"1,5"` are valid 1 (the
+  text is cut at the first `.` or `,`), but `"1e3"`, `"12abc"` and `"7 8"` are invalid.
+  `"0xFFFFFFFFFFFFFFFF"` is valid −1, `"0x10000000000000000"` is invalid, and so is `"-0x10"`.
+  `"9223372036854775808"` is invalid 0 (no saturation). `"017"` is decimal 17. `"0Y1"` and
+  `"0X1f"` are valid (the prefix ignores case). Non-ASCII digits (`"０"`, `"٣"`) are invalid.
+- `StringToFloat`: `"1e309"` is valid +Infinity and `"-1e309"` valid −Infinity. `"1e-400"` is
+  valid 0. `"NaN"` (bits `FFF8000000000000`) and `"Infinity"` are valid. `"1,5"` is 1.5, but
+  `"1,5,5"` is invalid. `".5"`, `"5."`, `"-.5"` and `"+1"` are valid; `"0x10"` is invalid.
+- Casts: .NET 10 saturates when it converts a double to `long`. NaN gives 0; anything from
+  2^63 up, and +Infinity, gives `Int64.MaxValue`; anything at or below −2^63, and −Infinity,
+  gives `Int64.MinValue`. The narrower types are then the unchecked casts of that `long`.
+- `FormatResult`: a double formatted as `W`, `I`, `C` or `B` goes through `Int32` first
+  (saturating) and is then cut to size. `D`, `L` and `X` saturate directly to their own type.
+  So real −1.0 gives `W` "65535" but `D` "0". `05D` does not pad with zeros; only `X` honours a
+  leading 0. `D` is unsigned 32-bit (−1 gives "4294967295"). The empty format on a real is
+  exponent form (`1.000000E-001`). Negative zero keeps its sign. `.R` and `.ER` round half away
+  from zero. A double formatted as `R` keeps 15 significant digits. `E`, `12.4E`, `Q` and `5`
+  give null for every value, and a binary result gives null for every format. Spaces inside a
+  format are dropped (`" 5 D "` is `"5D"`). `T` does not trim a text.
+- `jsonReal`: System.Text.Json writes 1e20 as `1E+20`, 1e-5 as `1E-05` and −0 as `-0`. It
+  writes 1e16 in full but 1e17 as `1E+17`.
+- Error codes that share a number (the `*_LAST` aliases) appear in `Enum.GetNames` order. A
+  reader keys on `name`. Code 0's text is empty, and many codes' texts are only their tag
+  (`"IFH-0033"`).
+
+### BMW-FAST link cases (task 7)
+
+There are 20 cases, not 19. With `RetryNr78` 2, EdiabasLib gives up on the fourth pending
+answer, not the third (`Nr78DictAdd`). In "response pending three times (RetryNr78 2)" the
+engine waits 5,020 ms for a fourth header and times out with IFH-0009. The added case "response
+pending four times (RetryNr78 2)" returns ok, with the fourth pending telegram as its answer.
+Other findings, all recorded as the engine gives them:
+
+- The transport's last reason is `Ok` in every failing case except "refused write"
+  (`GateRefused`). A receive that times out does not set it.
+- Every timeout has 20 ms added: the echo waits 120 (EchoTimeout 100), a header 1,220 (or 820
+  for the 800 ms module), a header after a `78` 5,020, and the telegram end 30.
+- In the 16-bit length form, the engine waits for the two length bytes with the header
+  timeout, not the telegram end.
+- After an echo failure (IFH-0003) there is no retry: the repeat loop ends. A wrong echo is
+  drained with 1,220, no echo with 120.
+- "short answer": a lenient replay delivers nothing when fewer bytes are left than were asked
+  for, so the 3 recorded bytes are never delivered.
+- "pending from another address": the `13` pending is counted, and the answer from `12` ends
+  the loop.
+- "refused write" leaves exactly one recorded send unused on the lenient replay. That proves a
+  refused send uses no event. The test asserts 1 there and 0 everywhere else.
+- The state read is written as the hex of its bytes; that form was the implementer's choice.
+
+### Request and error cases (task 8)
+
+- `ecu ""` is accepted (the parser has no non-empty check). `timeoutSeconds 61` is accepted
+  (the service clamps it later, with no error). `99999999999` is refused with "timeoutSeconds
+  must be a whole number of seconds, at least 1." The real reason is that it does not fit an
+  `int`.
+- A body 8 levels deep parses. At 9 the parser gives a generic "The body is not valid JSON.",
+  with no message about depth.
+- The size message says "64 KB" for a limit of 65,536 bytes.
+- `[]` and `null` give "body must be a JSON object." An unknown key is reported before a
+  duplicate one.
+- Error code 0 maps to `ediabas_error` (502). 9007 is the only mapped code with its own message.
+- The implementer's reading: over stdio, the front gives the parser `params.GetRawText()`. So
+  the BOM, invalid UTF-8, empty body, `[]`/`null`, comment and over-deep cases describe the
+  parser and the HTTP agent, not inputs the stdio front can deliver. A lone `\ud800` escape does
+  get through.
+
+### Fixtures, and string terminators (task 10)
+
+- **String terminators: yes.** Upstream's string immediates carry their terminating zero
+  inside the length. Task 10's implementer counted all 40 in `base1.prg` and 300 in
+  `cmd_test1.prg`; the 49 in `cmd_test1.prg` without one are byte data. The fixture writes
+  every string immediate the same way.
+- `ReadVersionInfos` treats any negative offset at 0x94 as "none", so the builder writes −1
+  there, and −1 at 0x7C for no uses. `uses()` follows upstream's layout, but no fixture uses
+  it yet.
+- Every successful `fopen` gives handle 0, because user files are closed at each job start.
+  A failed one stores 0xFFFFFFFF, which `ergi` reads as −1.
+- Operand order: `fopen`, `fread`, `freadln`, `ftell` and `ftellln` take the destination first.
+  `fseek`, `fseekln` and `fclose` take the handle first. A missing file raises trap bit 6
+  (BIP-0006). After both lines are read, `ftellln` gives 2.
+- `FILE_OUTSIDE` opened `/etc/hosts` (handle 0, job ok): EdiabasLib only checks that the file
+  exists. Under decision C the Zig engine will refuse it, which is the one expected
+  difference when the file ops are ported.
+- The assembler's `reg` names all 80 registers of upstream's `RegisterList`: `A0` to `AF` are
+  bytes 0x80 to 0x8F, and `B10` is kept as an alias of `A0`. Zig 0.16 lets a file belong to only
+  one module. So the fixture program imports the `ediabasd` module, and `root.zig` exposes a
+  `testing` namespace.
+
+### The record model in Zig (task 11)
+
+All 434 coverage records round-trip byte for byte. Three shapes would not, and none is in the
+files today: a real `-0` (read back as integer 0); code points that .NET's relaxed encoder
+escapes but the Zig writer writes plain (unassigned BMP code points, private use, U+2000 to
+U+200A, U+FEFF); and a number beyond f64. `same` compares like `coverage compare --exact` and
+also checks run, index, SGBD and job. Without the submodule, the one test that needs upstream's
+SGBDs is skipped. With `-Drequire_test_ecu=true` it fails and names the submodule.
+
+### The roadmap's amendments, checked
+
+The roadmap's ["Amendments from the P1 plan"](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-the-p1-plan-2026-12-04)
+was checked line by line against what was built, on 2026-12-05. The changes:
+
+- **H5**: kept. Added that a strict open refuses such a recording, and that re-recording gives a
+  strict recording only where the lenient replay matched every send (above).
+- **H1**: kept. Added where the record model is (`ediabasd/src/testing/coverage_model.zig`).
+- **H6**: kept. Added the count, 20 cases, and why there is one more than planned.
+- **H7** and **corpora b to e**: kept as written.
+- **H8**: kept. Added the account (118 of 168; 43 left after the file-op fixture) and that
+  `FILE_OUTSIDE` shows EdiabasLib opening a path outside the Ecu folder.
+- **New, H2**: `coverage compare` takes two files. The three columns are pairs: Zig against
+  .NET with `--exact`, and the VM run against either without it.
+- **New, H4**: `numeric-cases.json` has no case for `flt2a`, for `a2fix`'s clamp beyond
+  `StringToValue`, or for `date`'s week of year. They go with those opcodes into plans 2 and 3.
+  The error texts were added.
+- **New, decision K**: the repo has no CI yet. Each golden file's .NET test compares against
+  it on every suite run. `-Drequire_test_ecu=true` is the switch that makes a missing
+  submodule a failure, not a skip.
+- **New, libkline**: the third device-path change (`7eebbdc`).
+
+## 10. What this does not cover
+
+- **Corpora b to e.** The disassembly of the owner's files, `INITIALISIERUNG` on a capture
+  interface, the gate screen, and the M2 recordings. No reference run was made. Each is made by
+  the plan that first compares against it (b and c in plans 2 and 3; d and e in plan 4). This
+  plan read neither the owner's Ecu folder nor the M2 recordings.
+- **Timing.** A replay is not a clock. The timeouts an engine asks for are checked (`want`,
+  `timeout_ms`, `tel_end_ms`), but nothing waits for them, and no echo or answer time is
+  measured. Timing is proven only at the car (trip E).
+- **What the .NET engine does only at a device**: the port's real line settings on a serial
+  driver, modem lines on real hardware (a macOS pty has none), the cable lock and holders, and
+  the K-line echo as it arrives. The link cases drive `KlineInterface` directly, with no SGBD,
+  over a replay.
+- **The Zig side of each file.** In Zig today, only the coverage record model reads its files,
+  plus the `jsonReal` cases of `numeric-cases.json` for its number writer. The numeric, link,
+  request, error and fixture files get their Zig readers in plans 2 to 5, along with the code
+  they judge. The Zig runner executable is plan 2's.
+- **Opcodes no corpus runs yet**: the 43 in section 8, and the three numeric cases H4 left out.
+- **Result shaping and the batch, timeout and screen cases** of the job path (H7's rest), in
+  plan 5.
+
+---
+
+# Part 3: the interpreter core
+
+Plan: [Zig interpreter core](../superpowers/plans/2026-12-05-zig-interpreter-core.md), the
+roadmap's phase P2, units I1 to I5
+([remaining roadmap](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md), with
+its [amendments from plan 2](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-plan-2-2026-12-05)).
+The plan ports the BEST/2 machine, its decoder and trace line, and the 97 opcodes that need
+nothing outside the machine, 1:1 from EdiabasLib at `5e9efc532`, quirks included. Each
+instruction is held to what the .NET engine did on the same code: the .NET engine's level-3
+trace of corpus a and of the fixture SGBDs is committed as a steps file, and a Zig follower runs
+the same jobs and compares every line its run loop writes (`>`, `<` and `SetError:`) with the
+file's next line as it is written. How to run the tools:
+[dev/README.md](../../dev/README.md#ediabasd-run-the-zig-runner).
+
+The installed `ediabasd` does not change: `job` and `jobs` still answer `no_interpreter`. The
+interpreter is reached only from tests and from the dev runner `ediabasd-run`, which `zig
+build`'s default step does not build (`zig build runner` does).
+
+**Nothing here talks to a car.** Every engine run used the offline interface, no device was
+opened, and the VM was not used. Corpus b (the owner's Ecu folder) was read by the two listing
+tools at the desk, with their outputs written outside the repo.
+
+Status: built (2026-12-05), on branch `native/zig-4-interp-core`. Corpus a: 122 of 125 runs
+followed to their end, 43,040 of 58,920 instructions compared, no mismatch. Fixtures: `fix_core`
+followed to its end. All 97 ported opcodes ran under comparison. Corpus b: 1,604 files, the two
+listings' hash files byte-identical. Reviews: tasks 6, 8, 10, 11 and 12 each passed an
+independent review with 0 Critical and 0 Important findings. A whole-branch review on 2026-12-05
+found 0 Critical, 1 Important (the fixture build loop, fixed) and 9 Minor findings. The minor ones
+were fixed or recorded in the roadmap's follow-ups for plan 3.
+
+## 11. Commands, versions and the suites
+
+| | |
+|---|---|
+| Repo | branch `native/zig-4-interp-core`, cut from `main` at `5b0abab`. The counts below were taken on the working tree of the final review's fix commit, on top of `49b9b70` (task 13, which added this part) |
+| Zig | 0.16.0 |
+| .NET | SDK 10.0.404, EdiabasLib at `third_party/ediabaslib` `5e9efc532` |
+| Node | v24.16.0, vitest 5.1.0 |
+
+The suite commands, run from the repo root on 2026-12-05 after the last code change of task 13,
+and again after the fixes of the final review (the counts below are from that second run):
+
+```sh
+(cd kline && zig build test --summary all)
+(cd gate && zig build test --summary all)
+(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)
+export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
+$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests && $D test dev/coverage.Tests && $D test dev/census.Tests
+(cd mac-mcp && npx vitest run && npm run test:dev)
+dev/check-no-bmw-files.sh
+```
+
+| Suite | Passed | Skipped |
+|---|---|---|
+| `kline` (Zig) | 122 of 125 | 3: platform skips (tests for Linux, and for what a macOS pty cannot do) |
+| `gate` (Zig) | 47 of 47 | 0 |
+| `ediabasd` (Zig, `-Drequire_test_ecu=true`) | 376 of 376 | 0 |
+| `engine/EdiabasLib.Native.Tests` | 43 of 43 | 0 |
+| `engine/ediabasd-net.Tests` | 191 of 191 | 0 |
+| `vm-agent/EdiabasAgent.Tests` | 2,045 of 2,045 | 0 |
+| `dev/coverage.Tests` | 69 of 69 | 0 |
+| `dev/census.Tests` | 29 of 29 | 0 |
+| `mac-mcp`: `npx vitest run` | 1,924 in 45 files | 0 |
+| `mac-mcp`: `npm run test:dev` | 244 in 13 files (load average 4.7 when it ran) | 0 |
+| `dev/check-no-bmw-files.sh` | exit 0 | |
+
+`ediabasd` had 172 tests at the end of part 2 and has 376 now: the interpreter, its follower,
+the fixtures, the listing and the runner's CLI tests. Task 13 added 5 of them (four CLI tests of
+`follow` and one follower test), and the fixes after the final review 10 more (four of the dev
+runner, six of the string, arithmetic and conversion handlers). `vm-agent/EdiabasAgent.Tests`
+gained one test in this plan (`JsonRealTests`), `dev/coverage.Tests` 20 and `dev/census.Tests`
+15.
+
+## 12. The golden files
+
+New and changed in this plan. Every count below was taken from the files as task 12 left them
+(task 13 changes no golden file).
+Each file is written by its .NET test under `BIMMER_WRITE_FIXTURES=1` and compared by the same
+test otherwise ([dev/golden/README.md](../../dev/golden/README.md)).
+
+| File | What | Count | Written by |
+|---|---|---|---|
+| `trace-offline.txt.gz` (new) | the .NET engine's level-3 trace of corpus a (`dev/coverage/jobs.json`, offline), as a steps file | 125 runs, 424 job lines (423 with an end line), 58,920 `>` lines, 58,804 `<` lines, 20 `SetError:` lines. 568,897 bytes, 16,222,139 bytes of text | `dev/coverage.Tests/TraceGoldenTests.cs` |
+| `trace-fixtures.txt.gz` (new) | the same for `dev/coverage/fixture-jobs.json` on `fix_core.prg` and `fix_files.prg` | 2 runs, 18 job lines, 1,335 `>` lines (1,289 of them `fix_core`'s), 1,331 `<` lines, 23 `SetError:` lines. 18,014 bytes | `TraceGoldenTests.cs` |
+| `bestdis-listings.json` (new) | the SHA-256 and length of upstream BESTDIS's listing of each of upstream's five test SGBDs | 5 files | `dev/census.Tests/ListingTests.cs` |
+| `numeric-cases.json` | gains `errorNames` (what `ErrorCodes.ToString()` gives for each number) and `trapBits` (`_trapBitDict`) | 391 names, 23 trap bits (bits 2 to 29) | `NumericCasesTests.cs` |
+| `fixtures-offline.jsonl` | gains `fix_core.prg`'s jobs and `fix_files.prg`'s `FILE_PRESENT` | 16 records (3 before) | `GoldenTests.cs` |
+
+A steps file holds, per run, `run NAME`, then for each job that ran an instruction `job FILE
+NAME KIND ARGS` (KIND `own`, `init`, `exit` or `ident`, ARGS the active argument bytes in hex or
+`-`), the trace's `>`, `<` and `SetError:` lines unchanged, and `end ok`, `end error NAME` or
+`end failed`. The Ecu folder is written `<ECU>`. Both trace files are built a second time from a
+copy of the SGBDs in another folder and must come out the same.
+
+## 13. What was built
+
+| Unit | File | What |
+|---|---|---|
+| I1 | `ediabasd/src/interp/container.zig` | the run-time view of an SGBD: file type, uses list, BIP version, string register size, the base-job merge |
+| I3 | `interp/errors.zig`, `interp/numbers.zig` | the 400 `ErrorCodes` with names, texts and trap bits. `StringToValue`, `StringToFloat`, the casts, `FormatResult`, .NET's `{0}` of a double, `RoundToSignificantDigits` |
+| I2, I4 | `interp/machine.zig`, `interp/operand.zig`, `interp/trace.zig` | registers, flags, stack, traps and errors. The 16 addressing modes and instruction decode. `GetOpText` |
+| I5 | `interp/run.zig`, `interp/ops_core.zig`, `ops_args.zig`, `ops_string.zig`, `ops_arith.zig`, `ops_convert.zig` | upstream's 184-entry opcode table, the `Host` seam, the run loop. The 97 handlers |
+| proof | `ediabasd/src/testing/trace_follow.zig` | the follower and the quiet host |
+| proof | `ediabasd/src/testing/fixtures.zig` | `fix_core.prg`, 13 jobs for what corpus a does not reach. `FILE_PRESENT` in `fix_files.prg` |
+| H1 | `ediabasd/src/dev/listing.zig`, `dev/run_main.zig` | BESTDIS's listing in Zig. `ediabasd-run listing`, `listing-hashes`, `follow` |
+| reference | `dev/coverage/TraceSteps.cs`, `dev/census/Listing.cs` | a level-3 trace as a steps file. BESTDIS's listing and its hash per file (`census listing`, `listing-hashes`) |
+
+Of the table's 184 entries, 97 are ported (`.core`), 16 are upstream's unimplemented ones, which
+fail as upstream does, and 71 are plan 3's (`.host`). For the follower, 16 of those 71 are
+"quiet": the nine `erg*`, `enewset`, `ergsysi`, `iupdate`, `irange`, `iincpos`, `wait` and
+`waitex` change nothing in the machine, so they run as nothing and their operands are still
+compared. Any other host opcode ends the run's comparison at its `>` line.
+
+## 14. The pins, as measured
+
+A run is compared until its first opcode that is neither ported nor quiet. "Steps" counts the
+compared `>` lines. Every pin the plan gave held on the first run of its task:
+
+| After task | Runs followed to the end (plan) | Measured | Steps compared (plan) | Measured | Ported opcodes seen | Measured |
+|---|---|---|---|---|---|---|
+| 8 | 1 of 125 | 1 | 615 | 615 | 9 | 9 |
+| 9 | 108 | 108 | 1,447 | 1,447 | 22 | 22 |
+| 10 | 120 | 120 | 1,710 | 1,710 | 25 | 25 |
+| 11 | 121 | 121 | 33,019 | 33,019 | 60 | 60 |
+| 12 | 122 | 122 | 43,040 of 58,920 | 43,040 | 75 | 75 |
+
+The run followed to its end after task 8, `results30`, has no job line: its jobs ran no
+instruction. The three runs that stop after task 12: `results10` at `tabset` (after 103 steps),
+`results11` at `tabcols` (after 37,776) and `results32` at `tabset` (after 5). The opcode pins
+name the opcodes, not only their number (`Followed.expectOpcodes`, `trace_follow.corpus_a_opcodes`).
+
+The fixtures, measured (the plan gave no number): 89 steps after tasks 8 and 9, 265 after task
+10, 943 after task 11 and 1,291 after task 12, when `fix_core` is followed to its end (13 jobs,
+1,289 steps, every end line held, `CORE_FLOATS_ERR`'s `end failed` included) and `fix_files`
+stops at its first `cfgsg` after 2 steps. `fix_core`'s steps by job: `INITIALISIERUNG` 2,
+`CORE_MISC` 81, `CORE_MISC_ERR` 2, `CORE_STRINGS` 103, `CORE_INDEXED` 73, `CORE_SHIFTS` 589,
+`CORE_DIVS` 82, `CORE_DIVS_ERR` 4, `CORE_DIV0` 4, `CORE_FLOATS` 282, `CORE_FLOATS_ERR` 3,
+`CORE_A2FIX` 21, `CORE_BYTES` 43. Corpus a runs 75 of the 97 opcodes under comparison and the
+fixtures 52. Between them all 97 run (test "every one of the 97 ported opcodes ran under
+comparison"): `fix2hex`, `fix2dez`, `ufix2dez` and `fsub` only in corpus a, and `flt2a`,
+`setflt`, `a2y`, `hex2y`, `flt2fix`, `flt2y4`, `flt2y8`, `y42flt` and `y82flt` only in the
+fixtures.
+
+## 15. The desk check: `follow` and `trace-diff`
+
+The tools as a person at the desk uses them, on 2026-12-05, outputs in a scratch folder
+(`DIR` below):
+
+```sh
+$D run --project dev/coverage -- run --interface offline --trace DIR/trc-net --out DIR/a.jsonl
+(cd ediabasd && zig build runner)
+ediabasd/zig-out/dev/ediabasd-run follow dev/golden/trace-offline.txt.gz \
+  --ecu third_party/ediabaslib/EdiabasLib/Test/Ecu --trace DIR/trc-zig
+node dev/trace-diff.ts DIR/trc-net/results12.trc DIR/trc-zig/results12.trc
+node dev/trace-diff.ts DIR/trc-net/results11.trc DIR/trc-zig/results11.trc
+```
+
+`coverage run` wrote 217 jobs in 125 runs and 125 traces. `follow` printed 126 lines, the last
+`122 of 125 runs followed to their end, 43040 steps compared`, exit 0, in 1.2 s (a Debug build),
+and wrote 125 files. `trace-diff` on `results12` printed `same: 46 steps` (exit 0). On
+`results11` it printed `first difference at step 75550 (A has 89785 steps, B 75549)`, with the
+.NET trace's `<0002A7DB: tabcols L4: $0` against the end of the Zig trace (exit 1): the Zig
+trace ends at the `>` line of `tabcols`, the opcode the run stopped at. Over all 125 runs,
+`trace-diff` gives the same for 121, a difference at the end of the Zig trace for the three runs
+that stop, and exit 2 for `results30`, which has no instruction on either side.
+
+The two tools count steps differently: `follow` counts compared `>` lines (`results12: 23
+steps`), `trace-diff` counts `>` and `<` lines (46). A `>` line has no `<` line after it when
+the instruction raised. The .NET trace of `results11` holds more than the steps file: the
+jobs after `tabcols` up to `TEST_CFG_FLAGS`, where the SGBD closes the trace.
+
+The fixtures, after `zig build fixtures`: `ediabasd-run follow dev/golden/trace-fixtures.txt.gz
+--ecu ediabasd/zig-out/fixtures/Ecu` printed `fix_core: 1289 steps`, `fix_files: stopped at
+cfgsg after 2 steps` and `1 of 2 runs followed to their end, 1291 steps compared`, exit 0.
+
+## 16. Corpus b: BESTDIS's listing of the owner's files
+
+The decoder is judged by BESTDIS, upstream's disassembler: the Zig listing (`ediabasd-run
+listing-hashes`) must give the same bytes as upstream's BESTDIS run by reflection (`census
+listing-hashes`), file by file. Both tools ran on `~/ediabas-ecu/Ecu` at the desk (task 7). The
+plan named `~/ediabas-ecu`, whose top level holds only `Ecu/`, a trace and a zip, so it would
+have listed no file. The two outputs, `~/ediabas-ecu-listings-net.txt` and
+`~/ediabas-ecu-listings-zig.txt`, stay outside the repo.
+
+| | .NET (`census`, Release) | Zig (`ediabasd-run`, ReleaseSafe) |
+|---|---|---|
+| lines | 1,604 | 1,604 |
+| hashes | 1,603 | 1,603 |
+| error lines | 1 (`00MDS410.prg`, 2 bytes, shorter than the header) | 1 (the same file) |
+| wall time (task 7) | 57.4 s | 17.4 s (20.8 s on a re-run after the final build) |
+
+The two files are byte-identical (`cmp`, re-checked for this part with `wc -l` and `cmp`): no
+file differs, so no difference needed a ruling. Before corpus b, all 8 SGBDs in upstream's test
+folder were listed by both tools. The first run differed on `d60m47a0_dcan.prg`, upstream's
+file, from a bug in the port: for a near-address opcode whose second operand is also an Imm32
+(`jt #disp.L, #$A.L`), the target was taken from the second operand. Fixed, with the test "a
+jump with two Imm32 operands takes its target from the first". Then all 8 were identical.
+
+Two differences from BESTDIS are by design, and no file in corpus b reaches either: a read past
+the end of the file is `NotSgbd`, where BESTDIS lists from zeroed or stale buffers (test "a job
+whose code runs to the end of the file is NotSgbd, where BESTDIS lists stale buffers"), and a
+table with no columns and a huge row count writes "LIN" for every row as BESTDIS does, with no
+cap, which is bounded in memory (the hash is streamed) but not in time.
+
+## 17. What was found while porting
+
+Each item gives upstream's line and the test that pins it. EdOperations.cs is `EdOp` below and
+EdiabasNet.cs is `Net`.
+
+### The reference trace (task 1)
+
+- **An SGBD can switch the trace off.** cmd_test2's `TEST_CFG_FLAGS` runs `cfgis "IfhTrace"`,
+  and `SetConfigProperty` closes the log (`Net:3705`). `results11`'s trace stops there: the rest
+  of that job and the run's later jobs are not in the reference. Its job line is the one of 424
+  with no end line. .NET test `A_trace_that_stops_inside_a_job_leaves_it_without_an_end`.
+- **A fourth job kind, `ident`.** `IDENTIFIKATION`, run while `cmd_ident.grp` is resolved
+  (`Net:5542`), runs instructions with the standard arguments. Test
+  `Identification_is_ident_with_the_standard_arguments`.
+- **The Ecu folder appears in a step** after `cfgsg "EcuPath"`, as text or as a `$XX.B` byte
+  list. It is written `<ECU>` (test `The_ecu_folder_is_written_ECU`). The follower treats a
+  line holding `<ECU>` as a mismatch: no followed run reaches one (`results10` and `fix_files`
+  stop before).
+- **Jobs that never log their end** (a missing job, a version too new, an `INITIALISIERUNG` that
+  throws) raise before the job's loop. Test `A_job_that_failed_before_its_first_step_leaves_no_line`.
+- **The exit job an SGBD change runs is logged under the new file's name.** `CloseSgbdFs` runs
+  inside `ExecuteJobPrivate` after `SgbdFileName` has changed (`Net:3003`, `:5634` to `:5637`),
+  so `results17_5`, `_6` and `_7` log cmd_test2's `ENDE` as `cmd_test1.prg`'s. The follower runs
+  an exit job from the SGBD the run's previous job ran in (test "follow: an exit job runs ENDE
+  of the SGBD the run's last job ran in, whatever file its line names"). Task 8's review checked
+  the rule against upstream and the golden data.
+- Arguments are cleared only when an own job ends, as `ExecuteJob`'s finally does
+  (`Net:5716` to `:5748`): `results12`'s `INITIALISIERUNG` reads the standard arguments after
+  `ident` has ended.
+- One error is named `EDIABAS_SEC_LAST` in the reference: for a number with two names, .NET's
+  `ToString()` picks one. `errorNames` records which (199 `EDIABAS_NET_LAST`, 349
+  `EDIABAS_RUN_LAST`, 399 `EDIABAS_SEC_LAST`, and for 59, 89, 119, 149 and 249 the numbered name).
+
+### The fixture `fix_core.prg` (task 2)
+
+- Three jobs were split off where upstream ends a job early: `CORE_MISC_ERR` (`break` unmasked,
+  BIP-0008), `CORE_DIVS_ERR` (`Int32.MinValue / -1` raises BIP-0007 even with every trap bit
+  masked, `EdOp:459` to `:500`) and `CORE_FLOATS_ERR` (`flt2a` at precision 17 ends `failed`).
+  .NET tests `Fixture_core_runs_every_opcode_corpus_a_cannot_reach`,
+  `Fixture_core_uses_no_opcode_outside_plan_2`, `Fixture_core_jobs_keep_to_their_groups`.
+- **The trace itself sets errors.** Building the text of an out-of-range indexed operand calls
+  `SetError(BIP_0001)` (`Net:283`, `:349`, through `GetOpText`), so a traced step can log three
+  `SetError:` lines, and an unmasked one ends the job before its `>` line. A traced and an
+  untraced run can differ in their trap state. Tests "logStep: the SetError lines an indexed
+  operand's text causes come before its step, three for a write past ArrayMaxSize" and
+  "logStep: an unmasked error raised while the step's text is built ends the job before the
+  step is logged".
+- `FILE_PRESENT` records `TRAPPED=0` after an `fopen` that succeeds, which the P1 review asked
+  for (.NET test `Fixture_fopen_traps_only_when_it_fails`).
+- A masked `SetError` does not make the coverage runner run `INITIALISIERUNG` again for the next
+  job, though `SetError` clears `_sgbdFileResolveLast` (`Net:4155`).
+
+### BESTDIS (tasks 3 and 7)
+
+- BESTDIS cannot list a file with -1 at header 0x94, 0x7C or 0x84: it seeks without checking
+  (`Program.cs:527`, `:501`, `:424`). That includes both fixture SGBDs, so the golden file holds
+  upstream's five files only, and such a file's hash line is `error  <name>` with the reason on
+  stderr. Tests `Fixture_SGBDs_cannot_be_listed_by_BESTDIS` (.NET) and "fix_core.prg and
+  fix_files.prg are refused, as BESTDIS refuses a file with no version info or uses list" (Zig).
+- "Last Changed" reads 0x24 bytes from 0x48, which runs into the package version at 0x68
+  (`Program.cs:536`). A table with no columns prints "HEA" and "LIN" (`:466`, `:489`). Tests "the
+  header: version info, the description's lines before the first job, uses, SSIZE; then a job's
+  comments" and "a table: TBEG, HEAD, LINE, TEND; with no columns its HEAD and LINE lose their
+  last two characters".
+- The uses count, job count and description length are read plain, the table count XORed.
+  `jb` and `jnc` never print (they repeat 0x0E and 0x0F after `jc` and `jae`). A description
+  line longer than 1,097 bytes is cut there (ported, not pinned by a test). BESTDIS's
+  `StartsWith("JOBNAME:")` depends on the culture, the port compares bytes, and no corpus file
+  shows a difference.
+
+### Error codes and numbers (task 4)
+
+- **.NET's `{0}` of a double switches to exponent form at 1E+17 on dotnet 10**, not at 1E+15
+  as the plan said (test "doubleToString is .NET's").
+- **Custom-format rounding is two steps**: 15 significant digits, ties to even, then the
+  format's places, ties away from zero. 2.675 with "0.00" gives "2.68" (test "every
+  formatResult case", 7,434 cases).
+- `Math.Round(x, digits)` throws for digits above 15, so `roundToSignificantDigits` returns the
+  value unchanged there and `flt2a` fails as upstream does (test "roundToSignificantDigits is
+  upstream's").
+- `FormatResult` ignores the result type and looks only at the value's .NET type. For a text
+  value every format letter but T reads the text with `StringToFloat`, so "0x1F" formatted `D`
+  is "0". Format white space is .NET's `\s` over Windows-1252: tab to CR, space and 0xA0.
+- The implementer also compared 12,466 doubles, 60,022 parse inputs and 18,800 `FormatResult`
+  calls against dotnet 10, with no mismatch. Those runs are not committed.
+
+### The run-time view (task 5)
+
+- **Uses are read one level deep** (`ReadAllJobs`, `Net:4842`): a used file's own uses list is
+  never read, so there is no chain and no depth to cap. A file loaded once is not loaded again.
+  Tests "a file that uses itself: uses are read one level deep, as upstream" and "a used file's
+  own uses list is not followed: A uses B, B uses C, and C's jobs are not A's".
+- A used file is asked for as `name.prg`, lower-cased, never `.grp` (`Net:4844`). Only the
+  opened file falls back to `.grp`. A missing or unreadable used file is left out (`:4853` to
+  `:4863`). Tests "a used group file is missing: a used file is only ever a .prg", "a used file
+  that is missing", "a used file that cannot be read as an SGBD is left out, as one that is
+  missing".
+- `Unit.bip_version` is one number. The trace's "Version BIP=…, EDIABAS=…" line formats `{0}`
+  twice (`Net:5647`), so its EDIABAS value is the file's BIP version again. Test "the BIP version
+  is the version info's first three bytes, the fourth not read".
+- A used file's string register size is its own (`GetJobList` reads 0x18 from that file,
+  `Net:4900`). A job's code offset is not checked when the file opens, and the magic is not
+  checked at all. Names are trimmed of NULs at the end only (test "quirk: a name is trimmed of
+  NULs at its end only, as TrimEnd('\0')"). A negative job count means no jobs.
+
+### The machine, operands and the trace line (task 6)
+
+- An indexed read sees the register's whole buffer, not its length (`Net:254`, `:315`), so a
+  read past the length sees bytes left by an earlier, longer string (test "an indexed read past
+  the string's length sees the bytes left there"). An indexed write zero-fills from the length
+  (`Net:536`, test "an indexed write zero-fills from the string's length, over the bytes left
+  there").
+- String buffers only grow (`Net:1536`): a job keeps the largest buffer any job asked for (test
+  "a job's string registers have its file's string size").
+- A value written through an index repeats bytes 0 to 3 past the fourth, from C#'s masked shift
+  (`Net:526`, test "quirk: a value written through an index with more than four bytes repeats
+  them (C#'s masked shift)"). Index plus increment, and index plus length, wrap as a uint.
+- The operand check at `Net:340` tests the wrong field and cannot be observed (test "the operand
+  check that tests the wrong field (EdiabasNet.cs:340) is copied").
+- `GetOpArgText` writes no `$` before the index in two indexed forms, a string register naming
+  an integer register prints nothing, and `SetError` logs `EDIABAS_ERR_NONE` too (`Net:4142`).
+
+### The run loop and the core opcodes (task 8)
+
+- `atsp`'s `index < 0` check is dead (`EdOp:299`): a position below the length is .NET's index
+  out of range. `move` reads an indexed source twice into a non-string target (`EdOp:1319`,
+  `:1333`), so a read past `ArrayMaxSize` logs BIP-0001 twice. Tests "atsp reads the stack
+  top-first at pos - len without popping; pos below len is an index out of range, not
+  upstream's dead check (EdOperations.cs:299)" and "quirk: move reads an indexed source twice
+  into an indexed target, so a read past ArrayMaxSize sets BIP_0001 twice (EdOperations.cs:1319,
+  :1333)".
+- `jnt` with no bit tests only `>= 0x40000000`, so after an ordinary error it still jumps.
+  `jt #32` reads bit 0. `sett #0` stores 0x40000000 (`EdOp:1481`, `:1555`, `:2119`). Test "jt and
+  jnt: a bit number, #32 for bit 0, 0 for sett #0's 0x40000000; with no bit jt any trap, jnt
+  only 0x40000000 and up (EdOperations.cs:1555, :1481)".
+- `eerr` and `generr` raise, not set: the trap mask does not matter (`EdOp:526`, `:1265`).
+  `gettmr` into a byte stores the mask's low byte. `move` into a string register keeps the
+  longer length (`EdOp:1320`). `swap` works on the whole buffer and sets no flag.
+- The implementer changed `jnt` to `jt`'s test once, as a check of the follower: the fixture
+  test failed at `CORE_MISC` line 45. The change was not committed.
+
+### Arguments and shared memory (task 9)
+
+- `parl` clears Zero for any non-empty argument, number or not, and never sets S (`EdOp:1765`).
+  `parb` and `parw` are `parl`, keeping the low bytes. An index of 0 wraps and reads as no
+  argument. Tests "parl: the argument's value and Zero clear; a missing or empty argument gives
+  0 and Zero set (EdOperations.cs:1765)" and "parl of text that is not a number: …".
+- `pars` touches only Z. `pary` clears Z before its write can fail. Arguments split at every
+  `;` and are never trimmed. Binary arguments are Windows-1252 text to the text opcodes.
+- `shmset` accepts the empty key, and `shmget` sets only C. Upstream's shared memory is per
+  process, the follower's per run: no reference run reads another run's key (checked line by
+  line).
+- The standard arguments: `init`, `exit` and `ident` jobs read `ArgBinaryStd`, which the steps
+  file's job line already holds (test "init and exit jobs read the standard arguments the
+  follower gives them").
+
+### Strings (task 10)
+
+- `strcmp` sets Zero when the strings differ (`EdOp:2309`, test "strcmp sets Zero when the
+  strings differ (quirk)"). `strcat` counts the target's terminator in its room check
+  (`EdOp:2300`, test "strcat counts the terminator (quirk)"), and a first operand longer than
+  `ArrayMaxSize` makes `Substring` throw, ending the job `failed`.
+- `scat` keeps the first terminator in the middle. `scut`'s count includes the terminator.
+  `slen` counts the terminator, `strlen` does not. `spaste` at or past the length does nothing.
+  `srevrs` moves the terminator to the front, and its type message is `OpSpaste`'s. `stoken`'s
+  empty token is no bytes and no terminator. Tests named for each opcode in `ops_string.zig`.
+- `serase`'s end is start plus count as a uint, so a count that wraps removes nothing (test
+  "serase's end is start + count as uint: a count that wraps past 2^32 removes nothing
+  (quirk)").
+- The capacity edge: `ssize` is 1,024 but every opcode stops at 1,023 (`ArrayMaxSize`,
+  `Net:2935`). A string size of 0 makes `ArrayMaxSize` wrap and the buffer is the only bound
+  (tests "a result longer than the register is BIP_0001; the register's capacity edge is
+  upstream's (quirk)" and "a string size of 0: ArrayMaxSize wraps and the register's buffer is
+  the bound; nothing crashes").
+
+### Arithmetic, logic and shifts (task 11)
+
+- **C#'s 5-bit shift mask never shows**: every shift handler guards a count at or past the
+  width before shifting (`EdOp:191`, `:236`, `:1611`, `:1656`). The roadmap expected the mask.
+  Test "shift counts at or past the width are guarded before the shift, so C#'s 5-bit count
+  mask never shows (quirk)".
+- `divs` divides zero-extended B and I operands as Int32 (test "divs divides zero-extended
+  operands (quirk)"), and raises BIP-0007 for zero, for `Int32.MinValue / -1` and for a length
+  other than 1, 2 or 4, whatever the trap mask (test "divs by zero, and Int32.MinValue by -1,
+  raise BIP_0007 whatever the trap mask; nothing is written (EdOperations.cs:493)").
+- `subb`'s overflow negates the sign bit to itself (test "quirk: subb's overflow negates the sign
+  bit to itself, so sign - sign sets V and 1 - sign does not (EdOperations.cs:2380)"). `addc` and
+  `subc` add the carry to the second operand as a uint, so on L all ones plus a carry is 0 and
+  the carry out is lost (test "quirk: addc and subc add the carry …").
+- `mult`'s high part is `(UInt64)(uint)result >> width`: sign-extended for B and I, always 0
+  for L. `comp` and `test` take an immediate first operand. A string first operand's length is
+  the width.
+
+### Conversions and floats (task 12)
+
+- **`fadd`, `fsub`, `fmul` and `fdiv` call `SetError` twice for an unmasked BIP-0011**: the
+  opcode's catch calls it again (`EdOp:615`, `:931`, `:903`, `:659`). Found by the follower, as a
+  mismatch in `results11`'s `TEST_FSUB_FLAGS`. Test "fadd, fsub, fmul and fdiv: the IEEE result;
+  one not finite is SetError BIP_0011, stored when masked".
+- `flt2a` above precision 15 fails for any value but zero (test "quirk: flt2a above precision 15
+  fails for any value but zero, as Math.Round throws (EdiabasNet.cs:7186)"). It cuts its text
+  after the precision-th digit, counting the leading 0 and the exponent's digits. 1e15 at
+  precision 15 formats as "100000000000000": the cut alone does that, which corrects task 2's
+  reading (test "flt2a: precision set by setflt, the digit cut upstream makes").
+- `flt2fix` saturates as .NET 10's `(uint)` cast (test "flt2fix of NaN, infinity and a value
+  beyond 32 bits saturates as .NET 10's (uint) cast"). On older .NET the reference would differ.
+- `a2fix` clamps above `Int32.MaxValue` to `$FFFFFFFF` (test "a2fix clamps to 32 bits as OpA2Fix
+  does"). `hex2y` never sets carry, its catch is dead (test "hex2y: pairs of hex digits, the odd
+  one dropped; anything else is no bytes, and carry is always cleared").
+- `a2y` gives one zero byte for text cut to nothing ("xyz") and none for "" (test "a2y: hex bytes
+  split by space, ',' and ';'; an empty field is zeros; the text is cut, a field over a byte stops
+  it"). `a2flt` raises BIP-0011 for text that is not a number only when `CompatMode` is 0.
+  Upstream's default is 1 (`Net:3245`), held in `Machine.compat_mode`.
+- A NaN's payload crosses the single conversions as dotnet 10 on arm64 gives it (test "a NaN's
+  payload crosses the single conversions as .NET's does: quieted, the top bits kept").
+
+### Departures from the plan, each ruled on while building
+
+- The steps file has a fourth job kind (`ident`), writes the Ecu folder `<ECU>`, leaves a job
+  the trace stops inside without an end line, and clears arguments only when an own job ends.
+  Fixture strings hold no newline (a newline would split a step line).
+- There is no 16-level uses cap: upstream reads uses one level deep, so there is nothing to cap.
+- The exponent switch is at 1E+17, the rounding is two steps, and `formatResult` has no cap on
+  a format's width.
+- Three `_ERR` fixture jobs were split off. `flt2a` and `a2fix`'s clamp are covered by fixture
+  jobs, not `numeric-cases.json` entries.
+- BESTDIS's golden file holds upstream's five files only. Corpus b's folder is
+  `~/ediabas-ecu/Ecu`.
+- `zig build` has a `core-tests` step: the default install and `zig build fixtures` wait for
+  every test but the dev runner's CLI tests, so the default install does not compile
+  `ediabasd-run`. `zig build test` and `zig build runner` run all of them.
+- Tasks 10 to 12 ran in sequence, not side by side: on separate branches, tasks 11 and 12 could
+  not be followed past `strcmp` and `scmp`.
+- Task 13 added `Followed.per_run`, `TraceSink` and `followTo`/`followTextTo` to the follower for
+  `follow`'s per-run lines and `--trace`, and a build option giving the runner's CLI tests the
+  path of `trace-offline.txt.gz`. With `--trace`, a run's file holds every line the Zig run loop
+  wrote, its `SetError:` lines included, up to and including the line that differed or the `>`
+  line of the opcode the run stopped at.
+
+## 18. The bounds this engine adds
+
+Where EdiabasLib has no bound and its absence would be a crash or unbounded memory in Zig. Each
+is listed in [ediabasd/README.md](../../ediabasd/README.md#how-it-differs-from-the-net-engine).
+No reference run reaches one.
+
+- The stack holds at most 65,536 bytes: a push past it fails the job (upstream's `Stack<byte>`
+  grows without end). Tests "the stack holds 65536 bytes; popping an empty one is Failed" and
+  "push until the stack cap is failed, not memory growth".
+- The program counter and every operand stay inside the file: a jump outside it, or an operand
+  that runs past its end, fails the job. Upstream ends the same way, through an
+  `EndOfStreamException`. Tests "a jump outside the file is failed" and the decode tests.
+- A string register size above `Int32.MaxValue` fails the job at its start. Upstream's array
+  allocation throws there too, but outside the job's try, so it logs no `executeJob Exception:`
+  line.
+- A program holds at most 65,536 units (the opened file and the files it uses): a file that uses
+  more than 65,535 others is `NotSgbd`. Upstream has no such limit.
+
+- A string register size above 1 MiB fails the job at its start, after the `Int32.MaxValue`
+  check above. The largest of the owner's 1,603 SGBDs is 65,536 bytes (1,557 leave it at 0, the
+  1024 default). Upstream allocates and clears 16 buffers of up to 2 GiB each job. Test "a string
+  register size above the cap fails the job at its start; the cap itself runs".
+- The shared memory holds at most 1,024 keys and 16 MiB of keys and values: a `shmset` past
+  either fails the job and leaves the store as it was. Upstream's dictionary grows by one entry
+  per new key. Test "shared memory: past max_keys or max_bytes a set is Full and changes
+  nothing".
+- `formatResult` gives null for a format whose `L1` or `L2` is above 1,024. Upstream pads to any
+  width `Convert.ToInt32` reads. The widest format in the coverage jobs is 10, and in
+  `numeric-cases.json` 12. Test "a format width or digit count above max_format_length is null;
+  at it, padded".
+
+Decided by Ryan on 2026-12-05; these three were open until then.
+
+## 19. What this does not cover
+
+- **Results, tables and orchestration** (I6 to I8, plan 3). The 16 quiet opcodes run as nothing,
+  so no result is stored and nothing here compares a job's results. No table is read at run
+  time. Jobs are run in the steps file's order: nothing here resolves a group, runs
+  `INITIALISIERUNG` on its own, or answers a job request.
+- **The three runs that stop**: `results10`, `results11` and `results32` are compared up to
+  their first table opcode, which leaves 15,880 of corpus a's 58,920 steps uncompared (the stop
+  steps' own `>` lines are compared but not counted). `results11` after `TEST_CFG_FLAGS` has no
+  reference at all: the SGBD closed the trace there.
+- **`fix_files`** past its first `cfgsg`, and the `<ECU>` substitution the follower needs there.
+- **Corpus c** (`INITIALISIERUNG` of every `.prg` on a capture interface): plan 3.
+- **Failure messages.** `end failed` carries no message, so a job that fails for another reason
+  than upstream's would pass. Messages of .NET's own exceptions are written as .NET words them,
+  without their `(Parameter '…')` suffix.
+- **`run --jobs … --out`** for the Zig runner (coverage run's flags): plan 3, with results.
+- **`date`'s week of year**, with the `date` opcode: plan 3.
+
+Found in the final review and fixed, so no longer open: changing `fix_core.prg` was a build loop.
+The build option `-Dfixtures_untested=true`, which the .NET tests pass only under
+`BIMMER_WRITE_FIXTURES=1`, breaks it (steps in `dev/golden/README.md`).

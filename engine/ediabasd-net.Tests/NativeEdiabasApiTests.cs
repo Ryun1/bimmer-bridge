@@ -183,6 +183,42 @@ public sealed class NativeEdiabasApiTests : IDisposable
     }
 
     [Fact]
+    public void ACableReason_IsForgottenBeforeTheNextJob()
+    {
+        // One cable serves every job of a request: job 1's failure must not be job 2's.
+        var iface = new FakeInterface();
+        var cables = new CableFactory(() => new FakeCable(iface));
+        using var api = Api(cables);
+        Assert.True(api.Init());
+        iface.Transmitting = () => ((FakeCable)cables.Last!).Reason = KlineReason.Cancelled;
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Wait(api);
+        Assert.Equal(KlineReason.Cancelled, cables.Last!.Reason);
+
+        KlineReason? seen = null;
+        iface.Transmitting = () => seen ??= cables.Last!.Reason;
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Wait(api);
+        Assert.Equal(1, cables.Calls);
+        Assert.Equal(KlineReason.Ok, seen);
+        Assert.Equal(KlineReason.Ok, cables.Last!.Reason);
+    }
+
+    [Fact]
+    public void AFailureEdiabasHasNoTextFor_GivesTheExceptionsMessage()
+    {
+        var iface = new FakeInterface
+        {
+            Transmitting = () => throw new EdiabasNet.EdiabasNetException("the fake interface failed", EdiabasNet.ErrorCodes.EDIABAS_ERR_NONE),
+        };
+        using var api = Api(new CableFactory(() => new FakeCable(iface)));
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal("the fake interface failed", api.ErrorText());
+    }
+
+    [Fact]
     public void JobComments_ForAJobDescribedInLowerCase_AreFound()
     {
         using var ecu = new MixedCaseSgbd();

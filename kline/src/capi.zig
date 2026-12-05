@@ -40,11 +40,44 @@ export fn kline_latency(k: ?*const Session) [*:0]const u8 {
 }
 
 export fn kline_open_replay(recording_path: ?[*:0]const u8, out: ?*?*Session) c_int {
+    return kline_open_replay_ex(recording_path, 0, null, out);
+}
+
+/// KLINE_REPLAY_STRICT in kline.h.
+const replay_strict: c_uint = 1;
+
+/// A replay, strict when flags has KLINE_REPLAY_STRICT, recorded to record_dir when it is not
+/// null. Any other flag is KLINE_UNSUPPORTED before anything opens; a bad recording (a strict
+/// open of one with a receive that has no want included) is KLINE_IO.
+export fn kline_open_replay_ex(recording_path: ?[*:0]const u8, flags: c_uint, record_dir: ?[*:0]const u8, out: ?*?*Session) c_int {
     const o = out orelse return io;
     o.* = null;
+    if (flags & ~replay_strict != 0) return r(.unsupported);
     const p = recording_path orelse return io;
-    o.* = Session.openReplay(alloc, std.mem.span(p)) catch |e| return r(kline.session.reasonOf(e));
+    const dir: ?[]const u8 = if (record_dir) |d| std.mem.span(d) else null;
+    o.* = Session.openReplayOpts(alloc, std.mem.span(p), .{ .strict = flags & replay_strict != 0, .record_dir = dir }) catch |e| return r(kline.session.reasonOf(e));
     return 0;
+}
+
+/// The replay's first mismatch as text: returns its length (0 when there is none, on a device
+/// or a null handle) and writes at most len-1 bytes of it and a NUL to buf.
+export fn kline_replay_mismatch(k: ?*Session, buf: ?[*]u8, len: usize) usize {
+    const s = k orelse return 0;
+    const text = s.replayMismatch() orelse return 0;
+    if (len > 0) {
+        if (buf) |b| {
+            const n = @min(text.len, len - 1);
+            @memcpy(b[0..n], text[0..n]);
+            b[n] = 0;
+        }
+    }
+    return text.len;
+}
+
+/// The replay's events not yet used (Session.replayRemaining); 0 on a device or a null handle.
+export fn kline_replay_remaining(k: ?*Session) usize {
+    const s = k orelse return 0;
+    return s.replayRemaining();
 }
 
 export fn kline_close(k: ?*Session) void {
@@ -246,6 +279,65 @@ test "replay round trip through the C ABI" {
     try std.testing.expectEqualSlices(u8, &clear, out.frame[0..6]);
     try std.testing.expect(out.has_concept != 0 and out.concept == 0x010F);
     try std.testing.expectEqual(@as(c_int, 0), kline_refusal(null, &out));
+}
+
+test "kline_open_replay_ex strict: a mismatch is reported through the C ABI" {
+    var tmp = try kline.testing.TmpDir.create();
+    defer tmp.cleanup();
+    var buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&buf, "{s}/r.jsonl", .{tmp.path});
+    const content =
+        \\{"t_us":0,"op":"open","path":"/dev/x","v":2}
+        \\{"t_us":1,"op":"line","baud":115200,"bits":8,"parity":"none"}
+        \\{"t_us":2,"op":"purge"}
+        \\{"t_us":3,"op":"close"}
+        \\
+    ;
+    const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true }, @as(std.c.mode_t, 0o600));
+    _ = std.c.write(fd, content.ptr, content.len);
+    _ = std.c.close(fd);
+
+    var k: ?*Session = null;
+    try std.testing.expectEqual(@as(c_int, 0), kline_open_replay_ex(path.ptr, replay_strict, null, &k));
+    defer kline_close(k);
+    var text: [16]u8 = @splat(0xAA);
+    try std.testing.expectEqual(@as(usize, 0), kline_replay_mismatch(k, &text, text.len));
+    try std.testing.expectEqual(@as(usize, 2), kline_replay_remaining(k));
+    try std.testing.expectEqual(@as(c_int, 9), kline_set_line(k, 9600, 8, 0));
+    const want = "event 2 (line): recorded 115200 8 none, asked 9600 8 none";
+    try std.testing.expectEqual(want.len, kline_replay_mismatch(k, &text, text.len));
+    try std.testing.expectEqualStrings(want[0..15], text[0..15]);
+    try std.testing.expectEqual(@as(u8, 0), text[15]);
+    var whole: [128]u8 = undefined;
+    const n = kline_replay_mismatch(k, &whole, whole.len);
+    try std.testing.expectEqualStrings(want, whole[0..n]);
+    try std.testing.expectEqual(@as(u8, 0), whole[n]);
+    try std.testing.expectEqual(want.len, kline_replay_mismatch(k, null, 0));
+    try std.testing.expectEqual(@as(usize, 0), kline_replay_mismatch(null, &text, text.len));
+    try std.testing.expectEqual(@as(usize, 0), kline_replay_remaining(null));
+}
+
+test "kline_open_replay_ex: a strict open of a recording without want is io; unknown flags are unsupported" {
+    var tmp = try kline.testing.TmpDir.create();
+    defer tmp.cleanup();
+    var buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&buf, "{s}/r.jsonl", .{tmp.path});
+    const content =
+        \\{"t_us":0,"op":"send","hex":"8212F11A809F"}
+        \\{"t_us":1,"op":"recv","hex":"8212F11A809F82F1125A805F"}
+        \\
+    ;
+    const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true }, @as(std.c.mode_t, 0o600));
+    _ = std.c.write(fd, content.ptr, content.len);
+    _ = std.c.close(fd);
+    var k: ?*Session = @ptrFromInt(0x10);
+    try std.testing.expectEqual(@as(c_int, 6), kline_open_replay_ex(path.ptr, replay_strict, null, &k));
+    try std.testing.expect(k == null);
+    k = @ptrFromInt(0x10);
+    try std.testing.expectEqual(@as(c_int, 10), kline_open_replay_ex(path.ptr, 2, null, &k));
+    try std.testing.expect(k == null);
+    try std.testing.expectEqual(@as(c_int, 0), kline_open_replay_ex(path.ptr, 0, null, &k));
+    kline_close(k);
 }
 
 test "kline_refusal on a fresh replay handle is 0" {

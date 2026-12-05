@@ -156,7 +156,11 @@ export interface Config {
   voltageSources: VoltageSource[];
   /** Where the ediabas_* tools go: the native engine (default) or the VM agent (EDIABAS_BACKEND; the default with EDIABAS_AGENT_URL set). */
   backend: Backend;
-  /** Set when EDIABAS_BACKEND or config.local.json backend is neither vm nor native: every ediabas_* tool reports it. */
+  /**
+   * Set when EDIABAS_BACKEND or config.local.json backend is neither vm nor native, or on native
+   * when an engine path (ediabasdPath, ediabasdConfig, dotnetRoot, describeEnginePath) is not
+   * absolute: every ediabas_* tool reports it, and on native bridge_health too and no engine starts.
+   */
   backendError: string | undefined;
   /** The ediabasd executable (EDIABASD_PATH, else config.local.json, else this repo's Release build). */
   ediabasdPath: string;
@@ -194,6 +198,11 @@ type Env = Record<string, string | undefined>;
 function nonEmpty(v: string | undefined): string | undefined {
   const t = v?.trim();
   return t ? t : undefined;
+}
+
+/** True for a path that does not depend on the working directory or PATH: absolute, ~ or ~/…. */
+function isAbsoluteOrHome(p: string): boolean {
+  return p.startsWith("/") || p === "~" || p.startsWith("~/");
 }
 
 function expandHome(p: string, home: string): string {
@@ -578,7 +587,7 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       continue;
     }
     const text = typeof value === "string" ? value.trim() : "";
-    if (key === "capturesDir" && text && !text.startsWith("/") && text !== "~" && !text.startsWith("~/")) {
+    if (key === "capturesDir" && text && !isAbsoluteOrHome(text)) {
       warnings.push(`${path}: capturesDir must be an absolute path or start with ~/; it is ignored.`);
       continue;
     }
@@ -667,8 +676,33 @@ export function loadConfig(
         ? undefined
         : join(home, "Library", "Application Support", "ediabas-bridge", "last-reads.json");
 
+  // The engine's paths must not depend on the working directory or PATH: a bare name is looked up
+  // on the inherited PATH and a relative path resolved against this server's working directory,
+  // so another binary, config or runtime could run, and unlatch could clear another latch. On
+  // native such a path stops the engine (no default stands in for it); on the VM backend the keys
+  // are unused, and a relative one is ignored.
+  const engineProblems: string[] = [];
+  const enginePath = (key: keyof LocalConfig, envName: string | undefined): string | undefined => {
+    const fromEnv = envName === undefined ? undefined : nonEmpty(env[envName]);
+    const value = fromEnv ?? (local[key] as string | undefined);
+    if (value === undefined || isAbsoluteOrHome(value)) return value === undefined ? undefined : expandHome(value, home);
+    const where = fromEnv !== undefined ? envName! : `${localConfigPath}: ${key}`;
+    if (backend === "native") {
+      engineProblems.push(`${fromEnv !== undefined ? envName : `config.local.json ${key}`} is "${cleanText(value, 80)}"; it must be an absolute path or start with ~/, so the native engine is not started.`);
+      warnings.push(`${where} must be an absolute path or start with ~/; the native engine is not started, and every ediabas_* tool and bridge_health will report this until it is fixed.`);
+    } else {
+      warnings.push(`${where} must be an absolute path or start with ~/; it is ignored.`);
+    }
+    return undefined;
+  };
+  const ediabasdPath = enginePath("ediabasdPath", "EDIABASD_PATH") ?? DEFAULT_EDIABASD_PATH;
+  const ediabasdConfig = enginePath("ediabasdConfig", undefined);
+  const dotnetRoot = enginePath("dotnetRoot", undefined);
   // Only the native backend has engines to split; on the VM backend the key means nothing.
-  const describeEnginePath = backend === "native" ? (nonEmpty(env.EDIABASD_DESCRIBE_PATH) ?? local.describeEnginePath) : undefined;
+  const describeEnginePath = backend === "native" ? enginePath("describeEnginePath", "EDIABASD_DESCRIBE_PATH") : undefined;
+  if (engineProblems.length) {
+    backendError = `${engineProblems.join(" ")} Fix ${engineProblems.length > 1 ? "them" : "it"} and restart the MCP server (restart Claude).`;
+  }
 
   // The data directory follows the same rule as historyPath: a dev or replay agent writes nothing
   // there unless EDIABAS_DATA_DIR names a directory.
@@ -706,10 +740,10 @@ export function loadConfig(
       voltageSources: local.voltageSources ?? [],
       backend,
       backendError,
-      ediabasdPath: expandHome(nonEmpty(env.EDIABASD_PATH) ?? local.ediabasdPath ?? DEFAULT_EDIABASD_PATH, home),
-      ediabasdConfig: local.ediabasdConfig === undefined ? undefined : expandHome(local.ediabasdConfig, home),
-      dotnetRoot: local.dotnetRoot === undefined ? undefined : expandHome(local.dotnetRoot, home),
-      describeEnginePath: describeEnginePath === undefined ? undefined : expandHome(describeEnginePath, home),
+      ediabasdPath,
+      ediabasdConfig,
+      dotnetRoot,
+      describeEnginePath,
       preflight: local.preflight ?? "enforce",
       preflightExceptions: local.preflightExceptions ?? [],
       trendCodes: local.trendCodes ?? [],

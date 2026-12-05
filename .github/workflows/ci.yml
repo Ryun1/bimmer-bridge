@@ -1,0 +1,76 @@
+# Every test suite of docs/development.md ("Test suites"), on each push to main and each pull
+# request. No VM, no car and no BMW files: the suites run on fakes, replay recordings and
+# upstream's test SGBDs (the third_party/ediabaslib submodule).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mcp:
+    name: MCP server, dev tools, deploy server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: No BMW files tracked
+        run: dev/check-no-bmw-files.sh
+      - uses: actions/setup-node@v5
+        with:
+          # The dev tools run through Node's type stripping, which needs 24+.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mac-mcp/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - run: npm ci
+        working-directory: mac-mcp
+      - name: MCP server (typecheck, tests)
+        run: npm --prefix mac-mcp run typecheck && npm --prefix mac-mcp test
+      - name: Dev tools (typecheck, tests)
+        run: npm --prefix mac-mcp run typecheck:dev && npm --prefix mac-mcp run test:dev
+      - name: Deploy server
+        run: python3 -m unittest dev/test_serve.py
+
+  native:
+    name: Zig and .NET
+    # macOS, as on the dev Mac: libkline builds as a .dylib and the engine tests load it.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # upstream's test SGBDs, which -Drequire_test_ecu=true and the engine tests read
+          submodules: true
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Cable layer (kline)
+        working-directory: kline
+        run: zig build test --summary all
+      - name: Telegram gate (gate)
+        working-directory: gate
+        run: zig build test --summary all
+      - name: Zig engine (ediabasd)
+        working-directory: ediabasd
+        run: zig build test -Drequire_test_ecu=true --summary all
+      - name: Agent
+        run: dotnet test vm-agent/EdiabasAgent.Tests
+      - name: Native engine
+        run: dotnet test engine/EdiabasLib.Native.Tests && dotnet test engine/ediabasd-net.Tests
+      - name: Parity harness
+        run: dotnet test dev/coverage.Tests && dotnet test dev/census.Tests

@@ -1,0 +1,441 @@
+using System.Text;
+using Coverage;
+
+namespace Coverage.Tests;
+
+/// dev/golden/trace-offline.txt.gz and trace-fixtures.txt.gz: the .NET engine's level-3 trace of
+/// corpus a and of the fixture SGBDs as steps files (TraceSteps), the reference the Zig
+/// interpreter's follower is held to step by step.
+public sealed class TraceGoldenTests : IDisposable
+{
+    readonly string _dir = Directory.CreateTempSubdirectory("coverage-trace-golden-").FullName;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+    }
+
+    /// The steps text of every run of the job list, in list order, from `coverage run --trace`
+    /// on the offline interface with this Ecu folder.
+    string Steps(string name, string ecu, string jobs)
+    {
+        var trace = Path.Combine(_dir, name);
+        Golden.Cli(_dir, name + ".jsonl", "run", "--interface", "offline", "--ecu", ecu, "--jobs", jobs, "--trace", trace);
+        var fullEcu = Path.GetFullPath(ecu).TrimEnd('/', '\\');
+        var sb = new StringBuilder();
+        foreach (var run in JobList.Load(jobs, checkSgbds: false))
+        {
+            var file = Path.Combine(trace, run.Run + ".trc");
+            Assert.True(File.Exists(file), file + " was not written");
+            sb.Append(TraceSteps.FromTrace(run.Run, File.ReadAllText(file), fullEcu));
+        }
+
+        return sb.ToString();
+    }
+
+    static string Lines(params string[] lines) => string.Join("\n", lines) + "\n";
+
+    [Fact]
+    public void Steps_of_a_trace_are_its_jobs_in_run_order()
+    {
+        var trace = "\uFEFF" + Lines(
+            "Date: 2026-12-05 02:05:41",
+            "64 bit process: True",
+            "ArgString: '3'",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'TEST_RAISE_ERROR' '3'",
+            "Version BIP=00070100, EDIABAS=00070100",
+            "executeJob('cmd_test1.prg'): 'INITIALISIERUNG' ''",
+            "Version BIP=00070100, EDIABAS=00070100",
+            ">000000A0: ergi #\"DONE\", #$1.I",
+            "<000000AB: ergi #\"DONE\", #$1.I",
+            ">000000AB: eoj",
+            "<000000AD: eoj",
+            "executeJob successfull",
+            "executeInitJob ok",
+            ">00001C08: clrt",
+            "<00001C0A: clrt",
+            "SetError: EDIABAS_BIP_0010",
+            ">00001C1E: eerr",
+            "executeJob Exception: Error occurred: EDIABAS_BIP_0000",
+            "   at EdiabasLib.EdiabasNet.RaiseError(ErrorCodes error) in /x/EdiabasNet.cs:line 4185",
+            "   at EdiabasLib.EdiabasNet.OpEerr(EdiabasNet ediabas, OpCode oc, Operand arg0, Operand arg1) in /x/EdOperations.cs:line 537",
+            "   at EdiabasLib.EdiabasNet.ExecuteJobPrivate(Stream fs, JobInfo jobInfo, Boolean recursive) in /x/EdiabasNet.cs:line 5845",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): '_JOBS' ''",
+            "Version BIP=00070100, EDIABAS=00070100",
+            "executeJob successfull",
+            "executeJob('cmd_test1.prg'): 'ENDE' ''",
+            "Version BIP=00070100, EDIABAS=00070100",
+            ">000000AF: shmset #\"ID\", #\"CMD_TEST1_EXIT\"",
+            "<000000C7: shmset #\"ID\", #\"CMD_TEST1_EXIT\"",
+            ">000000C7: eoj",
+            "<000000C9: eoj",
+            "executeJob successfull");
+
+        Assert.Equal(Lines(
+            "run raise_error_3",
+            "job cmd_test1.prg INITIALISIERUNG init -",
+            ">000000A0: ergi #\"DONE\", #$1.I",
+            "<000000AB: ergi #\"DONE\", #$1.I",
+            ">000000AB: eoj",
+            "<000000AD: eoj",
+            "end ok",
+            "job cmd_test1.prg TEST_RAISE_ERROR own 33",
+            ">00001C08: clrt",
+            "<00001C0A: clrt",
+            "SetError: EDIABAS_BIP_0010",
+            ">00001C1E: eerr",
+            "end error EDIABAS_BIP_0000",
+            "job cmd_test1.prg ENDE exit -",
+            ">000000AF: shmset #\"ID\", #\"CMD_TEST1_EXIT\"",
+            "<000000C7: shmset #\"ID\", #\"CMD_TEST1_EXIT\"",
+            ">000000C7: eoj",
+            "<000000C9: eoj",
+            "end ok"), TraceSteps.FromTrace("raise_error_3", trace));
+    }
+
+    [Fact]
+    public void Arguments_are_the_active_bytes()
+    {
+        var trace = Lines(
+            "ArgString: ' -5'",
+            "ArgStringStd: 'STDARGS'",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'TEST_PARL' ' -5'",
+            "executeJob('cmd_test1.prg'): 'INITIALISIERUNG' 'STDARGS'",
+            ">000000A0: eoj",
+            "<000000A2: eoj",
+            "executeJob successfull",
+            "executeInitJob ok",
+            ">00000100: eoj",
+            "<00000102: eoj",
+            "executeJob successfull",
+            " (ArgBinary): 12 13 A1 ",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'TEST_PARY' [12 13 A1 ]",
+            ">00000200: eoj",
+            "<00000202: eoj",
+            "executeJob successfull",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'TEST_PARY' ''",
+            ">00000200: eoj",
+            "<00000202: eoj",
+            "executeJob successfull",
+            "executeJob('cmd_test1.prg'): 'ENDE' ''",
+            ">00000300: eoj",
+            "<00000302: eoj",
+            "executeJob successfull");
+
+        Assert.Equal(Lines(
+            "run args",
+            "job cmd_test1.prg INITIALISIERUNG init 53544441524753",
+            ">000000A0: eoj",
+            "<000000A2: eoj",
+            "end ok",
+            "job cmd_test1.prg TEST_PARL own 202D35",
+            ">00000100: eoj",
+            "<00000102: eoj",
+            "end ok",
+            "job cmd_test1.prg TEST_PARY own 1213A1",
+            ">00000200: eoj",
+            "<00000202: eoj",
+            "end ok",
+            "job cmd_test1.prg TEST_PARY own -",
+            ">00000200: eoj",
+            "<00000202: eoj",
+            "end ok",
+            "job cmd_test1.prg ENDE exit -",
+            ">00000300: eoj",
+            "<00000302: eoj",
+            "end ok"), TraceSteps.FromTrace("args", trace));
+    }
+
+    /// ArgStringStd and (ArgBinaryStd) set the standard arguments; text is Windows-1252.
+    [Fact]
+    public void Standard_arguments_and_text_are_windows_1252()
+    {
+        var trace = Lines(
+            "ArgString: 'ä'",
+            " (ArgBinaryStd): 00 FF ",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'J' 'ä'",
+            "executeJob('cmd_test1.prg'): 'INITIALISIERUNG' [00 FF ]",
+            ">000000A0: eoj",
+            "executeJob successfull",
+            ">00000100: eoj",
+            "executeJob successfull");
+
+        Assert.Equal(Lines(
+            "run std",
+            "job cmd_test1.prg INITIALISIERUNG init 00FF",
+            ">000000A0: eoj",
+            "end ok",
+            "job cmd_test1.prg J own E4",
+            ">00000100: eoj",
+            "end ok"), TraceSteps.FromTrace("std", trace));
+    }
+
+    /// IDENTIFIKATION, run by ExecuteIdentJob while ResolveSgbdFile resolves a group file, is
+    /// "ident" and reads the standard arguments; the standard arguments are not cleared when it
+    /// ends (only ExecuteJob clears them), so the job's own INITIALISIERUNG reads them too.
+    [Fact]
+    public void Identification_is_ident_with_the_standard_arguments()
+    {
+        var trace = Lines(
+            "ArgString: 'ARGS'",
+            "ArgStringStd: 'S'",
+            "ResolveSgbdFile: 'cmd_ident'",
+            "executeJob('cmd_ident.grp'): 'IDENTIFIKATION' 'S'",
+            "Version BIP=00050500, EDIABAS=00050500",
+            "executeJob('cmd_ident.grp'): 'INITIALISIERUNG' 'S'",
+            ">000000A0: eoj",
+            "executeJob successfull",
+            "executeInitJob ok",
+            ">000000DA: eoj",
+            "executeJob successfull",
+            "executeIdentJob ok: cmd_test1",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'TEST_SHMID' 'ARGS'",
+            "executeJob('cmd_test1.prg'): 'INITIALISIERUNG' 'S'",
+            ">000000A0: eoj",
+            "executeJob successfull",
+            "executeInitJob ok",
+            ">000000DB: eoj",
+            "executeJob successfull");
+
+        Assert.Equal(Lines(
+            "run ident",
+            "job cmd_ident.grp INITIALISIERUNG init 53",
+            ">000000A0: eoj",
+            "end ok",
+            "job cmd_ident.grp IDENTIFIKATION ident 53",
+            ">000000DA: eoj",
+            "end ok",
+            "job cmd_test1.prg INITIALISIERUNG init 53",
+            ">000000A0: eoj",
+            "end ok",
+            "job cmd_test1.prg TEST_SHMID own 41524753",
+            ">000000DB: eoj",
+            "end ok"), TraceSteps.FromTrace("ident", trace));
+    }
+
+    /// A change of SGBD makes the next job's ExecuteJobPrivate close the old one first: its ENDE
+    /// opens on the line right after that job's executeJob line, nested inside it, and the trace
+    /// names it with the new file (SgbdFileName has already changed).
+    [Fact]
+    public void An_exit_on_a_change_of_sgbd_runs_inside_the_next_job()
+    {
+        var trace = Lines(
+            "ArgStringStd: 'X'",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'TEST_SHMID' ''",
+            "executeJob('cmd_test1.prg'): 'ENDE' ''",
+            "Version BIP=00070100, EDIABAS=00070100",
+            ">000000AF: eoj",
+            "executeJob successfull",
+            "Version BIP=00070100, EDIABAS=00070100",
+            "executeJob('cmd_test1.prg'): 'INITIALISIERUNG' ''",
+            ">000000A0: eoj",
+            "executeJob successfull",
+            "executeInitJob ok",
+            ">000000DB: eoj",
+            "executeJob successfull");
+
+        Assert.Equal(Lines(
+            "run change",
+            "job cmd_test1.prg ENDE exit 58",
+            ">000000AF: eoj",
+            "end ok",
+            "job cmd_test1.prg INITIALISIERUNG init 58",
+            ">000000A0: eoj",
+            "end ok",
+            "job cmd_test1.prg TEST_SHMID own -",
+            ">000000DB: eoj",
+            "end ok"), TraceSteps.FromTrace("change", trace));
+    }
+
+    /// A job that fails before its first step (a missing job, an INITIALISIERUNG that throws, a
+    /// version too new) leaves no close line: the setters and ResolveSgbdFile that follow, which
+    /// cannot run while a job is running, end it, and as ExecuteJob does, its end clears the
+    /// arguments. A job that ran no instruction has no job line; a SetError before a job's first
+    /// step is not written.
+    [Fact]
+    public void A_job_that_failed_before_its_first_step_leaves_no_line()
+    {
+        var trace = Lines(
+            "ArgString: 'A'",
+            "ArgStringStd: 'B'",
+            "ResolveSgbdFile: 'cmd_test2'",
+            "ResolveSgbdFile resolved: 'cmd_test2.prg'",
+            "executeJob('cmd_test2.prg'): 'TEST_SHMID' 'A'",
+            "Version BIP=00070100, EDIABAS=00070100",
+            "executeJob('cmd_test2.prg'): 'INITIALISIERUNG' 'B'",
+            "Version BIP=00070100, EDIABAS=00070100",
+            ">000000A0: eerr",
+            "executeJob Exception: Error occurred: EDIABAS_BIP_0002",
+            "   at X",
+            "executeInitJob Exception: Error occurred: EDIABAS_BIP_0002",
+            "executeJob base job exception: Error occurred: EDIABAS_BIP_0002",
+            "ExecuteJobPrivate file not found: /x/base1.prg",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'MISSING' ''",
+            "Version BIP=00070100, EDIABAS=00070100",
+            "SetError: EDIABAS_SYS_0008",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'TEST_SHMID' ''",
+            "Version BIP=00070100, EDIABAS=00070100",
+            "executeJob('cmd_test1.prg'): 'INITIALISIERUNG' ''",
+            ">000000A0: eoj",
+            "executeJob successfull",
+            "executeInitJob ok",
+            ">000000DB: eoj",
+            "executeJob successfull");
+
+        Assert.Equal(Lines(
+            "run dangling",
+            "job cmd_test2.prg INITIALISIERUNG init 42",
+            ">000000A0: eerr",
+            "end error EDIABAS_BIP_0002",
+            "job cmd_test1.prg INITIALISIERUNG init -",
+            ">000000A0: eoj",
+            "end ok",
+            "job cmd_test1.prg TEST_SHMID own -",
+            ">000000DB: eoj",
+            "end ok"), TraceSteps.FromTrace("dangling", trace));
+    }
+
+    /// An exception that is not an EDIABAS error (an unimplemented opcode, a stream at its end)
+    /// ends the job "failed"; Windows line ends are read as line ends.
+    [Fact]
+    public void Another_exception_ends_failed()
+    {
+        var trace = string.Join("\r\n",
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'J' ''",
+            ">00000100: jtsr #$0.L",
+            "executeJob Exception: executeJob: Function not implemented (Parameter 'jtsr')",
+            "   at X") + "\r\n";
+
+        Assert.Equal(Lines(
+            "run failed",
+            "job cmd_test1.prg J own -",
+            ">00000100: jtsr #$0.L",
+            "end failed"), TraceSteps.FromTrace("failed", trace));
+    }
+
+    /// The Ecu folder in a step, as text or as the bytes of a string register, is written
+    /// "&lt;ECU&gt;": a golden file holds no path.
+    [Fact]
+    public void The_ecu_folder_is_written_ECU()
+    {
+        const string ecu = "/e/Ecu";
+        var bytes = "$2F.B,$65.B,$2F.B,$45.B,$63.B,$75.B";
+        var trace = Lines(
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'J' ''",
+            ">00000100: cfgsg S0: { }, #\"EcuPath\"",
+            "<00000110: cfgsg S0: {" + bytes + "}, #\"EcuPath\"",
+            "<00000120: strcat S0: \"/e/Ecu\\f.txt\", #\"\\f.txt\"",
+            "<00000130: move S0: {" + bytes + ",$5C.B,$0.B}, S1: {$5C.B}",
+            "executeJob successfull");
+
+        Assert.Equal(Lines(
+            "run ecu",
+            "job cmd_test1.prg J own -",
+            ">00000100: cfgsg S0: { }, #\"EcuPath\"",
+            "<00000110: cfgsg S0: {<ECU>}, #\"EcuPath\"",
+            "<00000120: strcat S0: \"<ECU>\\f.txt\", #\"\\f.txt\"",
+            "<00000130: move S0: {<ECU>,$5C.B,$0.B}, S1: {$5C.B}",
+            "end ok"), TraceSteps.FromTrace("ecu", trace, ecu));
+    }
+
+    /// A job that ran instructions always logs its end: one that did not before the next job
+    /// starts means the trace is not what this reader knows.
+    [Fact]
+    public void A_job_that_ran_steps_and_never_ended_is_refused()
+    {
+        var trace = Lines(
+            "ResolveSgbdFile: 'cmd_test1'",
+            "ResolveSgbdFile resolved: 'cmd_test1.prg'",
+            "executeJob('cmd_test1.prg'): 'J' ''",
+            ">00000100: eoj",
+            "ResolveSgbdFile: 'cmd_test1'");
+
+        Assert.Throws<FormatException>(() => TraceSteps.FromTrace("open", trace));
+    }
+
+    /// An SGBD that sets IfhTrace closes the trace (EdiabasNet.SetConfigProperty): cmd_test2's
+    /// TEST_CFG_FLAGS does with `cfgis "IfhTrace", 5`, and results11's trace stops there, inside
+    /// the job. Its steps are written up to that point, without an end line.
+    [Fact]
+    public void A_trace_that_stops_inside_a_job_leaves_it_without_an_end()
+    {
+        var trace = Lines(
+            "ResolveSgbdFile: 'cmd_test2'",
+            "ResolveSgbdFile resolved: 'cmd_test2.prg'",
+            "executeJob('cmd_test2.prg'): 'TEST_CFG_FLAGS' ''",
+            ">000323C8: setc",
+            "<000323CA: setc",
+            ">000323CA: cfgis #\"IfhTrace\", #$5.I");
+
+        Assert.Equal(Lines(
+            "run results11",
+            "job cmd_test2.prg TEST_CFG_FLAGS own -",
+            ">000323C8: setc",
+            "<000323CA: setc",
+            ">000323CA: cfgis #\"IfhTrace\", #$5.I"), TraceSteps.FromTrace("results11", trace));
+    }
+
+    [Fact]
+    public void Trace_offline_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Steps("offline", Golden.UpstreamTestEcu(), JobList.DefaultPath());
+
+        // The same text from another folder: nothing in it depends on where the Ecu folder is.
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        Assert.Equal(fromSubmodule, Steps("offline-copy", copy, JobList.DefaultPath()));
+
+        Golden.CheckGz("trace-offline.txt.gz", fromSubmodule);
+    }
+
+    [Fact]
+    public void Trace_fixtures_is_what_the_engine_gives()
+    {
+        var fromBuild = Steps("fixtures", Golden.FixtureEcu(), Golden.FixtureJobs());
+
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), Golden.FixtureFiles);
+        Assert.Equal(fromBuild, Steps("fixtures-copy", copy, Golden.FixtureJobs()));
+
+        Golden.CheckGz("trace-fixtures.txt.gz", fromBuild);
+    }
+
+    /// fix_core (12 jobs and its INITIALISIERUNG) and fix_files (4 jobs and its INITIALISIERUNG).
+    [Fact]
+    public void The_fixtures_trace_holds_1335_steps_in_2_runs()
+    {
+        var lines = Golden.ReadGz("trace-fixtures.txt.gz").Split('\n');
+        Assert.Equal(["run fix_core", "run fix_files"], lines.Where(l => l.StartsWith("run ", StringComparison.Ordinal)));
+        Assert.Equal(18, lines.Count(l => l.StartsWith("job ", StringComparison.Ordinal)));
+        Assert.Equal(1335, lines.Count(l => l.StartsWith('>')));
+    }
+
+    [Fact]
+    public void The_offline_trace_holds_58920_steps_in_125_runs()
+    {
+        var lines = Golden.ReadGz("trace-offline.txt.gz").Split('\n');
+        Assert.Equal(125, lines.Count(l => l.StartsWith("run ", StringComparison.Ordinal)));
+        Assert.Equal(58920, lines.Count(l => l.StartsWith('>')));
+    }
+}

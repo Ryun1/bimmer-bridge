@@ -137,6 +137,23 @@ describe("parseRecording", () => {
     expect(r.exchanges[0]).toMatchObject({ response: [0x9f, 0xf1], echoUs: 274000 });
   });
 
+  it("ignores dsr events and the open event's v", () => {
+    const events = [
+      { t_us: 0, op: "open", path: "/dev/cu.usbserial-X", latency: "1ms", v: 2 },
+      { t_us: 500, op: "dsr", on: true },
+      { t_us: 1000, op: "send", hex: "8212F11A801F" },
+      { t_us: 1500, op: "dsr", on: false },
+      { t_us: 2100, op: "recv", hex: "8212F11A801F82F1125A805F", want: 12, timeout_ms: 120, tel_end_ms: 30, start_us: 1000 },
+      { t_us: 9900, op: "close" },
+    ];
+    const withDsr = parseRecording(rec(events));
+    const without = parseRecording(rec(events.filter((e) => e.op !== "dsr")));
+    expect(withDsr.latency).toBe("1ms");
+    expect(withDsr.exchanges).toHaveLength(1);
+    expect(withDsr.exchanges[0]!.response).toEqual([0x82, 0xf1, 0x12, 0x5a, 0x80, 0x5f]);
+    expect(withDsr).toEqual(without);
+  });
+
   it("a line that is not an event is an error naming the line", () => {
     expect(() => parseRecording('{"t_us":0,"op":"open"}\nnot json\n')).toThrow(/line 2/);
   });

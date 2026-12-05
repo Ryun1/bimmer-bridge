@@ -19,32 +19,92 @@ namespace EdiabasLib.Native
         readonly string _path;
         readonly string _recordDir;
         readonly string _replayPath;
+        readonly bool _strict;
         readonly int _latencyMs;
         static volatile string _lastOpenLatency;
         readonly object _handleLock = new object();
         IntPtr _handle;
         uint[] _concept;
-        KlineReason _first = KlineReason.Ok;
+        volatile KlineReason _first = KlineReason.Ok;
         volatile bool _latched;
         volatile KlineRefusal _refusal;
         int _notified;
         static volatile string _lastOpenPath;
+        volatile bool _wasOpened;
+        volatile string _replayMismatch;
+        volatile int _replayRemaining;
+        volatile int _replayOpens;
 
-        KlineTransport(string path, string recordDir, string replayPath, int latencyMs)
+        KlineTransport(string path, string recordDir, string replayPath, bool strict, int latencyMs)
         {
             _path = path;
             _recordDir = recordDir;
             _replayPath = replayPath;
+            _strict = strict;
             _latencyMs = latencyMs;
         }
 
         /// The cable at path, recorded to recordDir if set, with the FTDI latency timer at
         /// latencyMs (1 or 16; libkline refuses anything else). EdInterfaceObd's ComPort is
         /// ignored: the transport opens only the path it was made with.
-        public static KlineTransport Device(string path, string recordDir, int latencyMs = 1) => new KlineTransport(path, recordDir, null, latencyMs);
+        public static KlineTransport Device(string path, string recordDir, int latencyMs = 1) => new KlineTransport(path, recordDir, null, false, latencyMs);
 
-        /// A recording in place of the cable; the port name is ignored.
-        public static KlineTransport Replay(string recordingPath) => new KlineTransport(null, null, recordingPath, 1);
+        /// A recording in place of the cable; the port name is ignored. Strict, every call must
+        /// be the recording's next event with the same values; lenient, only the sends are
+        /// matched (kline.h, kline_open_replay_ex). With recordDir set the replayed session is
+        /// itself recorded there, as a device session is.
+        public static KlineTransport Replay(string recordingPath, bool strict = false, string recordDir = null) =>
+            new KlineTransport(null, recordDir, recordingPath, strict, 1);
+
+        /// True once Connect has opened the device or the recording.
+        public bool WasOpened => _wasOpened;
+
+        /// How many times Connect has opened the recording: 0 until the first open, kept after
+        /// Disconnect. A strict replay is one session; each open starts the recording again at
+        /// its first event, so more than one open compares a later session with the first one's events.
+        public int ReplayOpens => _replayOpens;
+
+        /// The replay's first mismatch as libkline words it (e.g. "event 1 (line): recorded
+        /// 115200 8 none, asked 9600 8 even"); null when there is none. Kept after Disconnect,
+        /// and across sessions: a later session never clears or replaces a mismatch an earlier
+        /// one had.
+        public string ReplayMismatch
+        {
+            get
+            {
+                lock (_handleLock)
+                {
+                    return _replayMismatch ?? (_handle != IntPtr.Zero ? ReadMismatch(_handle) : null);
+                }
+            }
+        }
+
+        /// The replay's events not yet used (kline.h, kline_replay_remaining); 0 on a device.
+        /// Kept after Disconnect.
+        public int ReplayRemaining
+        {
+            get
+            {
+                lock (_handleLock)
+                {
+                    return _handle != IntPtr.Zero ? ReadRemaining(_handle) : _replayRemaining;
+                }
+            }
+        }
+
+        static string ReadMismatch(IntPtr h)
+        {
+            var len = (int)KlineNative.kline_replay_mismatch(h, null, UIntPtr.Zero);
+            if (len == 0) return null;
+            var buf = new byte[len + 1];
+            fixed (byte* p = buf)
+            {
+                KlineNative.kline_replay_mismatch(h, p, (UIntPtr)buf.Length);
+            }
+            return System.Text.Encoding.UTF8.GetString(buf, 0, len);
+        }
+
+        static int ReadRemaining(IntPtr h) => (int)Math.Min((ulong)KlineNative.kline_replay_remaining(h), int.MaxValue);
 
         /// The latency label ("1ms", "16ms", "unsupported") of the most recent device open in
         /// this process; null before any.
@@ -58,9 +118,15 @@ namespace EdiabasLib.Native
 
         public bool IsOpen => _handle != IntPtr.Zero;
 
-        /// The first failure since this transport was made (receive timeouts aside, which are
-        /// routine), and GateRefused from the first refusal on, whatever followed.
+        /// The first failure since this transport was made or ClearReason last ran (receive
+        /// timeouts aside, which are routine), and GateRefused from the first refusal on,
+        /// whatever followed.
         public KlineReason LastReason => _latched ? KlineReason.GateRefused : _first;
+
+        /// Forgets the first failure, so the next job's LastReason is its own. A refusal stays
+        /// latched: LastReason is GateRefused and Refusal is kept. Not called from
+        /// TransmitCancel(false), which EdiabasNet runs inside a job's INIT.
+        public void ClearReason() => _first = KlineReason.Ok;
 
         /// What the gate refused first; null until this transport has latched. Kept after the
         /// port closes.
@@ -182,11 +248,13 @@ namespace EdiabasLib.Native
             IntPtr h;
             if (_replayPath == null) _lastOpenPath = _path;
             var rc = _replayPath != null
-                ? KlineNative.kline_open_replay(_replayPath, out h)
+                ? KlineNative.kline_open_replay_ex(_replayPath, _strict ? KlineNative.ReplayStrict : 0u, _recordDir, out h)
                 : KlineNative.kline_open_ex(_path ?? "", _recordDir, _latencyMs < 0 ? 0u : (uint)_latencyMs, out h);
             if (!Check(rc)) return false;
             if (_replayPath == null) _lastOpenLatency = Marshal.PtrToStringUTF8(KlineNative.kline_latency(h));
             lock (_handleLock) _handle = h;
+            _wasOpened = true;
+            if (_replayPath != null) _replayOpens++;
             if (_concept != null && !Declare())
             {
                 Disconnect();
@@ -199,7 +267,12 @@ namespace EdiabasLib.Native
         {
             lock (_handleLock)
             {
-                if (_handle != IntPtr.Zero) KlineNative.kline_close(_handle);
+                if (_handle != IntPtr.Zero)
+                {
+                    _replayMismatch ??= ReadMismatch(_handle);
+                    _replayRemaining = ReadRemaining(_handle);
+                    KlineNative.kline_close(_handle);
+                }
                 _handle = IntPtr.Zero;
             }
             return true;

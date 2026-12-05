@@ -5,7 +5,8 @@ describes SGBD files (their jobs, arguments, results, tables and verdicts under 
 and reports its health, on the same JSON lines and command line as the .NET engine in
 `engine/ediabasd-net` ([docs/api.md](../docs/api.md#ediabasd-stdio-native-engine)).
 
-It reads the SGBD files themselves and has no interpreter, so it runs no job. It never opens the
+It reads the SGBD files themselves and runs no job: its interpreter core exists but no command
+reaches it ([below](#the-interpreter-core-not-reachable-from-ediabasd)). It never opens the
 cable, sets a line, sends anything or writes a latch. `health` asks the cable layer (`kline`)
 only for the cable's state, its holders and the frame gate's identity, none of which opens the
 device. `unlatch` removes a latch the .NET engine wrote.
@@ -16,9 +17,21 @@ Zig 0.16.0.
 
 ```sh
 cd ediabasd
-zig build test   # every test; the CLI tests run the built executable
+zig build test -Drequire_test_ecu=true   # every test; the CLI tests run the built executable
 zig build        # runs the tests first, installs only if they pass: zig-out/bin/ediabasd
 ```
+
+Some tests read upstream's test SGBDs in place from the submodule
+(`third_party/ediabaslib/EdiabasLib/Test/Ecu`, or the folder `-Dtest_ecu_dir=` names). Without
+the folder they print one line naming the submodule and are skipped, so a build only to install
+needs no submodule. This checkout's suite command passes `-Drequire_test_ecu=true` (a CI, when
+the repo has one, should too): then a missing folder fails those tests instead of skipping them
+(`git submodule update --init third_party/ediabaslib` fetches it).
+
+The test step embeds files of `dev/golden/` and `dev/coverage/jobs.json`, and the install
+depends on the test step, so a plain `zig build` fails while a golden file and the counts the
+Zig tests pin disagree (see [dev/golden/README.md](../dev/golden/README.md), "Changing the job
+list").
 
 Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe`). ReleaseFast
 removes the bounds checks of a parser that reads files from the Ecu folder: it is not for
@@ -41,6 +54,26 @@ error. The config, the audit log and the state folder are the .NET engine's. Bot
 to the same audit log; this one writes `zig-stdio` (serve) or `zig-cli` (a command) as a line's
 origin where the .NET engine writes `stdio` or `cli`, so the two can be told apart.
 
+## The interpreter core (not reachable from `ediabasd`)
+
+`src/interp/` holds the BEST/2 interpreter's core, ported 1:1 from EdiabasLib at the submodule's
+commit, quirks included: the run-time view of an SGBD (`container.zig`), error codes and .NET's
+number parsing and formatting (`errors.zig`, `numbers.zig`), the machine, its 16 addressing modes
+and the trace line (`machine.zig`, `operand.zig`, `trace.zig`), and the run loop with 97 of
+upstream's 184 opcodes (`run.zig`, `ops_*.zig`). Results, tables, config, files, the interface and
+the clock go through a `Host` seam that plan 3 fills. Nothing in the installed `ediabasd` calls
+it: `job` and `jobs` still answer `no_interpreter` (D1), and nothing under `src/interp/` or
+`src/dev/` imports the cable layer.
+
+It is reached only from tests and from the dev runner `ediabasd-run` (`src/dev/run_main.zig`),
+which `zig build` does not build: `zig build runner` runs every test and installs
+`zig-out/dev/ediabasd-run`. The default install waits for the `core-tests` step, every test but
+the runner's CLI tests, so it never compiles the runner. The proof is the .NET engine's level-3
+trace, committed as `dev/golden/trace-offline.txt.gz` and `trace-fixtures.txt.gz`:
+`src/testing/trace_follow.zig` runs the same jobs and compares every line the run loop writes.
+Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-the-interpreter-core). The
+runner: [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
+
 ## How it differs from the .NET engine
 
 - D1: it runs no job. `job` and `jobs` answer `ediabas_unavailable` with `details.reason`
@@ -52,3 +85,28 @@ origin where the .NET engine writes `stdio` or `cli`, so the two can be told apa
 - D6: `config.json` is read as strict JSON; comments and trailing commas are refused with a
   message that says so.
 - D7: in audit lines every byte outside printable ASCII (0x20 to 0x7E) becomes `_`.
+- D8: a table index entry with rows but no columns makes the file `sgbd_unreadable` ("table
+  index entry N is not a table"); the .NET engine reads it as that many empty rows. None of the
+  owner's 46,681 tables has no columns.
+
+The interpreter core adds bounds EdiabasLib does not have, where their absence would be a crash or
+unbounded memory in Zig. No reference run reaches one. They hold once plan 3 makes the
+interpreter reachable:
+
+- D9: the stack holds at most 65,536 bytes. A push past it fails the job, where EdiabasLib's
+  stack grows without end.
+- D10: the program counter and every operand stay inside the file. A jump outside it, or an
+  operand that runs past its end, fails the job, as EdiabasLib's `EndOfStreamException` does,
+  with this engine's message.
+- D11: a string register size above `Int32.MaxValue` fails the job at its start. EdiabasLib's
+  allocation throws there too, but outside the job's `try`, so it logs no `executeJob Exception:`
+  line.
+- D12: an SGBD that uses more than 65,535 other files is not an SGBD (`NotSgbd`). EdiabasLib has
+  no such limit.
+
+- D13: a string register size (a header's 0x18) above 1 MiB fails the job at its start. EdiabasLib
+  allocates up to 2 GiB for each of 16 registers. The largest of the owner's 1,603 SGBDs is 64 KiB.
+- D14: the shared memory holds at most 1,024 keys and 16 MiB of keys and values. A `shmset` past
+  either fails the job and changes nothing; EdiabasLib's dictionary grows without end.
+- D15: a format whose width or digit count (`L1` or `L2`) is above 1,024 is null in
+  `formatResult`. EdiabasLib pads to any width.

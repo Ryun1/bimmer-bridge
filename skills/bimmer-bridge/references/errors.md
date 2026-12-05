@@ -32,6 +32,16 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[engine_unavailable]`**: the engine on the Mac (`ediabasd`) did not start or stopped
   answering during a call that cannot reach the car. Nothing reached the car. Relay the message
   (it names the path); the user checks the build and `dotnetRoot` in `config.local.json`.
+- **`[config_error]` from `bridge_health` and every `ediabas_*` tool on native**: an engine path
+  (`ediabasdPath`, `ediabasdConfig`, `dotnetRoot`, `describeEnginePath`, or `EDIABASD_PATH` /
+  `EDIABASD_DESCRIBE_PATH`) is not absolute; the message names it. No engine was started and
+  nothing reached the car. The user writes the full path (or one starting `~/`) and restarts Claude.
+- **Every error on native names the engine (`ediabasd`), the cable on this Mac and
+  `bridge_health`.** The VM advice further down (ticking the cable for the VM in UTM, restarting
+  Windows, `vm_health`) is for the VM backend only; on native relay the message as given.
+- **`[ediabas_unavailable]` on native**: the engine could not start EDIABAS (the message gives
+  the reason); run `bridge_health` and relay it. With reason `no_interpreter`, `ediabasdPath`
+  names the Zig `ediabasd`, which runs no jobs: tell the user it must name the .NET one.
 - **`[cable_not_found]`** on native: the cable is not on the Mac. Most often UTM still passes it
   to the VM: ask the user to untick it in UTM's USB menu, then call `bridge_health` once.
 - **`[gate_mismatch]`**: the engine's frame gate (libkline) is not built from this Mac's

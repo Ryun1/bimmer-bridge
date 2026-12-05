@@ -13,6 +13,9 @@
     <RootNamespace>Coverage</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Coverage.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../engine/EdiabasLib.Native/EdiabasLib.Native.csproj" />
   </ItemGroup>
 </Project>

@@ -51,7 +51,9 @@ public interface IRefusalLatch
 
     void Set(LatchInfo info);
 
-    /// Clears the latch; whether there was one.
+    /// Clears the latch; whether there was one. Throws IOException or
+    /// UnauthorizedAccessException when a latch file is there and cannot be removed; the latch
+    /// then stays.
     bool Clear();
 }
 
@@ -60,8 +62,10 @@ public interface IRefusalLatch
 /// from another process takes effect at once. Written through a temp file and a rename, mode
 /// 0600. A file that exists but cannot be read or parsed (or cannot be reached) is a latch: the
 /// bridge must not take a damaged file for permission to use the cable again.
-/// A write that fails is reported on stderr and the refusal is kept in memory instead, so this
-/// process stays latched; that latch lasts only as long as this process.
+/// Set keeps the refusal in memory instead, and says so on stderr, when the write fails or the
+/// file cannot be read (an unreadable file is left as it is), so this process stays latched
+/// even once the directory is readable with no file in it; that latch lasts only as long as
+/// this process.
 /// </summary>
 public sealed class RefusalLatch(string path) : IRefusalLatch
 {
@@ -69,7 +73,7 @@ public sealed class RefusalLatch(string path) : IRefusalLatch
 
     readonly object _lock = new();
 
-    // The refusal this process could not write to the file.
+    // The refusal this process could not write to the file, or met while it could not be read.
     LatchInfo? _unwritten;
 
     /// The latch file's path.
@@ -90,8 +94,17 @@ public sealed class RefusalLatch(string path) : IRefusalLatch
     {
         lock (_lock)
         {
-            if ((Read() ?? _unwritten) != null)
+            var file = Read();
+            if (_unwritten != null || (file != null && !ReferenceEquals(file, LatchInfo.Unreadable)))
             {
+                return;
+            }
+
+            if (file != null)
+            {
+                // The file cannot be read: it is neither overwritten nor taken as the first refusal.
+                _unwritten = info;
+                Console.Error.WriteLine($"ediabasd: warning: cannot read the refusal latch {path}; the refusal is kept in memory and this process stays latched until it exits");
                 return;
             }
 
@@ -135,7 +148,6 @@ public sealed class RefusalLatch(string path) : IRefusalLatch
         lock (_lock)
         {
             var had = (Read() ?? _unwritten) != null;
-            _unwritten = null;
             try
             {
                 File.Delete(path);
@@ -145,11 +157,13 @@ public sealed class RefusalLatch(string path) : IRefusalLatch
                 // No state directory: there is no file to remove.
             }
 
+            _unwritten = null;
             return had;
         }
     }
 
-    /// Null only when the file is not there; any other failure to read it is a latch.
+    /// Null only when the file is not there; any other failure to read it is
+    /// <see cref="LatchInfo.Unreadable"/> itself.
     LatchInfo? Read()
     {
         try

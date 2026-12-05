@@ -46,6 +46,9 @@ pub fn cableStateOpts(path: []const u8, lock_dir: ?[]const u8, require_ftdi: boo
         else => .io,
     };
     defer _ = std.c.close(fd);
+    // Tested by taking the lock and releasing it at once. A Port.open that meets it in that
+    // instant tries again for up to port.lock_wait_ns, so the check never makes a job's open
+    // report the cable as held.
     if (std.c.flock(fd, std.c.LOCK.EX | std.c.LOCK.NB) != 0) return switch (libc.errno()) {
         .AGAIN => .locked,
         else => .io,
@@ -85,6 +88,17 @@ test "locked while another fd holds the lock" {
     try testing.expectEqual(@as(c_int, 0), std.c.flock(fd, std.c.LOCK.EX));
     try testing.expectEqual(CableState.locked, cableStateOpts(pty.slave_path, lock.path, false));
     _ = std.c.flock(fd, std.c.LOCK.UN);
+    try testing.expectEqual(CableState.free, cableStateOpts(pty.slave_path, lock.path, false));
+}
+
+test "locked while a port holds the cable, free once it closes" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var p = try port.Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = lock.path });
+    try testing.expectEqual(CableState.locked, cableStateOpts(pty.slave_path, lock.path, false));
+    p.close();
     try testing.expectEqual(CableState.free, cableStateOpts(pty.slave_path, lock.path, false));
 }
 

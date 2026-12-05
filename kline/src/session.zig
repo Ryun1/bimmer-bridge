@@ -44,41 +44,208 @@ pub fn reasonOf(err: anyerror) Reason {
     };
 }
 
-/// A recording opened in place of a device. Each recorded send must be matched in order by
-/// the session's sends; the bytes recorded as received after it are what receive returns.
-/// Anything else (line settings, modem lines, break, purge) is accepted and does nothing.
+/// How a recording is replayed (openReplayOpts).
+pub const ReplayOptions = struct {
+    /// Every call must be the recording's next event, with the same values.
+    strict: bool = false,
+    /// Record the replay session, as a device session is recorded.
+    record_dir: ?[]const u8 = null,
+};
+
+/// A recording opened in place of a device.
+///
+/// Lenient (the default): each recorded send must be matched in order by the session's sends;
+/// the bytes recorded as received after it are what receive returns. A DSR read returns the
+/// next recorded one, false when none is left. Anything else (line settings, modem lines,
+/// break, concept, inter-byte time, purge) is accepted and does nothing.
+///
+/// Strict: a cursor walks the events (open, close and refused skipped) and every call must be
+/// the next event, with the same values; a receive returns what that event recorded.
+///
+/// Either way, the first mismatch breaks the replay and its text is kept.
 const Replay = struct {
+    alloc: std.mem.Allocator,
     rec: recording.Recording,
-    /// Index into rec.events of the next event to consider.
+    strict: bool = false,
+    /// Index into rec.events of the next event to consider: lenient, for a send; strict, the
+    /// cursor.
     next: usize = 0,
-    /// Received bytes queued by the last matched send.
+    /// Lenient: index into rec.events of the next event to consider for a DSR read.
+    next_dsr: usize = 0,
+    /// Lenient: received bytes queued by the last matched send.
     queue: std.ArrayList(u8) = .empty,
     pos: usize = 0,
     broken: bool = false,
+    /// The first mismatch's text, owned; null until one, or when it could not be allocated.
+    mismatch: ?[]u8 = null,
 
-    fn send(self: *Replay, alloc: std.mem.Allocator, bytes: []const u8) Reason {
+    fn deinit(self: *Replay) void {
+        self.queue.deinit(self.alloc);
+        if (self.mismatch) |m| self.alloc.free(m);
+        self.rec.deinit();
+    }
+
+    /// Breaks the replay, keeping the first mismatch's text.
+    fn fail(self: *Replay, comptime fmt: []const u8, args: anytype) Reason {
+        if (!self.broken) {
+            self.broken = true;
+            self.mismatch = std.fmt.allocPrint(self.alloc, fmt, args) catch null;
+        }
+        return .replay_mismatch;
+    }
+
+    /// A mismatch between the recorded event at index i and the call asked.
+    fn failAt(self: *Replay, i: usize, asked: recording.Event) Reason {
+        const ev = &self.rec.events[i];
+        const with_op = ev.op != asked.op;
+        return self.fail("event {d} ({s}): recorded {f}, asked {f}", .{ i + 1, @tagName(ev.op), Value{ .ev = ev, .with_op = with_op }, Value{ .ev = &asked, .with_op = with_op } });
+    }
+
+    fn failEnded(self: *Replay, asked: recording.Event) Reason {
+        return self.fail("recording ended: asked {f}", .{Value{ .ev = &asked, .with_op = true }});
+    }
+
+    fn skipped(op: recording.Op) bool {
+        return op == .open or op == .close or op == .refused;
+    }
+
+    /// Strict: the call asked must be the next event. Returns it, or null on a mismatch.
+    fn expect(self: *Replay, asked: recording.Event) ?*const recording.Event {
+        if (self.broken) return null;
+        const evs = self.rec.events;
+        while (self.next < evs.len and skipped(evs[self.next].op)) self.next += 1;
+        if (self.next >= evs.len) {
+            _ = self.failEnded(asked);
+            return null;
+        }
+        if (evs[self.next].op != asked.op or !sameValues(evs[self.next], asked)) {
+            _ = self.failAt(self.next, asked);
+            return null;
+        }
+        self.next += 1;
+        return &evs[self.next - 1];
+    }
+
+    /// A call that returns nothing: lenient accepts it, strict matches it to the next event.
+    fn call(self: *Replay, asked: recording.Event) Reason {
+        if (!self.strict) return .ok;
+        return if (self.expect(asked) != null) .ok else .replay_mismatch;
+    }
+
+    fn send(self: *Replay, bytes: []const u8) Reason {
+        const asked: recording.Event = .{ .t_us = 0, .op = .send, .bytes = bytes };
+        if (self.strict) return self.call(asked);
         if (self.broken) return .replay_mismatch;
         const evs = self.rec.events;
         while (self.next < evs.len and evs[self.next].op != .send) self.next += 1;
-        if (self.next >= evs.len or !std.mem.eql(u8, evs[self.next].bytes, bytes)) {
-            self.broken = true;
-            return .replay_mismatch;
-        }
+        if (self.next >= evs.len) return self.failEnded(asked);
+        if (!std.mem.eql(u8, evs[self.next].bytes, bytes)) return self.failAt(self.next, asked);
         self.next += 1;
         self.queue.clearRetainingCapacity();
         self.pos = 0;
         while (self.next < evs.len and evs[self.next].op != .send) : (self.next += 1) {
-            if (evs[self.next].op == .recv) self.queue.appendSlice(alloc, evs[self.next].bytes) catch return .io;
+            if (evs[self.next].op == .recv) self.queue.appendSlice(self.alloc, evs[self.next].bytes) catch return .io;
         }
         return .ok;
     }
 
-    fn receive(self: *Replay, buf: []u8) Reason {
-        const left = self.queue.items.len - self.pos;
-        if (left < buf.len) return .timeout;
-        @memcpy(buf, self.queue.items[self.pos..][0..buf.len]);
-        self.pos += buf.len;
+    /// got is how many bytes of buf were filled: all of them on ok; on a strict replay of a
+    /// failed receive, the bytes it recorded.
+    fn receive(self: *Replay, buf: []u8, timeout_ms: u32, tel_end_ms: u32, got: *usize) Reason {
+        got.* = 0;
+        if (!self.strict) {
+            const left = self.queue.items.len - self.pos;
+            if (left < buf.len) return .timeout;
+            @memcpy(buf, self.queue.items[self.pos..][0..buf.len]);
+            self.pos += buf.len;
+            got.* = buf.len;
+            return .ok;
+        }
+        const ev = self.expect(.{ .t_us = 0, .op = .recv, .want = buf.len, .timeout_ms = timeout_ms, .tel_end_ms = tel_end_ms }) orelse return .replay_mismatch;
+        if (ev.reason) |name| {
+            const n = @min(ev.bytes.len, buf.len);
+            @memcpy(buf[0..n], ev.bytes[0..n]);
+            got.* = n;
+            if (std.mem.eql(u8, name, "timeout")) return .timeout;
+            if (std.mem.eql(u8, name, "cancelled")) return .cancelled;
+            return .io;
+        }
+        // A receive that succeeded filled its buffer; any other count is a bad recording.
+        if (ev.bytes.len != buf.len) return self.fail("event {d} (recv): recorded {d} bytes with no reason, want {d}", .{ self.next, ev.bytes.len, buf.len });
+        @memcpy(buf, ev.bytes);
+        got.* = buf.len;
         return .ok;
+    }
+
+    fn dsr(self: *Replay, out: *bool) Reason {
+        out.* = false;
+        if (self.strict) {
+            const ev = self.expect(.{ .t_us = 0, .op = .dsr }) orelse return .replay_mismatch;
+            out.* = ev.on orelse false;
+            return .ok;
+        }
+        const evs = self.rec.events;
+        while (self.next_dsr < evs.len and evs[self.next_dsr].op != .dsr) self.next_dsr += 1;
+        if (self.next_dsr < evs.len) {
+            out.* = evs[self.next_dsr].on orelse false;
+            self.next_dsr += 1;
+        }
+        return .ok;
+    }
+
+    /// Strict: the events after the cursor other than open, close and refused. Lenient: the
+    /// sends not yet used.
+    fn remaining(self: *const Replay) usize {
+        const evs = self.rec.events;
+        var n: usize = 0;
+        for (evs[@min(self.next, evs.len)..]) |e| {
+            if (if (self.strict) !skipped(e.op) else e.op == .send) n += 1;
+        }
+        return n;
+    }
+};
+
+/// Whether a recorded event has the values a call of the same op asked for (rule 3 of the
+/// README's replay section).
+fn sameValues(rec: recording.Event, asked: recording.Event) bool {
+    return switch (asked.op) {
+        .line => rec.baud == asked.baud and rec.bits == asked.bits and rec.parity == asked.parity,
+        .dtr, .rts, .@"break" => rec.on == asked.on,
+        .concept => std.mem.eql(u32, rec.params, asked.params),
+        .interbyte => rec.ms == asked.ms,
+        .send => std.mem.eql(u8, rec.bytes, asked.bytes),
+        .recv => rec.want == asked.want and rec.timeout_ms == asked.timeout_ms and rec.tel_end_ms == asked.tel_end_ms,
+        .purge, .dsr, .open, .close, .refused => true,
+    };
+}
+
+/// An event's values as a mismatch prints them, with its op in front when with_op.
+const Value = struct {
+    ev: *const recording.Event,
+    with_op: bool,
+
+    pub fn format(self: Value, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const e = self.ev;
+        if (self.with_op) try w.writeAll(@tagName(e.op));
+        const sep: []const u8 = if (self.with_op) " " else "";
+        switch (e.op) {
+            .line => {
+                try w.print("{s}{?d} {?d} ", .{ sep, e.baud, e.bits });
+                try w.writeAll(if (e.parity) |p| @tagName(p) else "null");
+            },
+            .dtr, .rts, .@"break", .dsr => if (e.on) |on| try w.print("{s}{s}", .{ sep, if (on) "on" else "off" }),
+            .concept => {
+                try w.writeAll(sep);
+                for (e.params, 0..) |p, i| try w.print("{s}{d}", .{ if (i == 0) "" else ",", p });
+            },
+            .interbyte => try w.print("{s}{?d}", .{ sep, e.ms }),
+            .send => {
+                try w.writeAll(sep);
+                try w.printHex(e.bytes, .upper);
+            },
+            .recv => try w.print("{s}want {?d} timeout {?d} tel_end {?d}", .{ sep, e.want, e.timeout_ms, e.tel_end_ms }),
+            .purge, .open, .close, .refused => {},
+        }
     }
 };
 
@@ -128,7 +295,7 @@ pub const Session = struct {
         }
         if (s.rec) |*w| {
             var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
-            w.event(.open, ",\"path\":{s},\"latency\":\"{s}\"", .{ recording.jsonString(&buf, path), s.latency_label });
+            w.event(.open, ",\"path\":{s},\"latency\":\"{s}\",\"v\":{d}", .{ recording.jsonString(&buf, path), s.latency_label, recording.format_version });
         }
         return s;
     }
@@ -138,22 +305,51 @@ pub const Session = struct {
         return self.latency_label;
     }
 
-    /// Opens a recording in place of the cable. A missing file is NoDevice.
-    pub fn openReplay(alloc: std.mem.Allocator, recording_path: []const u8) (recording.LoadError)!*Session {
+    /// Opens a recording in place of the cable, replayed leniently. A missing file is NoDevice.
+    pub fn openReplay(alloc: std.mem.Allocator, recording_path: []const u8) recording.LoadError!*Session {
+        return openReplayOpts(alloc, recording_path, .{});
+    }
+
+    /// openReplay, strict or lenient, and recorded when opts.record_dir is set: the recording
+    /// opens with `"path":"replay"` and the format version, then one event per call, as a
+    /// device session's does. A strict open of a recording with a recv that has no want (one
+    /// from before 2026-12-04) is BadRecording. Unlike a device open, a replay asked to record
+    /// fails (Io) when its recording cannot be created: on a replay the recording is the point.
+    pub fn openReplayOpts(alloc: std.mem.Allocator, recording_path: []const u8, opts: ReplayOptions) recording.LoadError!*Session {
         var r = try recording.load(alloc, recording_path);
         errdefer r.deinit();
+        if (opts.strict) {
+            for (r.events) |e| if (e.op == .recv and e.want == null) return error.BadRecording;
+        }
+        var writer: ?recording.Writer = if (opts.record_dir) |d| try recording.Writer.create(d) else null;
+        errdefer if (writer) |*w| w.close();
         const s = try alloc.create(Session);
-        s.* = .{ .alloc = alloc, .device = .{ .replay = .{ .rec = r } } };
+        s.* = .{ .alloc = alloc, .device = .{ .replay = .{ .alloc = alloc, .rec = r, .strict = opts.strict } }, .rec = writer };
+        if (s.rec) |*w| w.event(.open, ",\"path\":\"replay\",\"v\":{d}", .{recording.format_version});
         return s;
+    }
+
+    /// A replay's first mismatch, as text; null when there is none or on a device.
+    pub fn replayMismatch(self: *const Session) ?[]const u8 {
+        return switch (self.device) {
+            .port => null,
+            .replay => |*r| if (r.mismatch) |m| m else if (r.broken) "replay mismatch (no memory for its text)" else null,
+        };
+    }
+
+    /// The replay's events not yet used: strict, those after the cursor other than open, close
+    /// and refused; lenient, the sends not yet matched. 0 on a device.
+    pub fn replayRemaining(self: *const Session) usize {
+        return switch (self.device) {
+            .port => 0,
+            .replay => |*r| r.remaining(),
+        };
     }
 
     pub fn close(self: *Session) void {
         switch (self.device) {
             .port => |*p| p.close(),
-            .replay => |*r| {
-                r.queue.deinit(self.alloc);
-                r.rec.deinit();
-            },
+            .replay => |*r| r.deinit(),
         }
         if (self.rec) |*w| {
             w.event(.close, "", .{});
@@ -199,7 +395,10 @@ pub const Session = struct {
         if (self.latched) return self.done(.gate_refused);
         switch (self.device) {
             .port => |*p| p.setLine(s) catch |e| return self.done(reasonOf(e)),
-            .replay => {},
+            .replay => |*r| {
+                const res = r.call(.{ .t_us = 0, .op = .line, .baud = s.baud, .bits = s.data_bits, .parity = s.parity });
+                if (res != .ok) return self.done(res);
+            },
         }
         self.line = s;
         if (self.rec) |*w| w.event(.line, ",\"baud\":{d},\"bits\":{d},\"parity\":\"{s}\"", .{ s.baud, s.data_bits, @tagName(s.parity) });
@@ -210,7 +409,10 @@ pub const Session = struct {
         if (self.latched) return self.done(.gate_refused);
         switch (self.device) {
             .port => |*p| p.setDtr(on) catch |e| return self.done(reasonOf(e)),
-            .replay => {},
+            .replay => |*r| {
+                const res = r.call(.{ .t_us = 0, .op = .dtr, .on = on });
+                if (res != .ok) return self.done(res);
+            },
         }
         if (self.rec) |*w| w.event(.dtr, ",\"on\":{}", .{on});
         return .ok;
@@ -220,17 +422,25 @@ pub const Session = struct {
         if (self.latched) return self.done(.gate_refused);
         switch (self.device) {
             .port => |*p| p.setRts(on) catch |e| return self.done(reasonOf(e)),
-            .replay => {},
+            .replay => |*r| {
+                const res = r.call(.{ .t_us = 0, .op = .rts, .on = on });
+                if (res != .ok) return self.done(res);
+            },
         }
         if (self.rec) |*w| w.event(.rts, ",\"on\":{}", .{on});
         return .ok;
     }
 
+    /// A DSR read is recorded with what it read.
     pub fn getDsr(self: *Session, out: *bool) Reason {
-        out.* = switch (self.device) {
-            .port => |*p| p.getDsr() catch |e| return self.done(reasonOf(e)),
-            .replay => false,
-        };
+        switch (self.device) {
+            .port => |*p| out.* = p.getDsr() catch |e| return self.done(reasonOf(e)),
+            .replay => |*r| {
+                const res = r.dsr(out);
+                if (res != .ok) return self.done(res);
+            },
+        }
+        if (self.rec) |*w| w.event(.dsr, ",\"on\":{}", .{out.*});
         return .ok;
     }
 
@@ -243,7 +453,10 @@ pub const Session = struct {
         }
         switch (self.device) {
             .port => |*p| p.setBreak(on) catch |e| return self.done(reasonOf(e)),
-            .replay => {},
+            .replay => |*r| {
+                const res = r.call(.{ .t_us = 0, .op = .@"break", .on = on });
+                if (res != .ok) return self.done(res);
+            },
         }
         if (self.rec) |*w| w.event(.@"break", ",\"on\":{}", .{on});
         return .ok;
@@ -255,6 +468,13 @@ pub const Session = struct {
         if (params.len > 0) {
             if (self.latched) return self.done(.gate_refused);
             if (gate.conceptRefusal(params[0])) |refusal| return self.latch(.concept, refusal, params[0], &.{});
+        }
+        switch (self.device) {
+            .port => {},
+            .replay => |*r| {
+                const res = r.call(.{ .t_us = 0, .op = .concept, .params = params });
+                if (res != .ok) return self.done(res);
+            },
         }
         self.concept = if (params.len > 0) params[0] else null;
         if (self.rec) |*w| {
@@ -270,6 +490,13 @@ pub const Session = struct {
     }
 
     pub fn setInterByte(self: *Session, ms: u32) Reason {
+        switch (self.device) {
+            .port => {},
+            .replay => |*r| {
+                const res = r.call(.{ .t_us = 0, .op = .interbyte, .ms = ms });
+                if (res != .ok) return self.done(res);
+            },
+        }
         self.interbyte_ms = ms;
         if (self.rec) |*w| w.event(.interbyte, ",\"ms\":{d}", .{ms});
         return .ok;
@@ -282,7 +509,7 @@ pub const Session = struct {
         if (gate.check(self.concept, bytes)) |refusal| return self.latch(.send, refusal, self.concept, bytes);
         switch (self.device) {
             .replay => |*r| {
-                const res = r.send(self.alloc, bytes);
+                const res = r.send(bytes);
                 if (res != .ok) return self.done(res);
             },
             .port => |*p| {
@@ -330,12 +557,14 @@ pub const Session = struct {
         var got: usize = buf.len;
         var res: Reason = .ok;
         switch (self.device) {
-            .replay => |*r| res = r.receive(buf),
+            .replay => |*r| {
+                res = r.receive(buf, timeout_ms, tel_end_ms, &got);
+                if (res == .replay_mismatch) return self.done(res);
+            },
             .port => |*p| p.receiveCancellable(buf, timeout_ms, tel_end_ms, &self.cancelled, &got) catch |e| {
                 res = reasonOf(e);
             },
         }
-        if (res != .ok and self.device == .replay) got = 0;
         if (self.rec) |*w| {
             const start_us = (start_ns -| w.start_ns) / std.time.ns_per_us;
             var extra: [160]u8 = undefined;
@@ -353,7 +582,10 @@ pub const Session = struct {
     pub fn purge(self: *Session) Reason {
         switch (self.device) {
             .port => |*p| p.purge() catch |e| return self.done(reasonOf(e)),
-            .replay => {},
+            .replay => |*r| {
+                const res = r.call(.{ .t_us = 0, .op = .purge });
+                if (res != .ok) return self.done(res);
+            },
         }
         if (self.rec) |*w| w.event(.purge, "", .{});
         return .ok;
@@ -681,6 +913,36 @@ test "recorder writes every event" {
     try testing.expectEqualSlices(u8, &.{ 0x82, 0xF1, 0x12, 0x5A, 0x80, 0x5F }, r.events[4].bytes);
 }
 
+test "a DSR read on a device is recorded, and the open event carries the format version" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    var dsr = false;
+    var res: Reason = undefined;
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        res = s.getDsr(&dsr);
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    var r = try recording.load(testing.allocator, path);
+    defer r.deinit();
+    try testing.expectEqual(@as(u32, 2), r.version);
+    var n: usize = 0;
+    for (r.events) |e| {
+        if (e.op != .dsr) continue;
+        n += 1;
+        try testing.expectEqual(@as(?bool, dsr), e.on);
+    }
+    // A macOS pty has no modem lines (TIOCMGET is ENOTTY), so the read there is io and nothing
+    // is recorded; where the read succeeds, it is recorded once with what it read.
+    try testing.expectEqual(@as(usize, if (res == .ok) 1 else 0), n);
+}
+
 test "open records the latency asked for, or unsupported" {
     var pty = try Pty.open();
     defer pty.close();
@@ -911,6 +1173,18 @@ test "replay of a missing file is no_device" {
     try testing.expectError(error.NoDevice, Session.openReplay(testing.allocator, "/nonexistent/kline-replay.jsonl"));
 }
 
+test "a replay asked to record where no recording can be made fails to open" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const path = try writeFile(dir.path, "empty.jsonl", "");
+    defer testing.allocator.free(path);
+    // record_dir names a regular file, then a folder that does not exist: Writer.create fails.
+    try testing.expectError(error.Io, Session.openReplayOpts(testing.allocator, path, .{ .record_dir = path }));
+    const missing = try std.fmt.allocPrint(testing.allocator, "{s}/no-such-dir", .{dir.path});
+    defer testing.allocator.free(missing);
+    try testing.expectError(error.Io, Session.openReplayOpts(testing.allocator, path, .{ .strict = true, .record_dir = missing }));
+}
+
 test "gate applies in replay too" {
     var dir = try TmpDir.create();
     defer dir.cleanup();
@@ -924,4 +1198,369 @@ test "gate applies in replay too" {
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
     try testing.expectEqual(Reason.gate_refused, s.send(&clear_faults));
     try testing.expectEqual(Reason.gate_refused, s.lastError());
+}
+
+// ---------------------------------------------------------------- strict replay
+
+const ident_a0 = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0xA0 };
+const answer = [_]u8{ 0x82, 0xF1, 0x12, 0x5A };
+
+/// A recording made by this version, every call of a short exchange in order (no open event,
+/// so the line is event 1).
+const strict_exchange =
+    \\{"t_us":1,"op":"line","baud":115200,"bits":8,"parity":"none"}
+    \\{"t_us":2,"op":"dtr","on":true}
+    \\{"t_us":3,"op":"rts","on":false}
+    \\{"t_us":4,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+    \\{"t_us":5,"op":"interbyte","ms":0}
+    \\{"t_us":6,"op":"purge"}
+    \\{"t_us":7,"op":"send","hex":"8212F11A80A0"}
+    \\{"t_us":8,"op":"recv","hex":"8212F11A80A0","want":6,"timeout_ms":120,"tel_end_ms":30}
+    \\{"t_us":9,"op":"recv","hex":"82F1125A","want":4,"timeout_ms":1220,"tel_end_ms":30}
+    \\{"t_us":10,"op":"close"}
+    \\
+;
+
+fn openStrict(dir: *TmpDir, content: []const u8) !*Session {
+    const path = try writeFile(dir.path, "r.jsonl", content);
+    defer testing.allocator.free(path);
+    return Session.openReplayOpts(testing.allocator, path, .{ .strict = true });
+}
+
+/// Every call of strict_exchange up to and including the send.
+fn callsToSend(s: *Session) !void {
+    try testing.expectEqual(Reason.ok, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+    try testing.expectEqual(Reason.ok, s.setDtr(true));
+    try testing.expectEqual(Reason.ok, s.setRts(false));
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setInterByte(0));
+    try testing.expectEqual(Reason.ok, s.purge());
+    try testing.expectEqual(Reason.ok, s.send(&ident_a0));
+}
+
+test "strict replay follows a recording call for call, and nothing remains" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const s = try openStrict(&dir, "{\"t_us\":0,\"op\":\"open\",\"path\":\"/dev/x\",\"v\":2}\n" ++ strict_exchange);
+    defer s.close();
+    try callsToSend(s);
+    var echo: [6]u8 = undefined;
+    try testing.expectEqual(Reason.ok, s.receive(&echo, 120, 30));
+    try testing.expectEqualSlices(u8, &ident_a0, &echo);
+    var ans: [4]u8 = undefined;
+    try testing.expectEqual(Reason.ok, s.receive(&ans, 1220, 30));
+    try testing.expectEqualSlices(u8, &answer, &ans);
+    try testing.expectEqual(@as(usize, 0), s.replayRemaining());
+    try testing.expect(s.replayMismatch() == null);
+    try testing.expectEqual(Reason.ok, s.lastError());
+}
+
+test "strict replay: other line settings are a mismatch, with the event named" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const s = try openStrict(&dir, strict_exchange);
+    defer s.close();
+    try testing.expectEqual(Reason.replay_mismatch, s.setLine(.{ .baud = 9600, .data_bits = 8, .parity = .even }));
+    try testing.expectEqualStrings("event 1 (line): recorded 115200 8 none, asked 9600 8 even", s.replayMismatch().?);
+    // The session is broken: every later call that reaches the replay is a mismatch, and the
+    // first mismatch's text stays.
+    try testing.expectEqual(Reason.replay_mismatch, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+    try testing.expectEqual(Reason.replay_mismatch, s.setConcept(&bmw_fast_params));
+    var buf: [6]u8 = undefined;
+    try testing.expectEqual(Reason.replay_mismatch, s.receive(&buf, 120, 30));
+    try testing.expectEqual(Reason.replay_mismatch, s.lastError());
+    try testing.expectEqualStrings("event 1 (line): recorded 115200 8 none, asked 9600 8 even", s.replayMismatch().?);
+    // No concept was taken, so a send is the gate's to refuse, before the replay (rule 5).
+    try testing.expectEqual(Reason.gate_refused, s.send(&ident_a0));
+}
+
+test "strict replay: a call other than the next event is a mismatch that names both" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const s = try openStrict(&dir, strict_exchange);
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+    try testing.expectEqual(Reason.replay_mismatch, s.purge());
+    try testing.expectEqualStrings("event 2 (dtr): recorded dtr on, asked purge", s.replayMismatch().?);
+}
+
+test "strict replay: a receive that asks for another length or timeout is a mismatch" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    {
+        const s = try openStrict(&dir, strict_exchange);
+        defer s.close();
+        try callsToSend(s);
+        var echo: [5]u8 = undefined;
+        try testing.expectEqual(Reason.replay_mismatch, s.receive(&echo, 120, 30));
+        try testing.expectEqualStrings("event 8 (recv): recorded want 6 timeout 120 tel_end 30, asked want 5 timeout 120 tel_end 30", s.replayMismatch().?);
+        // Broken: a later send the gate allows, and the receive as recorded, are mismatches too.
+        try testing.expectEqual(Reason.replay_mismatch, s.send(&ident_a0));
+        var six: [6]u8 = undefined;
+        try testing.expectEqual(Reason.replay_mismatch, s.receive(&six, 120, 30));
+        try testing.expectEqualStrings("event 8 (recv): recorded want 6 timeout 120 tel_end 30, asked want 5 timeout 120 tel_end 30", s.replayMismatch().?);
+    }
+    {
+        const s = try openStrict(&dir, strict_exchange);
+        defer s.close();
+        try callsToSend(s);
+        var echo: [6]u8 = undefined;
+        try testing.expectEqual(Reason.replay_mismatch, s.receive(&echo, 500, 30));
+        try testing.expectEqualStrings("event 8 (recv): recorded want 6 timeout 120 tel_end 30, asked want 6 timeout 500 tel_end 30", s.replayMismatch().?);
+    }
+}
+
+test "strict replay: a recorded timeout replays as a timeout, with the bytes that did arrive" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const s = try openStrict(&dir,
+        \\{"t_us":1,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+        \\{"t_us":2,"op":"send","hex":"8212F11A80A0"}
+        \\{"t_us":3,"op":"recv","hex":"8212","want":6,"timeout_ms":120,"tel_end_ms":30,"reason":"timeout"}
+        \\{"t_us":4,"op":"recv","hex":"","want":4,"timeout_ms":100,"tel_end_ms":30,"reason":"cancelled"}
+        \\{"t_us":5,"op":"recv","hex":"","want":4,"timeout_ms":100,"tel_end_ms":30,"reason":"something"}
+        \\
+    );
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.send(&ident_a0));
+    var buf: [6]u8 = @splat(0);
+    try testing.expectEqual(Reason.timeout, s.receive(&buf, 120, 30));
+    try testing.expectEqualSlices(u8, &.{ 0x82, 0x12 }, buf[0..2]);
+    var four: [4]u8 = undefined;
+    try testing.expectEqual(Reason.cancelled, s.receive(&four, 100, 30));
+    try testing.expectEqual(Reason.io, s.receive(&four, 100, 30));
+    try testing.expect(s.replayMismatch() == null);
+}
+
+test "strict replay: a receive recorded with fewer bytes than it wanted and no reason is a mismatch" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const s = try openStrict(&dir,
+        \\{"t_us":1,"op":"recv","hex":"8212","want":6,"timeout_ms":120,"tel_end_ms":30}
+        \\
+    );
+    defer s.close();
+    var buf: [6]u8 = undefined;
+    try testing.expectEqual(Reason.replay_mismatch, s.receive(&buf, 120, 30));
+    try testing.expectEqualStrings("event 1 (recv): recorded 2 bytes with no reason, want 6", s.replayMismatch().?);
+}
+
+test "strict replay: a call past the end is a mismatch that says the recording ended" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const s = try openStrict(&dir, strict_exchange);
+    defer s.close();
+    try callsToSend(s);
+    var echo: [6]u8 = undefined;
+    try testing.expectEqual(Reason.ok, s.receive(&echo, 120, 30));
+    var ans: [4]u8 = undefined;
+    try testing.expectEqual(Reason.ok, s.receive(&ans, 1220, 30));
+    try testing.expectEqual(Reason.replay_mismatch, s.send(&ident_a0));
+    try testing.expectEqualStrings("recording ended: asked send 8212F11A80A0", s.replayMismatch().?);
+}
+
+test "strict replay: events left over are counted" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const s = try openStrict(&dir, strict_exchange);
+    defer s.close();
+    try testing.expectEqual(@as(usize, 9), s.replayRemaining());
+    try callsToSend(s);
+    try testing.expectEqual(@as(usize, 2), s.replayRemaining());
+}
+
+const dsr_reads =
+    \\{"t_us":0,"op":"open","path":"/dev/x","v":2}
+    \\{"t_us":1,"op":"dsr","on":false}
+    \\{"t_us":2,"op":"dsr","on":true}
+    \\{"t_us":3,"op":"close"}
+    \\
+;
+
+test "strict replay returns recorded DSR reads; lenient returns them in order, then false" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    var dsr = true;
+    {
+        const s = try openStrict(&dir, dsr_reads);
+        defer s.close();
+        try testing.expectEqual(Reason.ok, s.getDsr(&dsr));
+        try testing.expect(!dsr);
+        try testing.expectEqual(Reason.ok, s.getDsr(&dsr));
+        try testing.expect(dsr);
+        try testing.expectEqual(Reason.replay_mismatch, s.getDsr(&dsr));
+        try testing.expectEqualStrings("recording ended: asked dsr", s.replayMismatch().?);
+    }
+    {
+        const path = try writeFile(dir.path, "r.jsonl", dsr_reads);
+        defer testing.allocator.free(path);
+        const s = try Session.openReplay(testing.allocator, path);
+        defer s.close();
+        dsr = true;
+        try testing.expectEqual(Reason.ok, s.getDsr(&dsr));
+        try testing.expect(!dsr);
+        try testing.expectEqual(Reason.ok, s.getDsr(&dsr));
+        try testing.expect(dsr);
+        try testing.expectEqual(Reason.ok, s.getDsr(&dsr));
+        try testing.expect(!dsr);
+    }
+}
+
+test "a strict open of a recording whose receives have no want is BadRecording" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    try testing.expectError(error.BadRecording, openStrict(&dir, exchange));
+    // A lenient open of the same recording works, as before.
+    const path = try writeFile(dir.path, "r.jsonl", exchange);
+    defer testing.allocator.free(path);
+    const s = try Session.openReplay(testing.allocator, path);
+    s.close();
+}
+
+test "a refused send consumes no event in strict replay" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    // As a device session records it: the refusal, then the calls the latch still lets through.
+    const s = try openStrict(&dir,
+        \\{"t_us":1,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+        \\{"t_us":2,"op":"refused","hex":"8312F114FFFF","what":"send","reason":"service","concept":271}
+        \\{"t_us":3,"op":"purge"}
+        \\{"t_us":4,"op":"break","on":false}
+        \\
+    );
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(@as(usize, 2), s.replayRemaining());
+    try testing.expectEqual(Reason.gate_refused, s.send(&clear_faults));
+    try testing.expectEqual(@as(usize, 2), s.replayRemaining());
+    // The latch refuses every later send before the replay; the next allowed calls still match.
+    try testing.expectEqual(Reason.ok, s.purge());
+    try testing.expectEqual(Reason.ok, s.setBreak(false));
+    try testing.expectEqual(@as(usize, 0), s.replayRemaining());
+    try testing.expect(s.replayMismatch() == null);
+}
+
+test "lenient replay counts the sends not yet used; a device session has nothing to replay" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const path = try writeFile(dir.path, "r.jsonl", exchange);
+    defer testing.allocator.free(path);
+    const s = try Session.openReplay(testing.allocator, path);
+    defer s.close();
+    try testing.expectEqual(@as(usize, 1), s.replayRemaining());
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.send(&ident));
+    try testing.expectEqual(@as(usize, 0), s.replayRemaining());
+    try testing.expectEqual(Reason.replay_mismatch, s.send(&ident));
+    try testing.expectEqualStrings("recording ended: asked send 8212F11A809F", s.replayMismatch().?);
+
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const d = try openPty(&pty, &lock, null);
+    defer d.close();
+    try testing.expectEqual(@as(usize, 0), d.replayRemaining());
+    try testing.expect(d.replayMismatch() == null);
+}
+
+/// The calls of the replay-recording test. The last receive times out both ways: leniently
+/// because nothing is left, strictly because the recording says so.
+fn recordedCalls(s: *Session) !void {
+    try testing.expectEqual(Reason.ok, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.purge());
+    var dsr = false;
+    try testing.expectEqual(Reason.ok, s.getDsr(&dsr));
+    try testing.expect(dsr);
+    try testing.expectEqual(Reason.ok, s.send(&ident_a0));
+    var echo: [6]u8 = undefined;
+    try testing.expectEqual(Reason.ok, s.receive(&echo, 120, 30));
+    try testing.expectEqualSlices(u8, &ident_a0, &echo);
+    var ans: [4]u8 = undefined;
+    try testing.expectEqual(Reason.ok, s.receive(&ans, 1220, 30));
+    try testing.expectEqualSlices(u8, &answer, &ans);
+    try testing.expectEqual(Reason.timeout, s.receive(&ans, 100, 30));
+}
+
+test "a replay can be recorded, and that recording replays strictly" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    // A recording from before 2026-12-04: no v, no want, no event for an empty receive.
+    const src = try writeFile(dir.path, "old.jsonl",
+        \\{"t_us":0,"op":"open","path":"/dev/x"}
+        \\{"t_us":1,"op":"dsr","on":true}
+        \\{"t_us":2,"op":"send","hex":"8212F11A80A0"}
+        \\{"t_us":3,"op":"recv","hex":"8212F11A80A0"}
+        \\{"t_us":4,"op":"recv","hex":"82F1125A"}
+        \\{"t_us":5,"op":"close"}
+        \\
+    );
+    defer testing.allocator.free(src);
+    try testing.expectError(error.BadRecording, Session.openReplayOpts(testing.allocator, src, .{ .strict = true }));
+    {
+        const s = try Session.openReplayOpts(testing.allocator, src, .{ .record_dir = rec.path });
+        defer s.close();
+        try recordedCalls(s);
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    {
+        var r = try recording.load(testing.allocator, path);
+        defer r.deinit();
+        try testing.expectEqual(@as(u32, 2), r.version);
+        var ops: std.ArrayList(u8) = .empty;
+        defer ops.deinit(testing.allocator);
+        for (r.events) |e| {
+            if (ops.items.len > 0) try ops.append(testing.allocator, ',');
+            try ops.appendSlice(testing.allocator, @tagName(e.op));
+        }
+        try testing.expectEqualStrings("open,line,concept,purge,dsr,send,recv,recv,recv,close", ops.items);
+        const ev = r.events;
+        try testing.expect(ev[1].baud.? == 115200 and ev[1].bits.? == 8 and ev[1].parity.? == .none);
+        try testing.expectEqualSlices(u32, &bmw_fast_params, ev[2].params);
+        try testing.expectEqual(@as(?bool, true), ev[4].on);
+        try testing.expectEqualSlices(u8, &ident_a0, ev[5].bytes);
+        for (ev[6..9]) |e| try testing.expect(e.want != null and e.timeout_ms != null and e.tel_end_ms != null);
+        try testing.expect(ev[6].reason == null and ev[7].reason == null);
+        try testing.expectEqualStrings("timeout", ev[8].reason.?);
+        try testing.expectEqual(@as(usize, 0), ev[8].bytes.len);
+        try testing.expect(ev[8].want.? == 4 and ev[8].timeout_ms.? == 100 and ev[8].tel_end_ms.? == 30);
+    }
+    var text: [4096]u8 = undefined;
+    const fd = std.c.open(path, .{ .ACCMODE = .RDONLY });
+    defer _ = std.c.close(fd);
+    const n = std.c.read(fd, &text, text.len);
+    try testing.expect(std.mem.indexOf(u8, text[0..@intCast(n)], "\"op\":\"open\",\"path\":\"replay\",\"v\":2}") != null);
+    {
+        const s = try Session.openReplayOpts(testing.allocator, path, .{ .strict = true });
+        defer s.close();
+        try recordedCalls(s);
+        try testing.expectEqual(@as(usize, 0), s.replayRemaining());
+        try testing.expect(s.replayMismatch() == null);
+    }
+}
+
+test "a mismatched call is not written to a recording of the replay" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    const src = try writeFile(dir.path, "r.jsonl", strict_exchange);
+    defer testing.allocator.free(src);
+    {
+        const s = try Session.openReplayOpts(testing.allocator, src, .{ .strict = true, .record_dir = rec.path });
+        defer s.close();
+        try testing.expectEqual(Reason.ok, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+        try testing.expectEqual(Reason.replay_mismatch, s.setDtr(false));
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    var r = try recording.load(testing.allocator, path);
+    defer r.deinit();
+    try testing.expectEqual(@as(usize, 3), r.events.len);
+    try testing.expect(r.events[0].op == .open and r.events[1].op == .line and r.events[2].op == .close);
 }

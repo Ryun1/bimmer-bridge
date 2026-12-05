@@ -146,6 +146,38 @@ public class KlineInterfaceTests : IDisposable
     }
 
     [Fact]
+    public void ClearReason_ForgetsTheFirstFailure()
+    {
+        // One transport spans every job of a request: a failure in one must not name the next's.
+        var (ed, iface) = Create(KlineTransport.Device("/dev/does-not-exist", null), "/dev/does-not-exist");
+        using (ed)
+        {
+            try { iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { }
+            Assert.Equal(KlineReason.NoDevice, iface.Transport.LastReason);
+            iface.Transport.ClearReason();
+            Assert.Equal(KlineReason.Ok, iface.Transport.LastReason);
+        }
+    }
+
+    [Fact]
+    public void ClearReason_LeavesTheLatch()
+    {
+        var (ed, iface) = Create(KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse)));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.False(Transmit(iface, ClearFaults, out _));
+            iface.Transport.ClearReason();
+            Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
+            Assert.Equal("send", iface.Transport.Refusal.What);
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.Equal(KlineReason.GateRefused, iface.Transport.LastReason);
+        }
+    }
+
+    [Fact]
     public void Latch_SurvivesAnotherConnect()
     {
         // The next SGBD's INIT runs xconnect again: the refusal must still hold.
@@ -337,6 +369,139 @@ public class KlineInterfaceTests : IDisposable
         Assert.Equal([held.Pid], held.WaitForHolders(TimeSpan.FromSeconds(5)));
         held.Exit();
         Assert.Empty(KlineLibrary.CableHolders(held.Path));
+    }
+
+    /// The BMW-FAST ident exchange replayed leniently and recorded: the recording libkline
+    /// wrote, which a strict replay accepts.
+    string RecordedIdent()
+    {
+        var dir = _rec.NewDir();
+        var (ed, iface) = Create(KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse), recordDir: dir));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.True(Transmit(iface, Ident, out _), "recorded run: " + iface.Transport.LastReason);
+            Assert.True(iface.InterfaceDisconnect());
+        }
+        return Recordings.OnlyFile(dir);
+    }
+
+    [Fact]
+    public void Replay_recorded_then_strict_BmwFastIdent_matches_call_for_call()
+    {
+        var recorded = RecordedIdent();
+        var (ed, iface) = Create(KlineTransport.Replay(recorded, strict: true));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.True(Transmit(iface, Ident, out var response), "strict replay: " + iface.Transport.LastReason + " " + iface.Transport.ReplayMismatch);
+            Assert.Equal(Recordings.WithChecksum(IdentResponse), response.Take(IdentResponse.Length + 1).ToArray());
+            Assert.True(iface.InterfaceDisconnect());
+            Assert.Null(iface.Transport.ReplayMismatch);
+            Assert.Equal(0, iface.Transport.ReplayRemaining);
+        }
+    }
+
+    [Fact]
+    public void Strict_replay_with_other_parameters_is_a_mismatch()
+    {
+        var recorded = RecordedIdent();
+        var (ed, iface) = Create(KlineTransport.Replay(recorded, strict: true));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            var parameters = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.Equal(115200u, parameters[1]);
+            parameters[1] = 9600;
+            // EdiabasLib may report the refused line setting itself.
+            try { iface.CommParameter = parameters; }
+            catch (EdiabasNet.EdiabasNetException) { }
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.True(iface.InterfaceDisconnect());
+            // The concept, not the line: KlineInterface declares the concept, whose params hold the baud, before it sets the line.
+            Assert.Contains("(concept)", iface.Transport.ReplayMismatch);
+            Assert.Contains("recorded 271,115200", iface.Transport.ReplayMismatch);
+        }
+    }
+
+    [Fact]
+    public void Strict_replay_keeps_the_first_sessions_mismatch_across_a_reconnect()
+    {
+        var recorded = RecordedIdent();
+        var (ed, iface) = Create(KlineTransport.Replay(recorded, strict: true));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            var parameters = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            parameters[1] = 9600;
+            try { iface.CommParameter = parameters; }
+            catch (EdiabasNet.EdiabasNetException) { }
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.True(iface.InterfaceDisconnect());
+            var first = iface.Transport.ReplayMismatch;
+            Assert.Contains("recorded 271,115200", first);
+
+            // A second session, with the recorded parameters this time, replays the recording
+            // from its first event and matches it all. (The transport would declare the kept
+            // 9600 concept at connect; clear it so the session starts as the recorded one did.)
+            iface.Transport.SetConcept(null);
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.True(Transmit(iface, Ident, out _), "second session: " + iface.Transport.LastReason);
+            Assert.Equal(first, iface.Transport.ReplayMismatch);
+            Assert.True(iface.InterfaceDisconnect());
+
+            Assert.Equal(first, iface.Transport.ReplayMismatch);
+            Assert.Equal(2, iface.Transport.ReplayOpens);
+        }
+    }
+
+    [Fact]
+    public void Strict_replay_of_one_session_opens_the_recording_once()
+    {
+        var transport = KlineTransport.Replay(RecordedIdent(), strict: true);
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            Assert.Equal(0, transport.ReplayOpens);
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.True(Transmit(iface, Ident, out _));
+            Assert.True(iface.InterfaceDisconnect());
+            Assert.Equal(1, transport.ReplayOpens);
+        }
+    }
+
+    [Fact]
+    public void Strict_replay_stopped_early_leaves_events()
+    {
+        var recorded = RecordedIdent();
+        var (ed, iface) = Create(KlineTransport.Replay(recorded, strict: true));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.True(iface.InterfaceDisconnect());
+            Assert.Null(iface.Transport.ReplayMismatch);
+            Assert.True(iface.Transport.ReplayRemaining > 0);
+        }
+    }
+
+    [Fact]
+    public void A_transport_never_connected_was_not_opened()
+    {
+        var transport = KlineTransport.Replay(RecordedIdent(), strict: true);
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            Assert.False(transport.WasOpened);
+            Assert.True(iface.InterfaceConnect());
+            Assert.True(transport.WasOpened);
+            Assert.True(iface.InterfaceDisconnect());
+            Assert.True(transport.WasOpened);
+        }
     }
 
     [Fact]

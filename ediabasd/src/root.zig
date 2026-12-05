@@ -15,10 +15,44 @@ pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");
 
+/// The BEST/2 interpreter: reached only from tests and the dev runner.
+pub const interp = struct {
+    pub const container = @import("interp/container.zig");
+    pub const errors = @import("interp/errors.zig");
+    pub const machine = @import("interp/machine.zig");
+    pub const numbers = @import("interp/numbers.zig");
+    pub const operand = @import("interp/operand.zig");
+    pub const ops_args = @import("interp/ops_args.zig");
+    pub const ops_arith = @import("interp/ops_arith.zig");
+    pub const ops_convert = @import("interp/ops_convert.zig");
+    pub const ops_core = @import("interp/ops_core.zig");
+    pub const ops_string = @import("interp/ops_string.zig");
+    pub const run = @import("interp/run.zig");
+    pub const trace = @import("interp/trace.zig");
+};
+
+/// Developer tools, reached only from tests and the dev runner (src/dev/run_main.zig).
+pub const dev = struct {
+    pub const listing = @import("dev/listing.zig");
+};
+
+/// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the
+/// coverage record model the golden files are read with, and the opener of upstream's test SGBDs.
+pub const testing = struct {
+    pub const best_asm = @import("testing/best_asm.zig");
+    pub const coverage_model = @import("testing/coverage_model.zig");
+    pub const ecu = @import("testing/ecu.zig");
+    pub const sgbd_builder = @import("testing/sgbd_builder.zig");
+    pub const trace_follow = @import("testing/trace_follow.zig");
+};
+
 const std = @import("std");
 
 test {
     std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(testing);
+    std.testing.refAllDecls(interp);
+    std.testing.refAllDecls(dev);
 }
 
 /// The parts of libkline that open the cable or write a session's recording. Built from pieces

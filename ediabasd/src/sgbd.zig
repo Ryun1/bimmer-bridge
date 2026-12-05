@@ -24,7 +24,7 @@
 
 const std = @import("std");
 const win1252 = @import("win1252.zig");
-const build_options = @import("build_options");
+const test_ecu = @import("testing/ecu.zig");
 const Allocator = std.mem.Allocator;
 
 pub const xor: u8 = 0xF7;
@@ -120,6 +120,12 @@ pub const File = struct {
             .table_name = entry.name,
             .pos = entry.offset,
         };
+        // Every cell is at least its NUL, so cells that cannot fit in the bytes after the
+        // offset run past the end of the file, as reading them would find; refused before
+        // anything is allocated for them. readTableIndex bounded the count by max_cells.
+        if (entry.columns * (entry.rows + 1) > self.data.len - entry.offset) {
+            return cells.reader.fail("table {s} runs past the end of the file", .{entry.name});
+        }
         // Grown as cells are read, so a corrupt count fails at the end of the file rather
         // than allocating up front.
         var columns: std.ArrayList([]const u8) = .empty;
@@ -365,8 +371,10 @@ fn readTableIndex(r: Reader) Error![]const TableEntry {
         const offset = try r.xorInt(e + name_field, "table offset");
         const columns = try r.xorInt(e + name_field + 8, "table columns");
         const rows = try r.xorInt(e + name_field + 12, "table rows");
+        // Rows without columns hold no cells, so their count is bounded by nothing in the file.
         if (name.len == 0 or offset < plain_header or offset >= r.data.len or columns < 0 or rows < 0 or
-            columns > max_cells or rows > max_cells or @as(i64, columns) * (@as(i64, rows) + 1) > max_cells)
+            columns > max_cells or rows > max_cells or @as(i64, columns) * (@as(i64, rows) + 1) > max_cells or
+            (columns == 0 and rows > 0))
         {
             return r.fail("table index entry {d} is not a table", .{i});
         }
@@ -779,10 +787,7 @@ test "a file larger than the limit is refused before anything is read" {
 
 test "upstream's test files parse" {
     const io = testing.io;
-    var dir = std.Io.Dir.cwd().openDir(io, build_options.test_ecu_dir, .{}) catch |e| {
-        std.debug.print("run: git submodule update --init third_party/ediabaslib\n", .{});
-        return e;
-    };
+    var dir = try test_ecu.openTestEcu(io);
     defer dir.close(io);
     // Only cmd_test2.prg has an info section; the others' info offset is -1.
     const cases = [_]struct { file: []const u8, jobs: usize, tables: ?usize, info: bool }{
@@ -882,4 +887,39 @@ test "a table with no columns and hugely many rows is refused" {
     putXorInt(bytes, e + 8, 0);
     putXorInt(bytes, e + 12, 0x7FFFFFFF);
     try expectNotSgbd(a, bytes, "table index entry 0 is not a table");
+}
+
+test "a table with no columns and rows within the cell limit is refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b: SgbdBuilder = .init(a);
+    const bytes = b.job("INFO", "", null).table("T", &.{ &.{"A"}, &.{"x"} }).build();
+    const e = headerInt(bytes, 0x84) + 4 + 0x40;
+    putXorInt(bytes, e + 8, 0);
+    putXorInt(bytes, e + 12, max_cells);
+    try expectNotSgbd(a, bytes, "table index entry 0 is not a table");
+    // No columns and no rows is an empty table.
+    putXorInt(bytes, e + 12, 0);
+    var diag: Diagnostic = .{};
+    const t = (try (try parse(a, bytes, &diag)).table(a, "T", &diag)).?;
+    try testing.expectEqual(0, t.columns.len);
+    try testing.expectEqual(0, t.rows.len);
+}
+
+test "a table claiming more cells than the file has bytes is refused before its rows are allocated" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b: SgbdBuilder = .init(a);
+    const built = b.job("INFO", "", null).table("T", &.{ &.{"A"}, &.{"x"} }).build();
+    // 100,000 empty cells (a NUL each, XORed) after the file: rows, but not 3,999,999 of them.
+    const bytes = try std.mem.concat(a, u8, &.{ built, &([_]u8{0xF7} ** 100_000) });
+    putXorInt(bytes, headerInt(bytes, 0x84) + 4 + 0x40 + 12, max_cells - 1);
+    var diag: Diagnostic = .{};
+    const f = try parse(a, bytes, &diag);
+    var counting = std.testing.FailingAllocator.init(a, .{});
+    try testing.expectError(error.NotSgbd, f.table(counting.allocator(), "T", &diag));
+    try testing.expectEqualStrings("table T runs past the end of the file", diag.message);
+    try testing.expect(counting.allocated_bytes < 4096);
 }

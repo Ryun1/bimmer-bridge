@@ -35,7 +35,8 @@ public static class OwnerOnly
 /// <summary>
 /// ediabasd's config: <c>$XDG_CONFIG_HOME/bimmer-bridge/config.json</c> (default
 /// <c>~/.config/…</c>). State (audit log, variant cache, refusal latch) goes to
-/// <c>$XDG_STATE_HOME/bimmer-bridge/</c> (default <c>~/.local/state/…</c>).
+/// <c>$XDG_STATE_HOME/bimmer-bridge/</c> (default <c>~/.local/state/…</c>). An XDG value or a
+/// HOME that is not an absolute path is not used; with neither, there is no config.
 /// Unknown keys are errors: a typo must not leave a setting at its default silently.
 /// </summary>
 public sealed class NativeConfig
@@ -99,11 +100,14 @@ public sealed class NativeConfig
         public int? LatencyMs { get; set; }
     }
 
-    /// The default config path for this environment.
-    public static string DefaultPath(IReadOnlyDictionary<string, string?> env) =>
-        Path.Combine(XdgDir(env, "XDG_CONFIG_HOME", ".config"), AppDir, "config.json");
+    /// The default config path for this environment; null when neither XDG_CONFIG_HOME nor HOME
+    /// is an absolute path.
+    public static string? DefaultPath(IReadOnlyDictionary<string, string?> env) =>
+        XdgDir(env, "XDG_CONFIG_HOME", ".config") is { } dir ? Path.Combine(dir, AppDir, "config.json") : null;
 
-    static string XdgDir(IReadOnlyDictionary<string, string?> env, string name, string fallback)
+    /// An absolute XDG value, else an absolute HOME and the fallback, else null: a relative
+    /// directory would move with the current directory, and the latch with it.
+    static string? XdgDir(IReadOnlyDictionary<string, string?> env, string name, string fallback)
     {
         var v = env.TryGetValue(name, out var x) ? x : null;
         if (!string.IsNullOrEmpty(v) && Path.IsPathRooted(v))
@@ -111,10 +115,8 @@ public sealed class NativeConfig
             return v;
         }
 
-        var home = env.TryGetValue("HOME", out var h) && !string.IsNullOrEmpty(h)
-            ? h
-            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return Path.Combine(home, fallback);
+        var home = env.TryGetValue("HOME", out var h) ? h : null;
+        return !string.IsNullOrEmpty(home) && Path.IsPathRooted(home) ? Path.Combine(home, fallback) : null;
     }
 
     /// The process environment, for <see cref="Load"/>.
@@ -129,6 +131,11 @@ public sealed class NativeConfig
     public static (NativeConfig? Config, IReadOnlyList<string> Errors) Load(string? path, IReadOnlyDictionary<string, string?> env)
     {
         path ??= DefaultPath(env);
+        if (path is null)
+        {
+            return (null, ["config: no config path: HOME is not set or not an absolute path, and XDG_CONFIG_HOME is not an absolute path"]);
+        }
+
         string text;
         try
         {
@@ -189,8 +196,16 @@ public sealed class NativeConfig
             RecordDir = string.IsNullOrWhiteSpace(dto.RecordDir) ? null : dto.RecordDir,
             LatencyMs = dto.LatencyMs ?? 1,
             ConfigPath = path,
-            StateDir = Path.Combine(XdgDir(env, "XDG_STATE_HOME", Path.Combine(".local", "state")), AppDir),
         };
+        if (XdgDir(env, "XDG_STATE_HOME", Path.Combine(".local", "state")) is { } state)
+        {
+            c.StateDir = Path.Combine(state, AppDir);
+        }
+        else
+        {
+            errors.Add("config: no state folder: HOME is not set or not an absolute path, and XDG_STATE_HOME is not an absolute path");
+        }
+
         errors.AddRange(c.Validate());
         return errors.Count == 0 ? (c, errors) : (null, errors);
     }
