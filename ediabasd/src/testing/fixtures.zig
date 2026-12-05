@@ -835,7 +835,7 @@ test "fix_core.prg reads back: its jobs, each ending in eoj" {
     }
 }
 
-test "the fixtures: CORE_MISC and CORE_MISC_ERR are followed to their ends with no mismatch; the runs stop at CORE_STRINGS's scmp and FILE_READ's cfgsg" {
+test "the fixtures: CORE_STRINGS and CORE_INDEXED are followed to their end" {
     const trace_follow = ediabasd.testing.trace_follow;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -853,13 +853,21 @@ test "the fixtures: CORE_MISC and CORE_MISC_ERR are followed to their ends with 
     try testing.expectEqual(2, f.runs);
     try testing.expectEqual(0, f.runs_complete);
     // fix_core: INITIALISIERUNG 2, CORE_MISC 81, CORE_MISC_ERR 2 (its end line, end error
-    // EDIABAS_BIP_0008, held too), CORE_STRINGS's two moves; fix_files: INITIALISIERUNG 2.
-    try testing.expectEqual(2 + 81 + 2 + 2 + 2, f.steps);
+    // EDIABAS_BIP_0008, held too), CORE_STRINGS 103 and CORE_INDEXED 73 (their end lines held:
+    // end ok), CORE_SHIFTS's move and setc before its first lsl; fix_files: INITIALISIERUNG 2.
+    try testing.expectEqual(2 + 81 + 2 + 103 + 73 + 2 + 2, f.steps);
     try testing.expectEqual(2, f.stopped_at.len);
-    try testing.expectEqualStrings("fix_core: scmp", f.stopped_at[0]);
+    try testing.expectEqualStrings("fix_core: lsl", f.stopped_at[0]);
     try testing.expectEqualStrings("fix_files: cfgsg", f.stopped_at[1]);
-    // move, nop, eoj, jt, jnt, pushf, pop, gettmr, settmr, sett, clrt, swap, break.
-    try testing.expectEqual(13, f.opcodes.count());
+    try testing.expectEqual(27, f.opcodes.count());
+    try f.expectOpcodes(&.{
+        // Core, from CORE_MISC, the flag and trap probes, and the setc before CORE_SHIFTS's lsl.
+        "move",   "nop",    "eoj",    "jt",     "jnt",    "pushf",  "pop",
+        "gettmr", "settmr", "sett",   "clrt",   "swap",   "break",  "setc",
+        // The 13 string opcodes, from CORE_STRINGS and CORE_INDEXED.
+        "scmp",   "scat",   "scut",   "slen",   "spaste", "serase", "srevrs",
+        "stoken", "strcat", "strcmp", "strlen", "setspc", "ssize",
+    });
 }
 
 const listing = ediabasd.dev.listing;

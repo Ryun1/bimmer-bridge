@@ -52,6 +52,31 @@ pub const Followed = struct {
     stopped_at: []const []const u8 = &.{},
     /// The first line that differs; following stops there.
     mismatch: ?Mismatch = null,
+
+    /// Fails unless the opcodes that ran are exactly `names` (upstream's mnemonics, any order),
+    /// printing each one that differs.
+    pub fn expectOpcodes(self: *const Followed, names: []const []const u8) !void {
+        var ok = true;
+        for (0..interp.operand.opcode_count) |c| {
+            const op = run.opcode(@intCast(c)).?;
+            const listed = for (names) |n| {
+                if (std.mem.eql(u8, n, op.mnemonic)) break true;
+            } else false;
+            if (listed != self.opcodes.isSet(c)) {
+                std.debug.print("opcode {s}: {s}\n", .{ op.mnemonic, if (listed) "listed, not run" else "run, not listed" });
+                ok = false;
+            }
+        }
+        for (names) |n| {
+            for (0..interp.operand.opcode_count) |c| {
+                if (std.mem.eql(u8, n, run.opcode(@intCast(c)).?.mnemonic)) break;
+            } else {
+                std.debug.print("opcode {s}: no such mnemonic\n", .{n});
+                ok = false;
+            }
+        }
+        if (!ok or self.opcodes.count() != names.len) return error.TestUnexpectedResult;
+    }
 };
 
 /// Follows a steps file: one Machine and one SharedMemory per run, each job begun as its `job`
@@ -679,7 +704,7 @@ test "init and exit jobs read the standard arguments the follower gives them" {
     try testing.expectEqualStrings("<000000A3: pary S0: {$61.B}", g.mismatch.?.got);
 }
 
-test "corpus a: 108 runs followed to their end, 1,447 steps, no mismatch" {
+test "corpus a: 120 runs followed to their end, 1,710 steps, no mismatch" {
     const io = testing.io;
     var dir = try test_ecu.openTestEcu(io);
     defer dir.close(io);
@@ -692,24 +717,22 @@ test "corpus a: 108 runs followed to their end, 1,447 steps, no mismatch" {
         return error.TestUnexpectedResult;
     }
     try testing.expectEqual(125, f.runs);
-    try testing.expectEqual(108, f.runs_complete);
-    try testing.expectEqual(1447, f.steps);
-    try testing.expectEqual(22, f.opcodes.count());
-    try testing.expectEqual(17, f.stopped_at.len);
-    // Where the 17 runs stop, by opcode: task 10 (strings) and plan 3 (tabset). The 15 strcmp
-    // runs are results11, 14 to 16 and 17_1 to 17_11, each in cmd_test2's INITIALISIERUNG;
-    // results10 stops at ssize in TEST_SREG, results32 at tabset in TEST_RAISE_BIP10.
-    const by_opcode = [_]struct { []const u8, usize }{ .{ "strcmp", 15 }, .{ "ssize", 1 }, .{ "tabset", 1 } };
-    for (by_opcode) |e| {
-        var n: usize = 0;
-        for (f.stopped_at) |s| {
-            if (std.mem.endsWith(u8, s, e[0]) and s[s.len - e[0].len - 1] == ' ') n += 1;
-        }
-        testing.expectEqual(e[1], n) catch |err| {
-            std.debug.print("stops at {s}\n", .{e[0]});
-            return err;
-        };
-    }
-    try testing.expectEqualStrings("results10: ssize", f.stopped_at[0]);
-    try testing.expectEqualStrings("results32: tabset", f.stopped_at[16]);
+    try testing.expectEqual(120, f.runs_complete);
+    try testing.expectEqual(1710, f.steps);
+    try testing.expectEqual(25, f.opcodes.count());
+    // Task 9's 23 and, of the strings, strcmp and ssize. Corpus a also runs scat, scut, serase,
+    // setspc, spaste, srevrs, stoken and strcat, but each only after an arithmetic, conversion or
+    // table opcode in its run, where following stops.
+    try f.expectOpcodes(&.{
+        "move",   "clear", "jz",   "jnz",   "clrc",   "eoj",    "push",   "pop",
+        "settmr", "sett",  "clrt", "break", "eerr",   "atsp",   "parb",   "parw",
+        "parl",   "pars",  "parr", "pary",  "shmset", "shmget", "generr", "strcmp",
+        "ssize",
+    });
+    // Where the 5 runs stop: tasks 11 (subb, divs), 12 (fix2hex, a2fix) and plan 3 (tabset).
+    // Of the 15 runs that stopped at strcmp in cmd_test2's INITIALISIERUNG, 12 now run to their
+    // end and results11, 15 and 16 stop later; results10 now passes ssize in TEST_SREG.
+    const stops = [_][]const u8{ "results10: fix2hex", "results11: subb", "results15: divs", "results16: a2fix", "results32: tabset" };
+    try testing.expectEqual(stops.len, f.stopped_at.len);
+    for (stops, f.stopped_at) |want, got| try testing.expectEqualStrings(want, got);
 }

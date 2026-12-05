@@ -406,6 +406,10 @@ pub const Machine = struct {
     imm: [2]std.ArrayList(u8) = .{ .empty, .empty },
     /// Room operand.zig builds a write's bytes in before they reach a register.
     scratch: std.ArrayList(u8) = .empty,
+    /// Room an opcode handler builds a new byte[] in (ops_string.zig), reused from step to step
+    /// so a loop does not grow the arena. No operand accessor touches it, so a handler may pass
+    /// it to setString, setArray or setRaw, which copy through `scratch` or into a register.
+    work: std.ArrayList(u8) = .empty,
 
     /// A bound upstream lacks (its Stack<byte> grows without end): a push past it is Failed.
     pub const stack_cap = 65536;
