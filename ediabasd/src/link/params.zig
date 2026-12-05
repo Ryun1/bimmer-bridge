@@ -14,7 +14,7 @@
 //!
 //! What this cable is, as upstream sees it: `HasAdapterEcho` is true (the K-line cable echoes
 //! every byte sent), `EdicSimulation` is false, and `DisabledConceptsList` is null (the binding
-//! sets no `ObdDisabledConcepts`), so the disabled-concepts check (Obd:483) refuses nothing.
+//! sets no `ObdDisabledConcepts`), so the disabled-concepts check (Obd:482) refuses nothing.
 //! `parse` takes no session and makes no call: what is declared to libkline, and when, is the
 //! link's (task 4).
 
@@ -25,7 +25,7 @@ const errors = @import("../interp/errors.zig");
 pub const Concept = enum(u32) { kwp2000_star = 0x010D, bmw_fast = 0x010F };
 
 /// The line's parity (upstream's SerialParity: None for BMW-FAST, Even for KWP2000*). Eight data
-/// bits and one stop bit for both (`dataBits = 8`, Obd:478).
+/// bits and one stop bit for both (`dataBits = 8`, Obd:476).
 pub const Parity = enum { none, even };
 
 /// EvalChecksumPar, Obd:3013: bit 0 clear is ParChecksumByUser, bit 1 set is ParChecksumNoCheck;
@@ -33,54 +33,128 @@ pub const Parity = enum { none, even };
 /// flags element has both false.
 pub const Checksum = struct { by_user: bool = false, no_check: bool = false };
 
-/// The Par* fields the setter fills (Obd:390), and the line it asks for. Every number is
-/// upstream's `int`, the element's 32 bits as `(int)` reinterprets them (ruling P4-F7); times in
-/// milliseconds.
+/// The Par* fields upstream keeps between setters and the link's transmit reads: what the
+/// setter's reset (Obd:417-457) and its concept's branch leave. The defaults are the reset.
+/// Upstream's other Par* fields (the NR21/NR23 times and retries, the wake address, the tester
+/// present and start-communication telegrams) are 0 or empty for both concepts here, and are not
+/// held. Numbers are upstream's `int` (ruling P4-F7); times in milliseconds.
+pub const Par = struct {
+    /// ParTransmitFunc: the concept whose transmit runs; null is upstream's null, on which a
+    /// transmit gives IFH-0006 (TransmitData, Obd:1674).
+    transmit: ?Concept = null,
+    timeout_std: i32 = 0,
+    regen_time: i32 = 0,
+    timeout_tel_end: i32 = 0,
+    /// ParInterbyteTime, the transmit's own pause between bytes sent: element 5 for KWP2000*; 0
+    /// for BMW-FAST (the reset, Obd:425). Not the line's: the setter always asks the line for an
+    /// inter-byte time of 0 (Obd:900), for KWP2000* too.
+    interbyte_time: i32 = 0,
+    retry_nr78: i32 = 0,
+    timeout_nr78: i32 = 0,
+    checksum: Checksum = .{},
+};
+
+/// The reset alone (Obd:417-457): what upstream holds after a null block (the parameters
+/// cleared, Obd:459) and, with concept 0's exception, after every `raise` and `upstream_only`
+/// (see `parAfter`).
+pub const cleared: Par = .{};
+
+/// What a block that passes the setter gives: the Par* fields (`par`) and the line the setter
+/// then asks for (`baud`, `parity`, `dtr`; RTS always off, `stateRts`, Obd:479; the line's
+/// inter-byte time always 0, Obd:900). Every number is upstream's `int`, the element's 32 bits as
+/// `(int)` reinterprets them (ruling P4-F7); times in milliseconds.
 pub const Params = struct {
     concept: Concept,
     /// `baudRate = (int)CommParameterProtected[1]`. 0 or negative is passed on as it is: the
     /// binding's SetConfig refuses it before libkline is called (KlineTransport.cs:297), which
-    /// is the link's to port (P4-F7), not the setter's.
+    /// is the link's to port (P4-F7, P4-R8), not the setter's.
     baud: i32,
     parity: Parity,
     /// The DTR state the setter puts on the line, `stateDtr` (Obd:817): HasAdapterEcho, so on for
     /// BMW-FAST; left false for KWP2000*. (ParSendSetDtr, the DTR pulse during a send, is
     /// `!HasAdapterEcho` for both, Obd:797 and :824: false on this cable, so it is not held.)
-    /// RTS is always off (`stateRts`, Obd:481).
     dtr: bool,
     timeout_std: i32,
     regen_time: i32,
     timeout_tel_end: i32,
-    /// ParInterbyteTime: element 5 for KWP2000*; 0 for BMW-FAST (the setter's reset, Obd:425).
+    /// ParInterbyteTime (see `Par.interbyte_time`): never passed to the line, whose inter-byte
+    /// time is always 0 (Obd:900).
     interbyte_time: i32,
     retry_nr78: i32,
     timeout_nr78: i32,
     checksum: Checksum,
+
+    /// The Par* fields upstream keeps after this setter.
+    pub fn par(p: Params) Par {
+        return .{
+            .transmit = p.concept,
+            .timeout_std = p.timeout_std,
+            .regen_time = p.regen_time,
+            .timeout_tel_end = p.timeout_tel_end,
+            .interbyte_time = p.interbyte_time,
+            .retry_nr78 = p.retry_nr78,
+            .timeout_nr78 = p.timeout_nr78,
+            .checksum = p.checksum,
+        };
+    }
 };
 
 /// The setter threw a .NET exception (not an EDIABAS error).
 pub const Failed = struct {
-    /// .NET's message for the exception.
+    /// .NET's message for the exception: static, valid for the program's life.
     exception: []const u8,
-    /// The state the setter had written when it threw, which upstream keeps: ParTransmitFunc is
-    /// the concept's, and the fields the setter assigned before the throw hold their values;
-    /// the rest hold the setter's reset (0, checksum flags false). `baud`, `parity` and `dtr` are
-    /// what the setter had computed: it threw before the line call, so none of them was applied,
-    /// and no line, DTR or RTS call is made.
-    left: Params,
+    /// The Par* state upstream keeps after the throw: ParTransmitFunc is the concept's, the
+    /// fields the setter assigned before the throw hold their values, and the rest hold the
+    /// reset (0, checksum flags false). The setter threw before its line call, so no line, DTR,
+    /// RTS or inter-byte call follows, and the line stays as the last setter that reached it
+    /// left it: the line the setter had computed is discarded with its locals, so it is not here.
+    left: Par,
 };
 
+/// The setter's answer. Every variant follows upstream's reset (Obd:417-457), which runs before
+/// any check: `parAfter` gives the Par* state upstream holds for each, which the link's setter
+/// (task 4) stores in place of its previous parameters, whatever the variant (ruling P4-R8).
 pub const Parsed = union(enum) {
+    /// The block passed the setter's checks: the link stores `par()` and asks for the line.
     params: Params,
-    /// SetError(code) and nothing more: the line is not touched.
+    /// SetError(code), after the reset: the link stores `parAfter`'s state (the reset; a concept-0
+    /// block keeps its timeouts, Obd:421) and makes no line call.
     raise: errors.Code,
     /// A concept EdiabasLib has a transport for and this engine does not, which the gate refuses
     /// (DS1 0x0005, DS2 0x0006, KWP2000 BMW 0x010C, with a block that passes the setter's own
-    /// checks): the setter goes on to the line, which the latched session refuses (IFH-0041).
+    /// checks): the setter goes on to the line, which the latched session refuses (IFH-0041). The
+    /// link asks for the line (task 4) and stores `parAfter`'s state, the reset. (Upstream would
+    /// keep that concept's transmit function and timeouts; this engine has no such transmit, so
+    /// it holds the reset, as it does for the `raise` of a 0x010C block whose telegram length is
+    /// above 11, which upstream answers after setting TransKwp2000Bmw, Obd:732. Ruling P4-R8.)
     upstream_only,
-    /// The setter threw: the 7-value KWP2000* block (Obd:795 reads index 7).
+    /// The setter threw: the 7-value KWP2000* block (Obd:795 reads index 7). The link stores
+    /// `left` and makes no line call.
     failed: Failed,
 };
+
+/// The Par* state upstream holds when the setter returns with `parsed` for `block`, given the
+/// state before it (`previous`): the reset, then what the concept's branch set. The reset keeps
+/// the timeouts of a concept-0 block (`edicPar`, Obd:402, :421), and still clears the transmit
+/// function and the checksum flags.
+pub fn parAfter(block: []const u32, parsed: Parsed, previous: Par) Par {
+    return switch (parsed) {
+        .params => |p| p.par(),
+        .failed => |f| f.left,
+        .raise, .upstream_only => {
+            var r = cleared;
+            if (block.len > 0 and block[0] == 0x0000) {
+                r.timeout_std = previous.timeout_std;
+                r.regen_time = previous.regen_time;
+                r.timeout_tel_end = previous.timeout_tel_end;
+                r.interbyte_time = previous.interbyte_time;
+                r.retry_nr78 = previous.retry_nr78;
+                r.timeout_nr78 = previous.timeout_nr78;
+            }
+            return r;
+        },
+    };
+}
 
 /// .NET's IndexOutOfRangeException message (as in src/interp/ops_core.zig).
 const index_out_of_range = "Index was outside the bounds of the array.";
@@ -91,12 +165,11 @@ fn int(element: u32) i32 {
 }
 
 /// The CommParameter setter, Obd:390 to :851 (its answer; the line calls after the switch,
-/// Obd:869 on, are the link's). The reset of every Par* field (Obd:413-455) is `Params`' and
-/// `Failed.left`'s starting values.
+/// Obd:869 on, are the link's). The state each answer leaves is `parAfter`'s.
 pub fn parse(block: []const u32) Parsed {
-    // Obd:462: "Parameter length too short".
+    // Obd:463: "Parameter length too short".
     if (block.len < 1) return .{ .raise = errors.ifh_0041 };
-    // Obd:476: `uint concept`, all 32 bits; a value above 0xFFFF reaches the default branch.
+    // Obd:480: `uint concept`, all 32 bits; a value above 0xFFFF reaches the default branch.
     return switch (block[0]) {
         // Raw (EDIC), Obd:497: not in EDIC simulation.
         0x0000 => .{ .raise = errors.ifh_0014 },
@@ -129,7 +202,7 @@ fn kwp2000Bmw(block: []const u32) Parsed {
     if (block.len < 33) return .{ .raise = errors.ifh_0041 };
     // ParTesterPresentTelLen, Obd:742; the copy of its bytes reads at most index 20.
     if (int(block[9]) > 11) return .{ .raise = errors.ifh_0041 };
-    // ParStartCommTelLen, Obd:754; the copy reads at most index 32.
+    // ParStartCommTelLen, Obd:755; the copy reads at most index 32.
     if (int(block[21]) > 11) return .{ .raise = errors.ifh_0041 };
     return .upstream_only;
 }
@@ -139,29 +212,29 @@ fn kwp2000Bmw(block: []const u32) Parsed {
 /// are set (copied as `failed`).
 fn kwp2000Star(block: []const u32) Parsed {
     if (block.len < 7) return .{ .raise = errors.ifh_0041 };
-    var p: Params = .{
+    // Obd:780-795, in upstream's order, on the reset's state.
+    var left = cleared;
+    if (block.len >= 22) left.checksum = evalChecksumPar(block[21]);
+    const baud = int(block[1]);
+    left.transmit = .kwp2000_star;
+    left.timeout_std = int(block[2]);
+    left.regen_time = int(block[3]);
+    left.timeout_tel_end = int(block[4]);
+    left.interbyte_time = int(block[5]);
+    if (block.len < 8) return .{ .failed = .{ .exception = index_out_of_range, .left = left } };
+    return .{ .params = .{
         .concept = .kwp2000_star,
-        .baud = 0,
+        .baud = baud,
         .parity = .even,
         .dtr = false,
-        .timeout_std = 0,
-        .regen_time = 0,
-        .timeout_tel_end = 0,
-        .interbyte_time = 0,
-        .retry_nr78 = 0,
-        .timeout_nr78 = 0,
-        .checksum = .{},
-    };
-    if (block.len >= 22) p.checksum = evalChecksumPar(block[21]);
-    p.baud = int(block[1]);
-    p.timeout_std = int(block[2]);
-    p.regen_time = int(block[3]);
-    p.timeout_tel_end = int(block[4]);
-    p.interbyte_time = int(block[5]);
-    if (block.len < 8) return .{ .failed = .{ .exception = index_out_of_range, .left = p } };
-    p.timeout_nr78 = int(block[7]);
-    p.retry_nr78 = int(block[6]);
-    return .{ .params = p };
+        .timeout_std = left.timeout_std,
+        .regen_time = left.regen_time,
+        .timeout_tel_end = left.timeout_tel_end,
+        .interbyte_time = left.interbyte_time,
+        .retry_nr78 = int(block[6]),
+        .timeout_nr78 = int(block[7]),
+        .checksum = left.checksum,
+    } };
 }
 
 /// BMW-FAST, Obd:801.
@@ -242,11 +315,8 @@ test "parse: a KWP2000* block of exactly 7 fails, as upstream's read of index 7 
     // IndexOutOfRangeException, after ParTransmitFunc and the four timeouts before it are set.
     const f = parse(kwp_block[0..7]).failed;
     try testing.expectEqualStrings("Index was outside the bounds of the array.", f.exception);
-    try testing.expectEqual(Params{
-        .concept = .kwp2000_star,
-        .baud = 9600,
-        .parity = .even,
-        .dtr = false,
+    try testing.expectEqual(Par{
+        .transmit = .kwp2000_star,
         .timeout_std = 1200,
         .regen_time = 20,
         .timeout_tel_end = 10,
@@ -325,4 +395,53 @@ test "parse: a parameter above 0x7FFFFFFF is the negative number upstream's cast
     // The concept keeps all 32 bits: 0x0001010F is not BMW-FAST.
     try testing.expectEqual(Parsed{ .raise = errors.ifh_0014 }, parse(&.{ 0x0001010F, 115200, 1200, 20, 10, 2, 5000 }));
     try testing.expectEqual(Parsed{ .raise = errors.ifh_0014 }, parse(&.{0xFFFFFFFF}));
+}
+
+test "parAfter: every answer follows upstream's reset; a concept-0 block keeps its timeouts" {
+    // The state a BMW-FAST setter leaves, with flags.
+    const previous = parse(&(fast_block ++ [_]u32{2})).params.par();
+    try testing.expectEqual(Par{
+        .transmit = .bmw_fast,
+        .timeout_std = 1200,
+        .regen_time = 20,
+        .timeout_tel_end = 10,
+        .interbyte_time = 0,
+        .retry_nr78 = 2,
+        .timeout_nr78 = 5000,
+        .checksum = .{ .by_user = true, .no_check = true },
+    }, previous);
+    // raise and upstream_only: the reset, nothing of the previous state (Obd:417-457).
+    var dcan: [30]u32 = @splat(0);
+    dcan[0] = 0x0110;
+    var ds2: [8]u32 = @splat(0);
+    ds2[0] = 6;
+    for ([_][]const u32{ &.{}, &.{0x010F}, &.{ 1, 9600, 18, 0, 0, 1200, 20 }, &.{ 0x010B, 1 }, &dcan, &.{0x0001010F}, &ds2 }) |block| {
+        const parsed = parse(block);
+        try testing.expect(parsed == .raise or parsed == .upstream_only);
+        try testing.expectEqual(cleared, parAfter(block, parsed, previous));
+    }
+    // Concept 0 (`edicPar`, Obd:421): the timeouts are kept; the transmit function and the
+    // checksum flags are cleared all the same.
+    for ([_][]const u32{ &.{0}, &.{ 0, 9600, 0, 0, 0x81 } }) |block| {
+        try testing.expectEqual(Par{
+            .transmit = null,
+            .timeout_std = 1200,
+            .regen_time = 20,
+            .timeout_tel_end = 10,
+            .interbyte_time = 0,
+            .retry_nr78 = 2,
+            .timeout_nr78 = 5000,
+            .checksum = .{},
+        }, parAfter(block, parse(block), previous));
+    }
+    // params: its own fields, nothing of the previous state.
+    const kwp = parse(&kwp_block);
+    try testing.expectEqual(kwp.params.par(), parAfter(&kwp_block, kwp, previous));
+    try testing.expectEqual(@as(?Concept, .kwp2000_star), kwp.params.par().transmit);
+    try testing.expectEqual(Checksum{}, kwp.params.par().checksum);
+    // failed: what upstream kept at the throw.
+    const f = parse(kwp_block[0..7]);
+    try testing.expectEqual(f.failed.left, parAfter(kwp_block[0..7], f, previous));
+    // A null block (the parameters cleared) is the reset.
+    try testing.expectEqual(Par{}, cleared);
 }

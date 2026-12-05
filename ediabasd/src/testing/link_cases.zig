@@ -173,7 +173,7 @@ fn checkCase(c: ConceptCase) !void {
     const line = findOp(c.strict, "line");
     if (owner != null and owner.? == .decision_j) return;
     if (got == .params and owner == null) {
-        // The line the setter asked for is the one parse gives (Obd:871, :885, :890).
+        // The line the setter asked for is the one parse gives (Obd:871, :886, :892).
         const l = line orelse return error.TestUnexpectedResult;
         const p = got.params;
         try testing.expectEqual(@as(i64, p.baud), try field(l, "baud", .integer));
