@@ -171,15 +171,19 @@ pub const Service = struct {
     // ---- describeFile --------------------------------------------------------------------
 
     /// One job (`job` given), one table (`table` given), else the job list, read from the SGBD
-    /// file itself. `code` adds each job's code bytes as base64.
-    pub fn describeFile(self: *const Service, arena: Allocator, ecu: ?[]const u8, job: ?[]const u8, table: ?[]const u8, filter: ?[]const u8, code: bool, audit: *Audit) !Outcome(Value) {
+    /// file itself. `code` adds each job's code bytes as base64; `detail` adds each listed job's
+    /// arguments and results (the front refuses it with a job or a table; here it applies to the
+    /// list only).
+    pub fn describeFile(self: *const Service, arena: Allocator, ecu: ?[]const u8, job: ?[]const u8, table: ?[]const u8, filter: ?[]const u8, code: bool, detail: bool, audit: *Audit) !Outcome(Value) {
         if (job) |j| return self.describeJobFromFile(arena, ecu, j, code, audit);
         if (table) |t| return self.readTableFromFile(arena, ecu, t, filter, audit);
-        return self.describeListFromFile(arena, ecu, filter, code, audit);
+        return self.describeListFromFile(arena, ecu, filter, code, detail, audit);
     }
 
-    /// DescribeListFromFile: verdicts as a run would give them, every description read.
-    fn describeListFromFile(self: *const Service, arena: Allocator, ecu: ?[]const u8, filter: ?[]const u8, code: bool, audit: *Audit) !Outcome(Value) {
+    /// DescribeListFromFile: verdicts as a run would give them, every description read. With
+    /// `detail` each job also has `arguments` and `results` after `code`, as one job's answer
+    /// gives them; without, neither key is there.
+    fn describeListFromFile(self: *const Service, arena: Allocator, ecu: ?[]const u8, filter: ?[]const u8, code: bool, detail: bool, audit: *Audit) !Outcome(Value) {
         const start = self.now();
         const opened = switch (try self.openSgbd(arena, ecu, "_JOBS", audit)) {
             .ok => |o| o,
@@ -191,12 +195,17 @@ pub const Service = struct {
             if (!matchesFilter(j.name, filter)) continue;
             const comment = try joinedOrNull(arena, j.comment);
             const verdict = try self.policy.evaluate(arena, opened.ecu, j.name, null, null);
-            try jobs.append(try object(arena, &.{
+            var listed = try object(arena, &.{
                 .{ "name", str(j.name) },
                 .{ "comment", optStr(comment) },
                 .{ "verdict", try self.verdictValue(arena, verdict, .read, comment) },
                 .{ "code", if (code) try codeOf(arena, &opened.file, j.name) else .null },
-            }));
+            });
+            if (detail) {
+                try listed.object.put(arena, "arguments", try parameters(arena, j.arguments));
+                try listed.object.put(arena, "results", try parameters(arena, j.results));
+            }
+            try jobs.append(listed);
         }
         var tables = std.json.Array.init(arena);
         for (opened.file.table_names) |t| try tables.append(str(t));
@@ -675,6 +684,13 @@ fn expectKeys(want: []const []const u8, v: Value) !void {
     for (want, keys) |w, k| try testing.expectEqualStrings(w, k);
 }
 
+/// `want` and `got` serialise to the same JSON text.
+fn expectSameJson(arena: Allocator, want: Value, got: Value) !void {
+    const w = try std.json.Stringify.valueAlloc(arena, want, .{});
+    const g = try std.json.Stringify.valueAlloc(arena, got, .{});
+    try testing.expectEqualStrings(w, g);
+}
+
 fn entry(list: []const Value, name: []const u8) !Value {
     for (list) |e| {
         const n = try get(e, "name");
@@ -937,7 +953,7 @@ test "a file over the SGBD size limit is sgbd_unreadable" {
     const s = f.service();
     var audit: Audit = .{};
     const message = "BIG's SGBD file could not be read as one (the file is larger than 33554432 bytes). Nothing was sent.";
-    const r1 = try failed(try s.describeFile(f.a(), "big", null, null, null, false, &audit));
+    const r1 = try failed(try s.describeFile(f.a(), "big", null, null, null, false, false, &audit));
     try expectFailure("sgbd_unreadable", message, r1);
     try expectString("BIG", r1.details, "ecu");
     try expectString("the file is larger than 33554432 bytes", r1.details, "reason");
@@ -959,12 +975,12 @@ test "an Ecu folder that cannot be listed: describe says ecu_not_found, describe
     try expectFailure("ecu_not_found", not_found, try failed(try s.describe(f.a(), "testecu", "INFO", null, true, &audit)));
     // EdiabasService.OpenSgbd: an IOException is the file that could not be read.
     const unread = "TESTECU's SGBD file could not be read as one (the file could not be read). Nothing was sent.";
-    const file = try failed(try s.describeFile(f.a(), "testecu", null, null, null, false, &audit));
+    const file = try failed(try s.describeFile(f.a(), "testecu", null, null, null, false, false, &audit));
     try expectFailure("sgbd_unreadable", unread, file);
     try expectKeys(&.{ "ecu", "reason" }, file.details);
     try expectString("the file could not be read", file.details, "reason");
-    try expectFailure("sgbd_unreadable", unread, try failed(try s.describeFile(f.a(), "testecu", "INFO", null, null, false, &audit)));
-    try expectFailure("sgbd_unreadable", unread, try failed(try s.describeFile(f.a(), "testecu", null, "TEXTE", null, false, &audit)));
+    try expectFailure("sgbd_unreadable", unread, try failed(try s.describeFile(f.a(), "testecu", "INFO", null, null, false, false, &audit)));
+    try expectFailure("sgbd_unreadable", unread, try failed(try s.describeFile(f.a(), "testecu", null, "TEXTE", null, false, false, &audit)));
 }
 
 test "a policy that did not load refuses describe and describeFile with policy_unavailable, and reads no file" {
@@ -986,7 +1002,7 @@ test "a policy that did not load refuses describe and describeFile with policy_u
     for (cases) |c| {
         var audit: Audit = .{};
         const o = if (c.file)
-            try s.describeFile(f.a(), "TESTECU", c.job, c.table, null, false, &audit)
+            try s.describeFile(f.a(), "TESTECU", c.job, c.table, null, false, false, &audit)
         else
             try s.describe(f.a(), "TESTECU", c.job, null, true, &audit);
         const r = try failed(o);
@@ -1001,7 +1017,7 @@ test "describeFile: the job list" {
     defer f.deinit();
     const s = f.service();
     var audit: Audit = .{};
-    const r = try ok(try s.describeFile(f.a(), "testecu", null, null, null, false, &audit));
+    const r = try ok(try s.describeFile(f.a(), "testecu", null, null, null, false, false, &audit));
     try expectKeys(&.{ "ecu", "variant", "file", "source", "info", "jobCount", "jobs", "tables", "durationMs", "commentsCutOff" }, r);
     try expectString("TESTECU", r, "ecu");
     try expectString("TESTECU", r, "variant");
@@ -1025,7 +1041,34 @@ test "describeFile: the job list" {
     try expectNull(r, "commentsCutOff");
     try testing.expectEqualStrings("TESTECU", audit.ecu.?);
 
-    try expectInt(2, try ok(try s.describeFile(f.a(), "TESTECU", null, null, "STATUS", false, &audit)), "jobCount");
+    try expectInt(2, try ok(try s.describeFile(f.a(), "TESTECU", null, null, "STATUS", false, false, &audit)), "jobCount");
+}
+
+test "describeFile detail: every job of the list has its arguments and results" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const s = f.service();
+    var audit: Audit = .{};
+    const jobs = try items(try ok(try s.describeFile(f.a(), "testecu", null, null, null, false, true, &audit)), "jobs");
+    try testing.expectEqual(5, jobs.len);
+    for (jobs) |j| {
+        try expectKeys(&.{ "name", "comment", "verdict", "code", "arguments", "results" }, j);
+        try expectNull(j, "code");
+    }
+    // STATUS_LESEN takes an argument: the list gives what describing that one job gives.
+    const listed = try entry(jobs, "STATUS_LESEN");
+    const one_job = try ok(try s.describeFile(f.a(), "testecu", "STATUS_LESEN", null, null, false, false, &audit));
+    try testing.expectEqual(1, (try items(listed, "arguments")).len);
+    try expectSameJson(f.a(), try get(one_job, "arguments"), try get(listed, "arguments"));
+    try expectSameJson(f.a(), try get(one_job, "results"), try get(listed, "results"));
+    // A job with neither has empty lists, not nulls.
+    try testing.expectEqual(0, (try items(try entry(jobs, "STEUERN_X"), "arguments")).len);
+    try testing.expectEqual(0, (try items(try entry(jobs, "STEUERN_X"), "results")).len);
+
+    // With code too, code keeps its place before arguments.
+    const coded = try items(try ok(try s.describeFile(f.a(), "TESTECU", null, null, null, true, true, &audit)), "jobs");
+    try expectKeys(&.{ "name", "comment", "verdict", "code", "arguments", "results" }, coded[0]);
+    try expectString("AQID", coded[0], "code");
 }
 
 test "describeFile: code gives each job's code as base64" {
@@ -1033,13 +1076,13 @@ test "describeFile: code gives each job's code as base64" {
     defer f.deinit();
     const s = f.service();
     var audit: Audit = .{};
-    const jobs = try items(try ok(try s.describeFile(f.a(), "TESTECU", null, null, null, true, &audit)), "jobs");
+    const jobs = try items(try ok(try s.describeFile(f.a(), "TESTECU", null, null, null, true, false, &audit)), "jobs");
     try expectString("AQID", jobs[0], "code");
     try expectString("AA==", jobs[1], "code");
 
-    const one = try ok(try s.describeFile(f.a(), "TESTECU", "info", null, null, true, &audit));
+    const one = try ok(try s.describeFile(f.a(), "TESTECU", "info", null, null, true, false, &audit));
     try expectString("AQID", one, "code");
-    try expectNull(try ok(try s.describeFile(f.a(), "TESTECU", "info", null, null, false, &audit)), "code");
+    try expectNull(try ok(try s.describeFile(f.a(), "TESTECU", "info", null, null, false, false, &audit)), "code");
 }
 
 test "describeFile: one job" {
@@ -1047,7 +1090,7 @@ test "describeFile: one job" {
     defer f.deinit();
     const s = f.service();
     var audit: Audit = .{};
-    const r = try ok(try s.describeFile(f.a(), "TESTECU", "status_aktiv", null, null, false, &audit));
+    const r = try ok(try s.describeFile(f.a(), "TESTECU", "status_aktiv", null, null, false, false, &audit));
     try expectKeys(&.{ "ecu", "variant", "file", "source", "job", "comment", "descriptionHash", "verdict", "arguments", "results", "durationMs", "code" }, r);
     try expectString("STATUS_AKTIV", r, "job");
     try expectString(status_aktiv_comment, r, "comment");
@@ -1055,9 +1098,9 @@ test "describeFile: one job" {
     try expectVerdict(true, "allow.pattern", "needs_review", r);
     try testing.expectEqualStrings("STATUS_AKTIV", audit.job.?);
 
-    try expectFailure("job_not_found", "TESTECU has no job NOPE.", try failed(try s.describeFile(f.a(), "TESTECU", "nope", null, null, false, &audit)));
+    try expectFailure("job_not_found", "TESTECU has no job NOPE.", try failed(try s.describeFile(f.a(), "TESTECU", "nope", null, null, false, false, &audit)));
     audit = .{};
-    const shape = try failed(try s.describeFile(f.a(), "TESTECU", "A-B", null, null, false, &audit));
+    const shape = try failed(try s.describeFile(f.a(), "TESTECU", "A-B", null, null, false, false, &audit));
     try expectFailure("job_not_allowed", "The job policy refuses this job (rule shape.job).", shape);
     try testing.expectEqualStrings("shape.job", audit.rule.?);
 }
@@ -1067,7 +1110,7 @@ test "describeFile: a table" {
     defer f.deinit();
     const s = f.service();
     var audit: Audit = .{};
-    const r = try ok(try s.describeFile(f.a(), "TESTECU", null, "texte", null, false, &audit));
+    const r = try ok(try s.describeFile(f.a(), "TESTECU", null, "texte", null, false, false, &audit));
     try expectKeys(&.{ "ecu", "file", "source", "table", "columns", "rowCount", "matched", "rows", "truncated", "durationMs" }, r);
     try expectString("TESTECU", r, "ecu");
     try expectString("TESTECU.prg", r, "file");
@@ -1081,14 +1124,14 @@ test "describeFile: a table" {
     try testing.expectEqualStrings("Eins", (try items(r, "rows"))[0].array.items[1].string);
     try testing.expectEqualStrings("_TABLE", audit.job.?);
 
-    const z = try ok(try s.describeFile(f.a(), "TESTECU", null, "TEXTE", "ZWEI", false, &audit));
+    const z = try ok(try s.describeFile(f.a(), "TESTECU", null, "TEXTE", "ZWEI", false, false, &audit));
     try expectInt(3, z, "rowCount");
     try expectInt(2, z, "matched");
     const rows = try items(z, "rows");
     try testing.expectEqualStrings("2", rows[0].array.items[0].string);
     try testing.expectEqualStrings("3", rows[1].array.items[0].string);
 
-    const none = try failed(try s.describeFile(f.a(), "TESTECU", null, "NOPE", null, false, &audit));
+    const none = try failed(try s.describeFile(f.a(), "TESTECU", null, "NOPE", null, false, false, &audit));
     try expectFailure("table_not_found", "TESTECU has no table NOPE. Its tables are listed by a describe of the file without job or table.", none);
     try expectKeys(&.{ "ecu", "job" }, none.details);
     try expectString("NOPE", none.details, "job");
@@ -1109,7 +1152,7 @@ test "describeFile: a table of 501 rows gives 500 and truncated" {
     try f.file("BIG.prg", b.job("INFO", "", null).table("VIELE", cells.items).build());
     const s = f.service();
     var audit: Audit = .{};
-    const r = try ok(try s.describeFile(a, "BIG", null, "VIELE", null, false, &audit));
+    const r = try ok(try s.describeFile(a, "BIG", null, "VIELE", null, false, false, &audit));
     try expectInt(501, r, "rowCount");
     try expectInt(501, r, "matched");
     try testing.expectEqual(500, (try items(r, "rows")).len);
@@ -1123,7 +1166,7 @@ test "describeFile: a group file and a file that is not an SGBD are sgbd_unreada
     try f.file("TWO.prg", "@E");
     const s = f.service();
     var audit: Audit = .{};
-    const group = try failed(try s.describeFile(f.a(), "g", null, null, null, false, &audit));
+    const group = try failed(try s.describeFile(f.a(), "g", null, null, null, false, false, &audit));
     try expectFailure(
         "sgbd_unreadable",
         "G is a group file: which SGBD it stands for is chosen by the car when EDIABAS runs it. Describe the SGBD itself (find it with ediabas_list_ecus).",
@@ -1133,11 +1176,11 @@ test "describeFile: a group file and a file that is not an SGBD are sgbd_unreada
     try expectString("G", group.details, "ecu");
     try expectString("group_file", group.details, "reason");
 
-    const two = try failed(try s.describeFile(f.a(), "TWO", "INFO", null, null, false, &audit));
+    const two = try failed(try s.describeFile(f.a(), "TWO", "INFO", null, null, false, false, &audit));
     try expectFailure("sgbd_unreadable", "TWO's SGBD file could not be read as one (not an EDIABAS object file). Nothing was sent.", two);
     try expectString("not an EDIABAS object file", two.details, "reason");
 
-    try expectFailure("ecu_not_found", "There is no NOPE.prg or NOPE.grp in the Ecu folder.", try failed(try s.describeFile(f.a(), "nope", null, "T", null, false, &audit)));
+    try expectFailure("ecu_not_found", "There is no NOPE.prg or NOPE.grp in the Ecu folder.", try failed(try s.describeFile(f.a(), "nope", null, "T", null, false, false, &audit)));
 }
 
 test "describeFile: the audit names the ecu as given when refused and upper-cased when allowed" {
@@ -1145,7 +1188,7 @@ test "describeFile: the audit names the ecu as given when refused and upper-case
     defer f.deinit();
     const s = f.service();
     var audit: Audit = .{};
-    const refusal = try failed(try s.describeFile(f.a(), "e-60", null, "T", null, false, &audit));
+    const refusal = try failed(try s.describeFile(f.a(), "e-60", null, "T", null, false, false, &audit));
     try expectFailure("job_not_allowed", "The job policy refuses this job (rule shape.ecu).", refusal);
     try expectString("e-60", refusal.details, "ecu");
     try expectString("_TABLE", refusal.details, "job");
@@ -1154,7 +1197,7 @@ test "describeFile: the audit names the ecu as given when refused and upper-case
     try testing.expectEqualStrings("_TABLE", audit.job.?);
 
     audit = .{};
-    _ = try ok(try s.describeFile(f.a(), "testecu", null, null, null, false, &audit));
+    _ = try ok(try s.describeFile(f.a(), "testecu", null, null, null, false, false, &audit));
     try testing.expectEqualStrings("TESTECU", audit.ecu.?);
     try testing.expectEqual(null, audit.rule);
 }
