@@ -1183,6 +1183,12 @@ describe("WatchClient, the five watch paths", () => {
     expect(Object.getOwnPropertyNames(WatchClient.prototype).filter((n) => /ediabas|job|describe|ecus/i.test(n))).toEqual([]);
   });
 
+  // This pin reads the prototype, so it sees every method, getter and setter declared in the class
+  // body, TypeScript's `private` ones included. It cannot see a `#private` method, a function kept
+  // in a field (`post = async () => …`) or a static member: none of those is on the prototype. The
+  // next two tests cover the last two; a `#private` method is invisible at run time, and what holds
+  // there is the boundary test's source checks (the only fetch is client.ts's, and its only method
+  // is a GET).
   it("has exactly these methods, private ones included: a new one must be added here, in sight of a reviewer", () => {
     expect(Object.getOwnPropertyNames(WatchClient.prototype).sort()).toEqual(
       [
@@ -1204,6 +1210,20 @@ describe("WatchClient, the five watch paths", () => {
         "send",
       ].sort(),
     );
+  });
+
+  it("has no static members", () => {
+    expect(Object.getOwnPropertyNames(WatchClient).sort()).toEqual(["length", "name", "prototype"]);
+    expect(Object.getOwnPropertySymbols(WatchClient)).toEqual([]);
+  });
+
+  it("keeps no function in a field but the fetch and the logger it was given", () => {
+    const { client } = makeClient();
+    const functionFields = Object.entries(client)
+      .filter(([, v]) => typeof v === "function")
+      .map(([k]) => k)
+      .sort();
+    expect(functionFields).toEqual(["fetchFn", "log"]);
   });
 
   it("returns typed answers from each path", async () => {
