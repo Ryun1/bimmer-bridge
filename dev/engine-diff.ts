@@ -22,7 +22,9 @@
  * `describeFile` of that table. `durationMs` is not compared. One JSON line per ECU goes to
  * --out: { ecu, type, same, differences: [{ request, path, net, zig }] (at most 20),
  * differenceCount, compared: { describeFile, describe: { same, message_only, different } },
- * classes: { "<request method> <path without indexes>": count } }. ECUs already in --out are
+ * classes: { "<request method> <path without indexes>": count } }. The counts are per request,
+ * so a difference in a file's plain job list shows again in its detail list (and in `describe`
+ * and `describeFile job=`): one broken file can count more than once. ECUs already in --out are
  * skipped, so a run resumes. It ends with a tally of the whole file and exits 1 when anything
  * differed (2 on a usage error or when the listings differ).
  */
