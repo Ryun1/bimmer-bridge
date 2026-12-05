@@ -503,7 +503,8 @@ pub const Machine = struct {
     }
 
     /// Upstream's other exceptions, with a message that carries a value (.NET's own formatted
-    /// messages). A message longer than the room is cut there.
+    /// messages). A message longer than the room is cut at its end, so callers format ASCII only
+    /// (a cut could split a UTF-8 sequence); today's one caller formats an i32.
     pub fn failFmt(self: *Machine, comptime fmt: []const u8, args: anytype) OpError {
         self.failure = std.fmt.bufPrint(&self.failure_buf, fmt, args) catch &self.failure_buf;
         return error.Failed;

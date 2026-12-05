@@ -153,6 +153,8 @@ interpreter reachable:
   a job is ever given (`maxJobTimeoutSeconds`' limit). A longer one, or `waitex $FFFFFFFF` (which
   EdiabasLib passes to `Thread.Sleep` as -1, a sleep without end), fails the job and sleeps
   nothing (`src/interp/clock.zig`'s `max_wait_ms`). EdiabasLib sleeps up to 24.8 days, and a wait
-  is not interruptible, so the job's own timeout could not end it. A sleep below -1 (`wait`'s
+  is not interruptible, so the job's own timeout could not end it. The cap only bounds that: a job
+  given a shorter timeout can still be held up to 60 s by one wait, until plan 5 decides whether a
+  wait sleeps in slices. A sleep below -1 (`wait`'s
   seconds times 1000 wrap as a 32-bit unsigned number, then are read as signed) fails as
   EdiabasLib's does.

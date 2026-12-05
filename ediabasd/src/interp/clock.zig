@@ -25,7 +25,8 @@ pub const Clock = struct {
         return self.nowFn(self.ctx);
     }
 
-    /// Thread.Sleep(ms). Not interruptible; the caller bounds `ms` (max_wait_ms).
+    /// Thread.Sleep(ms). The caller bounds `ms` (max_wait_ms). An std.Io cancel request ends
+    /// System's sleep early and stays pending for the next cancelation point.
     pub fn sleep(self: Clock, ms: u64) void {
         self.sleepFn(self.ctx, ms);
     }
@@ -66,8 +67,12 @@ pub const System = struct {
     fn sleep(ctx: *anyopaque, ms: u64) void {
         const self: *System = @ptrCast(@alignCast(ctx));
         const d: std.Io.Duration = .fromMilliseconds(std.math.cast(i64, ms) orelse std.math.maxInt(i64));
-        // Canceled: the sleep ends early, as an interrupted Thread.Sleep would.
-        self.io.sleep(d, .awake) catch {};
+        // A cancel request (std.Io's, delivered once, at the next cancelation point) ends the
+        // sleep early. Thread.Sleep's port has no error to return it with, so it is re-armed
+        // (Io.recancel), never swallowed: the job's next cancelation point returns
+        // error.Canceled (R-clockhost). Thread.Sleep itself is never cut short by EdiabasLib's
+        // abort, which is checked between instructions.
+        self.io.sleep(d, .awake) catch self.io.recancel();
     }
 
     fn monotonicMs(ctx: *anyopaque) u64 {
@@ -95,7 +100,8 @@ extern "c" fn tzset() void;
 extern "c" fn localtime_r(t: *const std.c.time_t, out: *Tm) ?*Tm;
 
 /// Seconds east of UTC in the machine's local zone at `unix_s`: TimeZoneInfo.Local's offset
-/// there. 0 when the C library cannot say.
+/// there. 0 when the C library cannot say. tzset runs at each call, so a change of zone is seen
+/// at the next date, time or ticks; .NET caches TimeZoneInfo.Local until ClearCachedData.
 fn localOffset(unix_s: i64) i64 {
     if (!builtin.link_libc) @compileError("clock.System needs the C library for the local time zone");
     const t = std.math.cast(std.c.time_t, unix_s) orelse return 0;
@@ -307,4 +313,61 @@ test "System: now is local time in any zone, its ticks agree with its fields, an
     const m1 = c.monotonicMs();
     c.sleep(0);
     try testing.expect(c.monotonicMs() >= m1);
+}
+
+/// A task that waits through System's sleep, as a wait opcode does, then reaches the next
+/// cancelation point, as the run loop's next check would.
+fn waitThenCheck(io: std.Io) std.Io.Cancelable!void {
+    var s: System = .{ .io = io };
+    s.clock().sleep(max_wait_ms);
+    return io.checkCancel();
+}
+
+test "System: a cancel that arrives during a wait is not lost: the next cancelation point sees it" {
+    // std.Io delivers a cancel request once, at the next cancelation point: the sleep. The seam
+    // cannot return it (Thread.Sleep's port has no such error), so it re-arms it (Io.recancel)
+    // and the job's next cancelation point returns error.Canceled. The cancel may arrive before
+    // the sleep starts or during it; either way the sleep ends at once and nothing waits 60 s
+    // (unless the request were lost, when the test would wait and then fail).
+    var f = try testing.io.concurrent(waitThenCheck, .{testing.io});
+    try testing.expectError(error.Canceled, f.cancel(testing.io));
+}
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+test "localOffset: tm_gmtoff is read from the C library's struct tm, east, west and off the hour" {
+    // POSIX TZ strings, which glibc, musl and macOS parse themselves with no zone database (CI's
+    // container has none). The sign is POSIX's: "XYZ-14" is 14 hours east. The test binary runs
+    // its tests one after another on one thread, and TZ is put back (and tzset run) before the
+    // test returns, so no other test sees the zone.
+    const saved: ?[]u8 = if (std.c.getenv("TZ")) |v| try testing.allocator.dupe(u8, std.mem.span(v)) else null;
+    defer {
+        if (saved) |v| {
+            const z = testing.allocator.dupeZ(u8, v) catch @panic("out of memory restoring TZ");
+            defer testing.allocator.free(z);
+            _ = setenv("TZ", z, 1);
+            testing.allocator.free(v);
+        } else _ = unsetenv("TZ");
+        tzset();
+    }
+    const cases = [_]struct { tz: [:0]const u8, offset: i64 }{
+        .{ .tz = "XYZ-14", .offset = 14 * 3600 },
+        .{ .tz = "ABC+11", .offset = -11 * 3600 },
+        .{ .tz = "IST-5:30", .offset = 5 * 3600 + 30 * 60 },
+        .{ .tz = "NST+3:30", .offset = -(3 * 3600 + 30 * 60) },
+        .{ .tz = "UTC0", .offset = 0 },
+    };
+    const unix_s: i64 = 1_199_143_800; // 2007-12-31T23:30:00Z
+    for (cases) |c| {
+        errdefer std.debug.print("TZ={s}\n", .{c.tz});
+        try testing.expectEqual(0, setenv("TZ", c.tz, 1));
+        try testing.expectEqual(c.offset, localOffset(unix_s));
+    }
+    // Through System: 14 hours east, the local ticks are UTC's plus 14 hours.
+    try testing.expectEqual(0, setenv("TZ", "XYZ-14", 1));
+    var s: System = .{ .io = testing.io };
+    const utc_ms = std.Io.Clock.real.now(testing.io).toMilliseconds();
+    const local_ms: i64 = @as(i64, @intCast(s.clock().now().ticks_ms)) - @as(i64, unix_epoch_ms);
+    try testing.expect(@abs(local_ms - utc_ms - 14 * 3_600_000) < 60_000);
 }
