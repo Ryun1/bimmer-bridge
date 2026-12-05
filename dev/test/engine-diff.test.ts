@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { compareAnswers, diffValues, Engine, pathClass, spread, uniqueEcus, type Answer, type ReadOnlyMethod } from "../engine-diff-lib.ts";
 
 const DEV = new URL("..", import.meta.url).pathname;
@@ -103,14 +103,29 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** A shell wrapper that starts the fake engine with Node, so the tool can spawn it as a binary. */
+const WRAPPER = join(DEV, "test/fakeEngine.sh");
+
+// The engine timeouts below (300 ms, 1 s) are meant to time the fake's answer, not macOS's scan
+// of a new executable on its first exec, which waits behind every other new binary on the
+// machine (fakeEngine.sh says more). So no test writes an executable: each fake engine is a
+// link to fakeEngine.sh, whose one scan is paid here, untimed (the long hook timeout is only a
+// hang guard).
+beforeAll(() => {
+  const r = spawnSync(WRAPPER, ["--warm"]);
+  if (r.status !== 0) throw new Error(`${WRAPPER} --warm: ${r.error?.message ?? `exit ${r.status}`}`);
+}, 60_000);
+
+/** A fake engine the tool can spawn as a binary: a link to fakeEngine.sh, its settings next to it. */
 const fake = (name: string, env: Record<string, string>): string => {
   const path = join(dir, name);
-  const vars = Object.entries(env)
-    .map(([k, v]) => `${k}='${v}'`)
-    .join(" ");
-  writeFileSync(path, `#!/bin/sh\n${vars} exec '${process.execPath}' '${join(DEV, "test/fakeEngine.ts")}' "$@"\n`);
-  chmodSync(path, 0o755);
+  const vars = { FAKE_ENGINE_NODE: process.execPath, FAKE_ENGINE_TS: join(DEV, "test/fakeEngine.ts"), ...env };
+  writeFileSync(
+    `${path}.env`,
+    Object.entries(vars)
+      .map(([k, v]) => `${k}='${v}'\n`)
+      .join(""),
+  );
+  symlinkSync(WRAPPER, path);
   return path;
 };
 
