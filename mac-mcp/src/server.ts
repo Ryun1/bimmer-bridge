@@ -37,7 +37,7 @@ import { SplitBackend } from "./splitBackend.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
 import { Preflight, createPreflight, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
-import { BRIDGE_LOG_MAX, ISO_8601, logRange } from "./bridgeLogs.js";
+import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, holdsCarBytes, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
@@ -83,6 +83,7 @@ export const NATIVE_INSTRUCTIONS = [
   "Errors start with a code in brackets. Never retry a refusal ([job_not_allowed], [job_needs_review], [job_would_latch], [frame_refused]) or look for another way to do it.",
   "[ediabas_request_lost]: the job may have run; do not repeat it unless the user asks.",
   "If the engine or the cable is unavailable, relay the message's fix rather than retrying.",
+  "bridge_logs_list and bridge_logs_read read the engine's audit log, traces and recordings; traces and recordings hold the VIN.",
   "ediabas_fault_text, ediabas_find_jobs, ediabas_trend read files only, no car needed; run ediabas_changes after a car read.",
   "ediabas_sweep and ediabas_census: after ediabas_vehicle_status, repeat until done.",
 ].join(" ");
@@ -206,6 +207,8 @@ interface AuditInfo {
 const NARROW_HINT: Record<string, string> = {
   vm_logs_read: "Read a smaller range (a smaller tailBytes, or offset and length) or use grep.",
   vm_logs_list: "Narrow with root, glob, since or limit.",
+  bridge_logs_read: "Read a smaller range (a smaller tailBytes, or offset and length) or use grep.",
+  bridge_logs_list: "Narrow with root, glob, since or limit.",
   ediabas_list_ecus: "Use filter.",
   ediabas_describe: "Use filter, or job to describe one job.",
   ediabas_job: "Use results to ask for fewer result fields.",
@@ -251,6 +254,34 @@ const Name = z.string().max(256);
 const Filter = z.string().min(1).max(64);
 /** Per job; the agent clamps it to its own maximum. */
 const JobTimeout = z.number().int().min(1).max(60).optional().describe("Seconds each job may run, 1-60 (default: the agent's setting).");
+
+/** vm_logs_list's and bridge_logs_list's arguments: only `root`'s range and words differ. */
+function logListInput(root: { max: number; words: string }) {
+  return {
+    root: z.number().int().min(0).max(root.max).optional().describe(root.words),
+    glob: z.string().min(1).max(200).optional().describe("File-name pattern with * and ?, case-insensitive."),
+    since: z.string().max(40).regex(ISO_8601, "an ISO 8601 date or time").optional().describe("Only files modified at or after this ISO 8601 time."),
+    limit: z.number().int().min(1).max(200).optional().describe("Most files to list, 1-200."),
+  };
+}
+
+/** vm_logs_read's and bridge_logs_read's arguments (the range rule is logRange): only the words for `path` and `grep` differ. */
+function logReadInput(words: { path: string; grep: string }) {
+  return {
+    path: z.string().min(1).max(1024).describe(words.path),
+    tailBytes: z.number().int().min(1).max(BRIDGE_LOG_MAX).optional().describe("Read this many bytes from the end."),
+    offset: z.number().int().min(0).optional().describe("Start of the range in bytes (with length)."),
+    length: z.number().int().min(1).max(BRIDGE_LOG_MAX).optional().describe("Length of the range in bytes (with offset)."),
+    grep: z.string().min(1).max(200).optional().describe(words.grep),
+  };
+}
+
+/** bridge_logs_list's names for the engine's folders, by index. */
+const LOG_ROOT_NAMES = ["state", "trace", "record"] as const;
+
+const NO_LOG_FOLDERS =
+  "The engine is older than this Mac server: this ediabasd does not report its folders, so its log files cannot be listed or read: " +
+  "rebuild ediabasd from this checkout and restart Claude (Cmd+Q). Nothing was read.";
 
 /** Builds the McpServer and registers the tools. No transport is attached. */
 export function buildServer(parts: ServerParts): McpServer {
@@ -486,12 +517,7 @@ export function buildServer(parts: ServerParts): McpServer {
           "List log files in the VM's allowed log folders (EDIABAS traces and similar): first the folders with their index, " +
           "then path, size and modified time, newest first. Filter by folder index (`root`), file-name pattern (`glob`, * and ?), " +
           "modified since (`since`, ISO 8601) and `limit` (1-200). Read-only.",
-        inputSchema: {
-          root: z.number().int().min(0).max(1000).optional().describe("Index of one log folder, from an earlier listing."),
-          glob: z.string().min(1).max(200).optional().describe("File-name pattern with * and ?, case-insensitive."),
-          since: z.string().max(40).regex(ISO_8601, "an ISO 8601 date or time").optional().describe("Only files modified at or after this ISO 8601 time."),
-          limit: z.number().int().min(1).max(200).optional().describe("Most files to list, 1-200."),
-        },
+        inputSchema: logListInput({ max: 1000, words: "Index of one log folder, from an earlier listing." }),
         annotations: { title: "List VM log files", ...READ_ONLY },
       },
       async (a) => run("vm_logs_list", async () => formatLogList(await client.listLogs(a))),
@@ -506,13 +532,7 @@ export function buildServer(parts: ServerParts): McpServer {
           "`tailBytes` (the end of the file; default 16384) or `offset` and `length`; at most 65536 bytes. `grep` (a regular " +
           "expression, up to 200 characters) keeps only matching lines. Returns a header line (path, byte range, encoding, " +
           "whether more exists) and the text. Read-only.",
-        inputSchema: {
-          path: z.string().min(1).max(1024).describe("Absolute path of the log file in the VM."),
-          tailBytes: z.number().int().min(1).max(BRIDGE_LOG_MAX).optional().describe("Read this many bytes from the end."),
-          offset: z.number().int().min(0).optional().describe("Start of the range in bytes (with length)."),
-          length: z.number().int().min(1).max(BRIDGE_LOG_MAX).optional().describe("Length of the range in bytes (with offset)."),
-          grep: z.string().min(1).max(200).optional().describe("Regular expression; only matching lines are returned."),
-        },
+        inputSchema: logReadInput({ path: "Absolute path of the log file in the VM.", grep: "Regular expression; only matching lines are returned." }),
         annotations: { title: "Read a VM log file", ...READ_ONLY },
       },
       async (a) =>
@@ -544,6 +564,53 @@ export function buildServer(parts: ServerParts): McpServer {
           ctx.notice = watch.observe(h.approvals, new Date((parts.now ?? Date.now)()));
           const describeEngine = parts.describeHealth ? await describeEngineStatus(parts.describeHealth) : undefined;
           return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, describeEngine, parts.pinNotes);
+        }),
+    );
+
+    /** The engine's three folders from its health; an engine that has no such keys is older than this server. */
+    const logRoots = async (): Promise<LogRoots> => {
+      const h = await nativeHealth();
+      if (h.stateDir === undefined || h.traceDir === undefined || h.recordDir === undefined) throw configError(NO_LOG_FOLDERS);
+      return { stateDir: h.stateDir, traceDir: h.traceDir, recordDir: h.recordDir };
+    };
+
+    server.registerTool(
+      "bridge_logs_list",
+      {
+        title: "List the engine's log files",
+        description:
+          "List the native engine's own files on this Mac, in the three folders its health reports: the state folder (audit.log, variants.json, latch.json), " +
+          "the trace folder (EDIABAS traces, *.trc) and the record folder (cable recordings, kline-*.jsonl). First the folders with their index " +
+          "(one the engine does not report, or that is missing, a link or not an absolute path, is listed and not read), then path, size and modified time, newest first. " +
+          "Only files with those names directly in those folders are listed: no subfolders, links, other files, the engine's config or the Mac's data folder. " +
+          "Filter by folder (`root`: 0 state, 1 trace, 2 record), file-name pattern (`glob`, * and ?), modified since (`since`, ISO 8601) and `limit` (1-200). " +
+          "It asks the engine's health for the folders and reads the files itself; nothing is sent to the car. Read-only.",
+        inputSchema: logListInput({ max: 2, words: "One folder: 0 state, 1 trace, 2 record." }),
+        annotations: { title: "List the engine's log files", ...READ_ONLY },
+      },
+      async (a) => run("bridge_logs_list", async () => formatLogList(listBridgeLogs(await logRoots(), a), LOG_ROOT_NAMES)),
+    );
+
+    server.registerTool(
+      "bridge_logs_read",
+      {
+        title: "Read an engine log file",
+        description:
+          "Read part of one of the native engine's files on this Mac. Pass `path` exactly as bridge_logs_list returned it: " +
+          "any other spelling, a link, a subfolder or another file name is refused and nothing is read. Give either " +
+          "`tailBytes` (the end of the file; default 16384) or `offset` and `length`; at most 65536 bytes. `grep` (a plain " +
+          "substring, case-insensitive, up to 200 characters) keeps only matching lines. Returns a header line (path, byte range, encoding, " +
+          "whether more exists) and the text. Traces and recordings hold every byte the car answered, the VIN among them, and are not masked: " +
+          "an answer from one starts with a note saying so; keep that text in this conversation. It asks the engine's health for the folders and reads the file itself; nothing is sent to the car. Read-only.",
+        inputSchema: logReadInput({ path: "Absolute path of the file, exactly as bridge_logs_list returned it.", grep: "Plain substring, case-insensitive; only lines containing it are returned." }),
+        annotations: { title: "Read an engine log file", ...READ_ONLY },
+      },
+      async (a) =>
+        run("bridge_logs_read", async () => {
+          const range = logRange(a);
+          const roots = await logRoots();
+          const text = formatLogRead(readBridgeLog(roots, { path: a.path, grep: a.grep, ...range }));
+          return holdsCarBytes(roots, a.path) ? `${VIN_NOTE}\n\n${text}` : text;
         }),
     );
   }
