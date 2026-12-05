@@ -1,0 +1,7 @@
+[
+  {"file":"base1.prg","bytes":3045,"sha256":"a3f7f78e8e1c12a93b3640e8f9d483fdd24e7adc24cba32b3d558d0edf5be49c"},
+  {"file":"base2.prg","bytes":3045,"sha256":"2af09092e045c0651629cb51bb64fa956b4254685f5c43057646901340d574a8"},
+  {"file":"cmd_ident.grp","bytes":881,"sha256":"7c935963e6d2a57af0f21267e742751cadf5beb17a708499e0b4b0a5f1a6012b"},
+  {"file":"cmd_test1.prg","bytes":37824,"sha256":"83238e5de954dcb06a817baa7bef1ce8a07638814b43e7822f2310980ba1c83d"},
+  {"file":"cmd_test2.prg","bytes":1821590,"sha256":"6a81a97e85259ae12a385572841ada4efcf7e31141bf3b7fc44318e80d7079bb"}
+]
