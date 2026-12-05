@@ -25,7 +25,7 @@ pub const max_filter_len = 64;
 const no_keys = [_][]const u8{};
 const ecus_keys = [_][]const u8{"filter"};
 const describe_keys = [_][]const u8{ "ecu", "job", "filter", "comments" };
-const describe_file_keys = [_][]const u8{ "ecu", "job", "table", "filter", "code" };
+const describe_file_keys = [_][]const u8{ "ecu", "job", "table", "filter", "code", "detail" };
 
 const no_job_message = "This engine (ediabasd-zig) describes SGBD files and runs no job; jobs go to the .NET engine. Nothing was sent.";
 
@@ -180,7 +180,13 @@ pub const Front = struct {
                 .bad => |b| return b,
             };
             if (code and table != null) return badRequest(arena, "code", "code applies to the job list or one job, not a table.");
-            return answer(try service.describeFile(arena, ecu, job, table, filter, code, a));
+            const detail = switch (try checkBool(arena, o, "detail", "detail must be true or false.")) {
+                .ok => |v| v orelse false,
+                .bad => |b| return b,
+            };
+            // Only true is misuse: detail: false with a job or a table is accepted, as the reference does.
+            if (detail and (job != null or table != null)) return badRequest(arena, "detail", "detail applies to the job list, not one job or a table.");
+            return answer(try service.describeFile(arena, ecu, job, table, filter, code, detail, a));
         }
         if (std.mem.eql(u8, m, "job") or std.mem.eql(u8, m, "jobs")) {
             return .{ .failure = .{ .code = "ediabas_unavailable", .message = no_job_message, .details = try object(arena, &.{.{ "reason", .{ .string = "no_interpreter" } }}) } };
@@ -482,6 +488,18 @@ test "ecus, describe, describeFile and health answer" {
     try testing.expectEqual(1, (try get(table, "rows")).array.items.len);
     const file_job = try ok(try f.call("describeFile", "{\"ecu\": \"TESTECU\", \"job\": \"INFO\"}"));
     try testing.expectEqualStrings("INFO", (try get(file_job, "job")).string);
+    // detail: false is no misuse with a job or a table; only true is.
+    const file_job_plain = try ok(try f.call("describeFile", "{\"ecu\": \"TESTECU\", \"job\": \"INFO\", \"detail\": false}"));
+    try testing.expectEqualStrings("INFO", (try get(file_job_plain, "job")).string);
+    const table_plain = try ok(try f.call("describeFile", "{\"ecu\": \"TESTECU\", \"table\": \"TEXTE\", \"detail\": false}"));
+    try testing.expectEqual(2, (try get(table_plain, "rows")).array.items.len);
+    const detailed = try ok(try f.call("describeFile", "{\"ecu\": \"TESTECU\", \"detail\": true}"));
+    const first = (try get(detailed, "jobs")).array.items[0];
+    try testing.expectEqual(6, first.object.count());
+    try testing.expect((try get(first, "arguments")) == .array);
+    try testing.expect((try get(first, "results")) == .array);
+    const listed = try ok(try f.call("describeFile", "{\"ecu\": \"TESTECU\", \"detail\": false}"));
+    try testing.expectEqual(4, (try get(listed, "jobs")).array.items[0].object.count());
 
     const h = try ok(try f.call("health", null));
     try testing.expectEqualStrings("ediabasd-zig", (try get(h, "engine")).string);
@@ -534,6 +552,12 @@ test "params are checked as the reference checks them, with its texts" {
     try expectBad("table", "table must be a table name: letters, digits and _, 1 to 64 characters.", try f.call("describeFile", "{\"ecu\": \"X\", \"table\": \"A-B\"}"));
     try expectBad("table", "table must be a table name: letters, digits and _, 1 to 64 characters.", try f.call("describeFile", "{\"ecu\": \"X\", \"table\": \"" ++ "T" ** 65 ++ "\"}"));
     try expectBad("code", "code applies to the job list or one job, not a table.", try f.call("describeFile", "{\"ecu\": \"X\", \"table\": \"T\", \"code\": true}"));
+    try expectBad("detail", "detail must be true or false.", try f.call("describeFile", "{\"ecu\": \"X\", \"detail\": \"yes\"}"));
+    try expectBad("detail", "detail must be true or false.", try f.call("describeFile", "{\"ecu\": \"X\", \"detail\": null}"));
+    try expectBad("detail", "detail applies to the job list, not one job or a table.", try f.call("describeFile", "{\"ecu\": \"X\", \"job\": \"J\", \"detail\": true}"));
+    try expectBad("detail", "detail applies to the job list, not one job or a table.", try f.call("describeFile", "{\"ecu\": \"X\", \"table\": \"T\", \"detail\": true}"));
+    // code's checks come first, as in the reference.
+    try expectBad("code", "code applies to the job list or one job, not a table.", try f.call("describeFile", "{\"ecu\": \"X\", \"table\": \"T\", \"code\": true, \"detail\": true}"));
     // The checks run in the reference's order: a bad ecu type before a missing one, the
     // filter before comments.
     try expectBad("job", "job must be a string.", try f.call("describe", "{\"job\": 1}"));

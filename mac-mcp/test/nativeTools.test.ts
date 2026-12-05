@@ -73,9 +73,13 @@ class StubBackend implements EdiabasBackend {
   }
   /** The file reads the pre-flight and the file tools make; the job's code is not given, so nothing is judged. */
   readonly fileReads: string[] = [];
-  async describeFileJobs(q: { ecu: string }): Promise<DescribeFileList> {
+  /** Each job-list read as it was asked (detail included); `fileJobs` answers it. */
+  readonly fileListQueries: { ecu: string; detail?: boolean | undefined }[] = [];
+  fileJobs: DescribeFileList["jobs"] = [];
+  async describeFileJobs(q: { ecu: string; detail?: boolean | undefined }): Promise<DescribeFileList> {
     this.fileReads.push(`${q.ecu}`);
-    return { ecu: q.ecu, variant: q.ecu, jobCount: 0, jobs: [] } as unknown as DescribeFileList;
+    this.fileListQueries.push({ ecu: q.ecu, ...(q.detail === undefined ? {} : { detail: q.detail }) });
+    return { ecu: q.ecu, variant: q.ecu, jobCount: this.fileJobs.length, jobs: this.fileJobs } as unknown as DescribeFileList;
   }
   async describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {
     this.fileReads.push(`${q.ecu} ${q.job}`);
@@ -177,6 +181,20 @@ describe("tool set by backend", () => {
     expect(props.namesOnly!.description).toBe("Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise.");
     expect(props.fromFile!.description).toBe("Default true: read the SGBD file; false asks EDIABAS (needs the cable; sends the SGBD's start-up telegrams).");
     expect(props.table!.description).toBe("One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell).");
+  });
+
+  it("ediabas_find_jobs on native asks the engine for detail and finds a result name", async () => {
+    const ediabas = new StubBackend();
+    ediabas.fileJobs = [
+      { name: "STATUS_X", comment: null, verdict: { allowed: true, rule: "read", review: "none" }, arguments: [], results: [{ name: "STAT_FBD_WERT", type: "int", comment: "" }] },
+    ];
+    const { call } = await connect({ ediabas, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_find_jobs", { ecus: ["CAS"], terms: ["FBD"] });
+    expect(r.isError).toBeFalsy();
+    expect(ediabas.fileListQueries.filter((q) => q.detail)).toEqual([{ ecu: "CAS", detail: true }]);
+    expect(r.text).toContain("CAS: 1 of 1 jobs match FBD (read from the SGBD file; nothing sent to the car).");
+    expect(r.text).toContain("matching results: STAT_FBD_WERT");
+    expect(r.text).not.toContain("results not searched");
   });
 
   it("no tool description on native says the VM, but for naming the VM backend", async () => {

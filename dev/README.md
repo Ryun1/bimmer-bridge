@@ -94,8 +94,10 @@ the answers differ (`engine-diff-lib.ts`). **It sends only `ecus`, `describe` an
 Each engine runs with `XDG_STATE_HOME` set to a fresh temp directory of its own, so no audit
 log, latch or variant cache of the owner's is touched (and a group's `describe` is `needs_car`).
 
-Both engines must list the same files first. Per file: the `describeFile` and `describe` lists,
-compared whole; for `--jobs N` jobs spread over the file, `describe` and `describeFile` of the
+Both engines must list the same files first. Per file: the `describeFile` list, the
+`describeFile` list with `detail: true` (every job's `arguments` and `results`; its differences
+are labelled `describeFile detail` and counted under `describeFile`) and the `describe` list,
+each compared whole; for `--jobs N` jobs spread over the file, `describe` and `describeFile` of the
 job; for `--tables N` tables, `describeFile` of the table. `durationMs` is not compared; two
 errors that differ only in `message` are counted as `message_only`. One JSON line per ECU
 (`same`, the first 20 `differences` as `{ request, path, net, zig }`, `differenceCount`, counts

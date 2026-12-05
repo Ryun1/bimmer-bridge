@@ -164,14 +164,13 @@ export class NativeClient implements EdiabasBackend {
   }
 
   /**
-   * describeFile: the engine reads the SGBD file offline. Neither engine has the agent's
-   * `detail` (arguments and results in the job list); asked for it, this answers `bad_request`
-   * before sending, as an agent before 0.12.0 does, so a caller asks again without.
+   * describeFile: the engine reads the SGBD file offline. `detail` puts each job's arguments and
+   * results in the list, as the agent's does; an engine from before it answers `bad_request`, as
+   * an agent before 0.12.0 does, so a caller asks again without.
    */
   describeFileJobs(q: { ecu: string; filter?: string | undefined; detail?: boolean | undefined; code?: boolean | undefined }): Promise<DescribeFileList> {
-    if (q.detail) return Promise.reject(new BridgeError("bad_request", "The native engine's describeFile has no detail; ask without it."));
-    const { detail: _detail, code, ...rest } = q;
-    return this.request("describeFile", { ...defined(rest), ...(code ? { code: true } : {}) }, DescribeFileListSchema, false);
+    const { detail, code, ...rest } = q;
+    return this.request("describeFile", { ...defined(rest), ...(detail ? { detail: true } : {}), ...(code ? { code: true } : {}) }, DescribeFileListSchema, false);
   }
 
   describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {
