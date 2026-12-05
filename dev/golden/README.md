@@ -158,6 +158,34 @@ engines are judged against it.
   for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
   test engine/ediabasd-net.Tests --filter "FullyQualifiedName~StdioCasesTests"`); the Zig front's
   job and jobs tests are to read it.
+- `job-cases.json`: 43 cases of job requests and what the .NET engine's whole front (`Front`
+  over `EdiabasdHost`, as the installed engine builds it) answers on this repo's job fixtures
+  (`fix_job.prg`, `fix_job2.prg`, `fix_ende.prg`, `fix_group.grp` and `fix_job_uses.prg`, from
+  `ediabasd/src/testing/fixtures.zig`) and hand-written recordings: results of every type, args,
+  the description and argument screen and its pins, EDIABAS errors, the cable (none, held by
+  another process, a holder check that fails, an empty recording, answered), a frame the gate
+  refuses (alone, in a batch, in `ENDE`), the latch, group files and their variant cache,
+  batches and a timeout. `given` is written by hand: the config's keys (its `port` names no
+  device), the state files before the first request (`variants`, `latch`), what the holder
+  lookup answers, one recording per open (`{"op":"open","v":2}`, then only ReadECUIdentification
+  `82 12 F1 1A 80` sent and echoed and an answer: the refused ClearDiagnosticInformation never
+  reaches a recording), and the requests. `expect` is every answer (`durationMs` removed; in a
+  health answer the build's and the machine's values written `(varies)`; the time of a latch
+  the case wrote written `(the latch's time)`), each audit line's method, status, error code,
+  ECU, job and rule, `latch.json` without its `at`, `variants.json` (the group's hash written
+  `sha256(fix_group.grp)`), and `opens`, how many times the cable factory was called (one live
+  instance per request that runs a live job). Each case runs on a fresh host, state folder and
+  audit log, with the replay build's cable and the host's cable health, gate identity and holder
+  lookup given, so nothing asks libkline about a device. Written by
+  `dev/coverage.Tests/JobCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests
+  --filter "FullyQualifiedName~JobCasesTests"`), which keeps each `given` byte for byte and
+  builds the text twice to prove it the same; one case (`timeout:`) runs a real second. The Zig
+  job service (plan 5, task 10) is held to it case by case.
+
+  Before rewriting it after a job fixture changes, rebuild the fixtures with `zig build fixtures
+  -Dfixtures_untested=true` in `ediabasd/` (the `BIMMER_WRITE_FIXTURES=1` build does this), then
+  read `git diff dev/golden/job-cases.json`: a changed answer to a refusal case (`args:`,
+  `screen:`, `cable:`, `refused:`, `latched:`) is a change to what the Zig service must refuse.
 - `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
   from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
   with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status. Written by
@@ -252,6 +280,10 @@ running the jobs again on a copy of the SGBDs in another folder and getting the 
 files write the Ecu folder `<ECU>` too, as text and as the `$XX.B` byte list `cfgsg` leaves in a
 string register, and are proved the same way. The BESTDIS listings hold no path: each is made in a
 fresh temporary folder.
+
+`job-cases.json` holds no path either: the Ecu folder is never named (each case's host reads the
+fixture folder), the port in `given` is a fixed path that names no device, and the test checks
+that no `expect` holds a `/`, a time other than a hand-written latch's, a `durationMs` or an `at`.
 
 The corpus is upstream's own test SGBDs (`cmd_test1.prg`, `cmd_test2.prg`, `base1.prg`,
 `base2.prg`, `cmd_ident.grp` and the two test text files, in place from

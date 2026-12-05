@@ -24,6 +24,9 @@
 //! Each job is listed with its BEST/2 mnemonics beside it. String immediates carry their
 //! terminating zero inside the length, as upstream's compiled SGBDs do; operand order is as
 //! each op's handler in EdOperations.cs reads it.
+//!
+//! The job service's fixtures (plan 5: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp and
+//! fix_job_uses.prg) are in their own block at the end of this file.
 
 const std = @import("std");
 const ediabasd = @import("ediabasd");
@@ -1121,6 +1124,7 @@ pub fn main(init: std.process.Init) !u8 {
     try dir.writeFile(io, .{ .sub_path = "fix_iface.prg", .data = fixIface(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_clock.prg", .data = fixClock(arena) });
     try dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
+    try writeJobFixtures(io, dir, arena);
     return 0;
 }
 
@@ -1559,4 +1563,368 @@ test "a file shorter than its header, and one whose job table runs past the end,
     // A job table pointer past the end.
     std.mem.writeInt(i32, data[0x88..][0..4], @intCast(data.len), .little);
     try testing.expectEqual(error.NotSgbd, listingError(a, data, &diag).?);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The job service's fixtures (plan 5, task 4): what dev/golden/job-cases.json runs the .NET
+// front on. Every job meant to pass the description screen says "Status lesen"; every name is
+// one the built-in policy allows (^STATUS_[A-Z0-9_]+$ or an exact name). A job that reaches
+// the cable connects, sets BMW-FAST with link-cases.json's parameters and sends one of two
+// telegrams of policy/telegram-cases.json: ReadECUIdentification (82 12 F1 1A 80, allowed) or
+// ClearDiagnosticInformation (83 12 F1 14 FF FF, refused by the gate before the line).
+
+/// The BMW-FAST concept parameters of link-cases.json ([271, 115200, 1200, 20, 10, 2, 5000]), as
+/// xsetpar reads them: little-endian longs, so byte 1 (01) says long.
+const bmw_fast_params = "\x0F\x01\x00\x00" ++ "\x00\xC2\x01\x00" ++ "\xB0\x04\x00\x00" ++ "\x14\x00\x00\x00" ++
+    "\x0A\x00\x00\x00" ++ "\x02\x00\x00\x00" ++ "\x88\x13\x00\x00";
+/// ReadECUIdentification, without its checksum (the interface adds it).
+const ident_request = "\x82\x12\xF1\x1A\x80";
+/// ClearDiagnosticInformation: the gate refuses it (reason service).
+const clear_request = "\x83\x12\xF1\x14\xFF\xFF";
+
+const status_lesen = "JOBCOMMENT:Status lesen\n";
+const fixture_origin = "ORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n";
+
+/// xconnect, then BMW-FAST: xsetpar of link-cases.json's parameters.
+fn setBmwFast(a: *Asm) void {
+    _ = a.op("xconnect", .none, .none) // xconnect
+        .op("move", .{ .reg_s = reg.S1 }, bytesArg(bmw_fast_params)) // move    S1, {params}
+        .op("xsetpar", .{ .reg_s = reg.S1 }, .none); // xsetpar S1
+}
+
+/// Connects, sets BMW-FAST, sends `telegram` and stores the answer as ANTWORT.
+fn sendTelegram(arena: std.mem.Allocator, comptime telegram: []const u8) []const u8 {
+    var a: Asm = .init(arena);
+    setBmwFast(&a);
+    _ = a.op("xsend", .{ .reg_s = reg.S2 }, bytesArg(telegram)) // xsend   S2, {telegram}
+        .op("ergy", str("ANTWORT"), .{ .reg_s = reg.S2 }); // ergy    "ANTWORT", S2
+    return end(&a);
+}
+
+/// Two eoj and nothing before them.
+fn nothing(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    return end(&a);
+}
+
+/// JOB_STATUS OKAY and nothing else.
+fn jobOkay(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("ergs", str("JOB_STATUS"), str("OKAY")); // ergs    "JOB_STATUS", "OKAY"
+    return end(&a);
+}
+
+/// One result of each type the API reads (B W D C I L R S Y; BEST/2 has no op that stores a Q or
+/// an LL), a name given twice, a real that is NaN and one that is infinite (BIP-0011 masked),
+/// and JOB_STATUS OKAY.
+fn statusTypen(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("settmr", .{ .imm32 = 1 << bip_0011_bit }, .none) // settmr  #$100          ; BIP-0011 does not end the job
+        .op("ergb", str("ERG_B"), .{ .imm8 = 0x12 }) // ergb    "ERG_B", #$12
+        .op("ergw", str("ERG_W"), .{ .imm16 = 0x1234 }) // ergw    "ERG_W", #$1234
+        .op("ergd", str("ERG_D"), .{ .imm32 = 0x12345678 }) // ergd    "ERG_D", #$12345678
+        .op("ergc", str("ERG_C"), .{ .imm8 = 0xFB }) // ergc    "ERG_C", #-5
+        .op("ergi", str("ERG_I"), .{ .imm16 = 0xFB2E }) // ergi    "ERG_I", #-1234
+        .op("ergl", str("ERG_L"), .{ .imm32 = 0xFFFE1DC0 }) // ergl    "ERG_L", #-123456
+        .op("a2flt", .{ .reg_s = reg.F0 }, str("1.5")) // a2flt   F0, "1.5"
+        .op("ergr", str("ERG_R"), .{ .reg_s = reg.F0 }) // ergr    "ERG_R", F0
+        .op("ergs", str("ERG_S"), str("Text")) // ergs    "ERG_S", "Text"
+        .op("move", .{ .reg_s = reg.S2 }, bytesArg("\x01\x02\xFF")) // move    S2, {01 02 FF}
+        .op("ergy", str("ERG_Y"), .{ .reg_s = reg.S2 }) // ergy    "ERG_Y", S2
+        .op("ergb", str("DOPPELT"), .{ .imm8 = 1 }) // ergb    "DOPPELT", #1
+        .op("ergb", str("DOPPELT"), .{ .imm8 = 2 }) // ergb    "DOPPELT", #2       ; the later value, in the earlier place
+        .op("fix2flt", .{ .reg_s = reg.F1 }, .{ .imm8 = 0 }) // fix2flt F1, #$0.B
+        .op("fix2flt", .{ .reg_s = reg.F2 }, .{ .imm8 = 0 }) // fix2flt F2, #$0.B
+        .op("fdiv", .{ .reg_s = reg.F1 }, .{ .reg_s = reg.F2 }) // fdiv    F1, F2         ; NaN, masked
+        .op("ergr", str("ERG_NAN"), .{ .reg_s = reg.F1 }) // ergr    "ERG_NAN", F1
+        .op("fix2flt", .{ .reg_s = reg.F3 }, .{ .imm8 = 1 }) // fix2flt F3, #$1.B
+        .op("fix2flt", .{ .reg_s = reg.F4 }, .{ .imm8 = 0 }) // fix2flt F4, #$0.B
+        .op("fdiv", .{ .reg_s = reg.F3 }, .{ .reg_s = reg.F4 }) // fdiv    F3, F4         ; +infinity, masked
+        .op("ergr", str("ERG_INF"), .{ .reg_s = reg.F3 }) // ergr    "ERG_INF", F3
+        .op("clrt", .none, .none) // clrt
+        .op("ergs", str("JOB_STATUS"), str("OKAY")); // ergs    "JOB_STATUS", "OKAY"
+    return end(&a);
+}
+
+/// Two result sets; JOB_STATUS only in the second.
+fn statusZwei(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("ergs", str("WERT"), str("eins")) // ergs    "WERT", "eins"
+        .op("enewset", .none, .none) // enewset
+        .op("ergs", str("WERT"), str("zwei")) // ergs    "WERT", "zwei"
+        .op("ergs", str("JOB_STATUS"), str("OKAY")); // ergs    "JOB_STATUS", "OKAY"
+    return end(&a);
+}
+
+/// The argument bytes as the binary result ARGS.
+fn statusArgs(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("pary", .{ .reg_s = reg.S1 }, .none) // pary    S1
+        .op("ergy", str("ARGS"), .{ .reg_s = reg.S1 }); // ergy    "ARGS", S1
+    return end(&a);
+}
+
+/// Ends in an error the SGBD raises itself: a NaN with BIP-0011 masked, then eerr, which raises
+/// the error whose trap bit is set (BIP-0011).
+fn statusFehler(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("settmr", .{ .imm32 = 1 << bip_0011_bit }, .none) // settmr  #$100
+        .op("fix2flt", .{ .reg_s = reg.F0 }, .{ .imm8 = 0 }) // fix2flt F0, #$0.B
+        .op("fix2flt", .{ .reg_s = reg.F1 }, .{ .imm8 = 0 }) // fix2flt F1, #$0.B
+        .op("fdiv", .{ .reg_s = reg.F0 }, .{ .reg_s = reg.F1 }) // fdiv    F0, F1         ; BIP-0011, masked: trap bit 8
+        .op("eerr", .none, .none); // eerr                   ; raises BIP-0011: the job ends here
+    return end(&a);
+}
+
+/// A jump to itself: the job never ends on its own.
+fn statusEndlos(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none); // self: jump self
+    return end(&a);
+}
+
+/// fix_job.prg: the job service's main fixture.
+pub fn fixJob(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_JOB\n" ++ fixture_origin)
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
+        .job("ENDE", "JOBCOMMENT:Does nothing\n", nothing(arena))
+        .job("STATUS_TYPEN", status_lesen, statusTypen(arena))
+        .job("STATUS_ZWEI", status_lesen, statusZwei(arena))
+        .job("STATUS_ARGS", status_lesen ++ "ARG:WERT\nARGTYPE:string\nARGCOMMENT:Kanal\n", statusArgs(arena))
+        .job("STATUS_ARGS_TERM", status_lesen ++ "ARG:WERT\nARGTYPE:string\nARGCOMMENT:Wert loeschen\n", statusArgs(arena))
+        .job("STATUS_ARGS_STUMM", status_lesen, statusArgs(arena))
+        .job("STATUS_OHNE_TEXT", "", jobOkay(arena))
+        .job("STATUS_TERM", "JOBCOMMENT:Status schreiben\n", jobOkay(arena))
+        .job("STATUS_FEHLER", status_lesen, statusFehler(arena))
+        .job("STATUS_ENDLOS", status_lesen, statusEndlos(arena))
+        .job("STATUS_LESEN_TEL", status_lesen, sendTelegram(arena, ident_request))
+        .job("STATUS_VERBOTEN", status_lesen, sendTelegram(arena, clear_request))
+        .job("IDENT", "JOBCOMMENT:Identifikation\n", sendTelegram(arena, ident_request))
+        // STATUS_KLEIN runs STATUS_ZWEI's code; its description block names it in lower case (as
+        // many BMW SGBDs write some names), which the .NET engine finds for an underscore job.
+        .alias("STATUS_KLEIN", "STATUS_ZWEI")
+        .info("JOBNAME:status_klein\n" ++ status_lesen)
+        .build();
+}
+
+/// fix_job2.prg: FIX_GROUP's second variant; STATUS_TYPEN with another description.
+pub fn fixJob2(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_JOB2\n" ++ fixture_origin)
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
+        .job("STATUS_TYPEN", "JOBCOMMENT:Status lesen (Variante 2)\n", statusTypen(arena))
+        .job("IDENT", "JOBCOMMENT:Identifikation\n", sendTelegram(arena, ident_request))
+        .build();
+}
+
+/// INITIALISIERUNG that connects and sets BMW-FAST.
+fn initialisierungBmwFast(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    setBmwFast(&a);
+    _ = a.op("ergi", str("DONE"), .{ .imm16 = 1 }); // ergi    "DONE", #1
+    return end(&a);
+}
+
+/// ENDE that sends ClearDiagnosticInformation on the connection INITIALISIERUNG made.
+fn endeVerboten(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsend", .{ .reg_s = reg.S2 }, bytesArg(clear_request)); // xsend   S2, {83 12 F1 14 FF FF}
+    return end(&a);
+}
+
+/// fix_ende.prg: its jobs answer, then its ENDE (run when the live instance closes) sends a
+/// telegram the gate refuses.
+pub fn fixEnde(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_ENDE\n" ++ fixture_origin)
+        .job("INITIALISIERUNG", "JOBCOMMENT:Connects and sets BMW-FAST\n", initialisierungBmwFast(arena))
+        .job("STATUS_TYPEN", status_lesen, statusTypen(arena))
+        .job("ENDE", "JOBCOMMENT:Sends ClearDiagnosticInformation\n", endeVerboten(arena))
+        .build();
+}
+
+/// The group's IDENTIFIKATION: ReadECUIdentification, then VARIANTE from the answer's byte 4 (its
+/// last data byte in a six-byte answer, checksum last): 01 FIX_JOB, 02 FIX_JOB2, else none.
+///   comp B0, #1 ; jnz not1 ; ergs "VARIANTE", "FIX_JOB" ; jump done
+///   not1: comp B0, #2 ; jnz done ; ergs "VARIANTE", "FIX_JOB2" ; done: eoj
+fn identifikation(arena: std.mem.Allocator) []const u8 {
+    var v2: Asm = .init(arena);
+    const second = v2.op("ergs", str("VARIANTE"), str("FIX_JOB2")).bytes();
+    var c2: Asm = .init(arena);
+    const check2 = c2.op("comp", .{ .reg_ab = reg.B0 }, .{ .imm8 = 2 }) // comp    B0, #2
+        .op("jnz", .{ .imm32 = @intCast(second.len) }, .none).bytes(); // jnz     done
+    var v1: Asm = .init(arena);
+    const first = v1.op("ergs", str("VARIANTE"), str("FIX_JOB")) // ergs    "VARIANTE", "FIX_JOB"
+        .op("jump", .{ .imm32 = @intCast(check2.len + second.len) }, .none).bytes(); // jump done
+
+    var a: Asm = .init(arena);
+    setBmwFast(&a);
+    _ = a.op("xsend", .{ .reg_s = reg.S2 }, bytesArg(ident_request)) // xsend   S2, {82 12 F1 1A 80}
+        .op("move", .{ .reg_ab = reg.B0 }, .{ .idx_imm = .{ .r = reg.S2, .idx = 4 } }) // move    B0, S2[#4]
+        .op("comp", .{ .reg_ab = reg.B0 }, .{ .imm8 = 1 }) // comp    B0, #1
+        .op("jnz", .{ .imm32 = @intCast(first.len) }, .none); // jnz     not1
+    var e: Asm = .init(arena);
+    return std.mem.concat(arena, u8, &.{ a.bytes(), first, check2, second, end(&e) }) catch @panic("out of memory");
+}
+
+/// fix_group.grp: a group file whose IDENTIFIKATION names FIX_JOB or FIX_JOB2. Its
+/// INITIALISIERUNG (as upstream's cmd_ident.grp has one) is what EdiabasLib runs first: without
+/// it, resolving the group fails with SYS-0008.
+pub fn fixGroup(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.fileType(0)
+        .info("ECU:FIX_GROUP\n" ++ fixture_origin)
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
+        .job("IDENTIFIKATION", "JOBCOMMENT:Identifikation der Variante\n", identifikation(arena))
+        .build();
+}
+
+/// fix_job_uses.prg: uses fix_job.prg and holds none of its STATUS_ jobs, so every STATUS_ job
+/// it runs, and the description the screen reads for it, comes from the used file.
+pub fn fixJobUses(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_JOB_USES\n" ++ fixture_origin)
+        .uses(&.{"fix_job"})
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
+        .build();
+}
+
+/// Writes the job service's fixtures into dir.
+fn writeJobFixtures(io: std.Io, dir: std.Io.Dir, arena: std.mem.Allocator) !void {
+    try dir.writeFile(io, .{ .sub_path = "fix_job.prg", .data = fixJob(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_job2.prg", .data = fixJob2(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_ende.prg", .data = fixEnde(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_group.grp", .data = fixGroup(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_job_uses.prg", .data = fixJobUses(arena) });
+}
+
+const fix_job_names = [_][]const u8{
+    "INITIALISIERUNG",  "ENDE",              "STATUS_TYPEN",     "STATUS_ZWEI", "STATUS_ARGS",
+    "STATUS_ARGS_TERM", "STATUS_ARGS_STUMM", "STATUS_OHNE_TEXT", "STATUS_TERM", "STATUS_FEHLER",
+    "STATUS_ENDLOS",    "STATUS_LESEN_TEL",  "STATUS_VERBOTEN",  "IDENT",       "STATUS_KLEIN",
+};
+
+/// A job's JOBCOMMENT lines, joined as the screen reads them.
+fn commentText(a: std.mem.Allocator, j: *const sgbd.Job) ![]const u8 {
+    return std.mem.join(a, "\n", j.comment);
+}
+
+test "fix_job.prg, fix_job2.prg, fix_ende.prg and fix_group.grp read back: the job names, the comments and the argument rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const eoj2 = [_]u8{ 0x1D, 0x00, 0x1D, 0x00 };
+
+    var diag: sgbd.Diagnostic = .{};
+    const job = try sgbd.parse(a, fixJob(a), &diag);
+    try testing.expectEqualStrings("FIX_JOB", job.infoValue("ECU").?);
+    try testing.expectEqual(fix_job_names.len, job.jobs.len);
+    for (fix_job_names, job.jobs) |e, j| {
+        try testing.expectEqualStrings(e, j.name);
+        try testing.expect(std.mem.endsWith(u8, try job.jobCode(a, e), &eoj2));
+    }
+    // STATUS_KLEIN shares STATUS_ZWEI's code; its description block names it in lower case.
+    try testing.expectEqualSlices(u8, try job.jobCode(a, "STATUS_ZWEI"), try job.jobCode(a, "STATUS_KLEIN"));
+    for ([_][]const u8{ "STATUS_TYPEN", "STATUS_ZWEI", "STATUS_ARGS", "STATUS_ARGS_TERM", "STATUS_ARGS_STUMM", "STATUS_FEHLER", "STATUS_ENDLOS", "STATUS_LESEN_TEL", "STATUS_VERBOTEN", "STATUS_KLEIN" }) |job_name| {
+        try testing.expectEqualStrings("Status lesen", try commentText(a, job.job(job_name).?));
+    }
+    try testing.expectEqual(0, job.job("STATUS_OHNE_TEXT").?.comment.len);
+    try testing.expectEqualStrings("Status schreiben", try commentText(a, job.job("STATUS_TERM").?));
+    try testing.expectEqualStrings("Identifikation", try commentText(a, job.job("IDENT").?));
+    try testing.expect(job.job("STATUS_FEHLT") == null);
+
+    // The argument rows: STATUS_ARGS and STATUS_ARGS_TERM describe one, STATUS_ARGS_STUMM none.
+    for ([_][]const u8{ "STATUS_ARGS", "STATUS_ARGS_TERM" }, [_][]const u8{ "Kanal", "Wert loeschen" }) |job_name, comment| {
+        const args = job.job(job_name).?.arguments;
+        try testing.expectEqual(1, args.len);
+        try testing.expectEqualStrings("WERT", args[0].name);
+        try testing.expectEqualStrings("string", args[0].type.?);
+        try testing.expectEqual(1, args[0].comment.len);
+        try testing.expectEqualStrings(comment, args[0].comment[0]);
+    }
+    for (job.jobs) |j| {
+        if (!std.mem.eql(u8, j.name, "STATUS_ARGS") and !std.mem.eql(u8, j.name, "STATUS_ARGS_TERM")) try testing.expectEqual(0, j.arguments.len);
+    }
+
+    // The two telegrams, and nothing else sent: each sending job's code holds its request.
+    for ([_][]const u8{ "STATUS_LESEN_TEL", "IDENT" }) |job_name| try testing.expect(std.mem.indexOf(u8, try job.jobCode(a, job_name), ident_request) != null);
+    try testing.expect(std.mem.indexOf(u8, try job.jobCode(a, "STATUS_VERBOTEN"), clear_request) != null);
+
+    const job2 = try sgbd.parse(a, fixJob2(a), &diag);
+    try testing.expectEqualStrings("FIX_JOB2", job2.infoValue("ECU").?);
+    try testing.expectEqual(3, job2.jobs.len);
+    for ([_][]const u8{ "INITIALISIERUNG", "STATUS_TYPEN", "IDENT" }, job2.jobs) |e, j| try testing.expectEqualStrings(e, j.name);
+    try testing.expectEqualStrings("Status lesen (Variante 2)", try commentText(a, job2.job("STATUS_TYPEN").?));
+
+    const ende = try sgbd.parse(a, fixEnde(a), &diag);
+    try testing.expectEqual(3, ende.jobs.len);
+    for ([_][]const u8{ "INITIALISIERUNG", "STATUS_TYPEN", "ENDE" }, ende.jobs) |e, j| {
+        try testing.expectEqualStrings(e, j.name);
+        try testing.expect(std.mem.endsWith(u8, try ende.jobCode(a, e), &eoj2));
+    }
+    try testing.expect(std.mem.indexOf(u8, try ende.jobCode(a, "ENDE"), clear_request) != null);
+    try testing.expect(std.mem.indexOf(u8, try ende.jobCode(a, "INITIALISIERUNG"), bmw_fast_params) != null);
+
+    const group_data = fixGroup(a);
+    try testing.expectEqual(0, std.mem.readInt(u32, group_data[0x10..][0..4], .little)); // a group file
+    const group = try sgbd.parse(a, group_data, &diag);
+    try testing.expectEqual(2, group.jobs.len);
+    for ([_][]const u8{ "INITIALISIERUNG", "IDENTIFIKATION" }, group.jobs) |e, j| try testing.expectEqualStrings(e, j.name);
+    const ident_code = try group.jobCode(a, "IDENTIFIKATION");
+    try testing.expect(std.mem.endsWith(u8, ident_code, &eoj2));
+    try testing.expect(std.mem.indexOf(u8, ident_code, ident_request) != null);
+    for ([_][]const u8{ "FIX_JOB\x00", "FIX_JOB2\x00" }) |variant| try testing.expect(std.mem.indexOf(u8, ident_code, variant) != null);
+}
+
+test "fix_job_uses.prg reads back: it uses fix_job.prg and holds none of its STATUS_ jobs" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const data = fixJobUses(a);
+    var diag: sgbd.Diagnostic = .{};
+    const f = try sgbd.parse(a, data, &diag);
+    try testing.expectEqual(1, f.jobs.len);
+    try testing.expectEqualStrings("INITIALISIERUNG", f.jobs[0].name);
+    const uses_at: usize = @intCast(std.mem.readInt(i32, data[0x7C..][0..4], .little));
+    try testing.expectEqual(1, std.mem.readInt(i32, data[uses_at..][0..4], .little));
+    var used: [7]u8 = undefined;
+    for (data[uses_at + 4 ..][0..7], &used) |c, *n| n.* = c ^ 0xF7;
+    try testing.expectEqualStrings("fix_job", &used);
+}
+
+test "fix_job.prg's job names are allowed by the built-in policy, and STATUS_ jobs ask for the screen" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try ediabasd.policy.embedded(a);
+    try testing.expect(p.loaded());
+    var diag: sgbd.Diagnostic = .{};
+    const job = try sgbd.parse(a, fixJob(a), &diag);
+    for (job.jobs) |j| {
+        const v = try p.evaluate(a, "FIX_JOB", j.name, null, null);
+        if (std.mem.eql(u8, j.name, "INITIALISIERUNG") or std.mem.eql(u8, j.name, "ENDE")) {
+            // The SGBD's own start and end: never a client's job.
+            try testing.expect(!v.allowed);
+            continue;
+        }
+        try testing.expect(v.allowed);
+        try testing.expectEqual(std.mem.startsWith(u8, j.name, "STATUS_"), v.screen);
+    }
+    // A job the file does not hold is allowed by its name too (the file decides), and the
+    // group, the other variant and the uses file are names the policy allows.
+    try testing.expect((try p.evaluate(a, "FIX_JOB", "STATUS_FEHLT", null, null)).allowed);
+    for ([_][]const u8{ "FIX_GROUP", "FIX_JOB2", "FIX_ENDE", "FIX_JOB_USES" }) |ecu| {
+        try testing.expect((try p.evaluate(a, ecu, "STATUS_TYPEN", null, null)).allowed);
+        try testing.expect((try p.evaluate(a, ecu, "IDENT", null, null)).allowed);
+    }
+
+    // The description screen: "Status lesen" passes; STATUS_TERM's description and
+    // STATUS_ARGS_TERM's argument comment do not.
+    try testing.expect((try ediabasd.screen.screen(a, &p, "Status lesen")).passed);
+    try testing.expect((try ediabasd.screen.screen(a, &p, "Status lesen (Variante 2)")).passed);
+    try testing.expect((try ediabasd.screen.screen(a, &p, "WERT\nKanal")).passed);
+    try testing.expect(!(try ediabasd.screen.screen(a, &p, try commentText(a, job.job("STATUS_TERM").?))).passed);
+    try testing.expect(!(try ediabasd.screen.screen(a, &p, job.job("STATUS_ARGS_TERM").?.arguments[0].comment[0])).passed);
+    try testing.expect(!(try ediabasd.screen.screen(a, &p, null)).passed);
 }

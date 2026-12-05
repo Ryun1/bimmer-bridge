@@ -13,8 +13,8 @@ namespace Coverage.Tests;
 /// test gives it a HOME, XDG_STATE_HOME and XDG_CONFIG_HOME inside its own temp folder, and a
 /// config whose port is a path in that folder that does not exist, so nothing here can reach the
 /// owner's state or a device. Live jobs run fix_iface's jobs (ediabasd/zig-out/fixtures/Ecu)
-/// through the host's API: no upstream test SGBD connects the interface, and no fixture job that
-/// does has a name the policy allows, so the front would refuse each before any open.
+/// through the host's API (their names are ones the policy refuses), and fix_job.prg's
+/// STATUS_LESEN_TEL through the front (serve), which sends ReadECUIdentification.
 public sealed class ReplayBuildTests : IDisposable
 {
     readonly string _dir = Directory.CreateTempSubdirectory("ediabasd-replay-").FullName;
@@ -306,7 +306,49 @@ public sealed class ReplayBuildTests : IDisposable
         var source = EdiabasdReplay.ReplaySource.FromConfig(config, err);
         Assert.Equal([KlineReason.Ok, KlineReason.NoDevice, KlineReason.NoDevice], Opens(source, 3));
         Assert.Equal(ApiErrors.CableNotFound, EdiabasErrorMap.Failure(NativeErrorCodes.NoDevice, "").Error.Code);
+
+        // At the front (the replay build's serve), on fix_job.prg: two job requests on a folder of
+        // one recording are answered, then cable_not_found.
+        var front = Folder("front");
+        Recording("a.jsonl", IdentRecording(Answer), front);
+        var answers = Serve(Config(ReplayKey(front)), "STATUS_LESEN_TEL", "STATUS_LESEN_TEL");
+        Assert.Equal([null, "cable_not_found"], answers.Select(Code));
+        Assert.Equal(Answer, Antwort(answers[0]));
+
+        // A folder of two recordings is taken in ordinal name order: B.jsonl before a.jsonl.
+        var two = Folder("two");
+        Recording("a.jsonl", IdentRecording(Answer), two);
+        Recording("B.jsonl", IdentRecording(AnswerB), two);
+        answers = Serve(Config(ReplayKey(two)), "STATUS_LESEN_TEL", "STATUS_LESEN_TEL", "STATUS_LESEN_TEL");
+        Assert.Equal([AnswerB, Answer], answers.Take(2).Select(Antwort));
+        Assert.Equal("cable_not_found", Code(answers[2]));
     }
+
+    /// ReadECUIdentification's answer in link-cases.json, and another (its last data byte 01).
+    const string Answer = "82F1125A805F";
+
+    const string AnswerB = "82F1125A01E0";
+
+    /// A recording of one ReadECUIdentification exchange (link-cases.json's telegram, echoed)
+    /// answered with answer.
+    static string IdentRecording(string answer) =>
+        "{\"t_us\":0,\"op\":\"open\",\"v\":2}\n{\"t_us\":0,\"op\":\"send\",\"hex\":\"8212F11A801F\"}\n" +
+        "{\"t_us\":0,\"op\":\"recv\",\"hex\":\"8212F11A801F\"}\n{\"t_us\":0,\"op\":\"recv\",\"hex\":\"" + answer + "\"}\n";
+
+    /// The replay build's serve, one job request of fix_job.prg per job, in order: each answer.
+    List<JsonNode> Serve(string config, params string[] jobs)
+    {
+        var input = string.Concat(jobs.Select((j, i) => $"{{\"id\":{i + 1},\"method\":\"job\",\"params\":{{\"ecu\":\"FIX_JOB\",\"job\":\"{j}\"}}}}\n"));
+        var (exit, output, err) = Run(Env(), input, "serve", "--config", config);
+        Assert.True(exit == 0, err);
+        var answers = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!).ToList();
+        Assert.Equal(jobs.Length, answers.Count);
+        return answers;
+    }
+
+    static string? Code(JsonNode answer) => answer["ok"]!.GetValue<bool>() ? null : answer["error"]!["code"]!.GetValue<string>();
+
+    static string Antwort(JsonNode answer) => answer["result"]!["sets"]![0]!["ANTWORT"]!.GetValue<string>();
 
     [Fact]
     public void An_empty_folder_answers_every_open_with_no_device()
@@ -327,6 +369,10 @@ public sealed class ReplayBuildTests : IDisposable
         source = EdiabasdReplay.ReplaySource.FromConfig(NativeConfig.Load(fileConfig, Env(), ["replay", "replayStrict"]).Config!, err);
         Assert.Equal([KlineReason.Ok, KlineReason.Ok], Opens(source, 2));
         Assert.Equal(Ok, err.ToString());
+
+        // At the front, on fix_job.prg: every job request that reaches the cable is cable_not_found.
+        // (Config writes one file: the empty folder's config is written again.)
+        Assert.Equal(["cable_not_found", "cable_not_found"], Serve(Config(ReplayKey(Path.Combine(_dir, "empty"))), "STATUS_LESEN_TEL", "STATUS_LESEN_TEL").Select(Code));
     }
 
     /// Takes n cables from source, connects each once and closes it: each connect's reason.
@@ -384,6 +430,28 @@ public sealed class ReplayBuildTests : IDisposable
 
         Assert.Equal(Ok, err.ToString());
         Assert.Equal(RecordingNames.LacksSends, Replay.LacksSends);
+
+        // Lenient with recordDir, on fix_job.prg: a send the recording lacks is said when the
+        // session closes, then that the recording written lacks it and every later send.
+        err = new StringWriter();
+        var records = Folder("records");
+        using (var host = Host(Config(ReplayKey(Recording("open-only.jsonl", open), ", \"recordDir\": " + JsonSerializer.Serialize(records))), err))
+        {
+            host.Api.Mode = RequestMode.Live;
+            Assert.True(host.Api.Init(null));
+            host.Api.Job("FIX_JOB", "STATUS_LESEN_TEL", "", "");
+            while (host.Api.State() == ApiState.Busy) Thread.Sleep(2);
+            Assert.Equal(ApiState.Error, host.Api.State());
+            Assert.Equal(Ok, err.ToString());
+            host.Api.End();
+        }
+
+        lines = err.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, lines.Length);
+        Assert.StartsWith("ediabasd: recording: ", lines[0]);
+        Assert.NotEqual("ediabasd: recording: " + Replay.LacksSends, lines[0]);
+        Assert.Equal("ediabasd: recording: " + Replay.LacksSends, lines[1]);
+        Assert.Single(Directory.GetFiles(records));
     }
 
     [Fact]
