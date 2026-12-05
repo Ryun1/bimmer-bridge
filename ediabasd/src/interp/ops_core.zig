@@ -20,7 +20,7 @@ const invalid_cast = "Specified cast is not valid.";
 /// `argN.OpData1.GetType() != typeof(Register)` then upstream's ArgumentOutOfRangeException:
 /// the operand's register. Mode None's OpData1 is null, and asking its type is a
 /// NullReferenceException.
-fn register(m: *Machine, a: *const Operand, comptime message: []const u8) OpError!Reg {
+pub fn register(m: *Machine, a: *const Operand, comptime message: []const u8) OpError!Reg {
     return switch (a.data1) {
         .reg => |r| r,
         .none => m.fail(null_reference),
@@ -39,7 +39,7 @@ fn castValue(m: *Machine, d: operand.Data) OpError!u32 {
 }
 
 /// Flags.UpdateFlags (EdiabasNet.cs:2175), with its message for a length other than 1, 2 or 4.
-fn updateFlags(m: *Machine, value: u32, len: u32) OpError!void {
+pub fn updateFlags(m: *Machine, value: u32, len: u32) OpError!void {
     m.flags.update(value, len) catch return m.fail("Flags.UpdateFlags: Invalid length");
 }
 

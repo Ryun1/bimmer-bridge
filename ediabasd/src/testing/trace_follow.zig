@@ -618,7 +618,68 @@ test "follow: an exit job runs ENDE of the SGBD the run's last job ran in, whate
     try testing.expectEqual(1, g.steps);
 }
 
-test "corpus a: 1 run followed to its end, 615 steps, no mismatch" {
+test "init and exit jobs read the standard arguments the follower gives them" {
+    // A job line's ARGS is what GetActiveArgBinary returns while that job runs
+    // (dev/coverage/TraceSteps.cs): the own job's arguments for an own job, the standard ones
+    // (ArgBinaryStd, EdiabasNet.cs:2718, chosen by _jobStd, which ExecuteInitJob, ExecuteExitJob
+    // and ExecuteIdentJob set, :5466 to :5593) for the others. The machine takes them as given.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var init_job: best_asm.Asm = .init(a);
+    _ = init_job.op("pary", .{ .reg_s = reg.S0 }, .none) // 0xA0
+        .op("parn", .{ .reg_l = reg.L0 }, .none) // 0xA3
+        .op("eoj", .none, .none); // 0xA6
+    var own_job: best_asm.Asm = .init(a);
+    _ = own_job.op("pars", .{ .reg_s = reg.S1 }, .{ .imm8 = 1 }) // 0xA8
+        .op("parn", .{ .reg_l = reg.L1 }, .none) // 0xAC
+        .op("eoj", .none, .none); // 0xAF
+    var exit_job: best_asm.Asm = .init(a);
+    _ = exit_job.op("pary", .{ .reg_s = reg.S0 }, .none) // 0xB1
+        .op("eoj", .none, .none); // 0xB4
+    var b: SgbdBuilder = .init(a);
+    var files: FilesLoader = .{ .files = &.{.{
+        .name = "t.prg",
+        .data = b.job("INITIALISIERUNG", "", init_job.bytes()).job("J", "", own_job.bytes()).job("ENDE", "", exit_job.bytes()).build(),
+    }} };
+    // The standard arguments "STD;1" for INITIALISIERUNG, the job's own "a" for J, none for ENDE.
+    const steps =
+        \\run r8
+        \\job t.prg INITIALISIERUNG init 5354443B31
+        \\>000000A0: pary S0: { }
+        \\<000000A3: pary S0: {$53.B,$54.B,$44.B,$3B.B,$31.B}
+        \\>000000A3: parn L0: $0
+        \\<000000A6: parn L0: $2
+        \\>000000A6: eoj
+        \\<000000A8: eoj
+        \\end ok
+        \\job t.prg J own 61
+        \\>000000A8: pars S1: { }, #$1.B
+        \\<000000AC: pars S1: "a", #$1.B
+        \\>000000AC: parn L1: $0
+        \\<000000AF: parn L1: $1
+        \\>000000AF: eoj
+        \\<000000B1: eoj
+        \\end ok
+        \\job t.prg ENDE exit -
+        \\>000000B1: pary S0: { }
+        \\<000000B4: pary S0: { }
+        \\>000000B4: eoj
+        \\<000000B6: eoj
+        \\end ok
+        \\
+    ;
+    const f = try followText(a, files.loader(), steps);
+    try testing.expectEqual(null, f.mismatch);
+    try testing.expectEqual(1, f.runs_complete);
+    try testing.expectEqual(8, f.steps);
+    // The init job given the own job's arguments instead reads those.
+    const g = try followText(a, files.loader(), try std.mem.replaceOwned(u8, a, steps, "init 5354443B31", "init 61"));
+    try testing.expectEqual(4, g.mismatch.?.line);
+    try testing.expectEqualStrings("<000000A3: pary S0: {$61.B}", g.mismatch.?.got);
+}
+
+test "corpus a: 108 runs followed to their end, 1,447 steps, no mismatch" {
     const io = testing.io;
     var dir = try test_ecu.openTestEcu(io);
     defer dir.close(io);
@@ -631,12 +692,14 @@ test "corpus a: 1 run followed to its end, 615 steps, no mismatch" {
         return error.TestUnexpectedResult;
     }
     try testing.expectEqual(125, f.runs);
-    try testing.expectEqual(1, f.runs_complete); // results30, whose jobs ran no instruction
-    try testing.expectEqual(615, f.steps);
-    try testing.expectEqual(9, f.opcodes.count());
-    try testing.expectEqual(124, f.stopped_at.len);
-    // Where the 124 runs stop, by opcode: tasks 9 (arguments, shared memory) and plan 3 (tabset).
-    const by_opcode = [_]struct { []const u8, usize }{ .{ "parl", 99 }, .{ "pary", 16 }, .{ "parb", 4 }, .{ "shmset", 3 }, .{ "shmget", 1 }, .{ "tabset", 1 } };
+    try testing.expectEqual(108, f.runs_complete);
+    try testing.expectEqual(1447, f.steps);
+    try testing.expectEqual(22, f.opcodes.count());
+    try testing.expectEqual(17, f.stopped_at.len);
+    // Where the 17 runs stop, by opcode: task 10 (strings) and plan 3 (tabset). The 15 strcmp
+    // runs are results11, 14 to 16 and 17_1 to 17_11, each in cmd_test2's INITIALISIERUNG;
+    // results10 stops at ssize in TEST_SREG, results32 at tabset in TEST_RAISE_BIP10.
+    const by_opcode = [_]struct { []const u8, usize }{ .{ "strcmp", 15 }, .{ "ssize", 1 }, .{ "tabset", 1 } };
     for (by_opcode) |e| {
         var n: usize = 0;
         for (f.stopped_at) |s| {
@@ -647,5 +710,6 @@ test "corpus a: 1 run followed to its end, 615 steps, no mismatch" {
             return err;
         };
     }
-    try testing.expectEqualStrings("results10: shmget", f.stopped_at[0]);
+    try testing.expectEqualStrings("results10: ssize", f.stopped_at[0]);
+    try testing.expectEqualStrings("results32: tabset", f.stopped_at[16]);
 }

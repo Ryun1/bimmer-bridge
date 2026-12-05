@@ -13,6 +13,7 @@ const machine = @import("machine.zig");
 const operand = @import("operand.zig");
 const trace = @import("trace.zig");
 const errors = @import("errors.zig");
+const ops_args = @import("ops_args.zig");
 const ops_core = @import("ops_core.zig");
 const Machine = machine.Machine;
 const OpError = machine.OpError;
@@ -119,7 +120,7 @@ fn step(m: *Machine, host: ?Host, code: *u8) OpError!void {
     try trace.logStep(m, '<', m.pc, op.mnemonic, &ins.a0, &ins.a1);
 }
 
-/// OcList. `.host` entries that tasks 9 to 12 port name their task.
+/// OcList. `.host` entries that tasks 10 to 12 port name their task.
 const table = [_]Opcode{
     .{ .code = 0x00, .mnemonic = "move", .near = false, .kind = .{ .core = ops_core.move } },
     .{ .code = 0x01, .mnemonic = "clear", .near = false, .kind = .{ .core = ops_core.clear } },
@@ -206,10 +207,10 @@ const table = [_]Opcode{
     .{ .code = 0x52, .mnemonic = "setspc", .near = false, .kind = .host }, // task 10
     .{ .code = 0x53, .mnemonic = "srevrs", .near = false, .kind = .host }, // task 10
     .{ .code = 0x54, .mnemonic = "stoken", .near = false, .kind = .host }, // task 10
-    .{ .code = 0x55, .mnemonic = "parb", .near = false, .kind = .host }, // task 9
-    .{ .code = 0x56, .mnemonic = "parw", .near = false, .kind = .host }, // task 9
-    .{ .code = 0x57, .mnemonic = "parl", .near = false, .kind = .host }, // task 9
-    .{ .code = 0x58, .mnemonic = "pars", .near = false, .kind = .host }, // task 9
+    .{ .code = 0x55, .mnemonic = "parb", .near = false, .kind = .{ .core = ops_args.parl } },
+    .{ .code = 0x56, .mnemonic = "parw", .near = false, .kind = .{ .core = ops_args.parl } },
+    .{ .code = 0x57, .mnemonic = "parl", .near = false, .kind = .{ .core = ops_args.parl } },
+    .{ .code = 0x58, .mnemonic = "pars", .near = false, .kind = .{ .core = ops_args.pars } },
     .{ .code = 0x59, .mnemonic = "fclose", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x5A, .mnemonic = "jg", .near = true, .kind = .{ .core = ops_core.jg } },
     .{ .code = 0x5B, .mnemonic = "jge", .near = true, .kind = .{ .core = ops_core.jge } },
@@ -226,7 +227,7 @@ const table = [_]Opcode{
     .{ .code = 0x66, .mnemonic = "ftellln", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x67, .mnemonic = "a2fix", .near = false, .kind = .host }, // task 12
     .{ .code = 0x68, .mnemonic = "fix2flt", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x69, .mnemonic = "parr", .near = false, .kind = .host }, // task 9
+    .{ .code = 0x69, .mnemonic = "parr", .near = false, .kind = .{ .core = ops_args.parr } },
     .{ .code = 0x6A, .mnemonic = "test", .near = false, .kind = .host }, // task 11
     .{ .code = 0x6B, .mnemonic = "wait", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x6C, .mnemonic = "date", .near = false, .kind = .host }, // plan 3
@@ -248,8 +249,8 @@ const table = [_]Opcode{
     .{ .code = 0x7C, .mnemonic = "tabseek", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x7D, .mnemonic = "tabget", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x7E, .mnemonic = "strcat", .near = false, .kind = .host }, // task 10
-    .{ .code = 0x7F, .mnemonic = "pary", .near = false, .kind = .host }, // task 9
-    .{ .code = 0x80, .mnemonic = "parn", .near = false, .kind = .host }, // task 9
+    .{ .code = 0x7F, .mnemonic = "pary", .near = false, .kind = .{ .core = ops_args.pary } },
+    .{ .code = 0x80, .mnemonic = "parn", .near = false, .kind = .{ .core = ops_args.parn } },
     .{ .code = 0x81, .mnemonic = "ergc", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x82, .mnemonic = "ergl", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x83, .mnemonic = "tabline", .near = false, .kind = .host }, // plan 3
@@ -268,8 +269,8 @@ const table = [_]Opcode{
     .{ .code = 0x90, .mnemonic = "strlen", .near = false, .kind = .host }, // task 10
     .{ .code = 0x91, .mnemonic = "y2bcd", .near = false, .kind = .host }, // task 12
     .{ .code = 0x92, .mnemonic = "y2hex", .near = false, .kind = .host }, // task 12
-    .{ .code = 0x93, .mnemonic = "shmset", .near = false, .kind = .host }, // task 9
-    .{ .code = 0x94, .mnemonic = "shmget", .near = false, .kind = .host }, // task 9
+    .{ .code = 0x93, .mnemonic = "shmset", .near = false, .kind = .{ .core = ops_args.shmset } },
+    .{ .code = 0x94, .mnemonic = "shmget", .near = false, .kind = .{ .core = ops_args.shmget } },
     .{ .code = 0x95, .mnemonic = "ergsysi", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x96, .mnemonic = "flt2fix", .near = false, .kind = .host }, // task 12
     .{ .code = 0x97, .mnemonic = "iupdate", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
@@ -418,8 +419,9 @@ test "the near flag is set for exactly the opcodes upstream marks" {
     try testing.expect(!isNear(0xB8));
 }
 
-test "37 opcodes are core after this task" {
-    // The Core group (task 8); tasks 9 to 12 raise this pin to 46, 59, 75 and 97.
+test "46 opcodes are core after this task" {
+    // The Core group (task 8) and the arguments and shared memory (task 9); tasks 10 to 12 raise
+    // this pin to 59, 75 and 97.
     const core = [_][]const u8{
         "move",   "clear",  "swap",  "nop",  "eoj",
         "jump",   "jc",     "jae",   "jz",   "jnz",
@@ -428,7 +430,9 @@ test "37 opcodes are core after this task" {
         "ja",     "jbe",    "clrc",  "setc", "clrv",
         "push",   "pop",    "pushf", "popf", "atsp",
         "gettmr", "settmr", "sett",  "clrt", "eerr",
-        "generr", "break",
+        "generr", "break",  "parb",  "parw", "parl",
+        "pars",   "parr",   "pary",  "parn", "shmset",
+        "shmget",
     };
     var count: usize = 0;
     for (0..operand.opcode_count) |c| {
@@ -439,8 +443,8 @@ test "37 opcodes are core after this task" {
         try testing.expectEqual(listed, op.kind == .core);
         if (op.kind == .core) count += 1;
     }
-    try testing.expectEqual(37, core.len);
-    try testing.expectEqual(37, count);
+    try testing.expectEqual(46, core.len);
+    try testing.expectEqual(46, count);
 }
 
 test "a job of move, a taken jump and eoj: the trace lines and Outcome.done" {
