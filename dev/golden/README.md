@@ -132,7 +132,7 @@ engines are judged against it.
   which keeps each `given` byte for byte, replays each case's `strict` strictly to the same
   answers, and builds the text twice to prove it the same. The Zig link layer's parameter tests
   (plan 4, `ediabasd/src/testing/link_cases.zig`) are to read it.
-- `request-cases.json`: 104 job and jobs request bodies and what the agent's parser
+- `request-cases.json`: 151 job and jobs request bodies and what the agent's parser
   (`RequestParsing.ParseJob`, `ParseJobs`) gives for each. Each case's `given` is written by hand:
   `body`, the body as text (parsed as its UTF-8 bytes), or `bodyHex`, the bytes as hex for a body
   that is not valid UTF-8. `expect` is `ok`, the parsed request, `error`, the error as the
@@ -140,7 +140,7 @@ engines are judged against it.
   where the parser throws instead of answering (a property name holding a lone surrogate escape;
   the front then answers `internal_error`). The cases from `job: timeoutSeconds 2147483647` on
   are the job service plan's (number forms, escapes, surrogates, UTF-8, the order of the
-  checks). Two cases, `64 KiB exactly` and `64 KiB + 1`, hold their bodies written out, so the
+  checks), and one case for each class of the JSON grammar the Zig reader decides. Two cases, `64 KiB exactly` and `64 KiB + 1`, hold their bodies written out, so the
   file is about 230 KB. `argBytes` lists job argument texts (`args`, by hand) and their
   Windows-1252 bytes (`hex`, `Win1252.Encoding.GetBytes`: `?` for a character Windows-1252
   lacks, two for one outside the BMP). Written by
@@ -148,7 +148,7 @@ engines are judged against it.
   byte and replaces only `expect` and `hex`. The Zig parser (`ediabasd/src/service/request.zig`)
   is held to it.
 - `stdio-cases.json`: each case of `request-cases.json` sent to the .NET stdio front as the line
-  `{"id":7,"method":<method>,"params":<the body's bytes>}`, plus four lines at the 65,536 limit,
+  `{"id":7,"method":<method>,"params":<the body's bytes>}`, plus four lines at the 65,536 limit and one with a bare `\r` inside params,
   and every line the front writes back (each batch item's `durationMs` as null). The line is read
   as the engine's stdin is (UTF-8 with U+FFFD for an ill-formed sequence; a line ends at `\n`,
   `\r` or `\r\n`) and measured in UTF-16 units: two of the four lines are longer than 65,536

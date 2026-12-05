@@ -29,7 +29,9 @@ public class RequestCasesTests
     /// under its test's name, then the task's extra cases not already among them, then (from
     /// "job: timeoutSeconds 2147483647" on) the job service plan's: the edges a parser written
     /// from the bytes up can get wrong (number forms, escapes, surrogates, UTF-8, the order of
-    /// the checks). "job: 64 KiB exactly" sits beside the case one byte longer.
+    /// the checks), and from "job: args [1,]" on one case for each grammar class the Zig
+    /// reader decides (src/service/request.zig), so none rests on reading the code alone.
+    /// "job: 64 KiB exactly" sits beside the case one byte longer.
     private static readonly string[] Names =
     [
         "job: Job_Minimal",
@@ -136,6 +138,53 @@ public class RequestCasesTests
         "jobs: item with an unknown key of 70 characters",
         "jobs: lone surrogate escape in the second item's ecu",
         "jobs: lone surrogate escape in an item's key",
+        "job: args [1,]",
+        "job: args [,1]",
+        "job: args [1 2]",
+        "job: two commas between members",
+        "job: comma before the first member",
+        "job: no comma between members",
+        "job: no colon after a name",
+        "job: a name without quotes",
+        "job: single quotes",
+        "job: unclosed string",
+        "job: unclosed array in args",
+        "job: ] at the top",
+        "job: {} (empty object)",
+        "job: a number at the top",
+        "job: timeoutSeconds +1",
+        "job: timeoutSeconds .5",
+        "job: timeoutSeconds 1.",
+        "job: timeoutSeconds -",
+        "job: timeoutSeconds 1E2",
+        "job: timeoutSeconds 1e+2",
+        "job: timeoutSeconds 1e",
+        "job: timeoutSeconds -01",
+        "job: timeoutSeconds 0x10",
+        "job: timeoutSeconds 5.0e0",
+        "job: NUL byte after the object",
+        "job: NUL byte between members",
+        "job: U+FEFF between members",
+        "job: U+FEFF inside args",
+        "job: U+00A0 between members",
+        "job: U+2028 between members",
+        "job: form feed between members",
+        "job: control character 0x1F in a string",
+        "job: literal nul",
+        "job: literal nulll",
+        "job: literal true as args",
+        "job: escape \\U",
+        "job: escape \\u with a letter that is not hex",
+        "job: backslash at the end of a string",
+        "job: duplicate key ecu",
+        "job: duplicate key results",
+        "jobs: items with a trailing comma",
+        "jobs: nesting 9 deep inside an item",
+        "jobs: nesting 8 deep inside an item",
+        "job: literal false as args",
+        "job: args []",
+        "job: timeoutSeconds -1.5e-3",
+        "job: object with members left open",
     ];
 
     /// The task's list of cases the file must hold, and the case that is each.

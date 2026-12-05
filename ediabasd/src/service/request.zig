@@ -688,12 +688,12 @@ fn expectBad(parameter: []const u8, message: []const u8, r: anytype) !void {
     }
 }
 
-test "request-cases.json reads: 104 cases and the argBytes list" {
+test "request-cases.json reads: 151 cases and the argBytes list" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const file = try readCases(a);
-    try testing.expectEqual(@as(usize, 104), file.cases.len);
+    try testing.expectEqual(@as(usize, 151), file.cases.len);
     var jobs: usize = 0;
     var names: std.StringHashMapUnmanaged(void) = .empty;
     for (file.cases) |c| {
@@ -702,7 +702,7 @@ test "request-cases.json reads: 104 cases and the argBytes list" {
         if (std.mem.eql(u8, try string(try field(c, "method")), "jobs")) jobs += 1;
         _ = try caseBody(a, c);
     }
-    try testing.expectEqual(@as(usize, 22), jobs);
+    try testing.expectEqual(@as(usize, 25), jobs);
     try testing.expectEqual(@as(usize, 12), file.arg_bytes.len);
     // The plan's givens, by hand: each is in the list.
     const givens = [_][]const u8{ "", "1;2", "1;A\u{81}ÿ€", "äöüß", "Ā", "\u{80}", "a\x00b", "😀", "ÿ" ** 400 };
@@ -742,6 +742,22 @@ test "a body of exactly 65,536 bytes is parsed; 65,537 is 'The body is larger th
         .bad => return error.RefusedButShouldNot,
     }
     try testing.expect(counting.allocated_bytes <= 4 * max_body_bytes);
+
+    // parseJobs at the same limit: one item whose args fills the body to 65,536 bytes.
+    const jobs_head = "{\"items\":[{\"ecu\":\"A\",\"job\":\"B\",\"args\":\"";
+    const jobs_tail = "\"}]}";
+    const padding = try a.alloc(u8, max_body_bytes - jobs_head.len - jobs_tail.len);
+    @memset(padding, 'x');
+    const exact_jobs = try std.mem.concat(a, u8, &.{ jobs_head, padding, jobs_tail });
+    try testing.expectEqual(@as(usize, max_body_bytes), exact_jobs.len);
+    switch (try parseJobs(a, exact_jobs)) {
+        .ok => |ok| {
+            try testing.expectEqual(@as(usize, 1), ok.items.len);
+            try testing.expectEqual(padding.len, ok.items[0].args.?.len);
+        },
+        .bad => return error.RefusedButShouldNot,
+    }
+    try expectBad("body", "The body is larger than 64 KB.", try parseJobs(a, try std.mem.concat(a, u8, &.{ exact_jobs, " " })));
 
     const over = try std.mem.concat(a, u8, &.{ exact, " " });
     try expectBad("body", "The body is larger than 64 KB.", try parseJob(a, over));

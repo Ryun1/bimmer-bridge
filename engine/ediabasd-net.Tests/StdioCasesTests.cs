@@ -23,8 +23,8 @@ public sealed class StdioCasesTests : IDisposable
     const string Comment =
         "Request lines and what the .NET stdio front (engine/ediabasd-net StdioServer over Front) answers to each. given is written by hand: line is the line as text (sent as its UTF-8 bytes and a line end), " +
         "lineHex the line as hex bytes (for a line that is not valid UTF-8 or holds a line end of its own). The cases are those of request-cases.json, in its order and under its names, each sent as " +
-        "{\"id\":7,\"method\":<method>,\"params\":<the case's body, as its bytes>}, then four lines at the limit: 65,536 and 65,537 bytes of ASCII, 40,000 é in args (80,000 bytes, fewer UTF-16 units than the limit), " +
-        "and params of exactly 65,536 bytes, mostly é (65,569 bytes, fewer UTF-16 units than the limit). The line is read as the engine's stdin is read (UTF-8, an ill-formed sequence becomes U+FFFD, " +
+        "{\"id\":7,\"method\":<method>,\"params\":<the case's body, as its bytes>}, then four lines at the limit, each {\"ecu\":\"A\",\"job\":\"B\",\"args\":<padding>} as params: 65,536 and 65,537 bytes of ASCII, 40,000 é in args (80,064 bytes, fewer UTF-16 units than the limit), " +
+        "and params of exactly 65,536 bytes, mostly é (65,569 bytes, fewer UTF-16 units than the limit); last, a line with a bare \\r inside params, which the reader splits into two lines. The line is read as the engine's stdin is read (UTF-8, an ill-formed sequence becomes U+FFFD, " +
         "a line ends at \\n, \\r or \\r\\n) and its length is measured in UTF-16 units. expect is every line the front wrote for it, in order, as JSON, with each durationMs (a batch item's run time) written as null. The front's host has an empty Ecu folder, a latch in memory, " +
         "this engine's own frame gate, and a cable and holder lookup that are never asked for. Written and checked by engine/ediabasd-net.Tests/StdioCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).";
 
@@ -35,11 +35,12 @@ public sealed class StdioCasesTests : IDisposable
         "line: 65,537 bytes",
         "line: 40,000 é in args (80,000 bytes)",
         "line: params of 65,536 bytes, mostly é (65,569 bytes)",
+        "line: a bare carriage return inside params",
     ];
 
     /// Cases the line reader refuses before the front sees a method: the first line written has
     /// id null and the parameter "request". Measured on the reference.
-    const int LineLevelRefusals = 23;
+    const int LineLevelRefusals = 57;
 
     static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -58,13 +59,10 @@ public sealed class StdioCasesTests : IDisposable
         var ecu = Directory.CreateDirectory(Path.Combine(_dir, "ecu")).FullName;
         var state = Directory.CreateDirectory(Path.Combine(_dir, "state")).FullName;
         var config = new NativeConfig { EcuPath = ecu, StateDir = state, Port = TestHost.NoPort };
+        _config = config;
         _host = new EdiabasdHost(
             config,
-            () =>
-            {
-                _cables++;
-                throw new InvalidOperationException("a stdio case asked for the cable");
-            },
+            MakeCable,
             new MemoryLatch(),
             TestHost.OwnGate,
             _ =>
@@ -72,6 +70,14 @@ public sealed class StdioCasesTests : IDisposable
                 _holders++;
                 throw new InvalidOperationException("a stdio case asked for the cable's holders");
             });
+    }
+
+    readonly NativeConfig _config;
+
+    ILiveCable MakeCable()
+    {
+        _cables++;
+        throw new InvalidOperationException("a stdio case asked for the cable");
     }
 
     public void Dispose()
@@ -147,6 +153,20 @@ public sealed class StdioCasesTests : IDisposable
 
         Assert.Equal(0, _cables);
         Assert.Equal(0, _holders);
+
+        // The control: a live job through a host asks for both, and each counter counts it.
+        // The test's own host asks for the holders first (its lookup fails, so the job is
+        // refused there); one whose lookup finds none goes on to ask for the cable.
+        _host.Api.Mode = RequestMode.Live;
+        Assert.True(_host.Api.Init());
+        _host.Api.Job("A", "B", "", "");
+        Assert.Equal(1, _holders);
+        Assert.Equal(0, _cables);
+        using var control = new EdiabasdHost(_config, MakeCable, new MemoryLatch(), TestHost.OwnGate, TestHost.NoHolders);
+        control.Api.Mode = RequestMode.Live;
+        Assert.True(control.Api.Init());
+        Assert.Throws<InvalidOperationException>(() => control.Api.Job("A", "B", "", ""));
+        Assert.Equal(1, _cables);
     }
 
     [Fact]
