@@ -120,6 +120,9 @@ public static class Golden
     /// dev/coverage/fixture-jobs.json.
     public static string FixtureJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs.json");
 
+    /// dev/coverage/tail-jobs.json: results11's jobs after TEST_CFG_FLAGS, and a group resolved twice.
+    public static string TailJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "tail-jobs.json");
+
     /// A new folder dir/elsewhere/Ecu holding a copy of these files of the folder from.
     public static string CopyEcu(string dir, string from, IEnumerable<string> files)
     {
@@ -358,6 +361,60 @@ public sealed class GoldenTests : IDisposable
         int Trapped(string job) => records.Single(r => r.Run == "fix_files" && r.Job == job).Sets[1].Single(v => v.Name == "TRAPPED").Value.GetInt32();
         Assert.Equal(0, Trapped("FILE_PRESENT"));
         Assert.Equal(1, Trapped("FILE_MISSING"));
+    }
+
+    [Fact]
+    public void Tail_offline_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Cli("tail-offline.jsonl", "run", "--interface", "offline", "--jobs", Golden.TailJobs());
+        // results11's 21 jobs after TEST_CFG_FLAGS, then group_twice's 3.
+        Assert.Equal(24, fromSubmodule.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        Assert.Equal(fromSubmodule, Cli("tail-offline-copy.jsonl", "run", "--interface", "offline", "--jobs", Golden.TailJobs(), "--ecu", copy));
+
+        Golden.Check("tail-offline.jsonl", fromSubmodule);
+    }
+
+    [Fact]
+    public void Tail_capture_and_its_calls_are_what_the_engine_gives()
+    {
+        var calls = System.IO.Path.Combine(_dir, "tail-capture-calls.jsonl");
+        var fromSubmodule = Cli("tail-capture.jsonl", "run", "--interface", "capture", "--jobs", Golden.TailJobs(), "--calls", calls);
+        var callsText = File.ReadAllText(calls);
+        Assert.Equal(24, fromSubmodule.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Equal(24, callsText.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        var callsCopy = System.IO.Path.Combine(_dir, "tail-capture-calls-copy.jsonl");
+        Assert.Equal(fromSubmodule, Cli("tail-capture-copy.jsonl", "run", "--interface", "capture", "--jobs", Golden.TailJobs(), "--calls", callsCopy, "--ecu", copy));
+        Assert.Equal(callsText, File.ReadAllText(callsCopy));
+
+        Golden.Check("tail-capture.jsonl", fromSubmodule);
+        Golden.Check("tail-capture-calls.jsonl", callsText);
+    }
+
+    /// The group map stores the name the group was asked for by where the family belongs
+    /// (EdiabasNet.cs:5368, new VariantInfo(variantName, fileName)): the first resolve of
+    /// cmd_ident takes the family IDENTIFIKATION gives, the second, from the map, its file name.
+    [Fact]
+    public void Group_twice_shows_the_file_name_as_the_family()
+    {
+        Assert.True(File.Exists(Golden.Path("tail-offline.jsonl")), "tail-offline.jsonl does not exist; BIMMER_WRITE_FIXTURES=1 writes it");
+        var records = Jsonl.ReadFile(Golden.Path("tail-offline.jsonl")).Where(r => r.Run == "group_twice").ToList();
+        Assert.Equal(3, records.Count);
+        string System(JobRecord r, string name) => r.Sets[0].Single(v => v.Name == name).Value.GetString()!;
+
+        Assert.Equal("cmd_ident", System(records[0], "GRUPPE"));
+        Assert.Equal("CMD_TEST1", System(records[0], "VARIANTE"));
+        Assert.Equal("family_cmd_test1", System(records[0], "FAMILIE"));
+
+        Assert.Equal("", System(records[1], "GRUPPE"));
+        Assert.Equal("CMD_TEST2", System(records[1], "VARIANTE"));
+
+        Assert.Equal("cmd_ident", System(records[2], "GRUPPE"));
+        Assert.Equal("CMD_TEST1", System(records[2], "VARIANTE"));
+        Assert.Equal("cmd_ident", System(records[2], "FAMILIE"));
     }
 
     [Fact]

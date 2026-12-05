@@ -23,8 +23,10 @@ public sealed class RunTests : IDisposable
         return path;
     }
 
-    string Jobs(string run, params string[] jobs) =>
-        Write("jobs.json", JsonSerializer.Serialize(new { runs = new[] { new { run, sgbd = "cmd_test1", jobs } } }));
+    string Jobs(string run, params string[] jobs) => JobsOn("cmd_test1", run, jobs);
+
+    string JobsOn(string sgbd, string run, params string[] jobs) =>
+        Write("jobs.json", JsonSerializer.Serialize(new { runs = new[] { new { run, sgbd, jobs } } }));
 
     /// Program.Main with stderr captured.
     static (int Code, string Err) Cli(params string[] args)
@@ -64,6 +66,104 @@ public sealed class RunTests : IDisposable
         var file = Path.Combine(trace, "r1.trc");
         Assert.True(File.Exists(file), string.Join(", ", Directory.Exists(trace) ? Directory.GetFiles(trace) : []));
         Assert.Contains(File.ReadLines(file), l => Regex.IsMatch(l, "^>[0-9A-F]{8}: "));
+    }
+
+    /// The lines of a --calls file.
+    static List<JsonElement> CallLines(string path) =>
+        File.ReadLines(path).Where(l => l.Length > 0).Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToList();
+
+    [Fact]
+    public void Run_on_the_capture_interface_connects_and_never_transmits()
+    {
+        var output = Path.Combine(_dir, "out.jsonl");
+        var calls = Path.Combine(_dir, "calls.jsonl");
+        var (code, err) = Cli("run", "--interface", "capture", "--jobs", JobsOn("cmd_test2", "r1", "TEST_IFACE_FLAGS"),
+            "--calls", calls, "--out", output);
+        Assert.True(code == 0, err);
+        var record = Assert.Single(Jsonl.ReadFile(output));
+        // On offline, Connected is false and xsetpar raises IFH-0056; capture connects.
+        Assert.NotEqual((int)EdiabasNet.ErrorCodes.EDIABAS_IFH_0056, record.Error?.Code);
+        // The capture interface stops the job at its first send: nothing is transmitted after it.
+        var line = Assert.Single(CallLines(calls));
+        var names = line.GetProperty("calls").EnumerateArray().Select(c => c.GetString()).ToList();
+        Assert.Equal("TransmitData", names[^1]);
+        Assert.Equal(1, names.Count(n => n == "TransmitData"));
+    }
+
+    [Fact]
+    public void Calls_file_has_one_line_per_job_with_what_the_job_asked_of_the_interface()
+    {
+        var calls = Path.Combine(_dir, "calls.jsonl");
+        var (code, err) = Cli("run", "--interface", "capture", "--jobs", JobsOn("cmd_test2", "r1", "TEST_SHMID", "TEST_IFACE_FLAGS", "TEST_SHMID"),
+            "--calls", calls, "--out", Path.Combine(_dir, "out.jsonl"));
+        Assert.True(code == 0, err);
+        var lines = CallLines(calls);
+        Assert.Equal(3, lines.Count);
+        Assert.Equal([0, 1, 2], lines.Select(l => l.GetProperty("index").GetInt32()));
+        Assert.All(lines, l => Assert.Equal("r1", l.GetProperty("run").GetString()));
+        Assert.Equal(["TEST_SHMID", "TEST_IFACE_FLAGS", "TEST_SHMID"], lines.Select(l => l.GetProperty("job").GetString()));
+
+        // TEST_IFACE_FLAGS sets BMW-FAST at 115200 once (cmd_test2.b2v:5331) and reads the battery.
+        var iface = lines[1];
+        Assert.Contains("BatteryVoltage", iface.GetProperty("calls").EnumerateArray().Select(c => c.GetString()));
+        Assert.Equal(1, iface.GetProperty("parameterSets").GetInt32());
+        uint[] bmwFast = [0x010F, 115200, 1200, 20, 10, 2, 5000];
+        Assert.Equal(bmwFast, iface.GetProperty("lastCommParameter").EnumerateArray().Select(v => v.GetUInt32()));
+
+        // Before any xsetpar there is no last array.
+        Assert.Equal(0, lines[0].GetProperty("parameterSets").GetInt32());
+        Assert.Equal(JsonValueKind.Null, lines[0].GetProperty("lastCommParameter").ValueKind);
+
+        // The count holds only what was asked since the previous job ended; the last array stays.
+        Assert.Equal(0, lines[2].GetProperty("parameterSets").GetInt32());
+        Assert.Equal(bmwFast, lines[2].GetProperty("lastCommParameter").EnumerateArray().Select(v => v.GetUInt32()));
+    }
+
+    [Fact]
+    public void Calls_without_the_capture_interface_is_a_usage_error()
+    {
+        var jobs = Jobs("r1", "TEST_MATH");
+        var calls = Path.Combine(_dir, "calls.jsonl");
+        foreach (var iface in new[] { "offline", "replay" })
+        {
+            var output = Path.Combine(_dir, iface + ".jsonl");
+            var (code, err) = Cli("run", "--interface", iface, "--jobs", jobs, "--calls", calls, "--out", output);
+            Assert.True(code == 2, $"{iface}: exit {code}: {err}");
+            Assert.False(File.Exists(output));
+        }
+
+        var (noIface, noIfaceErr) = Cli("run", "--jobs", jobs, "--calls", calls, "--out", Path.Combine(_dir, "default.jsonl"));
+        Assert.True(noIface == 2, $"default interface: exit {noIface}: {noIfaceErr}");
+        Assert.False(File.Exists(calls));
+    }
+
+    [Fact]
+    public void Capture_with_a_replay_option_is_a_usage_error()
+    {
+        var jobs = Jobs("r1", "TEST_MATH");
+        var recording = Write("purge.jsonl", "{\"t_us\":0,\"op\":\"purge\"}\n");
+        foreach (var (option, value) in new[] { ("--replay", recording), ("--strict-replay", recording), ("--record", _dir) })
+        {
+            var output = Path.Combine(_dir, "out.jsonl");
+            var (code, err) = Cli("run", "--interface", "capture", option, value, "--jobs", jobs, "--out", output);
+            Assert.True(code == 2, $"{option}: exit {code}: {err}");
+            Assert.False(File.Exists(output));
+        }
+    }
+
+    [Fact]
+    public void Tail_job_list_is_results11_after_TEST_CFG_FLAGS()
+    {
+        var results11 = JobList.Load(JobList.DefaultPath()).Single(r => r.Run == "results11");
+        Assert.Equal("TEST_CFG_FLAGS", results11.Jobs[30]);
+
+        var tail = JobList.Load(Golden.TailJobs());
+        Assert.Equal(["results11_tail", "group_twice"], tail.Select(r => r.Run));
+        var r11 = tail[0];
+        Assert.Equal(results11.Sgbd, r11.Sgbd);
+        Assert.Equal(21, r11.Jobs.Count);
+        Assert.Equal(results11.Jobs.Skip(31), r11.Jobs);
+        Assert.Equal("TEST_IFACE_FLAGS", r11.Jobs[1]);
     }
 
     [Fact]

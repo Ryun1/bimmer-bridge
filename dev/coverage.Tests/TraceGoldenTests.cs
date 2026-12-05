@@ -16,11 +16,11 @@ public sealed class TraceGoldenTests : IDisposable
     }
 
     /// The steps text of every run of the job list, in list order, from `coverage run --trace`
-    /// on the offline interface with this Ecu folder.
-    string Steps(string name, string ecu, string jobs)
+    /// on this interface (offline unless named) with this Ecu folder.
+    string Steps(string name, string ecu, string jobs, string iface = "offline")
     {
         var trace = Path.Combine(_dir, name);
-        Golden.Cli(_dir, name + ".jsonl", "run", "--interface", "offline", "--ecu", ecu, "--jobs", jobs, "--trace", trace);
+        Golden.Cli(_dir, name + ".jsonl", "run", "--interface", iface, "--ecu", ecu, "--jobs", jobs, "--trace", trace);
         var fullEcu = Path.GetFullPath(ecu).TrimEnd('/', '\\');
         var sb = new StringBuilder();
         foreach (var run in JobList.Load(jobs, checkSgbds: false))
@@ -227,17 +227,29 @@ public sealed class TraceGoldenTests : IDisposable
     }
 
     /// A change of SGBD makes the next job's ExecuteJobPrivate close the old one first: its ENDE
-    /// opens on the line right after that job's executeJob line, nested inside it, and the trace
-    /// names it with the new file (SgbdFileName has already changed).
+    /// opens on the line right after that job's executeJob line, nested inside it. The trace names
+    /// it with the new file (SgbdFileName has already changed); the steps file names the file it
+    /// closes, the one the job before opened. An ENDE at dispose closes the file open then.
     [Fact]
     public void An_exit_on_a_change_of_sgbd_runs_inside_the_next_job()
     {
         var trace = Lines(
             "ArgStringStd: 'X'",
+            "ResolveSgbdFile: 'cmd_test2'",
+            "ResolveSgbdFile resolved: 'cmd_test2.prg'",
+            "executeJob('cmd_test2.prg'): 'TEST_SHMID' ''",
+            "Version BIP=00070100, EDIABAS=00070100",
+            "executeJob('cmd_test2.prg'): 'INITIALISIERUNG' 'X'",
+            ">000000A0: eoj",
+            "executeJob successfull",
+            "executeInitJob ok",
+            ">000000DB: eoj",
+            "executeJob successfull",
+            "ArgStringStd: 'X'",
             "ResolveSgbdFile: 'cmd_test1'",
             "ResolveSgbdFile resolved: 'cmd_test1.prg'",
             "executeJob('cmd_test1.prg'): 'TEST_SHMID' ''",
-            "executeJob('cmd_test1.prg'): 'ENDE' ''",
+            "executeJob('cmd_test1.prg'): 'ENDE' 'X'",
             "Version BIP=00070100, EDIABAS=00070100",
             ">000000AF: eoj",
             "executeJob successfull",
@@ -247,11 +259,20 @@ public sealed class TraceGoldenTests : IDisposable
             "executeJob successfull",
             "executeInitJob ok",
             ">000000DB: eoj",
+            "executeJob successfull",
+            "executeJob('cmd_test1.prg'): 'ENDE' ''",
+            ">000000AF: eoj",
             "executeJob successfull");
 
         Assert.Equal(Lines(
             "run change",
-            "job cmd_test1.prg ENDE exit 58",
+            "job cmd_test2.prg INITIALISIERUNG init 58",
+            ">000000A0: eoj",
+            "end ok",
+            "job cmd_test2.prg TEST_SHMID own -",
+            ">000000DB: eoj",
+            "end ok",
+            "job cmd_test2.prg ENDE exit 58",
             ">000000AF: eoj",
             "end ok",
             "job cmd_test1.prg INITIALISIERUNG init 58",
@@ -259,6 +280,9 @@ public sealed class TraceGoldenTests : IDisposable
             "end ok",
             "job cmd_test1.prg TEST_SHMID own -",
             ">000000DB: eoj",
+            "end ok",
+            "job cmd_test1.prg ENDE exit -",
+            ">000000AF: eoj",
             "end ok"), TraceSteps.FromTrace("change", trace));
     }
 
@@ -419,6 +443,67 @@ public sealed class TraceGoldenTests : IDisposable
         Assert.Equal(fromBuild, Steps("fixtures-copy", copy, Golden.FixtureJobs()));
 
         Golden.CheckGz("trace-fixtures.txt.gz", fromBuild);
+    }
+
+    [Fact]
+    public void Trace_tail_offline_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Steps("tail-offline", Golden.UpstreamTestEcu(), Golden.TailJobs());
+
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        Assert.Equal(fromSubmodule, Steps("tail-offline-copy", copy, Golden.TailJobs()));
+
+        Golden.CheckGz("trace-tail-offline.txt.gz", fromSubmodule);
+    }
+
+    [Fact]
+    public void Trace_tail_capture_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Steps("tail-capture", Golden.UpstreamTestEcu(), Golden.TailJobs(), "capture");
+
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        Assert.Equal(fromSubmodule, Steps("tail-capture-copy", copy, Golden.TailJobs(), "capture"));
+
+        Golden.CheckGz("trace-tail-capture.txt.gz", fromSubmodule);
+    }
+
+    /// The counts of a steps file: runs, job lines by kind, ends, steps and SetError lines.
+    sealed record StepCounts(int Runs, int Init, int Own, int Exit, int Ident, int EndOk, int EndError, int EndFailed, int Steps, int SetErrors);
+
+    static StepCounts Count(string name)
+    {
+        var lines = Golden.ReadGz(name).Split('\n');
+        int Jobs(string kind) => lines.Count(l => l.StartsWith("job ", StringComparison.Ordinal) && l.Split(' ')[3] == kind);
+        return new StepCounts(
+            lines.Count(l => l.StartsWith("run ", StringComparison.Ordinal)),
+            Jobs("init"), Jobs("own"), Jobs("exit"), Jobs("ident"),
+            lines.Count(l => l == "end ok"),
+            lines.Count(l => l.StartsWith("end error ", StringComparison.Ordinal)),
+            lines.Count(l => l == "end failed"),
+            lines.Count(l => l.StartsWith('>')),
+            lines.Count(l => l.StartsWith("SetError: ", StringComparison.Ordinal)));
+    }
+
+    /// results11_tail (21 jobs; INITIALISIERUNG 4 times: first, then in the job after each
+    /// TEST_ERGSYI_FLAGS that asks for it again, ";1", ";1" and ";2"; ENDE at dispose) and group_twice (the
+    /// group's INITIALISIERUNG and IDENTIFIKATION, then cmd_test1, cmd_test2 and cmd_test1 again,
+    /// each with its INITIALISIERUNG; each change of SGBD and the dispose run ENDE of the file
+    /// closed). Only TEST_IFACE_FLAGS fails: offline's own exception at xbatt, after xtype and
+    /// xvers set IFH-0056 on the unconnected interface.
+    [Fact]
+    public void The_tail_offline_trace_holds_10991_steps_in_2_runs()
+    {
+        Assert.Equal(new StepCounts(Runs: 2, Init: 8, Own: 24, Exit: 4, Ident: 1, EndOk: 36, EndError: 0, EndFailed: 1, Steps: 10991, SetErrors: 2),
+            Count("trace-tail-offline.txt.gz"));
+    }
+
+    /// The same jobs on the capture interface: TEST_IFACE_FLAGS connects, sets its parameters and
+    /// runs on (9,399 steps more) to its first xsend, where the capture interface stops it.
+    [Fact]
+    public void The_tail_capture_trace_holds_20390_steps_in_2_runs()
+    {
+        Assert.Equal(new StepCounts(Runs: 2, Init: 8, Own: 24, Exit: 4, Ident: 1, EndOk: 36, EndError: 0, EndFailed: 1, Steps: 20390, SetErrors: 0),
+            Count("trace-tail-capture.txt.gz"));
     }
 
     /// fix_core (12 jobs and its INITIALISIERUNG) and fix_files (4 jobs and its INITIALISIERUNG).

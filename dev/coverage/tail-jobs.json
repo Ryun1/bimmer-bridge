@@ -1,0 +1,41 @@
+{
+ "comment": "The reference for what corpus a's trace does not hold (plan 3, task 1). results11_tail: results11's jobs 32 to 52 (dev/coverage/jobs.json), the ones after TEST_CFG_FLAGS, which sets IfhTrace and so closes results11's trace; run on a fresh engine they are traced, on offline and on the capture interface. group_twice: the group cmd_ident resolved, another SGBD, then the group again, so the group map is read (results12 resolves the group twice in a row and takes the same-name short cut instead). Golden files: dev/golden/tail-*.jsonl and trace-tail-*.txt.gz.",
+ "runs": [
+  {
+   "run": "results11_tail",
+   "sgbd": "cmd_test2",
+   "jobs": [
+    "TEST_ERROR_FLAGS",
+    "TEST_IFACE_FLAGS",
+    "TEST_SHMID",
+    "TEST_BASE1_TABLE1",
+    "TEST_SHMID",
+    "TEST_BASE1_TABLE2",
+    "TEST_SHMID",
+    "TEST_BASE2_TABLE1",
+    "TEST_SHMID",
+    "TEST_BASE2_TABLE2",
+    "TEST_SHMID",
+    "TEST_ERGSYI_FLAGS#!INITIALISIERUNG;1",
+    "TEST_SHMID",
+    "TEST_ERGSYI_FLAGS#!INITIALISIERUNG;0",
+    "TEST_SHMID",
+    "TEST_ERGSYI_FLAGS#!INITIALISIERUNG;1",
+    "TEST_SHMID###STDARG2",
+    "TEST_ERGSYI_FLAGS#!INITIALISIERUNG;2",
+    "TEST_SHMID",
+    "TEST_ERGSYI_FLAGS#!INITIALISIERUN;1",
+    "TEST_SHMID"
+   ]
+  },
+  {
+   "run": "group_twice",
+   "sgbd": "cmd_ident",
+   "jobs": [
+    "TEST_SHMID",
+    "TEST_SHMID####cmd_test2",
+    "TEST_SHMID####cmd_ident"
+   ]
+  }
+ ]
+}
