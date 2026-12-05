@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError, engineError } from "../src/errors.js";
@@ -182,14 +183,33 @@ describe("NativeClient", () => {
   });
 
   it("no answer within the timeout during a job is ediabas_request_lost, and the child is killed", async () => {
+    // The test owns the client's clock: only setTimeout/clearTimeout are faked, so the 200 ms
+    // budget passes when the test says, after the fake has the request, and never while the fake
+    // is starting (Node plus type stripping took over 300 ms with the pre-push suites starting
+    // together; the client's timer starts at "spawn", before that).
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const c = client([{ hang: true }, { answer: { ok: true, result: ecus } }], { requestTimeoutMs: 200 });
-    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
-    expect(e.code).toBe("ediabas_request_lost");
+    let settled: unknown;
+    void c.runJob({ ecu: "NVE_65", job: "IDENT" }).then(
+      (r) => (settled = r),
+      (e: unknown) => (settled = e),
+    );
+    // Real time (node:timers/promises is not faked), as long as the fake takes to start and log
+    // the request; the deadline is only a hang guard.
+    for (const end = Date.now() + 30_000; readLog().length === 0 && Date.now() < end; ) await sleep(20);
+    expect(readLog().map((x) => x.kind)).toEqual(["req"]);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBeInstanceOf(BridgeError);
+    expect((settled as BridgeError).code).toBe("ediabas_request_lost");
     const hungPid = readLog()[0]!.pid!;
-    await new Promise((r) => setTimeout(r, 50));
+    for (const end = Date.now() + 30_000; alive(hungPid) && Date.now() < end; ) await sleep(20);
     expect(alive(hungPid)).toBe(false);
+    // The clock stands still, so the fresh child answers however long it takes to start.
     expect((await c.listEcus()).count).toBe(1);
-  });
+    expect(readLog().filter((x) => x.kind === "req")[1]!.pid).not.toBe(hungPid);
+  }, 60_000);
 
   it("the child exiting during describe is engine_unavailable", async () => {
     const c = client([{ exit: 3 }]);
