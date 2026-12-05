@@ -37,7 +37,7 @@ Opens the device and prints one `ok`/`FAIL` line per check:
 | `identity 0403:6001` | USB IDs via IOKit (macOS) or sysfs (Linux) |
 | `lock` | holds the device, then tries a second open twice: under the same lock file (refused by `flock`) and under a different lock directory (refused by `TIOCEXCL`) |
 | `line 9600 8E1`, `line 115200 8N1`, `line 10400 8N1` | sets each and prints what the driver reads back. 10400 uses `IOSSIOSPEED` (macOS) or termios2 `BOTHER` (Linux) |
-| `latency 1ms` | `IOSSDATALAT` = 1 ms (macOS; resets on replug) or `ASYNC_LOW_LATENCY` (Linux) |
+| `latency 1ms` | `IOSSDATALAT` = 1 ms (macOS; resets on replug) or `ASYNC_LOW_LATENCY` (Linux). On Linux it then reads the driver's `latency_timer` back from sysfs: `ok   latency 1ms (driver reports 1 ms)`, or `FAIL latency 1ms: driver reports 16 ms` when the driver holds another value. macOS cannot report it, and the line there (or on Linux with nothing in sysfs) only says the set worked |
 | `dtr on/off` | raises then drops DTR |
 | `dsr` | prints DSR |
 | `break 25ms` | holds a break for 25 ms on the monotonic clock and prints how long it was held by the host clock (the line itself needs a scope) |
@@ -52,8 +52,9 @@ pins 4/5, with nothing else connected; the cable then echoes every byte it sends
 K-line. `loopback` sends `N` single bytes 0x55 at 115200 8N1 (default 100) and times each
 echo, then prints min/median/max round trip in ms. `--latency 1` (default) sets the latency timer to
 1 ms first; `--latency 16` sets it back to 16 ms (the FTDI default) explicitly, since a 1 ms
-setting from `probe` or an earlier run lasts until the cable is replugged. It refuses to run without
-`--bench`.
+setting from `probe` or an earlier run lasts until the cable is replugged. On Linux it prints
+`driver reports latency N ms` before its results, the driver's `latency_timer` read back after
+the set. It refuses to run without `--bench`.
 
 ## Linux permissions
 
@@ -123,7 +124,11 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
 - **Latency.** `kline_open` sets the FTDI latency timer to 1 ms; `kline_open_ex` takes 1 or
   16 (anything else is `KLINE_UNSUPPORTED` before anything opens), for M2's echo measurement.
   `kline_latency` returns what the open applied (`"1ms"`, `"16ms"`, or `"unsupported"` when
-  the driver refused), which is also the recording's `open` event `latency`.
+  the driver refused), which is also the recording's `open` event `latency`. On Linux the
+  driver's `latency_timer` (`/sys/class/tty/<name>/device/latency_timer`) is read back after the
+  set, and when it holds another value than was asked (a udev rule, another tool, or a driver
+  that ignored `ASYNC_LOW_LATENCY`) the label is `"unsupported"`, not the value asked. macOS
+  cannot report it, so there the label is what was set.
 - **Cable state.** `kline_cable_state(path)` answers absent, free, locked (another session
   holds it), not FTDI or I/O error from the USB identity and a try-lock of the lock file,
   released at once. It never opens the tty and never creates the lock file.
