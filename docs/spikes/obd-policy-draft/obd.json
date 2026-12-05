@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "comment": "DRAFT (spike for #40, 2026-12-05): not loaded by anything. The read-only allowlist for the Bluetooth OBD reader, judged on the exact line the transport is about to write (upper case, no spaces, no CR). Everything not listed is refused. Requests are built from numbers by the transport; this file is the last check before a byte leaves the Mac.",
+  "at": {
+    "exact": [
+      "ATZ", "ATWS", "ATD",
+      "ATE0", "ATL0", "ATS0", "ATS1", "ATH0", "ATH1",
+      "ATI", "AT@1", "ATRV", "ATDP", "ATDPN",
+      "ATAT0", "ATAT1", "ATAT2",
+      "ATSP0", "ATSP3", "ATSP4", "ATSP5",
+      "ATPC"
+    ],
+    "timeout": { "prefix": "ATST", "min": "19", "max": "FF", "note": "ATST hh: response timeout in 4 ms steps (ELM327 v1.x); 19 = 100 ms is the floor so a slow K-line ECU is not cut off" }
+  },
+  "st": {
+    "exact": ["STI", "STDI", "STSLCS"],
+    "note": "STN (OBDLink) identification and sleep-configuration reads. A genuine ELM or a clone answers ?. No other ST command: most of them write the chip's settings"
+  },
+  "services": {
+    "01": { "name": "current data", "pid": "any", "responseCount": true },
+    "02": { "name": "freeze frame", "pid": "any", "frame": "00", "responseCount": true },
+    "03": { "name": "stored DTCs", "pid": "none", "responseCount": false },
+    "07": { "name": "pending DTCs", "pid": "none", "responseCount": false },
+    "09": { "name": "vehicle information", "pid": ["00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "0A", "0B"], "responseCount": false }
+  },
+  "refused": {
+    "04": "clears stored and pending DTCs and the freeze frame, and resets the readiness monitors",
+    "05": "O2 sensor monitor results: not used on ISO 15765 and not needed; needs review",
+    "06": "on-board monitor results: a read, but needs review before it is allowed (#40)",
+    "08": "on-board system control: runs a test or actuator in the car",
+    "0A": "permanent DTCs: not defined for a 2005 car"
+  }
+}
