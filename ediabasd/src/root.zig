@@ -392,6 +392,67 @@ test "no source file names libkline's device open" {
 
 const device_open_needles = [_][]const u8{ "open" ++ "Device", "Port" ++ ".open", "kline" ++ "_open" };
 
+/// The pieces of each needle in src/main.zig's `device_opens` list, read from its source: main.zig
+/// cannot import src/testing/symbols.zig (the front reaches nothing under testing/ but its two
+/// builders), so it keeps its own copy, which this reads as written.
+fn mainDeviceOpens(a: std.mem.Allocator, text: [:0]const u8) ![]const []const []const u8 {
+    const head = "const device_opens = [_][]const []const u8{";
+    const at = std.mem.indexOf(u8, text, head) orelse return error.TestUnexpectedResult;
+    if (std.mem.indexOfPos(u8, text, at + head.len, head) != null) return error.TestUnexpectedResult;
+    var t = std.zig.Tokenizer.init(text);
+    t.index = at + head.len;
+    var out: std.ArrayList([]const []const u8) = .empty;
+    var group: ?std.ArrayList([]const u8) = null;
+    while (true) {
+        const tok = t.next();
+        switch (tok.tag) {
+            // `&.{` opens a needle; its `}` closes it; the list's own `}` ends the list.
+            .ampersand => {
+                if (group != null or t.next().tag != .period or t.next().tag != .l_brace) return error.TestUnexpectedResult;
+                group = .empty;
+            },
+            .string_literal => {
+                var g = &(group orelse return error.TestUnexpectedResult);
+                try g.append(a, try std.zig.string_literal.parseAlloc(a, text[tok.loc.start..tok.loc.end]));
+            },
+            .comma => {},
+            .r_brace => if (group) |*g| {
+                try out.append(a, try g.toOwnedSlice(a));
+                group = null;
+            } else return out.toOwnedSlice(a),
+            else => return error.TestUnexpectedResult,
+        }
+    }
+}
+
+test "the device-open needles are one list in three places: testing/symbols.zig, main.zig and this file" {
+    // The symbol check's needles (testing/symbols.zig's `device_opens`) are the list. main.zig's
+    // copy (for the installed executable, read whole) must hold the same pieces in the same order,
+    // and this file's source needles must be the same opens in the same order, each the tail of
+    // its symbol (the source needle is the symbol's last part, the session's open without its
+    // `session.Session.` prefix). A needle added to one copy and not the others fails here.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const list = testing.symbols.device_opens;
+    const main_zig = for (try readSources(a)) |f| {
+        if (std.mem.eql(u8, f.path, "main.zig")) break f;
+    } else return error.TestUnexpectedResult;
+    const in_main = try mainDeviceOpens(a, main_zig.text);
+    try std.testing.expectEqual(list.len, in_main.len);
+    for (list, in_main) |want, got| {
+        try std.testing.expectEqual(want.len, got.len);
+        for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
+    }
+    try std.testing.expectEqual(list.len, device_open_needles.len);
+    for (try testing.symbols.joined(a, &list), device_open_needles) |symbol, source| {
+        if (!std.mem.endsWith(u8, symbol, source)) {
+            std.debug.print("the source needle \"{s}\" is not the symbol \"{s}\"\n", .{ source, symbol });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
 /// What src/link/ and the recording opener under src/testing/ may name of libkline (`k.X` or `k.X.Y`, k being
 /// libkline's module however it is bound): the session type, the reasons and the refusal it
 /// answers with, what a recording is opened with, the line settings, and (in the recording opener

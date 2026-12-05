@@ -10,7 +10,8 @@
 //! the checks run on the build the tests run on, and the canary is the defence against a build
 //! that keeps no names at all. The words are built from pieces, so that no source file holds them.
 //!
-//! Imported by the front's tests (src/main.zig) as well, so it imports nothing but std.
+//! It imports nothing but std. The installed executable's own check is src/main.zig's (main.zig
+//! cannot import this file); its needles are held equal to these by a test in src/root.zig.
 
 const std = @import("std");
 
@@ -32,42 +33,59 @@ pub fn joined(a: std.mem.Allocator, pieces: []const []const []const u8) ![]const
 }
 
 /// The names in a binary's symbol table: the string table of a Mach-O's LC_SYMTAB or of an
-/// ELF's SHT_SYMTAB. A binary of any other kind, or with no symbol table, fails the test.
+/// ELF's SHT_SYMTAB. A binary of any other kind, or with no symbol table, fails the test. Every
+/// offset and size read from the file is checked against the file before it is used, with
+/// arithmetic that cannot overflow: a malformed binary is an error, never a panic.
 pub fn symbolNames(bin: []const u8) ![]const u8 {
     if (bin.len >= 32 and std.mem.readInt(u32, bin[0..4], .little) == 0xfeedfacf) {
         const ncmds = std.mem.readInt(u32, bin[16..20], .little);
         var at: usize = 32;
         for (0..ncmds) |_| {
-            if (at + 24 > bin.len) break;
-            const cmd = std.mem.readInt(u32, bin[at..][0..4], .little);
-            const size = std.mem.readInt(u32, bin[at + 4 ..][0..4], .little);
+            const cmd_bytes = try within(bin, at, 24);
+            const cmd = std.mem.readInt(u32, cmd_bytes[0..4], .little);
+            const size = std.mem.readInt(u32, cmd_bytes[4..8], .little);
             if (cmd == 0x2) { // LC_SYMTAB
-                const stroff = std.mem.readInt(u32, bin[at + 16 ..][0..4], .little);
-                const strsize = std.mem.readInt(u32, bin[at + 20 ..][0..4], .little);
-                if (@as(usize, stroff) + strsize > bin.len) return error.TestUnexpectedResult;
-                return bin[stroff..][0..strsize];
+                const stroff = std.mem.readInt(u32, cmd_bytes[16..20], .little);
+                const strsize = std.mem.readInt(u32, cmd_bytes[20..24], .little);
+                return within(bin, stroff, strsize);
             }
-            if (size == 0) break;
-            at += size;
+            // A load command is at least its 8-byte header (cmd, cmdsize).
+            if (size < 8) return error.TestUnexpectedResult;
+            at = std.math.add(usize, at, size) catch return error.TestUnexpectedResult;
         }
     } else if (bin.len >= 64 and std.mem.eql(u8, bin[0..4], "\x7fELF") and bin[4] == 2 and bin[5] == 1) {
         const shoff = std.mem.readInt(u64, bin[0x28..0x30], .little);
         const shentsize = std.mem.readInt(u16, bin[0x3A..0x3C], .little);
         const shnum = std.mem.readInt(u16, bin[0x3C..0x3E], .little);
-        if (shoff + @as(u64, shentsize) * shnum > bin.len) return error.TestUnexpectedResult;
+        // An Elf64_Shdr is 64 bytes; every field read below lies in its first 64.
+        if (shentsize < 64) return error.TestUnexpectedResult;
         for (0..shnum) |k| {
-            const sh = bin[@intCast(shoff + k * shentsize)..];
+            const sh = try sectionHeader(bin, shoff, shentsize, k);
             if (std.mem.readInt(u32, sh[4..8], .little) != 2) continue; // SHT_SYMTAB
             const link = std.mem.readInt(u32, sh[40..44], .little);
             if (link >= shnum) return error.TestUnexpectedResult;
-            const str = bin[@intCast(shoff + link * shentsize)..];
+            const str = try sectionHeader(bin, shoff, shentsize, link);
             const off = std.mem.readInt(u64, str[24..32], .little);
             const size = std.mem.readInt(u64, str[32..40], .little);
-            if (off + size > bin.len) return error.TestUnexpectedResult;
-            return bin[@intCast(off)..][0..@intCast(size)];
+            return within(bin, off, size);
         }
     }
     return error.TestUnexpectedResult;
+}
+
+/// `bin[off..][0..len]`, or an error if any of it lies outside `bin`.
+fn within(bin: []const u8, off: u64, len: u64) ![]const u8 {
+    const end = std.math.add(u64, off, len) catch return error.TestUnexpectedResult;
+    if (end > bin.len) return error.TestUnexpectedResult;
+    // Both at most bin.len, so they fit a usize.
+    return bin[@intCast(off)..@intCast(end)];
+}
+
+/// The first 64 bytes of the ELF section header `k`, or an error if they lie outside `bin`.
+fn sectionHeader(bin: []const u8, shoff: u64, shentsize: u16, k: u64) !*const [64]u8 {
+    const rel = std.math.mul(u64, k, shentsize) catch return error.TestUnexpectedResult;
+    const at = std.math.add(u64, shoff, rel) catch return error.TestUnexpectedResult;
+    return (try within(bin, at, 64))[0..64];
 }
 
 /// Fails if the symbol table of the binary at `path` lacks `canary` (a stripped build, or one
@@ -116,4 +134,58 @@ test "the check sees what it looks for: this binary's symbols hold the session's
     const a = arena.allocator();
     const self = try std.process.executablePathAlloc(std.testing.io, a);
     try std.testing.expectEqual(1, try count(std.testing.io, a, self, "symbols.count", try joined(a, &.{&.{ "session.", "Session.", "setConcept" }}), false));
+}
+
+test "a malformed binary is an error, not a panic: every offset and size read from it is checked" {
+    const t = std.testing;
+    // An ELF header (64-bit, little-endian) with its section header fields set by each case.
+    var elf: [128]u8 = @splat(0);
+    @memcpy(elf[0..4], "\x7fELF");
+    elf[4] = 2;
+    elf[5] = 1;
+    const Case = struct { shoff: u64, shentsize: u16, shnum: u16 };
+    for ([_]Case{
+        // Section headers shorter than the fields read from them.
+        .{ .shoff = 64, .shentsize = 8, .shnum = 1 },
+        // Past the end of the file; an offset that overflows when the header's size is added.
+        .{ .shoff = 100, .shentsize = 64, .shnum = 1 },
+        .{ .shoff = std.math.maxInt(u64) - 10, .shentsize = 64, .shnum = 2 },
+        .{ .shoff = std.math.maxInt(u64), .shentsize = 0xFFFF, .shnum = 0xFFFF },
+    }) |c| {
+        std.mem.writeInt(u64, elf[0x28..0x30], c.shoff, .little);
+        std.mem.writeInt(u16, elf[0x3A..0x3C], c.shentsize, .little);
+        std.mem.writeInt(u16, elf[0x3C..0x3E], c.shnum, .little);
+        try t.expectError(error.TestUnexpectedResult, symbolNames(&elf));
+    }
+    // A symbol table section (at 64) whose string table's offset and size overflow, or lie past
+    // the end, or whose link names no section.
+    std.mem.writeInt(u64, elf[0x28..0x30], 64, .little);
+    std.mem.writeInt(u16, elf[0x3A..0x3C], 64, .little);
+    std.mem.writeInt(u16, elf[0x3C..0x3E], 1, .little);
+    std.mem.writeInt(u32, elf[64 + 4 ..][0..4], 2, .little);
+    for ([_][2]u64{ .{ std.math.maxInt(u64), 2 }, .{ 100, 100 } }) |os| {
+        std.mem.writeInt(u64, elf[64 + 24 ..][0..8], os[0], .little);
+        std.mem.writeInt(u64, elf[64 + 32 ..][0..8], os[1], .little);
+        try t.expectError(error.TestUnexpectedResult, symbolNames(&elf));
+    }
+    std.mem.writeInt(u64, elf[64 + 24 ..][0..8], 0, .little);
+    std.mem.writeInt(u64, elf[64 + 32 ..][0..8], 4, .little);
+    try t.expectEqualStrings("\x7fELF", try symbolNames(&elf));
+    std.mem.writeInt(u32, elf[64 + 40 ..][0..4], 1, .little);
+    try t.expectError(error.TestUnexpectedResult, symbolNames(&elf));
+
+    // A Mach-O header with one load command: a size that cannot be a command, a symbol table
+    // past the end, a command that runs past the end.
+    var macho: [64]u8 = @splat(0);
+    std.mem.writeInt(u32, macho[0..4], 0xfeedfacf, .little);
+    std.mem.writeInt(u32, macho[16..20], 2, .little);
+    try t.expectError(error.TestUnexpectedResult, symbolNames(&macho)); // size 0
+    std.mem.writeInt(u32, macho[32..36], 0x2, .little);
+    std.mem.writeInt(u32, macho[48..52], 0xFFFF_FFFF, .little);
+    std.mem.writeInt(u32, macho[52..56], 0xFFFF_FFFF, .little);
+    try t.expectError(error.TestUnexpectedResult, symbolNames(&macho));
+    std.mem.writeInt(u32, macho[32..36], 0x19, .little);
+    std.mem.writeInt(u32, macho[36..40], 0xFFFF_FFF0, .little);
+    try t.expectError(error.TestUnexpectedResult, symbolNames(&macho));
+    try t.expectError(error.TestUnexpectedResult, symbolNames(macho[0..40]));
 }

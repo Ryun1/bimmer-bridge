@@ -791,3 +791,17 @@ test "ediabasd-run, and this test binary, hold no device open" {
     try symbols.expectNoDeviceOpen(testing.io, a, @import("cli_options").exe_path, "run_main.main");
     try symbols.expectNoDeviceOpenInSelf(testing.io, a);
 }
+
+test "the CLI's test binary and the fixtures executable hold no device open" {
+    // The two artifacts that cannot read their own symbols: src/main.zig cannot import the symbol
+    // check (the front reaches nothing under testing/ but its two builders), and the fixtures
+    // executable is not a test. Each canary is a function of that binary's own source, found in
+    // its symbol table, so a stripped build fails.
+    const symbols = ediabasd.testing.symbols;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const opts = @import("cli_options");
+    try symbols.expectNoDeviceOpen(testing.io, a, opts.cli_tests_bin, "main.Cli.init");
+    try symbols.expectNoDeviceOpen(testing.io, a, opts.fixtures_exe, "fixtures.main");
+}

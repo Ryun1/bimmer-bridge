@@ -490,28 +490,11 @@ test "the installed executable holds nothing of the link, the recording opener, 
     try testing.expectEqual(0, found);
 }
 
-/// src/testing/symbols.zig's `device_opens`: in pieces, joined at run time, so that the test
-/// binary reading itself below holds none of them as data.
+/// src/testing/symbols.zig's `device_opens`: in pieces, joined at run time, so that no binary holds
+/// them as data. A test in src/root.zig holds this copy equal to that list. (This file's test
+/// binary is held to the symbol check by src/dev/run_main.zig's tests, which can import it.)
 const device_opens = [_][]const []const u8{
     &.{ "session.", "Session.", "open", "Device" },
     &.{ "port.", "Port", ".open" },
     &.{ "kline", "_open" },
 };
-
-test "the CLI's test binary holds no device open" {
-    // The symbol check of src/testing/symbols.zig, on the binary running these tests, read whole
-    // (its canary is this test's own name).
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const self = try std.process.executablePathAlloc(testing.io, a);
-    const bin = try std.Io.Dir.cwd().readFileAlloc(testing.io, self, a, .unlimited);
-    try testing.expect(std.mem.indexOf(u8, bin, "test binary holds no device open") != null);
-    for (device_opens) |pieces| {
-        const n = try std.mem.concat(a, u8, pieces);
-        if (std.mem.indexOf(u8, bin, n)) |at| {
-            std.debug.print("the CLI's test binary holds \"{s}\" at {d}\n", .{ n, at });
-            return error.TestUnexpectedResult;
-        }
-    }
-}

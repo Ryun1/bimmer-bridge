@@ -121,6 +121,11 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("tail_jobs", b.path("../dev/coverage/tail-jobs.json"));
     runner_options.addOptionPath("fixture_jobs", b.path("../dev/coverage/fixture-jobs.json"));
     runner_options.addOptionPath("fixtures_ecu", fixtures_dir);
+    // The two artifacts no test of their own can read by symbol: the CLI's test binary (its
+    // main.zig cannot import the symbol check) and the fixtures executable, whose module is its
+    // test's. The runner's tests hold them to the symbol check (src/testing/symbols.zig).
+    runner_options.addOptionPath("cli_tests_bin", cli_tests.getEmittedBin());
+    runner_options.addOptionPath("fixtures_exe", fixtures_exe.getEmittedBin());
     const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/dev/run_main.zig"),
         .target = target,
