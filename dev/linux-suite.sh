@@ -8,8 +8,9 @@
 # into the Docker volume bimmer-bridge-zig and its SHA-256 checked against the value pinned below.
 # The suites run with no network, on a copy of the repo inside the container (a case-sensitive
 # folder; nothing is written to the Mac), as an ordinary user, not root (root reads a file of mode
-# 0, which a latch test relies on not). No USB device is passed in: Docker Desktop cannot
-# (docs/native/m0-results.md, section 7).
+# 0, which a latch test relies on not). The ediabasd suite fails if any of its tests is skipped: on
+# Linux none may be, and its case-sensitive folder tests run nowhere else. No USB device is passed
+# in: Docker Desktop cannot (docs/native/m0-results.md, section 7). CI runs this script too.
 # Exit 0 when every suite it ran passed, 1 when one failed, 2 when it could not run them.
 set -euo pipefail
 
@@ -106,6 +107,17 @@ docker run --rm --network none --platform "$platform" \
         tail -n 80 "$log"
       fi
       summary="$(grep "Build Summary" "$log" | tail -n 1)"
+      # On Linux every ediabasd test runs: the ones that skip elsewhere need a case-sensitive
+      # folder (or the submodule, which -Drequire_test_ecu=true already requires). A skip here
+      # means they did not run, so it fails the suite. kline skips its macOS-only tests.
+      if [ "$suite" = ediabasd ] && [ "$result" = pass ]; then
+        counts="$(printf "%s\n" "$summary" | grep -oE "[0-9]+/[0-9]+ tests passed" || true)"
+        rest="${counts#*/}"
+        if [ -z "$counts" ] || [ "${counts%%/*}" != "${rest%% *}" ]; then
+          result="FAIL (a test was skipped, or no test count; every ediabasd test must run on Linux)"
+          failed=1
+        fi
+      fi
       echo "$suite: $result: ${summary:-no build summary}"
     done
     exit "$failed"

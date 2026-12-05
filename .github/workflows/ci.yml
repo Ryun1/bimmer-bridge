@@ -48,6 +48,25 @@ jobs:
       - name: Deploy server
         run: python3 -m unittest dev/test_serve.py
 
+  zig-linux:
+    # The Zig suites on Linux x86_64, through dev/linux-suite.sh as at the desk (there aarch64), so
+    # the Zig version and its SHA-256 are pinned in that script alone. It runs them in a Debian
+    # container on a case-sensitive folder, where the ediabasd tests that skip on macOS run, as
+    # uid 1000 (root would read the latch test's mode-0 file), and fails if an ediabasd test is
+    # skipped. The .NET suites stay on macOS.
+    name: Zig on Linux (kline, gate, ediabasd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # upstream's test SGBDs, which -Drequire_test_ecu=true reads
+          submodules: true
+      - name: Test
+        env:
+          LINUX_SUITE_PLATFORM: linux/amd64
+        run: dev/linux-suite.sh
+
   native:
     # macOS, as on the dev Mac: libkline builds as a .dylib and the engine tests load it.
     # The engine build compiles and tests kline itself, and the parity harness also runs

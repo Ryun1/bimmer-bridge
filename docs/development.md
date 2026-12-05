@@ -58,7 +58,9 @@ that a changed fixture can get its new golden trace ([dev/golden/README.md](../d
 CI (`.github/workflows/ci.yml`) runs every suite above except `release.sh` on each push to
 `main` and each pull request, as parallel jobs. The MCP server, dev tools and deploy server suites
 run on Linux. The Zig suites, the agent with the native engine, and the parity harness each run
-in their own macOS job, with the submodule checked out.
+in their own macOS job, with the submodule checked out, and the Zig suites on Linux as well:
+`dev/linux-suite.sh` on x86_64, where the ediabasd tests that need a case-sensitive folder run
+and a skipped ediabasd test fails the job.
 
 The hooks in `.githooks/` are turned on once per clone with
 `git config core.hooksPath .githooks`. `pre-commit` runs `dev/check-no-bmw-files.sh`.
