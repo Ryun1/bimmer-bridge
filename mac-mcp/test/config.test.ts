@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_LOCAL_CONFIG_PATH, loadConfig, voltageSourceErrors } from "../src/config.js";
+import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig, voltageSourceErrors } from "../src/config.js";
 import { PolicyGuard } from "../src/policy.js";
 
 describe("loadConfig", () => {
@@ -634,5 +634,79 @@ describe("voltageSourceErrors", () => {
 
   it("says nothing when the policy did not load (that is reported on its own)", () => {
     expect(voltageSourceErrors([{ ecu: "NVE_65", job: "STEUERN_X" }], PolicyGuard.load("/nonexistent/policy.json"))).toEqual([]);
+  });
+});
+
+describe("path style", () => {
+  it("xdg: the store and the audit log are under ~/.local", () => {
+    const { config } = loadConfig({}, "/home/t", undefined, "xdg");
+    expect(config.auditLogPath).toBe("/home/t/.local/state/ediabas-bridge/audit.log");
+    expect(config.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
+    expect(config.historyPath).toBe("/home/t/.local/share/ediabas-bridge/last-reads.json");
+    expect(config.capturesDir).toBe("/home/t/.local/share/ediabas-bridge/captures");
+  });
+  it("xdg: absolute XDG_DATA_HOME and XDG_STATE_HOME win; a relative or blank one is ignored", () => {
+    const abs = loadConfig({ XDG_DATA_HOME: "/d", XDG_STATE_HOME: "/s" }, "/home/t", undefined, "xdg").config;
+    expect(abs.dataDir).toBe("/d/ediabas-bridge");
+    expect(abs.historyPath).toBe("/d/ediabas-bridge/last-reads.json");
+    expect(abs.auditLogPath).toBe("/s/ediabas-bridge/audit.log");
+    const rel = loadConfig({ XDG_DATA_HOME: "d", XDG_STATE_HOME: " " }, "/home/t", undefined, "xdg").config;
+    expect(rel.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
+    expect(rel.historyPath).toBe("/home/t/.local/share/ediabas-bridge/last-reads.json");
+    expect(rel.auditLogPath).toBe("/home/t/.local/state/ediabas-bridge/audit.log");
+    const empty = loadConfig({ XDG_DATA_HOME: "", XDG_STATE_HOME: "~/s" }, "/home/t", undefined, "xdg").config;
+    expect(empty.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
+    expect(empty.auditLogPath).toBe("/home/t/.local/state/ediabas-bridge/audit.log");
+  });
+  it("xdg: the explicit variables still win, and a replay agent still has no store", () => {
+    const c = loadConfig({ EDIABAS_DATA_DIR: "~/x", EDIABAS_AUDIT_LOG: "/a.log" }, "/home/t", undefined, "xdg").config;
+    expect(c.dataDir).toBe("/home/t/x");
+    expect(c.capturesDir).toBe("/home/t/x/captures");
+    expect(c.auditLogPath).toBe("/a.log");
+    expect(loadConfig({ EDIABAS_HISTORY_FILE: "~/h.json" }, "/home/t", undefined, "xdg").config.historyPath).toBe("/home/t/h.json");
+    const replay = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:1" }, "/home/t", undefined, "xdg").config;
+    expect(replay.dataDir).toBeUndefined();
+    expect(replay.historyPath).toBeUndefined();
+  });
+  it("EDIABAS_DATA_DIR does not move the history file, in either style", () => {
+    // The history file's default is the style's default data folder, as it was on macOS before
+    // path styles existed, not wherever EDIABAS_DATA_DIR points.
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/x" }, "/home/t", undefined, "xdg").config.historyPath).toBe(
+      "/home/t/.local/share/ediabas-bridge/last-reads.json",
+    );
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/x" }, "/Users/test").config.historyPath).toBe(
+      "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
+    );
+  });
+  it("the default style is macos whatever the host, and XDG variables mean nothing to it", () => {
+    const c = loadConfig({ XDG_DATA_HOME: "/d", XDG_STATE_HOME: "/s" }, "/Users/test").config;
+    expect(c.dataDir).toBe("/Users/test/Library/Application Support/ediabas-bridge");
+    expect(c.historyPath).toBe("/Users/test/Library/Application Support/ediabas-bridge/last-reads.json");
+    expect(c.auditLogPath).toBe("/Users/test/Library/Logs/ediabas-bridge/audit.log");
+    expect(loadConfig({ XDG_DATA_HOME: "/d" }, "/Users/test", undefined, "macos").config).toEqual(c);
+  });
+  it("hostPathStyle: linux is xdg, everything else macos", () => {
+    expect(hostPathStyle("linux")).toBe("xdg");
+    expect(hostPathStyle("darwin")).toBe("macos");
+    expect(hostPathStyle("win32")).toBe("macos");
+  });
+  it("every caller that loads the real environment passes hostPathStyle()", () => {
+    // A new caller that forgot the style would get macOS paths on Linux without anyone noticing.
+    const callers = [
+      "../src/index.ts",
+      "../../dev/car-compare.ts",
+      "../../dev/preflight-check.ts",
+      "../../dev/describe-diff.ts",
+      "../../dev/record-server.ts",
+    ];
+    const lines = callers.flatMap((rel) =>
+      readFileSync(new URL(rel, import.meta.url), "utf8")
+        .split("\n")
+        .filter((line) => /loadConfig\(process\.env/.test(line))
+        .map((line) => ({ rel, line })),
+    );
+    expect(lines).toHaveLength(5);
+    for (const { rel, line } of lines) expect(line, rel).toContain("hostPathStyle()");
+    expect(new Set(lines.map((l) => l.rel)).size).toBe(5);
   });
 });

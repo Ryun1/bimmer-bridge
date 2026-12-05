@@ -105,11 +105,24 @@ describe("NativeClient", () => {
     ]);
   });
 
-  it("a job list with detail is bad_request before anything is sent, as from an agent before 0.12.0", async () => {
-    const c = client([]);
-    const e = await rejection(c.describeFileJobs({ ecu: "NVE_65", detail: true }));
+  it("describeFileJobs sends detail when asked, and not otherwise", async () => {
+    const fileList = { ecu: "CAS", variant: "CAS", jobCount: 0, jobs: [], file: "cas.prg", source: "file", info: {}, tables: [] };
+    const c = client([{ answer: { ok: true, result: fileList } }, { answer: { ok: true, result: fileList } }]);
+    await c.describeFileJobs({ ecu: "CAS", detail: true });
+    await c.describeFileJobs({ ecu: "CAS", detail: false });
+    const requests = readLog()
+      .filter((e) => e.kind === "req")
+      .map((e) => JSON.parse(e.line!) as { method: string; params: unknown });
+    expect(requests.map((r) => r.method)).toEqual(["describeFile", "describeFile"]);
+    expect(requests.map((r) => r.params)).toEqual([{ ecu: "CAS", detail: true }, { ecu: "CAS" }]);
+  });
+
+  it("an engine without detail answers bad_request, which reaches the caller as it is", async () => {
+    const c = client([{ answer: { ok: false, error: { code: "bad_request", message: "unknown key", details: { parameter: "detail" } } } }]);
+    const e = await rejection(c.describeFileJobs({ ecu: "CAS", detail: true }));
     expect(e.code).toBe("bad_request");
-    expect(readLog()).toEqual([]);
+    const sent = readLog().filter((l) => l.kind === "req");
+    expect(sent.map((l) => (JSON.parse(l.line!) as { params: unknown }).params)).toEqual([{ ecu: "CAS", detail: true }]);
   });
 
   it("passes --config when a config path is set", async () => {

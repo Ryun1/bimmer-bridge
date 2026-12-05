@@ -60,7 +60,9 @@ before any other tool: any `WARNING` line in it means no read until the user has
 and stop. `ediabas_describe` on native always reads the file offline: `table` and
 `fromFile: false` are for the VM backend only, and `namesOnly` works on any job list. The
 file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read the SGBD files
-through the engine; `ediabas_find_jobs` searches names and descriptions only there, and
+through the engine, and `ediabas_find_jobs` searches arguments and results there too (an engine
+from before that says `results not searched`: the user rebuilds ediabasd from their checkout and
+restarts Claude with Cmd+Q).
 `ediabas_module_check` has no `fa.trc` in the VM, so the vehicle order comes from the copy `vehicleOrder.file`
 names in `config.local.json`; its line says it is a copy, which does not change when the car is recoded.
 Without it only `always` modules are expected. The
@@ -142,7 +144,8 @@ German, so search with German stems, not English: `SCHLUESSEL` (key), `FBD`, `FU
 `OEL`, `NIVEAU`, `DEJUST`, `PUMPE`. Use a few short terms at once and the 1–10 SGBDs likely to
 hold them (from `references/ecu-map.md`); a hit is a lead, not a permission: only a job shown
 allowed can be run, and `ediabas_describe ECU job=<JOB>` shows what it sends. An agent older
-than 0.12.0 cannot search arguments and results (`results not searched`).
+than 0.12.0, or on native an engine from before `detail`, cannot search arguments and results
+(`results not searched`).
 
 **Reading a status while the user presses something (`ediabas_watch`).** Use it for a status job
 that changes when the user presses a key, button or switch: pick one allowed status job from

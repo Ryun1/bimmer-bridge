@@ -253,20 +253,48 @@ describe("engine-diff.ts against two fake engines", () => {
     expect(rows(out).map((x) => x.ecu)).toEqual(["SYN", "SYNG"]);
   });
 
-  // The tool's one --timeout also covers each fresh child's start before its `ecus`, and this run
-  // is another process, so its clock cannot be faked. 3 s is a budget the hang exceeds by design
-  // and a start does not come near: the worst start measured was 0.40 s, with 24 children started
-  // at once. Each engine's hang costs the full 3 s, hence the test's own timeout.
+  it("compares describeFile with detail: one job's argument differing there is one difference, labelled describeFile detail", () => {
+    const net = fake("net", {});
+    const zig = fake("zig", { FAKE_ENGINE_DETAIL_ARG_TYPE: "long" });
+    const out = join(dir, "out.jsonl");
+    const r = run(net, zig, out, ["--only", "syn"]);
+    expect(r.status).toBe(1);
+    const [row] = rows(out) as unknown as { ecu: string; same: boolean; differenceCount: number; differences: unknown[]; classes: Record<string, number> }[];
+    expect(row).toMatchObject({ ecu: "SYN", same: false, differenceCount: 1 });
+    expect(row!.differences).toEqual([{ request: "describeFile detail", path: "jobs[1].arguments[0].type", net: "string", zig: "long" }]);
+    expect(row!.classes).toEqual({ "describeFile jobs[].arguments[].type": 1 });
+  });
+
+  it("two engines that agree count the detail list as one more describeFile that is the same", () => {
+    const out = join(dir, "out.jsonl");
+    const r = run(fake("net", {}), fake("zig", {}), out, ["--only", "syn"]);
+    expect(r.status).toBe(0);
+    const [row] = rows(out) as unknown as { compared: Record<string, Record<string, number>> }[];
+    // The list, two jobs and one table (--jobs 2 --tables 1) were four; the detail list is the fifth.
+    expect(row!.compared.describeFile).toEqual({ same: 5, message_only: 0, different: 0 });
+    expect(row!.compared.describe).toEqual({ same: 3, message_only: 0, different: 0 });
+  });
+
+  // The tool's one --timeout also covers a fresh child's start (the first ecus, and describe after
+  // the kills), and this run is another process, so its clock cannot be faked. 2 s is a budget the
+  // hang exceeds by design and a start does not come near: the worst start measured was 0.40 s,
+  // with 24 children started at once. Each engine times out twice (the list and the detail list),
+  // one engine after the other, so the run takes about 8 s, hence the test's own timeout.
   it("both engines timing out on the same request is a difference, never the same", () => {
     const net = fake("net", { FAKE_ENGINE_HANG: "describeFile" });
     const zig = fake("zig", { FAKE_ENGINE_HANG: "describeFile" });
     const out = join(dir, "out.jsonl");
-    const r = run(net, zig, out, ["--only", "syn", "--jobs", "0", "--tables", "0", "--timeout", "3"]);
+    const r = run(net, zig, out, ["--only", "syn", "--jobs", "0", "--tables", "0", "--timeout", "2"]);
     expect(r.status).toBe(1);
     const [row] = rows(out);
     expect(row).toMatchObject({ ecu: "SYN", same: false });
-    expect((row as unknown as { compared: { describeFile: { different: number } } }).compared.describeFile.different).toBe(1);
-    expect(row).toMatchObject({ differences: [{ request: "describeFile", path: "error", net: { code: "engine_timeout" }, zig: { code: "engine_timeout" } }] });
+    expect((row as unknown as { compared: { describeFile: { different: number } } }).compared.describeFile.different).toBe(2); // the list and the detail list
+    expect(row).toMatchObject({
+      differences: [
+        { request: "describeFile", path: "error", net: { code: "engine_timeout" }, zig: { code: "engine_timeout" } },
+        { request: "describeFile detail", path: "error", net: { code: "engine_timeout" }, zig: { code: "engine_timeout" } },
+      ],
+    });
   }, 60_000);
 
   it("both engines exiting on the same request is a difference, never the same", () => {

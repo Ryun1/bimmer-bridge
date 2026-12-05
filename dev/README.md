@@ -94,8 +94,10 @@ the answers differ (`engine-diff-lib.ts`). **It sends only `ecus`, `describe` an
 Each engine runs with `XDG_STATE_HOME` set to a fresh temp directory of its own, so no audit
 log, latch or variant cache of the owner's is touched (and a group's `describe` is `needs_car`).
 
-Both engines must list the same files first. Per file: the `describeFile` and `describe` lists,
-compared whole; for `--jobs N` jobs spread over the file, `describe` and `describeFile` of the
+Both engines must list the same files first. Per file: the `describeFile` list, the
+`describeFile` list with `detail: true` (every job's `arguments` and `results`; its differences
+are labelled `describeFile detail` and counted under `describeFile`) and the `describe` list,
+each compared whole; for `--jobs N` jobs spread over the file, `describe` and `describeFile` of the
 job; for `--tables N` tables, `describeFile` of the table. `durationMs` is not compared; two
 errors that differ only in `message` are counted as `message_only`. One JSON line per ECU
 (`same`, the first 20 `differences` as `{ request, path, net, zig }`, `differenceCount`, counts
@@ -362,3 +364,35 @@ the engine did.
   rule 7).
 - The SGBD guard of `--ecu` compares full paths without resolving symlinks. A symlink to
   upstream's folder lifts the guard.
+
+## Zig suites on Linux (`linux-suite.sh`, P9)
+
+Runs the three Zig suites (`kline`, `gate`, `ediabasd`, or the one named) on Linux in a Docker
+container, with the commands of [docs/development.md](../docs/development.md#test-suites). **It
+opens no device**: no USB device is passed into the container (Docker Desktop cannot), so it
+proves the code on Linux, not the cable. The cable on Linux is the bench of plan 9 (tasks 4 and
+5), which has not run yet.
+
+- Debian bookworm, `linux/arm64` by default; `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64. On
+  an Apple Silicon Mac x86_64 runs under Rosetta, where kline's test build stops in Zig's
+  `translate-c` ("rosetta error: bss_size overflow", an emulator fault; gate and ediabasd pass):
+  x86_64 is proven by CI, which runs this script on an x86_64 runner.
+- Zig 0.16.0 is fetched once into the Docker volume `bimmer-bridge-zig` and checked against the
+  SHA-256 pinned in the script. The suites then run with no network, on a copy of the repo inside
+  the container (a case-sensitive folder; nothing is written back), as uid 1000, not root: root
+  can read a file of mode 0, which a latch test relies on not being possible.
+- The ediabasd suite fails if any of its tests is skipped. Its tests that need a case-sensitive
+  folder (two SGBD names that differ only by letter case) run nowhere else.
+- Exit 0 when every suite it ran passed, 1 when one failed, 2 when it could not run them (no
+  `docker`, the submodule's test Ecu folder missing, a bad argument or platform, a Zig download
+  that failed or did not match its SHA-256).
+
+```sh
+dev/linux-suite.sh                    # all three, linux/arm64
+dev/linux-suite.sh ediabasd           # one suite
+LINUX_SUITE_PLATFORM=linux/amd64 dev/linux-suite.sh gate
+```
+
+Its first run on Linux found one bug: `health` gave every cable holder's name as `?`, because
+`/proc/<pid>/comm` reports a size of 0 and was read as an empty file (fixed in
+`ediabasd/src/health.zig`).

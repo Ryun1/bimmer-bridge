@@ -48,7 +48,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
     static readonly string[] NoKeys = [];
     static readonly string[] EcusKeys = ["filter"];
     static readonly string[] DescribeKeys = ["ecu", "job", "filter", "comments"];
-    static readonly string[] DescribeFileKeys = ["ecu", "job", "table", "filter", "code"];
+    static readonly string[] DescribeFileKeys = ["ecu", "job", "table", "filter", "code", "detail"];
 
     public FrontResponse Handle(string? method, JsonElement? parameters)
     {
@@ -136,9 +136,17 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
                 }
 
                 if (code && table is not null) return Bad("code", "code applies to the job list or one job, not a table.");
+                var detail = false;
+                if (o.TryGetValue("detail", out var d))
+                {
+                    if (d.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return Bad("detail", "detail must be true or false.");
+                    detail = d.GetBoolean();
+                }
+
+                if (detail && (job is not null || table is not null)) return Bad("detail", "detail applies to the job list, not one job or a table.");
                 if (job is not null) return Answer(host.Service.DescribeJobFromFile(ecu, job, a, code));
                 if (table is not null) return Answer(host.Service.ReadTableFromFile(ecu, table, filter, a));
-                return Answer(host.Service.DescribeListFromFile(ecu, filter, a, code));
+                return Answer(host.Service.DescribeListFromFile(ecu, filter, a, code, detail));
             }
 
             case "job":

@@ -415,7 +415,7 @@ means and for what they found.
 | 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | written |
 | 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | written |
 | 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (proposed), [native-replacements](../plans/2026-12-05-native-replacements.md) | written; the design is Ryan's to approve |
-| 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | written |
+| 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A: code built (tasks 1 to 3 and 6 to 8, branch `native/linux`); its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. See "Amendments from plan 9" below |
 | 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | written; stops after its census until the design is approved |
 | 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written |
 
@@ -657,12 +657,91 @@ Each is spelled out in the plan named. None blocks plans 3 and 4.
 - **Plan 7:** rollback as a wrapper script; whether the switch ships under a new version number.
 - **Plan 8:** job policy version 8 for the decoder job and its argument cap; traces and
   recordings returned unmasked with a notice; where `vm-watch/` lives at publish.
-- **Plan 9:** which Linux machine reaches the car for trip F; refusing two SGBD files that
-  differ only by case.
+- **Plan 9:** which Linux machine does the bench and reaches the car for trip F (R1);
+  refusing two SGBD files that differ only by case (R2) and `systemd-inhibit` as the Linux
+  keep-awake (R3), both built as proposed in part A, each removable alone if ruled otherwise;
+  x86_64 Linux in the support table as "passes the suites in CI; never on a cable" (R4).
 - **Plan 10:** the nine decisions of the DS2 design, first among them whether telegram bytes
   taken from BMW SGBD files may be committed as reviewed list entries.
 - **Plan 11:** the version number of the first release without the VM backend; keep or retire
   the .NET reference; where the Homebrew tap lives; everything outward (tags, the release).
+
+## Amendments from plan 9 (2026-12-05)
+
+Found while writing and building part A of the [Linux plan](../plans/2026-12-05-linux.md) (its
+"What this plan changes in the roadmap's P9"). Where the P9 section above says otherwise, these
+hold. **Part A is code built, bench pending:** tasks 1 to 3 and 6 to 8 are built and reviewed on
+the branch `native/linux`; tasks 4 and 5, the cable on a Linux machine with nothing on its OBD
+plug, are Ryan's and have not run, so nothing here is a result from a cable on Linux, a udev
+rule, a daemon on a real machine, or the owner's Ecu folder on Linux. A bench run without
+`loopback` would count as incomplete against decision G. Trip F (part B) waits on P7.
+
+- **kline's Linux half was written, not missing.** termios2, `TIOCSSERIAL` and the modem ioctls
+  (`kline/src/sys/linux.zig`, checked at compile time against the kernel headers Zig ships), the
+  USB identity through sysfs, holders through `/proc/<pid>/fd`, `ASYNC_LOW_LATENCY` and the
+  `/dev/ttyUSB*` listing were all there. Part A runs kline's suite on Linux; P9's "hardware
+  half" is the bench, which proves them on a cable.
+- **The latency is read back, not set through sysfs.** `latency_timer` is writable by root only;
+  kline asks for 1 ms through `ASYNC_LOW_LATENCY`. On Linux it now reads
+  `/sys/class/tty/<name>/device/latency_timer` after the set: the open's latency label (the
+  recording's `open` event and `kline_latency`) is `unsupported` when the driver reports another
+  value than was asked, and `kline probe` and `loopback` print what the driver reports. The
+  event's shape and its three labels are unchanged, and so is macOS, which cannot report the
+  value. The read-back has never met a real driver.
+- **The Zig engine is compiled and tested on Linux.** `zig build check-linux` in `ediabasd/`
+  compiles the tests reached from `src/root.zig` for x86_64 and aarch64 (not the CLI's and the
+  dev runner's); `dev/linux-suite.sh` runs the kline, gate and ediabasd suites in a Debian
+  container with no network and no device. On Linux aarch64 all three pass, ediabasd with no
+  test skipped.
+- **Two SGBD names that differ only by letter case are refused** (decision R2, built as
+  proposed; Ryan has not ruled). `describe` and `describeFile` answer `sgbd_unreadable`, and an
+  SGBD whose main file or used file is such a pair fails to open through its own error
+  (`Ambiguous` in `interp/container.zig`), rather than one file being picked by directory order
+  or a used file being left out. One file is still found whatever the case of its name. What
+  EdiabasLib does instead is in `ediabasd/README.md`, D16, checked against the pinned source: it
+  asks for the name lower-cased and opens the file of exactly that name if there is one,
+  otherwise the first match in the folder's listing (the plan's sentence about it was wrong).
+  The tests that need a case-sensitive folder skip on the Mac and run on Linux. The owner's
+  folder holds no such pair (1,604 files).
+- **The MCP server's default paths follow XDG on Linux**: the audit log
+  `$XDG_STATE_HOME/ediabas-bridge/audit.log`, the data folder `$XDG_DATA_HOME/ediabas-bridge` and
+  the history file `last-reads.json` in it (`~/.local/state`, `~/.local/share` when the variable
+  is not an absolute path, the engine's rule for the XDG variables; unlike the engine, the server
+  does not refuse a HOME that is relative or empty). The history file's default does not move with
+  `EDIABAS_DATA_DIR`, on either system, as before on the Mac. The macOS defaults are unchanged.
+- **Keep-awake on Linux is `systemd-inhibit`** (decision R3, built as proposed; Ryan has not
+  ruled, and it has not run on a real machine): `--what=idle:sleep --mode=block` around
+  `/usr/bin/sleep` for the session gap, held and renewed as `caffeinate -i` is on the Mac. A
+  keep-awake child that exits with an error by itself is now logged once on both systems, as a
+  missing one already was; before, it was dropped and a new one started every 30 s.
+- **CI has a Linux job for the Zig suites** (`zig-linux` in `.github/workflows/ci.yml`). It runs
+  `dev/linux-suite.sh` on x86_64, so the Zig version and its SHA-256 are pinned in one place, and
+  fails if any ediabasd test is skipped. When this was written the branch had not been pushed:
+  the job exists and has not run.
+- **The root daemon that opens the cable on plug** (ModemManager, brltty) is still from memory;
+  it is the bench's check and a condition of trip F. Trip F still runs `IDENT` twice.
+
+What failed on Linux, and why (tasks 1 and 8):
+
+- `health` gave every cable holder's name as `?`: `/proc/<pid>/comm` reports a size of 0, and
+  the engine read it as a file of that size. Fixed in `ediabasd/src/health.zig` by reading it as
+  a stream (task 1). kline's own `/proc` and sysfs reads were not affected.
+- A latch test fails when the suites run as root, which can read a file of mode 0. The engine is
+  not meant to run as root; `dev/linux-suite.sh` runs the suites as uid 1000.
+- kline's x86_64 test build cannot run under Rosetta on an Apple Silicon Mac (Zig's `translate-c`
+  stops with an emulator fault); gate and ediabasd pass there. x86_64 is the CI job's to prove.
+- Task 8 found nothing more.
+
+### Open for the Linux machine (tasks 4, 5 and 10)
+
+- Which machine (R1), and which udev rule gives a login, with a seat or without one, the cable.
+- Whether a root daemon opens the cable when it is plugged in.
+- Whether the FTDI driver reports 1 ms in `latency_timer` after `ASYNC_LOW_LATENCY`; if not, the
+  open's label is `unsupported`.
+- The Zig engine against the owner's Ecu folder on a case-sensitive file system (task 5).
+- `systemd-inhibit`: that stopping it releases the hold and ends its `sleep` child (`systemd-inhibit
+  --list`), what `idle:sleep` holds off, including whether a suspend the user asks for is
+  refused, and that `/usr/bin/sleep` is the path (a missing one is now logged, not silent).
 
 ## Left to the builder
 

@@ -261,6 +261,20 @@ pub const RefusalInfo = struct {
     frame: [64]u8,
 };
 
+/// The open's latency label: "1ms" or "16ms" when that was asked, the driver took it, and
+/// the driver reports that value back or reports nothing (macOS never does); "unsupported"
+/// when the set failed, the value asked is neither 1 nor 16, or the driver reports another
+/// value than was asked (a udev rule or another tool set it, or the driver ignored the flag).
+fn labelFor(asked_ms: u8, set_ok: bool, reported_ms: ?u8) []const u8 {
+    if (!set_ok) return "unsupported";
+    if (reported_ms) |r| if (r != asked_ms) return "unsupported";
+    return switch (asked_ms) {
+        1 => "1ms",
+        16 => "16ms",
+        else => "unsupported",
+    };
+}
+
 pub const Session = struct {
     alloc: std.mem.Allocator,
     device: union(enum) { port: Port, replay: Replay },
@@ -289,7 +303,7 @@ pub const Session = struct {
         const latency_ok = if (p.setLatency(latency_ms)) |_| true else |_| false;
         const s = try alloc.create(Session);
         s.* = .{ .alloc = alloc, .device = .{ .port = p } };
-        s.latency_label = if (!latency_ok) "unsupported" else if (latency_ms == 1) "1ms" else if (latency_ms == 16) "16ms" else "unsupported";
+        s.latency_label = labelFor(latency_ms, latency_ok, port_mod.reportedLatencyMs(path));
         if (record_dir) |d| {
             if (recording.Writer.create(d)) |w| s.rec = w else |_| {}
         }
@@ -301,6 +315,7 @@ pub const Session = struct {
     }
 
     /// The latency the open applied ("1ms", "16ms" or "unsupported"); "" for a replay.
+    /// On Linux "applied" is what the driver reports back, when it reports (labelFor).
     pub fn latencyLabel(self: *const Session) []const u8 {
         return self.latency_label;
     }
@@ -963,6 +978,19 @@ test "open records the latency asked for, or unsupported" {
     const n = std.c.read(fd, &buf, buf.len);
     try testing.expect(n > 0);
     try testing.expect(std.mem.indexOf(u8, buf[0..@intCast(n)], "\"latency\":\"unsupported\"") != null);
+}
+
+test "labelFor: the label is what the driver reports when it reports, else what was set" {
+    try testing.expectEqualStrings("1ms", labelFor(1, true, null));
+    try testing.expectEqualStrings("1ms", labelFor(1, true, 1));
+    try testing.expectEqualStrings("16ms", labelFor(16, true, 16));
+    try testing.expectEqualStrings("16ms", labelFor(16, true, null));
+    try testing.expectEqualStrings("unsupported", labelFor(1, true, 16));
+    try testing.expectEqualStrings("unsupported", labelFor(16, true, 1));
+    try testing.expectEqualStrings("unsupported", labelFor(1, false, 1));
+    try testing.expectEqualStrings("unsupported", labelFor(1, false, null));
+    try testing.expectEqualStrings("unsupported", labelFor(5, true, 5));
+    try testing.expectEqualStrings("unsupported", labelFor(0, true, null));
 }
 
 test "a replay has no latency label" {
