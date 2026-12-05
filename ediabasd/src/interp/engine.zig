@@ -142,6 +142,9 @@ pub const unreadable_message = "GetFileType: Unable to read file";
 /// The ObjectDisposedException a job meets when INITIALISIERUNG failed with SYS-0010 trapped:
 /// upstream goes on to run the job on the SGBD stream ExecuteInitJob just closed.
 pub const closed_stream_message = "Cannot access a closed Stream.";
+/// executeNamed's guard: never reached while the construction holds (Engine.nesting).
+const max_nesting = 8;
+pub const nesting_message = "engine: jobs nested more than 8 deep (an engine fault)";
 /// ExecuteExitJob's wrapper of an exception that is not an EDIABAS error (Net:5526).
 pub const exit_wrapper_message = "ExecuteExitJob";
 /// .NET's NullReferenceException.
@@ -196,9 +199,19 @@ pub const Engine = struct {
     disposing: bool = false,
     /// The last failure message returned.
     message: std.ArrayList(u8) = .empty,
-    /// How the open SGBD's memory is reset at the next open. A test sets `.free_all` on an
-    /// sgbd_arena over a freeing allocator, so that anything still pointing into the old
-    /// SGBD's memory reads freed (poisoned) memory.
+    /// How many executeNamed calls are running, one inside another, and the most there have
+    /// been (tests read `deepest`). The bound is by construction (see executeJob): a top-level
+    /// job is 1, and the ENDE of the close it makes or its INITIALISIERUNG 2; close()'s ENDE is
+    /// 1, and in upstream's re-entered close the ENDE and INITIALISIERUNG inside it 2. Nothing
+    /// deeper: none of those sees a close pending. max_nesting only turns a mistake in that
+    /// construction into a failure instead of a stack overflow.
+    nesting: u8 = 0,
+    deepest: u8 = 0,
+    /// How the open SGBD's memory is reset at the next open. For tests only: production keeps
+    /// `.retain_capacity` (the room is reused, R-hostgrowth). The R-resultlife test puts
+    /// sgbd_arena over the testing allocator and sets `.free_all`, so that anything still
+    /// pointing into the old SGBD's memory reads freed, poisoned memory instead of old bytes
+    /// that happen to survive, and the copy keepResultSets makes is proven. Any mode is safe.
     sgbd_reset: std.heap.ArenaAllocator.ResetMode = .retain_capacity,
 
     /// A fresh EdiabasNet on `options.interface` (EdiabasFactory.Create: the constructor's
@@ -341,6 +354,15 @@ pub const Engine = struct {
             // A listing a resolve took serves the open this job made, if any; never a later one.
             self.listing_fresh = false;
         }
+        // README D24: an EcuPath that is not byte-equal to the folder closes the open SGBD as an
+        // EcuPath change does (one that differs only by case asks for no close upstream, which
+        // would leave the SGBD open and its jobs' cfgsg naming another spelling); the open after
+        // it fails. Here, at the top level only: executeNamed's pending close is a flag that
+        // is cleared before the close it causes runs, and nothing below this line sets it (a
+        // job cannot: Props refuses EcuPath, Simulation and SimulationPath while one runs), so
+        // the ENDE of that close, and every job the engine runs on its own behalf, sees no
+        // close pending (but upstream's one re-entry in close(), see the quirk test).
+        if (self.open != null and !self.servesEcuPath()) self.config.close_sgbd = true;
         if (try self.executeNamed(name, .own, false)) |f| return .{ .failure = f };
         return .{ .ok = self.result_sets orelse &.{} };
     }
@@ -366,11 +388,11 @@ pub const Engine = struct {
     /// itself. A SetError trapped by the mask the last job left goes on as upstream's does:
     /// the call ends with no job run and nothing failed.
     fn executeNamed(self: *Engine, name: []const u8, kind: machine.JobKind, recursive: bool) Error!?Failure {
-        // README D24: an EcuPath that is not byte-equal to the folder closes the open SGBD as an
-        // EcuPath change does (one that differs only by case asks for no close upstream, which
-        // would leave the SGBD open and its jobs' cfgsg naming another spelling); the open after
-        // it fails.
-        if (self.open != null and !self.servesEcuPath()) self.config.close_sgbd = true;
+        // A guard, not the bound: see `nesting`.
+        if (self.nesting >= max_nesting) return try self.keep(.{ .failed = nesting_message });
+        self.nesting += 1;
+        defer self.nesting -= 1;
+        self.deepest = @max(self.deepest, self.nesting);
         if (self.config.close_sgbd) {
             self.config.close_sgbd = false;
             if (try self.closeSgbdFs()) |f| return f;
@@ -426,7 +448,12 @@ pub const Engine = struct {
         const file = if (o.program.units.len > 0) o.program.units[0].name else "";
         const trace = if (self.options.sink) |k| (k.beginFn(k.ctx, file, job.name, kind, args) catch |e| return sinkError(e)) else null;
         const ended = try o.host.runJob(&self.m, job, .{
-            .kind = if (self.std_exit) .exit else kind,
+            // RaiseError reads _jobStdExit, not the job's name: exit exactly while
+            // ExecuteExitJob runs. The ENDE upstream's re-entered close runs after the inner
+            // ExecuteExitJob's finally cleared it (Net:5536) raises its own code; it is a std
+            // job still (its arguments are the std ones), so the machine sees it as `init`, the
+            // kind that raises as is.
+            .kind = if (self.std_exit) .exit else if (kind == .exit) .init else kind,
             .args = args,
             .trace = trace,
             .max_steps = self.options.max_steps,
@@ -1519,7 +1546,7 @@ test "README D24: the engine serves its own Ecu folder: an EcuPath not byte-equa
     var spoil = asm_(a);
     _ = spoil.op("cfgis", str("EcuPath"), .{ .imm32 = 5 });
     const t = try DiskRig.create(&.{
-        .{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "READ", eoj(&read) }, .{ "SPOIL", eoj(&spoil) } } },
+        .{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", plain(a) }, .{ "READ", eoj(&read) }, .{ "SPOIL", eoj(&spoil) } } },
         .{ .name = "fixture.txt", .jobs = &.{}, .raw = "line one\nline two\n" },
     });
     defer t.destroy();
@@ -1674,10 +1701,13 @@ test "quirk: close() with a close pending re-enters CloseSgbdFs one level deep, 
     defer arena.deinit();
     const a = arena.allocator();
     const full = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", plain(a) }, .{ "J", plain(a) } };
+    var brk = asm_(a);
+    _ = brk.op("break", .none, .none);
     const t = try Rig.create(&.{
         .{ .name = "a.prg", .jobs = full },
         .{ .name = "b.prg", .jobs = full },
         .{ .name = "noende.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", plain(a) } } },
+        .{ .name = "raise.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", eoj(&brk) } } },
     });
     defer t.destroy();
     // Another name: a's ENDE, then b's INITIALISIERUNG and ENDE.
@@ -1685,7 +1715,9 @@ test "quirk: close() with a close pending re-enters CloseSgbdFs one level deep, 
     try testing.expectEqualStrings("ok", try t.job("J"));
     _ = try t.steps.take();
     try t.resolve("b");
+    t.e.deepest = 0;
     try t.e.close();
+    try testing.expectEqual(2, t.e.deepest); // close's ENDE, then a's ENDE or b's INITIALISIERUNG in it
     try testing.expectEqualStrings("job a.prg ENDE exit; end ok; job b.prg INITIALISIERUNG init; end ok; job b.prg ENDE exit; end ok", try t.steps.take());
     try testing.expectEqual(null, t.e.open);
     try testing.expect(!t.e.config.close_sgbd);
@@ -1709,6 +1741,16 @@ test "quirk: close() with a close pending re-enters CloseSgbdFs one level deep, 
     // SYS-0008 itself, not SYS-0018: the inner ExecuteExitJob's finally set _jobStdExit to
     // false (Net:5536), so the outer one's missing-job SetError is raised as it is.
     try testing.expectEqual(errors.sys_0008, t.e.errorLast());
+    try testing.expectEqual(null, t.e.open);
+    // For the same reason the new file's ENDE runs with _jobStdExit false: an error it raises
+    // stays itself (BIP-0008), not SYS-0018.
+    try t.resolve("a");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    _ = try t.steps.take();
+    try t.resolve("raise");
+    try t.e.close();
+    try testing.expectEqualStrings("job a.prg ENDE exit; end ok; job raise.prg INITIALISIERUNG init; end ok; job raise.prg ENDE exit; end error EDIABAS_BIP_0008", try t.steps.take());
+    try testing.expectEqual(errors.bip_0008, t.e.errorLast());
     try testing.expectEqual(null, t.e.open);
 }
 
@@ -1839,4 +1881,36 @@ test "SetError inside a job empties the last name resolved (Net:4156): the next 
     try t.resolve("t");
     try testing.expect(t.folder.loads > loads);
     try testing.expectEqualStrings("t", t.e.resolve_last.items);
+}
+
+test "README D24: the close an EcuPath not the folder forces runs ENDE once and ends, by the API's EcuPath or a job's cfgis" {
+    // The forced close belongs to the top-level job only (executeJob): the ENDE it runs, and
+    // any job the engine runs on its own behalf, never forces one again.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var spoil = asm_(a);
+    _ = spoil.op("cfgis", str("EcuPath"), .{ .imm32 = 5 });
+    const t = try Rig.create(&.{.{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", plain(a) }, .{ "J", plain(a) }, .{ "SPOIL", eoj(&spoil) } } }});
+    defer t.destroy();
+    const p = t.e.props();
+    for (0..2) |route| {
+        try t.resolve("t");
+        try testing.expectEqualStrings("ok", try t.job("J"));
+        if (route == 0) {
+            try p.set("EcuPath", "/elsewhere", false);
+        } else {
+            try testing.expect(!std.mem.eql(u8, "ok", try t.job("SPOIL")));
+            try testing.expectEqualStrings("5", p.get("EcuPath", .api).?);
+        }
+        _ = try t.steps.take();
+        t.e.deepest = 0;
+        try testing.expectEqualStrings(open_failed_message, try t.job("J"));
+        try testing.expectEqualStrings("job t.prg ENDE exit; end ok", try t.steps.take());
+        try testing.expectEqual(2, t.e.deepest);
+        try testing.expectEqual(null, t.e.open);
+        try testing.expectEqualStrings(open_failed_message, try t.job("J"));
+        try testing.expectEqualStrings("", try t.steps.take());
+        try p.set("EcuPath", "", false);
+    }
 }

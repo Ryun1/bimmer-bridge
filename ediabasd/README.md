@@ -206,7 +206,9 @@ interpreter reachable:
   SGBD failed"), so no job runs and no user file opens; setting it back (or to "") serves the
   folder again. This covers the number a refused `cfgis EcuPath` leaves in the config: upstream
   would go on running jobs and fail each `fopen` (a folder named after the number); here the
-  next job fails its open until EcuPath is the folder again.
+  next job fails its open until EcuPath is the folder again. The ENDE the close runs still
+  reads `tabsetex` tables from the engine's folder while its `fopen` opens nothing (upstream
+  would look for both in the new EcuPath).
 - D25 (proposed, to be confirmed by Ryan): a caller may bound the instructions one job runs
   (`max_steps`); a job that reaches the bound ends with the failure `step_limit`, which upstream
   lacks (a job that loops for ever runs for ever there).
