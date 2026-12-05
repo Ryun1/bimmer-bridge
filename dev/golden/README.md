@@ -1,0 +1,24 @@
+# Golden files
+
+What the .NET engine (EdiabasLib on libkline, the reference) gives. The Zig engine is judged
+against these files.
+
+- `coverage-offline.jsonl`: `dev/coverage/jobs.json` (upstream's coverage jobs) run by
+  `coverage run --interface offline`, one JSON record per job (217 jobs in 125 runs).
+- `coverage-replay.jsonl`: the same jobs on an empty libkline replay (`coverage run --interface
+  replay`, no recording named): the M1 configuration, where an xconnect opens no device and every
+  send fails.
+- `opcodes.json`: upstream's opcode table (`coverage opcodes`, EdiabasNet's private `OcList` read by
+  reflection), in table order: code, mnemonic, and whether EdiabasLib implements it.
+
+The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs`
+(`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests"`),
+which otherwise check that the engine still gives exactly these files. Never edit them by hand.
+
+They hold no path, clock value or process id: the Ecu folder is written `<ECU>`, and a result that
+depends on where the checkout is (`results10`'s `CFGSG_ECUPATH_Y`) `<volatile>`. The test proves it by
+running the jobs again on a copy of the SGBDs in another folder and getting the same text.
+
+The corpus is upstream's own test SGBDs only (`cmd_test1.prg`, `cmd_test2.prg`, `base1.prg`,
+`base2.prg`, `cmd_ident.grp` and the two test text files, in place from
+`third_party/ediabaslib/EdiabasLib/Test/Ecu/`). No BMW SGBD is run, and no BMW file is kept here.

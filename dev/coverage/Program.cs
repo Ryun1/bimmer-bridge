@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using EdiabasLib;
 using EdiabasLib.Native;
@@ -12,6 +14,7 @@ namespace Coverage;
 ///              [--replay FILE | --strict-replay FILE]
 ///              [--record DIR] [--trace DIR]
 /// coverage compare A.jsonl B.jsonl [--labels a,b] [--exact]
+/// coverage opcodes --out FILE
 /// </code>
 /// <c>run</c> executes a coverage job list (upstream's, by default on upstream's test SGBDs)
 /// through ediabasd's engine: a fresh EdiabasNet per run, on the offline interface or on
@@ -19,7 +22,8 @@ namespace Coverage;
 /// opens no device, any send fails). Nothing it can be told opens a device. Its output holds no
 /// path and no time: the Ecu folder is written "&lt;ECU&gt;", a run's volatile results
 /// "&lt;volatile&gt;". Exit codes: 0 written, 1 error, 2 usage, 3 a strict replay did not go as
-/// recorded. <c>compare</c> exits 0 when every job matches.
+/// recorded. <c>compare</c> exits 0 when every job matches. <c>opcodes</c> writes upstream's opcode
+/// table (EdiabasNet's private OcList, read by reflection) as a JSON array in table order.
 /// </summary>
 public static class Program
 {
@@ -31,6 +35,7 @@ public static class Program
             {
                 "run" => Run(args.Skip(1).ToList()),
                 "compare" => Compare(args.Skip(1).ToList()),
+                "opcodes" => Opcodes(args.Skip(1).ToList()),
                 _ => Usage(),
             };
         }
@@ -47,6 +52,7 @@ public static class Program
             usage: coverage run --out FILE [--jobs FILE] [--ecu DIR] [--interface replay|offline]
                                 [--replay FILE | --strict-replay FILE] [--record DIR] [--trace DIR]
                    coverage compare A.jsonl B.jsonl [--labels a,b] [--exact]
+                   coverage opcodes --out FILE
             """);
         return 2;
     }
@@ -274,6 +280,36 @@ public static class Program
         string s => EdiabasNet.StringToValue(s),
         _ => 0,
     };
+
+    /// One entry of upstream's opcode table; implemented is whether it has a handler.
+    sealed record OpcodeEntry(string Code, string Mnemonic, bool Implemented);
+
+    static int Opcodes(List<string> args)
+    {
+        var o = Options(args, ["--out"]);
+        if (o == null || !o.TryGetValue("--out", out var outPath)) return Usage();
+        const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+        var list = typeof(EdiabasNet).GetField("OcList", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as Array
+                   ?? throw new InvalidOperationException("EdiabasNet.OcList not found");
+        var entries = new List<OpcodeEntry>();
+        foreach (var op in list)
+        {
+            var t = op!.GetType();
+            var code = t.GetField("_oc", Private)?.GetValue(op) as byte?
+                       ?? throw new InvalidOperationException("EdiabasNet.OpCode._oc not found");
+            var mnemonic = t.GetField("Pneumonic", BindingFlags.Public | BindingFlags.Instance)?.GetValue(op) as string
+                           ?? throw new InvalidOperationException("EdiabasNet.OpCode.Pneumonic not found");
+            var func = t.GetField("OpFunc", BindingFlags.Public | BindingFlags.Instance)
+                       ?? throw new InvalidOperationException("EdiabasNet.OpCode.OpFunc not found");
+            entries.Add(new OpcodeEntry(code.ToString("X2", CultureInfo.InvariantCulture), mnemonic, func.GetValue(op) != null));
+        }
+
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var text = "[\n" + string.Join(",\n", entries.Select(e => "  " + JsonSerializer.Serialize(e, options))) + "\n]\n";
+        File.WriteAllText(outPath, text, new UTF8Encoding(false));
+        Console.Error.WriteLine($"coverage: {entries.Count} opcodes written to {outPath}");
+        return 0;
+    }
 
     static int Compare(List<string> args)
     {
