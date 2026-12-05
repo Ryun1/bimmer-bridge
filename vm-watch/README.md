@@ -1,0 +1,119 @@
+# vm-watch — the watch server
+
+A second, small MCP server for Claude Code and the Claude desktop app, named `bimmer-vm-watch`.
+It only watches the Windows VM: it offers the five `vm_*` tools and nothing else. It reads no
+car, runs no EDIABAS job, has no job policy and never touches the cable. It is for the native
+backend, where the bridge's own server runs its engine on the Mac and offers no `vm_*` tools,
+so that watching mode (Claude reads a screenshot of INPA, the user presses the keys) and the
+VM's trace files are still there.
+
+Everything it does is read-only; it has no way to click, type or change anything in the VM.
+
+## When to add it
+
+Add it when the bridge runs on the native backend (`EDIABAS_BACKEND=native`, or `"backend":
+"native"` in `config.local.json`). On the VM backend the bridge already has the five tools with
+the same names and arguments, and this server adds nothing.
+
+It needs the VM agent installed and running in the VM, as for the VM backend
+([docs/install.md](../docs/install.md#3-install-the-agent-in-the-vm)), and the agent's token in
+the Keychain on the Mac.
+
+## Tools
+
+All read-only (`readOnlyHint: true`). Same names, arguments and output as the bridge's
+([docs/tools.md](../docs/tools.md)), with one difference: `vm_health` shows only the agent.
+
+| Tool | What it does |
+|---|---|
+| `vm_health` | the agent's version and uptime, Windows, the session it runs in, the Windows user, the address it listens on, and the BMW tools running (they hold the cable). Nothing about EDIABAS, the policy or the telegram check |
+| `vm_list_windows` | windows open in the VM, front first |
+| `vm_screenshot` | an image of the desktop or one window (`window`, `maxEdge`), then a one-line caption |
+| `vm_logs_list` | log and trace files in the agent's allowed folders, newest first (`root`, `glob`, `since`, `limit`) |
+| `vm_logs_read` | part of one of them (`tailBytes`, or `offset` and `length`; at most 65,536 bytes; `grep`). The file's text sits between an opening line and the line `[end of file text <tag>]`, with 32 random hex digits new for each call, so text in a file cannot end the block or pass for the server's own words |
+
+The server asks the agent for six paths, all with GET and no body: `/hello`, `/health`,
+`/windows`, `/screen/capture`, `/logs` and `/logs/read` ([docs/api.md](../docs/api.md)). It
+asks for none of the agent's EDIABAS paths.
+
+## What it shares with the bridge
+
+- **Settings:** `config.local.json` at the repo root, the same file the bridge reads. This
+  server reads three keys from it, `vmName`, `vmMac` and `agentPort`, and passes over every
+  other key in silence (they are the bridge's). A key that differs from one of these three only
+  by case is a warning on stderr. The environment variables `EDIABAS_AGENT_URL`,
+  `EDIABAS_AGENT_PORT`, `EDIABAS_VM_NAME`, `EDIABAS_VM_MAC` and `EDIABAS_AGENT_TOKEN` mean what
+  they mean for the bridge (the Environment table in the bridge's server README) and win over
+  the file.
+- **The token:** the agent's token in the Keychain (service `ediabas-bridge`, account `agent`),
+  read on first use, with `EDIABAS_AGENT_TOKEN` as the fallback. With `EDIABAS_AGENT_URL` set,
+  only `EDIABAS_AGENT_TOKEN` is used and the Keychain is never read.
+- **Nothing else.** It has its own copy of the VM client, cut down to the six paths, and its
+  own copies of the VM finder, the token reader and the formatters. It imports no file from the
+  bridge's server, and its boundary test fails if it does (below). It writes no audit file: the
+  agent in the VM audits every request it answers. It logs to stderr only.
+
+The VM is found as the bridge finds it: the VM's MAC from `EDIABAS_VM_MAC`, `vmMac` or UTM's
+config for the VM, then the newest DHCP lease for that MAC on a `bridge1NN` interface, and the
+token is sent only to an address that proves it holds the same token with `GET /hello`
+([docs/architecture.md](../docs/architecture.md#the-request-path)).
+
+## Install
+
+Node 20 or later. From the repo root:
+
+```sh
+(cd vm-watch && npm ci && npm run build)
+claude mcp add --scope user bimmer-vm-watch -- /opt/homebrew/bin/node "$PWD/vm-watch/dist/index.js"
+```
+
+The build writes `vm-watch/dist/index.js` (executable; `bin` in `package.json` names it
+`bimmer-vm-watch`). The server must stay at `vm-watch/dist/index.js` inside the repo: it reads
+`config.local.json` from two folders up.
+
+**Claude desktop app:** quit the app, then add a `bimmer-vm-watch` entry under `mcpServers` in
+`~/Library/Application Support/Claude/claude_desktop_config.json`, beside `bimmer-bridge`. Keep
+every other key in the file as it is. `<repo>` is the absolute path of this repo:
+
+```json
+{
+  "mcpServers": {
+    "bimmer-vm-watch": {
+      "command": "/opt/homebrew/bin/node",
+      "args": ["<repo>/vm-watch/dist/index.js"]
+    }
+  }
+}
+```
+
+Start the app again. If the tools report `local_network_blocked`, allow `node` on the local
+network ([docs/install.md, Troubleshooting](../docs/install.md#troubleshooting)).
+
+To update it, pull and run the build line again, then restart Claude (Cmd+Q in the desktop
+app). To remove it: `claude mcp remove --scope user bimmer-vm-watch`, and delete the
+`bimmer-vm-watch` entry from `mcpServers` for the desktop app.
+
+The package is not part of a release (`release.sh` does not build or test it).
+
+## Build and test
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm run build        # -> dist/index.js (executable, #!/usr/bin/env node)
+```
+
+CI does not run these tests yet; run them by hand. The pre-push hook (`.githooks/pre-push`)
+runs the typecheck and the tests with the other quick suites.
+
+`test/boundary.test.ts` holds the package's boundary. It reads every file of the package
+(not `node_modules`, `dist` or the lockfile), itself and this README included, and fails if any
+names an EDIABAS path on the agent, the job policy or telegram rule files, the bridge's server
+or the native engine, or sets a request method other than GET, in any quoting. In `src/` it also
+checks that every import is one of the package's own files, zod, an allowed part of the MCP SDK
+(the server, its stdio transport, the types) or a Node module on a stated list that has no
+module able to open a connection (`http`, `https`, `http2`, `net`, `tls`, `dgram`); that `fetch`
+appears only in `src/client.ts`, whose only method is GET; and that the one program runner is
+`index.ts`'s `execFile`, with no shell. Because this README is scanned too, it names those
+things in words rather than by their paths.

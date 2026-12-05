@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
 # Runs before every push (enable once per clone: git config core.hooksPath .githooks): the
-# quick suites, in parallel, about 10 seconds. CI (.github/workflows/ci.yml) runs these and the
-# Zig and .NET suites too. Skip once with git push --no-verify.
+# quick suites, in parallel, about 10 seconds. CI (.github/workflows/ci.yml) runs these, except
+# vm-watch's two, and the Zig and .NET suites too. Skip once with git push --no-verify.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 dev/check-no-bmw-files.sh
-if [ ! -d mac-mcp/node_modules ]; then
-  echo "pre-push: mac-mcp/node_modules is missing: run (cd mac-mcp && npm ci) first" >&2
-  exit 1
-fi
+for pkg in mac-mcp vm-watch; do
+  if [ ! -d "$pkg/node_modules" ]; then
+    echo "pre-push: $pkg/node_modules is missing: run (cd $pkg && npm ci) first" >&2
+    exit 1
+  fi
+done
 
 logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
-names=(typecheck test typecheck:dev test:dev test_serve)
+names=(typecheck test typecheck:dev test:dev test_serve vm-watch:typecheck vm-watch:test)
 cmds=(
   "npm --prefix mac-mcp run typecheck"
   "npm --prefix mac-mcp test"
   "npm --prefix mac-mcp run typecheck:dev"
   "npm --prefix mac-mcp run test:dev"
   "python3 -m unittest dev/test_serve.py"
+  "npm --prefix vm-watch run typecheck"
+  "npm --prefix vm-watch test"
 )
 pids=()
 for i in "${!cmds[@]}"; do

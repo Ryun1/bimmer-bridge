@@ -5,7 +5,8 @@ reached through a Windows VM in UTM on a Mac, where BMW Standard Tools (INPA, To
 Expert, WinKFP) and EDIABAS talk to the car over a K+DCAN cable. A small agent in the VM
 (`vm-agent/`, C#) runs allowlisted read-only EDIABAS jobs; a local MCP server on the Mac
 (`mac-mcp/`, TypeScript) offers twenty-one tools on the VM backend (nineteen on native) to Claude Code and the Claude desktop app; skills in
-`skills/` teach Claude how to run a diagnostic session.
+`skills/` teach Claude how to run a diagnostic session. On the native backend a second, small
+MCP server (`vm-watch/`, TypeScript) offers the five `vm_*` tools that only watch the VM.
 
 > [!WARNING]
 > **Disclaimer: use at your own risk.** This is a personal project, provided as is, with no
@@ -186,6 +187,7 @@ Open: a run without the skills that does worse for evals 07 and 08. Earlier vers
 | [docs/tools.md](docs/tools.md) | the MCP tools (twenty-one on the VM backend, nineteen on native) and every error code |
 | [docs/at-the-car.md](docs/at-the-car.md) | checklist for a session at the car |
 | [docs/development.md](docs/development.md) | building and testing without the car, fixtures, releasing |
+| [vm-watch/README.md](vm-watch/README.md) | the watch server for the native backend: the five `vm_*` tools, what it shares with the bridge, installing it |
 | [docs/api.md](docs/api.md), [docs/deploy.md](docs/deploy.md) | the agent's HTTP contract; the Mac-to-VM deploy contract |
 | [skills/README.md](skills/README.md) | the skills, their evals and how to install them |
 | [docs/history/](docs/history/) | the build plans, phase results and earlier release notes, kept as written |

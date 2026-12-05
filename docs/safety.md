@@ -103,6 +103,20 @@ config, `latch.json` and `variants.json`, and writes only `audit.log`, which bot
 (its lines say `zig-stdio` or `zig-cli`). `ediabasd unlatch` exists in both binaries, a command line
 only, for the owner.
 
+**The watch server (optional, `vm-watch/`).** On the native backend the bridge has no `vm_*`
+tools, so a second MCP server, `bimmer-vm-watch`, offers the same five
+([vm-watch/README.md](../vm-watch/README.md)). It has no job, no policy and no cable: it asks
+the VM agent for `/hello`, `/health`, `/windows`, `/screen/capture`, `/logs` and `/logs/read`,
+all with GET, and for none of the agent's EDIABAS paths. Rules 1 and 2 hold for it by the
+agent's own endpoints: the agent has no route that clicks, types or writes to the car
+(`vm-agent/EdiabasAgent/Endpoints.cs`), so there is nothing for it to ask for. It keeps rule 6's Mac side as the bridge does (only on-link
+addresses, the `/hello` proof before the token is sent, the token from the Keychain), with its
+own copy of that code, and writes no audit file of its own (rule 9 is the agent's audit line).
+What holds its boundary is `vm-watch/test/boundary.test.ts`: it fails if any file of the package
+names an EDIABAS path on the agent, the policy or telegram rule files, the bridge's server or an
+engine, or sets a request method other than GET, and if `vm-watch/src` imports anything outside
+a stated list (none of Node's modules that open a connection) or calls `fetch` outside its client.
+
 **What differs from the VM, accepted.**
 - No second, independent check of what was sent (rule 3a). The gate stops a refused telegram
   before it is sent; nothing checks its work afterwards.
