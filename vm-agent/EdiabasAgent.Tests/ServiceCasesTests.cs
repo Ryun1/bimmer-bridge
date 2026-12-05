@@ -23,13 +23,14 @@ public sealed class ServiceCasesTests
         "(the embedded policy, no BMW-tool conflicts, a CommentScreen over reviewedJobs). shaping: given.sets is a job's result sets, set 0 first (each result {name, format, value}: format char, byte, integer, word, long, dword, real, text, binary or none, " +
         "none being a result whose format cannot be read; value null: the read of that value fails; a real's value a number or \"NaN\", \"Infinity\", \"-Infinity\"; a binary's hex), or given.unreadable {code, text}: the job ends ready but its result sets cannot be read and " +
         "EDIABAS's error is then that code and text; each runs as job E1 IDENT and expect is the answer's variant, jobStatus, systemResults and sets (or its error). cases: given is the config (jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs), the Ecu folder " +
-        "(ecus: names, NAME.grp for a group file), policy \"unloaded\" for a policy that did not load (absent: the embedded policy), the request (method job: {ecu, job, args, results, timeoutSeconds}; method jobs: {items: [{ecu, job, args, results}], timeoutSeconds}), " +
-        "next (optional: a second request {method, request} to the same service afterwards) and script. A script entry is keyed ECU JOB: busyMs how long the job stays busy on the clock (null: until broken off), stopsAfterBreakMs how long after apiBreak it stops " +
-        "(null: never), error {code, text} or null (the job ends in error), sets as in shaping (empty: no results), description (lines, or null for none) and arguments ([{name, comment}], null for none, \"error\" for a read that fails with EDIABAS error 100 SYS-0010): " +
-        "what the screen reads for that job (_JOBCOMMENTS and _ARGUMENTS). Absent keys: busyMs 0, stopsAfterBreakMs 0, error null, sets empty, description null, arguments null. A job with no entry is one the file does not hold: its description and arguments are none " +
-        "and running it is EDIABAS error 98 SYS-0008: JOB NOT FOUND. An entry keyed ECU _JOBCOMMENTS or ECU _ARGUMENTS gives busyMs, stopsAfterBreakMs and error of the screen's own read of that table for every job of the ECU (on the native engine, the read that resolves a group at the car). " +
-        "The clock moves only by the service's own 50 ms sleeps, so every time is a fixed number. expect: response is the answer ({ok, result} or {ok, error}, the error with its HTTP status); started is every job the engine was asked to run whose name does not start with _, " +
-        "as ECU JOB; breaks counts apiBreak; begins counts the engine's opening (apiInit), ended is whether it was closed (apiEnd) and ends how often; stuck is the service's stuck flag; elapsedMs is the clock's time from the request to its answer; audit is the request's audit (ecu, job, rule, " +
+        "(ecus: names, NAME.grp for a group file), policy \"unloaded\" for a policy that did not load (absent: the embedded policy), the request (method job: {ecu, job, args, results, timeoutSeconds}; method jobs: {items: [{ecu, job, args, results}], timeoutSeconds}; " +
+        "method describe: {ecu, job}), next (optional: a second request {method, request} to the same service afterwards) and script. A script entry is keyed ECU JOB: busyMs how long the job stays busy on the clock (null: until broken off), stopsAfterBreakMs how long after apiBreak it stops " +
+        "(null: never), error {code, text} or null (the job ends in error), sets as in shaping (empty: no results), description (lines, or null for none) and arguments ([{name, comment}], null for none): " +
+        "what the screen reads for that job (_JOBCOMMENTS and _ARGUMENTS); those reads take no time and never fail, as a plain file's do on the native engine. Absent keys: busyMs 0, stopsAfterBreakMs 0, error null, sets empty, description null, arguments null. " +
+        "A job with no entry is one the file does not hold: its description and arguments are none and running it is EDIABAS error 98 SYS-0008: JOB NOT FOUND. An entry keyed G _JOBCOMMENTS or G _ARGUMENTS, G a group file, gives busyMs, stopsAfterBreakMs and error of " +
+        "the screen's read of that table for every job of the group (on the native engine, the read that resolves the group at the car). Times are multiples of 50 ms; the clock moves only by the service's own 50 ms polls, so every time is a fixed fake-clock number, " +
+        "not a measured one (dev/golden/README.md has the tie rules). expect: response is the answer ({ok, result} or {ok, error}, the error with its HTTP status); started is every job the engine was asked to run whose name does not start with _, " +
+        "as ECU JOB in call order; breaks counts apiBreak; begins counts the engine's opening (apiInit), ended is whether it was closed (apiEnd) and ends how often; stuck is the service's stuck flag; elapsedMs is the clock's time from the request to its answer; audit is the request's audit (ecu, job, rule, " +
         "and per batch item index, ecu, job, rule, errorCode, durationMs); next is the same for the next request. Written and checked by vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as written).";
 
     private static readonly string[] ShapingNames =
@@ -58,6 +59,8 @@ public sealed class ServiceCasesTests
         "stuck: a job that does not stop after the break: 10 s later the request is answered, nothing is ended, and the service is stuck",
         "stuck: in a batch: the rest are not_run with the earlier-job message",
         "stuck: the screen's own group read never stops",
+        "stuck: a batch after a stuck job is refused whole and starts nothing",
+        "stuck: a describe after a stuck job is refused and reads nothing",
         "batch: per-item verdicts in order, one begin and one end",
         "batch: every item refused: the engine is never asked",
         "batch: 1 item",
@@ -96,11 +99,6 @@ public sealed class ServiceCasesTests
     private static readonly string[] GivenKeys = ["jobTimeoutSeconds", "maxJobTimeoutSeconds", "reviewedJobs", "ecus", "policy", "method", "request", "next", "script"];
 
     private static readonly string[] EntryKeys = ["busyMs", "stopsAfterBreakMs", "error", "sets", "description", "arguments"];
-
-    /// <summary>What "arguments": "error" reads: the argument table's read fails with this EDIABAS error.</summary>
-    private const int ArgumentsErrorCode = 100;
-
-    private const string ArgumentsErrorText = "SYS-0010";
 
     /// <summary>What running a job the SGBD does not hold answers (job-cases.json, "error: a job the file does not hold, by exact name").</summary>
     private const int NoSuchJobCode = 98;
@@ -179,9 +177,10 @@ public sealed class ServiceCasesTests
         // The brief's 50 (9 shaping, 41 cases), plus "the status in set 0 comes first" (the
         // brief's "(set 0 first)" as a case of its own), "timeout: a job that stops as the 10 s
         // grace ends is not stuck" (the grace's other side) and "batch: 21 items are a bad request
-        // and nothing is begun" (the batch's upper bound): 10 and 43.
+        // and nothing is begun" (the batch's upper bound): 10 and 43. Task 5's review added two
+        // (45): what a stuck service answers to a batch and to a describe.
         Assert.Equal(10, golden.Shaping.Count);
-        Assert.Equal(43, golden.Cases.Count);
+        Assert.Equal(45, golden.Cases.Count);
         var all = golden.Shaping.Select(e => "shaping " + e.Name).Concat(golden.Cases.Select(e => e.Name)).ToList();
         Assert.Equal(all.Count, all.Distinct(StringComparer.Ordinal).Count());
     }
@@ -189,39 +188,15 @@ public sealed class ServiceCasesTests
     [Fact]
     public void Started_never_holds_a_job_the_response_refused()
     {
-        // Anti-goal 3: a job the screen or the policy refused is never started. Each refused
-        // answer (the request's, or a batch item's) names its ECU and job; that job is not among
-        // the jobs the engine was asked to run in that request.
+        // Anti-goal 3: a job the screen or the policy refused is never started.
         var refusals = 0;
         foreach (var c in Parse(File.ReadAllText(RequestCasesTests.GoldenPath(FileName))).Cases)
         {
-            var run = RunCase(c.Given);
-            foreach (var r in Requests(run))
+            foreach (var r in Requests(RunCase(c.Given)))
             {
-                var started = r.Expect["started"]!.AsArray().Select(s => s!.GetValue<string>()).ToList();
-                var response = r.Expect["response"]!;
-                var errors = new List<JsonNode>();
-                if (!response["ok"]!.GetValue<bool>())
-                {
-                    errors.Add(response["error"]!);
-                }
-                else if (response["result"]!["items"] is JsonArray resultItems)
-                {
-                    errors.AddRange(resultItems.Select(i => i!["error"]).OfType<JsonNode>());
-                }
-
-                foreach (var error in errors)
-                {
-                    var code = error["code"]!.GetValue<string>();
-                    if (code is not ("job_not_allowed" or "job_needs_review"))
-                    {
-                        continue;
-                    }
-
-                    refusals++;
-                    var job = $"{error["details"]!["ecu"]!.GetValue<string>()} {error["details"]!["job"]!.GetValue<string>()}";
-                    Assert.DoesNotContain(job, started);
-                }
+                var (count, violations) = RefusedButStarted(r.Expect);
+                refusals += count;
+                Assert.True(violations.Count == 0, $"{c.Name}: started {string.Join(", ", violations)}");
             }
         }
 
@@ -232,42 +207,108 @@ public sealed class ServiceCasesTests
         // items job_not_allowed (one in "per-item verdicts", three in "every item refused"): 19.
         // The not_run items of the stuck batch are not refusals: the poisoned check comes first.
         Assert.Equal(19, refusals);
+
+        // Positive control: a refused job that was started anyway, named in another case than
+        // the engine was asked (the policy upper-cases), is found.
+        var control = JsonNode.Parse("""
+            {"response": {"ok": true, "result": {"items": [{"ok": false, "error": {"code": "job_needs_review", "details": {"ecu": "e1", "job": "status_x"}}}]}},
+             "started": ["E1 STATUS_X"]}
+            """)!.AsObject();
+        var (controlCount, controlViolations) = RefusedButStarted(control);
+        Assert.Equal(1, controlCount);
+        Assert.Equal(["e1 status_x"], controlViolations);
+    }
+
+    /// <summary>How many refused answers (job_not_allowed, job_needs_review: the request's, or
+    /// a batch item's) one request's expect holds, and those whose ECU and job are in started
+    /// (compared as the policy does: case-insensitively, since it upper-cases both).</summary>
+    private static (int Count, List<string> Violations) RefusedButStarted(JsonObject expect)
+    {
+        var started = expect["started"]!.AsArray().Select(s => s!.GetValue<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var response = expect["response"]!;
+        var errors = new List<JsonNode>();
+        if (!response["ok"]!.GetValue<bool>())
+        {
+            errors.Add(response["error"]!);
+        }
+        else if (response["result"]!["items"] is JsonArray resultItems)
+        {
+            errors.AddRange(resultItems.Select(i => i!["error"]).OfType<JsonNode>());
+        }
+
+        var count = 0;
+        var violations = new List<string>();
+        foreach (var error in errors.Where(e => e["code"]!.GetValue<string>() is "job_not_allowed" or "job_needs_review"))
+        {
+            count++;
+            var job = $"{error["details"]!["ecu"]!.GetValue<string>()} {error["details"]!["job"]!.GetValue<string>()}";
+            if (started.Contains(job))
+            {
+                violations.Add(job);
+            }
+        }
+
+        return (count, violations);
     }
 
     [Fact]
     public void A_stuck_case_never_ends_and_every_other_case_ends_once_or_never_begins()
     {
-        foreach (var c in Parse(File.ReadAllText(RequestCasesTests.GoldenPath(FileName))).Cases)
+        var golden = Parse(File.ReadAllText(RequestCasesTests.GoldenPath(FileName))).Cases;
+        foreach (var c in golden)
         {
-            var run = RunCase(c.Given);
-            var first = run.First;
-            int Count(List<string> calls, string call) => calls.Count(x => x == call);
-            if (c.Name.StartsWith("stuck: ", StringComparison.Ordinal))
-            {
-                // Broken off, never stopped: no apiEnd, the service is stuck, and the next request
-                // opens nothing and starts nothing.
-                Assert.True(Count(first.Calls, "Break") >= 1, c.Name);
-                Assert.Equal(0, Count(first.Calls, "End"));
-                Assert.True(run.StuckAtEnd, c.Name);
-                Assert.False(first.Expect["ended"]!.GetValue<bool>(), c.Name);
-                Assert.True(first.Expect["stuck"]!.GetValue<bool>(), c.Name);
-                Assert.NotNull(run.Next);
-                Assert.Empty(run.Next!.Calls);
-                Assert.Equal("ediabas_unavailable", run.Next.Failure?.Error.Code);
-                continue;
-            }
+            var problems = EndingProblems(c.Name, RunCase(c.Given));
+            Assert.True(problems.Count == 0, $"{c.Name}: {string.Join("; ", problems)}");
+        }
 
-            Assert.False(run.StuckAtEnd, c.Name);
-            foreach (var r in Requests(run))
+        // Positive controls: a case that stops within the grace, read as a stuck case, and a stuck
+        // case read as an ordinary one, each break the invariant.
+        var notStuck = golden.Single(c => c.Name == "timeout: a job that stops as the 10 s grace ends is not stuck");
+        var stuck = golden.First(c => c.Name.StartsWith("stuck: ", StringComparison.Ordinal));
+        Assert.NotEmpty(EndingProblems("stuck: control", RunCase(notStuck.Given)));
+        Assert.NotEmpty(EndingProblems("control", RunCase(stuck.Given)));
+    }
+
+    /// <summary>A stuck: case breaks the job off, never ends, leaves the service stuck, and its next
+    /// request calls nothing and is answered ediabas_unavailable. Every other case is not stuck and
+    /// each request opens the engine at most once and closes it as often as it opened it.</summary>
+    private static List<string> EndingProblems(string name, CaseRun run)
+    {
+        var problems = new List<string>();
+        void Check(bool ok, string what)
+        {
+            if (!ok)
             {
-                var inits = Count(r.Calls, "Init");
-                Assert.True(inits <= 1, c.Name);
-                Assert.Equal(inits, Count(r.Calls, "End"));
-                Assert.Equal(inits, r.Expect["begins"]!.GetValue<int>());
-                Assert.Equal(inits, r.Expect["ends"]!.GetValue<int>());
-                Assert.Equal(inits == 1, r.Expect["ended"]!.GetValue<bool>());
+                problems.Add(what);
             }
         }
+
+        int Count(List<string> calls, string call) => calls.Count(x => x == call);
+        var first = run.First;
+        if (name.StartsWith("stuck: ", StringComparison.Ordinal))
+        {
+            Check(Count(first.Calls, "Break") >= 1, "no apiBreak");
+            Check(Count(first.Calls, "End") == 0, "apiEnd called");
+            Check(run.StuckAtEnd, "the service is not stuck");
+            Check(!first.Expect["ended"]!.GetValue<bool>(), "expect.ended");
+            Check(first.Expect["stuck"]!.GetValue<bool>(), "expect.stuck");
+            Check(run.Next is { Calls.Count: 0 }, "the next request called the engine, or there is none");
+            Check(run.Next?.Failure?.Error.Code == "ediabas_unavailable", "the next request is not ediabas_unavailable");
+            return problems;
+        }
+
+        Check(!run.StuckAtEnd, "the service is stuck");
+        foreach (var r in Requests(run))
+        {
+            var inits = Count(r.Calls, "Init");
+            Check(inits <= 1, "more than one apiInit");
+            Check(inits == Count(r.Calls, "End"), "apiInit and apiEnd differ");
+            Check(inits == r.Expect["begins"]!.GetValue<int>(), "expect.begins");
+            Check(inits == r.Expect["ends"]!.GetValue<int>(), "expect.ends");
+            Check((inits == 1) == r.Expect["ended"]!.GetValue<bool>(), "expect.ended");
+        }
+
+        return problems;
     }
 
     private static IEnumerable<RequestRun> Requests(CaseRun run) => run.Next is null ? [run.First] : [run.First, run.Next];
@@ -408,7 +449,9 @@ public sealed class ServiceCasesTests
             requests.Add((next["method"]!.GetValue<string>(), next["request"]!.AsObject()));
         }
 
-        Script(api, given["script"]!.AsObject(), requests.SelectMany(r => Items(r.Method, r.Request)));
+        var groups = given["ecus"]!.AsArray().Select(e => e!.GetValue<string>())
+            .Where(e => e.EndsWith(".grp", StringComparison.OrdinalIgnoreCase)).Select(e => e[..^4].ToUpperInvariant()).ToHashSet(StringComparer.Ordinal);
+        Script(api, given["script"]!.AsObject(), requests.SelectMany(r => Items(r.Method, r.Request)), groups);
 
         var first = RunRequest(service, api, clock, dll, requests[0].Method, requests[0].Request);
         var second = requests.Count > 1 ? RunRequest(service, api, clock, dll, requests[1].Method, requests[1].Request) : null;
@@ -420,6 +463,7 @@ public sealed class ServiceCasesTests
     {
         "job" => [request],
         "jobs" => request["items"]!.AsArray().Select(i => i!.AsObject()),
+        "describe" => [],
         _ => throw new InvalidOperationException($"method {method}"),
     };
 
@@ -428,7 +472,12 @@ public sealed class ServiceCasesTests
 
     private static RequestRun RunRequest(EdiabasService service, FakeEdiabasApi api, FakeClock clock, DllLoadState dll, string method, JsonObject request)
     {
-        Assert.All(request.Select(p => p.Key), k => Assert.Contains(k, method == "job" ? new[] { "ecu", "job", "args", "results", "timeoutSeconds" } : new[] { "items", "timeoutSeconds" }));
+        Assert.All(request.Select(p => p.Key), k => Assert.Contains(k, method switch
+        {
+            "job" => new[] { "ecu", "job", "args", "results", "timeoutSeconds" },
+            "jobs" => new[] { "items", "timeoutSeconds" },
+            _ => new[] { "ecu", "job" },
+        }));
         var callsBefore = api.Calls.Count;
         var start = clock.ElapsedMs;
         var audit = new RequestAudit();
@@ -440,9 +489,19 @@ public sealed class ServiceCasesTests
             var r = service.RunJob(Job(request), timeout, audit, default);
             (response, failure) = (Answer(r.Value, r.Failure), r.Failure);
         }
-        else
+        else if (method == "jobs")
         {
             var r = service.RunJobs(Items(method, request).Select(Job).ToList(), timeout, audit, default);
+            (response, failure) = (Answer(r.Value, r.Failure), r.Failure);
+        }
+        else if (request["job"] is { } describedJob)
+        {
+            var r = service.DescribeJob(request["ecu"]!.GetValue<string>(), describedJob.GetValue<string>(), audit, default);
+            (response, failure) = (Answer(r.Value, r.Failure), r.Failure);
+        }
+        else
+        {
+            var r = service.DescribeList(request["ecu"]!.GetValue<string>(), null, true, audit, default);
             (response, failure) = (Answer(r.Value, r.Failure), r.Failure);
         }
 
@@ -499,7 +558,7 @@ public sealed class ServiceCasesTests
     /// case, as the policy passes them on): the job itself, and the screen's _JOBCOMMENTS and
     /// _ARGUMENTS reads for it. A job with no entry is one the file does not hold.
     /// </summary>
-    private static void Script(FakeEdiabasApi api, JsonObject script, IEnumerable<JsonObject> items)
+    private static void Script(FakeEdiabasApi api, JsonObject script, IEnumerable<JsonObject> items, ISet<string> groups)
     {
         var entries = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         foreach (var (key, value) in script)
@@ -511,8 +570,11 @@ public sealed class ServiceCasesTests
             Assert.Equal(key, key.ToUpperInvariant());
             if (parts[1] is "_JOBCOMMENTS" or "_ARGUMENTS")
             {
-                // A screen read's own timing and error; what it reads is each job's.
+                // A screen read's own timing and error; what it reads is each job's. Only a group's
+                // read can take time or fail (it resolves the group at the car): a plain file's
+                // is a file read on the native engine (P5-R13 a).
                 Assert.True(entry["sets"] is null && entry["description"] is null && entry["arguments"] is null, key);
+                Assert.True(groups.Contains(parts[0]), $"{key}: only a group's screen read can be slow or fail");
             }
 
             entries[key] = entry;
@@ -536,12 +598,6 @@ public sealed class ServiceCasesTests
 
             // _ARGUMENTS: one job set per argument (ARG, ARGCOMMENT0); none for no arguments.
             var arguments = entry?["arguments"];
-            if (arguments is JsonValue v && v.GetValue<string>() == "error")
-            {
-                api.On($"{ecu} _ARGUMENTS {job}", FakeJob.Error(ArgumentsErrorCode, ArgumentsErrorText));
-                continue;
-            }
-
             var rows = new List<List<FakeResult>> { new() };
             foreach (var a in arguments?.AsArray() ?? [])
             {

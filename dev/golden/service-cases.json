@@ -1,5 +1,5 @@
 {
-  "comment": "What the reference EdiabasService (vm-agent/EdiabasAgent.Core) answers over a scripted engine (FakeEdiabasApi) on a fixed clock (FakeClock), built as engine/ediabasd-net's EdiabasdHost builds it (the embedded policy, no BMW-tool conflicts, a CommentScreen over reviewedJobs). shaping: given.sets is a job's result sets, set 0 first (each result {name, format, value}: format char, byte, integer, word, long, dword, real, text, binary or none, none being a result whose format cannot be read; value null: the read of that value fails; a real's value a number or \"NaN\", \"Infinity\", \"-Infinity\"; a binary's hex), or given.unreadable {code, text}: the job ends ready but its result sets cannot be read and EDIABAS's error is then that code and text; each runs as job E1 IDENT and expect is the answer's variant, jobStatus, systemResults and sets (or its error). cases: given is the config (jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs), the Ecu folder (ecus: names, NAME.grp for a group file), policy \"unloaded\" for a policy that did not load (absent: the embedded policy), the request (method job: {ecu, job, args, results, timeoutSeconds}; method jobs: {items: [{ecu, job, args, results}], timeoutSeconds}), next (optional: a second request {method, request} to the same service afterwards) and script. A script entry is keyed ECU JOB: busyMs how long the job stays busy on the clock (null: until broken off), stopsAfterBreakMs how long after apiBreak it stops (null: never), error {code, text} or null (the job ends in error), sets as in shaping (empty: no results), description (lines, or null for none) and arguments ([{name, comment}], null for none, \"error\" for a read that fails with EDIABAS error 100 SYS-0010): what the screen reads for that job (_JOBCOMMENTS and _ARGUMENTS). Absent keys: busyMs 0, stopsAfterBreakMs 0, error null, sets empty, description null, arguments null. A job with no entry is one the file does not hold: its description and arguments are none and running it is EDIABAS error 98 SYS-0008: JOB NOT FOUND. An entry keyed ECU _JOBCOMMENTS or ECU _ARGUMENTS gives busyMs, stopsAfterBreakMs and error of the screen's own read of that table for every job of the ECU (on the native engine, the read that resolves a group at the car). The clock moves only by the service's own 50 ms sleeps, so every time is a fixed number. expect: response is the answer ({ok, result} or {ok, error}, the error with its HTTP status); started is every job the engine was asked to run whose name does not start with _, as ECU JOB; breaks counts apiBreak; begins counts the engine's opening (apiInit), ended is whether it was closed (apiEnd) and ends how often; stuck is the service's stuck flag; elapsedMs is the clock's time from the request to its answer; audit is the request's audit (ecu, job, rule, and per batch item index, ecu, job, rule, errorCode, durationMs); next is the same for the next request. Written and checked by vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as written).",
+  "comment": "What the reference EdiabasService (vm-agent/EdiabasAgent.Core) answers over a scripted engine (FakeEdiabasApi) on a fixed clock (FakeClock), built as engine/ediabasd-net's EdiabasdHost builds it (the embedded policy, no BMW-tool conflicts, a CommentScreen over reviewedJobs). shaping: given.sets is a job's result sets, set 0 first (each result {name, format, value}: format char, byte, integer, word, long, dword, real, text, binary or none, none being a result whose format cannot be read; value null: the read of that value fails; a real's value a number or \"NaN\", \"Infinity\", \"-Infinity\"; a binary's hex), or given.unreadable {code, text}: the job ends ready but its result sets cannot be read and EDIABAS's error is then that code and text; each runs as job E1 IDENT and expect is the answer's variant, jobStatus, systemResults and sets (or its error). cases: given is the config (jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs), the Ecu folder (ecus: names, NAME.grp for a group file), policy \"unloaded\" for a policy that did not load (absent: the embedded policy), the request (method job: {ecu, job, args, results, timeoutSeconds}; method jobs: {items: [{ecu, job, args, results}], timeoutSeconds}; method describe: {ecu, job}), next (optional: a second request {method, request} to the same service afterwards) and script. A script entry is keyed ECU JOB: busyMs how long the job stays busy on the clock (null: until broken off), stopsAfterBreakMs how long after apiBreak it stops (null: never), error {code, text} or null (the job ends in error), sets as in shaping (empty: no results), description (lines, or null for none) and arguments ([{name, comment}], null for none): what the screen reads for that job (_JOBCOMMENTS and _ARGUMENTS); those reads take no time and never fail, as a plain file's do on the native engine. Absent keys: busyMs 0, stopsAfterBreakMs 0, error null, sets empty, description null, arguments null. A job with no entry is one the file does not hold: its description and arguments are none and running it is EDIABAS error 98 SYS-0008: JOB NOT FOUND. An entry keyed G _JOBCOMMENTS or G _ARGUMENTS, G a group file, gives busyMs, stopsAfterBreakMs and error of the screen's read of that table for every job of the group (on the native engine, the read that resolves the group at the car). Times are multiples of 50 ms; the clock moves only by the service's own 50 ms polls, so every time is a fixed fake-clock number, not a measured one (dev/golden/README.md has the tie rules). expect: response is the answer ({ok, result} or {ok, error}, the error with its HTTP status); started is every job the engine was asked to run whose name does not start with _, as ECU JOB in call order; breaks counts apiBreak; begins counts the engine's opening (apiInit), ended is whether it was closed (apiEnd) and ends how often; stuck is the service's stuck flag; elapsedMs is the clock's time from the request to its answer; audit is the request's audit (ecu, job, rule, and per batch item index, ecu, job, rule, errorCode, durationMs); next is the same for the next request. Written and checked by vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as written).",
   "shaping": [
     {
       "name": "every format",
@@ -252,9 +252,9 @@
     {
       "name": "timeout: clamped to the maximum",
       "given": {
-        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 5, "reviewedJobs": [], "ecus": ["E1"],
+        "jobTimeoutSeconds": 3, "maxJobTimeoutSeconds": 5, "reviewedJobs": [], "ecus": ["E1"],
         "method": "job", "request": {"ecu": "E1", "job": "IDENT", "timeoutSeconds": 3600},
-        "script": {"E1 IDENT": {"busyMs": null, "stopsAfterBreakMs": 100}}
+        "script": {"E1 IDENT": {"busyMs": 5050, "stopsAfterBreakMs": 100}}
       },
       "expect": {
         "response": {
@@ -360,11 +360,11 @@
     {
       "name": "timeout: the message names the request's limit when the budget ran out first",
       "given": {
-        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 10, "reviewedJobs": [], "ecus": ["E1"],
-        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X", "timeoutSeconds": 10},
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 10, "reviewedJobs": [], "ecus": ["G1.grp"],
+        "method": "job", "request": {"ecu": "G1", "job": "STATUS_X", "timeoutSeconds": 8},
         "script": {
-          "E1 _JOBCOMMENTS": {"busyMs": 4000},
-          "E1 STATUS_X": {"busyMs": null, "description": ["Status lesen"]}
+          "G1 _JOBCOMMENTS": {"busyMs": 4000},
+          "G1 STATUS_X": {"busyMs": null, "description": ["Status lesen"]}
         }
       },
       "expect": {
@@ -375,12 +375,12 @@
             "code": "job_timeout",
             "message": "STATUS_X was still running when the request reached its 10 s limit and was stopped.",
             "details": {
-              "timeoutSeconds": 10
+              "timeoutSeconds": 8
             }
           }
         },
         "started": [
-          "E1 STATUS_X"
+          "G1 STATUS_X"
         ],
         "breaks": 1,
         "begins": 1,
@@ -389,7 +389,7 @@
         "stuck": false,
         "elapsedMs": 10000,
         "audit": {
-          "ecu": "E1",
+          "ecu": "G1",
           "job": "STATUS_X",
           "rule": null,
           "items": []
@@ -737,6 +737,141 @@
           "audit": {
             "ecu": "G1",
             "job": "IDENT",
+            "rule": null,
+            "items": []
+          }
+        }
+      }
+    },
+    {
+      "name": "stuck: a batch after a stuck job is refused whole and starts nothing",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT", "timeoutSeconds": 2},
+        "next": {"method": "jobs", "request": {"items": [{"ecu": "E1", "job": "FS_LESEN"}, {"ecu": "E1", "job": "FS_LOESCHEN"}, {"ecu": "E1", "job": "IS_LESEN"}]}},
+        "script": {"E1 IDENT": {"busyMs": null, "stopsAfterBreakMs": null}, "E1 FS_LESEN": {}, "E1 IS_LESEN": {}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "IDENT was still running after 2 s and was stopped.",
+            "details": {
+              "timeoutSeconds": 2
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": false,
+        "ends": 0,
+        "stuck": true,
+        "elapsedMs": 12000,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        },
+        "next": {
+          "response": {
+            "ok": false,
+            "error": {
+              "status": 503,
+              "code": "ediabas_unavailable",
+              "message": "EDIABAS cannot be used: an earlier job did not stop after apiBreak, so the agent no longer touches EDIABAS. The agent must be restarted (restart Windows in the VM).",
+              "details": {
+                "reason": "an earlier job did not stop after apiBreak; the agent must be restarted"
+              }
+            }
+          },
+          "started": [],
+          "breaks": 0,
+          "begins": 0,
+          "ended": false,
+          "ends": 0,
+          "stuck": true,
+          "elapsedMs": 0,
+          "audit": {
+            "ecu": null,
+            "job": null,
+            "rule": null,
+            "items": [
+              {
+                "index": 0,
+                "ecu": "E1",
+                "job": "FS_LESEN",
+                "rule": null,
+                "errorCode": "ediabas_unavailable",
+                "durationMs": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "stuck: a describe after a stuck job is refused and reads nothing",
+      "given": {
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
+        "method": "job", "request": {"ecu": "E1", "job": "IDENT", "timeoutSeconds": 2},
+        "next": {"method": "describe", "request": {"ecu": "E1", "job": "FS_LESEN"}},
+        "script": {"E1 IDENT": {"busyMs": null, "stopsAfterBreakMs": null}, "E1 FS_LESEN": {"description": ["Fehlerspeicher lesen"]}}
+      },
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 504,
+            "code": "job_timeout",
+            "message": "IDENT was still running after 2 s and was stopped.",
+            "details": {
+              "timeoutSeconds": 2
+            }
+          }
+        },
+        "started": [
+          "E1 IDENT"
+        ],
+        "breaks": 1,
+        "begins": 1,
+        "ended": false,
+        "ends": 0,
+        "stuck": true,
+        "elapsedMs": 12000,
+        "audit": {
+          "ecu": "E1",
+          "job": "IDENT",
+          "rule": null,
+          "items": []
+        },
+        "next": {
+          "response": {
+            "ok": false,
+            "error": {
+              "status": 503,
+              "code": "ediabas_unavailable",
+              "message": "EDIABAS cannot be used: an earlier job did not stop after apiBreak, so the agent no longer touches EDIABAS. The agent must be restarted (restart Windows in the VM).",
+              "details": {
+                "reason": "an earlier job did not stop after apiBreak; the agent must be restarted"
+              }
+            }
+          },
+          "started": [],
+          "breaks": 0,
+          "begins": 0,
+          "ended": false,
+          "ends": 0,
+          "stuck": true,
+          "elapsedMs": 0,
+          "audit": {
+            "ecu": "E1",
+            "job": "FS_LESEN",
             "rule": null,
             "items": []
           }
@@ -2353,9 +2488,12 @@
     {
       "name": "screen: the argument read fails with an EDIABAS error",
       "given": {
-        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
-        "method": "job", "request": {"ecu": "E1", "job": "STATUS_X", "args": "1"},
-        "script": {"E1 STATUS_X": {"description": ["Status lesen"], "arguments": "error"}}
+        "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["G1.grp"],
+        "method": "job", "request": {"ecu": "G1", "job": "STATUS_X", "args": "1"},
+        "script": {
+          "G1 _ARGUMENTS": {"error": {"code": 19, "text": "IFH-0009: NO RESPONSE FROM CONTROLUNIT"}},
+          "G1 STATUS_X": {"description": ["Status lesen"], "arguments": [{"name": "WERT", "comment": "Wert"}]}
+        }
       },
       "expect": {
         "response": {
@@ -2365,7 +2503,7 @@
             "code": "job_needs_review",
             "message": "STATUS_X takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.",
             "details": {
-              "ecu": "E1",
+              "ecu": "G1",
               "job": "STATUS_X",
               "description": null,
               "matched": []
@@ -2380,7 +2518,7 @@
         "stuck": false,
         "elapsedMs": 0,
         "audit": {
-          "ecu": "E1",
+          "ecu": "G1",
           "job": "STATUS_X",
           "rule": "description_screen",
           "items": []

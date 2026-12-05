@@ -196,37 +196,105 @@ engines are judged against it.
 - `service-cases.json`: what the agent's `EdiabasService` answers over a scripted engine
   (`FakeEdiabasApi`) on a fixed clock (`FakeClock`), built as `EdiabasdHost` builds it (the
   embedded policy, no BMW-tool conflicts, the description screen over `reviewedJobs`), for what
-  the fixture SGBDs cannot reach cheaply. `shaping` (10 cases): a job's result sets, set 0 first,
-  each result `{name, format, value}` (`format` is `char`, `byte`, `integer`, `word`, `long`,
-  `dword`, `real`, `text`, `binary`, or `none` for a format the shaping cannot read; `value`
-  null is a read that fails; a real may be `"NaN"`, `"Infinity"`, `"-Infinity"`; a binary is
-  hex), or `unreadable` `{code, text}` for results that cannot be read; `expect` is the answer's
-  variant, status, system results and sets (or its error). `cases` (43): timeouts, stuck jobs,
-  batches, the description and argument screen with its pins, refusals and the error map.
-  `given` is the config (`jobTimeoutSeconds`, `maxJobTimeoutSeconds`, `reviewedJobs`), the Ecu
-  folder (`ecus`, `NAME.grp` for a group), `policy: "unloaded"` for a policy that did not load,
-  the request (`method` `job` or `jobs`, `request`), an optional `next` request to the same
-  service, and the `script`. A script entry is keyed `ECU JOB`: `busyMs` (how long the job is
-  busy on the clock, null for until it is broken off), `stopsAfterBreakMs` (null: never),
-  `error` (`{code, text}` or null), `sets`, and what the screen reads for the job:
-  `description` (lines, or null) and `arguments` (`[{name, comment}]`, null, or `"error"` for a
-  read that fails with EDIABAS error 100). Absent keys are 0, 0, null, no results, null, null.
-  A job with no entry is one the file does not hold (no description, no arguments; running it
-  is error 98 `SYS-0008: JOB NOT FOUND`, as `job-cases.json` shows the engine answers). An entry
-  keyed `ECU _JOBCOMMENTS` or `ECU _ARGUMENTS` gives the timing and error of the screen's own
-  read of that table (on the native engine, the read that resolves a group at the car).
-  Times are multiples of 50 ms: the clock moves only by the service's 50 ms polls, so every
-  `durationMs` and `elapsedMs` is a fixed number and stays in `expect`. `expect` is the
-  response (`{ok, result}` or `{ok, error}`, the error with its HTTP status), `started` (every
-  job the engine was asked to run whose name does not start with `_`), `breaks`, `begins`,
-  `ended`, `ends`, `stuck` (the service's stuck flag), `elapsedMs` (request to answer), the
-  request's audit, and `next` the same for the next request. The paths that exist only in the
-  VM agent have no case: a request that waited in the queue, a client that has gone (the
-  cancellation token), a BMW tool that is running or starts during a request, and loading,
-  initialising, ending and releasing `api32.dll`. Written by
+  the fixture SGBDs cannot reach cheaply. Written by
   `vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
-  vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~ServiceCasesTests"`), which keeps
-  each `given` byte for byte; the Zig job service (plan 5, task 7) is held to it case by case.
+  vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~ServiceCasesTests"`; without the
+  variable it only compares), which keeps each `given` byte for byte; the Zig job service (plan
+  5, task 7) is held to it case by case. The rules a runner needs, in full:
+
+  - **`shaping`** (10 cases). Each runs as job `E1 IDENT`. `given.sets` is the job's result
+    sets, set 0 (the system results) first; each result is `{name, format, value}`. `format` is
+    `char`, `byte`, `integer`, `word`, `long`, `dword`, `real`, `text`, `binary`, or `none`: the
+    read of the result's format fails (the C# side gives the fake format -1, which the shaping
+    reads as unknown; both paths give null). `value` null means the read of that value fails
+    (null). A real's value is a number or `"NaN"`, `"Infinity"`, `"-Infinity"`; a binary's is
+    hex in any case. `given.unreadable` `{code, text}` instead means the job ends ready but its
+    result sets cannot be read, and EDIABAS's error code and text are then those. `expect` is
+    the answer's `variant`, `jobStatus`, `systemResults` and `sets`, or its `error`.
+    - A name given twice in one set: the reference reads every value by name, and a by-name
+      read returns the first result of that name (api32's rule; the native engine's sets hold
+      one value per name), so on the .NET side the case pins one key at the first one's place.
+      The two values differ (`"1"`, then `"2"`), so a Zig shaping that reads by index and kept
+      the last would answer `"2"`: the Zig side holds keep-first itself through this case.
+
+  - **`cases`** (45): timeouts, stuck jobs, batches, the description and argument screen with
+    its pins, refusals and the error map.
+    - **`given`**:
+      - the config: `jobTimeoutSeconds`, `maxJobTimeoutSeconds`, `reviewedJobs`;
+      - the Ecu folder: `ecus`, with `NAME.grp` for a group file;
+      - `policy`: `"unloaded"` for a policy that did not load (absent: the embedded policy);
+      - `method` and `request`:
+        - `job` takes `{ecu, job, args, results, timeoutSeconds}`;
+        - `jobs` takes `{items: [{ecu, job, args, results}], timeoutSeconds}`;
+        - `describe` takes `{ecu, job}` (`DescribeJob`; no `job`: `DescribeList` with
+          comments);
+      - `next`: optional, a second `{method, request}` sent to the same service afterwards;
+      - `script`.
+    - **A script entry** is keyed `ECU JOB` (upper case, as the policy passes names on). Its keys:
+      - `busyMs`: how long the job is busy on the clock. Null: until it is broken off.
+      - `stopsAfterBreakMs`: how long after `apiBreak` it stops. Null: never.
+      - `error`: `{code, text}`, the error the job ends in; null for none.
+      - `sets`: as in `shaping`.
+      - `description` (lines, or null for none) and `arguments` (`[{name, comment}]`, one row
+        each, or null for none): what the screen reads for the job. On the C# side these are the
+        fake's `_JOBCOMMENTS` (one set of `JOBCOMMENTn`) and `_ARGUMENTS` (one set per row, `ARG`
+        and `ARGCOMMENT0`).
+
+      Absent keys are 0, 0, null, no results, null and null. Times are multiples of 50 ms.
+    - **A job with no entry** is one the file does not hold. Its description and arguments are
+      none, and running it is error 98 `SYS-0008: JOB NOT FOUND` (as `job-cases.json` shows the
+      engine answers).
+    - **The screen's reads.** A plain file's screen reads take no time and never fail: on the
+      native engine they are file reads that never reach the cable (P5-R13 a). An entry keyed
+      `G _JOBCOMMENTS` or `G _ARGUMENTS`, allowed only when `G` is a group file, gives
+      `busyMs`, `stopsAfterBreakMs` and `error` for that read of every job of the group: on
+      the native engine, the read that resolves the group at the car. Its content still comes
+      from each job's own entry.
+      - `screen: the argument read fails with an EDIABAS error` uses such an entry. The native
+        engine reaches the car for an argument read only when the description read before it
+        could not store the group's variant. The case pins the service's handling of that error
+        (no rows: needs review), which the VM agent's api32 can also give.
+    - **The clock and its ties.** The clock starts at 0 and moves only by the service's own
+      50 ms sleeps. Every `durationMs` and `elapsedMs` is therefore a fixed fake-clock value
+      that the script decides, not a measured time (P5-R13 b), and stays in `expect`. Each poll
+      of a running job happens in this order:
+      1. The job's state is read. A job is busy at a poll while less than `busyMs` has passed
+         since it started, so a job whose `busyMs` equals its limit ends ok.
+      2. If it is still busy and the time since its start has reached its limit
+         (`min(timeout × 1000, the request's budget left)`), it is broken off.
+      3. Otherwise the service sleeps 50 ms.
+
+      After `apiBreak`, the first poll is at the break's own time. The job is busy while less
+      than `stopsAfterBreakMs` has passed since the break. If it is still busy once 10,000 ms
+      have passed since the break, the service is stuck, so `stopsAfterBreakMs` 10000 is not
+      stuck. The request's budget is `maxJobTimeoutSeconds` from the request's start. The
+      timeout is the request's `timeoutSeconds`, clamped to 1 to the maximum, or else
+      `jobTimeoutSeconds` (itself clamped).
+    - **`expect`**:
+      - `response`: the answer, `{ok, result}` or `{ok, error}`, the error with its HTTP
+        `status`.
+      - `started`: every job the engine was asked to run (`apiJob`) whose name does not start
+        with `_`, as `ECU JOB`, in call order. It means "asked", even when the engine then
+        refused at once (`error: code 9008` holds `G1 IDENT`).
+      - `breaks`: the number of `apiBreak` calls.
+      - `begins`: the number of times the engine was opened (`apiInit`).
+      - `ended`: whether the engine was closed (`apiEnd`); `ends` counts those closes.
+      - `stuck`: the service's stuck flag after the request.
+      - `elapsedMs`: the clock's time from the request to its answer.
+      - `audit`: `ecu`, `job` and `rule` of the request (null for a batch), and `items`, one
+        per batch item that was reached, each `index`, `ecu`, `job`, `rule`, `errorCode`, and
+        `durationMs` (clock time).
+      - `next`: the same for the next request.
+    - **What has no case:**
+      - The paths that exist only in the VM agent: a request that waited in the queue, a
+        client that has gone (the cancellation token), a BMW tool that is running or starts
+        during a request, and loading, initialising and releasing `api32.dll`.
+      - P5-F8's bound on `ENDE`. The reference's `End` blocks for ever, and the fake's never
+        hangs. The file shows only that `End` runs once after a job that stopped, and never
+        after a stuck one.
+      - P5-F4's "nothing the worker can reach is freed on a stuck exit".
+
+      The last two are the Zig engine runner's own tests (plan 5, task 9; P5-R13 c, d).
 - `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
   from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
   with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status. Written by
