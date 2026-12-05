@@ -174,7 +174,8 @@ interpreter reachable:
   (`<ECU>\test_file1.txt`) fails there as here. The consequence: EDIABAS and EdiabasLib on Windows
   treat `\` as a separator, so an SGBD that builds `EcuPath\NAME` cannot open its file with this
   engine on any system, and the .NET engine on the Mac behaves the same (ruling R-backslash). The
-  one reference record that differs is `fix_files`' `FILE_OUTSIDE` (dev/golden/fixtures-offline.jsonl and the capture fixtures):
+  one reference record that differs is `fix_files`' `FILE_OUTSIDE`
+  (dev/golden/fixtures-offline.jsonl and the capture fixtures):
   EdiabasLib opens `/etc/hosts` (`HANDLE` 0, ok); this engine answers BIP-0006 and the job ends
   with that error. An empty file is BIP-0006, as in EdiabasLib (its memory map refuses one). A name
   is matched without case on every system, where EdiabasLib on Linux checks the name as given
@@ -182,3 +183,11 @@ interpreter reachable:
   folder, which an SGBD or a file's bytes do not have: a hard link in the folder to a file outside
   it is not detected (its real path is inside), and a FIFO swapped in between the listing and the
   open could block the open (the kind check that refuses it runs after the open returns).
+- D23 (proposed, to be confirmed by Ryan): the capture interface (`src/interp/iface_capture.zig`,
+  the Zig mirror of `engine/EdiabasLib.Native/CaptureInterface.cs`) holds at most 65,536 calls
+  (1 MiB of names), counted over its whole life, not per job: the runners make one Capture per
+  run, so the cap is per run. Past it, a call it would record fails the job ("capture interface:
+  more than 65536 calls recorded"), where the C# class's list grows without end: a job that loops
+  on `xkeyb`, `xstate`, `xbatt`, `xignit` or `xstopf` would otherwise grow memory as long as it
+  runs. A long run of short jobs that each record calls could reach it where the C# reference
+  does not. No reference run comes near it (fix_iface's run records 16 calls).
