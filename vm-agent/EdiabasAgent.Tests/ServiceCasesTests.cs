@@ -252,6 +252,28 @@ public sealed class ServiceCasesTests
     }
 
     [Fact]
+    public void A_mistyped_script_key_and_a_describe_without_a_job_fail_the_case()
+    {
+        // Controls for the runner's own checks: neither is ignored without a word.
+        var plain = """
+            {"jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["G1.grp"],
+             "method": "job", "request": {"ecu": "G1", "job": "STATUS_X"}, "script": {"G1 STATUS_X": {"description": ["Status lesen"]}}}
+            """;
+        RunCase(JsonNode.Parse(plain)!.AsObject());
+
+        var typo = JsonNode.Parse(plain)!.AsObject();
+        typo["script"]!.AsObject()["G1 _JOBCOMMENT"] = new JsonObject { ["error"] = new JsonObject { ["code"] = 19, ["text"] = "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } };
+        var e = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => RunCase(typo));
+        Assert.Contains("G1 _JOBCOMMENT:", e.Message);
+
+        var list = JsonNode.Parse(plain)!.AsObject();
+        list["method"] = "describe";
+        list["request"] = new JsonObject { ["ecu"] = "G1" };
+        e = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => RunCase(list));
+        Assert.Contains("describe needs a job", e.Message);
+    }
+
+    [Fact]
     public void A_stuck_case_never_ends_and_every_other_case_ends_once_or_never_begins()
     {
         var golden = Parse(File.ReadAllText(RequestCasesTests.GoldenPath(FileName))).Cases;
@@ -478,6 +500,10 @@ public sealed class ServiceCasesTests
             "jobs" => new[] { "items", "timeoutSeconds" },
             _ => new[] { "ecu", "job" },
         }));
+
+        // describe is DescribeJob only: a job is required. DescribeList's only difference a
+        // scripted engine could show is the stuck refusal, which both share (RequestRefusal).
+        Assert.True(method != "describe" || request["job"] is not null, "describe needs a job");
         var callsBefore = api.Calls.Count;
         var start = clock.ElapsedMs;
         var audit = new RequestAudit();
@@ -494,14 +520,9 @@ public sealed class ServiceCasesTests
             var r = service.RunJobs(Items(method, request).Select(Job).ToList(), timeout, audit, default);
             (response, failure) = (Answer(r.Value, r.Failure), r.Failure);
         }
-        else if (request["job"] is { } describedJob)
-        {
-            var r = service.DescribeJob(request["ecu"]!.GetValue<string>(), describedJob.GetValue<string>(), audit, default);
-            (response, failure) = (Answer(r.Value, r.Failure), r.Failure);
-        }
         else
         {
-            var r = service.DescribeList(request["ecu"]!.GetValue<string>(), null, true, audit, default);
+            var r = service.DescribeJob(request["ecu"]!.GetValue<string>(), request["job"]!.GetValue<string>(), audit, default);
             (response, failure) = (Answer(r.Value, r.Failure), r.Failure);
         }
 
@@ -568,6 +589,9 @@ public sealed class ServiceCasesTests
             var parts = key.Split(' ');
             Assert.Equal(2, parts.Length);
             Assert.Equal(key, key.ToUpperInvariant());
+            // After the ECU, a name starting with _ is one of the screen's two reads, or a typo
+            // (G1 _JOBCOMMENT) that would leave the case scripting nothing.
+            Assert.True(!parts[1].StartsWith('_') || parts[1] is "_JOBCOMMENTS" or "_ARGUMENTS", $"{key}: the only script keys starting with _ are ECU _JOBCOMMENTS and ECU _ARGUMENTS");
             if (parts[1] is "_JOBCOMMENTS" or "_ARGUMENTS")
             {
                 // A screen read's own timing and error; what it reads is each job's. Only a group's

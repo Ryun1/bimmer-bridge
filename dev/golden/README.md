@@ -226,8 +226,9 @@ engines are judged against it.
       - `method` and `request`:
         - `job` takes `{ecu, job, args, results, timeoutSeconds}`;
         - `jobs` takes `{items: [{ecu, job, args, results}], timeoutSeconds}`;
-        - `describe` takes `{ecu, job}` (`DescribeJob`; no `job`: `DescribeList` with
-          comments);
+        - `describe` takes `{ecu, job}`, both required (`DescribeJob`; the runner fails a
+          case that leaves `job` out: `DescribeList` would differ only in its audit, since its
+          stuck refusal is the same check);
       - `next`: optional, a second `{method, request}` sent to the same service afterwards;
       - `script`.
     - **A script entry** is keyed `ECU JOB` (upper case, as the policy passes names on). Its keys:
@@ -249,7 +250,13 @@ engines are judged against it.
       `G _JOBCOMMENTS` or `G _ARGUMENTS`, allowed only when `G` is a group file, gives
       `busyMs`, `stopsAfterBreakMs` and `error` for that read of every job of the group: on
       the native engine, the read that resolves the group at the car. Its content still comes
-      from each job's own entry.
+      from each job's own entry. Such a read is run as a job is (`AgentJob`, then `Execute`):
+      it is polled, broken off and found stuck by the rules under "The clock and its ties"
+      below, with the same limit, `min(timeout × 1000, the request's budget left)`
+      (`stuck: the screen's own group read never stops` breaks `_JOBCOMMENTS` at the request's
+      timeout, and in `timeout: the message names the request's limit when the budget ran out
+      first` its 4 s come out of the request's budget). The only script keys whose job starts with `_` are these two: any other (a
+      typo such as `G1 _JOBCOMMENT`) fails the test rather than scripting nothing.
       - `screen: the argument read fails with an EDIABAS error` uses such an entry. The native
         engine reaches the car for an argument read only when the description read before it
         could not store the group's variant. The case pins the service's handling of that error
