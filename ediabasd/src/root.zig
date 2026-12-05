@@ -18,6 +18,7 @@ pub const win1252 = @import("win1252.zig");
 /// The BEST/2 interpreter: reached only from tests and the dev runner.
 pub const interp = struct {
     pub const container = @import("interp/container.zig");
+    pub const engine = @import("interp/engine.zig");
     pub const errors = @import("interp/errors.zig");
     pub const files = @import("interp/files.zig");
     pub const host = @import("interp/host.zig");

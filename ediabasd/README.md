@@ -80,7 +80,9 @@ the runner's CLI tests, so it never compiles the runner. The proof is the .NET e
 trace, committed as `dev/golden/trace-offline.txt.gz`, `trace-tail-*.txt.gz` and
 `trace-fixtures*.txt.gz`: `src/testing/trace_follow.zig` runs the same jobs through the job host
 (`src/interp/host.zig`, which runs the 71 opcodes outside the machine) and compares every line the
-run loop writes.
+run loop writes. Above the job host, `src/interp/engine.zig` is EdiabasNet's job level: it
+resolves an SGBD by name, opens it, runs INITIALISIERUNG before the first job and ENDE when the
+SGBD closes, and runs a job of the SGBD or of a file it uses; it too is reached only from tests.
 Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-the-interpreter-core). The
 runner: [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
 
@@ -193,3 +195,13 @@ interpreter reachable:
   on `xkeyb`, `xstate`, `xbatt`, `xignit` or `xstopf` would otherwise grow memory as long as it
   runs. A long run of short jobs that each record calls could reach it where the C# reference
   does not. No reference run comes near it (fix_iface's run records 16 calls).
+- D24 (proposed, to be confirmed by Ryan): the engine (`src/interp/engine.zig`) serves the one
+  Ecu folder it is made with. Upstream reads EcuPath at each open, so an EcuPath the API sets to
+  another folder would open that folder's SGBDs and user files. Here, while EcuPath (the
+  engine's `_ecuPath`) is not the engine's folder, no SGBD resolves ("GetFileType: File not
+  found") or opens ("ExecuteJobPrivate: Open SGBD failed"); setting it back (or to "") serves
+  the folder again. A job's user files open only when the job's EcuPath property is exactly
+  the folder's path: one a refused `cfgis EcuPath` left in the config (its number) opens
+  nothing, every `fopen` BIP-0006, where upstream would look for a folder of that name relative
+  to its working directory and fail the same way. A job's `max_steps` bound, where a caller
+  sets one, ends it with the failure `step_limit`, which upstream lacks.
