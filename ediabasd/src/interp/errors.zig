@@ -88,6 +88,16 @@ pub fn trapBit(code: Code) u5 {
     return 0;
 }
 
+/// The error _trapBitDict holds for a trap bit, as OpEerr (EdOperations.cs:526) finds it by
+/// walking the dictionary; null for a bit no entry has (0 among them). Each bit has at most one
+/// entry, so the walk's order does not matter.
+pub fn trapCode(bit: i32) ?Code {
+    for (trap_bits) |t| {
+        if (t.bit == bit) return t.code;
+    }
+    return null;
+}
+
 const Member = struct { name: []const u8, code: u32 };
 
 /// The numbers several members share, and the member .NET's ToString gives for each where that
@@ -1019,7 +1029,10 @@ test "every error name, text and trap bit is the golden file's" {
     for (g.trapBits) |c| {
         const code = fromName(c.name.s) orelse return error.TestUnexpectedResult;
         try testing.expectEqual(c.bit.n, trapBit(code));
+        // And back: the one error the bit has (OpEerr).
+        try testing.expectEqual(code, trapCode(@intCast(c.bit.n)).?);
     }
+    for ([_]i32{ -1, 0, 1, 3, 30, 31, 32, 0x40000000 }) |b| try testing.expectEqual(null, trapCode(b));
     for (members) |m| {
         if (trapBit(@enumFromInt(m.code)) != 0) with_bit += 1;
     }

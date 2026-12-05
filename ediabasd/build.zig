@@ -22,6 +22,9 @@ pub fn build(b: *std.Build) void {
     mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
     mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
     mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
+    // The .NET engine's level-3 trace of corpus a as a steps file, which the interpreter's
+    // follower (src/testing/trace_follow.zig) holds the Zig run loop to.
+    mod.addAnonymousImport("trace_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-offline.txt.gz") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.
@@ -85,6 +88,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "ediabasd", .module = mod }},
     });
+    // The .NET engine's trace of the fixtures, which the follower holds the Zig run loop to.
+    fixtures_mod.addAnonymousImport("trace_fixtures_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures.txt.gz") });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fixtures_mod })).step);
     const fixtures_exe = b.addExecutable(.{ .name = "fixtures", .root_module = fixtures_mod });
     const write_fixtures = b.addRunArtifact(fixtures_exe);

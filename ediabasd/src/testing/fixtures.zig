@@ -834,3 +834,30 @@ test "fix_core.prg reads back: its jobs, each ending in eoj" {
         try testing.expect(std.mem.endsWith(u8, try f.jobCode(a, e), &.{ 0x1D, 0x00, 0x1D, 0x00 }));
     }
 }
+
+test "the fixtures: CORE_MISC and CORE_MISC_ERR are followed to their ends with no mismatch; the runs stop at CORE_STRINGS's scmp and FILE_READ's cfgsg" {
+    const trace_follow = ediabasd.testing.trace_follow;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var files: trace_follow.FilesLoader = .{ .files = &.{
+        .{ .name = "fix_core.prg", .data = fixCore(a) },
+        .{ .name = "fix_files.prg", .data = fixFiles(a) },
+        .{ .name = "fixture.txt", .data = fixture_txt },
+    } };
+    const f = try trace_follow.follow(a, files.loader(), @embedFile("trace_fixtures_gz"));
+    if (f.mismatch) |mm| {
+        std.debug.print("{s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ mm.run, mm.job, mm.line, mm.expected, mm.got });
+        return error.TestUnexpectedResult;
+    }
+    try testing.expectEqual(2, f.runs);
+    try testing.expectEqual(0, f.runs_complete);
+    // fix_core: INITIALISIERUNG 2, CORE_MISC 81, CORE_MISC_ERR 2 (its end line, end error
+    // EDIABAS_BIP_0008, held too), CORE_STRINGS's two moves; fix_files: INITIALISIERUNG 2.
+    try testing.expectEqual(2 + 81 + 2 + 2 + 2, f.steps);
+    try testing.expectEqual(2, f.stopped_at.len);
+    try testing.expectEqualStrings("fix_core: scmp", f.stopped_at[0]);
+    try testing.expectEqualStrings("fix_files: cfgsg", f.stopped_at[1]);
+    // move, nop, eoj, jt, jnt, pushf, pop, gettmr, settmr, sett, clrt, swap, break.
+    try testing.expectEqual(13, f.opcodes.count());
+}

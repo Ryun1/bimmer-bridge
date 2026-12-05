@@ -22,6 +22,8 @@ pub const interp = struct {
     pub const machine = @import("interp/machine.zig");
     pub const numbers = @import("interp/numbers.zig");
     pub const operand = @import("interp/operand.zig");
+    pub const ops_core = @import("interp/ops_core.zig");
+    pub const run = @import("interp/run.zig");
     pub const trace = @import("interp/trace.zig");
 };
 
@@ -32,6 +34,7 @@ pub const testing = struct {
     pub const coverage_model = @import("testing/coverage_model.zig");
     pub const ecu = @import("testing/ecu.zig");
     pub const sgbd_builder = @import("testing/sgbd_builder.zig");
+    pub const trace_follow = @import("testing/trace_follow.zig");
 };
 
 const std = @import("std");
