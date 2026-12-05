@@ -120,3 +120,7 @@ interpreter reachable:
   value an `erg*` or `ergsysi` stores (a replaced value still counts), with each result's own
   bookkeeping. The store that would pass it fails the job and changes nothing. EdiabasLib's
   dictionaries grow without end.
+- D18 (proposed, to be confirmed by Ryan): the config properties hold at most 1,024 names and
+  1 MiB of names and values (`src/interp/props.zig`). A `cfgis` that would pass
+  either fails the job and changes nothing; writing a name already there reuses its room, so a
+  job that writes one name in a loop does not grow. EdiabasLib's dictionary grows without end.

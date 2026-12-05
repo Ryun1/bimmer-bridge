@@ -394,8 +394,8 @@ pub const Machine = struct {
     /// _floatPrecision (:2528).
     float_precision: u32 = 4,
     /// The CompatMode config property as a2flt reads it (EdOperations.cs:58:
-    /// `(int)StringToValue(GetConfigProperty("CompatMode"))`). Upstream's constructor sets it to
-    /// "1" (EdiabasNet.cs:3245), and nothing in this plan writes config: plan 3's cfg opcodes do.
+    /// `(int)StringToValue(GetConfigProperty("CompatMode"))`), props.Props.compatMode(). Upstream's
+    /// constructor sets it to "1" (EdiabasNet.cs:3245); ops_env.cfgis writes it after each set.
     compat_mode: i32 = 1,
     /// _tokenSeparator (:2526): the bytes of setspc's string. Set through setTokenSeparator.
     token_separator: std.ArrayList(u8) = .empty,
