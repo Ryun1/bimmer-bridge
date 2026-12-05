@@ -15,9 +15,12 @@ pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");
 
-/// Helpers that write test SGBD files, for tests and for src/testing/fixtures.zig.
+/// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the
+/// coverage record model the golden files are read with, and the opener of upstream's test SGBDs.
 pub const testing = struct {
     pub const best_asm = @import("testing/best_asm.zig");
+    pub const coverage_model = @import("testing/coverage_model.zig");
+    pub const ecu = @import("testing/ecu.zig");
     pub const sgbd_builder = @import("testing/sgbd_builder.zig");
 };
 

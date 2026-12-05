@@ -16,6 +16,12 @@ pub fn build(b: *std.Build) void {
     mod.addAnonymousImport("screen_cases", .{ .root_source_file = b.path("../policy/screen-cases.json") });
     // Upstream's opcode table, for the BEST/2 assembler that writes test SGBDs (src/testing).
     mod.addAnonymousImport("opcodes_json", .{ .root_source_file = b.path("../dev/golden/opcodes.json") });
+    // The coverage golden files and their job list, read by the coverage record model's tests
+    // (src/testing/coverage_model.zig); numeric-cases.json for System.Text.Json's text of a real.
+    mod.addAnonymousImport("coverage_offline", .{ .root_source_file = b.path("../dev/golden/coverage-offline.jsonl") });
+    mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
+    mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
+    mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.
@@ -26,10 +32,13 @@ pub fn build(b: *std.Build) void {
     const kline = b.dependency("kline", .{ .target = target, .optimize = optimize });
     mod.addImport("kline", kline.module("kline"));
 
-    // Upstream's test SGBDs, read in place from the submodule by the SGBD reader's tests.
+    // Upstream's test SGBDs, read in place from the submodule by the SGBD reader's tests
+    // (src/testing/ecu.zig). Without the folder those tests are skipped, unless
+    // -Drequire_test_ecu=true: this checkout and CI always set it; a build only to install need not.
     const options = b.addOptions();
     options.addOption([]const u8, "test_ecu_dir", b.option([]const u8, "test_ecu_dir", "Folder of upstream's test SGBD files") orelse
         b.pathFromRoot("../third_party/ediabaslib/EdiabasLib/Test/Ecu"));
+    options.addOption(bool, "require_test_ecu", b.option(bool, "require_test_ecu", "Fail, not skip, the tests that need upstream's test SGBDs when their folder is missing") orelse false);
     // This engine's own sources, scanned by the D1 test in src/root.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
     mod.addOptions("build_options", options);

@@ -24,7 +24,7 @@
 
 const std = @import("std");
 const win1252 = @import("win1252.zig");
-const build_options = @import("build_options");
+const test_ecu = @import("testing/ecu.zig");
 const Allocator = std.mem.Allocator;
 
 pub const xor: u8 = 0xF7;
@@ -787,10 +787,7 @@ test "a file larger than the limit is refused before anything is read" {
 
 test "upstream's test files parse" {
     const io = testing.io;
-    var dir = std.Io.Dir.cwd().openDir(io, build_options.test_ecu_dir, .{}) catch |e| {
-        std.debug.print("run: git submodule update --init third_party/ediabaslib\n", .{});
-        return e;
-    };
+    var dir = try test_ecu.openTestEcu(io);
     defer dir.close(io);
     // Only cmd_test2.prg has an info section; the others' info offset is -1.
     const cases = [_]struct { file: []const u8, jobs: usize, tables: ?usize, info: bool }{

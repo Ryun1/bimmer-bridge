@@ -16,9 +16,16 @@ Zig 0.16.0.
 
 ```sh
 cd ediabasd
-zig build test   # every test; the CLI tests run the built executable
+zig build test -Drequire_test_ecu=true   # every test; the CLI tests run the built executable
 zig build        # runs the tests first, installs only if they pass: zig-out/bin/ediabasd
 ```
+
+Some tests read upstream's test SGBDs in place from the submodule
+(`third_party/ediabaslib/EdiabasLib/Test/Ecu`, or the folder `-Dtest_ecu_dir=` names). Without
+the folder they print one line naming the submodule and are skipped, so a build only to install
+needs no submodule. In this checkout and in CI always pass `-Drequire_test_ecu=true`: then a
+missing folder fails those tests instead of skipping them (`git submodule update --init
+third_party/ediabaslib` fetches it).
 
 Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe`). ReleaseFast
 removes the bounds checks of a parser that reads files from the Ecu folder: it is not for

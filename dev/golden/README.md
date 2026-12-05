@@ -49,6 +49,26 @@ against these files.
   Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test vm-agent/EdiabasAgent.Tests --filter
   "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
 
+The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and
+`dev/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
+write back byte for byte, and each pins its own count (217 records in each file; 217 jobs in 125
+runs in the job list). `dev/coverage.Tests` builds through `zig build fixtures`, which runs those
+tests first, so a failing Zig test stops the .NET tests from building.
+
+Changing the job list, in this order:
+
+1. Edit `dev/coverage/jobs.json`; in the same change update the job-list count in
+   `coverage_model.zig` ("the job list names ...") and the counts `GoldenTests.cs` asserts before it
+   writes (217 lines, 125 runs). The Zig record count still matches the old golden files, so
+   `zig build fixtures` passes.
+2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command below).
+3. Update the Zig record count (217) in `coverage_model.zig` to the new files'. Until then the Zig
+   tests, and so every `dev/coverage.Tests` build, fail. If a new record does not write back byte
+   for byte, fix `writeRecord` there.
+
+Updating the Zig record count before regenerating deadlocks: the Zig test fails on the old files,
+so the .NET tests that would write the new ones never build.
+
 The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs` and
 `NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests --filter
 "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests"`), which otherwise check that
