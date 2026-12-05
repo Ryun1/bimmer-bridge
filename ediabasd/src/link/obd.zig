@@ -1128,7 +1128,9 @@ test "setCommParameter: raise and failed hold upstream's state after its reset a
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
     // The 7-value KWP2000* block throws at Obd:795: the Par* fields set before the throw stay.
     const seven = [_]u32{ 0x010D, 9600, 1200, 20, 10, 5, 2 };
-    const f = (try o.setCommParameter(&seven)).failed;
+    const r = try o.setCommParameter(&seven);
+    try testing.expect(r == .failed);
+    const f = r.failed;
     try testing.expectEqualStrings("Index was outside the bounds of the array.", f.exception);
     try testing.expectEqual(params.parse(&seven).failed.left, o.par());
     try testing.expectEqual(@as(?params.Concept, .kwp2000_star), o.par().transmit);
@@ -1511,22 +1513,22 @@ const Script = struct {
 
     /// The BMW-FAST setter's five calls for `block` (115200 8N1, DTR on).
     fn setter(s: *Script, block: []const u32) !void {
-        var list: std.ArrayList(u8) = .empty;
-        for (block, 0..) |v, i| try list.print(s.a, "{s}{d}", .{ if (i == 0) "" else ", ", v });
-        try s.add("{{\"op\": \"concept\", \"params\": [{s}]}}", .{list.items});
-        try s.add("{{\"op\": \"line\", \"baud\": {d}, \"bits\": 8, \"parity\": \"none\"}}", .{block[1]});
-        try s.add("{{\"op\": \"dtr\", \"on\": true}}", .{});
-        try s.add("{{\"op\": \"rts\", \"on\": false}}", .{});
-        try s.add("{{\"op\": \"interbyte\", \"ms\": 0}}", .{});
+        try s.setterLine(block, "none", true);
     }
 
     /// The KWP2000* setter's five calls for `block` (8E1, DTR off).
     fn setterStar(s: *Script, block: []const u32) !void {
+        try s.setterLine(block, "even", false);
+    }
+
+    /// A setter's five calls (Obd:869-905): the declaration, the line at `block[1]` baud with
+    /// eight data bits and `parity`, DTR `dtr`, RTS off, an inter-byte time of 0.
+    fn setterLine(s: *Script, block: []const u32, parity: []const u8, dtr: bool) !void {
         var list: std.ArrayList(u8) = .empty;
         for (block, 0..) |v, i| try list.print(s.a, "{s}{d}", .{ if (i == 0) "" else ", ", v });
         try s.add("{{\"op\": \"concept\", \"params\": [{s}]}}", .{list.items});
-        try s.add("{{\"op\": \"line\", \"baud\": {d}, \"bits\": 8, \"parity\": \"even\"}}", .{block[1]});
-        try s.add("{{\"op\": \"dtr\", \"on\": false}}", .{});
+        try s.add("{{\"op\": \"line\", \"baud\": {d}, \"bits\": 8, \"parity\": \"{s}\"}}", .{ block[1], parity });
+        try s.add("{{\"op\": \"dtr\", \"on\": {}}}", .{dtr});
         try s.add("{{\"op\": \"rts\", \"on\": false}}", .{});
         try s.add("{{\"op\": \"interbyte\", \"ms\": 0}}", .{});
     }
@@ -2820,6 +2822,68 @@ test "KWP2000*: the header is 4 bytes, the rest byte 3 + 1 with TimeoutTelEnd; b
     try testing.expectEqual(Reason.ok, o.lastReason());
 }
 
+test "KWP2000*: a header that ends after 1 or 3 bytes, or a 0xFF tail that ends early, is IFH-0009 with no drain; an echo longer than the request leaves its extra byte to the header read" {
+    // Obd:4814-4825 (task 7's review, Minor 2): every short read is IFH-0009 with no drain read.
+    // An echo is read for exactly the request's length (Obd:4790), so a byte the cable echoed
+    // beyond it is the first byte of the header read, as upstream reads it: here byte 3 of that
+    // header is the answer's 0x12, the tail wants 0x12 + 1 bytes, and the answer runs short.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setterStar(&star_block);
+    try s.add("{{\"op\": \"recv\", \"hex\": \"B8\", \"want\": 4, \"timeout_ms\": 1220, \"tel_end_ms\": 30, \"reason\": \"timeout\"}}", .{});
+    try s.add("{{\"op\": \"recv\", \"hex\": \"B8F112\", \"want\": 4, \"timeout_ms\": 1220, \"tel_end_ms\": 30, \"reason\": \"timeout\"}}", .{});
+    try s.recv("C0F112FF", 1220, 30);
+    try s.add("{{\"op\": \"recv\", \"hex\": \"00010203040506070809\", \"want\": 256, \"timeout_ms\": 30, \"tel_end_ms\": 30, \"reason\": \"timeout\"}}", .{});
+    try s.sendEchoedStar(star_request_sent);
+    try s.recv("C3B8F112", 1220, 30);
+    try s.add("{{\"op\": \"recv\", \"hex\": \"025A8083\", \"want\": 19, \"timeout_ms\": 30, \"tel_end_ms\": 30, \"reason\": \"timeout\"}}", .{});
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&star_block));
+    try expectRaise(errors.ifh_0009, o.transmit(&.{}, true));
+    try expectRaise(errors.ifh_0009, o.transmit(&.{}, true));
+    try expectRaise(errors.ifh_0009, o.transmit(&.{}, true));
+    try expectRaise(errors.ifh_0009, o.transmit(&star_request, true));
+    try b.expectAllUsed();
+    try testing.expectEqual(Reason.ok, o.lastReason());
+}
+
+test "KWP2000*: a TimeoutStd or TimeoutNr78 of -1 or int.MaxValue reaches libkline as the binding clamps it" {
+    // Task 7's review, Minor 2: the header's timeouts under KWP2000*, through receiveData (+20,
+    // wrapping as C#'s int does, then the binding's Math.Max(0, …), KlineTransport.cs:343).
+    // -1 + 20 is 19; int.MaxValue + 20 wraps negative and is 0.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var minus = star_block;
+    minus[2] = 0xFFFFFFFF;
+    minus[7] = 0xFFFFFFFF;
+    var most = star_block;
+    most[2] = 0x7FFFFFFF;
+    most[7] = 0x7FFFFFFF;
+    var s: Script = .init(a);
+    for ([_][]const u32{ &minus, &most }, [_]i64{ 19, 0 }) |block, t| {
+        try s.setterStar(block);
+        // TimeoutStd for the first header; TimeoutNr78 once 12 is pending.
+        try s.sendEchoedStar(star_request_sent);
+        try s.answer(star_pending12, t);
+        try s.answer(star_answer, t);
+    }
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    for ([_][]const u32{ &minus, &most }) |block| {
+        try testing.expectEqual(SetResult.ok, try o.setCommParameter(block));
+        try expectResponse(star_answer, o.transmit(&star_request, true));
+    }
+    try b.expectAllUsed();
+}
+
 test "KWP2000*: a request shorter than its header, or whose length byte disagrees with it, is handled as upstream handles it; no request reaches .NET's exception" {
     // Ruling P4-F4 for TransKwp2000S: the length is byte 3 of the persistent send buffer plus 4
     // (Obd:4769), so a request shorter than 4 bytes takes byte 3 from an earlier one. The length
@@ -3086,7 +3150,7 @@ test "quirk: after the 7-value KWP2000* block threw, a transmit runs TransKwp200
     try b.init(try s.json(), true);
     defer b.deinit();
     const o = &b.rig.obd;
-    _ = (try o.setCommParameter(&.{ 0x010D, 9600, 1200, 20, 10, 5, 2 })).failed;
+    try testing.expect(try o.setCommParameter(&.{ 0x010D, 9600, 1200, 20, 10, 5, 2 }) == .failed);
     try expectResponse(star_pending12, o.transmit(&star_request, true));
     try b.expectAllUsed();
 }
