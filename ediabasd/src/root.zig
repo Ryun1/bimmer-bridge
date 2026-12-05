@@ -69,6 +69,7 @@ pub const testing = struct {
     pub const link_cases = @import("testing/link_cases.zig");
     pub const replay = @import("testing/replay.zig");
     pub const sgbd_builder = @import("testing/sgbd_builder.zig");
+    pub const symbols = @import("testing/symbols.zig");
     pub const trace_follow = @import("testing/trace_follow.zig");
 };
 
@@ -90,15 +91,28 @@ test {
 // Each walks the real tree (src/ and the package around it), never a list of files, and fails on
 // a file it cannot read, a symbolic link, or anything that is neither a file nor a folder. The
 // words they look for are built from pieces, so that this file does not hold them itself. What a
-// scan of the source cannot see (a name built at compile time, say) is caught for the installed
-// executable by the symbol check in src/main.zig's tests; what neither can see is said in the
-// test's comment.
+// scan of the source cannot see (a name built at compile time, a type taken by reflection) is
+// caught by the symbol check (src/testing/symbols.zig, and src/main.zig's own for the installed
+// executable), which reads every binary the package builds: ediabasd, ediabasd-run and the four
+// test binaries. What none of them can see is said in each test's comment, and here:
+//
+// - A raw open of a device node through the OS (`std.c.open`, `std.Io.Dir.openFile` on a /dev
+//   path) in any file: the anti-goal is about libkline's openers, and an OS open is not one of
+//   them by name or by symbol. No test catches it (review of task 4, Minor 9).
+// - libkline's C names (its `kline_` entry points) are needles of the source scan and of the
+//   symbol check, but a release build (`zig build install -Doptimize=…`) could inline a call so
+//   that no symbol names it. The symbol check runs on the build the tests run on (it gates
+//   install through core-tests), and its canary fails a build with no symbol table; a call
+//   inlined into a function that keeps its own name is not seen (review of task 4, Minor 8).
 
 /// A file under src/ (any kind of file: a scan of text does not care what it is), read whole.
 const Source = struct {
     /// Relative to src/, with '/' between folders.
     path: []const u8,
     text: [:0]const u8,
+    /// For a .zig file, the text with every `@"…"` identifier written as the name it stands for
+    /// (`@"Sess\x69on"` is Session); for any other file, the text.
+    decoded: []const u8,
 
     fn isZig(f: Source) bool {
         return std.mem.endsWith(u8, f.path, ".zig");
@@ -108,8 +122,9 @@ const Source = struct {
         return std.mem.startsWith(u8, f.path, folder) and f.path.len > folder.len and f.path[folder.len] == '/';
     }
 
+    /// In the text as written, or with its escaped identifiers decoded.
     fn holds(f: Source, needle: []const u8) bool {
-        return std.mem.indexOf(u8, f.text, needle) != null;
+        return std.mem.indexOf(u8, f.text, needle) != null or std.mem.indexOf(u8, f.decoded, needle) != null;
     }
 };
 
@@ -148,7 +163,7 @@ fn readSources(a: std.mem.Allocator) ![]const Source {
         const text = try entry.dir.readFileAllocOptions(io, entry.basename, a, .unlimited, .of(u8), 0);
         const path = try a.dupe(u8, entry.path);
         std.mem.replaceScalar(u8, path, std.fs.path.sep, '/');
-        try files.append(a, .{ .path = path, .text = text });
+        try files.append(a, .{ .path = path, .text = text, .decoded = try decodedText(a, path, text) });
     }
     // The scan saw this folder (main.zig, root.zig, health.zig and the rest).
     if (files.items.len < 40) return error.TestUnexpectedResult;
@@ -179,7 +194,7 @@ fn readPackageZig(a: std.mem.Allocator) ![]const Source {
             return error.TestUnexpectedResult;
         }
         const text = try entry.dir.readFileAllocOptions(io, entry.basename, a, .unlimited, .of(u8), 0);
-        try files.append(a, .{ .path = try a.dupe(u8, entry.path), .text = text });
+        try files.append(a, .{ .path = try a.dupe(u8, entry.path), .text = text, .decoded = try decodedText(a, entry.path, text) });
     }
     if (files.items.len != 1) return error.TestUnexpectedResult;
     return files.items;
@@ -200,10 +215,27 @@ fn tokenText(text: []const u8, tok: std.zig.Token) []const u8 {
     return text[tok.loc.start..tok.loc.end];
 }
 
-/// An identifier's name: `@"x"` is `x`.
-fn identName(raw: []const u8) []const u8 {
-    if (raw.len >= 3 and raw[0] == '@' and raw[1] == '"') return raw[2 .. raw.len - 1];
+/// An identifier's name: `@"x"` is `x`, its escapes decoded (`@"Sess\x69on"` is Session). One
+/// that does not decode fails the test.
+fn identName(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    if (raw.len >= 3 and raw[0] == '@' and raw[1] == '"') return literal(a, raw[1..]);
     return raw;
+}
+
+/// A .zig file's text with each `@"…"` identifier replaced by its name (comments and strings
+/// as they are); any other file's text unchanged.
+fn decodedText(a: std.mem.Allocator, path: []const u8, text: [:0]const u8) ![]const u8 {
+    if (!std.mem.endsWith(u8, path, ".zig")) return text;
+    var out: std.ArrayList(u8) = .empty;
+    var at: usize = 0;
+    for (try tokensOf(a, text)) |tok| {
+        if (tok.tag != .identifier or text[tok.loc.start] != '@') continue;
+        try out.appendSlice(a, text[at..tok.loc.start]);
+        try out.appendSlice(a, try identName(a, tokenText(text, tok)));
+        at = tok.loc.end;
+    }
+    try out.appendSlice(a, text[at..]);
+    return out.items;
 }
 
 /// A string literal's contents (the imports and paths these tests read have no escapes; one that
@@ -260,20 +292,20 @@ fn importsOf(a: std.mem.Allocator, f: Source) !Imports {
         var members: std.ArrayList([]const u8) = .empty;
         if (i + 5 < toks.len and toks[i + 4].tag == .period and toks[i + 5].tag == .identifier) {
             // @import("m").member
-            try members.append(a, identName(tokenText(f.text, toks[i + 5])));
+            try members.append(a, try identName(a, tokenText(f.text, toks[i + 5])));
         } else if (i >= 3 and toks[i - 1].tag == .equal and toks[i - 2].tag == .identifier and
             (toks[i - 3].tag == .keyword_const or toks[i - 3].tag == .keyword_var) and
             i + 4 < toks.len and toks[i + 4].tag == .semicolon)
         {
             // const n = @import("m"); then every n is n.member.
-            const binding = identName(tokenText(f.text, toks[i - 2]));
+            const binding = try identName(a, tokenText(f.text, toks[i - 2]));
             for (toks, 0..) |t, j| {
-                if (j == i - 2 or t.tag != .identifier or !std.mem.eql(u8, identName(tokenText(f.text, t)), binding)) continue;
+                if (j == i - 2 or t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(f.text, t)), binding)) continue;
                 if (j + 2 >= toks.len or toks[j + 1].tag != .period or toks[j + 2].tag != .identifier) {
                     std.debug.print("{s}: {s} (the module \"{s}\") is used other than as {s}.member\n", .{ f.path, binding, target, binding });
                     return error.TestUnexpectedResult;
                 }
-                try members.append(a, identName(tokenText(f.text, toks[j + 2])));
+                try members.append(a, try identName(a, tokenText(f.text, toks[j + 2])));
             }
         } else {
             std.debug.print("{s}: the module \"{s}\" is imported in a way this test cannot follow\n", .{ f.path, target });
@@ -304,8 +336,9 @@ test "D1: only src/link/ and src/testing/replay.zig name the parts of libkline t
     // module passed on or aliased (refused: the test could not follow it), a module these tests
     // do not know (refused), and an import through a path that leaves src/. Cannot see: a member
     // named at compile time (`@field(k, "Ses" ++ "sion")`), or libkline's session reached through
-    // a public type of the link (`*Session` in obd.OpenResult): the installed executable is held
-    // to neither by the symbol check in src/main.zig; code in tests and the dev tools is not.
+    // a public type of the link (`*Session` in obd.OpenResult). The symbol check in src/main.zig
+    // keeps both out of the installed executable, and src/testing/symbols.zig keeps a device open
+    // out of every binary. Escaped identifiers are decoded before the scan.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -334,33 +367,249 @@ test "D1: only src/link/ and src/testing/replay.zig name the parts of libkline t
 test "no source file names libkline's device open" {
     // Catches libkline's device open (both of its functions), the port's own open, and every C
     // entry point of libkline that opens anything (the needles below), anywhere under src/ and in
-    // build.zig,
-    // whatever the file. In the files that may name the session (link/, testing/replay.zig) no
-    // name can be built at compile time either: they use no reflection builtin. Cannot see: a
-    // name built at compile time elsewhere and applied to a type reached through the link; the
-    // symbol check in src/main.zig holds the installed executable to it.
+    // build.zig, whatever the file, written out or as an escaped identifier (`@"openDev\x69ce"`
+    // is decoded first). How the files that may name the session are held further is the next
+    // test's. Cannot see: a name built at compile time in a file that may use reflection, applied
+    // to a type reached through the link; the symbol check (src/testing/symbols.zig) holds every
+    // binary the package builds to it.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const needles = [_][]const u8{ "open" ++ "Device", "Port" ++ ".open", "kline" ++ "_open" };
-    const reflection = [_][]const u8{ "@" ++ "field(", "@" ++ "typeInfo(", "@" ++ "hasDecl(", "@" ++ "hasField(", "std" ++ ".meta." };
     var scanned: usize = 0;
     var found: usize = 0;
     for ([_][]const Source{ try readSources(a), try readPackageZig(a) }) |files| {
         for (files) |f| {
             scanned += 1;
-            for (needles) |n| if (f.holds(n)) {
+            for (device_open_needles) |n| if (f.holds(n)) {
                 found += 1;
                 std.debug.print("{s} names {s}\n", .{ f.path, n });
-            };
-            if (f.isZig() and mayNameCable(f)) for (reflection) |n| if (f.holds(n)) {
-                found += 1;
-                std.debug.print("{s} may name libkline's session and uses {s}\n", .{ f.path, n });
             };
         }
     }
     try std.testing.expectEqual(0, found);
     try std.testing.expect(scanned >= 41);
+}
+
+const device_open_needles = [_][]const u8{ "open" ++ "Device", "Port" ++ ".open", "kline" ++ "_open" };
+
+/// What src/link/ and the recording opener under src/testing/ may name of libkline (`k.X` or `k.X.Y`, k being
+/// libkline's module however it is bound): the session type, the reasons and the refusal it
+/// answers with, what a recording is opened with, the line settings, and (in the recording opener
+/// only) the recording's open. Its port type, its port module but the line settings, its system
+/// calls, its pty helpers and its recordings are not named there (ruling P4-R10 a).
+const link_kline_names = [_][]const u8{
+    "Session",          "session.Reason",    "session.RefusalInfo", "session.Re" ++ "playOptions",
+    "session.reasonOf", "port.LineSettings", "port.Parity",
+};
+
+/// The members of libkline's session the same files may use: what the link's brief consumes.
+/// Every other member of the session is refused there, read from kline/src/session.zig, so a
+/// member libkline adds is refused until it is listed here.
+const link_session_members = [_][]const u8{
+    "setConcept",            "setLine", "setDtr",  "setRts",  "setInterByte", "purge",
+    "send",                  "receive", "getDsr",  "cancel",  "lastError",    "re" ++ "playMismatch",
+    "re" ++ "playRemaining", "close",   "latched", "refusal",
+};
+
+/// The builtins that name a declaration or a field by a string, or give the type of a value:
+/// with any of them, a file could reach libkline's port without naming it.
+const reflection_builtins = [_][]const u8{ "@" ++ "field", "@" ++ "typeInfo", "@" ++ "hasDecl", "@" ++ "hasField", "@" ++ "TypeOf", "@" ++ "FieldType", "@" ++ "Type" };
+
+fn readKlineSession(a: std.mem.Allocator) ![:0]const u8 {
+    const path = try std.fs.path.join(a, &.{ try packageDir(), "..", "kline", "src", "session.zig" });
+    return std.Io.Dir.cwd().readFileAllocOptions(std.testing.io, path, a, .unlimited, .of(u8), 0);
+}
+
+/// The members of `pub const Session = struct { … }` in libkline's session.zig, read with the
+/// tokenizer: each function's name, and each field's name with whether its type names libkline's
+/// port or its recordings (`Port`, `recording`).
+const SessionMember = struct { name: []const u8, is_fn: bool, holds_cable: bool };
+
+fn sessionMembers(a: std.mem.Allocator, text: [:0]const u8) ![]const SessionMember {
+    const toks = try tokensOf(a, text);
+    var start: ?usize = null;
+    for (toks, 0..) |t, i| {
+        if (i + 4 < toks.len and t.tag == .keyword_pub and toks[i + 1].tag == .keyword_const and
+            std.mem.eql(u8, tokenText(text, toks[i + 2]), "Session") and toks[i + 3].tag == .equal and
+            toks[i + 4].tag == .keyword_struct)
+        {
+            start = i + 5;
+            break;
+        }
+    }
+    var i = start orelse return error.TestUnexpectedResult;
+    if (toks[i].tag != .l_brace) return error.TestUnexpectedResult;
+    var out: std.ArrayList(SessionMember) = .empty;
+    var depth: usize = 0;
+    while (i < toks.len) : (i += 1) {
+        switch (toks[i].tag) {
+            .l_brace, .l_paren, .l_bracket => depth += 1,
+            .r_brace, .r_paren, .r_bracket => {
+                depth -= 1;
+                if (depth == 0) return out.items;
+            },
+            else => {},
+        }
+        if (depth != 1) continue;
+        if (toks[i].tag == .keyword_fn and toks[i + 1].tag == .identifier) {
+            try out.append(a, .{ .name = try identName(a, tokenText(text, toks[i + 1])), .is_fn = true, .holds_cable = false });
+        } else if (toks[i].tag == .identifier and toks[i + 1].tag == .colon and
+            (toks[i - 1].tag == .l_brace or toks[i - 1].tag == .r_brace or toks[i - 1].tag == .comma or toks[i - 1].tag == .doc_comment))
+        {
+            // The field's type and default, to the comma that ends it.
+            var holds_cable = false;
+            var j = i + 2;
+            var d: usize = 0;
+            while (j < toks.len) : (j += 1) {
+                switch (toks[j].tag) {
+                    .l_brace, .l_paren, .l_bracket => d += 1,
+                    .r_brace, .r_paren, .r_bracket => if (d == 0) break else {
+                        d -= 1;
+                    },
+                    .comma => if (d == 0) break,
+                    .identifier => {
+                        const n = tokenText(text, toks[j]);
+                        if (std.mem.eql(u8, n, "Port") or std.mem.eql(u8, n, "recording")) holds_cable = true;
+                    },
+                    else => {},
+                }
+            }
+            try out.append(a, .{ .name = try identName(a, tokenText(text, toks[i])), .is_fn = false, .holds_cable = holds_cable });
+        }
+    }
+    return error.TestUnexpectedResult;
+}
+
+/// The member names src/link/ and the recording opener may not write after a period (a member
+/// or a decl literal): every function of the session not listed, every field of it that holds
+/// the port or a recording, and `open`, the port's own open (which a decl literal, `.open(…)`,
+/// can reach with no type named). In the recording opener, the recording's open is allowed.
+fn refusedMembers(a: std.mem.Allocator, f: Source, members: []const SessionMember) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(a, "open");
+    for (members) |m| {
+        if (!m.is_fn and !m.holds_cable) continue;
+        if (named(&link_session_members, m.name)) continue;
+        if (std.mem.eql(u8, f.path, "testing/" ++ "re" ++ "play.zig") and std.mem.eql(u8, m.name, "open" ++ "Re" ++ "playOpts")) continue;
+        try out.append(a, m.name);
+    }
+    return out.items;
+}
+
+/// Each `k.X` or `k.X.Y` a file writes, k being libkline's module (bound to a name, or
+/// `@import("kline")` itself).
+fn klineNames(a: std.mem.Allocator, f: Source) ![]const []const u8 {
+    const toks = try tokensOf(a, f.text);
+    var bindings: std.ArrayList([]const u8) = .empty;
+    for (toks, 0..) |t, i| {
+        if (t.tag == .builtin and i + 4 < toks.len and toks[i + 2].tag == .string_literal and
+            std.mem.eql(u8, try literal(a, tokenText(f.text, toks[i + 2])), "kline") and
+            i >= 2 and toks[i - 1].tag == .equal and toks[i - 2].tag == .identifier)
+        {
+            try bindings.append(a, try identName(a, tokenText(f.text, toks[i - 2])));
+        }
+    }
+    var out: std.ArrayList([]const u8) = .empty;
+    for (toks, 0..) |t, i| {
+        var after: usize = undefined;
+        if (t.tag == .identifier and named(bindings.items, try identName(a, tokenText(f.text, t)))) {
+            if (i + 1 < toks.len and toks[i + 1].tag == .equal) continue; // its declaration
+            after = i + 1;
+        } else if (t.tag == .builtin and i > 0 and i + 4 < toks.len and toks[i + 2].tag == .string_literal and
+            std.mem.eql(u8, try literal(a, tokenText(f.text, toks[i + 2])), "kline"))
+        {
+            if (toks[i - 1].tag == .equal and toks[i + 4].tag == .semicolon) continue; // bound to a name
+            after = i + 4;
+        } else continue;
+        if (after + 1 >= toks.len or toks[after].tag != .period or toks[after + 1].tag != .identifier) {
+            // importsOf refuses this too; said here so that this test stands alone.
+            std.debug.print("{s}: libkline's module used other than as k.member\n", .{f.path});
+            return error.TestUnexpectedResult;
+        }
+        var name = try identName(a, tokenText(f.text, toks[after + 1]));
+        if (after + 3 < toks.len and toks[after + 2].tag == .period and toks[after + 3].tag == .identifier) {
+            name = try std.mem.concat(a, u8, &.{ name, ".", try identName(a, tokenText(f.text, toks[after + 3])) });
+        }
+        try out.append(a, name);
+    }
+    return out.items;
+}
+
+test "src/link/ and src/testing/replay.zig name only the stated part of libkline, and no reflection" {
+    // Catches, in the files that may name libkline's session: any libkline name but those of
+    // `link_kline_names` (its `Port`, `port.Port`, `sys`, `testing`, `recording`, a bare
+    // `session` or `port` that an alias could carry further), written out or escaped; any member
+    // of the session but those of `link_session_members` (its device opens, the field that holds
+    // its port), after a period, so through an alias of the session type too; `.open`, the port's
+    // own open as a decl literal; and every reflection builtin, or `meta` (std.meta), with which a
+    // name could be built or a type taken from a value. So nothing these files declare, public or
+    // not, is libkline's port or its opener, and no file that imports the link reaches the port
+    // through a name the link gives it (ruling P4-R10 a, e). Cannot see: a raw open of the device
+    // node through the OS (std.c.open, std.Io.Dir.openFile on /dev/…), which no test here
+    // catches (see the residue below the structure tests' introduction).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const members = try sessionMembers(a, try readKlineSession(a));
+    // The reading of session.zig sees what it must: the device opens and the field holding the port.
+    var seen_device_open: usize = 0;
+    var seen_cable_field: usize = 0;
+    for (members) |m| {
+        if (m.is_fn and std.mem.startsWith(u8, m.name, "open" ++ "Device")) seen_device_open += 1;
+        if (m.holds_cable) seen_cable_field += 1;
+    }
+    try std.testing.expect(seen_device_open >= 2);
+    try std.testing.expect(seen_cable_field >= 1);
+    var checked: usize = 0;
+    var found: usize = 0;
+    for (try readSources(a)) |f| {
+        if (!f.isZig() or !mayNameCable(f)) continue;
+        checked += 1;
+        for (try klineNames(a, f)) |n| {
+            if (named(&link_kline_names, n)) continue;
+            if (std.mem.startsWith(u8, n, "Session.") and !std.mem.startsWith(u8, n, "Session.open")) continue; // a member, held below
+            if (std.mem.eql(u8, f.path, "testing/" ++ "re" ++ "play.zig") and std.mem.eql(u8, n, "Session.open" ++ "Re" ++ "playOpts")) continue;
+            found += 1;
+            std.debug.print("{s} names libkline's {s}\n", .{ f.path, n });
+        }
+        const refused = try refusedMembers(a, f, members);
+        const toks = try tokensOf(a, f.text);
+        for (toks, 0..) |t, i| {
+            if (t.tag == .builtin and named(&reflection_builtins, tokenText(f.text, t))) {
+                found += 1;
+                std.debug.print("{s} may name libkline's session and uses {s}\n", .{ f.path, tokenText(f.text, t) });
+            }
+            if (t.tag != .identifier or i == 0 or toks[i - 1].tag != .period) continue;
+            const name = try identName(a, tokenText(f.text, t));
+            if (named(refused, name) or std.mem.eql(u8, name, "meta")) {
+                found += 1;
+                std.debug.print("{s} uses .{s}, which it may not\n", .{ f.path, name });
+            }
+        }
+    }
+    try std.testing.expectEqual(0, found);
+    try std.testing.expectEqual(3, checked); // link/obd.zig, link/params.zig, testing/replay.zig
+}
+
+test "every open of libkline's session is a device open or the replay open, each a needle" {
+    // Holds the needles above to libkline as it is: a new opener of the session (say a device
+    // open under another name) fails here until a test names it, so that nothing the link
+    // exports (its session type) carries an open these tests do not look for (ruling P4-R10 e).
+    // The port's own open is a needle too (`Port`, a period, `open`), and the refused member
+    // `.open`.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var opens: usize = 0;
+    for (try sessionMembers(a, try readKlineSession(a))) |m| {
+        if (!m.is_fn or !std.mem.startsWith(u8, m.name, "open")) continue;
+        opens += 1;
+        if (!std.mem.startsWith(u8, m.name, "open" ++ "Device") and !std.mem.startsWith(u8, m.name, "open" ++ "Re" ++ "play")) {
+            std.debug.print("libkline's session has an open no test looks for: {s}\n", .{m.name});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try std.testing.expectEqual(4, opens);
 }
 
 test "the replay open is named only in src/testing/replay.zig" {
@@ -416,7 +665,7 @@ fn rootDecls(a: std.mem.Allocator, root: Source) !std.StringHashMapUnmanaged([]c
         }
         if (depth != 0 or tok.tag != .keyword_pub or i + 4 >= toks.len) continue;
         if (toks[i + 1].tag != .keyword_const or toks[i + 2].tag != .identifier or toks[i + 3].tag != .equal) continue;
-        const name = identName(tokenText(root.text, toks[i + 2]));
+        const name = try identName(a, tokenText(root.text, toks[i + 2]));
         if (toks[i + 4].tag == .keyword_struct) {
             try decls.put(a, name, try std.mem.concat(a, u8, &.{ name, "/" }));
         } else if (toks[i + 4].tag == .builtin and i + 6 < toks.len and toks[i + 6].tag == .string_literal) {

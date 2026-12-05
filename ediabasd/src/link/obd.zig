@@ -9,6 +9,8 @@
 //! What KlineTransport keeps for its life is kept here the same way: the first failure, the latch
 //! and the first refusal outlive the session that met them (P4-F3), so a refusal is never
 //! forgotten by closing the session it happened on, and once latched a connect opens nothing.
+//! Because the latch lives here and nowhere else, the live interface (task 8) must keep exactly
+//! one `Obd` for the interface's whole life (ruling P4-R10 c): a new `Obd` starts unlatched.
 //!
 //! The session comes from an `Opener`. The only opener in this engine is testing/replay.zig's,
 //! which opens a recording; nothing here opens a device (the structure tests in src/root.zig).
@@ -51,7 +53,7 @@ pub const Opener = struct {
     openFn: *const fn (ctx: *anyopaque) OpenResult,
     closeFn: *const fn (ctx: *anyopaque, session: *Session) void,
 
-    pub fn open(self: Opener) OpenResult {
+    pub fn openSession(self: Opener) OpenResult {
         return self.openFn(self.ctx);
     }
 
@@ -133,7 +135,7 @@ pub const Obd = struct {
     pub fn connect(self: *Obd) bool {
         if (self.latched) return self.check(.gate_refused) == .ok;
         if (self.session != null) return true;
-        switch (self.opener.open()) {
+        switch (self.opener.openSession()) {
             .failed => |r| {
                 _ = self.check(r);
                 return false;
@@ -187,9 +189,12 @@ pub const Obd = struct {
         // KlineTransport.SetConcept: declared only when a session is open (else at connect);
         // its answer is not the setter's (a refusal shows at the line below).
         if (self.session != null) _ = self.declare();
-        const parsed = params.parse(block);
+        // From here on only the stored copy is read: `block` may have been the stored block (or a
+        // part of it), which the copy above has just moved.
+        const stored = self.comm_parameter_buf.items;
+        const parsed = params.parse(stored);
         // Upstream's Par* fields are set before the line call: they stay whatever the line says.
-        self.par_state = params.parAfter(block, parsed, self.par_state);
+        self.par_state = params.parAfter(stored, parsed, self.par_state);
         return switch (parsed) {
             .raise => |code| .{ .raise = code },
             .failed => |f| .{ .failed = f },
@@ -286,6 +291,12 @@ pub const Obd = struct {
     }
 
     /// The setter's line calls for a block that passed, Obd:869-905.
+    /// None of these calls can answer `canceled` (which would wrongly become IFH-0041): libkline
+    /// returns `cancelled` only from a receive (kline/src/session.zig:570, a replay's recorded
+    /// cancel at :170) and a paced send to a port (:554); its setLine, setDtr, setRts,
+    /// setInterByte and setConcept (:409, :423, :436, :507, :482) map only port.zig's LineError
+    /// and IoError (port.zig:33-34), which hold no Cancelled, and a replay's `call` answers ok or
+    /// a mismatch.
     fn setLine(self: *Obd, p: params.Params) SetResult {
         // InterfaceSetConfigFunc: anything but NoError is IFH-0041 here (Obd:880; the
         // binding never answers DeviceTypeError, so IFH-0063 is not reached).
@@ -430,6 +441,7 @@ const Bench = struct {
         errdefer b.tmp.cleanup();
         const a = b.arena.allocator();
         b.rig = try link_cases.Rig.create(testing.allocator, a, testing.io, b.tmp.dir, "r.jsonl", try link_cases.parseEvents(a, events), strict);
+        errdefer b.rig.deinit();
         try testing.expect(b.rig.obd.connect());
     }
 
@@ -563,19 +575,31 @@ test "setCommParameter keeps its own copy of the block" {
     try testing.expectEqualSlices(u32, &fast_block, b.rig.obd.commParameter().?);
 }
 
-test "setCommParameter given the block it stored, or a part of it" {
-    // A lenient replay: the calls are accepted, the copy is what is tested.
+test "setCommParameter given a tail of the block it stored parses that tail, as it declares it" {
+    // The tail is a BMW-FAST block; what the buffer holds after the copy, read through the
+    // caller's (moved) slice, would be [115200, 1200, …]: concept 115200, IFH-0014.
     var b: Bench = undefined;
-    try b.init("[]", false);
+    try b.init(
+        \\[{"op": "concept", "params": [271, 271, 115200, 1200, 20, 10, 2, 5000]},
+        \\ {"op": "line", "baud": 271, "bits": 8, "parity": "none"},
+        \\ {"op": "dtr", "on": true}, {"op": "rts", "on": false}, {"op": "interbyte", "ms": 0},
+        \\ {"op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000]},
+        \\ {"op": "line", "baud": 115200, "bits": 8, "parity": "none"},
+        \\ {"op": "dtr", "on": true}, {"op": "rts", "on": false}, {"op": "interbyte", "ms": 0},
+        \\ {"op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000]},
+        \\ {"op": "line", "baud": 115200, "bits": 8, "parity": "none"},
+        \\ {"op": "dtr", "on": true}, {"op": "rts", "on": false}, {"op": "interbyte", "ms": 0}]
+    , true);
     defer b.deinit();
     const o = &b.rig.obd;
-    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&(fast_block ++ [_]u32{ 2, 0x010F, 9600 })));
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&([_]u32{0x010F} ++ fast_block)));
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(o.commParameter().?[1..]));
+    try testing.expectEqualSlices(u32, &fast_block, o.commParameter().?);
+    try testing.expectEqual(params.parse(&fast_block).params.par(), o.par());
+    // The whole stored block, given back: the same.
     try testing.expectEqual(SetResult.ok, try o.setCommParameter(o.commParameter().?));
-    try testing.expectEqualSlices(u32, &(fast_block ++ [_]u32{ 2, 0x010F, 9600 }), o.commParameter().?);
-    // Its tail, which overlaps the buffer's start: copied forwards. (Concept 115200 is no
-    // concept: IFH-0014.)
-    try testing.expectEqual(SetResult{ .raise = errors.ifh_0014 }, try o.setCommParameter(o.commParameter().?[1..]));
-    try testing.expectEqualSlices(u32, (fast_block ++ [_]u32{ 2, 0x010F, 9600 })[1..], o.commParameter().?);
+    try testing.expectEqualSlices(u32, &fast_block, o.commParameter().?);
+    try b.expectAllUsed();
 }
 
 test "clearCommParameter declares the empty block and holds the reset; the latch is not cleared" {
@@ -635,9 +659,10 @@ test "connect: a failed open keeps its reason; a refused declaration disconnects
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     // A recording that is not there: NoDevice (libkline's open of a missing file).
-    var missing = replay.Replay.init(testing.allocator, try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(testing.io, ".", a), "none.jsonl" }), .{});
+    var missing = replay.Replay.init(testing.allocator, testing.io, try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(testing.io, ".", a), "none.jsonl" }), .{});
     defer missing.deinit();
-    var o = Obd.init(a, missing.opener(), undefined);
+    var fixed: clock.Fixed = .{ .gpa = a, .local = .{ .year = 2026, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .ticks_ms = 0 } };
+    var o = Obd.init(a, missing.opener(), fixed.clock());
     try testing.expect(!o.connect());
     try testing.expectEqual(Reason.no_device, o.lastReason());
     try testing.expect(!o.isOpen());
@@ -804,4 +829,65 @@ test "a job's std.Io cancel request is seen before a cable call: canceled, nothi
     var one: [1]u8 = undefined;
     try testing.expectEqual(Done.ok, b.rig.obd.receiveData(&one, 0, 0));
     try testing.expectEqual(0x55, one[0]);
+}
+
+test "latched with a session still open, SetConfig, DTR, RTS and send make no libkline call" {
+    // KlineTransport.cs:218, :219, :292, :328: the binding's own latch guards, which hold even
+    // where libkline's session would not refuse (a session that did not see the refusal). The
+    // latch is set by hand on a fresh session, so each call would reach the recording but for
+    // its guard: a call that got through would use an event (or mismatch the next one).
+    {
+        var b: Bench = undefined;
+        try b.init(
+            \\[{"op": "line", "baud": 115200, "bits": 8, "parity": "none"},
+            \\ {"op": "dtr", "on": true}, {"op": "rts", "on": false}]
+        , true);
+        defer b.deinit();
+        const o = &b.rig.obd;
+        o.latched = true;
+        try testing.expect(!o.setConfig(115200, 8, .none));
+        try testing.expectEqual(null, b.rig.replay.mismatch());
+        try testing.expectEqual(3, b.rig.replay.remaining());
+        try testing.expectEqual(Done.failed, o.setDtr(true));
+        try testing.expectEqual(null, b.rig.replay.mismatch());
+        try testing.expectEqual(3, b.rig.replay.remaining());
+        try testing.expectEqual(Done.failed, o.setRts(false));
+        try testing.expectEqual(null, b.rig.replay.mismatch());
+        try testing.expectEqual(3, b.rig.replay.remaining());
+        try testing.expectEqual(Reason.gate_refused, o.lastReason());
+    }
+    // The send: the concept is declared at connect, so libkline's gate would let the frame
+    // through; the inter-byte time and the purge are not guarded (KlineTransport.cs:222-223).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const r = try link_cases.Rig.create(testing.allocator, a, testing.io, tmp.dir, "r.jsonl", try link_cases.parseEvents(a,
+        \\[{"op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000]},
+        \\ {"op": "interbyte", "ms": 0}, {"op": "purge"}, {"op": "send", "hex": "8212F11A801F"}]
+    ), true);
+    defer r.deinit();
+    _ = try r.obd.setCommParameter(&fast_block);
+    try testing.expect(r.obd.connect());
+    r.obd.latched = true;
+    try testing.expectEqual(Done.failed, r.obd.sendData(&ident, 0));
+    try testing.expectEqual(null, r.replay.mismatch());
+    try testing.expectEqual(1, r.replay.remaining());
+}
+
+test "a cancelled send is canceled, as a cancelled receive is" {
+    // libkline answers `cancelled` to a send only when pacing bytes to a port
+    // (kline/src/session.zig:554); a replay's send answers ok or a mismatch, so the mapping is
+    // held at the call every send's answer goes through.
+    var b: Bench = undefined;
+    try b.init("[]", false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(Done.canceled, o.checkOn(o.session.?, .cancelled));
+    try testing.expectEqual(Reason.ok, o.lastReason());
+    try testing.expect(!o.isLatched());
+    try testing.expectEqual(Done.failed, o.checkOn(o.session.?, .io));
+    try testing.expectEqual(Done.canceled, o.checkOn(o.session.?, .cancelled));
+    try testing.expectEqual(Reason.io, o.lastReason());
 }

@@ -477,4 +477,41 @@ test "the installed executable holds nothing of the link, the recording opener, 
         std.debug.print("the executable holds \"{s}\" at {d}\n", .{ n, at });
     };
     try testing.expectEqual(0, found);
+    // And libkline's device opens by their own names (its C entry point among them), the
+    // needles of src/testing/symbols.zig, which this file cannot import (the front reaches
+    // nothing under testing/ but its two builders).
+    for (device_opens) |pieces| {
+        const n = try std.mem.concat(arena.allocator(), u8, pieces);
+        if (std.mem.indexOf(u8, bin, n)) |at| {
+            found += 1;
+            std.debug.print("the executable holds \"{s}\" at {d}\n", .{ n, at });
+        }
+    }
+    try testing.expectEqual(0, found);
+}
+
+/// src/testing/symbols.zig's `device_opens`: in pieces, joined at run time, so that the test
+/// binary reading itself below holds none of them as data.
+const device_opens = [_][]const []const u8{
+    &.{ "session.", "Session.", "open", "Device" },
+    &.{ "port.", "Port", ".open" },
+    &.{ "kline", "_open" },
+};
+
+test "the CLI's test binary holds no device open" {
+    // The symbol check of src/testing/symbols.zig, on the binary running these tests, read whole
+    // (its canary is this test's own name).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const self = try std.process.executablePathAlloc(testing.io, a);
+    const bin = try std.Io.Dir.cwd().readFileAlloc(testing.io, self, a, .unlimited);
+    try testing.expect(std.mem.indexOf(u8, bin, "test binary holds no device open") != null);
+    for (device_opens) |pieces| {
+        const n = try std.mem.concat(a, u8, pieces);
+        if (std.mem.indexOf(u8, bin, n)) |at| {
+            std.debug.print("the CLI's test binary holds \"{s}\" at {d}\n", .{ n, at });
+            return error.TestUnexpectedResult;
+        }
+    }
 }

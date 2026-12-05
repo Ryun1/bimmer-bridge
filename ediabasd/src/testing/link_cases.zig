@@ -246,7 +246,7 @@ pub const Rig = struct {
         const path = try writeRecording(arena, io, dir, name, events);
         const r = try arena.create(Rig);
         r.fixed = .{ .gpa = arena, .local = .{ .year = 2026, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .ticks_ms = 0 } };
-        r.replay = .init(gpa, path, .{ .strict = strict });
+        r.replay = .init(gpa, io, path, .{ .strict = strict });
         r.obd = .init(arena, r.replay.opener(), r.fixed.clock());
         return r;
     }
@@ -616,6 +616,7 @@ test "setCommParameter: every block of concept-cases.json makes the reference's 
     const cases = try readConceptCases(a, @embedFile("concept_cases"));
     try testing.expectEqual(41, cases.len);
     var decision_j: usize = 0;
+    var upstream_only: usize = 0;
     for (cases, 0..) |c, i| {
         errdefer std.debug.print("concept case \"{s}\"\n", .{c.name});
         const name = try std.fmt.allocPrint(a, "case-{d}.jsonl", .{i});
@@ -642,8 +643,19 @@ test "setCommParameter: every block of concept-cases.json makes the reference's 
         try testing.expectEqual(null, r.replay.mismatch());
         try testing.expectEqualStrings(c.last_reason, obd.reasonName(r.obd.lastReason()));
         if (c.refusal) |want| try testing.expectEqualStrings(want, refusal.?) else try testing.expectEqual(null, refusal);
+        if (params.parse(c.params) == .upstream_only) {
+            // The link answers a concept it has no transport for by trusting libkline's gate to
+            // latch on its declaration (obd.zig's lineRefused, which otherwise records Io): every
+            // such concept here is refused at the declaration, so the gate accepting one fails
+            // this test, not the link silently.
+            upstream_only += 1;
+            try testing.expect(r.obd.isLatched());
+            try testing.expectEqual(.concept, r.obd.refusal().?.what);
+            try testing.expectEqual(.gate_refused, r.obd.lastReason());
+        }
     }
     try testing.expectEqual(1, decision_j);
+    try testing.expectEqual(3, upstream_only);
 }
 
 test "link case: refused write" {

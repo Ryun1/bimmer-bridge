@@ -1560,3 +1560,9 @@ test "a file shorter than its header, and one whose job table runs past the end,
     std.mem.writeInt(i32, data[0x88..][0..4], @intCast(data.len), .little);
     try testing.expectEqual(error.NotSgbd, listingError(a, data, &diag).?);
 }
+
+test "the fixtures' test binary holds no device open" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try ediabasd.testing.symbols.expectNoDeviceOpenInSelf(std.testing.io, arena.allocator());
+}

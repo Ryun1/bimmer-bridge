@@ -780,3 +780,14 @@ test "ediabasd-run follow refuses a steps file that expands past its cap, exit 1
     try testing.expectEqualStrings("", out.written());
     try testing.expectEqualStrings(try std.fmt.allocPrint(a, "ediabasd-run: {s}: the steps file expands to more than 599 bytes\n", .{steps_path}), err.written());
 }
+
+test "ediabasd-run, and this test binary, hold no device open" {
+    // The symbol check (src/testing/symbols.zig) on the compiled runner and on the binary running
+    // these tests.
+    const symbols = ediabasd.testing.symbols;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try symbols.expectNoDeviceOpen(testing.io, a, @import("cli_options").exe_path, "run_main.main");
+    try symbols.expectNoDeviceOpenInSelf(testing.io, a);
+}
