@@ -15,6 +15,11 @@ pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");
 
+/// The BEST/2 interpreter: reached only from tests and the dev runner.
+pub const interp = struct {
+    pub const container = @import("interp/container.zig");
+};
+
 /// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the
 /// coverage record model the golden files are read with, and the opener of upstream's test SGBDs.
 pub const testing = struct {
@@ -29,6 +34,7 @@ const std = @import("std");
 test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(testing);
+    std.testing.refAllDecls(interp);
 }
 
 /// The parts of libkline that open the cable or write a session's recording. Built from pieces
