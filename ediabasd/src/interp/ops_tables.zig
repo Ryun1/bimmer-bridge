@@ -641,12 +641,9 @@ test "tabsetex finds a file of the Ecu folder by its name only: a path is SYS-00
     try testing.expectEqual(Selection{ .file = .{ .other = 0 }, .table = 0, .row = 0 }, r.selection);
 }
 
-test "tabsetex: a file found but not readable closes the table file, then SYS-0002" {
+test "tabsetex: a file found but too large to read closes the table file, then SYS-0002" {
     // Ops:2618: an open that fails inside tabsetex's try comes after CloseTableFs. Here that is a
-    // file over the SGBD size cap (sgbd.max_file_bytes) and, on a case-sensitive folder, two
-    // files whose names differ only by letter case (D16). A Mac's default volume and Windows
-    // cannot hold both names (caseSensitive is false there), so that half runs only on Linux,
-    // where dev/linux-suite.sh and CI run it.
+    // file over the SGBD size cap (sgbd.max_file_bytes).
     const io = testing.io;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -654,20 +651,13 @@ test "tabsetex: a file found but not readable closes the table file, then SYS-00
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var b1: SgbdBuilder = .init(a);
-    var b2: SgbdBuilder = .init(a);
     try tmp.dir.writeFile(io, .{ .sub_path = "ok.prg", .data = b1.table("T", &.{ &.{"V"}, &.{"ok"} }).build() });
     var big = try tmp.dir.createFile(io, "BIG.prg", .{});
     defer big.close(io);
     try big.setLength(io, @import("../sgbd.zig").max_file_bytes + 1);
-    const case_sensitive = try @import("../testing/ecu.zig").caseSensitive(io, tmp.dir);
-    if (case_sensitive) {
-        try tmp.dir.writeFile(io, .{ .sub_path = "twin.prg", .data = b2.table("T", &.{ &.{"V"}, &.{"a"} }).build() });
-        try tmp.dir.writeFile(io, .{ .sub_path = "TWIN.PRG", .data = b2.build() });
-    }
     var d: container.DirLoader = .{ .io = io, .dir = tmp.dir };
     var code: best_asm.Asm = .init(a);
-    _ = code.op("tabsetex", str("T"), str("ok")).op("tabsetex", str("T"), str("big"))
-        .op("tabsetex", str("T"), str("ok")).op("tabsetex", str("T"), str("twin"));
+    _ = code.op("tabsetex", str("T"), str("ok")).op("tabsetex", str("T"), str("big"));
     var b3: SgbdBuilder = .init(a);
     const r = try Rig.create(&code, &.{b3.build()}, 0, &.{});
     defer r.destroy();
@@ -678,10 +668,34 @@ test "tabsetex: a file found but not readable closes the table file, then SYS-00
     try testing.expectError(error.Raised, r.step());
     try testing.expectEqual(errors.sys_0002, m.raised);
     try testing.expectEqual(Selection{}, r.selection);
-    if (!case_sensitive) return;
+}
+
+test "tabsetex: two files whose names differ only by letter case close the table file, then SYS-0002" {
+    // Ops:2618, as above, for a file found but ambiguous (D16). A Mac's default volume and
+    // Windows cannot hold both names, so this skips there, as main's case tests do; Linux runs it
+    // (dev/linux-suite.sh fails on a skip).
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    if (!try @import("../testing/ecu.zig").caseSensitive(io, tmp.dir)) return error.SkipZigTest;
+    var b1: SgbdBuilder = .init(a);
+    var b2: SgbdBuilder = .init(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ok.prg", .data = b1.table("T", &.{ &.{"V"}, &.{"ok"} }).build() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "twin.prg", .data = b2.table("T", &.{ &.{"V"}, &.{"a"} }).build() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "TWIN.PRG", .data = b2.build() });
+    var d: container.DirLoader = .{ .io = io, .dir = tmp.dir };
+    var code: best_asm.Asm = .init(a);
+    _ = code.op("tabsetex", str("T"), str("ok")).op("tabsetex", str("T"), str("twin"));
+    var b3: SgbdBuilder = .init(a);
+    const r = try Rig.create(&code, &.{b3.build()}, 0, &.{});
+    defer r.destroy();
+    r.folder = .dir(&d);
+    const m = &r.t.m;
     try r.step();
     try testing.expectEqual(Selection{ .file = .{ .other = 0 }, .table = 0 }, r.selection);
-    m.raised = errors.err_none;
     try testing.expectError(error.Raised, r.step());
     try testing.expectEqual(errors.sys_0002, m.raised);
     try testing.expectEqual(Selection{}, r.selection);
