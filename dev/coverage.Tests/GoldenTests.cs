@@ -164,7 +164,9 @@ public sealed class GoldenTests : IDisposable
     }
 
     /// The mnemonics the trace shows run for one job, in order, without those of the jobs it
-    /// runs inside it (INITIALISIERUNG). Instruction lines are "&gt;XXXXXXXX: mnemonic args".
+    /// runs inside it (INITIALISIERUNG). Instruction lines are "&gt;XXXXXXXX: mnemonic args". A job
+    /// ends with "executeJob successfull", or with "executeJob Exception: …" when it throws
+    /// (EdiabasNet.cs:5713 and :5864).
     static List<string> TracedMnemonics(string trace, string job)
     {
         var stack = new Stack<string>();
@@ -173,7 +175,11 @@ public sealed class GoldenTests : IDisposable
         {
             var start = Regex.Match(line, @"^executeJob\('[^']*'\): '([^']*)'");
             if (start.Success) stack.Push(start.Groups[1].Value);
-            else if (line.StartsWith("executeJob successfull", StringComparison.Ordinal)) stack.Pop();
+            else if (line.StartsWith("executeJob successfull", StringComparison.Ordinal) ||
+                     line.StartsWith("executeJob Exception:", StringComparison.Ordinal))
+            {
+                if (stack.Count > 0) stack.Pop();
+            }
             else if (stack.Count > 0 && stack.Peek() == job)
             {
                 var op = Regex.Match(line, "^>[0-9A-F]{8}: (\\S+)");
@@ -182,6 +188,25 @@ public sealed class GoldenTests : IDisposable
         }
 
         return ran;
+    }
+
+    [Fact]
+    public void TracedMnemonics_ends_a_job_that_threw()
+    {
+        var file = System.IO.Path.Combine(_dir, "threw.trc");
+        File.WriteAllLines(file,
+        [
+            "executeJob('a.prg'): 'FAILS'",
+            ">00000000: nop",
+            "executeJob Exception: boom",
+            "executeJob('a.prg'): 'OTHER'",
+            ">00000000: move S1, #\"A\"",
+            "executeJob successfull",
+            // An instruction after OTHER has ended belongs to no job on the stack, not to FAILS.
+            ">00000000: eoj",
+        ]);
+        Assert.Equal(["nop"], TracedMnemonics(file, "FAILS"));
+        Assert.Equal(["move"], TracedMnemonics(file, "OTHER"));
     }
 
     /// The fixture run's records (text) and the folder of its traces.

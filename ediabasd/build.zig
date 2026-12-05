@@ -105,7 +105,12 @@ pub fn build(b: *std.Build) void {
     const write_fixtures = b.addRunArtifact(fixtures_exe);
     const fixtures_dir = write_fixtures.addOutputDirectoryArg("Ecu");
     const install_fixtures = b.addInstallDirectory(.{ .source_dir = fixtures_dir, .install_dir = .prefix, .install_subdir = "fixtures/Ecu" });
-    install_fixtures.step.dependOn(core_tests);
+    // -Dfixtures_untested=true writes the fixtures without waiting for the tests. It exists for
+    // rewriting the golden files after a fixture changes: the fixtures' own follower test compares
+    // fix_core.prg with the committed trace, so with the gate the new trace could never be written.
+    // The .NET tests pass it only when BIMMER_WRITE_FIXTURES=1, and the next ordinary run gates again.
+    const fixtures_untested = b.option(bool, "fixtures_untested", "Write the fixtures without running the tests first, for rewriting the golden files after a fixture changes") orelse false;
+    if (!fixtures_untested) install_fixtures.step.dependOn(core_tests);
     b.step("fixtures", "Write the test SGBD fixtures to zig-out/fixtures/Ecu").dependOn(&install_fixtures.step);
 
     // The dev runner, ediabasd-run (src/dev/run_main.zig): BESTDIS's listing in Zig, and the

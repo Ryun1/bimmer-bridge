@@ -103,7 +103,7 @@ pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Wr
             } else return usage(err, "follow takes one STEPS.gz", .{});
         }
         if (steps == null or ecu == null) return usage(err, "follow needs STEPS.gz and --ecu DIR", .{});
-        return followCommand(io, gpa, steps.?, ecu.?, trace, out, err);
+        return followCommand(io, gpa, steps.?, ecu.?, trace, trace_follow.max_steps_text, out, err);
     }
     return usage(err, "unknown command {s}", .{command});
 }
@@ -182,9 +182,7 @@ fn listingHashes(io: std.Io, gpa: Allocator, dir_arg: []const u8, out_arg: []con
         return exit_error;
     };
     const out_path = try std.fs.path.join(arena, &.{ out_dir_path, std.fs.path.basename(out_arg) });
-    if (std.mem.eql(u8, out_dir_path, dir_path) or
-        (std.mem.startsWith(u8, out_dir_path, dir_path) and out_dir_path.len > dir_path.len and out_dir_path[dir_path.len] == '/'))
-    {
+    if (isInside(dir_path, out_dir_path)) {
         try err.print("ediabasd-run: --out must not be inside the folder it reads: {s}\n", .{out_path});
         try err.flush();
         return exit_usage;
@@ -231,6 +229,15 @@ fn listingHashes(io: std.Io, gpa: Allocator, dir_arg: []const u8, out_arg: []con
     return exit_ok;
 }
 
+/// Whether the resolved absolute path `path` is the folder `dir` or inside it. `dir` ends in a
+/// separator only when it is the root, which holds every path.
+fn isInside(dir: []const u8, path: []const u8) bool {
+    if (!std.mem.startsWith(u8, path, dir)) return false;
+    if (path.len == dir.len) return true;
+    if (dir.len > 0 and dir[dir.len - 1] == '/') return true;
+    return path[dir.len] == '/';
+}
+
 /// The sha256 of one file's listing, streamed (a listing is never held whole).
 fn hashOne(io: std.Io, arena: Allocator, dir: std.Io.Dir, name: []const u8, diag: *listing.Diagnostic) ![64]u8 {
     const data = dir.readFileAlloc(io, name, arena, .limited(max_file_bytes + 1)) catch |e| switch (e) {
@@ -250,7 +257,9 @@ fn hashOne(io: std.Io, arena: Allocator, dir: std.Io.Dir, name: []const u8, diag
 /// The largest steps file read (gzipped).
 const max_steps_bytes = 256 << 20;
 
-fn followCommand(io: std.Io, gpa: Allocator, steps_path: []const u8, ecu_path: []const u8, trace_path: ?[]const u8, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+/// `max_text`: the most bytes the steps file may gunzip to (trace_follow.max_steps_text; a test
+/// passes a small one).
+fn followCommand(io: std.Io, gpa: Allocator, steps_path: []const u8, ecu_path: []const u8, trace_path: ?[]const u8, max_text: usize, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -258,6 +267,14 @@ fn followCommand(io: std.Io, gpa: Allocator, steps_path: []const u8, ecu_path: [
 
     const gz = cwd.readFileAlloc(io, steps_path, arena, .limited(max_steps_bytes)) catch |e| {
         try err.print("ediabasd-run: cannot read {s}: {s}\n", .{ steps_path, @errorName(e) });
+        try err.flush();
+        return exit_error;
+    };
+    const text = trace_follow.gunzipMax(arena, gz, max_text) catch |e| {
+        if (e == error.StepsTooLarge)
+            try err.print("ediabasd-run: {s}: the steps file expands to more than {d} bytes\n", .{ steps_path, max_text })
+        else
+            try err.print("ediabasd-run: {s}: {s}\n", .{ steps_path, @errorName(e) });
         try err.flush();
         return exit_error;
     };
@@ -276,10 +293,13 @@ fn followCommand(io: std.Io, gpa: Allocator, steps_path: []const u8, ecu_path: [
         } };
     }
     defer if (traces) |*t| t.dir.close(io);
+    // A run still open when following ends in an error keeps the lines written so far. The follower
+    // ends each run itself otherwise, a mismatch included, and a second end does nothing.
+    defer if (traces) |*t| TraceFiles.end(t) catch {};
 
     var loader: container.DirLoader = .{ .io = io, .dir = ecu };
     const sink: ?trace_follow.TraceSink = if (traces) |*t| t.sink() else null;
-    const f = trace_follow.followTo(arena, .dir(&loader), gz, sink) catch |e| {
+    const f = trace_follow.followTextTo(arena, .dir(&loader), text, sink) catch |e| {
         const what = switch (e) {
             error.InvalidSteps => "not a steps file",
             error.BadRunName => "a run name that is not a file name",
@@ -595,4 +615,73 @@ test "ediabasd-run follow without --ecu, or with a missing value, is exit 2 with
         try testing.expectEqualStrings("", r.stdout);
         try testing.expect(std.mem.indexOf(u8, r.stderr, "ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]") != null);
     }
+}
+
+test "isInside: the root holds every path, and a folder whose name only starts the same is outside" {
+    try testing.expect(isInside("/", "/"));
+    try testing.expect(isInside("/", "/tmp"));
+    try testing.expect(isInside("/", "/tmp/a"));
+    try testing.expect(isInside("/a", "/a"));
+    try testing.expect(isInside("/a", "/a/b"));
+    try testing.expect(!isInside("/a", "/ab"));
+    try testing.expect(!isInside("/a", "/"));
+    try testing.expect(!isInside("/a/b", "/a"));
+}
+
+test "ediabasd-run follow --trace keeps a run's lines when the steps file turns invalid inside it" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.copyUpstreamFive("ecu");
+    const gz = try std.Io.Dir.cwd().readFileAlloc(testing.io, offline_gz, a, .unlimited);
+    const text = try ediabasd.testing.trace_follow.gunzip(a, gz);
+    // results12 whole, then a line that is neither a job nor a run: InvalidSteps while the run is
+    // still open.
+    const start = std.mem.indexOf(u8, text, "run results12\n") orelse return error.TestUnexpectedResult;
+    const end = (std.mem.indexOfPos(u8, text, start, "\nrun ") orelse return error.TestUnexpectedResult) + 1;
+    const steps = try std.mem.concat(a, u8, &.{ text[start..end], "not a job\n" });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "invalid.txt.gz", .data = try gzip(a, steps) });
+
+    const r = try c.run(&.{ "follow", "invalid.txt.gz", "--ecu", "ecu", "--trace", "trc" });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    try testing.expectEqualStrings("ediabasd-run: invalid.txt.gz: not a steps file\n", r.stderr);
+
+    var expected: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text[start + "run results12\n".len .. end], '\n');
+    while (lines.next()) |l| {
+        if (l.len == 0 or std.mem.startsWith(u8, l, "job ") or std.mem.startsWith(u8, l, "end ")) continue;
+        try expected.print(a, "{s}\n", .{l});
+    }
+    try testing.expect(expected.items.len > 0);
+    const got = try c.tmp.dir.readFileAlloc(testing.io, "trc/results12.trc", a, .unlimited);
+    try testing.expectEqualStrings(expected.items, got);
+}
+
+test "gunzipMax: a text of exactly the cap is read, one byte more is StepsTooLarge" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const text = "run x\n" ** 100;
+    const gz = try gzip(a, text);
+    const tf = ediabasd.testing.trace_follow;
+    try testing.expectEqualStrings(text, try tf.gunzipMax(a, gz, text.len));
+    try testing.expectError(error.StepsTooLarge, tf.gunzipMax(a, gz, text.len - 1));
+    try testing.expectEqualStrings(text, try tf.gunzip(a, gz));
+}
+
+test "ediabasd-run follow refuses a steps file that expands past its cap, exit 1 with the reason" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.tmp.dir.createDirPath(testing.io, "ecu");
+    // 600 bytes of text in a gzip of a few dozen.
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "big.txt.gz", .data = try gzip(a, "run x\n" ** 100) });
+    const steps_path = try std.fs.path.join(a, &.{ c.root, "big.txt.gz" });
+    const ecu_path = try std.fs.path.join(a, &.{ c.root, "ecu" });
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err: std.Io.Writer.Allocating = .init(a);
+    const code = try followCommand(testing.io, testing.allocator, steps_path, ecu_path, null, 599, &out.writer, &err.writer);
+    try testing.expectEqual(@as(u8, 1), code);
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "ediabasd-run: {s}: the steps file expands to more than 599 bytes\n", .{steps_path}), err.written());
 }

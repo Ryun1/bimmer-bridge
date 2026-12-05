@@ -560,15 +560,23 @@ says otherwise, these hold. Each is recorded as built. The counts and the findin
   up to 2 GiB), the shared memory's size, and a format's width in `formatResult` (plan 5 decides
   that one when the service takes formats). Each is bounded today only by memory or the step
   count.
-- Changing `fix_core.prg` is a loop as the build stands, open for Ryan: the follower's fixture
-  test, which `zig build fixtures` waits for, fails on the old trace, and the .NET test that
-  writes the new trace builds through `zig build fixtures`.
+- Changing `fix_core.prg` was a build loop, found in the final review and fixed with the build
+  option `-Dfixtures_untested=true`, which the .NET tests pass only under `BIMMER_WRITE_FIXTURES=1`.
 - Minor notes the reviews left: `Machine.scratch` is public (passing its bytes back to a setter
   would alias), the flags functions fail without a message, `TestRig` is public in
-  `operand.zig`, some handler and follower error paths have no test, `move`'s two value branches
-  repeat five lines, no test pins the bytes of a successful self-aliasing string operation
-  (task 10's review), and arithmetic has no test of mixed-width or indexed second operands
-  (task 11's review).
+  `operand.zig`, some handler and follower error paths have no test, and `move`'s two value
+  branches repeat five lines. The tests tasks 10 and 11's reviews asked for (a successful
+  self-aliasing string operation, mixed-width and indexed second operands) were added after the
+  final review.
+- A header's string register size makes every job allocate and clear 16 buffers of up to 2 GiB.
+  The cap for it must be decided before the interpreter is reachable from the installed binary
+  (final review, Minor 1).
+- The test helpers `step`, `rigOf`, `flagsOf` and the register readers are copied across the five
+  `ops_*.zig` files and could become methods of `operand.TestRig` (final review, Minor 5).
+- A hostile uses list costs one scan of the Ecu folder for each distinct name. The service can list
+  the folder once per open and match the names against that list (final review, Minor 6).
+- The listing's time grows with the square of a hostile file's job and table counts, though its
+  memory stays bounded. For a dev tool that is stated, not fixed (final review, Minor 7).
 
 ## Left to the builder
 

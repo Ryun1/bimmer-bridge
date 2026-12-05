@@ -246,11 +246,13 @@ ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
   stopped at tabcols after 37776 steps`, then `122 of 125 runs followed to their end, 43040 steps
   compared`. Steps are compared `>` lines. At the first line that differs it prints both lines,
   `expected:` from the file and `got:` from the engine, and exits 1. Exit 0 no mismatch, 1 a
-  mismatch or an error (a steps file or folder it cannot read), 2 usage.
+  mismatch or an error (a steps file or folder it cannot read, or a steps file whose text is
+  larger than 256 MiB once gunzipped), 2 usage.
 - `follow --trace DIR`: also writes each run's lines as the Zig engine wrote them to
   `DIR/<run>.trc`, one file per run (a run with no job gets an empty file), for `trace-diff.ts`
   against the .NET engine's trace of the same run. A run that stopped ends at the `>` line of
-  the opcode it stopped at, a run that mismatched at the line that differed:
+  the opcode it stopped at, a run that mismatched at the line that differed, a run cut short by
+  an error at the last line written:
 
   ```sh
   $D run --project dev/coverage -- run --interface offline --trace /tmp/trc-net --out /tmp/a.jsonl
@@ -284,7 +286,10 @@ git diff dev/golden
 
 `dotnet test dev/coverage.Tests` runs `zig build fixtures` in `ediabasd/` first, to write the
 fixture SGBDs into `ediabasd/zig-out/fixtures/Ecu`. That step runs the ediabasd Zig tests first,
-about 3 s when they are cached. A failing Zig test stops the .NET tests from building.
+about 3 s when they are cached. A failing Zig test stops the .NET tests from building. Under
+`BIMMER_WRITE_FIXTURES=1` the step is `zig build fixtures -Dfixtures_untested=true`, which skips
+the Zig tests, so that a changed fixture can get its new trace. The steps to change a fixture are
+in [dev/golden/README.md](golden/README.md).
 
 ### `trace-diff.ts`
 

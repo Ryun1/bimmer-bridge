@@ -33,12 +33,6 @@ fn workCopy(m: *Machine, bytes: []const u8) OpError![]u8 {
     return m.work.items;
 }
 
-/// A slice's length as upstream's int Length; every slice here is at most a register's buffer
-/// or a string immediate, both below 2^31.
-fn len64(b: []const u8) u64 {
-    return b.len;
-}
-
 /// serase's and spaste's start index (EdOperations.cs:2067 and :2197): OpData2 of IdxImm as an
 /// EdValueType, of IdxReg as a Register's value; any other mode is upstream's "Invalid mode".
 fn startIndex(m: *Machine, a0: *const Operand, comptime message: []const u8) OpError!u32 {
@@ -75,7 +69,7 @@ pub fn scat(m: *Machine, ins: *const Instruction) OpError!void {
     _ = try workCopy(m, try ins.a0.array(m));
     const data2 = try ins.a1.array(m);
     try m.work.appendSlice(m.arena, data2);
-    if (len64(m.work.items) > m.arrayMaxSize()) return m.setError(errors.bip_0001);
+    if (m.work.items.len > m.arrayMaxSize()) return m.setError(errors.bip_0001);
     return ins.a0.setRaw(m, .{ .bytes = m.work.items }, 1);
 }
 
@@ -88,7 +82,7 @@ pub fn scut(m: *Machine, ins: *const Instruction) OpError!void {
     const data = try workCopy(m, try ins.a0.array(m));
     const len = try ins.a1.value(m);
     // `len > dataArray.Length`: a uint against an int, compared as long.
-    const keep: usize = if (len > len64(data)) 0 else data.len - len;
+    const keep: usize = if (len > data.len) 0 else data.len - len;
     return ins.a0.setArray(m, data[0..keep]);
 }
 
@@ -119,7 +113,7 @@ pub fn spaste(m: *Machine, ins: *const Instruction) OpError!void {
     if (start >= m.arrayMaxSize()) return m.setError(errors.bip_0001);
     if (start < dest.len) {
         try m.work.insertSlice(m.arena, start, source);
-        if (len64(m.work.items) > m.arrayMaxSize()) return m.setError(errors.bip_0001);
+        if (m.work.items.len > m.arrayMaxSize()) return m.setError(errors.bip_0001);
         try r.setArray(m, m.work.items, false);
     }
 }
@@ -237,7 +231,7 @@ pub fn strcmp(m: *Machine, ins: *const Instruction) OpError!void {
 pub fn strlen(m: *Machine, ins: *const Instruction) OpError!void {
     _ = try register(m, &ins.a0, "OpStrlen:Invalid type");
     const s = try ins.a1.string(m);
-    const result: u32 = @intCast(@min(s.len, std.math.maxInt(u32))); // below 2^31: see len64
+    const result: u32 = @intCast(@min(s.len, std.math.maxInt(u32))); // a register's buffer or an immediate: below 2^31
     try ins.a0.setValue(m, result);
     m.flags.overflow = false;
     return updateFlags(m, result, try ins.a0.dataLen(m, false));
@@ -915,4 +909,48 @@ test "stoken and strcat on bytes above 0x7F: each byte is one Windows-1252 chara
     try testing.expectEqualSlices(u8, "\xE4\x81\x9D\xFF\x00", t.content(reg.S0));
     try step(t, strcmp);
     try testing.expect(!t.m.flags.zero); // equal
+}
+
+test "a register as both operands: scat, strcat and spaste build from copies" {
+    // Upstream reads both operands into new arrays before it builds the result: OpScat
+    // (EdOperations.cs:2037-2041), OpStrcat (:2298-2305), OpSpaste (:2220-2236). So the second
+    // operand is the register as it was before the write. A 1024-byte string size: no result
+    // here comes near ArrayMaxSize (1023).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("scat", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S1 })
+        .op("strcat", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S1 })
+        .op("spaste", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .reg_s = reg.S1 })
+        .op("spaste", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .reg_s = reg.S1 })
+        .op("scat", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .reg_s = reg.S1 });
+    const t = try rigOf(&a);
+    defer t.destroy();
+    const m = &t.m;
+    m.trap_mask = 0xFFFFFFFF;
+    // data1 "AB\0", data2 "AB\0": both terminators kept.
+    try t.s(reg.S1, "AB\x00");
+    try step(t, scat);
+    try testing.expectEqualSlices(u8, "AB\x00AB\x00", t.content(reg.S1));
+    // string1 "AB" + string2 "AB", SetStringData's one terminator.
+    try t.s(reg.S1, "AB\x00");
+    try step(t, strcat);
+    try testing.expectEqualSlices(u8, "ABAB\x00", t.content(reg.S1));
+    // dest "AB", source "AB": dest[0..1], the source, dest[1..].
+    try t.s(reg.S1, "AB");
+    try step(t, spaste);
+    try testing.expectEqualSlices(u8, "AABB", t.content(reg.S1));
+    // With a terminator: "A", "AB\0", "B\0".
+    try t.s(reg.S1, "AB\x00");
+    try step(t, spaste);
+    try testing.expectEqualSlices(u8, "AAB\x00B\x00", t.content(reg.S1));
+    try testing.expectEqual(-1, m.trap_bit);
+    // An indexed target inside its own source: S1[#1] reads the whole buffer from index 1
+    // (GetArrayData(true), EdiabasNet.cs:1754 and :292), 1023 bytes, so with "AB\0" after it the
+    // result is 1026 bytes, past ArrayMaxSize at any string size: BIP_0001 and S1 unchanged
+    // (EdOperations.cs:2042).
+    try t.s(reg.S1, "AB\x00");
+    try step(t, scat);
+    try testing.expectEqual(0, m.trap_bit);
+    try testing.expectEqualSlices(u8, "AB\x00", t.content(reg.S1));
 }

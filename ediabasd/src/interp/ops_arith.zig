@@ -847,3 +847,102 @@ test "a string first operand's length is the width: other lengths fail as upstre
     try testing.expectError(error.Failed, step(t, not));
     try testing.expectEqualStrings("Operand.GetValueData: Invalid data length", t.m.failure);
 }
+
+test "a second operand wider than the first keeps its own width; C is the bit just past the first's" {
+    // GetArgsValueLength is the first operand's length (EdiabasNet.cs:7612), but GetValueData
+    // masks a register by its own length (:376-384), so an L register's high bits reach the u64
+    // sum and SetCarry (EdOperations.cs:160-176) and the logic opcodes. The result is written at
+    // the first operand's width.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const Mixed = struct { mnemonic: []const u8, h: run.Handler, v0: u32, v1: u32, r: u32, f: u32 };
+    const cases = [_]Mixed{
+        // 0 + $180 = $180: B0 $80, S; the signs differ so no V; bit 8 of the sum sets C.
+        .{ .mnemonic = "adds", .h = adds, .v0 = 0x00, .v1 = 0x180, .r = 0x80, .f = C | S },
+        // $80 + $180 = $200: B0 $00, Z; both signs set and the result's clear: V; bit 8 clear, so
+        // no C although the byte sum overflowed.
+        .{ .mnemonic = "adds", .h = adds, .v0 = 0x80, .v1 = 0x180, .r = 0x00, .f = Z | V },
+        // 0 - $101 wraps to $FFFF...FEFF: B0 $FF, S; bit 8 of the difference is clear, so no C
+        // although the byte subtraction borrowed. V: 0 and -$101's low byte $FF differ in sign.
+        .{ .mnemonic = "subb", .h = subb, .v0 = 0x00, .v1 = 0x101, .r = 0xFF, .f = S },
+        // $FF and $180 = $80: S.
+        .{ .mnemonic = "and", .h = @"and", .v0 = 0xFF, .v1 = 0x180, .r = 0x80, .f = S },
+        // 0 or $100 = $100: B0 $00 and Z at the byte's width.
+        .{ .mnemonic = "or", .h = @"or", .v0 = 0x00, .v1 = 0x100, .r = 0x00, .f = Z },
+    };
+    for (cases, 0..) |c, i| {
+        var a: best_asm.Asm = .init(arena.allocator());
+        const t = try rigOf(a.op(c.mnemonic, .{ .reg_ab = reg.B0 }, .{ .reg_l = reg.L1 }));
+        defer t.destroy();
+        try t.setReg(reg.B0, c.v0);
+        try t.setReg(reg.L1, c.v1);
+        t.m.flags = .{};
+        errdefer std.debug.print("mixed case {d}\n", .{i});
+        try step(t, c.h);
+        try testing.expectEqual(c.r, try regValue(t, reg.B0));
+        try testing.expectEqual(c.v1, try regValue(t, reg.L1));
+        try testing.expectEqual(c.f, t.m.flags.toValue());
+    }
+}
+
+test "mult with a wider register second operand: the high part is the whole shifted product, written at the register's width" {
+    // OpMult (EdOperations.cs:1701-1745): len is B0's 1, value2 is L1 at its own width and then
+    // cast to SByte, and the high part `(UInt64)result >> 8` goes through Register.SetRawData,
+    // which sets the whole L register (EdiabasNet.cs:441-447 and :1783-1787).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const Mul = struct { v0: u32, v1: u32, lo: u32, hi: u32, f: u32 };
+    const cases = [_]Mul{
+        // -2 * 3 = -6: B0 $FA, S; $FFFFFFFA >> 8 = $00FFFFFF in L1.
+        .{ .v0 = 0xFE, .v1 = 0x00000003, .lo = 0xFA, .hi = 0x00FFFFFF, .f = S },
+        // (SByte)$183 is -125: -2 * -125 = 250, B0 $FA, S at the byte's width; 250 >> 8 = 0.
+        .{ .v0 = 0xFE, .v1 = 0x00000183, .lo = 0xFA, .hi = 0, .f = S },
+    };
+    for (cases, 0..) |c, i| {
+        var a: best_asm.Asm = .init(arena.allocator());
+        const t = try rigOf(a.op("mult", .{ .reg_ab = reg.B0 }, .{ .reg_l = reg.L1 }));
+        defer t.destroy();
+        try t.setReg(reg.B0, c.v0);
+        try t.setReg(reg.L1, c.v1);
+        t.m.flags = .{ .carry = true, .overflow = true };
+        errdefer std.debug.print("mult mixed case {d}\n", .{i});
+        try step(t, mult);
+        try testing.expectEqual(c.lo, try regValue(t, reg.B0));
+        try testing.expectEqual(c.hi, try regValue(t, reg.L1));
+        try testing.expectEqual(c.f | C, t.m.flags.toValue());
+    }
+}
+
+test "an indexed second operand: divs and mult write the remainder and the high part through the index" {
+    // An indexed operand's OpData1 is a Register, so divs writes its remainder (EdOperations.cs:518)
+    // and mult its high part (:1740-1745) with SetRawData(value, len): len bytes at the index,
+    // the string's other bytes kept (EdiabasNet.cs:460-528). Read at len from the index (:243-292).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    const t = try rigOf(a.op("divs", .{ .reg_ab = reg.B0 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 0 } })
+        .op("mult", .{ .reg_ab = reg.B0 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } })
+        .op("mult", .{ .reg_l = reg.L0 }, .{ .idx_imm = .{ .r = reg.S2, .idx = 0 } }));
+    defer t.destroy();
+    const m = &t.m;
+    // 7 / 3 = 2 remainder 1: B0 2, S1[0] 1; V cleared, Z and S of 2, C left alone.
+    try t.setReg(reg.B0, 7);
+    try t.s(reg.S1, "\x03\xFDZ");
+    m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
+    try step(t, divs);
+    try testing.expectEqual(2, try regValue(t, reg.B0));
+    try testing.expectEqualSlices(u8, "\x01\xFDZ", t.content(reg.S1));
+    try testing.expectEqual(@as(u32, C), m.flags.toValue());
+    // 2 * (SByte)$FD = -6: B0 $FA, S; the high part $00FFFFFF at len 1 is the byte $FF at index 1.
+    try step(t, mult);
+    try testing.expectEqual(0xFA, try regValue(t, reg.B0));
+    try testing.expectEqualSlices(u8, "\x01\xFFZ", t.content(reg.S1));
+    try testing.expectEqual(@as(u32, C | S), m.flags.toValue());
+    // L0 at len 4 reads S2[0..4] little-endian: -2 * 3 = -6; the high part of an L product is
+    // always 0, written as four zero bytes at index 0.
+    try t.setReg(reg.L0, 0xFFFFFFFE);
+    try t.s(reg.S2, "\x03\x00\x00\x00Z");
+    try step(t, mult);
+    try testing.expectEqual(0xFFFFFFFA, try regValue(t, reg.L0));
+    try testing.expectEqualSlices(u8, "\x00\x00\x00\x00Z", t.content(reg.S2));
+}

@@ -50,6 +50,8 @@ python3 -m unittest dev/test_serve.py
 it, the one test that reads upstream's test SGBDs is skipped, which suits a build made only to
 install. `$D test dev/coverage.Tests` and `$D test dev/census.Tests` run `zig build fixtures` in
 `ediabasd/` first, which runs the ediabasd Zig tests (all but the dev runner's CLI tests).
+Under `BIMMER_WRITE_FIXTURES=1` they pass `-Dfixtures_untested=true`, which skips those tests, so
+that a changed fixture can get its new golden trace ([dev/golden/README.md](../dev/golden/README.md)).
 
 `zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
 building `engine/` runs it, so a failing kline test fails the engine build too. `zig build` in

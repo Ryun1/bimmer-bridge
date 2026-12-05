@@ -919,9 +919,15 @@ test "y42flt and y82flt of fewer bytes than a float are BitConverter's failure" 
         .op("y82flt", .{ .reg_s = reg.F0 }, .{ .imm8 = 1 }));
     defer t.destroy();
     t.m.floats[0] = 7;
+    // BitConverter.ToSingle and ToDouble at 0 (EdOperations.cs:2725 and :2742), measured on
+    // dotnet 10: too few bytes is ArgumentException, no bytes at all ArgumentOutOfRangeException
+    // (their "(Parameter …)" suffixes left out, as for every .NET message here).
     try testing.expectError(error.Failed, step(t, y42flt));
+    try testing.expectEqualStrings("The array starting from the specified index is not long enough to read a value of the specified type.", t.m.failure);
     try testing.expectError(error.Failed, step(t, y82flt));
+    try testing.expectEqualStrings("The array starting from the specified index is not long enough to read a value of the specified type.", t.m.failure);
     try testing.expectError(error.Failed, step(t, y42flt));
+    try testing.expectEqualStrings("Index was out of range. Must be non-negative and less than the size of the collection.", t.m.failure);
     try testing.expectError(error.Failed, step(t, y82flt));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", t.m.failure);
     try testing.expectEqual(7, t.m.floats[0]);
@@ -1051,4 +1057,71 @@ test "every handler's first operand must be a register, as upstream checks; fcom
     defer t.destroy();
     try testing.expectError(error.Failed, step(t, fcomp));
     try testing.expectEqualStrings("Operand.GetFloatData: Invalid data type", t.m.failure);
+}
+
+test "a2flt, setflt, y2bcd, y2hex, flt2y4, flt2y8, y42flt and y82flt leave every flag as it was" {
+    // None of OpA2Flt (EdOperations.cs:45), OpSetflt (:2106), OpY2Bcd (:2749), OpY2Hex (:2766),
+    // OpFlt2Y4 (:827), OpFlt2Y8 (:870), OpY42Flt (:2715) or OpY82Flt (:2732) touches _flags.
+    // Two flag sets, so that neither setting nor clearing a flag would pass.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_]machine.Flags{ .{ .carry = true, .sign = true }, .{ .zero = true, .overflow = true } }) |flags| {
+        var a: best_asm.Asm = .init(arena.allocator());
+        const t = try rigOf(a.op("a2flt", .{ .reg_s = reg.F0 }, .{ .imm_str = "0\x00" })
+            .op("setflt", .{ .imm8 = 4 }, .none)
+            .op("y2bcd", .{ .reg_s = reg.S1 }, .{ .imm_str = "\x00\x80" })
+            .op("y2hex", .{ .reg_s = reg.S1 }, .{ .imm_str = "\x00\x80" })
+            .op("flt2y4", .{ .idx_imm = .{ .r = reg.S2, .idx = 0 } }, .{ .reg_s = reg.F0 })
+            .op("flt2y8", .{ .idx_imm = .{ .r = reg.S3, .idx = 0 } }, .{ .reg_s = reg.F0 })
+            .op("y42flt", .{ .reg_s = reg.F1 }, .{ .imm_str = "\x00\x00\x80\xBF" })
+            .op("y82flt", .{ .reg_s = reg.F2 }, .{ .imm_str = "\x00\x00\x00\x00\x00\x00\x00\x00" }));
+        defer t.destroy();
+        t.m.flags = flags;
+        inline for (.{ a2flt, setflt, y2bcd, y2hex, flt2y4, flt2y8, y42flt, y82flt }, 0..) |h, i| {
+            errdefer std.debug.print("handler {d}\n", .{i});
+            try step(t, h);
+            try testing.expectEqual(flags, t.m.flags);
+        }
+        // Each did its work: -1 from y42flt, 0 from y82flt.
+        try testing.expectEqual(-1, t.m.floats[1]);
+        try testing.expectEqual(0, t.m.floats[2]);
+    }
+}
+
+test "a2fix and flt2fix through an index write one byte there, the others kept; past ArrayMaxSize is BIP_0001" {
+    // SetRawData(uint) with dataLen 1 (EdiabasNet.cs:441): an indexed target takes the value's
+    // low byte at the index (:500-528), the string grown to it when shorter; index + 1 past
+    // ArrayMaxSize is SetError(BIP_0001) and nothing is written. The flags come after the write:
+    // a2fix clears Z, S and V (EdOperations.cs:38-41); flt2fix clears V and sets Z and S from the
+    // 32-bit result, not the byte (:817-819).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    const t = try rigOf(a.op("a2fix", .{ .idx_imm = .{ .r = reg.S1, .idx = 2 } }, .{ .imm_str = "0x1234\x00" })
+        .op("flt2fix", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .reg_s = reg.F0 })
+        .op("a2fix", .{ .idx_imm = .{ .r = reg.S1, .idx = 5 } }, .{ .imm_str = "-1\x00" })
+        .op("a2fix", .{ .idx_imm = .{ .r = reg.S1, .idx = 1023 } }, .{ .imm_str = "7\x00" }));
+    defer t.destroy();
+    const m = &t.m;
+    try t.s(reg.S1, "ABCD");
+    m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
+    try step(t, a2fix);
+    try testing.expectEqualSlices(u8, "AB\x34D", t.content(reg.S1));
+    try testing.expectEqual(@as(u32, C), m.flags.toValue());
+    // 256: the byte $00 at index 1, but Z is clear: the flags are the 32-bit result's.
+    m.floats[0] = 256;
+    m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
+    try step(t, flt2fix);
+    try testing.expectEqualSlices(u8, "A\x00\x34D", t.content(reg.S1));
+    try testing.expectEqual(@as(u32, C), m.flags.toValue());
+    // Index 5 of a 4-byte string: grown with a zero at 4, $FF at 5.
+    try step(t, a2fix);
+    try testing.expectEqualSlices(u8, "A\x00\x34D\x00\xFF", t.content(reg.S1));
+    // 1023 + 1 is past ArrayMaxSize: masked, nothing written; a2fix's flags are still cleared.
+    m.trap_mask = 1;
+    m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
+    try step(t, a2fix);
+    try testing.expectEqual(0, m.trap_bit);
+    try testing.expectEqualSlices(u8, "A\x00\x34D\x00\xFF", t.content(reg.S1));
+    try testing.expectEqual(@as(u32, C), m.flags.toValue());
 }

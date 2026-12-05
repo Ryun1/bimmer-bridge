@@ -105,10 +105,25 @@ files. Never edit them by hand.
 The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a, `fixtures.zig` for
 the fixtures: runs followed to their end, steps compared, the opcodes by name) change in the same
 order as the record count above: a new job list or a new trace first, then the pins, with the
-reason. A change to `fix_core.prg`'s code is a loop, open for Ryan: the fixtures' follower test
-holds the fixture to the old `trace-fixtures.txt.gz`, `zig build fixtures` waits for that test,
-and the .NET test that writes the new trace builds through `zig build fixtures`
-([m3-results.md, section 19](../../docs/native/m3-results.md#19-what-this-does-not-cover)).
+reason.
+
+Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this order:
+
+1. Edit the fixture. The fixtures' follower test now fails: it holds `fix_core.prg` to the old
+   `trace-fixtures.txt.gz`. So `zig build fixtures` writes nothing, and an ordinary
+   `dotnet test dev/coverage.Tests` or `dev/census.Tests` fails at its build.
+2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command below). Under that
+   variable both .NET test projects build the fixtures with
+   `zig build fixtures -Dfixtures_untested=true`, which writes them without running the Zig tests
+   first. The run writes the new `trace-fixtures.txt.gz` and `fixtures-offline.jsonl`.
+3. Read `git diff dev/golden` and check that only the jobs the edit meant to change moved.
+4. Run the Zig suite (`zig build test -Drequire_test_ecu=true` in `ediabasd/`). A pin or an
+   expected value that depends on the changed code fails now. Update it with the reason. Then run
+   the .NET suites, which build through the gated `zig build fixtures` again.
+
+The option only skips the gate on the write path, where nothing is compared. The next ordinary
+`zig build fixtures`, `zig build test` or `dotnet test` runs every test again. The loop it breaks
+was found in the branch's final review.
 
 They hold no path, clock value or process id: the Ecu folder is written `<ECU>`, and a result that
 depends on where the checkout is (`results10`'s `CFGSG_ECUPATH_Y`) `<volatile>`. The test proves it by

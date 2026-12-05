@@ -109,13 +109,24 @@ pub fn followTo(arena: Allocator, loader: container.Loader, steps_gz: []const u8
     return followTextTo(arena, loader, try gunzip(arena, steps_gz), sink);
 }
 
-/// The steps file's text, gunzipped.
+/// The most text a steps file may gunzip to. The committed corpus a file is 16 MiB of text.
+pub const max_steps_text = 256 << 20;
+
+/// The steps file's text, gunzipped. StepsTooLarge past max_steps_text bytes.
 pub fn gunzip(arena: Allocator, gz: []const u8) ![]const u8 {
+    return gunzipMax(arena, gz, max_steps_text);
+}
+
+/// gunzip with its own cap: StepsTooLarge when the text is longer than `max` bytes. A small gzip
+/// can expand to far more, so the text is never grown past the cap.
+pub fn gunzipMax(arena: Allocator, gz: []const u8, max: usize) ![]const u8 {
     var in: std.Io.Reader = .fixed(gz);
-    var out: std.Io.Writer.Allocating = .init(arena);
     var decompress: std.compress.flate.Decompress = .init(&in, .gzip, &.{});
-    _ = try decompress.reader.streamRemaining(&out.writer);
-    return out.written();
+    // appendRemaining fails when the limit is reached, so a text of exactly `max` bytes needs one more.
+    return decompress.reader.allocRemaining(arena, .limited(max +| 1)) catch |e| switch (e) {
+        error.StreamTooLong => error.StepsTooLarge,
+        else => |other| other,
+    };
 }
 
 /// follow, over the steps text itself.

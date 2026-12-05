@@ -27,7 +27,13 @@
     <ZigExe Condition="'$(ZigExe)' == ''">zig</ZigExe>
   </PropertyGroup>
   <Target Name="BuildFixtures" BeforeTargets="BeforeBuild">
-    <Exec Command="&quot;$(ZigExe)&quot; build fixtures" WorkingDirectory="$(EdiabasdDir)" IgnoreExitCode="true">
+    <!-- Under BIMMER_WRITE_FIXTURES=1 the fixtures are written without the Zig tests first: the
+         fixtures' follower test compares them with the committed trace, which this run rewrites. -->
+    <PropertyGroup>
+      <FixturesBuildArgs>build fixtures</FixturesBuildArgs>
+      <FixturesBuildArgs Condition="'$(BIMMER_WRITE_FIXTURES)' == '1'">build fixtures -Dfixtures_untested=true</FixturesBuildArgs>
+    </PropertyGroup>
+    <Exec Command="&quot;$(ZigExe)&quot; $(FixturesBuildArgs)" WorkingDirectory="$(EdiabasdDir)" IgnoreExitCode="true">
       <Output TaskParameter="ExitCode" PropertyName="FixturesExitCode" />
     </Exec>
     <Error Condition="'$(FixturesExitCode)' != '0'"

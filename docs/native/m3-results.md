@@ -497,20 +497,22 @@ tools at the desk, with their outputs written outside the repo.
 Status: built (2026-12-05), on branch `native/zig-4-interp-core`. Corpus a: 122 of 125 runs
 followed to their end, 43,040 of 58,920 instructions compared, no mismatch. Fixtures: `fix_core`
 followed to its end. All 97 ported opcodes ran under comparison. Corpus b: 1,604 files, the two
-listings' hash files byte-identical. Reviews: tasks 6, 8, 10 and 11 each passed an independent
-review with 0 Critical and 0 Important findings.
+listings' hash files byte-identical. Reviews: tasks 6, 8, 10, 11 and 12 each passed an
+independent review with 0 Critical and 0 Important findings. A whole-branch review on 2026-12-05
+found 0 Critical, 1 Important (the fixture build loop, fixed) and 9 Minor findings. The minor ones
+were fixed or recorded in the roadmap's follow-ups for plan 3.
 
 ## 11. Commands, versions and the suites
 
 | | |
 |---|---|
-| Repo | branch `native/zig-4-interp-core`, cut from `main` at `5b0abab`. The counts below were taken on the working tree of the commit that adds this part (task 13), on top of `d99b913` (task 12) |
+| Repo | branch `native/zig-4-interp-core`, cut from `main` at `5b0abab`. The counts below were taken on the working tree of the final review's fix commit, on top of `49b9b70` (task 13, which added this part) |
 | Zig | 0.16.0 |
 | .NET | SDK 10.0.404, EdiabasLib at `third_party/ediabaslib` `5e9efc532` |
 | Node | v24.16.0, vitest 5.1.0 |
 
-The suite commands, run once from the repo root on 2026-12-05 after the last code change of
-task 13:
+The suite commands, run from the repo root on 2026-12-05 after the last code change of task 13,
+and again after the fixes of the final review (the counts below are from that second run):
 
 ```sh
 (cd kline && zig build test --summary all)
@@ -526,20 +528,22 @@ dev/check-no-bmw-files.sh
 |---|---|---|
 | `kline` (Zig) | 122 of 125 | 3: platform skips (tests for Linux, and for what a macOS pty cannot do) |
 | `gate` (Zig) | 47 of 47 | 0 |
-| `ediabasd` (Zig, `-Drequire_test_ecu=true`) | 366 of 366 | 0 |
+| `ediabasd` (Zig, `-Drequire_test_ecu=true`) | 376 of 376 | 0 |
 | `engine/EdiabasLib.Native.Tests` | 43 of 43 | 0 |
 | `engine/ediabasd-net.Tests` | 191 of 191 | 0 |
 | `vm-agent/EdiabasAgent.Tests` | 2,045 of 2,045 | 0 |
-| `dev/coverage.Tests` | 68 of 68 | 0 |
+| `dev/coverage.Tests` | 69 of 69 | 0 |
 | `dev/census.Tests` | 29 of 29 | 0 |
 | `mac-mcp`: `npx vitest run` | 1,924 in 45 files | 0 |
-| `mac-mcp`: `npm run test:dev` | 244 in 13 files (load average 4.6 when it ran) | 0 |
+| `mac-mcp`: `npm run test:dev` | 244 in 13 files (load average 4.7 when it ran) | 0 |
 | `dev/check-no-bmw-files.sh` | exit 0 | |
 
-`ediabasd` had 172 tests at the end of part 2 and has 366 now: the interpreter, its follower,
+`ediabasd` had 172 tests at the end of part 2 and has 376 now: the interpreter, its follower,
 the fixtures, the listing and the runner's CLI tests. Task 13 added 5 of them (four CLI tests of
-`follow` and one follower test). `vm-agent/EdiabasAgent.Tests` gained one test in this plan
-(`JsonRealTests`), `dev/coverage.Tests` 19 and `dev/census.Tests` 15.
+`follow` and one follower test), and the fixes after the final review 10 more (four of the dev
+runner, six of the string, arithmetic and conversion handlers). `vm-agent/EdiabasAgent.Tests`
+gained one test in this plan (`JsonRealTests`), `dev/coverage.Tests` 20 and `dev/census.Tests`
+15.
 
 ## 12. The golden files
 
@@ -955,9 +959,6 @@ bounded only by the run's step count), and a format's width in `formatResult` (u
 Open, for Ryan:
 
 - The bounds above that upstream lacks (string register size, shared memory, a format's width).
-- Changing `fix_core.prg` cannot be done in one pass as the golden files are built today. The
-  Zig follower test of the fixtures holds the fixture's code to `trace-fixtures.txt.gz`, `zig
-  build fixtures` waits for that test, and the .NET test that writes a new trace builds through
-  `zig build fixtures`. An edited fixture therefore fails the Zig test until the trace is
-  rewritten, and the trace cannot be rewritten while the Zig test fails. A build option that lets
-  `zig build fixtures` install without the follower's test would break the loop.
+- Changing `fix_core.prg` was a build loop, found in the final review and fixed with the build
+  option `-Dfixtures_untested=true`, which the .NET tests pass only under
+  `BIMMER_WRITE_FIXTURES=1` (steps in `dev/golden/README.md`).
