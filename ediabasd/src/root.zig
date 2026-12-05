@@ -29,8 +29,10 @@ pub const interp = struct {
     pub const ops_env = @import("interp/ops_env.zig");
     pub const ops_results = @import("interp/ops_results.zig");
     pub const ops_string = @import("interp/ops_string.zig");
+    pub const ops_tables = @import("interp/ops_tables.zig");
     pub const props = @import("interp/props.zig");
     pub const results = @import("interp/results.zig");
+    pub const tables = @import("interp/tables.zig");
     pub const run = @import("interp/run.zig");
     pub const trace = @import("interp/trace.zig");
 };

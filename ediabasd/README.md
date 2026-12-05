@@ -142,3 +142,10 @@ interpreter reachable:
   1 MiB of names and values (`src/interp/props.zig`). A `cfgis` that would pass
   either fails the job and changes nothing; writing a name already there reuses its room, so a
   job that writes one name in a loop does not grow. EdiabasLib's dictionary grows without end.
+- D20: `tabsetex` opens only a file of the Ecu folder whose name is letters, digits and `_` (at
+  most 64), `.prg` or `.grp`, matched without letter case; any other name (`..`, a path separator,
+  an absolute path, a dot) is not found, SYS-0002. EdiabasLib joins the name to the Ecu path, so
+  such a name opens a file outside the folder. A file found but too large or ambiguous (D16) is
+  SYS-0002 too, as an open that fails inside `tabsetex`'s `try`. Each file is read once per open
+  SGBD (`src/interp/ops_tables.zig`'s `Cache`), where EdiabasLib opens it again at each
+  `tabsetex`; the answers differ only if the file changes on disk meanwhile.
