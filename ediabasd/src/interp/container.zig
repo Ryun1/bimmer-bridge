@@ -44,11 +44,10 @@ pub const Unit = struct {
     file_type: u32,
     /// 0x18 as GetJobList reads it (:4899), 0 read as 1024: a job's ArraySize.
     string_size: u32,
-    /// BipVersion (ReadVersionInfos, :4749), twice, as the trace's
-    /// "Version BIP=…, EDIABAS=…" line shows it: that line formats argument {0} for both
-    /// (:5647), so its EDIABAS value is the file's BIP version again, never the engine's.
-    /// 0 when the version offset is negative. Not read for a used file: 0.
-    version: [2]u32,
+    /// BipVersion (ReadVersionInfos, :4749): the first three bytes of the version info; 0 when
+    /// the version offset is negative, and for a used file (not read). The trace's
+    /// "Version BIP=…, EDIABAS=…" line prints it twice: that line formats {0} for both (:5647).
+    bip_version: u32,
     /// 0x7C, the names as written (ReadAllUses, :4687). Not read for a used file: empty.
     uses: []const []const u8,
 
@@ -142,7 +141,7 @@ pub fn open(arena: Allocator, loader: Loader, name: []const u8, diag: *Diagnosti
 
     var units: std.ArrayList(Unit) = .empty;
     var lists: std.ArrayList([]const RawJob) = .empty;
-    try units.append(arena, .{ .name = file_name, .data = data, .file_type = file_type, .string_size = own.string_size, .version = .{ bip, bip }, .uses = uses });
+    try units.append(arena, .{ .name = file_name, .data = data, .file_type = file_type, .string_size = own.string_size, .bip_version = bip, .uses = uses });
     try lists.append(arena, own.jobs);
 
     var loaded: std.StringHashMapUnmanaged(void) = .empty;
@@ -189,7 +188,7 @@ fn openUsed(arena: Allocator, loader: Loader, name: []const u8) Error!?struct { 
     };
     // readJobList read 0x18, so 0x10 is inside the file.
     const file_type = r.headerU32(0x10, "file type") catch return null;
-    return .{ .{ .name = name, .data = data, .file_type = file_type, .string_size = list.string_size, .version = .{ 0, 0 }, .uses = &.{} }, list.jobs };
+    return .{ .{ .name = name, .data = data, .file_type = file_type, .string_size = list.string_size, .bip_version = 0, .uses = &.{} }, list.jobs };
 }
 
 fn loadFailed(arena: Allocator, diag: *Diagnostic, e: Error, file_name: []const u8) Error {
@@ -484,19 +483,19 @@ test "file type and version are the header's" {
     try testing.expectEqualStrings("g.grp", g.units[0].name);
     try testing.expectEqual(0, g.units[0].file_type);
     // The builder's version offset is -1: no version info, BipVersion stays 0 (:4740).
-    try testing.expectEqual([2]u32{ 0, 0 }, g.units[0].version);
+    try testing.expectEqual(0, g.units[0].bip_version);
 
-    // The trace prints "Version BIP=00070100, EDIABAS=00070100" for cmd_test1.
+    // The trace prints "Version BIP=00070100, …" for cmd_test1.
     const t1 = try openUpstream(a, "cmd_test1");
     try testing.expectEqual(1, t1.units[0].file_type);
-    try testing.expectEqual([2]u32{ 0x00070100, 0x00070100 }, t1.units[0].version);
+    try testing.expectEqual(0x00070100, t1.units[0].bip_version);
     const ident = try openUpstream(a, "cmd_ident");
     try testing.expectEqualStrings("cmd_ident.grp", ident.units[0].name);
     try testing.expectEqual(0, ident.units[0].file_type);
-    try testing.expectEqual([2]u32{ 0x00050500, 0x00050500 }, ident.units[0].version);
+    try testing.expectEqual(0x00050500, ident.units[0].bip_version);
 }
 
-test "quirk: the trace's EDIABAS= is the file's BIP version again (EdiabasNet.cs:5647 formats {0} twice)" {
+test "the BIP version is the version info's first three bytes, the fourth not read" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -514,7 +513,7 @@ test "quirk: the trace's EDIABAS= is the file's BIP version again (EdiabasNet.cs
     var m: MemLoader = .{ .files = &.{.{ .name = "v.prg", .data = with }}, .arena = a };
     var diag: Diagnostic = .{};
     const p = try open(a, m.loader(), "v", &diag);
-    try testing.expectEqual([2]u32{ 0x010203, 0x010203 }, p.units[0].version);
+    try testing.expectEqual(0x010203, p.units[0].bip_version);
 }
 
 test "a job name is found whatever its case" {
@@ -645,6 +644,29 @@ test "a file that uses itself: uses are read one level deep, as upstream" {
     try testing.expectEqual(0, p.units[1].uses.len);
     try testing.expectEqual(2, p.jobs.len);
     try testing.expect(p.job("C") == null);
+}
+
+test "a used file's own uses list is not followed: A uses B, B uses C, and C's jobs are not A's" {
+    // ReadAllJobs walks only the opened file's uses (EdiabasNet.cs:4842) and calls GetJobList,
+    // never ReadAllUses, on a used file: C is never even asked for.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ba: SgbdBuilder = .init(a);
+    var bb: SgbdBuilder = .init(a);
+    var bc: SgbdBuilder = .init(a);
+    var m: MemLoader = .{ .files = &.{
+        .{ .name = "a.prg", .data = ba.uses(&.{"b"}).job("JA", "", null).build() },
+        .{ .name = "b.prg", .data = bb.uses(&.{"c"}).job("JB", "", null).build() },
+        .{ .name = "c.prg", .data = bc.job("JC", "", null).build() },
+    }, .arena = a };
+    var diag: Diagnostic = .{};
+    const p = try open(a, m.loader(), "a", &diag);
+    try testing.expectEqual(2, p.units.len);
+    try testing.expectEqual(1, p.job("JB").?.unit);
+    try testing.expect(p.job("JC") == null);
+    try testing.expectEqual(2, m.asked.items.len);
+    for (m.asked.items) |n| try testing.expect(!std.mem.eql(u8, n, "c.prg"));
 }
 
 test "an offset outside the file is NotSgbd with a message, for each header field read" {
