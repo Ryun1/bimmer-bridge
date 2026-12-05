@@ -14,6 +14,11 @@ public sealed class NumericCasesTests
 {
     const string FileName = "numeric-cases.json";
 
+    /// EdiabasNet's static fields need code page 1252; the engine registers it first
+    /// (EdiabasFactory.EnsureEncoding). Without it EdiabasNet's type initializer throws, and .NET
+    /// keeps that failure for the life of the process, so it is registered before any test runs.
+    static NumericCasesTests() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
     static readonly string[] StringToValueInputs =
     [
         "", " ", "0", "7", "-5", " -5", "-5 ", "+5", "--5", "-",
@@ -167,10 +172,6 @@ public sealed class NumericCasesTests
 
     static string Build()
     {
-        // EdiabasNet's static fields need code page 1252; the engine registers it first
-        // (EdiabasFactory.EnsureEncoding), or EdiabasNet's type initializer throws.
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
         var sb = new StringBuilder();
         sb.Append("{\n");
         sb.Append("  \"comment\": ").Append(Str(
@@ -230,6 +231,8 @@ public sealed class NumericCasesTests
         Assert.Equal(31, StringToFloatInputs.Length);
         Assert.Equal(23, JsonRealInputs().Length);
         Assert.Equal(25, CastInputs().Length);
-        Assert.Equal(Enum.GetValues<EdiabasNet.ErrorCodes>().Length, ErrorTextCases().Count);
+        var errorTexts = ErrorTextCases();
+        Assert.Equal(Enum.GetValues<EdiabasNet.ErrorCodes>().Length, errorTexts.Count);
+        Assert.DoesNotContain(errorTexts, c => c.Contains("\"throws\"", StringComparison.Ordinal));
     }
 }

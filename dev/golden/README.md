@@ -15,7 +15,8 @@ against these files.
   (every `ErrorCodes` member), System.Text.Json's text for a real, and the engine's double to `long`
   to narrower integer casts. Integers are decimal strings, doubles their 16 hex digits. Written by
   `dev/coverage.Tests/NumericCasesTests.cs`, which also builds it under other cultures and gets the
-  same text.
+  same text. Error codes that share a number (the `*_LAST` aliases) appear in `Enum.GetNames` order:
+  a reader keys on `name`, not on position.
 
 The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs` and
 `NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests --filter
