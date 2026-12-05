@@ -498,7 +498,7 @@ test "irange resets the position to -1; iupdate keeps the text" {
 /// Runs the rig's job to its end through run.runJob, the result opcodes through exec.
 fn runAll(r: *Rig) !run.Outcome {
     const H = struct {
-        fn execFn(c: *anyopaque, m: *Machine, op: *const run.Opcode, ins: *const Instruction) OpError!void {
+        fn execFn(c: *anyopaque, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
             const rig: *Rig = @ptrCast(@alignCast(c));
             return exec(rig.ctx(), m, op, ins);
         }

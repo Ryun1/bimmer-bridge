@@ -77,8 +77,10 @@ It is reached only from tests and from the dev runner `ediabasd-run` (`src/dev/r
 which `zig build` does not build: `zig build runner` runs every test and installs
 `zig-out/dev/ediabasd-run`. The default install waits for the `core-tests` step, every test but
 the runner's CLI tests, so it never compiles the runner. The proof is the .NET engine's level-3
-trace, committed as `dev/golden/trace-offline.txt.gz` and `trace-fixtures.txt.gz`:
-`src/testing/trace_follow.zig` runs the same jobs and compares every line the run loop writes.
+trace, committed as `dev/golden/trace-offline.txt.gz`, `trace-tail-*.txt.gz` and
+`trace-fixtures*.txt.gz`: `src/testing/trace_follow.zig` runs the same jobs through the job host
+(`src/interp/host.zig`, which runs the 71 opcodes outside the machine) and compares every line the
+run loop writes.
 Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-the-interpreter-core). The
 runner: [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
 

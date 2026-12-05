@@ -20,6 +20,7 @@ pub const interp = struct {
     pub const container = @import("interp/container.zig");
     pub const errors = @import("interp/errors.zig");
     pub const files = @import("interp/files.zig");
+    pub const host = @import("interp/host.zig");
     pub const iface = @import("interp/iface.zig");
     pub const iface_capture = @import("interp/iface_capture.zig");
     pub const iface_offline = @import("interp/iface_offline.zig");

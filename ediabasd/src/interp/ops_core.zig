@@ -125,9 +125,15 @@ pub fn nop(m: *Machine, ins: *const Instruction) OpError!void {
 }
 
 /// OpEoj (EdOperations.cs:958): ends the job. An operand is the job status, read with
-/// GetStringData (_resultJobStatus, a system result: plan 3's; read here for its failures).
+/// GetStringData into _resultJobStatus (set 0's JOBSTATUS): copied into Machine.job_status, as
+/// the operand's bytes live only until the next instruction (ruling R-jobstatus). With none,
+/// the status stays as the job's start left it, empty.
 pub fn eoj(m: *Machine, ins: *const Instruction) OpError!void {
-    if (ins.a0.mode != .none) _ = try ins.a0.string(m);
+    if (ins.a0.mode != .none) {
+        const status = try ins.a0.string(m);
+        m.job_status.clearRetainingCapacity();
+        try m.job_status.appendSlice(m.arena, status);
+    }
     m.job_end = true;
 }
 

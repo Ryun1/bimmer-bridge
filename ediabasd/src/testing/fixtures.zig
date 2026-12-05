@@ -1228,114 +1228,138 @@ test "the fixtures between them name every host opcode corpus a's trace lacks" {
     try testing.expect(!missing);
 }
 
-/// The fixtures followed: fix_core, fix_files, fix_host and fix_iface, over their bytes.
-fn followFixtures(a: std.mem.Allocator) !ediabasd.testing.trace_follow.Followed {
-    const trace_follow = ediabasd.testing.trace_follow;
-    var files: trace_follow.FilesLoader = .{ .files = &.{
-        .{ .name = "fix_core.prg", .data = fixCore(a) },
-        .{ .name = "fix_files.prg", .data = fixFiles(a) },
-        .{ .name = "fix_host.prg", .data = fixHost(a) },
-        .{ .name = "fix_iface.prg", .data = fixIface(a) },
-        .{ .name = "fixture.txt", .data = fixture_txt },
-    } };
-    const f = try trace_follow.follow(a, files.loader(), @embedFile("trace_fixtures_gz"));
+/// Decision C's one difference (ruling F7, README D22): FILE_OUTSIDE opens /etc/hosts, outside
+/// the Ecu folder. The .NET engine opens it (handle 0); this engine refuses it (BIP-0006,
+/// unmasked: the job ends at the fopen with that error, I0 left at FILE_MISSING's $FFFF). So the
+/// steps file's FILE_OUTSIDE is replaced by what this engine does, and FILE_PRESENT's first
+/// fopen line, the one line after it that shows I0 before it is written again, carries $FFFF.
+/// Each replacement must match exactly once; nothing else of the file is touched.
+fn withFileOutside(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    const head = "job fix_files.prg FILE_OUTSIDE own -\n";
+    const start = std.mem.indexOf(u8, text, head) orelse return error.TestUnexpectedResult;
+    if (std.mem.indexOfPos(u8, text, start + 1, head) != null) return error.TestUnexpectedResult;
+    const fopen_line = ">000001AD: fopen I0: $FFFF, #\"/etc/hosts\"\n";
+    if (!std.mem.startsWith(u8, text[start + head.len ..], fopen_line)) return error.TestUnexpectedResult;
+    const stop = (std.mem.indexOfPos(u8, text, start, "\nend ok\n") orelse return error.TestUnexpectedResult) + "\nend ok\n".len;
+    // The .NET engine's FILE_OUTSIDE: fopen, ergi, fclose, eoj, each with its "<" line.
+    if (std.mem.count(u8, text[start..stop], "\n>") != 4) return error.TestUnexpectedResult;
+    const zig_outside = head ++ fopen_line ++ "SetError: EDIABAS_BIP_0006\nend error EDIABAS_BIP_0006\n";
+    const replaced = try std.mem.concat(a, u8, &.{ text[0..start], zig_outside, text[stop..] });
+    const present = ">000001F5: fopen I0: $0, S1: \"<ECU>/fixture.txt\"\n";
+    if (std.mem.count(u8, replaced, present) != 1) return error.TestUnexpectedResult;
+    return std.mem.replaceOwned(u8, a, replaced, present, ">000001F5: fopen I0: $FFFF, S1: \"<ECU>/fixture.txt\"\n");
+}
+
+/// The fixtures followed on `interface` (trace-fixtures.txt.gz on offline,
+/// trace-fixtures-capture.txt.gz on capture): fix_core, fix_files, fix_host and fix_iface over
+/// their bytes, fixture.txt in a temp Ecu folder whose real path is the EcuPath, the results
+/// requests of fixture-jobs.json, and FILE_OUTSIDE as withFileOutside says.
+fn followFixtures(a: std.mem.Allocator, interface: ediabasd.testing.trace_follow.Interface) !ediabasd.testing.trace_follow.Followed {
+    const f = try followFixturesAs(a, interface, true);
     if (f.mismatch) |mm| {
-        std.debug.print("{s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ mm.run, mm.job, mm.line, mm.expected, mm.got });
+        std.debug.print("{t}: {s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ interface, mm.run, mm.job, mm.line, mm.expected, mm.got });
         return error.TestUnexpectedResult;
     }
     return f;
 }
 
-test "the fixtures: fix_core is followed to its end; fix_files, fix_host and fix_iface stop at their first host opcode" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const f = try followFixtures(arena.allocator());
-    // trace-fixtures.txt.gz holds four runs since plan 3's task 2 (fix_clock is not traced). The
-    // three after fix_core each stop at the first host opcode this follower has no handler for.
-    try testing.expectEqual(4, f.runs);
-    try testing.expectEqual(1, f.runs_complete);
-    // fix_core: all 13 jobs, every `>` line of the run (1,289), each end line held
-    // (CORE_MISC_ERR's BIP_0008, CORE_DIVS_ERR's and CORE_DIV0's BIP_0007, CORE_FLOATS_ERR's
-    // "end failed"): INITIALISIERUNG 2, CORE_MISC 81, CORE_MISC_ERR 2, CORE_STRINGS 103,
-    // CORE_INDEXED 73, CORE_SHIFTS 589, CORE_DIVS 82, CORE_DIVS_ERR 4, CORE_DIV0 4,
-    // CORE_FLOATS 282, CORE_FLOATS_ERR 3, CORE_A2FIX 21, CORE_BYTES 43. fix_files: its
-    // INITIALISIERUNG 2; its third step, the cfgsg, is where it stops. fix_host: its
-    // INITIALISIERUNG 2 and HOST_ETAG's move; the etag stops it. fix_iface: its INITIALISIERUNG 2
-    // and IFACE_CONNECT's settmr; the xconnect stops it.
-    try testing.expectEqual(2 + 81 + 2 + 103 + 73 + 589 + 82 + 4 + 4 + 282 + 3 + 21 + 43 + 2 + 3 + 3, f.steps);
-    try testing.expectEqual(3, f.stopped_at.len);
-    try testing.expectEqualStrings("fix_files: cfgsg", f.stopped_at[0]);
-    try testing.expectEqualStrings("fix_host: etag", f.stopped_at[1]);
-    try testing.expectEqualStrings("fix_iface: xconnect", f.stopped_at[2]);
-    try f.expectOpcodes(&fix_core_opcodes);
+/// followFixtures, FILE_OUTSIDE's lines replaced or as the .NET engine wrote them; the mismatch,
+/// if any, is the caller's.
+fn followFixturesAs(a: std.mem.Allocator, interface: ediabasd.testing.trace_follow.Interface, file_outside: bool) !ediabasd.testing.trace_follow.Followed {
+    const trace_follow = ediabasd.testing.trace_follow;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
+    const ecu_path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var files: trace_follow.FilesLoader = .{ .files = &.{
+        .{ .name = "fix_core.prg", .data = fixCore(a) },
+        .{ .name = "fix_files.prg", .data = fixFiles(a) },
+        .{ .name = "fix_host.prg", .data = fixHost(a) },
+        .{ .name = "fix_iface.prg", .data = fixIface(a) },
+    } };
+    const gz = switch (interface) {
+        .offline => @embedFile("trace_fixtures_gz"),
+        .capture => @embedFile("trace_fixtures_capture_gz"),
+    };
+    const steps = try trace_follow.gunzip(a, gz);
+    const text = if (file_outside) try withFileOutside(a, steps) else steps;
+    const requests = try trace_follow.requestsOf(a, try ediabasd.testing.coverage_model.readJobList(a, @embedFile("fixture_jobs")));
+    return trace_follow.followText(a, files.loader(), text, .{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io, .requests = requests });
 }
 
-/// The ported opcodes the fixtures run under comparison, pinned by the test above. In order:
-/// Core (CORE_MISC, the flag and trap probes, the setc and clrc around the shifts and float
-/// compares), the 13 strings (CORE_STRINGS, CORE_INDEXED), the shifts, mult and divs
-/// (CORE_SHIFTS, CORE_DIVS*, CORE_DIV0), and 18 of the 22 conversions and floats (CORE_FLOATS,
-/// CORE_FLOATS_ERR, CORE_A2FIX, CORE_BYTES; fix2hex, fix2dez, ufix2dez and fsub are corpus a's
-/// alone).
-const fix_core_opcodes = [_][]const u8{
-    "move",   "nop",    "eoj",    "jt",      "jnt",     "pushf",  "pop",    "gettmr",
-    "settmr", "sett",   "clrt",   "swap",    "break",   "setc",   "clrc",   "scmp",
-    "scat",   "scut",   "slen",   "spaste",  "serase",  "srevrs", "stoken", "strcat",
-    "strcmp", "strlen", "setspc", "ssize",   "lsl",     "lsr",    "asl",    "asr",
-    "mult",   "divs",   "a2flt",  "a2fix",   "fix2flt", "flt2a",  "setflt", "a2y",
-    "hex2y",  "y2bcd",  "y2hex",  "flt2fix", "flt2y4",  "flt2y8", "y42flt", "y82flt",
-    "fadd",   "fmul",   "fdiv",   "fcomp",
-};
+test "the fixtures on offline and on capture: every run to its end, the steps task 2 pinned, no mismatch" {
+    // trace-fixtures.txt.gz: fix_core 1,289 `>` lines, fix_files 46, fix_host 245, fix_iface 250,
+    // 1,830 in all; trace-fixtures-capture.txt.gz the same but fix_iface 263, 1,843 (task 2's
+    // counts, dev/golden/README.md). Every one is compared but FILE_OUTSIDE's last three
+    // (decision C: this engine's FILE_OUTSIDE ends at its fopen; see withFileOutside).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const off = try followFixtures(a, .offline);
+    const cap = try followFixtures(a, .capture);
+    for ([_]ediabasd.testing.trace_follow.Followed{ off, cap }) |f| {
+        try testing.expectEqual(4, f.runs);
+        try testing.expectEqual(4, f.runs_complete);
+        try testing.expectEqual(0, f.stopped_at.len);
+        try testing.expectEqualStrings("fix_core", f.per_run[0].name);
+        try testing.expectEqual(1289, f.per_run[0].steps);
+        try testing.expectEqualStrings("fix_files", f.per_run[1].name);
+        try testing.expectEqual(46 - 3, f.per_run[1].steps);
+        try testing.expectEqualStrings("fix_host", f.per_run[2].name);
+        try testing.expectEqual(245, f.per_run[2].steps);
+        try testing.expectEqualStrings("fix_iface", f.per_run[3].name);
+    }
+    try testing.expectEqual(250, off.per_run[3].steps);
+    try testing.expectEqual(263, cap.per_run[3].steps);
+    try testing.expectEqual(1830 - 3, off.steps);
+    try testing.expectEqual(1843 - 3, cap.steps);
+    // Without the replacement the first difference is FILE_OUTSIDE's fopen, which the .NET
+    // engine opened and this one refuses.
+    for ([_]ediabasd.testing.trace_follow.Interface{ .offline, .capture }) |interface| {
+        const raw = try followFixturesAs(a, interface, false);
+        const mm = raw.mismatch orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("fix_files", mm.run);
+        try testing.expectEqualStrings("FILE_OUTSIDE", mm.job);
+        try testing.expectEqualStrings("<000001BD: fopen I0: $0, #\"/etc/hosts\"", mm.expected);
+        try testing.expectEqualStrings("SetError: EDIABAS_BIP_0006", mm.got);
+    }
+}
 
-test "every one of the 97 ported opcodes ran under comparison" {
-    // The union of what the fixtures run (followed here) and what corpus a runs (its test in
-    // trace_follow.zig pins corpus_a_opcodes to exactly the set its follow measures) is every
-    // opcode run.zig's table gives a handler of this plan.
+test "every one of the 168 implemented opcodes ran under comparison, but date, time and ticks" {
+    // Corpus a, the tail (offline and capture) and the fixtures (offline and capture) together,
+    // each followed to its end through the JobHost: 97 core opcodes and 71 host ones, but the
+    // three that read the clock, whose values no trace holds (fix_clock is recorded, not traced;
+    // clock.zig and ops_env.zig hold them on a fixed clock).
     const trace_follow = ediabasd.testing.trace_follow;
     const run = ediabasd.interp.run;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const f = try followFixtures(arena.allocator());
-    var seen = f.opcodes;
-    for (trace_follow.corpus_a_opcodes) |mnemonic| {
-        const code = for (0..ediabasd.interp.operand.opcode_count) |c| {
-            if (std.mem.eql(u8, run.opcode(@intCast(c)).?.mnemonic, mnemonic)) break c;
-        } else return error.TestUnexpectedResult;
-        seen.set(code);
-    }
-    var core: usize = 0;
+    const a = arena.allocator();
+    var seen = (try trace_follow.followCorpusA(a)).opcodes;
+    seen.setUnion((try trace_follow.followTail(a, .offline)).opcodes);
+    seen.setUnion((try trace_follow.followTail(a, .capture)).opcodes);
+    seen.setUnion((try followFixtures(a, .offline)).opcodes);
+    seen.setUnion((try followFixtures(a, .capture)).opcodes);
+    var implemented: usize = 0;
+    var missing: usize = 0;
     for (0..ediabasd.interp.operand.opcode_count) |c| {
         const op = run.opcode(@intCast(c)).?;
-        if (op.kind != .core) continue;
-        core += 1;
-        if (!seen.isSet(c)) {
-            std.debug.print("opcode {s}: ported, never run under comparison\n", .{op.mnemonic});
-            return error.TestUnexpectedResult;
+        if (op.kind == .unimplemented) {
+            try testing.expect(!seen.isSet(c));
+            continue;
+        }
+        implemented += 1;
+        const clock_op = std.mem.eql(u8, op.mnemonic, "date") or std.mem.eql(u8, op.mnemonic, "time") or std.mem.eql(u8, op.mnemonic, "ticks");
+        if (seen.isSet(c) == clock_op) {
+            std.debug.print("opcode {s}: {s}\n", .{ op.mnemonic, if (clock_op) "a clock opcode ran" else "implemented, never run under comparison" });
+            missing += 1;
         }
     }
-    try testing.expectEqual(97, core);
-    try testing.expectEqual(97, seen.count());
+    try testing.expectEqual(0, missing);
+    try testing.expectEqual(168, implemented);
+    try testing.expectEqual(165, seen.count());
 }
-
-/// A host for fix_iface: the interface opcodes through ops_iface on `ctx`'s interface, the rest
-/// as the follower's quiet host runs them (fix_iface's other host opcodes are erg*, which store
-/// nothing a step shows).
-const IfaceHost = struct {
-    ctx: ediabasd.interp.ops_iface.Ctx,
-
-    fn host(self: *IfaceHost) ediabasd.interp.run.Host {
-        return .{ .ctx = self, .execFn = exec };
-    }
-
-    fn exec(ctx: *anyopaque, m: *ediabasd.interp.machine.Machine, op: *const ediabasd.interp.run.Opcode, ins: *const ediabasd.interp.operand.Instruction) ediabasd.interp.machine.OpError!void {
-        const self: *IfaceHost = @ptrCast(@alignCast(ctx));
-        const quiet = ediabasd.testing.trace_follow.quiet_host;
-        ediabasd.interp.ops_iface.exec(self.ctx, m, op, ins) catch |e| switch (e) {
-            error.NotPorted => return quiet.execFn(quiet.ctx, m, op, ins),
-            error.Canceled => return m.fail("canceled"), // neither interface here cancels
-            else => |other| return other,
-        };
-    }
-};
 
 /// The text of `run NAME`'s lines in a steps file, without its run line.
 fn runSection(text: []const u8, run_name: []const u8) ?[]const u8 {
@@ -1352,8 +1376,8 @@ fn runSection(text: []const u8, run_name: []const u8) ?[]const u8 {
 
 const IfaceKind = enum { offline, capture };
 
-/// Runs fix_iface's run of a .NET steps file on the Zig run loop with the interface opcodes
-/// ported, on a fresh interface of `kind` for the run (as the .NET runner's), and holds every
+/// Runs fix_iface's run of a .NET steps file on the Zig job host, on a fresh interface of
+/// `kind` for the run (as the .NET runner's), and holds every
 /// line each job writes, and its end line, to the file's. On capture, each own job's calls line
 /// is held to `calls_jsonl` too. Returns the `>` lines compared and the interface opcodes among
 /// them.
@@ -1368,11 +1392,25 @@ fn followIface(a: std.mem.Allocator, steps_gz: []const u8, kind: IfaceKind, call
 
     var offline: interp.iface_offline.Offline = .{};
     var capture: interp.iface_capture.Capture = .init(a);
-    var buffers: interp.ops_iface.Buffers = .{};
-    var host: IfaceHost = .{ .ctx = .{ .interface = switch (kind) {
+    const interface = switch (kind) {
         .offline => offline.interface(),
         .capture => capture.interface(),
-    }, .buffers = &buffers } };
+    };
+    // The job host as the follower builds it (no fix_iface job reads the config or a file).
+    var props: interp.props.Props = try .init(a, "/ecu");
+    try interp.host.setInterface(&props, interface);
+    var user_files: interp.files.Files = .init(a, std.Io.failing, std.Io.Dir.cwd(), "");
+    var cache: interp.ops_tables.Cache = try .init(a, &program);
+    var fixed: interp.clock.Fixed = .{ .gpa = a, .local = .{ .year = 2026, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .ticks_ms = 0 } };
+    var host: interp.host.JobHost = .init(a, .{
+        .program = &program,
+        .loader = files.loader(),
+        .cache = &cache,
+        .props = &props,
+        .files = &user_files,
+        .clock = fixed.clock(),
+        .interface = interface,
+    });
     const shared = try a.create(interp.machine.SharedMemory);
     shared.* = .init(a);
     var m: interp.machine.Machine = try .init(a, shared);
@@ -1412,13 +1450,12 @@ fn followIface(a: std.mem.Allocator, steps_gz: []const u8, kind: IfaceKind, call
 
         const job = program.job(job_name) orelse return error.TestUnexpectedResult;
         var out: std.Io.Writer.Allocating = .init(a);
-        try m.beginJob(&program.units[job.unit], job, job_kind, args);
-        const outcome = try interp.run.runJob(&m, .{ .host = host.host(), .trace = &out.writer });
-        const got_end: []const u8 = switch (outcome) {
+        const ended = try host.runJob(&m, job, .{ .kind = job_kind, .args = args, .trace = &out.writer });
+        const got_end: []const u8 = switch (ended.outcome) {
             .done => "end ok",
             .failed => "end failed",
             .raised => |code| try std.fmt.allocPrint(a, "end error {s}", .{interp.errors.name(code).?}),
-            .not_ported, .step_limit => "(not run to its end)",
+            .not_ported, .step_limit, .cancelled => "(not run to its end)",
         };
         errdefer std.debug.print("{t} {s} {s}\nexpected:\n{s}{s}\ngot:\n{s}{s}\n", .{ kind, job_name, hex, want.items, end_line, out.written(), got_end });
         try testing.expectEqualStrings(want.items, out.written());

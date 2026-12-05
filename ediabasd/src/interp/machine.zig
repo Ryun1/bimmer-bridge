@@ -375,6 +375,11 @@ pub const Machine = struct {
     pc: u32 = 0,
     /// _jobEnd: eoj sets it, the run loop stops on it.
     job_end: bool = false,
+    /// _resultJobStatus as eoj sets it (OpEoj, EdOperations.cs:958): a copy of its operand's
+    /// string, which points into memory the next instruction reuses (ruling R-jobstatus). Empty
+    /// at each job's start; the JobHost hands it to results.Store.job_status. Reused from job to
+    /// job, so it never holds more than one status.
+    job_status: std.ArrayList(u8) = .empty,
     /// _jobStd (any kind but own) and _jobStdExit (exit).
     kind: JobKind = .own,
     /// The active argument bytes (GetActiveArgBinary).
@@ -457,6 +462,7 @@ pub const Machine = struct {
         self.unit = unit;
         self.pc = job.offset;
         self.job_end = false;
+        self.job_status.clearRetainingCapacity();
         self.kind = kind;
         self.args = args;
         self.raised = errors.err_none;

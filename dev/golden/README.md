@@ -146,16 +146,21 @@ whose `~GoldenTests` also matches `TraceGoldenTests`), and `bestdis-listings.jso
 "FullyQualifiedName~ListingTests"`). Otherwise they check that the engine still gives exactly these
 files. Never edit them by hand.
 
-The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a, `fixtures.zig` for
-the fixtures: runs followed to their end, steps compared, the opcodes by name) change in the same
-order as the record count above: a new job list or a new trace first, then the pins, with the
-reason.
+The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a and the tail,
+`fixtures.zig` for the fixtures: runs followed to their end, steps compared, the opcodes by name)
+change in the same order as the record count above: a new job list or a new trace first, then the
+pins, with the reason. Since plan 3's job host (`ediabasd/src/interp/host.zig`) every run of every
+trace file is followed to its end, every `>` line compared: corpus a 125 runs and 58,920 steps
+(`results11`'s trace ends inside `TEST_CFG_FLAGS`, which is its end), the tail 10,991 and 20,390,
+the fixtures 1,830 and 1,843 but three: decision C's `FILE_OUTSIDE` (README D22) is refused by the
+Zig engine at its `fopen`, so its test replaces that job's lines by name, with the reason
+(`withFileOutside` in `fixtures.zig`), and nothing else differs.
 
 Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this order:
 
-1. Edit the fixture. The fixtures' follower test now fails: it holds `fix_core.prg` to the old
-   `trace-fixtures.txt.gz` to its end, and `fix_files`, `fix_host` and `fix_iface` up to their
-   first host opcode. So `zig build fixtures` writes nothing, and an ordinary
+1. Edit the fixture. The fixtures' follower test now fails: it holds every fixture run to the old
+   `trace-fixtures.txt.gz` and `trace-fixtures-capture.txt.gz` to its end. So `zig build fixtures`
+   writes nothing, and an ordinary
    `dotnet test dev/coverage.Tests` or `dev/census.Tests` fails at its build.
 2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command above). Under that
    variable both .NET test projects build the fixtures with

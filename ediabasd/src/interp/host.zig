@@ -1,0 +1,768 @@
+//! The job host: what one job reaches outside the machine, and the run of one job as
+//! ExecuteJobPrivate(fs, jobInfo, recursive) runs it (EdiabasNet.cs:5750 to :5884). The JobHost
+//! owns a job's results (results.zig's Store and Progress), its table selection, _requestInit
+//! and the interface opcodes' buffers, and borrows the engine's parts: the open SGBD and its
+//! table cache, the config properties, the user files, the clock and the interface. It
+//! dispatches each of run.zig's 71 host opcodes to the ops file that ports it:
+//!
+//! - ops_results.zig (15): the erg* opcodes, enewset, ergsysi, etag; iupdate, irange, iincpos
+//! - ops_tables.zig (8): the tab* opcodes
+//! - ops_env.zig (17): cfgig, cfgsg, cfgis; date, time, ticks; wait, waitex; the 9 plugin opcodes
+//! - ops_files.zig (8): the f* opcodes
+//! - ops_iface.zig (23): the x* opcodes
+//!
+//! What it does not do is the engine's (engine.zig): open and close the SGBD, run
+//! INITIALISIERUNG when _requestInit is set (Net:5752) and ENDE when the SGBD closes, resolve
+//! groups, and the arguments and the results request (set before the job, on `store`).
+
+const std = @import("std");
+const machine = @import("machine.zig");
+const operand = @import("operand.zig");
+const container = @import("container.zig");
+const results = @import("results.zig");
+const props = @import("props.zig");
+const tables = @import("tables.zig");
+const clock = @import("clock.zig");
+const files = @import("files.zig");
+const iface = @import("iface.zig");
+const run = @import("run.zig");
+const ops_results = @import("ops_results.zig");
+const ops_tables = @import("ops_tables.zig");
+const ops_env = @import("ops_env.zig");
+const ops_files = @import("ops_files.zig");
+const ops_iface = @import("ops_iface.zig");
+const win1252 = @import("../win1252.zig");
+const Allocator = std.mem.Allocator;
+const Machine = machine.Machine;
+const Instruction = operand.Instruction;
+
+/// The engine's parts a JobHost borrows. Each must outlive every job run on the host.
+pub const Options = struct {
+    /// The open SGBD (_sgbdFs) and the files it uses.
+    program: *const container.Program,
+    /// The Ecu folder's files, for tabsetex.
+    loader: container.Loader,
+    /// The tables of the open SGBD, made when it was opened (ruling R-tabcache).
+    cache: *ops_tables.Cache,
+    /// The engine's config properties (_configDict).
+    props: *props.Props,
+    /// The engine's user files (_userFilesArray). The JobHost points its ecu_path at the
+    /// EcuPath a job reads (ruling R-fopenpath) and closes every file at each job's start and end.
+    files: *files.Files,
+    /// The clock: in production clock.System on the engine's own Io, whose ctx lives at least as
+    /// long as the job (ruling R-clockhost); in tests clock.Fixed.
+    clock: clock.Clock,
+    /// The engine's interface (EdInterfaceClass).
+    interface: iface.Interface,
+};
+
+/// Which ops file runs a host opcode.
+const Group = enum { results, tables, env, files, iface };
+
+fn listed(comptime names: []const []const u8, mnemonic: []const u8) bool {
+    for (names) |n| {
+        if (std.mem.eql(u8, n, mnemonic)) return true;
+    }
+    return false;
+}
+
+/// The ops file of each host opcode, by code; null for the others. A host opcode in no ops file
+/// does not compile.
+const groups: [operand.opcode_count]?Group = blk: {
+    @setEvalBranchQuota(200_000);
+    var g: [operand.opcode_count]?Group = @splat(null);
+    for (0..operand.opcode_count) |c| {
+        const op = run.opcode(c).?;
+        if (op.kind != .host) continue;
+        g[c] = if (listed(&ops_results.mnemonics, op.mnemonic))
+            .results
+        else if (listed(&ops_tables.mnemonics, op.mnemonic))
+            .tables
+        else if (listed(&ops_env.mnemonics, op.mnemonic))
+            .env
+        else if (listed(&ops_files.mnemonics, op.mnemonic))
+            .files
+        else if (listed(&ops_iface.mnemonics, op.mnemonic))
+            .iface
+        else
+            @compileError("host opcode " ++ op.mnemonic ++ " is in no ops file");
+    }
+    break :blk g;
+};
+
+/// How runJob runs a job: as run.Options, with the job's kind and arguments and set 0's group.
+pub const Run = struct {
+    /// own (ExecuteJob), init (ExecuteInitJob), exit (ExecuteExitJob) or ident (ExecuteIdentJob).
+    kind: machine.JobKind = .own,
+    /// GetActiveArgBinary's bytes while the job runs: the job's own arguments, or the standard
+    /// ones for the other kinds.
+    args: []const u8 = "",
+    trace: ?*std.Io.Writer = null,
+    max_steps: ?u64 = null,
+    /// The engine's Io, checked for a cancel before each instruction (run.Options.io).
+    io: ?std.Io = null,
+    /// GroupName and FamilyName, set 0's GRUPPE and FAMILIE: the engine's ("" with no group).
+    group: []const u8 = "",
+    family: []const u8 = "",
+};
+
+/// How a job ended, and _resultSets.
+pub const Ended = struct {
+    /// A `failed` message is the JobHost's copy (ruling R-failmsg): it lives in the host's arena.
+    outcome: run.Outcome,
+    /// Set 0 (CreateSystemResultDict) then the closed sets, as ExecuteJobPrivate's finally leaves
+    /// them for every job whose loop began, however it ended. Null for a job that failed before
+    /// its loop (the BipEcuFile set or ArrayMaxBufSize, which upstream does before its try, so
+    /// its finally never runs and ResultSets stays null).
+    sets: ?[]const results.Set,
+};
+
+/// What one job reaches outside the machine. Lives as long as the SGBD is open.
+pub const JobHost = struct {
+    arena: Allocator,
+    options: Options,
+    store: results.Store,
+    progress: results.Progress = .{},
+    selection: tables.Selection = .{},
+    /// _requestInit: true when the SGBD is opened (OpenSgbdFs, Net:3947); ergsysi
+    /// "!INITIALISIERUNG" sets it again. The engine runs INITIALISIERUNG before a job while it
+    /// is set and clears it when DONE is 1 (Net:5489).
+    request_init: bool = true,
+    buffers: ops_iface.Buffers = .{},
+    /// The job running, between beginJob and endJob (tabset asks whether it runs from a used
+    /// file).
+    job: ?*const container.Job = null,
+
+    /// A host for the open SGBD. Everything it keeps lives in `arena`.
+    pub fn init(arena: Allocator, options: Options) JobHost {
+        return .{ .arena = arena, .options = options, .store = .init(arena) };
+    }
+
+    /// The run loop's Host: each host opcode to its ops file.
+    pub fn host(self: *JobHost) run.Host {
+        return .{ .ctx = self, .execFn = exec };
+    }
+
+    /// What ExecuteJobPrivate does before a job's first instruction (Net:5750 to :5791), but the
+    /// machine's part (Machine.beginJob): the interface's TransmitCancel(false) (:5757); results
+    /// and progress cleared (:5765, :5782); BipEcuFile set to the SGBD's name without its
+    /// extension (:5773); the table selection closed (CloseTableFs, :5789) and every user file
+    /// closed (CloseAllUserFiles, :5790). The user files' Ecu path becomes the EcuPath an opcode
+    /// reads (cfgsg's bytes, ruling R-fopenpath; "" when there is none, which opens nothing).
+    /// Fails only as the BipEcuFile set does: OutOfMemory, or TooLarge at the config cap (D19).
+    pub fn beginJob(self: *JobHost, job: *const container.Job) props.SetError!void {
+        const o = self.options;
+        _ = o.interface.transmitCancel(false);
+        self.store.beginJob();
+        self.progress.beginJob();
+        try o.props.set("BipEcuFile", try bytes1252(self.arena, stem(sgbdFileName(o.program))), true);
+        self.selection.close();
+        o.files.closeAll();
+        o.files.ecu_path = o.props.get("EcuPath", .operation) orelse "";
+        self.job = job;
+    }
+
+    /// What ExecuteJobPrivate's finally does after set 0 (Net:5873 to :5882): the table
+    /// selection and every user file closed, BipEcuFile removed.
+    pub fn endJob(self: *JobHost) void {
+        const o = self.options;
+        self.selection.close();
+        o.files.closeAll();
+        // beginJob added the name, so setting it to null only marks it removed: no room is
+        // taken and the set cannot fail. (Called without a beginJob, the name may be new and
+        // the config at its cap; then it stays out, which is what a reader sees either way.)
+        o.props.set("BipEcuFile", null, true) catch {};
+        self.job = null;
+    }
+
+    /// ExecuteJobPrivate(fs, jobInfo, recursive) (Net:5750 to :5884) for one job of the open
+    /// SGBD: Machine.compat_mode from the config (ruling R-compat: a CompatMode set through the
+    /// API counts, not only one cfgis set), beginJob, the machine's reset (Machine.beginJob), the
+    /// run loop with this host, then for a job that ended at eoj the open set closed (:5856; at
+    /// the set cap that fails the job, ruling R-endcap), eoj's status as set 0's JOBSTATUS
+    /// (ruling R-jobstatus), set 0 built (CreateSystemResultDict) and endJob. A job that ends in
+    /// any other way loses its open set, as upstream's exception does.
+    ///
+    /// OutOfMemory, or WriteFailed from the trace writer: the job is abandoned (endJob has run)
+    /// and there are no result sets.
+    pub fn runJob(self: *JobHost, m: *Machine, job: *const container.Job, r: Run) error{ OutOfMemory, WriteFailed }!Ended {
+        const o = self.options;
+        if (job.unit >= o.program.units.len) return .{ .sets = null, .outcome = .{ .failed = "JobHost: the job's file is not in the program" } };
+        m.compat_mode = o.props.compatMode();
+        self.beginJob(job) catch |e| return .{
+            .sets = null,
+            .outcome = .{
+                .failed = switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.TooLarge => ops_env.too_large_message,
+                    error.JobRunning => props.job_running_message, // not for BipEcuFile
+                    error.NullValue => "Object reference not set to an instance of an object.", // not for a value
+                },
+            },
+        };
+        m.beginJob(&o.program.units[job.unit], job, r.kind, r.args) catch |e| return .{ .sets = null, .outcome = switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Raised => .{ .raised = m.raised },
+            error.Failed, error.NotPorted, error.WriteFailed => .{ .failed = try self.keep(m.failure) },
+        } };
+        errdefer self.endJob();
+
+        var outcome = try run.runJob(m, .{ .host = self.host(), .trace = r.trace, .max_steps = r.max_steps, .io = r.io });
+        switch (outcome) {
+            .done => self.store.newSet() catch |e| {
+                outcome = .{ .failed = switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.TooManySets => ops_results.sets_cap_message,
+                    error.TooLarge => ops_results.bytes_cap_message,
+                } };
+            },
+            .failed => |message| outcome = .{ .failed = try self.keep(message) },
+            .raised, .not_ported, .step_limit, .cancelled => {},
+        }
+        self.store.job_status = m.job_status.items;
+        const sets = try self.store.finish(.{
+            .variant = try bytes1252(self.arena, stem(sgbdFileName(o.program))),
+            .group = r.group,
+            .family = r.family,
+            .object = try bytes1252(self.arena, objectName(o.program, job)),
+            .job = try bytes1252(self.arena, job.name),
+            .system_results = o.props.systemResults(),
+        });
+        self.endJob();
+        return .{ .outcome = outcome, .sets = sets };
+    }
+
+    /// A failure message copied out of the machine (Machine.failFmt's room is reused).
+    fn keep(self: *JobHost, message: []const u8) error{OutOfMemory}![]const u8 {
+        return self.arena.dupe(u8, message);
+    }
+
+    fn exec(ctx: *anyopaque, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
+        const self: *JobHost = @ptrCast(@alignCast(ctx));
+        const o = self.options;
+        const group = groups[op.code] orelse return error.NotPorted;
+        return switch (group) {
+            .results => ops_results.exec(.{ .store = &self.store, .progress = &self.progress, .request_init = &self.request_init }, m, op, ins),
+            .tables => ops_tables.exec(.{
+                .program = o.program,
+                .job = self.job orelse return m.fail("JobHost: a table opcode outside a job"),
+                .loader = o.loader,
+                .cache = o.cache,
+                .selection = &self.selection,
+            }, m, op, ins),
+            .env => ops_env.exec(.{ .props = o.props, .clock = o.clock }, m, op, ins),
+            .files => ops_files.exec(.{ .files = o.files }, m, op, ins),
+            // error.Canceled is handed on: the run loop ends the job as cancelled
+            // (R-cancelcable, R-cancelhost).
+            .iface => ops_iface.exec(.{ .interface = o.interface, .buffers = &self.buffers }, m, op, ins),
+        };
+    }
+};
+
+/// EdInterfaceClass's setter (Net:3066): the config properties Interface and IfhVersion from
+/// the interface's InterfaceName and InterfaceVerName. Outside a job.
+pub fn setInterface(p: *props.Props, i: iface.Interface) props.SetError!void {
+    try p.set("Interface", i.interfaceName(), false);
+    try p.set("IfhVersion", i.interfaceVerName(), false);
+}
+
+/// A name of the program (container.zig keeps them as UTF-8, decoded from the file's
+/// Windows-1252) as the Windows-1252 bytes the results and the config properties hold. ASCII,
+/// as every name of the corpora is, is the name itself; a code point Windows-1252 lacks (none
+/// can come from a file) is `?`, as Encoding.GetBytes writes it.
+fn bytes1252(arena: Allocator, utf8: []const u8) error{OutOfMemory}![]const u8 {
+    for (utf8) |c| {
+        if (c >= 0x80) break;
+    } else return utf8;
+    var out: std.ArrayList(u8) = .empty;
+    const view = std.unicode.Utf8View.init(utf8) catch return arena.dupe(u8, utf8);
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| {
+        const b: u8 = for (0..256) |i| {
+            if (win1252.decodeByte(@intCast(i)) == cp) break @intCast(i);
+        } else '?';
+        try out.append(arena, b);
+    }
+    return out.items;
+}
+
+/// SgbdFileName: the opened file's name, its extension included.
+fn sgbdFileName(program: *const container.Program) []const u8 {
+    return if (program.units.len > 0) program.units[0].name else "";
+}
+
+/// Path.GetFileNameWithoutExtension: the name up to its last dot.
+fn stem(name: []const u8) []const u8 {
+    return name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse name.len];
+}
+
+/// Set 0's OBJECT (CreateSystemResultDict, Net:4620): for a job of a used file,
+/// jobInfo.UsesInfo.Name, the name as the uses list writes it (the file was opened as its lower
+/// case and .prg, Net:5687); else the SGBD's name without its extension.
+fn objectName(program: *const container.Program, job: *const container.Job) []const u8 {
+    if (job.unit == 0 or job.unit >= program.units.len) return stem(sgbdFileName(program));
+    const file = program.units[job.unit].name;
+    for (program.units[0].uses) |u| {
+        if (file.len == u.len + ".prg".len and win1252.eqlIgnoreCase(file[0..u.len], u) and std.mem.endsWith(u8, file, ".prg")) return u;
+    }
+    return stem(file);
+}
+
+// ---- tests ---------------------------------------------------------------------------------
+
+const testing = std.testing;
+const best_asm = @import("../testing/best_asm.zig");
+const SgbdBuilder = @import("../testing/sgbd_builder.zig").SgbdBuilder;
+const FilesLoader = @import("../testing/trace_follow.zig").FilesLoader;
+const iface_offline = @import("iface_offline.zig");
+const errors = @import("errors.zig");
+const reg = best_asm.reg;
+
+fn str(comptime s: []const u8) best_asm.Arg {
+    return .{ .imm_str = s ++ "\x00" };
+}
+
+/// t.prg, built from `jobs` (name and code), opened on an offline interface with a fixed clock,
+/// a JobHost on it and a fresh machine. User files open nothing unless `files` is replaced.
+const Rig = struct {
+    arena: std.heap.ArenaAllocator,
+    shared: machine.SharedMemory,
+    m: Machine,
+    loader: FilesLoader,
+    program: container.Program,
+    cache: ops_tables.Cache,
+    props: props.Props,
+    files: files.Files,
+    fixed: clock.Fixed,
+    offline: iface_offline.Offline = .{},
+    host: JobHost,
+
+    const Job = struct { name: []const u8, code: []const u8 };
+
+    fn create(jobs: []const Job) !*Rig {
+        const t = try testing.allocator.create(Rig);
+        errdefer testing.allocator.destroy(t);
+        t.* = undefined;
+        t.arena = .init(testing.allocator);
+        errdefer t.arena.deinit();
+        const a = t.arena.allocator();
+        var b: SgbdBuilder = .init(a);
+        for (jobs) |j| _ = b.job(j.name, "", j.code);
+        _ = b.table("TAB", &.{ &.{ "A", "B" }, &.{ "1", "2" } });
+        const file = try a.alloc(FilesLoader.File, 1);
+        file[0] = .{ .name = "t.prg", .data = b.build() };
+        t.loader = .{ .files = file };
+        var diag: container.Diagnostic = .{};
+        t.program = try container.open(a, t.loader.loader(), "t", &diag);
+        t.cache = try .init(a, &t.program);
+        t.props = try .init(a, "/ecu");
+        t.files = .init(a, std.Io.failing, std.Io.Dir.cwd(), "");
+        t.fixed = .{ .gpa = a, .local = .{ .year = 2026, .month = 12, .day = 5, .hour = 12, .minute = 0, .second = 0, .ticks_ms = 0 } };
+        t.offline = .{};
+        t.shared = .init(a);
+        t.m = try .init(a, &t.shared);
+        t.host = .init(a, .{
+            .program = &t.program,
+            .loader = t.loader.loader(),
+            .cache = &t.cache,
+            .props = &t.props,
+            .files = &t.files,
+            .clock = t.fixed.clock(),
+            .interface = t.offline.interface(),
+        });
+        return t;
+    }
+
+    fn destroy(t: *Rig) void {
+        t.files.deinit();
+        t.arena.deinit();
+        testing.allocator.destroy(t);
+    }
+
+    fn job(t: *Rig, name: []const u8) *const container.Job {
+        return t.program.job(name).?;
+    }
+
+    fn run(t: *Rig, name: []const u8) !Ended {
+        return t.host.runJob(&t.m, t.job(name), .{});
+    }
+};
+
+fn code(a: Allocator) best_asm.Asm {
+    return .init(a);
+}
+
+test "the JobHost handles exactly the 71 host opcodes of run.zig's table, each in one ops file" {
+    const lists = [_][]const []const u8{ &ops_results.mnemonics, &ops_tables.mnemonics, &ops_env.mnemonics, &ops_files.mnemonics, &ops_iface.mnemonics };
+    try testing.expectEqual(71, 15 + 8 + 17 + 8 + 23);
+    try testing.expectEqual(15, ops_results.mnemonics.len);
+    try testing.expectEqual(8, ops_tables.mnemonics.len);
+    try testing.expectEqual(17, ops_env.mnemonics.len);
+    try testing.expectEqual(8, ops_files.mnemonics.len);
+    try testing.expectEqual(23, ops_iface.mnemonics.len);
+    var hosts: usize = 0;
+    for (0..operand.opcode_count) |c| {
+        const op = run.opcode(@intCast(c)).?;
+        var in: usize = 0;
+        for (lists) |l| {
+            for (l) |n| in += @intFromBool(std.mem.eql(u8, n, op.mnemonic));
+        }
+        if (op.kind == .host) {
+            hosts += 1;
+            errdefer std.debug.print("{s}: in {d} ops files\n", .{ op.mnemonic, in });
+            try testing.expectEqual(1, in);
+            try testing.expect(groups[c] != null);
+        } else {
+            try testing.expectEqual(0, in);
+            try testing.expectEqual(null, groups[c]);
+        }
+    }
+    try testing.expectEqual(71, hosts);
+    // Every listed mnemonic is a host entry (counted once each above, so 71 in all).
+    var total: usize = 0;
+    for (lists) |l| total += l.len;
+    try testing.expectEqual(71, total);
+}
+
+test "beginJob clears results, progress, the table selection and open files, and sets BipEcuFile; endJob removes it" {
+    // ExecuteJobPrivate, Net:5765 to :5790, and its finally, :5873 to :5882.
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "f.txt", .data = "x\n" });
+    const ecu_path = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(ecu_path);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var j = code(arena.allocator());
+    const t = try Rig.create(&.{.{ .name = "J", .code = j.op("eoj", .none, .none).bytes() }});
+    defer t.destroy();
+    t.files = .init(t.arena.allocator(), io, tmp.dir, ecu_path);
+    try t.props.set("EcuPath", ecu_path, false);
+    const h = &t.host;
+
+    // What a job before it left.
+    try h.store.put(.{ .name = "OLD", .type = .S, .value = .{ .text = "x" } });
+    try h.store.putSystem(.{ .name = "OLDSYS", .type = .S, .value = .{ .text = "x" } });
+    try h.store.newSet();
+    try h.store.put(.{ .name = "OPEN", .type = .S, .value = .{ .text = "x" } });
+    h.store.job_status = "OLD";
+    try h.progress.setText(t.arena.allocator(), "half");
+    h.progress.pos = 5;
+    h.progress.range = 10;
+    h.selection = .{ .file = .{ .unit = 0 }, .table = 0, .row = 1 };
+    _ = try t.files.open(try std.mem.concat(t.arena.allocator(), u8, &.{ ecu_path, "/f.txt" }));
+    try testing.expect(t.files.slots[0] != null);
+
+    try h.beginJob(t.job("J"));
+    try testing.expectEqual(0, h.store.open.count());
+    try testing.expectEqual(0, h.store.system.count());
+    try testing.expectEqual(0, h.store.sets.items.len);
+    try testing.expectEqualStrings("", h.store.job_status);
+    try testing.expectEqualStrings("", h.progress.text);
+    try testing.expectEqual(-1, h.progress.pos);
+    try testing.expectEqual(-1, h.progress.range);
+    try testing.expectEqual(tables.Selection{}, h.selection);
+    for (t.files.slots) |s| try testing.expectEqual(null, s);
+    try testing.expectEqualStrings("t", t.props.get("BipEcuFile", .operation).?);
+    // The user files' Ecu path is the EcuPath an opcode reads.
+    try testing.expectEqualStrings(t.props.get("EcuPath", .operation).?, t.files.ecu_path);
+    try testing.expectEqual(t.job("J"), h.job.?);
+
+    h.selection = .{ .file = .{ .unit = 0 }, .table = 0, .row = 1 };
+    _ = try t.files.open(try std.mem.concat(t.arena.allocator(), u8, &.{ ecu_path, "/f.txt" }));
+    h.endJob();
+    try testing.expectEqual(null, t.props.get("BipEcuFile", .operation));
+    try testing.expectEqual(tables.Selection{}, h.selection);
+    for (t.files.slots) |s| try testing.expectEqual(null, s);
+    try testing.expectEqual(null, h.job);
+}
+
+test "a job's open files are closed when the next job starts, and at its end" {
+    // Ruling F10: CloseAllUserFiles at each job's start (Net:5790) and in its finally (:5874).
+    // OPEN leaves its file open (no fclose); the end closes it, so the next job's first fopen
+    // gets handle 0 again. A file a caller opened between jobs is closed by the next start.
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "f.txt", .data = "x\n" });
+    const ecu_path = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(ecu_path);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var j = code(a);
+    _ = j.op("cfgsg", .{ .reg_s = reg.S1 }, str("EcuPath"))
+        .op("scat", .{ .reg_s = reg.S1 }, str("/f.txt"))
+        .op("fopen", .{ .reg_i = reg.I0 }, .{ .reg_s = reg.S1 })
+        .op("ergi", str("HANDLE"), .{ .reg_i = reg.I0 })
+        .op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "OPEN", .code = j.bytes() }});
+    defer t.destroy();
+    t.files = .init(a, io, tmp.dir, ecu_path);
+    try t.props.set("EcuPath", ecu_path, false);
+
+    for (0..2) |_| {
+        const e = try t.run("OPEN");
+        try testing.expectEqual(run.Outcome.done, e.outcome);
+        try testing.expectEqual(0, e.sets.?[1].get("HANDLE").?.value.integer);
+        for (t.files.slots) |s| try testing.expectEqual(null, s);
+    }
+    // Opened between jobs (as no caller does today): the next job's start closes it.
+    _ = try t.files.open(try std.mem.concat(a, u8, &.{ ecu_path, "/f.txt" }));
+    _ = try t.files.open(try std.mem.concat(a, u8, &.{ ecu_path, "/f.txt" }));
+    const e = try t.run("OPEN");
+    try testing.expectEqual(0, e.sets.?[1].get("HANDLE").?.value.integer);
+}
+
+test "R-fopenpath: a whole job opens a file through the EcuPath cfgsg gives it, and reads it" {
+    // Files.ecu_path is the exact bytes cfgsg hands the job, so EcuPath + "/" + a name in the
+    // folder is opened; any other EcuPath than the folder's would make every fopen BIP-0006.
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = "line one\nline two\n" });
+    const ecu_path = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(ecu_path);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var j = code(a);
+    _ = j.op("cfgsg", .{ .reg_s = reg.S1 }, str("EcuPath"))
+        .op("scat", .{ .reg_s = reg.S1 }, str("/fixture.txt"))
+        .op("fopen", .{ .reg_i = reg.I0 }, .{ .reg_s = reg.S1 })
+        .op("freadln", .{ .reg_s = reg.S2 }, .{ .reg_i = reg.I0 })
+        .op("ergs", str("LINE1"), .{ .reg_s = reg.S2 })
+        .op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "READ", .code = j.bytes() }});
+    defer t.destroy();
+    // The user files are made with no Ecu path, which opens nothing: the job's open works only
+    // because the JobHost hands them the EcuPath the job reads.
+    t.files = .init(a, io, tmp.dir, "");
+    try t.props.set("EcuPath", ecu_path, false);
+    const e = try t.run("READ");
+    try testing.expectEqual(run.Outcome.done, e.outcome);
+    try testing.expectEqualStrings("line one", e.sets.?[1].get("LINE1").?.value.text);
+    try testing.expectEqualStrings(ecu_path, t.files.ecu_path);
+}
+
+test "R-jobstatus: set 0's JOBSTATUS is eoj's status, copied; with SystemResults 0 there is none" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var j = code(a);
+    _ = j.op("move", .{ .reg_s = reg.S0 }, str("FROM_S0"))
+        .op("eoj", .{ .reg_s = reg.S0 }, .none);
+    var k = code(a);
+    _ = k.op("eoj", str("IMMEDIATE"), .none);
+    var n = code(a);
+    _ = n.op("eoj", .none, .none);
+    const t = try Rig.create(&.{ .{ .name = "REG", .code = j.bytes() }, .{ .name = "IMM", .code = k.bytes() }, .{ .name = "NONE", .code = n.bytes() } });
+    defer t.destroy();
+    const reg_sets = (try t.run("REG")).sets.?;
+    const imm_sets = (try t.run("IMM")).sets.?;
+    const none_sets = (try t.run("NONE")).sets.?;
+    // Each job's set 0 holds its own status, not the next job's.
+    try testing.expectEqualStrings("FROM_S0", reg_sets[0].get("JOBSTATUS").?.value.text);
+    try testing.expectEqualStrings("IMMEDIATE", imm_sets[0].get("JOBSTATUS").?.value.text);
+    try testing.expectEqualStrings("", none_sets[0].get("JOBSTATUS").?.value.text);
+    try testing.expectEqualStrings("REG", reg_sets[0].get("JOBNAME").?.value.text);
+    try testing.expectEqualStrings("T", reg_sets[0].get("VARIANTE").?.value.text);
+    try testing.expectEqualStrings("t", reg_sets[0].get("OBJECT").?.value.text);
+    try t.props.set("SystemResults", "0", false);
+    try testing.expectEqual(null, (try t.run("IMM")).sets.?[0].get("JOBSTATUS"));
+}
+
+/// The loop body of the set-cap test: a result, a set closed, L0 counted down.
+fn storeAndClose(x: *best_asm.Asm) *best_asm.Asm {
+    return x.op("ergb", str("X"), .{ .imm8 = 1 })
+        .op("enewset", .none, .none)
+        .op("subb", .{ .reg_l = reg.L0 }, .{ .imm32 = 1 });
+}
+
+test "R-endcap: a job that ends with an open set and the set cap reached fails with the cap's message; set 0 is still built" {
+    // Upstream closes the open set at eoj with no cap (Net:5856); here max_sets closed sets are
+    // the most, so the end's newSet fails the job (README D17).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var body = code(a);
+    const back: i32 = -@as(i32, @intCast(storeAndClose(&body).bytes().len + 6)); // jnz's own 6 bytes
+    var j = code(a);
+    _ = storeAndClose(j.op("move", .{ .reg_l = reg.L0 }, .{ .imm32 = results.max_sets }))
+        .op("jnz", .{ .imm32 = @bitCast(back) }, .none)
+        .op("ergb", str("Y"), .{ .imm8 = 1 })
+        .op("eoj", .none, .none);
+    // The same, ending with no open set: no failure at the cap itself.
+    var k = code(a);
+    _ = storeAndClose(k.op("move", .{ .reg_l = reg.L0 }, .{ .imm32 = results.max_sets }))
+        .op("jnz", .{ .imm32 = @bitCast(back) }, .none)
+        .op("eoj", .none, .none);
+    const t = try Rig.create(&.{ .{ .name = "OVER", .code = j.bytes() }, .{ .name = "AT", .code = k.bytes() } });
+    defer t.destroy();
+    const over = try t.run("OVER");
+    try testing.expectEqualStrings(ops_results.sets_cap_message, over.outcome.failed);
+    try testing.expectEqual(results.max_sets + 1, over.sets.?.len);
+    try testing.expectEqual(results.max_sets, over.sets.?[0].get("SAETZE").?.value.integer);
+    const at = try t.run("AT");
+    try testing.expectEqual(run.Outcome.done, at.outcome);
+    try testing.expectEqual(results.max_sets + 1, at.sets.?.len);
+}
+
+test "R-compat: Machine.compat_mode follows a CompatMode set through the API before each job" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var j = code(arena.allocator());
+    _ = j.op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
+    defer t.destroy();
+    try testing.expectEqual(1, t.m.compat_mode);
+    try t.props.set("CompatMode", "0", false);
+    _ = try t.run("J");
+    try testing.expectEqual(0, t.m.compat_mode);
+    try t.props.set("CompatMode", "1", false);
+    _ = try t.run("J");
+    try testing.expectEqual(1, t.m.compat_mode);
+}
+
+test "R-tabsel: the table selection is closed at each job's start and end" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // SEL selects TAB and leaves it; ROWS stores the selection's row count, header included
+    // (TAB's 2), or 0 with no table selected (OpTabrows).
+    var sel = code(a);
+    _ = sel.op("tabset", str("TAB"), .none).op("eoj", .none, .none);
+    var rows = code(a);
+    _ = rows.op("tabrows", .{ .reg_l = reg.L0 }, .none)
+        .op("ergl", str("ROWS"), .{ .reg_l = reg.L0 })
+        .op("eoj", .none, .none);
+    var both = code(a);
+    _ = both.op("tabset", str("TAB"), .none)
+        .op("tabrows", .{ .reg_l = reg.L0 }, .none)
+        .op("ergl", str("ROWS"), .{ .reg_l = reg.L0 })
+        .op("eoj", .none, .none);
+    const t = try Rig.create(&.{ .{ .name = "SEL", .code = sel.bytes() }, .{ .name = "ROWS", .code = rows.bytes() }, .{ .name = "BOTH", .code = both.bytes() } });
+    defer t.destroy();
+    try testing.expectEqual(2, (try t.run("BOTH")).sets.?[1].get("ROWS").?.value.integer);
+    // The end closes SEL's selection.
+    try testing.expectEqual(run.Outcome.done, (try t.run("SEL")).outcome);
+    try testing.expectEqual(tables.Selection{}, t.host.selection);
+    try testing.expectEqual(0, (try t.run("ROWS")).sets.?[1].get("ROWS").?.value.integer);
+    // A selection left from before is closed at the next start.
+    t.host.selection = .{ .file = null, .table = 0, .row = -1 };
+    try testing.expectEqual(0, (try t.run("ROWS")).sets.?[1].get("ROWS").?.value.integer);
+}
+
+test "R-failmsg: a job's failure message is the host's copy, not the machine's reused room" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var j = code(arena.allocator());
+    _ = j.op("waitex", .{ .imm32 = 0x80000000 }, .none).op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
+    defer t.destroy();
+    const e = try t.run("J");
+    const want = "millisecondsTimeout ('-2147483648') must be greater than or equal to '-1'.";
+    try testing.expectEqualStrings(want, e.outcome.failed);
+    // The machine's room is written by the next failFmt.
+    t.m.failFmt("another message {d}", .{1}) catch {};
+    try testing.expectEqualStrings(want, e.outcome.failed);
+    // A failed job still has set 0, and no open set closed.
+    try testing.expectEqual(1, e.sets.?.len);
+}
+
+test "a job that fails before its loop has no result sets, as upstream's ResultSets stays null" {
+    // ArrayMaxBufSize past the string register cap (Machine.beginJob) comes before
+    // ExecuteJobPrivate's try (Net:5786), so its finally never builds set 0.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var j = code(arena.allocator());
+    _ = j.op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
+    defer t.destroy();
+    const units = @constCast(t.program.units);
+    units[0].string_size = Machine.string_size_cap + 1;
+    const e = try t.run("J");
+    try testing.expect(e.outcome == .failed);
+    try testing.expectEqual(null, e.sets);
+}
+
+/// An offline interface whose InterfaceConnect returns error.Canceled, as a cable read would
+/// when the job is cancelled while it waits.
+const CancellingInterface = struct {
+    vtable: iface.VTable,
+    offline: iface_offline.Offline = .{},
+
+    fn init() CancellingInterface {
+        var o: iface_offline.Offline = .{};
+        var v = o.interface().vtable.*;
+        v.connect = connect;
+        return .{ .vtable = v };
+    }
+
+    fn interface(self: *CancellingInterface) iface.Interface {
+        return .{ .ctx = &self.offline, .vtable = &self.vtable };
+    }
+
+    fn connect(_: *anyopaque, _: *Machine) iface.Error!bool {
+        return error.Canceled;
+    }
+};
+
+test "R-cancelhost: error.Canceled from the interface ends a whole job as cancelled, never as an EDIABAS error or a failure" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var j = code(a);
+    _ = j.op("ergb", str("BEFORE"), .{ .imm8 = 1 })
+        .op("xconnect", .none, .none)
+        .op("ergb", str("AFTER"), .{ .imm8 = 1 })
+        .op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
+    defer t.destroy();
+    var cancelling: CancellingInterface = .init();
+    t.host.options.interface = cancelling.interface();
+    var out: std.Io.Writer.Allocating = .init(a);
+    const e = try t.host.runJob(&t.m, t.job("J"), .{ .trace = &out.writer });
+    try testing.expectEqual(run.Outcome.cancelled, e.outcome);
+    try testing.expectEqual(errors.err_none, t.m.error_last);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "SetError") == null);
+    try testing.expect(std.mem.endsWith(u8, out.written(), ": xconnect\n"));
+    // Set 0 is built (the finally runs for an abort too); the open set, BEFORE, is lost.
+    try testing.expectEqual(1, e.sets.?.len);
+    try testing.expectEqual(null, t.props.get("BipEcuFile", .operation));
+}
+
+fn cancelledWait(io: std.Io) !run.Outcome {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var j = code(arena.allocator());
+    _ = j.op("waitex", .{ .imm32 = clock.max_wait_ms }, .none)
+        .op("ergb", str("AFTER"), .{ .imm8 = 1 })
+        .op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
+    defer t.destroy();
+    var system: clock.System = .{ .io = io };
+    t.host.options.clock = system.clock();
+    return (try t.host.runJob(&t.m, t.job("J"), .{ .io = io })).outcome;
+}
+
+test "R-clockhost: a cancel that arrives during a wait ends the job as cancelled at the next instruction" {
+    // clock.System re-arms the cancel the sleep took (Io.recancel); the run loop's check before
+    // the next instruction (run.Options.io) sees it. The cancel may arrive before the wait or
+    // during it; either way the job ends cancelled at once (a lost cancel would wait 60 s and
+    // end the job done).
+    var f = try testing.io.concurrent(cancelledWait, .{testing.io});
+    try testing.expectEqual(run.Outcome.cancelled, try f.cancel(testing.io));
+}
+
+test "setInterface: Interface and IfhVersion are the interface's names" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var p: props.Props = try .init(arena.allocator(), "/ecu");
+    var o: iface_offline.Offline = .{};
+    try setInterface(&p, o.interface());
+    try testing.expectEqualStrings("OFFLINE", p.get("Interface", .operation).?);
+    try testing.expectEqualStrings("offline interface (no IFH)", p.get("IfhVersion", .operation).?);
+}

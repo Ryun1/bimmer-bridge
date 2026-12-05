@@ -37,9 +37,10 @@ const usage_text =
     \\  "<file name>: <reason>", never into FILE). Lines are sorted by the file name as on disk, by byte.
     \\  FILE must not be inside DIR.
     \\follow: runs each job of a steps file (dev/coverage/TraceSteps.cs, as dev/golden/trace-offline.txt.gz)
-    \\  on the Zig interpreter over the SGBDs of --ecu DIR, every trace line held to the file's. A run is
-    \\  followed up to its first opcode the core does not run. Prints a line per run ("NAME: N steps", or
-    \\  "NAME: stopped at OPCODE after N steps"), then the totals; at a mismatch, both lines, and exit 1.
+    \\  on the Zig interpreter's job host over the SGBDs of --ecu DIR (its EcuPath, and the folder fopen
+    \\  reads), on the offline interface, every trace line held to the file's with the folder as <ECU>.
+    \\  Prints a line per run ("NAME: N steps", or "NAME: the trace ends inside a job, after N steps"),
+    \\  then the totals; at a mismatch, both lines, and exit 1.
     \\  --trace DIR: each run's lines as the Zig engine wrote them, to DIR/<run>.trc, for
     \\  `node dev/trace-diff.ts` against the .NET engine's (dev/coverage run --trace).
     \\
@@ -299,7 +300,15 @@ fn followCommand(io: std.Io, gpa: Allocator, steps_path: []const u8, ecu_path: [
 
     var loader: container.DirLoader = .{ .io = io, .dir = ecu };
     const sink: ?trace_follow.TraceSink = if (traces) |*t| t.sink() else null;
-    const f = trace_follow.followTextTo(arena, .dir(&loader), text, sink) catch |e| {
+    // The folder's real path is the EcuPath: the steps file's <ECU> stands for it, and fopen
+    // opens files under it (decision C).
+    const real = ecu.realPathFileAlloc(io, ".", arena) catch |e| {
+        try err.print("ediabasd-run: {s}: {s}\n", .{ ecu_path, @errorName(e) });
+        try err.flush();
+        return exit_error;
+    };
+    const setup: trace_follow.Setup = .{ .ecu_path = real, .files_dir = ecu, .io = io };
+    const f = trace_follow.followTextTo(arena, .dir(&loader), text, setup, sink) catch |e| {
         const what = switch (e) {
             error.InvalidSteps => "not a steps file",
             error.BadRunName => "a run name that is not a file name",
@@ -529,10 +538,11 @@ test "ediabasd-run follow on corpus a's steps and upstream's folder: a line per 
     try testing.expectEqual(@as(u8, 0), r.code);
     // 125 runs, then the totals.
     try testing.expectEqual(126, std.mem.count(u8, r.stdout, "\n"));
-    try testing.expect(std.mem.endsWith(u8, r.stdout, "\n122 of 125 runs followed to their end, 43040 steps compared\n"));
-    try testing.expect(std.mem.startsWith(u8, r.stdout, "results10: stopped at tabset after "));
-    try testing.expect(std.mem.indexOf(u8, r.stdout, "\nresults11: stopped at tabcols after ") != null);
-    try testing.expect(std.mem.indexOf(u8, r.stdout, "\nresults32: stopped at tabset after ") != null);
+    try testing.expect(std.mem.endsWith(u8, r.stdout, "\n125 of 125 runs followed to their end, 58920 steps compared\n"));
+    try testing.expect(std.mem.startsWith(u8, r.stdout, "results10: "));
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "stopped at") == null);
+    // TEST_CFG_FLAGS's cfgis "IfhTrace" closed results11's .NET trace.
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "\nresults11: the trace ends inside a job, after ") != null);
     // results30 runs no instruction.
     try testing.expect(std.mem.indexOf(u8, r.stdout, "\nresults30: 0 steps\n") != null);
 }
@@ -569,11 +579,19 @@ test "ediabasd-run follow --trace writes a file per run, holding the lines the Z
     try testing.expect(expected.items.len > 0);
     const got = try dir.readFileAlloc(testing.io, "results12.trc", a, .unlimited);
     try testing.expectEqualStrings(expected.items, got);
-    // results10 stops at tabset: its file ends with that step's ">" line, which was compared.
-    const r10 = try dir.readFileAlloc(testing.io, "results10.trc", a, .unlimited);
-    const last = std.mem.lastIndexOfScalar(u8, r10[0 .. r10.len - 1], '\n') orelse return error.TestUnexpectedResult;
-    try testing.expect(std.mem.indexOf(u8, r10[last..], ": tabset ") != null);
-    try testing.expectEqual('>', r10[last + 1]);
+    // results11's trace ends inside TEST_CFG_FLAGS: its file holds the run's lines, then the one
+    // line the engine wrote past them (the step after the cfgis that closed the .NET trace).
+    const s11 = (std.mem.indexOf(u8, text, "run results11\n") orelse return error.TestUnexpectedResult) + "run results11\n".len;
+    const e11 = std.mem.indexOfPos(u8, text, s11, "\nrun ") orelse return error.TestUnexpectedResult;
+    var lines11: std.ArrayList(u8) = .empty;
+    var it11 = std.mem.splitScalar(u8, text[s11 .. e11 + 1], '\n');
+    while (it11.next()) |l| {
+        if (l.len == 0 or std.mem.startsWith(u8, l, "job ") or std.mem.startsWith(u8, l, "end ")) continue;
+        try lines11.print(a, "{s}\n", .{l});
+    }
+    const r11 = try dir.readFileAlloc(testing.io, "results11.trc", a, .unlimited);
+    try testing.expect(std.mem.startsWith(u8, r11, lines11.items));
+    try testing.expectEqual(1, std.mem.count(u8, r11[lines11.items.len..], "\n"));
 }
 
 test "ediabasd-run follow: a steps file with one line altered is exit 1, both lines printed" {

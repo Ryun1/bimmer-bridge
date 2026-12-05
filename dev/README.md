@@ -253,28 +253,34 @@ ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
   ```
 
 - `follow`: runs each job of a steps file (`dev/golden/trace-offline.txt.gz` or
-  `trace-fixtures.txt.gz`) on the Zig interpreter over the SGBDs of `--ecu DIR`, in the file's
-  order, and holds every line the run loop writes (`>`, `<` and `SetError:`) and each job's end to
-  the file's. A run is followed up to its first opcode the core does not run (a table, config,
-  file or interface opcode). The 16 result, progress and wait opcodes run as nothing, and their
-  operands are still compared. It prints a line per run, `results12: 23 steps` or `results11:
-  stopped at tabcols after 37776 steps`, then `122 of 125 runs followed to their end, 43040 steps
-  compared`. Steps are compared `>` lines. At the first line that differs it prints both lines,
+  `trace-fixtures.txt.gz`) on the Zig interpreter's job host (`ediabasd/src/interp/host.zig`, all
+  71 host opcodes) over the SGBDs of `--ecu DIR`, in the file's order, on the offline interface,
+  and holds every line the run loop writes (`>`, `<` and `SetError:`) and each job's end to the
+  file's. Each run gets what `coverage run --trace` gives the .NET engine: EcuPath the folder's
+  real path (also where `fopen` reads), `IfhTrace` 3, a fresh interface; the folder in a line is
+  written `<ECU>` before it is compared, as `TraceSteps.cs` writes it. It prints a line per run,
+  `results12: 23 steps` or `results11: the trace ends inside a job, after N steps` (its
+  `TEST_CFG_FLAGS` closes the .NET trace), then `125 of 125 runs followed to their end, 58920
+  steps compared`. Steps are compared `>` lines. A steps file does not carry an own job's results
+  request, so `follow` sets none: `trace-fixtures.txt.gz`'s second `HOST_ETAG` (its request leaves
+  out `UNWANTED`) differs, and so does `FILE_OUTSIDE`, which this engine refuses (decision C,
+  README D22); the Zig test (`fixtures.zig`) gives the requests and handles `FILE_OUTSIDE` by name. At the first line that differs it prints both lines,
   `expected:` from the file and `got:` from the engine, and exits 1. Exit 0 no mismatch, 1 a
   mismatch or an error (a steps file or folder it cannot read, or a steps file whose text is
   larger than 256 MiB once gunzipped), 2 usage.
 - `follow --trace DIR`: also writes each run's lines as the Zig engine wrote them to
   `DIR/<run>.trc`, one file per run (a run with no job gets an empty file), for `trace-diff.ts`
-  against the .NET engine's trace of the same run. A run that stopped ends at the `>` line of
-  the opcode it stopped at, a run that mismatched at the line that differed, a run cut short by
-  an error at the last line written:
+  against the .NET engine's trace of the same run. The lines are written as compared, the folder
+  as `<ECU>` (the .NET trace has the path there). A run whose trace ends inside a job ends at the
+  first line past it, a run that mismatched at the line that differed, a run cut short by an
+  error at the last line written:
 
   ```sh
   $D run --project dev/coverage -- run --interface offline --trace /tmp/trc-net --out /tmp/a.jsonl
   ediabasd/zig-out/dev/ediabasd-run follow dev/golden/trace-offline.txt.gz \
     --ecu third_party/ediabaslib/EdiabasLib/Test/Ecu --trace /tmp/trc-zig
   node dev/trace-diff.ts /tmp/trc-net/results12.trc /tmp/trc-zig/results12.trc   # same: 46 steps
-  node dev/trace-diff.ts /tmp/trc-net/results11.trc /tmp/trc-zig/results11.trc   # differs at the Zig trace's end, at tabcols
+  node dev/trace-diff.ts /tmp/trc-net/results11.trc /tmp/trc-zig/results11.trc   # differs at the Zig trace's last line, past TEST_CFG_FLAGS' cfgis
   ```
 
   `trace-diff` counts `>` and `<` lines, `follow` only `>` lines, so `results12`'s 23 steps are
