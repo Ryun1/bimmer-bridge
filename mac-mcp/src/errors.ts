@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/errors.ts (docs/development.md): a change to the shared part is made in both.
 /**
  * Typed errors and the user-facing messages for them. Every message here is shown to the
  * user (through Claude) as the text of a failed tool call, so each says what to do.

@@ -15,7 +15,8 @@ to the VM: [install.md](install.md#updating).
   [install.md](install.md#1-prerequisites-on-the-mac).
 - **Python 3** (the macOS one is enough), for `dev/serve.py` and its tests.
 - The MCP server's dependencies, once: `(cd mac-mcp && npm ci)`. `dev/` has none of its own; its
-  tests run from `mac-mcp` and use its packages.
+  tests run from `mac-mcp` and use its packages. The watch server (`vm-watch/`) has its own:
+  `(cd vm-watch && npm ci)`.
 
 ## Test suites
 
@@ -24,6 +25,7 @@ to the VM: [install.md](install.md#updating).
 | agent | `(cd vm-agent && dotnet test EdiabasAgent.Tests)` | xUnit tests of `EdiabasAgent.Core` against fakes: config, policy (every shared case), description screen, path rules, conflict matching, EDIABAS service against a fake API, result shaping, audit lines |
 | MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub agent, policy (every shared case), VM lookup, token, formatting (km to miles), audit |
 | deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
+| watch server | `(cd vm-watch && npm run typecheck && npm test)` | vitest: the `vm-watch/` server's five `vm_*` tools, its VM client, config, token and VM finder against a fake agent, and its boundary test (no EDIABAS path, only GETs, networking only through the client). Not run by CI or `release.sh` yet: run it by hand, or let the pre-push hook run it |
 | dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | replay agent, scrubber, and a session of the real MCP server answering tool calls from the replay agent, all on synthetic recordings in temporary folders; and a check that every committed fixture needs no scrubbing |
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
@@ -56,18 +58,44 @@ install. `$D test dev/coverage.Tests` and `$D test dev/census.Tests` run `zig bu
 Under `BIMMER_WRITE_FIXTURES=1` they pass `-Dfixtures_untested=true`, which skips those tests, so
 that a changed fixture can get its new golden trace ([dev/golden/README.md](../dev/golden/README.md)).
 
+### The watch server's copies
+
+`vm-watch/src` holds cut copies of the MCP server's VM code, not imports of it, so the watch
+server stays its own package. Until the VM side leaves `mac-mcp/` (plan 11) both are live, and a
+change to the shared part of one is made in both: the proof before the token is sent, the token
+reader, the VM finder and the file-text fence above all. Each source's first comment line names
+its copy; files in `vm-watch/` cannot name the other package (its boundary test refuses the
+name), so this table is the way back.
+
+| `vm-watch/src/` | Cut from `mac-mcp/src/` | What was kept |
+|---|---|---|
+| `client.ts` | `agentClient.ts` | the `/hello` proof, the request and the six watch paths; no EDIABAS path, no queue |
+| `locate.ts` | `vmAddress.ts` | all of it, with the config type renamed |
+| `token.ts` | `token.ts` | all of it, with the finder's module renamed |
+| `config.ts` | `config.ts` | `vmName`, `vmMac`, `agentPort`, the five environment variables and the Keychain item; other keys are passed over |
+| `errors.ts` | `errors.ts` | the errors the client, the finder, the token reader and the server can raise |
+| `format.ts` | `format.ts`, `textBudget.ts` | the agent lines of `formatHealth`, the windows, caption and log formatters (the VM's), the file-text fence (`fileTextTag`, `formatLogRead`), and `fitText` |
+| `server.ts` | `server.ts`, `bridgeLogs.ts` | the five `vm_*` tools and `run()`, without audit, notice or footer; `logRange` |
+| `index.ts` | `index.ts`, `deps.ts` | the stdio start-up and `execFile`, with no shell |
+
+`dev/test/vm-watch-copies.test.ts` checks that each source names its copy, that `token.ts` and
+the VM finder are the same file but for one name, and that the proof functions
+(`helloProof`, `proofMatches`, `definedQuery`), the text cleaning, the fence and `fitText` are the
+same functions in both. It does not compare the rest (the client's class methods, the formatters
+that were cut): a change there needs a reader who checks the other copy.
+
 ### CI and git hooks
 
-CI (`.github/workflows/ci.yml`) runs every suite above except `release.sh` on each push to
-`main` and each pull request, as parallel jobs. The MCP server, dev tools and deploy server suites
-run on Linux. The Zig suites, the agent with the native engine, and the parity harness each run
+CI (`.github/workflows/ci.yml`) runs every suite above except `release.sh` and the watch server
+on each push to `main` and each pull request, as parallel jobs. The MCP server, dev tools and
+deploy server suites run on Linux. The Zig suites, the agent with the native engine, and the parity harness each run
 in their own macOS job, with the submodule checked out. One more job runs the Zig suites on Linux
 through `dev/linux-suite.sh` on x86_64; it fails if any ediabasd test is skipped.
 
 The hooks in `.githooks/` are turned on once per clone with
 `git config core.hooksPath .githooks`. `pre-commit` runs `dev/check-no-bmw-files.sh`.
-`pre-push` runs that check plus the MCP server, dev tools and deploy server suites, in parallel,
-which take about 10 seconds. `--no-verify` skips a hook once.
+`pre-push` runs that check plus the MCP server, watch server, dev tools and deploy server suites,
+in parallel, which take about 10 seconds. `--no-verify` skips a hook once.
 
 `zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
 building `engine/` runs it, so a failing kline test fails the engine build too. `zig build` in

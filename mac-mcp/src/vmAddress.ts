@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/locate.ts (docs/development.md): a change to the shared part is made in both.
 import type { NetworkInterfaceInfo } from "node:os";
 import type { Config } from "./config.js";
 import { configError, vmNotRunning } from "./errors.js";

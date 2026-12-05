@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/config.ts (docs/development.md): a change to the shared part is made in both.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";

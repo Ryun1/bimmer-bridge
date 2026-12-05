@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/token.ts (docs/development.md): a change to the shared part is made in both.
 import { createHash } from "node:crypto";
 import { BridgeError, noToken } from "./errors.js";
 import type { ExecFileFn } from "./vmAddress.js";
