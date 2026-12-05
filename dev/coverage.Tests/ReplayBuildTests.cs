@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using EdiabasAgent.Core;
 using Ediabasd;
 using EdiabasLib.Native;
@@ -189,6 +190,77 @@ public sealed class ReplayBuildTests : IDisposable
     }
 
     [Fact]
+    public void A_state_folder_that_is_not_a_replay_builds_own_is_refused_and_nothing_in_it_changes()
+    {
+        // P5-R10: an installed engine may run with any XDG_STATE_HOME; a folder holding its
+        // latch or its audit log, with no marker, is not the replay build's to use.
+        var config = Config(ReplayKey(Recording("a.jsonl")));
+        foreach (var file in new[] { "latch.json", "audit.log" })
+        {
+            Directory.CreateDirectory(StateFolder);
+            File.WriteAllText(Path.Combine(StateFolder, file), "{\"refused\":\"a real refusal\"}");
+            var before = Snapshot(_dir);
+            foreach (var args in new[] { new[] { "health" }, ["unlatch"], ["serve"], ["job", "fix_iface", "IFACE_CONNECT"] })
+            {
+                var (exit, output, err) = Run(Env(), "{\"id\":1,\"method\":\"health\"}\n", [.. args, "--config", config]);
+                Assert.True(exit == 78, $"{file} {args[0]}: {err}");
+                Assert.Equal(Ok, output);
+                Assert.Equal("ediabasd: " + Replay.StateNotOwn + Environment.NewLine, err);
+            }
+
+            // The host factory refuses it too (a host made in process).
+            var (loaded, _) = NativeConfig.Load(config, Env(), ["replay", "replayStrict"]);
+            var thrown = Assert.Throws<NativeConfigException>(() => Replay.MakeHost(loaded!, TextWriter.Null));
+            Assert.Equal(Replay.StateNotOwn, thrown.Message);
+            Assert.Equal(before, Snapshot(_dir));
+            Assert.False(File.Exists(Path.Combine(StateFolder, Replay.Marker)));
+            Directory.Delete(StateFolder, recursive: true);
+        }
+
+        // A state folder that is a file, not a folder: refused, left as it is.
+        Directory.CreateDirectory(State);
+        File.WriteAllText(StateFolder, "x");
+        Assert.Equal(78, Run("health", "--config", config).Exit);
+        Assert.Equal("x", File.ReadAllText(StateFolder));
+    }
+
+    [Fact]
+    public void An_empty_or_absent_state_folder_is_taken_and_gains_the_marker()
+    {
+        var config = Config(ReplayKey(Recording("a.jsonl")));
+
+        // Absent.
+        Assert.False(Directory.Exists(State));
+        var (exit, _, err) = Run("health", "--config", config);
+        Assert.True(exit == 0, err);
+        Assert.True(File.Exists(Path.Combine(StateFolder, Replay.Marker)));
+
+        // Empty.
+        Directory.Delete(StateFolder, recursive: true);
+        Directory.CreateDirectory(StateFolder);
+        (exit, _, err) = Run("unlatch", "--config", config);
+        Assert.True(exit == 0, err);
+        Assert.True(File.Exists(Path.Combine(StateFolder, Replay.Marker)));
+
+        // The marker and the replay build's own files: taken, and a latch the build wrote is
+        // read (unlatch removes it) where a folder without the marker would have been refused.
+        File.WriteAllText(Path.Combine(StateFolder, "audit.log"), "");
+        File.WriteAllText(Path.Combine(StateFolder, "variants.json"), "{}");
+        new RefusalLatch(Path.Combine(StateFolder, "latch.json")).Set(new LatchInfo("2026-01-01T00:00:00Z", "FIX", "JOB", "send", "service", "010F", "", 0));
+        (exit, _, err) = Run("unlatch", "--config", config);
+        Assert.True(exit == 0, err);
+        Assert.False(File.Exists(Path.Combine(StateFolder, "latch.json")));
+        (exit, _, err) = Run("health", "--config", config);
+        Assert.True(exit == 0, err);
+
+        // The host factory takes an empty folder too, and marks it.
+        Directory.Delete(StateFolder, recursive: true);
+        var (loaded, _) = NativeConfig.Load(config, Env(), ["replay", "replayStrict"]);
+        using (Replay.MakeHost(loaded!, TextWriter.Null)) { }
+        Assert.True(File.Exists(Path.Combine(StateFolder, Replay.Marker)));
+    }
+
+    [Fact]
     public void Health_says_replay_and_the_installed_engines_name()
     {
         var source = Folder("empty");
@@ -339,12 +411,29 @@ public sealed class ReplayBuildTests : IDisposable
 
             foreach (var name in names) Assert.False(text.Contains(name, StringComparison.Ordinal), $"{file} names {name}");
             Assert.False(text.Contains("EdiabasdReplay", StringComparison.Ordinal), $"{file} names the replay build");
+            Assert.False(ReachesAReplay(text), $"{file} calls a Replay( or imports LiveCable or KlineTransport by using static or an alias");
         }
+
+        // The positive controls: what the name scan alone would miss, ReachesAReplay catches.
+        Assert.True(ReachesAReplay("using static EdiabasLib.Native.KlineTransport;\nvar t = Replay(path, true, null);"));
+        Assert.True(ReachesAReplay("using static EdiabasLib.Native.KlineTransport;"));
+        Assert.True(ReachesAReplay("using T = EdiabasLib.Native.KlineTransport;\nvar t = T.Replay(path);"));
+        Assert.True(ReachesAReplay("using   Cable =  Ediabasd.LiveCable ;"));
+        Assert.True(ReachesAReplay("var t = KlineTransport . Replay (path);"));
+        Assert.True(ReachesAReplay("Func<string, KlineTransport> f = KlineTransport.Replay;"));
+        Assert.False(ReachesAReplay("KlineReason.ReplayMismatch => \"replay_mismatch\","));
 
         var replay = Sources(Path.Combine(root, "dev", "ediabasd-replay")).ToList();
         Assert.Equal(["Program.cs"], replay.Select(Path.GetFileName));
         Assert.Contains("KlineTransport.Replay", File.ReadAllText(replay[0]));
     }
+
+    /// A call of any Replay( (a using static or an alias of the transport leaves only that), a
+    /// method group named Replay, or a using static or alias naming KlineTransport or LiveCable.
+    static bool ReachesAReplay(string text) =>
+        Regex.IsMatch(text, @"\bReplay\s*[(;,)]")
+        || Regex.IsMatch(text, @"\busing\s+static\s+[\w.]*\b(KlineTransport|LiveCable)\b")
+        || Regex.IsMatch(text, @"\busing\s+\w+\s*=\s*[\w.]*\b(KlineTransport|LiveCable)\b");
 
     [Fact]
     public void The_installed_project_does_not_reference_the_replay_build()

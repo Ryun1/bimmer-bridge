@@ -15,7 +15,9 @@ namespace EdiabasdReplay;
 /// in ordinal name order, one each, every open past the last failing as no device) and
 /// <c>"replayStrict"</c> (optional, true or false). "An open" is one live instance: one per
 /// request that runs a live job. It refuses to start unless XDG_STATE_HOME names a state folder
-/// of its own, so a recording's refusal never latches the installed engine and its
+/// of its own (not the default one; empty or absent, when it writes the marker file
+/// <c>replay-build</c> there, or holding that marker), so a recording's refusal never latches the
+/// installed engine, whatever XDG_STATE_HOME that one runs with, and its
 /// <c>unlatch</c> never clears a real latch; its audit lines' origin is <c>replay-stdio</c> or
 /// <c>replay-cli</c>. Health's cable is <c>{"state": "replay", "port": &lt;the source&gt;}</c>.
 /// </summary>
@@ -26,6 +28,12 @@ public static class Program
     public const string ReplayRequired = "config: this is a replay build; \"replay\" is required";
 
     public const string StrictNotBoolean = "config: \"replayStrict\" must be true or false";
+
+    public const string StateNotOwn = "config: this is a replay build; its state folder is not a replay build's own (it is not empty and holds no replay-build marker): set XDG_STATE_HOME to an empty folder";
+
+    /// The file a replay build writes into an empty or absent state folder when it first uses
+    /// it; a state folder that is not empty is taken only if it holds this file.
+    public const string Marker = "replay-build";
 
     /// What a lenient replay's recording (recordDir) holds after a mismatch; the coverage
     /// runner's RecordingNames.LacksSends, word for word (ReplayBuildTests holds them equal).
@@ -58,18 +66,29 @@ public static class Program
             return Cli.ConfigError;
         }
 
+        if (!ClaimStateDir(Path.Combine(env["XDG_STATE_HOME"]!, NativeConfig.AppDir)))
+        {
+            error.WriteLine("ediabasd: " + StateNotOwn);
+            return Cli.ConfigError;
+        }
+
         return Cli.Run(args, input, output, error, env, DevKeys, config => MakeHost(config, error), "replay-");
     }
 
     /// The host Cli.Run uses: the installed engine's, with the recording as its cable, health's
     /// cable the source, and no holder lookup. Throws NativeConfigException (exit 78) for a
     /// missing or bad "replay", a "replayStrict" that is not a boolean, or a state folder that
-    /// is the default one. error gets the replay's "ediabasd: recording:" lines.
+    /// is the default one or not a replay build's own. error gets the replay's "ediabasd: recording:" lines.
     public static EdiabasdHost MakeHost(NativeConfig config, TextWriter error)
     {
         if (!OwnStateDir(config.StateDir, [Environment.GetEnvironmentVariable("HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)]))
         {
             throw new NativeConfigException(StateRequired);
+        }
+
+        if (!ClaimStateDir(config.StateDir))
+        {
+            throw new NativeConfigException(StateNotOwn);
         }
 
         var source = ReplaySource.FromConfig(config, error);
@@ -90,6 +109,42 @@ public static class Program
         var home = env.TryGetValue("HOME", out var h) ? h : null;
         return OwnStateDir(Path.Combine(xdg, NativeConfig.AppDir),
             [home, Environment.GetEnvironmentVariable("HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)]);
+    }
+
+    /// Whether stateDir is a replay build's own: absent or empty (then it is created and gets the
+    /// marker), or holding the marker. A folder that holds anything else without the marker is
+    /// another engine's (the installed one may run with any XDG_STATE_HOME): nothing in it is
+    /// created or changed. Anything that cannot be read or written is not the build's own.
+    internal static bool ClaimStateDir(string stateDir)
+    {
+        try
+        {
+            var marker = Path.Combine(stateDir, Marker);
+            if (Directory.Exists(stateDir))
+            {
+                if (File.Exists(marker))
+                {
+                    return true;
+                }
+
+                if (Directory.EnumerateFileSystemEntries(stateDir).Any())
+                {
+                    return false;
+                }
+            }
+            else if (File.Exists(stateDir) || new FileInfo(stateDir).LinkTarget != null)
+            {
+                return false;
+            }
+
+            Directory.CreateDirectory(stateDir);
+            File.WriteAllText(marker, "this state folder belongs to an ediabasd replay build\n");
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     static bool OwnStateDir(string stateDir, string?[] homes)
@@ -336,8 +391,9 @@ static class FileKind
                 _ => Kind.Other,
             };
         }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or ArgumentException)
+        catch (Exception)
         {
+            // Whatever the shim or the marshalling throws: refused, never a crash.
             return Kind.Other;
         }
     }

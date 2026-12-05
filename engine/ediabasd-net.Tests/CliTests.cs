@@ -230,7 +230,9 @@ public sealed class CliTests : IDisposable
         // Every source file of the installed engine: Cli.Run is called in Program.cs only, once.
         foreach (var file in Directory.EnumerateFiles(engine, "*.cs", SearchOption.AllDirectories))
         {
-            if (file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}") || file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")) continue;
+            // bin/ and obj/ as a folder of the project, not anywhere in the absolute path (a
+            // checkout under a folder named bin would otherwise skip every file).
+            if (Path.GetRelativePath(engine, file).Split(Path.DirectorySeparatorChar).SkipLast(1).Any(p => p is "bin" or "obj")) continue;
             if (Path.GetFileName(file) is "Program.cs" or "Cli.cs") continue;
             Assert.DoesNotContain("Cli.Run(", File.ReadAllText(file));
         }
