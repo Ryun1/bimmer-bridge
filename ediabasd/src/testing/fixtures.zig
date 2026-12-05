@@ -24,14 +24,14 @@ const bip_0006_bit = 6;
 
 // Registers. I0 is B0-B1 and L1 is B4-B7 (one byte file), so these do not overlap.
 const handle = reg.I0; // B0-B1
-const flag = reg.B0 + 2; // B2
-const pos = reg.L0 + 1; // B4-B7
-const line_pos = reg.L0 + 2; // B8-BB
-const byte0 = reg.B0 + 12; // BC
-const path = reg.S0 + 1;
-const line1 = reg.S0 + 2;
-const line2 = reg.S0 + 3;
-const line2_again = reg.S0 + 4;
+const flag = reg.B2;
+const pos = reg.L1; // B4-B7
+const line_pos = reg.L2; // B8-BB
+const byte0 = reg.BC;
+const path = reg.S1;
+const line1 = reg.S2;
+const line2 = reg.S3;
+const line2_again = reg.S4;
 
 fn str(comptime s: []const u8) best_asm.Arg {
     return .{ .imm_str = s ++ "\x00" };

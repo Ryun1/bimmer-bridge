@@ -30,19 +30,94 @@ pub const Arg = union(enum) {
     idx_reg_len_reg: struct { r: u8, ri: u8, rl: u8 },
 };
 
-/// Register numbers (EdiabasNet.RegisterList, EdiabasNet.cs:1865), the first of each run:
-/// B0-BF, I0-I7, L0-L3, S0-S7, F0-F7, S8-SF, then B10-B1F, I8-IF, L4-L7. The byte, int and long
-/// registers share one 32-byte file: I0 is B0-B1, L0 is B0-B3, and B10 follows BF.
+/// Every register, under upstream's name (Register.GetName) and number (EdiabasNet.RegisterList,
+/// EdiabasNet.cs:1865): B0-BF, I0-IF, L0-L7, S0-SF, F0-F7, A0-AF. The numbers do not run on
+/// across a group (S7 is 0x23 but S8 is 0x2C; BF is 0x0F but A0 is 0x80): name a register, do
+/// not add to one. The byte, int and long registers share one 32-byte file: I0 is B0-B1, L0 is
+/// B0-B3, I8 is A0-A1, L4 is A0-A3, and A0-AF are bytes 16-31.
 pub const reg = struct {
     pub const B0: u8 = 0x00;
+    pub const B1: u8 = 0x01;
+    pub const B2: u8 = 0x02;
+    pub const B3: u8 = 0x03;
+    pub const B4: u8 = 0x04;
+    pub const B5: u8 = 0x05;
+    pub const B6: u8 = 0x06;
+    pub const B7: u8 = 0x07;
+    pub const B8: u8 = 0x08;
+    pub const B9: u8 = 0x09;
+    pub const BA: u8 = 0x0A;
+    pub const BB: u8 = 0x0B;
+    pub const BC: u8 = 0x0C;
+    pub const BD: u8 = 0x0D;
+    pub const BE: u8 = 0x0E;
+    pub const BF: u8 = 0x0F;
     pub const I0: u8 = 0x10;
+    pub const I1: u8 = 0x11;
+    pub const I2: u8 = 0x12;
+    pub const I3: u8 = 0x13;
+    pub const I4: u8 = 0x14;
+    pub const I5: u8 = 0x15;
+    pub const I6: u8 = 0x16;
+    pub const I7: u8 = 0x17;
     pub const L0: u8 = 0x18;
+    pub const L1: u8 = 0x19;
+    pub const L2: u8 = 0x1A;
+    pub const L3: u8 = 0x1B;
     pub const S0: u8 = 0x1C;
+    pub const S1: u8 = 0x1D;
+    pub const S2: u8 = 0x1E;
+    pub const S3: u8 = 0x1F;
+    pub const S4: u8 = 0x20;
+    pub const S5: u8 = 0x21;
+    pub const S6: u8 = 0x22;
+    pub const S7: u8 = 0x23;
     pub const F0: u8 = 0x24;
+    pub const F1: u8 = 0x25;
+    pub const F2: u8 = 0x26;
+    pub const F3: u8 = 0x27;
+    pub const F4: u8 = 0x28;
+    pub const F5: u8 = 0x29;
+    pub const F6: u8 = 0x2A;
+    pub const F7: u8 = 0x2B;
     pub const S8: u8 = 0x2C;
-    pub const B10: u8 = 0x80;
+    pub const S9: u8 = 0x2D;
+    pub const SA: u8 = 0x2E;
+    pub const SB: u8 = 0x2F;
+    pub const SC: u8 = 0x30;
+    pub const SD: u8 = 0x31;
+    pub const SE: u8 = 0x32;
+    pub const SF: u8 = 0x33;
+    pub const A0: u8 = 0x80;
+    pub const A1: u8 = 0x81;
+    pub const A2: u8 = 0x82;
+    pub const A3: u8 = 0x83;
+    pub const A4: u8 = 0x84;
+    pub const A5: u8 = 0x85;
+    pub const A6: u8 = 0x86;
+    pub const A7: u8 = 0x87;
+    pub const A8: u8 = 0x88;
+    pub const A9: u8 = 0x89;
+    pub const AA: u8 = 0x8A;
+    pub const AB: u8 = 0x8B;
+    pub const AC: u8 = 0x8C;
+    pub const AD: u8 = 0x8D;
+    pub const AE: u8 = 0x8E;
+    pub const AF: u8 = 0x8F;
     pub const I8: u8 = 0x90;
+    pub const I9: u8 = 0x91;
+    pub const IA: u8 = 0x92;
+    pub const IB: u8 = 0x93;
+    pub const IC: u8 = 0x94;
+    pub const ID: u8 = 0x95;
+    pub const IE: u8 = 0x96;
+    pub const IF: u8 = 0x97;
     pub const L4: u8 = 0x98;
+    pub const L5: u8 = 0x99;
+    pub const L6: u8 = 0x9A;
+    pub const L7: u8 = 0x9B;
+    /// mac-mcp/src/sgbdCode.ts's name for A0.
+    pub const B10: u8 = A0;
 };
 
 const Opcode = struct { code: u8, mnemonic: []const u8 };
@@ -167,7 +242,7 @@ test "move S1, \"AB\" encodes as opcode, mode byte, register, length, bytes" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: Asm = .init(arena.allocator());
-    try testing.expectEqualSlices(u8, &.{ 0x00, 0x18, 0x1D, 0x02, 0x00, 'A', 'B' }, a.op("move", .{ .reg_s = reg.S0 + 1 }, .{ .imm_str = "AB" }).bytes());
+    try testing.expectEqualSlices(u8, &.{ 0x00, 0x18, 0x1D, 0x02, 0x00, 'A', 'B' }, a.op("move", .{ .reg_s = reg.S1 }, .{ .imm_str = "AB" }).bytes());
 }
 
 test "each operand form has the length the decoder expects" {
@@ -218,6 +293,101 @@ test "operand bytes are little-endian in the decoder's field order" {
         0x03, 0x80, 0x00, 0xCE, 0x1D, 0x06, 0x05, 0x08,
         0x07, 0x1E, 0x11, 0x0A, 0x09,
     }, a.bytes());
+}
+
+test "reg names every register upstream has, under its name and number" {
+    // EdiabasNet.RegisterList (EdiabasNet.cs:1865) in order, named as Register.GetName names them.
+    const upstream = [_]struct { []const u8, u8 }{
+        .{ "B0", 0x00 },
+        .{ "B1", 0x01 },
+        .{ "B2", 0x02 },
+        .{ "B3", 0x03 },
+        .{ "B4", 0x04 },
+        .{ "B5", 0x05 },
+        .{ "B6", 0x06 },
+        .{ "B7", 0x07 },
+        .{ "B8", 0x08 },
+        .{ "B9", 0x09 },
+        .{ "BA", 0x0A },
+        .{ "BB", 0x0B },
+        .{ "BC", 0x0C },
+        .{ "BD", 0x0D },
+        .{ "BE", 0x0E },
+        .{ "BF", 0x0F },
+        .{ "I0", 0x10 },
+        .{ "I1", 0x11 },
+        .{ "I2", 0x12 },
+        .{ "I3", 0x13 },
+        .{ "I4", 0x14 },
+        .{ "I5", 0x15 },
+        .{ "I6", 0x16 },
+        .{ "I7", 0x17 },
+        .{ "L0", 0x18 },
+        .{ "L1", 0x19 },
+        .{ "L2", 0x1A },
+        .{ "L3", 0x1B },
+        .{ "S0", 0x1C },
+        .{ "S1", 0x1D },
+        .{ "S2", 0x1E },
+        .{ "S3", 0x1F },
+        .{ "S4", 0x20 },
+        .{ "S5", 0x21 },
+        .{ "S6", 0x22 },
+        .{ "S7", 0x23 },
+        .{ "F0", 0x24 },
+        .{ "F1", 0x25 },
+        .{ "F2", 0x26 },
+        .{ "F3", 0x27 },
+        .{ "F4", 0x28 },
+        .{ "F5", 0x29 },
+        .{ "F6", 0x2A },
+        .{ "F7", 0x2B },
+        .{ "S8", 0x2C },
+        .{ "S9", 0x2D },
+        .{ "SA", 0x2E },
+        .{ "SB", 0x2F },
+        .{ "SC", 0x30 },
+        .{ "SD", 0x31 },
+        .{ "SE", 0x32 },
+        .{ "SF", 0x33 },
+        .{ "A0", 0x80 },
+        .{ "A1", 0x81 },
+        .{ "A2", 0x82 },
+        .{ "A3", 0x83 },
+        .{ "A4", 0x84 },
+        .{ "A5", 0x85 },
+        .{ "A6", 0x86 },
+        .{ "A7", 0x87 },
+        .{ "A8", 0x88 },
+        .{ "A9", 0x89 },
+        .{ "AA", 0x8A },
+        .{ "AB", 0x8B },
+        .{ "AC", 0x8C },
+        .{ "AD", 0x8D },
+        .{ "AE", 0x8E },
+        .{ "AF", 0x8F },
+        .{ "I8", 0x90 },
+        .{ "I9", 0x91 },
+        .{ "IA", 0x92 },
+        .{ "IB", 0x93 },
+        .{ "IC", 0x94 },
+        .{ "ID", 0x95 },
+        .{ "IE", 0x96 },
+        .{ "IF", 0x97 },
+        .{ "L4", 0x98 },
+        .{ "L5", 0x99 },
+        .{ "L6", 0x9A },
+        .{ "L7", 0x9B },
+    };
+    inline for (upstream) |r| try testing.expectEqual(r[1], @field(reg, r[0]));
+    // Where arithmetic on a run's first register would go wrong.
+    try testing.expectEqual(0x2C, reg.S8);
+    try testing.expectEqual(0x24, reg.F0);
+    try testing.expectEqual(0x80, reg.A0);
+    try testing.expectEqual(0x90, reg.I8);
+    try testing.expectEqual(0x98, reg.L4);
+    // sgbdCode.ts's name for A0, kept.
+    try testing.expectEqual(reg.A0, reg.B10);
 }
 
 test "every mnemonic in the golden opcode table assembles to its code" {
