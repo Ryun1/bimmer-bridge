@@ -17,7 +17,7 @@ const RESULTS_MAX = 6;
 /** Said when the reader has no `detail`, so arguments and results were not searched; by backend. */
 const NOT_SEARCHED = {
   vm: "results not searched: the agent in the VM is older than 0.12.0 (run the Update line)",
-  native: "results not searched: this ediabasd's describeFile has no detail (update the engine: dev/update-mac.sh)",
+  native: "results not searched: this ediabasd's describeFile has no detail (rebuild ediabasd from this checkout and restart Claude (Cmd+Q))",
 } as const;
 /** Where the SGBD file was read, in the per-ECU line; by backend. */
 const READ_FROM = {

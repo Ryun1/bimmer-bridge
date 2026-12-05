@@ -61,7 +61,8 @@ and stop. `ediabas_describe` on native always reads the file offline: `table` an
 `fromFile: false` are for the VM backend only, and `namesOnly` works on any job list. The
 file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read the SGBD files
 through the engine, and `ediabas_find_jobs` searches arguments and results there too (an engine
-from before that says `results not searched`: the user updates it with `dev/update-mac.sh`).
+from before that says `results not searched`: the user rebuilds ediabasd from their checkout and
+restarts Claude with Cmd+Q).
 `ediabas_module_check` has no `fa.trc` in the VM, so the vehicle order comes from the copy `vehicleOrder.file`
 names in `config.local.json`; its line says it is a copy, which does not change when the car is recoded.
 Without it only `always` modules are expected. The

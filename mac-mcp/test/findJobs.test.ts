@@ -112,7 +112,8 @@ describe("findJobs", () => {
     const s = stub((q) => (q.detail ? agentError(400, "bad_request", "unknown key", { parameter: "detail" }) : list("CAS_4", [job("STATUS_FBD", { comment: "x" })])), undefined, "native");
     const text = await findJobs(s.deps, ["CAS_4"], ["FBD"], false);
     expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true }, { ecu: "CAS_4" }]);
-    expect(text).toContain("results not searched: this ediabasd's describeFile has no detail (update the engine: dev/update-mac.sh)");
+    expect(text).toContain("results not searched: this ediabasd's describeFile has no detail (rebuild ediabasd from this checkout and restart Claude (Cmd+Q))");
+    expect(text).not.toContain("update-mac.sh");
     expect(text).toContain("STATUS_FBD  [1 term]");
     expect(text).not.toContain("VM");
   });

@@ -120,6 +120,8 @@ describe("NativeClient", () => {
     const c = client([{ answer: { ok: false, error: { code: "bad_request", message: "unknown key", details: { parameter: "detail" } } } }]);
     const e = await rejection(c.describeFileJobs({ ecu: "CAS", detail: true }));
     expect(e.code).toBe("bad_request");
+    const sent = readLog().filter((l) => l.kind === "req");
+    expect(sent.map((l) => (JSON.parse(l.line!) as { params: unknown }).params)).toEqual([{ ecu: "CAS", detail: true }]);
   });
 
   it("passes --config when a config path is set", async () => {

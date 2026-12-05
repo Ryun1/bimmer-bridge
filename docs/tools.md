@@ -23,7 +23,7 @@ the pre-flight checks every job against the same telegram rule the engine's fram
 and refuses with `job_would_latch` before the gate would latch. `ediabas_find_jobs` asks the
 engine's `describeFile` with `detail`, so it searches arguments and results on native too; an engine
 from before `detail` is asked again without it, and the answer says `results not searched: this
-ediabasd's describeFile has no detail (update the engine: dev/update-mac.sh)`.
+ediabasd's describeFile has no detail (rebuild ediabasd from this checkout and restart Claude (Cmd+Q))`.
 `ediabas_module_check`, `ediabas_sweep` and `ediabas_census` have no `fa.trc` in the VM (NCS Expert writes it
 there), so the vehicle order comes from the copy `vehicleOrder.file` names; without it only `always` modules are expected. The Mac's policy check runs
 on both backends; on native, each `ediabas_*` call that reads an SGBD file or the car first reads the engine's `health` and refuses
