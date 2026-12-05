@@ -23,12 +23,12 @@ differ from the first.
 | M0 census and cable bring-up | done (Linux hardware half deferred) | `docs/native/m0-results.md` |
 | M1 `.NET ediabasd` at the desk | done | `docs/native/m1-results.md` |
 | M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
-| Native as default backend | PR #49 **open**, retargeted to `main` 2026-12-05; one conflict to resolve (`config.local.example.json`) | one line of `mac-mcp/src/config.ts` plus docs |
+| Native as default backend | PR #49 **open** against `main`; no conflict left (checked 2026-12-05). The owner's `config.local.json` needs `"backend": "vm"` before it merges, until the first full sweep has run (decision I) | one line of `mac-mcp/src/config.ts` plus docs |
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
-| M3.3 interpreter in Zig | **core built** (I1 to I5, plan 2, PR #61, on `main` 2026-12-05), I6 to I8 **not started** | `docs/native/m3-results.md` part 3: 97 opcodes, 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions followed with no mismatch. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig:187`) |
-| M3.4 BMW-FAST and DS2 in Zig | **not started** | |
-| Zig job service (the `job`/`jobs` path) | **not started**; parts exist for `describe` and `health` | table in phase 4 |
-| M4 publish | **not started** | no CI, no native install docs, `release.sh` knows only the VM agent |
+| M3.3 interpreter in Zig | **core built** (I1 to I5, plan 2, PR #61, on `main` 2026-12-05), I6 to I8 **not started** | `docs/native/m3-results.md` part 3: 97 opcodes, 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions followed with no mismatch. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig:186`). I6 to I8 are planned: [plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md) |
+| M3.4 BMW-FAST and DS2 in Zig | **not started**; planned: [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md) (BMW-FAST, KWP2000\*), [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
+| Zig job service (the `job`/`jobs` path) | **not started**; parts exist for `describe` and `health`; planned: [plan 5](../plans/2026-12-05-zig-job-service.md) | table in phase 4 |
+| M4 publish | **not started**; planned: [plan 11](../plans/2026-12-05-publish.md) | CI exists since 2026-12-05 (`.github/workflows/ci.yml`); no native install docs; `release.sh` knows only the VM agent |
 | `design/native-engine` → `main` | done: `main` holds all of it (0 commits ahead as of 2026-12-05) and is GPL-3.0 | reached `main` with PR #55, which carried the #51 to #54 review merges |
 
 Facts that shape the plan:
@@ -398,20 +398,29 @@ Blocked on decision B. When it runs:
 6. **The long-lived branch**, until decision A.
 7. **DS2**, until decision B.
 
-## The plans to write, in order
+## The plans, in order
 
-1. Parity harness (P1). It starts with decision K, which shapes H1 and H2.
-2. Zig interpreter, core: I1 to I5.
-3. Zig interpreter, jobs and the outside: I6 to I8.
-4. BMW-FAST link (P3).
-5. Job service and front (P4), ending with the desk gate (P5).
-6. Trip E (P6), as a section of `docs/native/m3-results.md`, like M2's trips. Trip F (P9)
-   likewise, later.
-7. Switch-over (P7).
-8. Native replacements (P8). Its design is short; decisions E and F first.
-9. Linux (P9).
-10. DS2 (P10): its own design first.
-11. Publish (P11).
+Plans 1 and 2 are built and on `main`. Plans 3 to 11 were all written on 2026-12-05, before the
+phases they plan had started; see "Amendments from the plans written ahead" below for what that
+means and for what they found.
+
+| | Phase | Plan | State |
+|---|---|---|---|
+| 1 | P1 parity harness | [parity-harness](../plans/2026-12-04-parity-harness.md) | built (PR #55) |
+| 2 | P2, I1 to I5: interpreter core | [zig-interpreter-core](../plans/2026-12-05-zig-interpreter-core.md) | built (PR #61) |
+| 3 | P2, I6 to I8: jobs and the outside | [zig-interpreter-jobs-outside](../plans/2026-12-05-zig-interpreter-jobs-outside.md) | written |
+| 4 | P3 BMW-FAST and KWP2000\* link | [zig-bmw-fast-link](../plans/2026-12-05-zig-bmw-fast-link.md) | written |
+| 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | written |
+| 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | written |
+| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | written |
+| 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | written |
+| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (proposed), [native-replacements](../plans/2026-12-05-native-replacements.md) | written; the design is Ryan's to approve |
+| 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | written |
+| 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | written; stops after its census until the design is approved |
+| 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written |
+
+Build order: 3, 4, 5, 6, 7, then 11. Plan 8's parts A to D and plan 9's part A depend on none
+of them and can be built at any time; plan 10 follows 11 (decision B).
 
 ## Amendments from the P1 plan (2026-12-04)
 
@@ -567,7 +576,7 @@ says otherwise, these hold. Each is recorded as built. The counts and the findin
   branches repeat five lines. The tests tasks 10 and 11's reviews asked for (a successful
   self-aliasing string operation, mixed-width and indexed second operands) were added after the
   final review.
-- A header's string register size makes every job allocate and clear 16 buffers of up to 2 GiB.
+- (Settled 2026-12-05 by D13, a 1 MiB cap, PR #62; kept here as the review wrote it.) A header's string register size makes every job allocate and clear 16 buffers of up to 2 GiB.
   The cap for it must be decided before the interpreter is reachable from the installed binary
   (final review, Minor 1).
 - The test helpers `step`, `rigOf`, `flagsOf` and the register readers are copied across the five
@@ -576,6 +585,84 @@ says otherwise, these hold. Each is recorded as built. The counts and the findin
   the folder once per open and match the names against that list (final review, Minor 6).
 - The listing's time grows with the square of a hostile file's job and table counts, though its
   memory stays bounded. For a dev tool that is stated, not fixed (final review, Minor 7).
+
+## Amendments from the plans written ahead (2026-12-05)
+
+Plans 3 to 11 were written in one pass, before plan 3 was built. Plans 1 and 2 each changed
+this roadmap while they were being built, and these will too: each plan from 5 on has a
+"Depends on" section naming exactly what it assumes of the plans before it, and its first task
+checks those lines against what was built. The names the plans share were checked against each
+other when they were written: the interface table of `interp/iface.zig` is identical in plans 3
+and 4; plan 5's "Names later plans depend on" (the engine name `ediabasd-zig`, the CLI form,
+the replay builds and their `replay` and `replayStrict` keys) is what plans 6, 7 and 9 use; and
+plan 11's removal follows plan 8's choice that the watch agent stays in `vm-agent/`.
+
+Each plan's own "What this plan changes in the roadmap" section is the full list. What changes
+the picture above:
+
+- **CI exists** (`.github/workflows/ci.yml`, 2026-12-05). P11's "there is none" and the P1
+  amendment's "the repo has no CI yet" are out of date; plans 9 and 11 add only what is missing
+  (a Linux job for the Zig suites, pinned skip counts, the decision K rewrite check, a release
+  build from the source archive).
+- **The repo is already public**, with releases v0.6.2 to v0.14.0. P11 is the first release
+  without the VM backend, not a first publication: a setting that asks for the VM becomes a
+  configuration error that names the last VM release (plan 11).
+- **P2: corpus a does not prove I6 to I8.** Its trace runs 26 of the 71 host opcodes and no
+  interface opcode, and 38 host opcodes have no step-level reference at all. Plan 3 adds one
+  for each, with fixture SGBDs for what no corpus reaches.
+- **P3, L1** says any concept other than `0x010F` is refused before libkline is asked. That
+  contradicts "Other concepts" and decision J: every concept is declared to libkline first, as
+  the .NET binding does (plan 4). No KWP2000\* link case existed; plan 4 adds five.
+- **Corpus d cannot be byte-identical** as P3 asks: the report carries .NET exception text, and
+  an SGBD that sets D-CAN differs by decision J. Plan 4 compares rows.
+- **M2's recordings** are 14 files holding 26 sessions (8 files hold more than one), not "8 of
+  21"; only trip D's sessions carry what a strict replay needs (plan 4).
+- **P4's table lists paths only the VM has** (queue wait, a client that has gone, the BMW-tool
+  conflict check, DLL load); they are not ported (plan 5).
+- **P5 asks for a warning on a replay build.** Plan 5 goes further: on a replay build the Mac
+  server refuses every `ediabas_*` tool unless the data directory and history file are set
+  elsewhere, so a rehearsal's reads cannot land in the owner's store.
+- **A defect in the reference is not ported.** `NativeEdiabasApi.Dispose` could skip `ENDE`, the
+  latch check and the cable close when it ran between the job's end and its worker's exit
+  (fixed in the reference by PR #64, `154ebf4`). The Zig service joins the worker first (plan
+  5, task 9).
+- **P6 gains two steps:** a desk run on the real cable with nothing plugged in, because P1 to P5
+  never open a device and the Zig engine's first real open would otherwise be at the car; and a
+  .NET voltage read first, because P6 says "voltage logged" and lists no job that reads one
+  (plan 6).
+- **P7:** the pre-flight cache is stamped with the engine's name, so the switch empties it;
+  `EDIABASD_DESCRIBE_PATH` goes with `describeEnginePath`; `dev/update-mac.sh` builds no .NET
+  today, so nothing is removed from it (plan 7).
+- **P8: `CAS C_FA_LESEN` is allowed today, but its answer is a packed stream.** BMW's decoder is
+  the offline job `FA` `FA_STREAM2STRUCT`, which job policy 7 refuses. Reading the vehicle
+  order from the car therefore needs job policy version 8 (the telegram rule is untouched);
+  until Ryan approves that, native takes the order from a copied `fa.trc` (plan 8).
+- **P9: libkline and the Zig engine already have a Linux arm for every call.** The phase proves
+  them on a cable more than it writes them. A root daemon opening the cable on plug
+  (ModemManager, brltty) is a hazard the holder check cannot see; it becomes a bench check and a
+  trip condition (plan 9).
+- **P11 deletes `vm-setup/` and only "`vm-agent/`'s EDIABAS path"**, which would leave the watch
+  agent without an installer. Plan 11 removes the EDIABAS path alone and splits
+  `EdiabasAgent.Core` between `engine/Core` and the agent, file by file.
+
+### Decisions waiting for Ryan
+
+Each is spelled out in the plan named. None blocks plans 3 and 4.
+
+- **Plan 3:** result caps (65,536 sets and 64 MiB per job proposed); the virtual jobs corpus a
+  never calls answer `SYS-0008`.
+- **Plan 5:** keep the replay-build store refusal or warn only; what `traceDir` holds on Zig.
+- **Plan 6:** the real-cable desk run; the voltage floor of 11.8 V; the at-car tripwire (session
+  C runs only if both Zig `IDENT`s match the .NET one call for call).
+- **Plan 7:** rollback as a wrapper script; whether the switch ships under a new version number.
+- **Plan 8:** job policy version 8 for the decoder job and its argument cap; traces and
+  recordings returned unmasked with a notice; where `vm-watch/` lives at publish.
+- **Plan 9:** which Linux machine reaches the car for trip F; refusing two SGBD files that
+  differ only by case.
+- **Plan 10:** the nine decisions of the DS2 design, first among them whether telegram bytes
+  taken from BMW SGBD files may be committed as reviewed list entries.
+- **Plan 11:** the version number of the first release without the VM backend; keep or retire
+  the .NET reference; where the Homebrew tap lives; everything outward (tags, the release).
 
 ## Left to the builder
 
