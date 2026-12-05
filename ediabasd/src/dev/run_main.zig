@@ -359,7 +359,6 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
     const f = followed catch |e| {
         const what = switch (e) {
             error.InvalidSteps => "not a steps file",
-            error.InvalidRequests => "the job list's results requests do not fit the steps file (--jobs)",
             error.BadRunName => "a run name that is not a file name",
             else => @errorName(e),
         };

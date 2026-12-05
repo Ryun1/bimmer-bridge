@@ -277,18 +277,17 @@ pub const JobHost = struct {
     /// and a new _resultSetsTemp (the last job's sets are dropped, their room reused), and
     /// BipEcuFile set. Unlike ExecuteJobPrivate it clears neither _resultSysDict nor
     /// _resultJobStatus, so set 0 carries the system results (ergsysi's) and JOBSTATUS of the
-    /// last job run: the system results are copied over the reset, JOBSTATUS is the machine's
-    /// (finishVirtualJob). Upstream's two are the engine's, here the host's and the machine's:
-    /// the system results of a job run on another SGBD are not carried (a virtual job runs
-    /// INITIALISIERUNG first on a new SGBD unless NoInitForVJobs). No TransmitCancel, no
+    /// last job run: `carried` are the system results the engine holds (ruling R-vjobsys:
+    /// engine-wide, as upstream's _resultSysDict, whichever SGBD the last job ran on), copied
+    /// over the reset (they may live in this host's job arena); JOBSTATUS is the machine's
+    /// (finishVirtualJob). No TransmitCancel, no
     /// table selection or user files touched (ExecuteVJob does neither). The delegate's sets go
     /// into `store` (Store.appendSet), in the job arena. A failure message (null: none) only as
     /// the BipEcuFile set fails, at the config cap; then no set 0 is built, as upstream sets it
     /// before its try.
-    pub fn beginVirtualJob(self: *JobHost) error{OutOfMemory}!?[]const u8 {
+    pub fn beginVirtualJob(self: *JobHost, carried: []const results.Entry) error{OutOfMemory}!?[]const u8 {
         _ = self.carry.reset(.retain_capacity);
-        const kept = try self.carry.allocator().dupe(results.Entry, self.store.system.values());
-        for (kept) |*e| e.* = try copyEntry(self.carry.allocator(), e.*);
+        const kept = try copyEntries(self.carry.allocator(), carried);
         _ = self.job_arena.reset(.retain_capacity);
         self.store.rebase(self.job_arena.allocator());
         self.store.beginJob();
@@ -388,6 +387,13 @@ pub fn bytes1252(arena: Allocator, utf8: []const u8) error{OutOfMemory}![]const 
 /// otherwise (JobHost.sgbd_file_name).
 fn sgbdFileName(program: *const container.Program) []const u8 {
     return if (program.units.len > 0) program.units[0].name else "";
+}
+
+/// Deep copies of `entries` in `a`.
+pub fn copyEntries(a: Allocator, entries: []const results.Entry) error{OutOfMemory}![]results.Entry {
+    const out = try a.dupe(results.Entry, entries);
+    for (out) |*e| e.* = try copyEntry(a, e.*);
+    return out;
 }
 
 /// `e` with its name and value copied into `a`.

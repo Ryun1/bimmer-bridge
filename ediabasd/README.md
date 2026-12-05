@@ -231,16 +231,25 @@ interpreter reachable:
   listing, so a file added to or removed from the folder after the listing is not seen until the
   next open. Upstream checks the disk at each lookup. User files (`fopen`) are looked up on disk
   each time, as before.
-- D29 (the roadmap's decision D): of upstream's seven virtual jobs (`src/interp/vjobs.zig`) the
-  engine runs `_JOBS`, `_JOBCOMMENTS` and `_VERSIONINFO`, 1:1, quirks included (`_JOBS` fails
-  on an SGBD with two jobs of one name, `_JOBCOMMENTS` never finds a job written in lower case
-  after `JOBNAME:`). `_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` are not ported: like any job
-  the SGBD does not have, they fail `EDIABAS_SYS_0008`, after INITIALISIERUNG. Upstream answers
-  them from the SGBD's info section and tables; the bridge describes SGBDs with
-  `src/describe.zig` instead.
+- D29 (the roadmap's decision D; ruling R-vjobnoinit): of upstream's seven virtual jobs
+  (`src/interp/vjobs.zig`) the engine runs `_JOBS`, `_JOBCOMMENTS` and `_VERSIONINFO`, 1:1, quirks
+  included (`_JOBS` fails on an SGBD with two jobs of one name, `_JOBCOMMENTS` never finds a job
+  written in lower case after `JOBNAME:`). `_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` are
+  not ported, and differ from upstream twice. First, upstream's ExecuteVJob (EdiabasNet.cs:5887)
+  runs INITIALISIERUNG before them when it is due (unless NoInitForVJobs); here none runs: they
+  fail as any job the SGBD does not have does, before any SGBD code runs, so they cause no cable
+  traffic. The request for INITIALISIERUNG is left as it was, so it runs before the next job
+  that runs (a job of the SGBD, or one of the three virtual jobs above). Second, they fail
+  `EDIABAS_SYS_0008` where upstream answers them from the SGBD's info section and tables; the
+  bridge describes SGBDs with `src/describe.zig` instead.
 - D30 (proposed, to be confirmed by Ryan): a group's variant (IDENTIFIKATION's `VARIANTE`, an
-  SGBD's result) names a file of the Ecu folder: `<variant>.prg` opens only by the folder's own
-  name rules (D16, the size cap), so a variant holding a path separator or `..` (`sub/x`,
-  `../x`) opens nothing ("ExecuteJobPrivate: Open SGBD failed"). Upstream joins it to EcuPath
-  and opens whatever file that path names. As upstream, the variant is never resolved again: a
-  variant that names a group (itself included) fails at its open; nothing recurses.
+  SGBD's result, lower-cased, with `.prg` appended) is looked up in the Ecu folder by the rule an
+  SGBD name a caller gives follows too, D20's: 1 to 64 ASCII letters, digits and `_`, then the
+  one extension (letter case as D16; at most 32 MiB). Upstream opens `Path.Combine(EcuPath,
+  variant + ".prg")` at the next job, whatever it names. So a variant that holds a path separator
+  or `..` (`sub/x`, `../x`), an absolute path (which Path.Combine keeps as it is), a hyphen, a
+  space, a non-ASCII letter, a second dot (`x.grp` becomes `x.grp.prg`) or more than 64
+  characters opens nothing here ("ExecuteJobPrivate: Open SGBD failed"), where upstream opens the
+  file it names. A NUL ends the text, as it ends upstream's string, so the rest never reaches the
+  name. As upstream, the variant is never resolved again: a variant that names a group (itself
+  included) fails at its open, and nothing recurses.

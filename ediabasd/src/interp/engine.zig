@@ -107,6 +107,22 @@ pub const Call = struct {
     std_args: ?Args = null,
     /// ResultsRequests, "" for none.
     results: []const u8 = "",
+
+    /// The call a job list's job string makes (ruling F9 and R-f9home: the one mapping the
+    /// follower, trace_follow.followJobs, and the dev runner share). `spec` is a
+    /// coverage_model.JobSpec (job, args, args_binary, std_args, std_args_binary, results,
+    /// sgbd), taken by its fields so that the engine does not import the job-list model; its
+    /// `sgbd`, when not null, is the job's own SGBD, else the run's `run_sgbd`. A binary
+    /// argument wins over a text one, as Program.cs sets ArgBinary after ArgString.
+    pub fn of(spec: anytype, run_sgbd: []const u8) Call {
+        return .{
+            .sgbd = spec.sgbd orelse run_sgbd,
+            .job = spec.job,
+            .args = if (spec.args_binary) |b| .{ .binary = b } else if (spec.args) |t| .{ .text = t } else null,
+            .std_args = if (spec.std_args_binary) |b| .{ .binary = b } else if (spec.std_args) |t| .{ .text = t } else null,
+            .results = spec.results,
+        };
+    }
 };
 
 pub const Options = struct {
@@ -199,6 +215,14 @@ pub const Engine = struct {
     sgbd_arena: *std.heap.ArenaAllocator,
     /// The result sets resultSets() still gives when the SGBD memory they lived in is reused.
     kept_arena: *std.heap.ArenaAllocator,
+    /// _resultSysDict (ruling R-vjobsys): engine-wide, cleared only as a job (not a virtual
+    /// one) begins (Net:5771). It is the store of `sys_host`, the host the last job ran on,
+    /// while that host's memory lives; when the SGBD memory is reused (the next open), its
+    /// entries are first copied into sys_arena (`sys_kept`), as keepResultSets does for the
+    /// sets (ruling R-resultlife).
+    sys_host: ?*host.JobHost = null,
+    sys_kept: []const results.Entry = &.{},
+    sys_arena: *std.heap.ArenaAllocator,
     /// GetFileType's read and the names a resolve works with: reset at each resolve.
     scratch: *std.heap.ArenaAllocator,
     /// _sgbdFs: the open SGBD, null when none is open.
@@ -272,6 +296,7 @@ pub const Engine = struct {
             .clock = clk,
             .sgbd_arena = try childArena(arena),
             .kept_arena = try childArena(arena),
+            .sys_arena = try childArena(arena),
             .scratch = try childArena(arena),
             .group_arena = try childArena(arena),
         };
@@ -466,7 +491,8 @@ pub const Engine = struct {
         if (o.program.units.len == 0) return try self.keep(.{ .failed = open_failed_message });
         if (o.program.units[0].bip_version > ediabas_bip_version) return self.setError(errors.bip_0009);
         const job = o.program.job(name) orelse {
-            // VJobList (Net:5658): the three ported; the other four are SYS-0008 (README D29).
+            // VJobList (Net:5658): the three ported; the other four are SYS-0008 with no
+            // INITIALISIERUNG run, its request left set (README D29, ruling R-vjobnoinit).
             if (vjobs.find(name)) |which| return self.executeVJob(o, which);
             return self.setError(errors.sys_0008);
         };
@@ -513,6 +539,7 @@ pub const Engine = struct {
         o.host.sgbd_file_name = self.sgbd_file_name.items;
         const file = if (o.program.units.len > 0) o.program.units[0].name else "";
         const trace = if (self.options.sink) |k| (k.beginFn(k.ctx, file, job.name, kind, args) catch |e| return sinkError(e)) else null;
+        self.sys_host = &o.host; // _resultSysDict.Clear() (Net:5771): this job's from now on
         const ended = try o.host.runJob(&self.m, job, .{
             // RaiseError reads _jobStdExit, not the job's name: exit exactly while
             // ExecuteExitJob runs. The ENDE upstream's re-entered close runs after the inner
@@ -664,7 +691,9 @@ pub const Engine = struct {
         self.sets_kept = false;
         const h = &o.host;
         h.sgbd_file_name = self.sgbd_file_name.items;
-        if (try h.beginVirtualJob()) |message| return try self.keep(.{ .failed = message });
+        const carried = self.systemResults();
+        self.sys_host = h; // the carried entries live in h's store from here on
+        if (try h.beginVirtualJob(carried)) |message| return try self.keep(.{ .failed = message });
         const a = h.store.arena;
         const args = try vjobs.splitArgs(a, self.args.items);
         const reads = vjobs.readsDescriptions(which, args);
@@ -730,6 +759,7 @@ pub const Engine = struct {
         self.listing_fresh = false;
         if (!self.servesEcuPath()) return .{ .failure = try self.keep(.{ .failed = open_failed_message }) };
         try self.keepResultSets();
+        try self.keepSystemResults();
         _ = self.sgbd_arena.reset(self.sgbd_reset);
         const a = self.sgbd_arena.allocator();
         const o = try a.create(Open);
@@ -869,6 +899,23 @@ pub const Engine = struct {
         _ = self.kept_arena.reset(.retain_capacity);
         self.result_sets = try copySets(self.kept_arena.allocator(), sets);
         self.sets_kept = true;
+    }
+
+    /// Before the open SGBD's memory is reused: the system results of the last job, if they
+    /// live there, copied into sys_arena (R-vjobsys, R-resultlife).
+    fn keepSystemResults(self: *Engine) error{OutOfMemory}!void {
+        const h = self.sys_host orelse return;
+        self.sys_host = null;
+        // A host's store holds its own copies (beginVirtualJob copies what it carries), never
+        // sys_arena's: the reset frees nothing the copy reads.
+        _ = self.sys_arena.reset(.retain_capacity);
+        self.sys_kept = try host.copyEntries(self.sys_arena.allocator(), h.store.system.values());
+    }
+
+    /// _resultSysDict as it stands (R-vjobsys).
+    fn systemResults(self: *const Engine) []const results.Entry {
+        if (self.sys_host) |h| return h.store.system.values();
+        return self.sys_kept;
     }
 };
 
@@ -2604,6 +2651,11 @@ test "_ARGUMENTS, _RESULTS, _TABLES and _TABLE are SYS-0008: not ported" {
         try t.e.setArgs(.{ .text = "J" });
         try testing.expectEqualStrings("EDIABAS_SYS_0008", try t.job(name));
     }
+    // Ruling R-vjobnoinit: no INITIALISIERUNG ran (upstream's ExecuteVJob runs it first); the
+    // request for it stays, so it runs before the next job that runs.
+    try testing.expectEqualStrings("", try t.steps.take());
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end ok; job t.prg J own; end ok", try t.steps.take());
 }
 
 test "the virtual jobs on upstream's test SGBDs give the golden records' sets (results13, results14)" {
@@ -2612,7 +2664,6 @@ test "the virtual jobs on upstream's test SGBDs give the golden records' sets (r
     // SystemResults 0, and its last, real job) run here through Engine.call on
     // upstream's cmd_test1 and cmd_test2: each set, each result's name, type and value equal.
     const coverage_model = @import("../testing/coverage_model.zig");
-    const trace_follow = @import("../testing/trace_follow.zig");
     const test_ecu = @import("../testing/ecu.zig");
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -2644,7 +2695,7 @@ test "the virtual jobs on upstream's test SGBDs give the golden records' sets (r
             const want = for (golden.items) |g| {
                 if (std.mem.eql(u8, g.run, r.run) and g.index == i) break g;
             } else return error.TestUnexpectedResult;
-            const sets = switch (try e.call(trace_follow.callOf(try coverage_model.parseJobString(a, s), r.sgbd))) {
+            const sets = switch (try e.call(.of(try coverage_model.parseJobString(a, s), r.sgbd))) {
                 .ok => |sets| sets,
                 .failure => return error.TestUnexpectedResult,
             };
@@ -2707,4 +2758,228 @@ test "R-hostgrowth: groups, the group map and the virtual jobs: the engine's mem
         if (i == 19) after_20 = t.engine_arena.queryCapacity();
     }
     try testing.expectEqual(after_20, t.engine_arena.queryCapacity());
+}
+
+test "README D30: a variant opens only by the folder's name rule (D20's): an absolute path, a hyphen, a space, a non-ASCII letter or more than 64 bytes opens nothing; a NUL ends the text" {
+    // Upstream lower-cases VARIANTE, appends ".prg" and opens Path.Combine(EcuPath, it): each of
+    // these files, present in the folder (or the absolute path to it), would open there. Here
+    // SgbdFileName is looked up by ecu_folder's plainName: 1 to 64 ASCII letters, digits and
+    // `_`, one extension. A NUL ends the text as upstream's string register does: the rest
+    // never reaches the name.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try DiskRig.create(&.{prgSpec(a, "t.prg")});
+    defer t.destroy();
+    const io = testing.io;
+    const long = "a" ** 65;
+    const abs = try std.mem.concat(a, u8, &.{ t.path, "/t" });
+    const Case = struct { variant: []const u8, file: ?[]const u8, name: []const u8 };
+    const cases = [_]Case{
+        .{ .variant = abs, .file = null, .name = try std.mem.concat(a, u8, &.{ try container.lowerAlloc(a, abs), ".prg" }) },
+        .{ .variant = "t-x", .file = "t-x.prg", .name = "t-x.prg" },
+        .{ .variant = "t x", .file = "t x.prg", .name = "t x.prg" },
+        .{ .variant = "t\xE4", .file = "t\u{E4}.prg", .name = "t\u{E4}.prg" },
+        .{ .variant = long, .file = long ++ ".prg", .name = long ++ ".prg" },
+    };
+    for (cases, 0..) |c, i| {
+        const g = try std.fmt.allocPrint(a, "g{d}.grp", .{i});
+        try t.tmp.dir.writeFile(io, .{ .sub_path = g, .data = try build(a, group(a, g, ident(a, c.variant, null))) });
+        if (c.file) |f| try t.tmp.dir.writeFile(io, .{ .sub_path = f, .data = try build(a, prgSpec(a, f)) });
+        try testing.expectEqual(null, try t.e.resolveSgbd(g[0 .. g.len - 4]));
+        try testing.expectEqualStrings(c.name, t.e.sgbd_file_name.items);
+        try testing.expectEqualStrings(open_failed_message, try t.job("J"));
+        try testing.expectEqual(null, t.e.open);
+    }
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "gn.grp", .data = try build(a, group(a, "gn.grp", ident(a, "t\x00x", null))) });
+    try testing.expectEqual(null, try t.e.resolveSgbd("gn"));
+    try testing.expectEqualStrings("t.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings("ok", try t.job("J"));
+}
+
+test "README D24: no forced close inside a group's resolve; an EcuPath not the folder before the variant's open closes the group once" {
+    // The forced close belongs to the top-level job (executeJob) only. (1) IDENTIFIKATION
+    // leaves EcuPath not the folder (a refused cfgis, after VARIANTE): the identification job
+    // fails ("executeIdentJob": the refusal is no EDIABAS error), with no ENDE run inside the
+    // resolve, no deeper than 2, the group still open; the next job closes it (its ENDE once)
+    // and opens nothing. (2) The API sets EcuPath elsewhere between a group's resolve and its
+    // variant's open: the next job runs the group's ENDE once and opens nothing; EcuPath back,
+    // the variant opens.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var spoil = asm_(a);
+    _ = spoil.op("ergs", str("VARIANTE"), str("v")).op("cfgis", str("EcuPath"), .{ .imm32 = 5 });
+    const t = try Rig.create(&.{
+        .{ .name = "bad.grp", .file_type = 0, .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", plain(a) }, .{ "IDENTIFIKATION", eoj(&spoil) } } },
+        .{ .name = "g.grp", .file_type = 0, .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", plain(a) }, .{ "IDENTIFIKATION", ident(a, "v", null) } } },
+        prgSpec(a, "v.prg"),
+    });
+    defer t.destroy();
+    const p = t.e.props();
+    t.e.deepest = 0;
+    const f = (try t.e.resolveSgbd("bad")) orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings(ident_wrapper_message, f.failed);
+    try testing.expectEqualStrings("job bad.grp INITIALISIERUNG init; end ok; job bad.grp IDENTIFIKATION ident; end failed", try t.steps.take());
+    try testing.expectEqual(2, t.e.deepest);
+    try testing.expectEqualStrings("bad.grp", t.e.open.?.program.units[0].name);
+    try testing.expectEqualStrings("5", p.get("EcuPath", .api).?);
+    try testing.expectEqualStrings(open_failed_message, try t.job("J"));
+    try testing.expectEqualStrings("job bad.grp ENDE exit; end ok", try t.steps.take());
+    try testing.expectEqual(null, t.e.open);
+    try p.set("EcuPath", "", false);
+
+    try t.resolve("g");
+    try testing.expectEqualStrings("job g.grp INITIALISIERUNG init; end ok; job g.grp IDENTIFIKATION ident; end ok", try t.steps.take());
+    try p.set("EcuPath", "/elsewhere", false);
+    t.e.deepest = 0;
+    try testing.expectEqualStrings(open_failed_message, try t.job("J"));
+    try testing.expectEqualStrings("job g.grp ENDE exit; end ok", try t.steps.take());
+    try testing.expectEqual(2, t.e.deepest);
+    try testing.expectEqual(null, t.e.open);
+    try p.set("EcuPath", "", false);
+    try t.resolve("g"); // the map was cleared by EcuPath: IDENTIFIKATION again
+    _ = try t.steps.take();
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("job g.grp ENDE exit; end ok; job v.prg INITIALISIERUNG init; end ok; job v.prg J own; end ok", try t.steps.take());
+}
+
+/// testing.allocator, but memory freed (and the part a shrink gives back) is overwritten with
+/// 0xAA first: the testing allocator leaves a freed small slot's bytes as they were, so a read
+/// of freed SGBD memory could otherwise read right by luck.
+const Poisoning = struct {
+    fn allocator() Allocator {
+        return .{ .ptr = undefined, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn alloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        return testing.allocator.rawAlloc(len, alignment, ra);
+    }
+    fn resize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ra: usize) bool {
+        if (!testing.allocator.rawResize(memory, alignment, new_len, ra)) return false;
+        if (new_len < memory.len) @memset(memory[new_len..], 0xAA);
+        return true;
+    }
+    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+        return null; // a move would leave the old bytes unpoisoned
+    }
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        @memset(memory, 0xAA);
+        testing.allocator.rawFree(memory, alignment, ra);
+    }
+};
+
+test "R-resultlife: a group's variant and family outlive the group SGBD's memory a reopen frees" {
+    // VARIANTE and FAMILIE are read from the group's results, in its SGBD memory, and copied
+    // before anything else runs; the map keeps its own copy. The SGBD memory is freed and
+    // overwritten (Poisoning) at each open here: resolved again after the variant and another SGBD opened,
+    // the map's answer must still read "v".
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{ group(a, "g.grp", ident(a, "v", "fam")), prgSpec(a, "v.prg"), prgSpec(a, "t.prg") });
+    defer t.destroy();
+    t.e.sgbd_arena.* = .init(Poisoning.allocator());
+    t.e.sgbd_reset = .free_all;
+    defer t.e.sgbd_arena.deinit();
+    try t.resolve("g");
+    try testing.expectEqualStrings("ok", try t.job("J")); // v opens: g's memory freed
+    try testing.expectEqualStrings("fam", t.e.resultSets().?[0].get("FAMILIE").?.value.text);
+    try t.resolve("t");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try t.resolve("g");
+    try testing.expectEqualStrings("v.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings("g", t.e.family_name.items);
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("V", t.e.resultSets().?[0].get("VARIANTE").?.value.text);
+}
+
+test "a cancel during a virtual job's INITIALISIERUNG, or during a variant's open after a group's resolve, ends the call cancelled" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var conn = asm_(a);
+    _ = conn.op("xconnect", .none, .none).op("ergs", str("AFTER"), str("x"));
+    const t = try Rig.create(&.{ .{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", eoj(&conn) }, .{ "J", plain(a) } } }, group(a, "g.grp", ident(a, "v", null)), prgSpec(a, "v.prg") });
+    defer t.destroy();
+    // (1) The virtual job runs no instruction: its INITIALISIERUNG is where a cancel lands.
+    t.flag_iface.flag = &t.cancel;
+    try t.resolve("t");
+    try testing.expectEqualStrings("cancelled", try t.job("_JOBS"));
+    try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end cancelled", try t.steps.take());
+    try testing.expectEqual(null, t.e.open);
+    t.flag_iface.flag = null;
+    t.cancel.store(false, .release);
+    // (2) The group resolved; the variant's open is cancelled (its lookup): nothing opens, the
+    // names stay; the next job opens it.
+    try t.resolve("g");
+    _ = try t.steps.take();
+    t.folder.cancel = true;
+    try testing.expectEqualStrings("cancelled", try t.job("J"));
+    try testing.expectEqual(null, t.e.open);
+    try testing.expectEqualStrings("v.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings("g", t.e.group_name.items);
+    t.folder.cancel = false;
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("job v.prg INITIALISIERUNG init; end ok; job v.prg J own; end ok", try t.steps.take());
+}
+
+test "R-vjobsys: with no_init_for_vjobs, a virtual job first on a newly opened SGBD carries the last job's system results, as upstream's engine-wide _resultSysDict" {
+    // _resultSysDict is cleared only as a job begins (Net:5771); ExecuteVJob does not clear it.
+    // So set 0 of a virtual job run first on a new SGBD (no INITIALISIERUNG before it) has
+    // what ergsysi left in the last job run, on whichever SGBD: after an SGBD switch (the old
+    // SGBD's ENDE), after a group's variant (the group's IDENTIFIKATION), after close() and a
+    // reopen (the last job before close). The SGBD memory is freed and poisoned at each open:
+    // what is carried across one is the engine's copy. A real job clears them.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ende = asm_(a);
+    _ = ende.op("ergsysi", str("FROM_ENDE"), .{ .imm16 = 7 });
+    var id = asm_(a);
+    _ = id.op("ergsysi", str("FROM_IDENT"), .{ .imm16 = 9 }).op("ergs", str("VARIANTE"), str("b"));
+    var cj = asm_(a);
+    _ = cj.op("ergsysi", str("FROM_C"), .{ .imm16 = 3 });
+    const t = try Rig.create(&.{
+        .{ .name = "a.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "ENDE", eoj(&ende) }, .{ "J", plain(a) } } },
+        prgSpec(a, "b.prg"),
+        .{ .name = "c.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "J", eoj(&cj) } } },
+        group(a, "g.grp", eoj(&id)),
+    });
+    defer t.destroy();
+    t.e.sgbd_arena.* = .init(Poisoning.allocator());
+    t.e.sgbd_reset = .free_all;
+    defer t.e.sgbd_arena.deinit();
+    t.e.options.no_init_for_vjobs = true;
+    try t.e.props().set("SystemResults", "1", false);
+    const S = struct {
+        fn sys(e: *Engine, name: []const u8) ?i64 {
+            const entry = e.resultSets().?[0].get(name) orelse return null;
+            return entry.value.integer;
+        }
+    };
+    // After an SGBD switch: a's ENDE ran last.
+    try t.resolve("a");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try t.resolve("b");
+    try testing.expectEqualStrings("ok", try t.job("_JOBS"));
+    try testing.expectEqual(7, S.sys(&t.e, "FROM_ENDE").?);
+    // Carried again by a second virtual job; a real job clears them.
+    try testing.expectEqualStrings("ok", try t.job("_VERSIONINFO"));
+    try testing.expectEqual(7, S.sys(&t.e, "FROM_ENDE").?);
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try testing.expectEqualStrings("ok", try t.job("_JOBS"));
+    try testing.expectEqual(null, S.sys(&t.e, "FROM_ENDE"));
+    // After a group's variant: the group's IDENTIFIKATION ran last (b closed without ENDE).
+    try t.resolve("g");
+    try testing.expectEqualStrings("ok", try t.job("_JOBS"));
+    try testing.expectEqualStrings("b", t.e.resultSets().?[0].get("OBJECT").?.value.text);
+    try testing.expectEqual(9, S.sys(&t.e, "FROM_IDENT").?);
+    // After close() and a reopen: c's J ran last (c has no ENDE).
+    try t.resolve("c");
+    try testing.expectEqualStrings("ok", try t.job("J"));
+    try t.e.close();
+    try t.resolve("c");
+    try testing.expectEqualStrings("ok", try t.job("_JOBS"));
+    try testing.expectEqual(3, S.sys(&t.e, "FROM_C").?);
+    try testing.expectEqual(null, S.sys(&t.e, "FROM_IDENT"));
 }

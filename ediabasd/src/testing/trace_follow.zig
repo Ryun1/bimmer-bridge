@@ -447,16 +447,6 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
 /// One job string of a job list (dev/coverage's JobString.Parse: coverage_model.parseJobString)
 /// as Engine.call takes it: the job's own SGBD if the string names one, else the run's; binary
 /// arguments before text ones, as Program.cs sets them. The slices are `spec`'s.
-pub fn callOf(spec: coverage_model.JobSpec, run_sgbd: []const u8) interp.engine.Call {
-    return .{
-        .sgbd = spec.sgbd orelse run_sgbd,
-        .job = spec.job,
-        .args = if (spec.args_binary) |b| .{ .binary = b } else if (spec.args) |t| .{ .text = t } else null,
-        .std_args = if (spec.std_args_binary) |b| .{ .binary = b } else if (spec.std_args) |t| .{ .text = t } else null,
-        .results = spec.results,
-    };
-}
-
 /// The engine decides which jobs run: each run of `jobs` (a job list, dev/coverage/*.json; a
 /// run with "trace": false is left out, as TraceSteps.FromRuns leaves it out) is executed as
 /// `coverage run --trace` executes it (Program.cs's RunOne: a fresh engine and interface, the
@@ -574,7 +564,7 @@ pub fn followJobsTextTo(arena: Allocator, loader: container.Loader, steps: []con
         const outcome: RunEnd = run_jobs: {
             for (r.jobs) |s| {
                 const spec = try coverage_model.parseJobString(arena, s);
-                _ = e.call(callOf(spec, r.sgbd)) catch |err| switch (err) {
+                _ = e.call(.of(spec, r.sgbd)) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.WriteFailed => break :run_jobs try writeFailed(&cmp),
                 };
@@ -1639,4 +1629,26 @@ test "the tail on offline and on capture: every run to its end, the steps task 1
             if (std.mem.eql(u8, run.opcode(@intCast(c)).?.mnemonic, n)) try testing.expect(both.isSet(c));
         }
     }
+}
+
+test "followJobs: a run whose steps end early with no tracing change is a mismatch, never a closed trace" {
+    // The early end is accepted only where the .NET trace closed (TracePath, IfhTrace or
+    // IfhTraceName changed, as results11's TEST_CFG_FLAGS does). Corpus a's first run, its
+    // steps file cut after its fifth line: the engine writes on, and the follower names the
+    // line it wanted.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ecu: TestEcu = try .open(a);
+    defer ecu.close();
+    const all = try coverage_model.readJobList(a, @embedFile("coverage_jobs"));
+    const text = try gunzip(a, @embedFile("trace_offline_gz"));
+    var cut: usize = 0;
+    for (0..5) |_| cut += (std.mem.indexOfScalar(u8, text[cut..], '\n') orelse return error.TestUnexpectedResult) + 1;
+    const f = try followJobsTextTo(a, .dir(&ecu.loader), text[0..cut], all[0..1], ecu.setup(.offline), null);
+    const mm = f.mismatch orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings(all[0].run, mm.run);
+    try testing.expectEqualStrings("(the end of the steps file)", mm.expected);
+    try testing.expectEqual(0, f.runs_complete);
+    try testing.expectEqual(0, f.stopped_at.len);
 }
