@@ -149,8 +149,8 @@ fn utf8Len(cp: u21) usize {
 /// Each byte's character's invariant upper case (ToUpper(InvariantCulture)) as a byte: the one
 /// byte whose character it is, or the byte itself where that character is not in Windows-1252
 /// (µ and ƒ, whose upper cases U+039C and U+0191 are not; no other character upper-cases to
-/// either, so text compares as upstream's strings do). The interpreter's one upper-case table: machine.SharedMemory's
-/// keys and results.zig's result names and request words.
+/// either, so text compares as upstream's strings do). The interpreter's one upper-case table:
+/// machine.SharedMemory's keys and results.zig's result names and request words.
 pub const upper_byte = caseTable(.upper);
 /// The same for the invariant lower case (ToLower(InvariantCulture)).
 pub const lower_byte = caseTable(.lower);
@@ -527,7 +527,7 @@ test "upper_byte and lower_byte: each byte to the byte of its invariant case, or
     // whose upper cases are outside Windows-1252; ß (DF), which has no single upper case;
     // digits and the undefined 0x81.
     const cases = [_][3]u8{
-        .{ 'a', 'A', 'a' }, .{ 'Z', 'Z', 'z' }, .{ 0xE4, 0xC4, 0xE4 }, .{ 0xC4, 0xC4, 0xE4 },
+        .{ 'a', 'A', 'a' },    .{ 'Z', 'Z', 'z' },    .{ 0xE4, 0xC4, 0xE4 }, .{ 0xC4, 0xC4, 0xE4 },
         .{ 0xFF, 0x9F, 0xFF }, .{ 0x9F, 0x9F, 0xFF }, .{ 0x9A, 0x8A, 0x9A }, .{ 0x8A, 0x8A, 0x9A },
         .{ 0x9C, 0x8C, 0x9C }, .{ 0xB5, 0xB5, 0xB5 }, .{ 0xDF, 0xDF, 0xDF }, .{ '7', '7', '7' },
         .{ 0x81, 0x81, 0x81 }, .{ 0x83, 0x83, 0x83 },

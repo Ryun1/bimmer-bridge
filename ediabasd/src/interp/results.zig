@@ -504,4 +504,3 @@ test "progress: beginJob gives \"\", -1, -1; setText copies" {
     p.beginJob();
     try testing.expectEqual(Progress{ .text = "", .pos = -1, .range = -1, .buf = p.buf }, p);
 }
-
