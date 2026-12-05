@@ -25,6 +25,9 @@ pub const OpenOptions = struct {
     /// Where the lock file goes; for tests. The default is always /tmp, never taken from the
     /// environment, so a run under sudo or another session still meets the same lock.
     lock_dir: ?[]const u8 = null,
+    /// How long a held lock is tried again before the open is Locked, in nanoseconds; for
+    /// tests, which give a lock released by another thread room for a slow scheduler.
+    lock_wait: u64 = lock_wait_ns,
 };
 pub const OpenError = error{ NoDevice, Locked, NotFtdi, Permission, Io };
 pub const LineError = error{ Unsupported, Io };
@@ -73,7 +76,7 @@ pub const Port = struct {
         const lock_path = lockPath(&lock_buf, opts.lock_dir orelse default_lock_dir, path_z) catch return error.Io;
         const lock_fd = try openLockFile(lock_path);
         errdefer _ = std.c.close(lock_fd);
-        try takeLock(lock_fd);
+        try takeLock(lock_fd, opts.lock_wait);
 
         // 4. The device itself.
         const fd = std.c.open(path_z, .{ .ACCMODE = .RDWR, .NOCTTY = true, .NONBLOCK = true, .CLOEXEC = true });
@@ -378,10 +381,10 @@ pub const default_lock_dir = "/tmp";
 pub const lock_wait_ns: u64 = 50 * std.time.ns_per_ms;
 const lock_retry_ns: u64 = 5 * std.time.ns_per_ms;
 
-/// Takes the flock on fd, trying every lock_retry_ns until lock_wait_ns has passed on the
-/// monotonic clock; the last try is at the deadline. Locked if it is still held then.
-fn takeLock(fd: c_int) OpenError!void {
-    const deadline = libc.monotonicNs() + lock_wait_ns;
+/// Takes the flock on fd, trying every lock_retry_ns until wait has passed on the monotonic
+/// clock; the last try is at the deadline. Locked if it is still held then.
+fn takeLock(fd: c_int, wait: u64) OpenError!void {
+    const deadline = libc.monotonicNs() + wait;
     while (true) {
         if (std.c.flock(fd, std.c.LOCK.EX | std.c.LOCK.NB) == 0) return;
         if (libc.errno() != .AGAIN) return error.Io;
@@ -823,7 +826,10 @@ test "an open that meets a lock released within the wait succeeds" {
     defer _ = std.c.close(fd);
     const t = try std.Thread.spawn(.{}, releaseLockAfter, .{ fd, 10 });
     defer t.join();
-    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path });
+    // A wait far longer than the 10 ms release: with the default 50 ms, a busy CI runner
+    // starting the thread and waking it late (measured up to 44 ms locally under load) failed
+    // this test. The default wait itself is covered by the held-throughout test below.
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path, .lock_wait = 5 * std.time.ns_per_s });
     p.close();
 }
 
