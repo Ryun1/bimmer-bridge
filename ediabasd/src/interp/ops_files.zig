@@ -25,12 +25,13 @@ pub const Ctx = struct { files: *files.Files };
 
 pub const mnemonics = [_][]const u8{ "fopen", "fclose", "fread", "freadln", "fseek", "fseekln", "ftell", "ftellln" };
 
-const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void;
+const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void;
 /// The handler of each of `mnemonics`, in its order.
 const handlers = [mnemonics.len]Fn{ fopen, fclose, fread, freadln, fseek, fseekln, ftell, ftellln };
 
-/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted.
-pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) OpError!void {
+/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted. Canceled comes only from
+/// fopen (a cancel inside the open, handed on: the run loop ends the job as cancelled).
+pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
     inline for (mnemonics, handlers) |name, h| {
         if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
     }
@@ -48,8 +49,9 @@ fn handle(m: *Machine, a: *const Operand) OpError!i64 {
 /// empty one (upstream's memory map throws on it), a sixth file or one above the size cap is
 /// SetError(BIP-0006), which ends the job unless its trap is masked; when it does not, the
 /// handle is -1. Then SetRawData(handle) into arg 0 and UpdateFlags(handle, 1): Z and S of its
-/// low byte (C and V kept).
-pub fn fopen(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+/// low byte (C and V kept). A cancel delivered inside the open is no failure of it: Canceled is
+/// handed on before SetError and before arg 0 is written (ruling R-fopencancel).
+pub fn fopen(ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void {
     _ = try ops_core.register(m, &ins.a0, "OpFopen: Invalid type");
     const path = try ins.a1.string(m);
     var h: i32 = -1;
@@ -57,6 +59,7 @@ pub fn fopen(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
         h = opened;
     } else |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
+        error.Canceled => return error.Canceled,
         error.NotFound, error.Outside, error.Ambiguous, error.Unreadable, error.Empty, error.NoHandle, error.TooLarge => try m.setError(errors.bip_0006),
     }
     const v: u32 = @bitCast(h);
@@ -319,6 +322,30 @@ test "fopen: a missing file is BIP-0006 and the handle register is left as upstr
     try testing.expectEqual(0xFFFF, r.int(0));
     try testing.expect(!m.flags.zero and m.flags.sign);
     try testing.expectEqual(errors.trapBit(errors.bip_0006), m.trap_bit);
+    try testing.expectEqual(0, r.openCount());
+}
+
+test "fopen: a cancel inside the open is handed on as Canceled: no SetError, the register untouched, trapped or not" {
+    // Ruling R-fopencancel: a cancel is never an EDIABAS error. The open's error.Canceled leaves
+    // fopen as it is, before SetError and before arg 0 is written, so the run loop ends the job
+    // as cancelled; BIP-0006 masked would have let the job go on with the cancel lost.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("fopen", .{ .reg_i = reg.I0 }, .{ .reg_s = reg.S1 });
+    const r = try Rig.create(&a, 1024);
+    defer r.destroy();
+    try r.write("fixture.txt", "line one\n");
+    try r.path(reg.S1, "/fixture.txt");
+    const m = &r.t.m;
+    try r.t.setReg(reg.I0, 0x1234);
+    m.trap_mask = bip_0006_mask;
+    var vtable: std.Io.VTable = undefined;
+    r.files.io = @import("../testing/ecu.zig").cancelingIo(&vtable, .dir_open_file);
+    try testing.expectError(error.Canceled, r.step());
+    try testing.expectEqual(0x1234, r.int(0));
+    try testing.expectEqual(-1, m.trap_bit);
+    try testing.expectEqual(errors.err_none, m.error_last);
     try testing.expectEqual(0, r.openCount());
 }
 

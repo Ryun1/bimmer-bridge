@@ -70,18 +70,24 @@ pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const
     return .{ .name = entry[0 .. entry.len - ".prg".len], .type = kind, .data = try readEntry(io, arena, dir, entry) };
 }
 
+/// readFile's errors: ReadError's, and Canceled, the task's cancel request delivered to one of
+/// its Io calls, handed on as it is (the interpreter's job ends cancelled; ruling R-fopencancel).
+pub const FileReadError = ReadError || error{Canceled};
+
 /// The bytes of the file `file_name` (`NAME.prg` or `NAME.grp`, NAME a plain SGBD name as
 /// readSgbd takes it) in `dir`, the name and the extension matched without ASCII case,
 /// read-only. Null when there is no such file or `file_name` is not of that form; Ambiguous when
 /// two or more match. `dir` must be open for iteration. Allocated in `arena`.
-pub fn readFile(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []const u8) ReadError!?[]u8 {
+pub fn readFile(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []const u8) FileReadError!?[]u8 {
     const want = ecuFile(file_name) orelse return null;
     if (!plainName(want.name)) return null;
     const entry = try findFile(io, dir, file_name, try arena.alloc(u8, file_name.len)) orelse return null;
-    return try readEntry(io, arena, dir, entry);
+    return try readEntryCancelable(io, arena, dir, entry);
 }
 
-pub const FindError = error{ FolderUnreadable, Ambiguous };
+/// Canceled: the task's cancel request was delivered to one of findFile's Io calls; it is
+/// handed on, never taken for a folder that cannot be listed or a file that is not there.
+pub const FindError = error{ FolderUnreadable, Ambiguous, Canceled };
 
 /// The one entry of `dir` whose name is `file_name` matched without ASCII case, a regular file
 /// or a link to one (never a directory): its name as on disk, written into `out` (at least
@@ -92,8 +98,8 @@ pub const FindError = error{ FolderUnreadable, Ambiguous };
 pub fn findFile(io: std.Io, dir: std.Io.Dir, file_name: []const u8, out: []u8) FindError!?[]u8 {
     var count: usize = 0;
     var it = dir.iterate();
-    while (it.next(io) catch return error.FolderUnreadable) |entry| {
-        if (!std.ascii.eqlIgnoreCase(entry.name, file_name) or !isFile(io, dir, entry)) continue;
+    while (it.next(io) catch |e| return canceledOr(e, error.FolderUnreadable)) |entry| {
+        if (!std.ascii.eqlIgnoreCase(entry.name, file_name) or !try fileEntry(io, dir, entry)) continue;
         if (count == 0) @memcpy(out[0..entry.name.len], entry.name); // as long as file_name
         count += 1;
     }
@@ -119,23 +125,39 @@ const Matches = struct {
     }
 };
 
-/// The bytes of the file `entry` names in `dir`.
+/// The bytes of the file `entry` names in `dir`. describe's reads (readSgbd): a cancel there is
+/// an unreadable file, as it always was.
 fn readEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) ReadError![]u8 {
-    var file = dir.openFile(io, entry, .{}) catch return error.Unreadable;
+    return readEntryCancelable(io, arena, dir, entry) catch |e| switch (e) {
+        error.Canceled => error.Unreadable,
+        else => |other| other,
+    };
+}
+
+/// readEntry with a cancel handed on.
+fn readEntryCancelable(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) FileReadError![]u8 {
+    var file = dir.openFile(io, entry, .{}) catch |e| return canceledOr(e, error.Unreadable);
     defer file.close(io);
     return readOpen(io, arena, file);
 }
 
 /// The bytes of the open file `file`, at most sgbd.max_file_bytes of them (TooLarge past that,
-/// before anything is read), allocated in `a`.
-pub fn readOpen(io: std.Io, a: Allocator, file: std.Io.File) error{ TooLarge, Unreadable, OutOfMemory }![]u8 {
-    const len = file.length(io) catch return error.Unreadable;
+/// before anything is read), allocated in `a`. Canceled: the task's cancel request was
+/// delivered to a read, handed on.
+pub fn readOpen(io: std.Io, a: Allocator, file: std.Io.File) error{ TooLarge, Unreadable, OutOfMemory, Canceled }![]u8 {
+    const len = file.length(io) catch |e| return canceledOr(e, error.Unreadable);
     if (len > sgbd.max_file_bytes) return error.TooLarge;
     const data = try a.alloc(u8, @intCast(len)); // at most max_file_bytes
     errdefer a.free(data);
-    const got = file.readPositionalAll(io, data, 0) catch return error.Unreadable;
+    const got = file.readPositionalAll(io, data, 0) catch |e| return canceledOr(e, error.Unreadable);
     if (got != data.len) return error.Unreadable;
     return data;
+}
+
+/// error.Canceled when `e` is it (a cancel is handed on, never mistaken for a failure of the
+/// file system), else the error `otherwise`.
+pub fn canceledOr(e: anyerror, otherwise: anytype) (@TypeOf(otherwise) || error{Canceled}) {
+    return if (e == error.Canceled) error.Canceled else otherwise;
 }
 
 /// The name and type of a .prg or .grp file name (the extension matched without ASCII case,
@@ -147,11 +169,20 @@ fn ecuFile(file_name: []const u8) ?EcuFile {
     return .{ .name = file_name[0..dot], .type = kind };
 }
 
-/// A regular file, or a link to one; never a directory.
+/// A regular file, or a link to one; never a directory. list and readSgbd (describe's): a
+/// cancel there is an entry that is not a file, as it always was.
 fn isFile(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) bool {
+    return fileEntry(io, dir, entry) catch false;
+}
+
+/// isFile, a cancel delivered to the stat handed on.
+fn fileEntry(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) error{Canceled}!bool {
     return switch (entry.kind) {
         .file => true,
-        .sym_link, .unknown => (dir.statFile(io, entry.name, .{}) catch return false).kind == .file,
+        .sym_link, .unknown => (dir.statFile(io, entry.name, .{}) catch |e| {
+            if (e == error.Canceled) return error.Canceled;
+            return false;
+        }).kind == .file,
         else => false,
     };
 }

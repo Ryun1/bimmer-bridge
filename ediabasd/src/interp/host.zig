@@ -764,6 +764,28 @@ const CancelRoute = enum {
     instruction,
     /// A cancel taken by a wait and re-armed (R-clockhost): waitex for the longest wait.
     wait,
+    /// A cancel delivered inside fopen's Io (R-fopencancel): handed on by the open, never
+    /// BIP-0006. Injected there, so it lands inside the open every time.
+    file,
+};
+
+/// std.testing.io whose second file open answers error.Canceled, as an open does when the task's
+/// cancel request is delivered to it; the first open, and every other member, is testing.io's.
+const SecondOpenCanceled = struct {
+    var opens: usize = 0;
+
+    fn io(vtable: *std.Io.VTable) std.Io {
+        opens = 0;
+        vtable.* = testing.io.vtable.*;
+        vtable.dirOpenFile = open;
+        return .{ .userdata = testing.io.userdata, .vtable = vtable };
+    }
+
+    fn open(userdata: ?*anyopaque, dir: std.Io.Dir, name: []const u8, options: std.Io.Dir.OpenFileOptions) std.Io.File.OpenError!std.Io.File {
+        opens += 1;
+        if (opens == 2) return error.Canceled;
+        return testing.io.vtable.dirOpenFile(userdata, dir, name, options);
+    }
 };
 
 fn cancelledJob(t: *Rig) !run.Outcome {
@@ -775,7 +797,10 @@ test "R-canceltx: every cancel route calls TransmitCancel(true) before the job's
     // whose finally closes the tables and files, builds set 0 and removes BipEcuFile; the next
     // job's start calls TransmitCancel(false) (:5757). J opens a file, selects TAB and stores
     // BEFORE, then is cancelled; N, on the same host, must see none of it: handle 0 again
-    // (files closed), no table selected (ROWS 0), only its own results.
+    // (files closed), no table selected (ROWS 0), only its own results. On the instruction and
+    // wait routes the cancel may land anywhere in J, its fopen included: since R-fopencancel a
+    // cancel inside the open ends the job cancelled too, so the outcome does not depend on where
+    // it lands; the file route lands it inside the open every time.
     const io = testing.io;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
@@ -785,7 +810,9 @@ test "R-canceltx: every cancel route calls TransmitCancel(true) before the job's
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_]CancelRoute{ .interface, .instruction, .wait }) |route| {
+    var vtable: std.Io.VTable = undefined;
+    for (std.enums.values(CancelRoute)) |route| {
+        errdefer std.debug.print("route {s}\n", .{@tagName(route)});
         var j = code(a);
         _ = j.op("cfgsg", .{ .reg_s = reg.S1 }, str("EcuPath"))
             .op("scat", .{ .reg_s = reg.S1 }, str("/f.txt"))
@@ -796,6 +823,7 @@ test "R-canceltx: every cancel route calls TransmitCancel(true) before the job's
             .interface => j.op("xconnect", .none, .none),
             .instruction => j.op("jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none), // itself
             .wait => j.op("waitex", .{ .imm32 = clock.max_wait_ms }, .none),
+            .file => j.op("fopen", .{ .reg_i = reg.I1 }, .{ .reg_s = reg.S1 }),
         };
         _ = j.op("ergb", str("AFTER"), .{ .imm8 = 1 }).op("eoj", .none, .none);
         var n = code(a);
@@ -815,8 +843,10 @@ test "R-canceltx: every cancel route calls TransmitCancel(true) before the job's
         t.system = .{ .io = io };
         t.host.options.clock = t.system.clock();
 
+        // J's first fopen opens (handle 0); the cancel lands in its second.
+        if (route == .file) t.files.io = SecondOpenCanceled.io(&vtable);
         const outcome = switch (route) {
-            .interface => try cancelledJob(t),
+            .interface, .file => try cancelledJob(t),
             .instruction, .wait => blk: {
                 var f = try io.concurrent(cancelledJob, .{t});
                 break :blk try f.cancel(io);
@@ -832,6 +862,7 @@ test "R-canceltx: every cancel route calls TransmitCancel(true) before the job's
         try testing.expectEqual(tables.Selection{}, t.host.selection);
 
         t.rec.cancel_connect = false;
+        t.files.io = io;
         const e = try t.run("N");
         try testing.expectEqual(run.Outcome.done, e.outcome);
         try testing.expectEqualSlices(C, &.{ .{ .cancel = false, .in_job = false }, .{ .cancel = true, .in_job = true }, .{ .cancel = false, .in_job = false } }, t.rec.recorded());

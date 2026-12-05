@@ -32,7 +32,10 @@ const Allocator = std.mem.Allocator;
 /// case-sensitive folder, Linux; ecu_folder.ReadError.Ambiguous). Unlike NotSgbd and
 /// FileNotFound it is never left out: a used file that is ambiguous fails the open, so a job
 /// never runs without base jobs it would have had, nor with one of the two picked by the listing.
-pub const Error = error{ NotSgbd, FileNotFound, Ambiguous, OutOfMemory };
+/// Canceled: the task's cancel request was delivered to one of the loader's Io calls; it is
+/// handed on, never taken for a missing file (ruling R-fopencancel: tabsetex in a job ends it
+/// cancelled), and an open it reaches fails with it.
+pub const Error = error{ NotSgbd, FileNotFound, Ambiguous, OutOfMemory, Canceled };
 
 /// Why open() failed, for the file opened: the reason it is NotSgbd, FileNotFound or Ambiguous.
 pub const Diagnostic = struct { message: []const u8 = "" };
@@ -112,6 +115,7 @@ pub const DirLoader = struct {
             error.TooLarge => error.NotSgbd,
             error.Ambiguous => error.Ambiguous,
             error.Unreadable, error.FolderUnreadable => error.FileNotFound,
+            error.Canceled => error.Canceled,
         };
         return data orelse error.FileNotFound;
     }
@@ -181,7 +185,7 @@ pub fn open(arena: Allocator, loader: Loader, name: []const u8, diag: *Diagnosti
 /// GetJobList failing on it (:4855). Ambiguous is not left out: the open fails.
 fn openUsed(arena: Allocator, loader: Loader, name: []const u8) Error!?struct { Unit, []const RawJob } {
     const data = loader.load(arena, name) catch |e| switch (e) {
-        error.OutOfMemory, error.Ambiguous => |fatal| return fatal,
+        error.OutOfMemory, error.Ambiguous, error.Canceled => |fatal| return fatal,
         error.FileNotFound, error.NotSgbd => return null,
     };
     if (data.len > sgbd.max_file_bytes) return null;
@@ -199,6 +203,7 @@ fn openUsed(arena: Allocator, loader: Loader, name: []const u8) Error!?struct { 
 fn loadFailed(arena: Allocator, diag: *Diagnostic, e: Error, file_name: []const u8) Error {
     return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
+        error.Canceled => error.Canceled,
         error.NotSgbd => report(arena, diag, error.NotSgbd, "{s}: the file is larger than {d} bytes", .{ file_name, sgbd.max_file_bytes }),
         error.FileNotFound => report(arena, diag, error.FileNotFound, "{s} is not in the folder", .{file_name}),
         error.Ambiguous => report(arena, diag, error.Ambiguous, "{s}: two files in the folder have this name in different letter case", .{file_name}),

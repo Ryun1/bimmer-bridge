@@ -86,7 +86,7 @@ pub const Cache = struct {
     const Found = union(enum) { missing, unreadable, file: u32 };
 
     /// tabsetex's file `stem`: `stem.prg`, else `stem.grp` (Ops:2580), each found once.
-    fn other(self: *Cache, loader: container.Loader, stem: []const u8) error{OutOfMemory}!Found {
+    fn other(self: *Cache, loader: container.Loader, stem: []const u8) error{ OutOfMemory, Canceled }!Found {
         for (self.others.items, 0..) |o, i| {
             if (!std.ascii.eqlIgnoreCase(o.stem, stem)) continue;
             if (o.unreadable) return .unreadable;
@@ -96,10 +96,10 @@ pub const Cache = struct {
         const data = self.load(loader, stem, ".prg") catch |e| switch (e) {
             error.FileNotFound => self.load(loader, stem, ".grp") catch |e2| switch (e2) {
                 error.FileNotFound => return .missing,
-                error.OutOfMemory => return error.OutOfMemory,
+                error.OutOfMemory, error.Canceled => |fatal| return fatal,
                 error.NotSgbd, error.Ambiguous => null,
             },
-            error.OutOfMemory => return error.OutOfMemory,
+            error.OutOfMemory, error.Canceled => |fatal| return fatal,
             error.NotSgbd, error.Ambiguous => null,
         };
         const read: ?tables.Tables = if (data) |d| tables.Tables.read(self.arena, d) catch |e| switch (e) {
@@ -122,11 +122,13 @@ pub const Cache = struct {
 
 pub const mnemonics = [_][]const u8{ "tabset", "tabseek", "tabget", "tabline", "tabseeku", "tabsetex", "tabcols", "tabrows" };
 
-const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void;
+const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void;
 const handlers = [mnemonics.len]Fn{ tabset, tabseek, tabget, tabline, tabseeku, tabsetex, tabcols, tabrows };
 
-/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted.
-pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) OpError!void {
+/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted. Canceled comes only from
+/// tabsetex (a cancel inside the file's lookup or read, handed on: the run loop ends the job as
+/// cancelled).
+pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
     inline for (mnemonics, handlers) |name, h| {
         if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
     }
@@ -210,8 +212,9 @@ pub fn tabset(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
 /// a try: CloseTableFs, then SetTableFs, whose ReadAllTables failing leaves the file selected
 /// with no tables, then SYS-0002. Then, and with an empty name straight away, arg 0's table in
 /// the table file, as tabset selects it. A name the folder cannot hold (not letters, digits and
-/// `_`, or a path) is never found (README D20).
-pub fn tabsetex(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+/// `_`, or a path) is never found (README D20). A cancel delivered inside the lookup or the read
+/// is handed on as Canceled, the selection untouched and nothing cached (ruling R-fopencancel).
+pub fn tabsetex(ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void {
     const last = ctx.selection.*;
     const name = try ins.a1.string(m);
     if (name.len > 0) {
@@ -668,6 +671,36 @@ test "tabsetex: a file found but too large to read closes the table file, then S
     try testing.expectError(error.Raised, r.step());
     try testing.expectEqual(errors.sys_0002, m.raised);
     try testing.expectEqual(Selection{}, r.selection);
+}
+
+test "tabsetex: a cancel inside the file's lookup or read is handed on as Canceled, never SYS-0002" {
+    // Ruling R-fopencancel, for the other opcode that reaches the Ecu folder in a job: a cancel
+    // delivered to the loader's Io calls comes back as error.Canceled (the job ends cancelled),
+    // with nothing selected and nothing cached, so the same name is looked for again.
+    const test_ecu = @import("../testing/ecu.zig");
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var b1: SgbdBuilder = .init(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ok.prg", .data = b1.table("T", &.{ &.{"V"}, &.{"ok"} }).build() });
+    var vtable: std.Io.VTable = undefined;
+    for ([_]test_ecu.CancelAt{ .dir_read, .dir_open_file, .file_length, .file_read_positional }) |at| {
+        errdefer std.debug.print("cancel at {s}\n", .{@tagName(at)});
+        var d: container.DirLoader = .{ .io = test_ecu.cancelingIo(&vtable, at), .dir = tmp.dir };
+        var code: best_asm.Asm = .init(a);
+        _ = code.op("tabsetex", str("T"), str("ok"));
+        var b3: SgbdBuilder = .init(a);
+        const r = try Rig.create(&code, &.{b3.build()}, 0, &.{});
+        defer r.destroy();
+        r.folder = .dir(&d);
+        try testing.expectError(error.Canceled, r.step());
+        try testing.expectEqual(errors.err_none, r.t.m.error_last);
+        try testing.expectEqual(Selection{}, r.selection);
+        try testing.expectEqual(0, r.cache.others.items.len);
+    }
 }
 
 test "tabsetex: two files whose names differ only by letter case close the table file, then SYS-0002" {

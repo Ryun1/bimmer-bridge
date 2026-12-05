@@ -330,7 +330,7 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
                 var diag: container.Diagnostic = .{};
                 const p = try arena.create(container.Program);
                 p.* = container.open(arena, loader, j.file, &diag) catch |e| switch (e) {
-                    error.OutOfMemory => return error.OutOfMemory,
+                    error.OutOfMemory, error.Canceled => |fatal| return fatal,
                     error.FileNotFound, error.NotSgbd, error.Ambiguous => {
                         f.mismatch = try cmp.mismatchAt(lines.number, l, diag.message);
                         return finishAt(arena, &f, &stops, &per_run, sink);
