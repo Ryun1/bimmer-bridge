@@ -80,7 +80,8 @@ export async function readVehicleOrder(client: Pick<AgentClient, "readLog"> | un
   // fa.trc is NCS Expert's trace in the VM: on the native backend there is no agent to read it.
   if (!client) return { missing: "the native backend has no VM to read it from" };
   try {
-    const r = await client.readLog({ path: FA_TRC_PATH, length: 4096 });
+    // The agent needs offset and length together (LogService.cs); fa.trc is a few hundred bytes.
+    const r = await client.readLog({ path: FA_TRC_PATH, offset: 0, length: 4096 });
     if (!r.text.trim()) return { missing: "fa.trc is empty" };
     return { order: parseFaTrc(r.text), writtenAt: r.modifiedAt };
   } catch (e) {
