@@ -20,7 +20,7 @@ public class RequestCasesTests
         "Job request bodies and what the agent's parser gives for each. given is written by hand: body is the request body as text (sent as its UTF-8 bytes), " +
         "bodyHex the body as hex bytes (for a body that is not valid UTF-8). method job is RequestParsing.ParseJob, jobs is RequestParsing.ParseJobs. " +
         "expect is what .NET gives: ok is the parsed request ({ecu, job, args, results, timeoutSeconds} for job; {items: [{ecu, job, args, results}], timeoutSeconds} for jobs; null where absent), " +
-        "error is the failure as the stdio front (engine/ediabasd-net) writes its error, with its HTTP status first. " +
+        "error is the error as the stdio front (engine/ediabasd-net) writes it, preceded by the failure's HTTP status. " +
         "Written and checked by vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).";
 
     /// Every case, in file order: first each ParseJob or ParseJobs case of RequestParsingTests.cs
@@ -148,8 +148,8 @@ public class RequestCasesTests
     internal static string GoldenPath(string name) =>
         Path.Combine(Path.GetDirectoryName(JobPolicyTests.PolicyDir())!, "dev", "golden", name);
 
-    /// A failure as the stdio front writes its error (StdioServer: the ErrorDetail through
-    /// ApiJson.Options), with the HTTP status first.
+    /// A failure's error as the stdio front writes it (StdioServer: the ErrorDetail through
+    /// ApiJson.Options), preceded by the failure's HTTP status, which the front does not write.
     internal static JsonObject FrontError(ApiFailure f)
     {
         var error = new JsonObject { ["status"] = f.Status };

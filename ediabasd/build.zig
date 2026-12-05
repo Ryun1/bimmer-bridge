@@ -34,7 +34,8 @@ pub fn build(b: *std.Build) void {
 
     // Upstream's test SGBDs, read in place from the submodule by the SGBD reader's tests
     // (src/testing/ecu.zig). Without the folder those tests are skipped, unless
-    // -Drequire_test_ecu=true: this checkout and CI always set it; a build only to install need not.
+    // -Drequire_test_ecu=true: this checkout's suite command sets it (a CI, when there is one,
+    // should too); a build only to install need not.
     const options = b.addOptions();
     options.addOption([]const u8, "test_ecu_dir", b.option([]const u8, "test_ecu_dir", "Folder of upstream's test SGBD files") orelse
         b.pathFromRoot("../third_party/ediabaslib/EdiabasLib/Test/Ecu"));

@@ -172,7 +172,7 @@ after upstream's review fixes (PRs #51 to #54).
 
 | | |
 |---|---|
-| Repo | branch `native/zig-3-harness`, at `3e4ee28` (task 11's commit; this write-up changes no code) |
+| Repo | branch `native/zig-3-harness`, at `3e4ee28` (task 11's commit; this write-up changes no engine or test code, only the error text of `Coverage.Tests.csproj`'s `zig build fixtures` step) |
 | Zig | 0.16.0 |
 | .NET | SDK 10.0.404, EdiabasLib at `third_party/ediabaslib` `5e9efc532` |
 | Node | v24.16.0, vitest 5.1.0 |
@@ -181,8 +181,10 @@ The branch was cut from `design/native-engine` at `c31674c`. After task 4, the r
 PRs #51 to #54 (`5289057`) were merged in (`8f16fc7`), so that every golden file is the fixed
 engine's answer. All golden files were written after that merge.
 
-The suite commands, run once from the repo root on 2026-12-05 at `3e4ee28`. They ran on the
-checkout's existing build folders, so the builds were incremental, but every test ran:
+The suite commands, run once from the repo root on 2026-12-05 at `3e4ee28`, and again after the
+final review's fixes, whose counts the table holds (they added one `kline` test, two in
+`engine/EdiabasLib.Native.Tests` and six in `dev/coverage.Tests`). They ran on the checkout's
+existing build folders, so the builds were incremental, but every test ran:
 
 ```sh
 (cd kline && zig build test --summary all)
@@ -196,13 +198,13 @@ dev/check-no-bmw-files.sh
 
 | Suite | Passed | Skipped |
 |---|---|---|
-| `kline` (Zig) | 121 of 124 | 3: platform skips (tests for Linux, and for what a macOS pty cannot do) |
+| `kline` (Zig) | 122 of 125 | 3: platform skips (tests for Linux, and for what a macOS pty cannot do) |
 | `gate` (Zig) | 47 of 47 | 0 |
 | `ediabasd` (Zig, `-Drequire_test_ecu=true`) | 172 of 172 | 0 |
-| `engine/EdiabasLib.Native.Tests` | 41 of 41 | 0 |
+| `engine/EdiabasLib.Native.Tests` | 43 of 43 | 0 |
 | `engine/ediabasd-net.Tests` | 191 of 191 | 0 |
 | `vm-agent/EdiabasAgent.Tests` | 2,044 of 2,044 | 0 |
-| `dev/coverage.Tests` | 43 of 43 | 0 |
+| `dev/coverage.Tests` | 49 of 49 | 0 |
 | `mac-mcp`: `npx vitest run` | 1,924 in 45 files | 0 |
 | `mac-mcp`: `npm run test:dev` | 244 in 13 files | 0 |
 | `dev/check-no-bmw-files.sh` | exit 0 | |
@@ -233,7 +235,8 @@ Every count below was taken from the files at `3e4ee28`.
 The two coverage files differ in one job: `results11` #32 `TEST_IFACE_FLAGS` fails offline
 (error 90) and succeeds on the replay with 22 result sets (`coverage compare
 dev/golden/coverage-offline.jsonl dev/golden/coverage-replay.jsonl --exact`: 216 of 217 match).
-Each file holds `<ECU>` once and `<volatile>` once.
+Each file holds `<ECU>` in one record, twice (its `CFGSG_ECUPATH` and `CFGSG_ECUPATH_S`
+results), and `<volatile>` once.
 
 How the tests show the files hold nothing of this machine: the offline coverage file and the
 fixture file are run from their own folder and again from a copy of the SGBDs in another folder,

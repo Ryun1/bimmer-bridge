@@ -254,14 +254,19 @@ node dev/trace-opcodes.ts --table dev/golden/opcodes.json --json /tmp/trc-a/*.tr
 libkline refuses a strict replay of a recording made before 2026-12-04: its receives have no
 `want`, and a receive that got nothing has no event. Instead, replay the old recording leniently
 with `--record`, and then replay the new recording strictly. Use a job list of the one run the
-recording belongs to:
+recording belongs to, and `--ecu` naming the Ecu folder the recording was made with (a trip's
+SGBDs are not upstream's test SGBDs, and the default folder's guard refuses them). `/tmp/rec`
+must be an empty folder (or missing), so that the glob names only the new recording:
 
 ```sh
-$D run --project dev/coverage -- run --jobs ONE-RUN.json --replay OLD.jsonl --record /tmp/rec --out /tmp/r1.jsonl
-$D run --project dev/coverage -- run --jobs ONE-RUN.json --strict-replay /tmp/rec/kline-*.jsonl --out /tmp/r2.jsonl
+$D run --project dev/coverage -- run --jobs ONE-RUN.json --ecu ECU --replay OLD.jsonl --record /tmp/rec --out /tmp/r1.jsonl
+$D run --project dev/coverage -- run --jobs ONE-RUN.json --ecu ECU --strict-replay /tmp/rec/kline-*.jsonl --out /tmp/r2.jsonl
 ```
 
-The second command must exit 0. The new recording holds only the calls the lenient replay
+The glob must name one file. The new recording may be more than one file (one per second in
+which a session opened), or one file with more than one session (several `open` events) if the
+run connected more than once: a strict replay is one session (see "Known limits"), so split it
+first. The second command must exit 0. The new recording holds only the calls the lenient replay
 accepted. A send the old recording does not hold is a mismatch, and it is not written; every
 later send fails too. In that case the strict replay stops at the first missing send (exit 3,
 `the strict replay did not go as recorded: event N …`). The old recording did not cover what

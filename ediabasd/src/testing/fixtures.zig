@@ -91,6 +91,8 @@ fn fileMissing(arena: std.mem.Allocator) []const u8 {
     return end(&a);
 }
 
+/// The golden answer (`HANDLE` 0, ok, in dev/golden/fixtures-offline.jsonl) assumes
+/// /etc/hosts exists on the machine that runs it, as it does on macOS and Linux.
 fn fileOutside(arena: std.mem.Allocator) []const u8 {
     var a: Asm = .init(arena);
     _ = a.op("fopen", .{ .reg_i = handle }, str("/etc/hosts")) // fopen   I0, "/etc/hosts"

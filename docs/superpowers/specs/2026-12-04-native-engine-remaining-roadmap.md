@@ -468,6 +468,20 @@ P1 section above says otherwise, these hold. Checked line by line against what w
   by the plan that first compares against them: b and c in plans 2 and 3, d and e in plan 4,
   which also builds the runner that maps M2's recordings to their job lists.
 
+### Follow-ups the P1 reviews left for later plans
+
+- **Plan 2.** A fixture case that records `TRAPPED=0` (the same `move`/`jt`/`move` after a
+  successful `fopen`): today's `FILE_MISSING` cannot tell a `jt` that tests the trap bit from
+  one that always jumps. And check once that the service writes reals with the default
+  `System.Text.Json` options the `jsonReal` cases assume (`ApiJson.Options`).
+- **Plan 4.** Split M2's recordings by session (H5, one session per strict replay). Have
+  `coverage run --replay … --record` warn when the lenient replay mismatched, so the re-record
+  recipe's first command shows the problem itself.
+- **Plan 5.** Add an accepted request case of exactly 65,536 bytes beside the refused 65,537
+  one (a `>=` in a port's size check passes every current case). Decide how the cases the stdio
+  front cannot deliver (BOM, invalid UTF-8, empty body, `[]`/`null`, nesting: the front hands
+  the parser `params.GetRawText()`) are used by the Zig service's tests.
+
 ## Left to the builder
 
 Module layout inside `ediabasd/src/`; whether the run-time container view extends `sgbd.zig`

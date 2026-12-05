@@ -1,7 +1,8 @@
 //! Upstream's test SGBDs (cmd_test1.prg and the rest), read in place from the submodule
 //! third_party/ediabaslib by the tests that need them. A plain build need not have the submodule:
 //! such a test is skipped when the folder is missing, unless the build says
-//! `-Drequire_test_ecu=true` (this checkout and CI always do), and then it fails.
+//! `-Drequire_test_ecu=true` (this checkout's suite command sets it, as a CI should when there is
+//! one), and then it fails.
 
 const std = @import("std");
 const build_options = @import("build_options");

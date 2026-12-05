@@ -23,9 +23,14 @@ zig build        # runs the tests first, installs only if they pass: zig-out/bin
 Some tests read upstream's test SGBDs in place from the submodule
 (`third_party/ediabaslib/EdiabasLib/Test/Ecu`, or the folder `-Dtest_ecu_dir=` names). Without
 the folder they print one line naming the submodule and are skipped, so a build only to install
-needs no submodule. In this checkout and in CI always pass `-Drequire_test_ecu=true`: then a
-missing folder fails those tests instead of skipping them (`git submodule update --init
-third_party/ediabaslib` fetches it).
+needs no submodule. This checkout's suite command passes `-Drequire_test_ecu=true` (a CI, when
+the repo has one, should too): then a missing folder fails those tests instead of skipping them
+(`git submodule update --init third_party/ediabaslib` fetches it).
+
+The test step embeds files of `dev/golden/` and `dev/coverage/jobs.json`, and the install
+depends on the test step, so a plain `zig build` fails while a golden file and the counts the
+Zig tests pin disagree (see [dev/golden/README.md](../dev/golden/README.md), "Changing the job
+list").
 
 Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe`). ReleaseFast
 removes the bounds checks of a parser that reads files from the Ecu folder: it is not for
