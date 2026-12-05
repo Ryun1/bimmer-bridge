@@ -58,6 +58,32 @@ install. `$D test dev/coverage.Tests` and `$D test dev/census.Tests` run `zig bu
 Under `BIMMER_WRITE_FIXTURES=1` they pass `-Dfixtures_untested=true`, which skips those tests, so
 that a changed fixture can get its new golden trace ([dev/golden/README.md](../dev/golden/README.md)).
 
+### The watch server's copies
+
+`vm-watch/src` holds cut copies of the MCP server's VM code, not imports of it, so the watch
+server stays its own package. Until the VM side leaves `mac-mcp/` (plan 11) both are live, and a
+change to the shared part of one is made in both: the proof before the token is sent, the token
+reader, the VM finder and the file-text fence above all. Each source's first comment line names
+its copy; files in `vm-watch/` cannot name the other package (its boundary test refuses the
+name), so this table is the way back.
+
+| `vm-watch/src/` | Cut from `mac-mcp/src/` | What was kept |
+|---|---|---|
+| `client.ts` | `agentClient.ts` | the `/hello` proof, the request and the six watch paths; no EDIABAS path, no queue |
+| `locate.ts` | `vmAddress.ts` | all of it, with the config type renamed |
+| `token.ts` | `token.ts` | all of it, with the finder's module renamed |
+| `config.ts` | `config.ts` | `vmName`, `vmMac`, `agentPort`, the five environment variables and the Keychain item; other keys are passed over |
+| `errors.ts` | `errors.ts` | the errors the client, the finder, the token reader and the server can raise |
+| `format.ts` | `format.ts`, `textBudget.ts` | the agent lines of `formatHealth`, the windows, caption and log formatters (the VM's), the file-text fence (`fileTextTag`, `formatLogRead`), and `fitText` |
+| `server.ts` | `server.ts`, `bridgeLogs.ts` | the five `vm_*` tools and `run()`, without audit, notice or footer; `logRange` |
+| `index.ts` | `index.ts`, `deps.ts` | the stdio start-up and `execFile`, with no shell |
+
+`dev/test/vm-watch-copies.test.ts` checks that each source names its copy, that `token.ts` and
+the VM finder are the same file but for one name, and that the proof functions
+(`helloProof`, `proofMatches`, `definedQuery`), the text cleaning, the fence and `fitText` are the
+same functions in both. It does not compare the rest (the client's class methods, the formatters
+that were cut): a change there needs a reader who checks the other copy.
+
 ### CI and git hooks
 
 CI (`.github/workflows/ci.yml`) runs every suite above except `release.sh` and the watch server

@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/format.ts (docs/development.md): a change to the shared part is made in both.
 /**
  * One limit on the text of every tool result, applied once in the server's `run()`, so no
  * formatter needs its own cap and a large answer cannot flood Claude's context.

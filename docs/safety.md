@@ -112,10 +112,18 @@ agent's own endpoints: the agent has no route that clicks, types or writes to th
 (`vm-agent/EdiabasAgent/Endpoints.cs`), so there is nothing for it to ask for. It keeps rule 6's Mac side as the bridge does (only on-link
 addresses, the `/hello` proof before the token is sent, the token from the Keychain), with its
 own copy of that code, and writes no audit file of its own (rule 9 is the agent's audit line).
-What holds its boundary is `vm-watch/test/boundary.test.ts`: it fails if any file of the package
-names an EDIABAS path on the agent, the policy or telegram rule files, the bridge's server or an
-engine, or sets a request method other than GET, and if `vm-watch/src` imports anything outside
-a stated list (none of Node's modules that open a connection) or calls `fetch` outside its client.
+What holds its boundary is the client's shape: one `fetch`, with the method `GET` written once,
+no body, six fixed paths, and the token sent only to an address that passed the `/hello` proof.
+The request checks in `vm-watch/test/client.test.ts` and `server.test.ts` see every request the
+suite makes and fail on any that is not a GET to one of the six paths.
+`vm-watch/test/boundary.test.ts` is a tripwire beside them: it catches the plain ways of adding
+another route in sight of a reviewer (an EDIABAS path on the agent, the policy or telegram rule
+files, the bridge's server or an engine named in any file of the package; a method other than GET
+in any quoting; an import outside a stated list, which has none of Node's modules that open a
+connection; `fetch` outside the client; `eval`, `Function`, `getBuiltinModule` or `globalThis[…]`;
+a program other than `/usr/bin/security` and `/usr/bin/plutil`). It does not catch code that
+builds a verb, a path, a module name or a program name at run time, so a change under
+`vm-watch/src` still needs a reviewer.
 
 **What differs from the VM, accepted.**
 - No second, independent check of what was sent (rule 3a). The gate stops a refused telegram

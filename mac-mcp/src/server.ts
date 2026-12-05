@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/server.ts (docs/development.md): a change to the shared part is made in both.
 import { lowVoltageWarning } from "./batteryGuard.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

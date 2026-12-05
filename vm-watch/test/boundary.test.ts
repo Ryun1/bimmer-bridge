@@ -22,10 +22,15 @@ const EDIABAS_PATH = new RegExp(esc(word("/", "edia", "bas", "/")), "i");
 const BRIDGE_NAMES = new RegExp([word("mac", "-", "mcp"), word("policy", ".json"), word("telegrams", ".json"), word("edia", "basd")].map(esc).join("|"));
 /** The methods that change something on the other side. fetch upper-cases these four itself, so any case counts. */
 const WRITE_VERBS = [word("PO", "ST"), word("PU", "T"), word("PAT", "CH"), word("DEL", "ETE")];
-/** A request that is not a GET: the method key bare or in any quotes, the verb in any quotes, any case. */
-const NOT_A_GET = new RegExp(`(["'\`]?)${word("met", "hod")}\\1\\s*:\\s*(["'\`])(${WRITE_VERBS.join("|")})\\2`, "i");
-/** A method key with a quoted value, in any quoting; group 3 is the value. */
-const QUOTED_METHOD = new RegExp(`(["'\`]?)${word("met", "hod")}\\1\\s*:\\s*(["'\`])([^"'\`]*)\\2`, "gi");
+/**
+ * The method key as written in an object (`method:`, `"method":`, `["method"]:`) or set after the
+ * fact (`x.method =`, `x["method"] =`), in any quoting. Group 1 is the key's quote.
+ */
+const METHOD_KEY = `(?:\\.\\s*|\\[\\s*)?(["'\`]?)${word("met", "hod")}\\1\\s*\\]?\\s*[:=]\\s*`;
+/** A request that is not a GET: the method key in any of those forms, the verb in any quotes, any case. */
+const NOT_A_GET = new RegExp(`${METHOD_KEY}(["'\`])(${WRITE_VERBS.join("|")})\\2`, "i");
+/** A method key with a quoted value, in any of those forms; group 3 is the value. */
+const QUOTED_METHOD = new RegExp(`${METHOD_KEY}(["'\`])([^"'\`]*)\\2`, "gi");
 
 /**
  * Every module a text names: `from "x"`, a bare `import "x"`, `import("x")` and `require("x")`,
@@ -54,6 +59,20 @@ function allowedImport(spec: string): boolean {
 
 /** A global that opens a connection: fetch, and the browser-style ones Node also has. */
 const NETWORK_GLOBAL = new RegExp(`\\b(${["fetch", word("Web", "Socket"), word("Event", "Source"), word("XMLHttp", "Request")].join("|")})\\b`);
+
+/**
+ * Code that reaches a module, a global or new code by a name it builds at run time: no import
+ * shows it, so none is allowed in src/. `globalThis` is allowed only as `globalThis.fetch`, the
+ * client's default fetch, so `globalThis[…]` in any form is out.
+ */
+const DYNAMIC_CODE = /getBuiltinModule|\beval\s*\(|\b(?:new\s+)?Function\s*\(|\bglobalThis\b(?!\.fetch\b)/;
+
+/** The programs src/ may run: the Keychain reader (the token) and plutil (the VM's MAC from UTM's config). */
+const PROGRAMS = ["/usr/bin/security", "/usr/bin/plutil"];
+/** The first argument of every call of the injected program runner, `execFile(…)` or `x.execFile(…)`. */
+function programCalls(text: string): string[] {
+  return [...text.matchAll(/\bexecFile\s*\(\s*([^,)\s]+)/g)].map((m) => m[1]!);
+}
 
 /** Every file of the package that is its own: not node_modules, not the build output, not the lockfile. */
 function packageFiles(dir: string = PKG): string[] {
@@ -88,7 +107,18 @@ describe("the package cannot reach EDIABAS or the car", () => {
         }
       }
     }
+    // Set on an object after the fact, or as a computed key, in any quoting.
+    for (const verb of WRITE_VERBS) {
+      for (const q of ['"', "'", "`"]) {
+        expect(`init.${word("met", "hod")} = ${q}${verb}${q}`).toMatch(NOT_A_GET);
+        expect(`init.${word("met", "hod")}=${q}${verb.toLowerCase()}${q}`).toMatch(NOT_A_GET);
+        expect(`{ [${q}${word("met", "hod")}${q}]: ${q}${verb}${q} }`).toMatch(NOT_A_GET);
+        expect(`init[${q}${word("met", "hod")}${q}] = ${q}${verb}${q}`).toMatch(NOT_A_GET);
+      }
+    }
     for (const q of ['"', "'", "`"]) expect(`method: ${q}GET${q}`).not.toMatch(NOT_A_GET);
+    expect(`req.${word("met", "hod")} === "${WRITE_VERBS[0]}"`).not.toMatch(NOT_A_GET);
+    expect(`req.${word("met", "hod")} !== "${WRITE_VERBS[0]}"`).not.toMatch(NOT_A_GET);
     expect('method: res.headers["x-capture-method"]').not.toMatch(NOT_A_GET);
     expect([...`{ "method": 'GET' }, { method: \`get\` }`.matchAll(QUOTED_METHOD)].map((m) => m[3])).toEqual(["GET", "get"]);
 
@@ -118,6 +148,14 @@ describe("the package cannot reach EDIABAS or the car", () => {
       expect(g).toMatch(NETWORK_GLOBAL);
     }
     expect("this.fetchFn(url)").not.toMatch(NETWORK_GLOBAL);
+
+    for (const s of ['process.getBuiltinModule("x")', "eval(code)", "eval (code)", 'new Function("u", body)', 'Function("u", body)', 'globalThis["x"]', "globalThis [k]", 'globalThis?.["x"]', '(globalThis as G)["x"]', "const g = globalThis;"]) {
+      expect(s).toMatch(DYNAMIC_CODE);
+    }
+    for (const s of ["globalThis.fetch", "retrieval(x)", "someFunction(x)", "typeof f === 'function'"]) expect(s).not.toMatch(DYNAMIC_CODE);
+
+    const calls = programCalls('await execFile(PLUTIL_PATH, ["-convert"], o);\nawait this.opts.execFile(\n  SECURITY,\n  [],\n);\nconst x = execFileP(file, args);');
+    expect(calls).toEqual(["PLUTIL_PATH", "SECURITY"]);
   });
 
   it("src/ holds the server's files and no others", () => {
@@ -176,6 +214,23 @@ describe("the package cannot reach EDIABAS or the car", () => {
     expect(runners[0]!.text).toMatch(/import \{ execFile as execFileCb \} from "node:child_process";/);
     // The import above brings in execFile alone; nothing passes it a shell.
     for (const { f, text } of srcFiles()) expect(text, f).not.toMatch(/\bshell\s*:/);
+  });
+
+  it("no source file reaches code or modules it does not name: no getBuiltinModule, eval, Function, or globalThis but its fetch", () => {
+    for (const { f, text } of srcFiles()) expect(text, f).not.toMatch(DYNAMIC_CODE);
+  });
+
+  it("the programs src/ runs are the Keychain reader and plutil, each named by a constant", () => {
+    const constants = new Map(srcFiles().flatMap(({ text }) => [...text.matchAll(/\bconst (\w+) = "([^"]*)"/g)].map((m) => [m[1]!, m[2]!] as const)));
+    const calls = srcFiles().flatMap(({ f, text }) => programCalls(text).map((arg) => ({ f, program: constants.get(arg) ?? `(not a constant: ${arg})` })));
+    expect(calls.map((c) => `${c.f}: ${c.program}`).sort()).toEqual(["locate.ts: /usr/bin/plutil", "token.ts: /usr/bin/security"]);
+    // No other program path is written anywhere in src/.
+    for (const { f, text } of srcFiles()) {
+      for (const m of text.matchAll(/["'`](\/(?:usr\/|s?bin\/|opt\/|System\/|Applications\/)[^"'`]*)["'`]/g)) expect(PROGRAMS, `${f}: ${m[1]}`).toContain(m[1]);
+    }
+    // The real runner is called once, in index.ts's wrapper, with the program it was given.
+    const runs = srcFiles().flatMap(({ f, text }) => [...text.matchAll(/\bexecFileP\s*\(\s*([^,)\s]+)/g)].map((m) => `${f}: ${m[1]}`));
+    expect(runs).toEqual(["index.ts: file"]);
   });
 
   it("the network is reached only through the client's fetch, and it is a GET", () => {

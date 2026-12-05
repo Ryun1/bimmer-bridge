@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/format.ts (docs/development.md): a change to the shared part is made in both.
 import { randomBytes } from "node:crypto";
 import type { Capture, Health, WindowList } from "./agentClient.js";
 import type { LogList, LogRead } from "./bridgeLogs.js";

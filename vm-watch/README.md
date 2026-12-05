@@ -107,13 +107,22 @@ npm run build        # -> dist/index.js (executable, #!/usr/bin/env node)
 CI does not run these tests yet; run them by hand. The pre-push hook (`.githooks/pre-push`)
 runs the typecheck and the tests with the other quick suites.
 
-`test/boundary.test.ts` holds the package's boundary. It reads every file of the package
-(not `node_modules`, `dist` or the lockfile), itself and this README included, and fails if any
-names an EDIABAS path on the agent, the job policy or telegram rule files, the bridge's server
-or the native engine, or sets a request method other than GET, in any quoting. In `src/` it also
+What holds the package's boundary is the client's shape: one `fetch`, with the method GET
+written once, no body, six fixed paths, and the token sent only to an address that passed the
+`/hello` proof. The request checks in `test/client.test.ts` and `test/server.test.ts` see every
+request the suite makes and fail on any that is not a GET to one of the six paths.
+
+`test/boundary.test.ts` is a tripwire beside them, for the plain ways of adding another route in
+sight of a reviewer. It reads every file of the package (not `node_modules`, `dist` or the
+lockfile), itself and this README included, and fails if any names an EDIABAS path on the agent,
+the job policy or telegram rule files, the bridge's server or the native engine, or sets a
+request method other than GET, in any quoting, as a key or by assignment. In `src/` it also
 checks that every import is one of the package's own files, zod, an allowed part of the MCP SDK
 (the server, its stdio transport, the types) or a Node module on a stated list that has no
 module able to open a connection (`http`, `https`, `http2`, `net`, `tls`, `dgram`); that `fetch`
-appears only in `src/client.ts`, whose only method is GET; and that the one program runner is
-`index.ts`'s `execFile`, with no shell. Because this README is scanned too, it names those
-things in words rather than by their paths.
+appears only in `src/client.ts`, whose only method is GET; that nothing uses `eval`, `Function`,
+`getBuiltinModule` or `globalThis` other than for its `fetch`; and that the only programs run
+are `/usr/bin/security` (the token) and `/usr/bin/plutil` (the VM's MAC), through `index.ts`'s
+`execFile`, with no shell. It does not catch code that builds a verb, a path, a module name or a
+program name at run time, so a change under `src/` still needs a reviewer. Because this README is
+scanned too, it names those things in words rather than by their paths.
