@@ -197,6 +197,9 @@ fn addEngineImports(
     // what the reference's stdio front answers to each as a line (by the front's tests).
     mod.addAnonymousImport("request_cases", .{ .root_source_file = b.path("../dev/golden/request-cases.json") });
     mod.addAnonymousImport("stdio_cases", .{ .root_source_file = b.path("../dev/golden/stdio-cases.json") });
+    // The reference's failure for every EDIABAS error code and the native ones (by
+    // src/service/error_map.zig).
+    mod.addAnonymousImport("error_cases", .{ .root_source_file = b.path("../dev/golden/error-cases.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.
