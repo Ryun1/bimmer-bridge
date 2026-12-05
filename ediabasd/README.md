@@ -19,7 +19,15 @@ Zig 0.16.0.
 cd ediabasd
 zig build test -Drequire_test_ecu=true   # every test; the CLI tests run the built executable
 zig build        # runs the tests first, installs only if they pass: zig-out/bin/ediabasd
+zig build check-linux   # from a Mac: compile (not run) the tests for x86_64 and aarch64 Linux
 ```
+
+`check-linux` compiles the tests reached from `src/root.zig` (the engine's Linux branches:
+`health` reads `/proc`, `config` the XDG folders, and kline's), not those of the CLI and the dev
+runner. The whole suite runs on Linux through `dev/linux-suite.sh` (in a Docker container, aarch64
+at the desk and x86_64 in CI; [dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)),
+where none of its tests may be skipped. That container run is the engine's only test on Linux so
+far: nothing has yet run it on a Linux machine with the cable plugged in (plan 9's bench, pending).
 
 Some tests read upstream's test SGBDs in place from the submodule
 (`third_party/ediabaslib/EdiabasLib/Test/Ecu`, or the folder `-Dtest_ecu_dir=` names). Without
