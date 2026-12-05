@@ -706,7 +706,8 @@ rule, a daemon on a real machine, or the owner's Ecu folder on Linux. A bench ru
 - **The MCP server's default paths follow XDG on Linux**: the audit log
   `$XDG_STATE_HOME/ediabas-bridge/audit.log`, the data folder `$XDG_DATA_HOME/ediabas-bridge` and
   the history file `last-reads.json` in it (`~/.local/state`, `~/.local/share` when the variable
-  is not an absolute path: the engine's rule). The history file's default does not move with
+  is not an absolute path, the engine's rule for the XDG variables; unlike the engine, the server
+  does not refuse a HOME that is relative or empty). The history file's default does not move with
   `EDIABAS_DATA_DIR`, on either system, as before on the Mac. The macOS defaults are unchanged.
 - **Keep-awake on Linux is `systemd-inhibit`** (decision R3, built as proposed; Ryan has not
   ruled, and it has not run on a real machine): `--what=idle:sleep --mode=block` around

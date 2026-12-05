@@ -52,9 +52,10 @@ pins 4/5, with nothing else connected; the cable then echoes every byte it sends
 K-line. `loopback` sends `N` single bytes 0x55 at 115200 8N1 (default 100) and times each
 echo, then prints min/median/max round trip in ms. `--latency 1` (default) sets the latency timer to
 1 ms first; `--latency 16` sets it back to 16 ms (the FTDI default) explicitly, since a 1 ms
-setting from `probe` or an earlier run lasts until the cable is replugged. On Linux it prints
-`driver reports latency N ms` before its results, the driver's `latency_timer` read back after
-the set. It refuses to run without `--bench`.
+setting from `probe` or an earlier run lasts until the cable is replugged. On Linux, when the
+driver reports one, it prints `driver reports latency N ms` before its results: the driver's
+`latency_timer` read back after the set (nothing is printed when sysfs has none). It refuses to
+run without `--bench`.
 
 ## Linux permissions
 

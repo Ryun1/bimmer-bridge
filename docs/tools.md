@@ -298,10 +298,11 @@ nothing changes and no second child is started.
   `caffeinate` starts before the old one is stopped) and ending with the session, up to 30 s early
   (a `caffeinate` that is missing or exits with an error is logged once). On Linux the server
   holds `systemd-inhibit --what=idle:sleep --mode=block` the same way, logged once in the same
-  cases (a proposal, decision R3 of plan 9, not yet tried on a Linux machine). Two things about it
+  cases (a proposal, decision R3 of plan 9, not yet tried on a Linux machine). Three things about it
   are from memory, to confirm on the Linux machine: what `idle:sleep` holds off, including whether a
   suspend the user asks for is refused while the hold is up (`caffeinate -i` does not refuse one),
-  and that stopping `systemd-inhibit` releases the hold. Neither hold survives a closed lid. The Mac also needs to be on power and the Claude app open: see [at-the-car.md](at-the-car.md#at-the-car-ignition-still-off).
+  that stopping `systemd-inhibit` releases the hold, and whether closing the lid suspends the
+  machine regardless of the hold (on the Mac it does, as said above). The Mac also needs to be on power and the Claude app open: see [at-the-car.md](at-the-car.md#at-the-car-ignition-still-off).
 
 ## Errors
 A failed tool call returns `isError` and one message that says what happened and what to do.

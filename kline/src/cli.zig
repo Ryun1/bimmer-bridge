@@ -216,8 +216,10 @@ fn probe(out: *std.Io.Writer, device: []const u8) !u8 {
         }
     }
 
-    // latency: what was set, and on Linux what the driver reports back
-    try latencyCheck(out, p.setLowLatency(), kline.port.reportedLatencyMs(device));
+    // latency: what was set, then (a separate statement, so the read-back follows the set) what
+    // the driver reports back on Linux
+    const latency_set = p.setLowLatency();
+    try latencyCheck(out, latency_set, kline.port.reportedLatencyMs(device));
 
     // modem lines
     const dtr_ok = if (p.setDtr(true)) |_| (if (p.setDtr(false)) |_| true else |_| false) else |_| false;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the Zig suites (kline, gate, ediabasd) on Linux, in a Docker container, from this Mac.
+# Runs the Zig suites (kline, gate, ediabasd) on Linux, in a Docker container (from the Mac, or CI).
 # Usage: dev/linux-suite.sh [kline|gate|ediabasd|all]     (no argument: all)
 #
 # Platform linux/arm64 unless LINUX_SUITE_PLATFORM says otherwise (linux/amd64 runs emulated on an
@@ -7,7 +7,7 @@
 # error: bss_size overflow", an emulator fault; gate and ediabasd pass). Zig 0.16.0 is fetched once
 # into the Docker volume bimmer-bridge-zig and its SHA-256 checked against the value pinned below.
 # The suites run with no network, on a copy of the repo inside the container (a case-sensitive
-# folder; nothing is written to the Mac), as an ordinary user, not root (root reads a file of mode
+# folder; nothing is written to the host's checkout), as an ordinary user, not root (root reads a file of mode
 # 0, which a latch test relies on not). The ediabasd suite fails if any of its tests is skipped: on
 # Linux none may be, and its case-sensitive folder tests run nowhere else. No USB device is passed
 # in: Docker Desktop cannot (docs/native/m0-results.md, section 7). CI runs this script too.
