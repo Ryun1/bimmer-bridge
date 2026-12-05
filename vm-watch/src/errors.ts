@@ -103,6 +103,11 @@ export function configError(message: string): BridgeError {
   return new BridgeError("config_error", message);
 }
 
+/** A tool's arguments that its schema lets through but that do not fit together. */
+export function invalidArguments(message: string): BridgeError {
+  return new BridgeError("invalid_arguments", message);
+}
+
 /** Remove control characters and cap the length of text that came from the network. */
 function cleanText(s: string, max = 300): string {
   // eslint-disable-next-line no-control-regex
@@ -174,4 +179,16 @@ function describeAgentError(code: string, message: string | undefined, details: 
     default:
       return null;
   }
+}
+
+/** A failed tool call's text: the code in brackets first, then the message. */
+export function errorText(code: string, message: string): string {
+  return `[${code}] ${message}`;
+}
+
+/** Anything thrown that is not a BridgeError becomes a generic internal error (no stack). */
+export function toBridgeError(e: unknown): BridgeError {
+  if (e instanceof BridgeError) return e;
+  const msg = e instanceof Error ? e.message : String(e);
+  return new BridgeError("internal_error", `Internal error in the bimmer-vm-watch MCP server: ${cleanText(msg)}`);
 }
