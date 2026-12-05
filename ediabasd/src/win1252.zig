@@ -146,6 +146,32 @@ fn utf8Len(cp: u21) usize {
     return std.unicode.utf8CodepointSequenceLength(cp) catch unreachable;
 }
 
+/// Each byte's character's invariant upper case (ToUpper(InvariantCulture)) as a byte: the one
+/// byte whose character it is, or the byte itself where that character is not in Windows-1252
+/// (µ and ƒ, whose upper cases U+039C and U+0191 are not; no other character upper-cases to
+/// either, so text compares as upstream's strings do). The interpreter's one upper-case table: machine.SharedMemory's
+/// keys and results.zig's result names and request words.
+pub const upper_byte = caseTable(.upper);
+/// The same for the invariant lower case (ToLower(InvariantCulture)).
+pub const lower_byte = caseTable(.lower);
+
+fn caseTable(comptime which: enum { upper, lower }) [256]u8 {
+    @setEvalBranchQuota(200_000);
+    var t: [256]u8 = undefined;
+    for (0..256) |b| {
+        const cp = decodeByte(@intCast(b));
+        const to = (if (which == .upper) upper(cp) else lower(cp)) orelse cp;
+        t[b] = @intCast(b);
+        for (0..256) |c| {
+            if (decodeByte(@intCast(c)) == to) {
+                t[b] = @intCast(c);
+                break;
+            }
+        }
+    }
+    return t;
+}
+
 /// Indexed by byte. Generated once from policy/win1252-cases.json; the test below checks it.
 const table = [256]Entry{
     .{ .cp = 0x0000, .upper = 0x0000, .lower = 0x0000, .is_lower = false, .letter_or_digit = false, .white_space = false }, // 00
@@ -494,4 +520,32 @@ test "trim and isBlank" {
     try testing.expect(isBlank("\u{A0}\r\n"));
     try testing.expect(isBlank(""));
     try testing.expect(!isBlank(" x "));
+}
+
+test "upper_byte and lower_byte: each byte to the byte of its invariant case, or itself" {
+    // ASCII; ä/Ä; ÿ (FF) and Ÿ (9F); š (9A) and Š (8A); œ (9C) and Œ (8C); µ (B5) and ƒ (83),
+    // whose upper cases are outside Windows-1252; ß (DF), which has no single upper case;
+    // digits and the undefined 0x81.
+    const cases = [_][3]u8{
+        .{ 'a', 'A', 'a' }, .{ 'Z', 'Z', 'z' }, .{ 0xE4, 0xC4, 0xE4 }, .{ 0xC4, 0xC4, 0xE4 },
+        .{ 0xFF, 0x9F, 0xFF }, .{ 0x9F, 0x9F, 0xFF }, .{ 0x9A, 0x8A, 0x9A }, .{ 0x8A, 0x8A, 0x9A },
+        .{ 0x9C, 0x8C, 0x9C }, .{ 0xB5, 0xB5, 0xB5 }, .{ 0xDF, 0xDF, 0xDF }, .{ '7', '7', '7' },
+        .{ 0x81, 0x81, 0x81 }, .{ 0x83, 0x83, 0x83 },
+    };
+    for (cases) |c| {
+        try testing.expectEqual(c[1], upper_byte[c[0]]);
+        try testing.expectEqual(c[2], lower_byte[c[0]]);
+    }
+    // Every byte's case is the byte of its character's case, except the upper cases of ƒ (83)
+    // and µ (B5), the two outside Windows-1252.
+    var outside: usize = 0;
+    for (0..256) |b| {
+        const cp = decodeByte(@intCast(b));
+        try testing.expectEqual(lower(cp).?, decodeByte(lower_byte[b]));
+        if (decodeByte(upper_byte[b]) != upper(cp).?) {
+            try testing.expect(b == 0x83 or b == 0xB5);
+            outside += 1;
+        }
+    }
+    try testing.expectEqual(2, outside);
 }

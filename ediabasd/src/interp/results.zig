@@ -8,7 +8,8 @@
 //! value, the request's words, and the names `finish` is given. Upstream's ToUpper(Culture) and
 //! ToLower(Culture) (Culture is InvariantCulture, :2434) are applied byte by byte, each byte to
 //! the one byte whose character is its invariant upper or lower case (the byte itself where that
-//! character is not in Windows-1252), as machine.SharedMemory does for its keys.
+//! character is not in Windows-1252): win1252.upper_byte and lower_byte, the tables
+//! machine.SharedMemory's keys use too.
 //!
 //! Upstream's dictionaries keep the order keys were first added (none is ever removed from, only
 //! cleared), and `dict[key] = value` on a key already there replaces the whole ResultData, name
@@ -146,9 +147,12 @@ pub const Store = struct {
     /// and the open set is cleared; an empty open set adds nothing. The end of a job that ends
     /// normally does the same (EdiabasNet.cs:5856): the caller calls this before `finish`. A job
     /// that ends in an exception skips that step, and its open set is lost (as upstream's).
-    pub fn newSet(self: *Store) error{ OutOfMemory, TooLarge }!void {
+    /// TooManySets: max_sets sets are closed already (D16; at the end of a job too, ruling
+    /// R-endcap: the job fails with the cap's message and `finish` still builds set 0).
+    /// TooLarge: the byte cap (D17).
+    pub fn newSet(self: *Store) error{ OutOfMemory, TooManySets, TooLarge }!void {
         if (self.open.count() == 0) return;
-        if (self.sets.items.len >= max_sets) return error.TooLarge;
+        if (self.sets.items.len >= max_sets) return error.TooManySets;
         const entries = self.open.values();
         const cost = entries.len * @sizeOf(Entry);
         if (cost > max_bytes - self.bytes) return error.TooLarge;
@@ -262,30 +266,9 @@ fn eqlUpper(a: []const u8, b: []const u8) bool {
     return true;
 }
 
-/// Each Windows-1252 byte's invariant upper case, as a byte.
-pub const upper_table = caseTable(.upper);
-/// Each Windows-1252 byte's invariant lower case, as a byte.
-pub const lower_table = caseTable(.lower);
-
-/// The byte whose character is the byte's character's invariant upper (or lower) case, or the
-/// byte itself where that character is not in Windows-1252 (µ's upper case U+039C).
-fn caseTable(comptime which: enum { upper, lower }) [256]u8 {
-    @setEvalBranchQuota(200_000);
-    const win1252 = @import("../win1252.zig");
-    var t: [256]u8 = undefined;
-    for (0..256) |b| {
-        const cp = win1252.decodeByte(@intCast(b));
-        const to = (if (which == .upper) win1252.upper(cp) else win1252.lower(cp)) orelse cp;
-        t[b] = @intCast(b);
-        for (0..256) |c| {
-            if (win1252.decodeByte(@intCast(c)) == to) {
-                t[b] = @intCast(c);
-                break;
-            }
-        }
-    }
-    return t;
-}
+const upper_table = win1252.upper_byte;
+const lower_table = win1252.lower_byte;
+const win1252 = @import("../win1252.zig");
 
 const testing = std.testing;
 
@@ -521,3 +504,4 @@ test "progress: beginJob gives \"\", -1, -1; setText copies" {
     p.beginJob();
     try testing.expectEqual(Progress{ .text = "", .pos = -1, .range = -1, .buf = p.buf }, p);
 }
+

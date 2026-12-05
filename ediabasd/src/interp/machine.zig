@@ -344,26 +344,9 @@ pub const SharedMemory = struct {
         return null;
     }
 
-    /// Each Windows-1252 byte's invariant upper case, as a byte: the one byte whose character
-    /// is the upper case, or the byte itself where there is none (µ, whose upper case U+039C is
-    /// not in Windows-1252, and no other character upper-cases to it, so keys still compare as
-    /// upstream's strings do).
-    const upper_table: [256]u8 = blk: {
-        @setEvalBranchQuota(200_000);
-        const win1252 = @import("../win1252.zig");
-        var t: [256]u8 = undefined;
-        for (0..256) |b| {
-            const up = win1252.upper(win1252.decodeByte(@intCast(b))) orelse win1252.decodeByte(@intCast(b));
-            t[b] = @intCast(b);
-            for (0..256) |c| {
-                if (win1252.decodeByte(@intCast(c)) == up) {
-                    t[b] = @intCast(c);
-                    break;
-                }
-            }
-        }
-        break :blk t;
-    };
+    /// Each Windows-1252 byte's invariant upper case, as a byte (win1252.upper_byte, which
+    /// results.zig's keys use too).
+    const upper_table = @import("../win1252.zig").upper_byte;
 };
 
 /// Before the first beginJob, the unit is this empty file: every read of code is past its end.

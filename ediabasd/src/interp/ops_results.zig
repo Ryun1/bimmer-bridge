@@ -36,8 +36,9 @@ pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instructio
     return error.NotPorted;
 }
 
-const sets_cap_message = std.fmt.comptimePrint("results: more than {d} result sets in one job", .{results.max_sets});
-const bytes_cap_message = std.fmt.comptimePrint("results: more than {d} bytes of results in one job", .{results.max_bytes});
+/// The failures of the two caps (D16, D17), for the end of a job's own newSet too.
+pub const sets_cap_message = std.fmt.comptimePrint("results: more than {d} result sets in one job", .{results.max_sets});
+pub const bytes_cap_message = std.fmt.comptimePrint("results: more than {d} bytes of results in one job", .{results.max_bytes});
 
 fn capped(m: *Machine, e: error{ OutOfMemory, TooLarge }) OpError {
     return switch (e) {
@@ -121,7 +122,8 @@ pub fn ergl(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
 pub fn enewset(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
     _ = ins;
     ctx.store.newSet() catch |e| return switch (e) {
-        error.TooLarge => if (ctx.store.sets.items.len >= results.max_sets) m.fail(sets_cap_message) else m.fail(bytes_cap_message),
+        error.TooManySets => m.fail(sets_cap_message),
+        error.TooLarge => m.fail(bytes_cap_message),
         error.OutOfMemory => error.OutOfMemory,
     };
 }
@@ -248,7 +250,8 @@ test "exec: every mnemonic of the list is this file's, every other is NotPorted,
 
 test "erg*: each type stores the cast upstream makes" {
     // Ops:551 to :591: B, W and D unsigned; C, I and L signed; R a double; S up to the first
-    // zero; Y every byte. Each value is one the cast changes.
+    // zero; Y every byte. The B, W, C, I and L values are ones the cast changes; D and R are
+    // stored as read.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
@@ -366,13 +369,14 @@ test "etag: with a results request that lacks the name, jumps; with none, or wit
     var a: best_asm.Asm = .init(arena.allocator());
     _ = a.op("etag", .{ .imm32 = 0x40 }, str("wanted"))
         .op("etag", .{ .imm32 = 0x40 }, str("UNWANTED"))
-        .op("etag", .{ .imm32 = 0x40 }, .{ .reg_l = reg.L0 }); // GetStringData of a long
+        .op("etag", .{ .imm32 = 0x40 }, .{ .reg_l = reg.L0 }) // GetStringData of a long
+        .op("etag", .{ .reg_s = reg.S0 }, str("Other")); // arg 0 not a value: never read
     const code = a.bytes();
     const r = try Rig.create(&a, 1024);
     defer r.destroy();
     const m = &r.t.m;
-    // No request: nothing, even for the bad operand.
-    for (0..3) |_| try r.step();
+    // No request: nothing, even for the bad operands.
+    for (0..4) |_| try r.step();
     try testing.expectEqual(@as(u32, @intCast(code.len)), m.pc);
     // A request with the name: no jump; without it: a jump to the near address.
     try r.store.setRequests("WANTED;OTHER");
@@ -383,6 +387,29 @@ test "etag: with a results request that lacks the name, jumps; with none, or wit
     m.pc = try nextOf(m, 0, 2);
     try testing.expectError(error.Failed, r.step());
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
+    // The name in the request: arg 0, which GetValueData would fail on, is not read.
+    m.pc = try nextOf(m, 0, 3);
+    try r.step();
+    try testing.expectEqual(@as(u32, @intCast(code.len)), m.pc);
+}
+
+test "etag: a target outside the file ends the job as failed, with no read outside it" {
+    // OpEtag sets the program counter from arg 0 unchecked (Ops:997); the next instruction's
+    // read past the file's end is the run loop's failure (D10), as for jump. A near imm32 far
+    // forward, then a register's value.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_]best_asm.Arg{ .{ .imm32 = 0x7FFF_0000 }, .{ .reg_l = reg.L0 } }) |target| {
+        var a: best_asm.Asm = .init(arena.allocator());
+        _ = a.op("etag", target, str("UNWANTED")).op("eoj", .none, .none);
+        const r = try Rig.create(&a, 1024);
+        defer r.destroy();
+        try r.t.setReg(reg.L0, 0xFFFF_FFF0);
+        try r.store.setRequests("WANTED");
+        const out = try runAll(r);
+        try testing.expectEqualStrings("ReadAndDecryptBytes", out.failed);
+        try testing.expect(r.t.m.pc > r.t.unit.data.len);
+    }
 }
 
 /// The address after the `n`th instruction from `pc`.
@@ -495,11 +522,14 @@ test "results: the set cap and the byte cap end the job as failed" {
         try testing.expectEqualStrings("results: more than 65536 result sets in one job", out.failed);
         try testing.expectEqual(results.max_sets, r.store.sets.items.len);
         try testing.expectEqual(1, r.store.open.count()); // the last ergb, not closed
+        // The end of a job's own close of that set (R-endcap) is the same cap; set 0 is still
+        // built.
+        try testing.expectError(error.TooManySets, r.store.newSet());
         const sets = try r.store.finish(info_test);
         try testing.expectEqual(results.max_sets, sets[0].get("SAETZE").?.value.integer);
     }
     {
-        // ergs of a 64 KiB string in a loop, the same name each time: replacing a value still
+        // ergy of a 65,535-byte string in a loop, the same name each time: replacing a value still
         // counts, as the arena keeps the old one.
         var a: best_asm.Asm = .init(arena.allocator());
         _ = a.op("ergy", str("BIG"), .{ .reg_s = reg.S0 });
