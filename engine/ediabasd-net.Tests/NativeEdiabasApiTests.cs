@@ -423,6 +423,21 @@ public sealed class NativeEdiabasApiTests : IDisposable
     }
 
     [Fact]
+    public void ADisposeRightAfterTheJobEnds_StillRunsEnde()
+    {
+        // The worker's thread outlives the job's final state by a moment. A Dispose in that
+        // window, once the caller has seen the job end, must still run ENDE and latch.
+        var latch = new MemoryLatch();
+        var api = Api(RefusesAtClose(), latch);
+        api.AfterJobForTests = () => Thread.Sleep(200);
+        Assert.True(api.Init());
+        api.Job("CMD_TEST1", "TEST_MATH", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        api.Dispose();
+        Assert.Equal("ENDE", latch.Current?.Job);
+    }
+
+    [Fact]
     public void LatchIfRefused_LatchesFromTheCableOfAJobStillRunning()
     {
         var latch = new MemoryLatch();
