@@ -852,18 +852,39 @@ test "inter-byte pacing" {
     for (1..4) |i| try testing.expect(arrivals.times[i] - start >= i * 5 * std.time.ns_per_ms);
 }
 
-/// Cancels s after ms and keeps the time it did, so a test can check that what was cancelled
-/// returned after the cancel and not on its own.
+/// Cancels s after ms and keeps the times just before and just after it did, so a test can
+/// check that what was cancelled returned after the cancel, and how soon after.
 const Canceller = struct {
     s: *Session,
-    at_ns: u64 = 0,
+    before_ns: u64 = 0,
+    after_ns: u64 = 0,
 
     fn run(self: *Canceller, ms: u64) void {
         libc.sleepNs(ms * std.time.ns_per_ms);
-        self.at_ns = libc.monotonicNs();
+        self.before_ns = libc.monotonicNs();
         self.s.cancel(true);
+        self.after_ns = libc.monotonicNs();
+    }
+
+    /// What a cancel test shows besides the cancelled reason; end is when the call returned.
+    fn check(self: *const Canceller, end: u64) !void {
+        // It returned because of the cancel: not before the cancel was being set...
+        try testing.expect(end >= self.before_ns);
+        // ... and soon after it was set, as kline/README.md promises (about 10 ms: one poll or
+        // sleep slice). Timed from the cancel, so the thread start and its late wake-up from
+        // the 50 ms sleep (which took a CI runner over 200 ms) are outside the window; what
+        // is left is one slice and this thread's own wake-up, which the slack is for. A call
+        // that ran on to its own end (seconds here) fails this too, so the time from the call's
+        // start, which a late thread start stretches, is not checked.
+        try testing.expect(end -| self.after_ns < cancel_slack_ns);
     }
 };
+
+/// Slack over the 10 ms cancel promise for a busy machine's wake-up (see Canceller.check).
+/// Under background priority beside another suite a cancel took at most 18 ms in a receive and
+/// 214 ms in a paced send, whose 10 ms sleeps macOS stretches for a background process (48
+/// runs); a 1000 ms poll or sleep slice (about 950 ms here) still fails.
+const cancel_slack_ns: u64 = 500 * std.time.ns_per_ms;
 
 test "cancel interrupts a blocked receive" {
     var pty = try Pty.open();
@@ -874,18 +895,13 @@ test "cancel interrupts a blocked receive" {
     defer s.close();
     var c = Canceller{ .s = s };
     const t = try std.Thread.spawn(.{}, Canceller.run, .{ &c, 50 });
-    const start = libc.monotonicNs();
     var buf: [4]u8 = undefined;
     const r = s.receive(&buf, 5000, 100);
     const end = libc.monotonicNs();
     t.join();
     try testing.expectEqual(Reason.cancelled, r);
-    try testing.expect(end >= c.at_ns);
-    // Nothing is ever written, so the only other way out is the receive's own 5000 ms timeout;
-    // returning in under half of it shows the cancel interrupted the wait. The margin is for a
-    // busy machine starting the thread and waking it from its 50 ms sleep late (a CI runner took
-    // over 200 ms); how soon the receive notices a cancel (one 10 ms poll slice) is not timed.
-    try testing.expect(end - start < 2500 * std.time.ns_per_ms);
+    // Nothing is ever written, so the only other way out is the receive's 5000 ms timeout.
+    try c.check(end);
     // Cleared by the caller; then the port works again.
     s.cancel(false);
     try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
@@ -902,16 +918,12 @@ test "cancel interrupts a paced send during a long inter-byte time" {
     try testing.expectEqual(Reason.ok, s.setInterByte(5000));
     var c = Canceller{ .s = s };
     const t = try std.Thread.spawn(.{}, Canceller.run, .{ &c, 50 });
-    const t0 = libc.monotonicNs();
     const r = s.send(&ident);
     const end = libc.monotonicNs();
     t.join();
     try testing.expectEqual(Reason.cancelled, r);
-    try testing.expect(end >= c.at_ns);
-    // Uncancelled, the second byte is not due until 5000 ms after the first (the whole frame takes
-    // 25 s); returning in under half that shows the cancel cut the wait. The margin is for the
-    // thread start and the late wake-up of a busy machine, not part of what cancel promises.
-    try testing.expect(end - t0 < 2500 * std.time.ns_per_ms);
+    // Uncancelled, the second byte is not due until 5000 ms after the first (25 s for the frame).
+    try c.check(end);
     // The first byte goes at once; the cancel lands while waiting for the second.
     var buf: [16]u8 = undefined;
     try testing.expect(readMaster(pty.master, &buf, 50) <= 1);

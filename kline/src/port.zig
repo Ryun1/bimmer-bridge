@@ -652,6 +652,11 @@ const GapWriter = struct {
     }
 };
 
+/// Slack over timeout_tel_end for a busy machine's wake-up (see the gap-longer test). Under
+/// background priority beside another suite the gap ended at most 38 ms after the receive
+/// started (48 runs); 20 + 300 ms still fails a gap timeout that runs 16 times long.
+const gap_slack_ns: u64 = 300 * std.time.ns_per_ms;
+
 test "receive times out on a gap longer than timeout_tel_end" {
     var pty = try Pty.open();
     defer pty.close();
@@ -667,9 +672,13 @@ test "receive times out on a gap longer than timeout_tel_end" {
     try std.testing.expectError(error.Timeout, p.receiveCancellable(&buf, 5000, 20, null, &got));
     const elapsed = libc.monotonicNs() - t0;
     try std.testing.expectEqual(@as(usize, 1), got);
-    // Held to the 5000 ms first-byte timeout instead, the gap would end the receive only at
-    // 5000 ms; under half of it shows the 20 ms timeout_tel_end did, with room for a busy machine.
-    try std.testing.expect(elapsed < 2500 * std.time.ns_per_ms);
+    // The gap ended it no sooner than timeout_tel_end after the first byte (read after t0)...
+    try std.testing.expect(elapsed >= 20 * std.time.ns_per_ms);
+    // ... and soon after: every telegram's end waits on this timeout, so an overshoot is added
+    // to each one. The first byte is written before the receive starts, so no thread start is
+    // in the window; the slack is for this thread's own wake-up on a busy machine. (It also
+    // rules out the gap being held to the 5000 ms first-byte timeout.)
+    try std.testing.expect(elapsed < 20 * std.time.ns_per_ms + gap_slack_ns);
 }
 
 test "receive spans a gap shorter than timeout_tel_end" {
