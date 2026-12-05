@@ -657,10 +657,19 @@ test "receive times out on a gap longer than timeout_tel_end" {
     defer pty.close();
     var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
     defer p.close();
-    const t = try std.Thread.spawn(.{}, GapWriter.run, .{ &pty, 60 });
-    defer t.join();
+    // The second byte never comes, so the gap after the first is longer than any
+    // timeout_tel_end. (A writer thread sending it 60 ms later could, on a busy machine, have it
+    // ready by the time a late-woken receive looked again, and the receive then succeeded.)
+    try writeMaster(&pty, "\x01");
     var buf: [2]u8 = undefined;
-    try std.testing.expectError(error.Timeout, p.receive(&buf, 100, 20));
+    var got: usize = 0;
+    const t0 = libc.monotonicNs();
+    try std.testing.expectError(error.Timeout, p.receiveCancellable(&buf, 5000, 20, null, &got));
+    const elapsed = libc.monotonicNs() - t0;
+    try std.testing.expectEqual(@as(usize, 1), got);
+    // Held to the 5000 ms first-byte timeout instead, the gap would end the receive only at
+    // 5000 ms; under half of it shows the 20 ms timeout_tel_end did, with room for a busy machine.
+    try std.testing.expect(elapsed < 2500 * std.time.ns_per_ms);
 }
 
 test "receive spans a gap shorter than timeout_tel_end" {
@@ -671,7 +680,10 @@ test "receive spans a gap shorter than timeout_tel_end" {
     const t = try std.Thread.spawn(.{}, GapWriter.run, .{ &pty, 5 });
     defer t.join();
     var buf: [2]u8 = undefined;
-    try p.receive(&buf, 100, 50);
+    // A 5 ms gap against a 1000 ms timeout_tel_end, and 5000 ms for the thread to start and
+    // write the first byte: the old 100 ms and 50 ms also had to cover a busy machine's late
+    // thread start and wake-up, which are not what this test is about.
+    try p.receive(&buf, 5000, 1000);
     try std.testing.expectEqualSlices(u8, "\x01\x02", &buf);
 }
 
@@ -692,7 +704,10 @@ test "purge drops unread input" {
     var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
     defer p.close();
     try writeMaster(&pty, "\xaa\xbb");
-    libc.sleepNs(10 * std.time.ns_per_ms);
+    // Waits until the bytes are there to drop, rather than sleeping 10 ms and hoping: a Linux
+    // pty hands written bytes to the other side from a work queue, which a busy machine runs late.
+    var fds = [_]std.c.pollfd{.{ .fd = p.fd, .events = std.c.POLL.IN, .revents = 0 }};
+    try std.testing.expectEqual(@as(c_int, 1), std.c.poll(&fds, 1, 5000));
     try p.purge();
     var buf: [1]u8 = undefined;
     try std.testing.expectError(error.Timeout, p.receive(&buf, 30, 20));
@@ -884,8 +899,13 @@ test "an open that meets a lock held throughout is Locked after the bounded wait
     const start = libc.monotonicNs();
     try std.testing.expectError(error.Locked, Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path }));
     const elapsed = libc.monotonicNs() - start;
+    // The promise: Port.open keeps trying for the whole lock_wait_ns before it gives up.
     try std.testing.expect(elapsed >= lock_wait_ns);
-    try std.testing.expect(elapsed < lock_wait_ns + 500 * std.time.ns_per_ms);
+    // And then it gives up, rather than waiting on a lock held throughout (the test would hang)
+    // or misreading the wait's unit (50 s for 50 ms). The deadline is absolute, so anything past
+    // lock_wait_ns is the machine waking the last 5 ms retry sleep late or preempting the loop,
+    // which a busy machine stretches as it likes: not part of the promise. 2 s is 40 times the wait.
+    try std.testing.expect(elapsed < 2 * std.time.ns_per_s);
 }
 
 // ---- Linux P9 task 3: what the driver reports for the latency timer ----
