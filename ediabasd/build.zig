@@ -163,6 +163,9 @@ fn addEngineImports(
     mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
     mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
     mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
+    // The fixtures' records, whose FILE_READ the file opcodes' test is held to
+    // (src/interp/ops_files.zig).
+    mod.addAnonymousImport("fixtures_offline", .{ .root_source_file = b.path("../dev/golden/fixtures-offline.jsonl") });
     // The .NET engine's level-3 trace of corpus a as a steps file, which the interpreter's
     // follower (src/testing/trace_follow.zig) holds the Zig run loop to.
     mod.addAnonymousImport("trace_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-offline.txt.gz") });

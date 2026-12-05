@@ -158,3 +158,20 @@ interpreter reachable:
   wait sleeps in slices. A sleep below -1 (`wait`'s
   seconds times 1000 wrap as a 32-bit unsigned number, then are read as signed) fails as
   EdiabasLib's does.
+- D22 (the roadmap's decision C; the name rule and the size cap proposed, to be confirmed by Ryan):
+  `fopen` opens a file read-only and only from the Ecu folder (`src/interp/files.zig`). The path a
+  job gives must be the Ecu path as `EcuPath` holds it, a `/`, and a plain file name: `NAME` or
+  `NAME.EXT`, each of letters, digits, `_` and `-` (at most 64). Anything else (`..`, either
+  separator, a subfolder, an absolute path elsewhere, a drive letter, the folder itself, an empty
+  name) opens nothing, BIP-0006. The name is found without letter case, through the lookup the SGBD
+  loader uses, so two names that differ only by case are BIP-0006 (D16). A link inside the folder
+  that resolves outside it is BIP-0006 after it is opened (its real path is checked on the handle
+  read). A file above 32 MiB (`sgbd.max_file_bytes`) is BIP-0006: the file is read whole into
+  memory, where EdiabasLib maps it. EdiabasLib opens any path that exists, read-only; on Linux and
+  the Mac it also takes a backslash as part of a name, so corpus a's `TEST_FILES`
+  (`<ECU>\test_file1.txt`) fails there as here. The one reference record that differs is
+  `fix_files`' `FILE_OUTSIDE` (dev/golden/fixtures-offline.jsonl and the capture fixtures):
+  EdiabasLib opens `/etc/hosts` (`HANDLE` 0, ok); this engine answers BIP-0006 and the job ends
+  with that error. An empty file is BIP-0006, as in EdiabasLib (its memory map refuses one). A name
+  is matched without case on every system, where EdiabasLib on Linux checks the name as given
+  first and fails one of another case.

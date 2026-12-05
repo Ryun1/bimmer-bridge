@@ -77,15 +77,29 @@ pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const
 pub fn readFile(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []const u8) ReadError!?[]u8 {
     const want = ecuFile(file_name) orelse return null;
     if (!plainName(want.name)) return null;
-    var found: Matches = .{};
+    const entry = try findFile(io, dir, file_name, try arena.alloc(u8, file_name.len)) orelse return null;
+    return try readEntry(io, arena, dir, entry);
+}
+
+pub const FindError = error{ FolderUnreadable, Ambiguous };
+
+/// The one entry of `dir` whose name is `file_name` matched without ASCII case, a regular file
+/// or a link to one (never a directory): its name as on disk, written into `out` (at least
+/// `file_name.len` bytes: a match has its length). Null when there is none; Ambiguous when two
+/// or more match (names that differ only by letter case, a case-sensitive folder). `dir` must be
+/// open for iteration. The lookup readFile (the interpreter's SGBD loader) and the interpreter's
+/// user files (interp/files.zig) share, so both follow one rule for case.
+pub fn findFile(io: std.Io, dir: std.Io.Dir, file_name: []const u8, out: []u8) FindError!?[]u8 {
+    var count: usize = 0;
     var it = dir.iterate();
     while (it.next(io) catch return error.FolderUnreadable) |entry| {
-        const f = ecuFile(entry.name) orelse continue;
-        if (!std.mem.eql(u8, f.type, want.type) or !std.ascii.eqlIgnoreCase(f.name, want.name) or !isFile(io, dir, entry)) continue;
-        try found.add(arena, entry.name);
+        if (!std.ascii.eqlIgnoreCase(entry.name, file_name) or !isFile(io, dir, entry)) continue;
+        if (count == 0) @memcpy(out[0..entry.name.len], entry.name); // as long as file_name
+        count += 1;
     }
-    if (found.count == 0) return null;
-    return try readEntry(io, arena, dir, try found.only());
+    if (count == 0) return null;
+    if (count > 1) return error.Ambiguous;
+    return out[0..file_name.len];
 }
 
 /// The entries of a listing that match one name and type without case: the first, kept, and
@@ -109,9 +123,16 @@ const Matches = struct {
 fn readEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) ReadError![]u8 {
     var file = dir.openFile(io, entry, .{}) catch return error.Unreadable;
     defer file.close(io);
+    return readOpen(io, arena, file);
+}
+
+/// The bytes of the open file `file`, at most sgbd.max_file_bytes of them (TooLarge past that,
+/// before anything is read), allocated in `a`.
+pub fn readOpen(io: std.Io, a: Allocator, file: std.Io.File) error{ TooLarge, Unreadable, OutOfMemory }![]u8 {
     const len = file.length(io) catch return error.Unreadable;
     if (len > sgbd.max_file_bytes) return error.TooLarge;
-    const data = try arena.alloc(u8, @intCast(len));
+    const data = try a.alloc(u8, @intCast(len)); // at most max_file_bytes
+    errdefer a.free(data);
     const got = file.readPositionalAll(io, data, 0) catch return error.Unreadable;
     if (got != data.len) return error.Unreadable;
     return data;
@@ -136,8 +157,23 @@ fn isFile(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) bool {
 }
 
 fn plainName(name: []const u8) bool {
+    return plainChars(name, "");
+}
+
+/// A user file's name as the interpreter's fopen may open it (interp/files.zig): NAME or
+/// NAME.EXT, each part 1 to 64 of A-Z, a-z, 0-9, `_` and `-`. So no path separator of either
+/// kind, no `.` or `..`, no drive letter, no NUL and no empty name reaches the file system.
+pub fn plainFileName(name: []const u8) bool {
+    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return plainChars(name, "-");
+    return plainChars(name[0..dot], "-") and plainChars(name[dot + 1 ..], "-");
+}
+
+/// 1 to 64 of A-Z, a-z, 0-9, `_` and the bytes of `more`.
+fn plainChars(name: []const u8, comptime more: []const u8) bool {
     if (name.len < 1 or name.len > 64) return false;
-    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    for (name) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_' and std.mem.indexOfScalar(u8, more, c) == null) return false;
+    }
     return true;
 }
 
