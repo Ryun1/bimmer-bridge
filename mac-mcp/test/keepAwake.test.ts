@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { KeepAwake } from "../src/keepAwake.js";
+import { CAR_SESSION_GAP_MS } from "../src/carSession.js";
+import { awakeCommandFor, CAFFEINATE, KeepAwake, SYSTEMD_INHIBIT } from "../src/keepAwake.js";
 
 function fake() {
   const spawned: { cmd: string; args: string[]; killed: number }[] = [];
@@ -79,8 +80,7 @@ describe("KeepAwake", () => {
     const logs: string[] = [];
     const k = new KeepAwake(() => { throw new Error("ENOENT"); }, (m) => void logs.push(m));
     expect(() => { k.touch(); k.touch(); k.stop(); }).not.toThrow();
-    expect(logs).toHaveLength(1);
-    expect(logs[0]).toContain("ENOENT");
+    expect(logs).toEqual(["warning: could not run caffeinate; the Mac may sleep during a car session (ENOENT)"]);
   });
 });
 
@@ -97,5 +97,32 @@ describe("KeepAwake async spawn error", () => {
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain("ENOENT");
     expect(spawns).toBe(1);
+  });
+});
+
+// SYSTEMD_INHIBIT's paths and options are from memory and have not been run on a Linux machine yet
+// (plan 9, decision R3, proposed); these tests pin what is spawned, not that it works.
+describe("KeepAwake on Linux", () => {
+  it("on Linux a touch starts systemd-inhibit for the session gap", () => {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const ka = new KeepAwake((cmd, args) => (calls.push({ cmd, args }), { kill() {} }), () => {}, () => 0, SYSTEMD_INHIBIT);
+    ka.touch();
+    expect(calls).toEqual([{ cmd: "/usr/bin/systemd-inhibit",
+      args: ["--what=idle:sleep", "--who=bimmer-bridge", "--why=car session", "--mode=block", "/usr/bin/sleep", String(CAR_SESSION_GAP_MS / 1000)] }]);
+  });
+
+  it("a missing systemd-inhibit is logged once, in its own words, and later touches do nothing", () => {
+    const logs: string[] = [];
+    let spawns = 0;
+    const ka = new KeepAwake(() => { spawns++; throw new Error("ENOENT"); }, (m) => logs.push(m), () => 0, SYSTEMD_INHIBIT);
+    ka.touch(); ka.touch();
+    expect(logs).toEqual(["warning: could not run systemd-inhibit; this computer may suspend during a car session (ENOENT)"]);
+    expect(spawns).toBe(1);
+  });
+
+  it("awakeCommandFor: darwin caffeinate, linux systemd-inhibit, anything else none", () => {
+    expect(awakeCommandFor("darwin")).toBe(CAFFEINATE);
+    expect(awakeCommandFor("linux")).toBe(SYSTEMD_INHIBIT);
+    expect(awakeCommandFor("win32")).toBeUndefined();
   });
 });

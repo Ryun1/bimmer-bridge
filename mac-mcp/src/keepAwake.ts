@@ -8,13 +8,49 @@ export interface Killable {
 /** `onError` reports an error that arrives after spawn returned (a missing binary). */
 export type SpawnFn = (cmd: string, args: string[], onError: (e: Error) => void) => Killable;
 
-const CAFFEINATE = "/usr/bin/caffeinate";
+/**
+ * A program that holds off sleep while it runs and ends by itself after the given seconds, so the
+ * hold ends with the session even if this process dies without calling stop().
+ */
+export interface AwakeCommand {
+  cmd: string;
+  args: (seconds: number) => string[];
+  /** The warning logged once when it cannot be run (the error's message follows in brackets). */
+  failure: string;
+}
+
+/** The Mac's: `caffeinate -i` stops idle sleep only (not the lid, not a sleep the user asks for). */
+export const CAFFEINATE: AwakeCommand = {
+  cmd: "/usr/bin/caffeinate",
+  args: (s) => ["-i", "-t", String(s)],
+  failure: "could not run caffeinate; the Mac may sleep during a car session",
+};
+
+/**
+ * Linux's (plan 9, decision R3, proposed): a block inhibitor on idle and sleep held by
+ * `sleep <s>`. Unlike `caffeinate -i` it also refuses a suspend the user asks for while it is up.
+ * Not yet run on a Linux machine: both paths, the option names and what `idle:sleep` holds off on
+ * a desktop are from memory, to confirm with `systemd-inhibit --list` while a hold is up (plan 9,
+ * task 10).
+ */
+export const SYSTEMD_INHIBIT: AwakeCommand = {
+  cmd: "/usr/bin/systemd-inhibit",
+  args: (s) => ["--what=idle:sleep", "--who=bimmer-bridge", "--why=car session", "--mode=block", "/usr/bin/sleep", String(s)],
+  failure: "could not run systemd-inhibit; this computer may suspend during a car session",
+};
+
+/** The keep-awake command for a platform: caffeinate on macOS, systemd-inhibit on Linux, none elsewhere. */
+export function awakeCommandFor(platform: NodeJS.Platform): AwakeCommand | undefined {
+  if (platform === "darwin") return CAFFEINATE;
+  if (platform === "linux") return SYSTEMD_INHIBIT;
+  return undefined;
+}
 
 /** A touch this soon after the last spawn keeps the current child (one spawn per call, not per job). */
 export const RESPAWN_MIN_MS = 30_000;
 
 /**
- * Holds a `caffeinate -i` assertion (no idle sleep) while a car session is open. A touch()
+ * Holds a keep-awake command (`caffeinate -i` by default) while a car session is open. A touch()
  * replaces the child with a fresh one that lapses by itself after the session gap, so the
  * assertion ends when the session does, even if this process dies without calling stop(). The new
  * child starts before the old one is killed, so the assertion never drops in between; a touch
@@ -29,11 +65,13 @@ export class KeepAwake {
   private readonly spawn: SpawnFn;
   private readonly log: (msg: string) => void;
   private readonly now: () => number;
+  private readonly command: AwakeCommand;
 
-  constructor(spawn: SpawnFn, log: (msg: string) => void, now: () => number = Date.now) {
+  constructor(spawn: SpawnFn, log: (msg: string) => void, now: () => number = Date.now, command: AwakeCommand = CAFFEINATE) {
     this.spawn = spawn;
     this.log = log;
     this.now = now;
+    this.command = command;
   }
 
   touch(): void {
@@ -42,7 +80,7 @@ export class KeepAwake {
     if (this.child && t - this.spawnedAt < RESPAWN_MIN_MS) return;
     const old = this.child;
     try {
-      this.child = this.spawn(CAFFEINATE, ["-i", "-t", String(Math.round(CAR_SESSION_GAP_MS / 1000))], (e) => this.fail(e));
+      this.child = this.spawn(this.command.cmd, this.command.args(Math.round(CAR_SESSION_GAP_MS / 1000)), (e) => this.fail(e));
       this.spawnedAt = t;
     } catch (e) {
       this.fail(e);
@@ -62,7 +100,7 @@ export class KeepAwake {
     if (this.failed) return;
     this.failed = true;
     this.child = null;
-    this.log(`warning: could not run caffeinate; the Mac may sleep during a car session (${e instanceof Error ? e.message : String(e)})`);
+    this.log(`warning: ${this.command.failure} (${e instanceof Error ? e.message : String(e)})`);
   }
 
   stop(): void {

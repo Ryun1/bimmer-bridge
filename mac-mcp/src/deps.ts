@@ -2,7 +2,7 @@ import { execFile as execFileCb, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { promisify } from "node:util";
-import { KeepAwake } from "./keepAwake.js";
+import { awakeCommandFor, KeepAwake } from "./keepAwake.js";
 import type { AppDeps } from "./server.js";
 import { stderrLog } from "./server.js";
 import type { ExecFileFn } from "./vmAddress.js";
@@ -22,16 +22,20 @@ const execFile: ExecFileFn = async (file, args, opts) => {
 
 /** The production system access for createAppServer (the real shell, files, network, stderr). */
 export function defaultDeps(): AppDeps {
-  // No keep-awake off macOS: there is no caffeinate to run.
-  const keepAwake =
-    process.platform === "darwin"
-      ? new KeepAwake((cmd, args, onError) => {
+  const awake = awakeCommandFor(process.platform);
+  const keepAwake = awake
+    ? new KeepAwake(
+        (cmd, args, onError) => {
           const child = spawn(cmd, args, { stdio: "ignore" });
           child.on("error", onError); // a missing binary arrives here, not as a throw
           child.unref();
           return child;
-        }, stderrLog)
-      : undefined;
+        },
+        stderrLog,
+        Date.now,
+        awake,
+      )
+    : undefined;
   if (keepAwake) {
     process.on("exit", () => keepAwake.stop());
     process.on("SIGTERM", () => keepAwake.stop());

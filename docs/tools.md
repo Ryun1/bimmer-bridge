@@ -296,7 +296,10 @@ nothing changes and no second child is started.
   printed when no session is running. With `battery.ignitionOnAmps` set the line adds an Ah estimate, and with `battery.warnBelowVolts` set `ediabas_vehicle_status`, `ediabas_job`, `ediabas_jobs` and `ediabas_watch` (once, for the lowest of its reads) start with a WARNING when a `STAT_BORDNETZSPANNUNG_WERT` or `STAT_UBATT_IBS_WERT` reading is below it. While a session is open the Mac server holds `caffeinate -i`
   (no idle sleep; it cannot stop the lid closing), renewed by a read at most every 30 s (the new
   `caffeinate` starts before the old one is stopped) and ending with the session, up to 30 s early
-  (a missing `caffeinate` is logged once). The Mac also needs to be on power and the Claude app open: see [at-the-car.md](at-the-car.md#at-the-car-ignition-still-off).
+  (a missing `caffeinate` is logged once). On Linux the server holds `systemd-inhibit
+  --what=idle:sleep --mode=block` the same way (a proposal, decision R3 of plan 9, not yet tried on
+  a Linux machine); unlike `caffeinate -i` it also refuses a suspend the user asks for while it is
+  up, and neither hold survives a closed lid. The Mac also needs to be on power and the Claude app open: see [at-the-car.md](at-the-car.md#at-the-car-ignition-still-off).
 
 ## Errors
 A failed tool call returns `isError` and one message that says what happened and what to do.
