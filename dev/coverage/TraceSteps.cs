@@ -187,6 +187,22 @@ public static class TraceSteps
         return sb.ToString();
     }
 
+    /// The steps file of a job list's runs, from the folder `coverage run --trace DIR` wrote
+    /// (DIR/RUN.trc per run), in list order. A run with Trace false is left out: it was not
+    /// traced. Throws FileNotFoundException when a traced run has no trace file.
+    public static string FromRuns(IEnumerable<CoverageRun> runs, string traceDir, string? ecuPath = null)
+    {
+        var sb = new StringBuilder();
+        foreach (var run in runs.Where(r => r.Trace))
+        {
+            var file = Path.Combine(traceDir, run.Run + ".trc");
+            if (!File.Exists(file)) throw new FileNotFoundException(file + " was not written", file);
+            sb.Append(FromTrace(run.Run, File.ReadAllText(file), ecuPath));
+        }
+
+        return sb.ToString();
+    }
+
     /// LogFormat writes a string argument between single quotes.
     static byte[] Text(string quoted)
     {

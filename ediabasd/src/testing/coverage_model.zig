@@ -384,8 +384,9 @@ fn sameFormatted(a: []const Formatted, b: []const Formatted) bool {
 pub const Setting = struct { name: []const u8, value: []const u8 };
 /// One run of dev/coverage/jobs.json: a fresh engine on which its jobs run in order. formats are
 /// `NAME=FORMAT` entries, config the engine's settings, volatile the result names written as
-/// "<volatile>"; absent lists are empty.
-pub const CoverageRun = struct { run: []const u8, sgbd: []const u8, jobs: []const []const u8, formats: []const []const u8, config: []const Setting, note: ?[]const u8, @"volatile": []const []const u8 };
+/// "<volatile>"; absent lists are empty. trace (default true) false: the run is executed and
+/// recorded, but not traced, so it is in no steps file (fix_clock, whose steps hold the clock).
+pub const CoverageRun = struct { run: []const u8, sgbd: []const u8, jobs: []const []const u8, formats: []const []const u8, config: []const Setting, note: ?[]const u8, @"volatile": []const []const u8, trace: bool };
 
 const RawRun = struct {
     run: Text,
@@ -395,6 +396,8 @@ const RawRun = struct {
     config: std.json.ArrayHashMap(Text) = .{},
     note: ?Text = null,
     @"volatile": TextList = .{ .items = &.{} },
+    /// A JSON boolean only (std.json's bool takes no other token).
+    trace: bool = true,
 };
 
 /// The job list. Unlike the C#, which ignores them, an unknown key is refused (beside the top
@@ -413,6 +416,7 @@ pub fn readJobList(arena: std.mem.Allocator, json: []const u8) ![]const Coverage
             .config = config,
             .note = if (r.note) |t| t.text else null,
             .@"volatile" = r.@"volatile".items,
+            .trace = r.trace,
         };
     }
     return runs;
@@ -675,6 +679,31 @@ test "the job list names 217 jobs in 125 runs" {
     try testing.expectEqualStrings("cmd_test1", runs[0].sgbd);
     try testing.expectEqualStrings("CFGSG_ECUPATH_Y", runs[0].@"volatile"[0]);
     try testing.expect(runs[0].note != null);
+}
+
+test "the job list refuses a trace key that is not a boolean" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const runs = try readJobList(a,
+        \\{"runs":[{"run":"a","sgbd":"s","jobs":["J"]},{"run":"b","sgbd":"s","jobs":["J"],"trace":false},{"run":"c","sgbd":"s","jobs":["J"],"trace":true}]}
+    );
+    try testing.expectEqual(3, runs.len);
+    try testing.expect(runs[0].trace);
+    try testing.expect(!runs[1].trace);
+    try testing.expect(runs[2].trace);
+    for ([_][]const u8{
+        \\{"runs":[{"run":"a","sgbd":"s","jobs":["J"],"trace":"false"}]}
+        ,
+        \\{"runs":[{"run":"a","sgbd":"s","jobs":["J"],"trace":0}]}
+        ,
+        \\{"runs":[{"run":"a","sgbd":"s","jobs":["J"],"trace":null}]}
+        ,
+        \\{"runs":[{"run":"a","sgbd":"s","jobs":["J"],"trace":[]}]}
+        ,
+    }) |json| {
+        try testing.expectError(error.UnexpectedToken, readJobList(a, json));
+    }
 }
 
 test "a record that is not as written is refused" {

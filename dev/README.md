@@ -125,8 +125,8 @@ In the commands below, `D=/opt/homebrew/opt/dotnet@10/bin/dotnet` with
 ### `coverage run`
 
 ```sh
-$D run --project dev/coverage -- run --out FILE [--jobs FILE] [--ecu DIR] [--interface replay|offline] \
-  [--replay FILE | --strict-replay FILE] [--record DIR] [--trace DIR]
+$D run --project dev/coverage -- run --out FILE [--jobs FILE] [--ecu DIR] [--interface replay|offline|capture] \
+  [--replay FILE | --strict-replay FILE] [--record DIR] [--trace DIR] [--calls FILE]
 ```
 
 Runs a job list through the .NET engine, using a fresh EdiabasNet for each run of the list. It
@@ -135,12 +135,19 @@ has its type, its value and the formatted text of each format the run asks for.
 
 - `--out FILE`: required. An existing file is overwritten.
 - `--jobs FILE`: the job list. The default is `dev/coverage/jobs.json` (corpus a: 217 jobs in 125
-  runs). `dev/coverage/fixture-jobs.json` is the list for this repo's fixture SGBDs.
+  runs). `dev/coverage/fixture-jobs.json` is the list for this repo's fixture SGBDs, and
+  `dev/coverage/tail-jobs.json` the reference for what corpus a's trace does not hold
+  (`results11`'s jobs after `TEST_CFG_FLAGS`, and a group resolved twice).
 - `--ecu DIR`: the Ecu folder. The default is upstream's `third_party/ediabaslib/EdiabasLib/Test/Ecu`.
   In that folder, only upstream's five test SGBDs may run (`cmd_test1`, `cmd_test2`, `base1`,
   `base2`, `cmd_ident`); the BMW-derived files beside them may not. Any other folder lifts
   that guard.
-- `--interface replay|offline`: `offline` is EdiabasLib's offline interface. `replay` (the
+- `--interface replay|offline|capture`: `offline` is EdiabasLib's offline interface: never
+  connected, so every opcode that needs a connection sets IFH-0056 and every other one that
+  reaches it (but xconnect and xhangup) throws. `capture` is `CaptureInterface`, a fresh one per
+  run: it connects in memory, records what a job asks of it, reads the voltages as 12000 mV and
+  key bytes and state as empty, and stops the job at the first call that would reach a car (any
+  transmit, reset, boot, port, loop test, programming voltage or SI relay). `replay` (the
   default) is `KlineInterface` over a libkline replay. With no recording named, the replay is
   empty: an xconnect opens nothing, and every send fails.
 - `--replay FILE`: a lenient replay of a libkline recording. Each send must match the next
@@ -155,10 +162,17 @@ has its type, its value and the formatted text of each format the run asks for.
   DIR (a folder it may not write to), no session opens: a strict replay reports "never opened"
   (exit 3), and on a lenient one every job that connects fails.
 - `--trace DIR`: write EdiabasLib's level-3 job trace (`IfhTrace 3`) for each run to
-  `DIR/<run>.trc`.
+  `DIR/<run>.trc`, but for a run with `"trace": false` in the job list (it is run and recorded,
+  not traced: `fix_clock`, whose steps would hold the clock).
+- `--calls FILE`: with `--interface capture` only. One JSON line per job, in job order:
+  `{"run","index","job","calls","parameterSets","lastCommParameter"}`: the capture interface's
+  calls since the previous job ended (a group's `IDENTIFIKATION` counts for the job that follows;
+  calls by the `ENDE` at dispose are on no line), how many times `xsetpar` set the parameters in
+  that time, and the last parameter array once the job has ended (null before any).
 
 `--replay` and `--strict-replay` cannot be used together. Neither of them, nor `--record`, goes
-with `--interface offline`.
+with `--interface offline` or `capture`. `--calls` with any interface but `capture` is a usage
+error (exit 2).
 
 The output holds no path and no time. The Ecu folder is written `<ECU>` in every text, and a
 result named in its run's `volatile` list is written `<volatile>`. A real that is not finite is

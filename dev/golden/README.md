@@ -11,11 +11,32 @@ against these files.
 - `fixtures-offline.jsonl`: `dev/coverage/fixture-jobs.json` run by `coverage run --interface
   offline --ecu ediabasd/zig-out/fixtures/Ecu`: this repo's own hand-assembled fixture SGBDs, for
   the ops upstream's coverage jobs never run: `fix_core.prg` (the 22 core opcodes corpus a does not
-  reach under comparison, and the quirks the roadmap names, in 13 jobs) and `fix_files.prg` (the
-  file ops), 16 records. The fixture SGBDs are built by `zig build fixtures` in `ediabasd/` (from `ediabasd/src/testing/fixtures.zig`,
+  reach under comparison, and the quirks the roadmap names, in 13 jobs), `fix_files.prg` (the
+  file ops), `fix_host.prg` (`etag` with and without a results request, the 9 plugin opcodes,
+  `wait` and `waitex` 0, `cfgsg`, `cfgig` and `cfgis` of the configuration, `ergsysi`, and a
+  result name twice, two names that differ in case and `enewset` on an empty set),
+  `fix_iface.prg` (the 23 interface opcodes: one job for each opcode that ends its job on the
+  offline or the capture interface, the others in `IFACE_CONNECT`, `xsetpar` of eight parameter
+  blocks and `xawlen` of three) and `fix_clock.prg` (`date`, `time` and `ticks`, their values
+  `<volatile>`), 51 records. The fixture SGBDs are built by `zig build fixtures` in `ediabasd/` (from `ediabasd/src/testing/fixtures.zig`,
   with the BEST/2 assembler `best_asm.zig`) and never tracked; building `dev/coverage.Tests` runs
   it. The test also checks, from the run's trace, that the engine ran `FILE_READ`'s instructions as
   listed in `fixtures.zig`.
+- `fixtures-capture.jsonl` and `fixtures-capture-calls.jsonl`: the same job list on the capture
+  interface (`coverage run --interface capture --calls FILE`; `CaptureInterface` connects in
+  memory, records what a job asks of it and stops the job at the first call that would reach a
+  car), 51 records, and one calls line per job: `{"run","index","job","calls","parameterSets",
+  "lastCommParameter"}`, the interface calls made since the previous job ended (a group's
+  `IDENTIFIKATION` counts for the job that follows; calls by the `ENDE` at dispose are on no
+  line), how many times `xsetpar` set the parameters in that time, and the last parameter array
+  once the job has ended (null before any). `fix_iface`'s `IFACE_SETPAR` lines show the array
+  each parameter block gives. Written by `GoldenTests.cs`.
+- `tail-offline.jsonl`, `tail-capture.jsonl` and `tail-capture-calls.jsonl`:
+  `dev/coverage/tail-jobs.json` on upstream's test SGBDs, on offline and on capture (24 records
+  each): `results11_tail`, `results11`'s 21 jobs after `TEST_CFG_FLAGS` (which closes
+  `results11`'s trace) on a fresh engine, and `group_twice`, the group `cmd_ident` resolved,
+  another SGBD, then the group again (the group map stores the name the group was asked for by
+  as its family, `EdiabasNet.cs:5368`). Written by `GoldenTests.cs`.
 - `trace-offline.txt.gz`: the .NET engine's level-3 trace (`IfhTrace 3`) of the same jobs as
   `coverage-offline.jsonl`, as a steps file (`dev/coverage/TraceSteps.cs`): 125 runs, 424 job
   lines, 58,920 `>` lines. Per run, `run NAME`, then for each job that ran an instruction `job FILE
@@ -25,9 +46,19 @@ against these files.
   `results11`, `TEST_CFG_FLAGS` sets `IfhTrace`, which closes the trace (EdiabasNet.cs:3705). The
   Zig interpreter's follower (`ediabasd/src/testing/trace_follow.zig`) and `ediabasd-run follow`
   hold the Zig run loop to it, line by line. Written by `dev/coverage.Tests/TraceGoldenTests.cs`.
+  An `exit` job line names the file the `ENDE` closes (the trace's own line names the new file
+  when the SGBD changed; `TraceSteps` takes the file the job before opened).
 - `trace-fixtures.txt.gz`: the same for `dev/coverage/fixture-jobs.json` on the fixture SGBDs:
-  two runs, `fix_core` (13 jobs, 1,289 `>` lines) and `fix_files` (5 jobs), 1,335 `>` lines in
-  all. Written by `TraceGoldenTests.cs`.
+  four runs, `fix_core` (13 jobs, 1,289 `>` lines), `fix_files` (5 jobs, 46), `fix_host` (8
+  jobs, 245) and `fix_iface` (28 jobs, 250), 1,830 `>` lines in all. `fix_clock` has
+  `"trace": false` in the job list (a steps file holds no clock value): `coverage run --trace`
+  writes no trace of it, and the steps file leaves it out. Written by `TraceGoldenTests.cs`.
+- `trace-fixtures-capture.txt.gz`: the same on the capture interface: the same four runs, 1,843
+  `>` lines (`fix_iface` 263). With `trace-fixtures.txt.gz` it gives each of the 23 interface
+  opcodes a `>` line on both interfaces. Written by `TraceGoldenTests.cs`.
+- `trace-tail-offline.txt.gz` and `trace-tail-capture.txt.gz`: the same for
+  `dev/coverage/tail-jobs.json`: 2 runs each, 10,991 and 20,390 `>` lines (on capture
+  `TEST_IFACE_FLAGS` connects and runs on to its first `xsend`). Written by `TraceGoldenTests.cs`.
 - `bestdis-listings.json`: for each of upstream's five test SGBDs, the SHA-256 and length of
   upstream BESTDIS's listing of it (`census listing`). The Zig listing (`ediabasd/src/dev/listing.zig`)
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
@@ -44,7 +75,11 @@ against these files.
   a reader keys on `name`, not on position. Two sections serve the interpreter: `errorNames`, what
   `ErrorCodes.ToString()` gives for each of the 391 numbers (for a number with two names .NET
   picks one, and the trace and `end error` lines show that one), and `trapBits`, upstream's
-  `_trapBitDict`: the trap bit of each of the 23 codes that have one (bits 2 to 29).
+  `_trapBitDict`: the trap bit of each of the 23 codes that have one (bits 2 to 29). `date`
+  holds the five bytes `OpDate` (`EdOperations.cs:436`) stores on each of 9 dates, by its own
+  expressions: day, month, year % 100, .NET's week of the year (`GetWeekOfYear`,
+  `FirstFourDayWeek`, Monday: 2007-12-31 is week 53, where ISO 8601 says week 1) and the weekday
+  with Sunday 7. No golden trace can hold a clock value, so `date`'s arithmetic is held here.
 - `link-cases.json`: 20 hand-written BMW-FAST link scenarios. Each case's `given` (the
   parameters, a libkline recording, the calls) is written by hand; `expect` is what the engine
   gives on a lenient replay of the recording: the results, the transport's last reason, and
@@ -87,6 +122,10 @@ Changing the job list, in this order:
    tests, and so every `dev/coverage.Tests` build, fail. If a new record does not write back byte
    for byte, fix `writeRecord` there.
 
+A run's `"trace": false` (default true; a JSON boolean, anything else is refused) runs and records
+the run but leaves it out of the trace files: `coverage run --trace` does not trace it, and
+`TraceSteps.FromRuns` skips it. `fix_clock` uses it.
+
 A new key in a run of `jobs.json` must also be added to `RawRun` in
 `ediabasd/src/testing/coverage_model.zig`: the Zig reader refuses keys it does not know, and the
 .NET test project's build runs the Zig tests.
@@ -118,7 +157,8 @@ Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this or
 2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command above). Under that
    variable both .NET test projects build the fixtures with
    `zig build fixtures -Dfixtures_untested=true`, which writes them without running the Zig tests
-   first. The run writes the new `trace-fixtures.txt.gz` and `fixtures-offline.jsonl`.
+   first. The run writes the new `trace-fixtures.txt.gz`, `trace-fixtures-capture.txt.gz`,
+   `fixtures-offline.jsonl`, `fixtures-capture.jsonl` and `fixtures-capture-calls.jsonl`.
 3. Read `git diff dev/golden` and check that only the jobs the edit meant to change moved.
 4. Run the Zig suite (`zig build test -Drequire_test_ecu=true` in `ediabasd/`). A pin or an
    expected value that depends on the changed code fails now. Update it with the reason. Then run
@@ -138,6 +178,6 @@ fresh temporary folder.
 The corpus is upstream's own test SGBDs (`cmd_test1.prg`, `cmd_test2.prg`, `base1.prg`,
 `base2.prg`, `cmd_ident.grp` and the two test text files, in place from
 `third_party/ediabaslib/EdiabasLib/Test/Ecu/`), plus the fixture SGBDs this repo's own builder
-writes (`fixtures-offline.jsonl`, proved machine-independent the same way, from a copy of
-`fix_files.prg` and `fixture.txt` in another folder). No BMW SGBD is run, and no BMW file is kept
+writes (`fixtures-*.jsonl` and the fixture traces, proved machine-independent the same way,
+from a copy of the fixture SGBDs and `fixture.txt` in another folder). No BMW SGBD is run, and no BMW file is kept
 here.

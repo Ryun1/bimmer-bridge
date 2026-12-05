@@ -115,7 +115,7 @@ public static class Golden
     }
 
     /// The files of the fixture Ecu folder the fixture jobs read.
-    public static readonly string[] FixtureFiles = ["fix_core.prg", "fix_files.prg", "fixture.txt"];
+    public static readonly string[] FixtureFiles = ["fix_core.prg", "fix_files.prg", "fix_host.prg", "fix_iface.prg", "fix_clock.prg", "fixture.txt"];
 
     /// dev/coverage/fixture-jobs.json.
     public static string FixtureJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs.json");
@@ -225,8 +225,9 @@ public sealed class GoldenTests : IDisposable
     {
         var (fromBuild, trace) = RunFixtures();
         // fix_core's 12 jobs (CORE_MISC_ERR, CORE_DIVS_ERR and CORE_FLOATS_ERR split from their
-        // jobs where upstream ends a job early), then fix_files' 4.
-        Assert.Equal(16, fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        // jobs where upstream ends a job early), fix_files' 4, fix_host's 7 (HOST_ETAG twice),
+        // fix_iface's 27 (IFACE_SETPAR 8 times, IFACE_AWLEN 3) and fix_clock's 1.
+        Assert.Equal(51, fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
 
         // The assembler's proof: upstream's own decoder read back the listing in fixtures.zig.
         Assert.Equal(
@@ -361,6 +362,39 @@ public sealed class GoldenTests : IDisposable
         int Trapped(string job) => records.Single(r => r.Run == "fix_files" && r.Job == job).Sets[1].Single(v => v.Name == "TRAPPED").Value.GetInt32();
         Assert.Equal(0, Trapped("FILE_PRESENT"));
         Assert.Equal(1, Trapped("FILE_MISSING"));
+    }
+
+    [Fact]
+    public void Fixtures_capture_and_its_calls_are_what_the_engine_gives()
+    {
+        var calls = System.IO.Path.Combine(_dir, "fixtures-capture-calls.jsonl");
+        var fromBuild = Cli("fixtures-capture.jsonl", "run", "--interface", "capture", "--ecu", Golden.FixtureEcu(), "--jobs", Golden.FixtureJobs(), "--calls", calls);
+        var callsText = File.ReadAllText(calls);
+        var jobs = JobList.Load(Golden.FixtureJobs(), checkSgbds: false).Sum(r => r.Jobs.Count);
+        Assert.Equal(jobs, fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Equal(jobs, callsText.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), Golden.FixtureFiles);
+        var callsCopy = System.IO.Path.Combine(_dir, "fixtures-capture-calls-copy.jsonl");
+        Assert.Equal(fromBuild, Cli("fixtures-capture-copy.jsonl", "run", "--interface", "capture", "--ecu", copy, "--jobs", Golden.FixtureJobs(), "--calls", callsCopy));
+        Assert.Equal(callsText, File.ReadAllText(callsCopy));
+
+        Golden.Check("fixtures-capture.jsonl", fromBuild);
+        Golden.Check("fixtures-capture-calls.jsonl", callsText);
+    }
+
+    /// fix_clock's date, time and ticks are written "&lt;volatile&gt;"; their lengths are not.
+    [Fact]
+    public void Fixture_clock_values_are_volatile()
+    {
+        var (text, trace) = RunFixtures();
+        var record = text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Jsonl.Read).Single(r => r.Run == "fix_clock");
+        Assert.True(record.Ok, record.Error?.Text);
+        var set = record.Sets[1].ToDictionary(v => v.Name, v => v.Value);
+        Assert.All(new[] { "DATE", "TIME", "TICKS" }, n => Assert.Equal(Stable.VolatileMark, set[n].GetString()));
+        Assert.Equal(5, set["DATE_LEN"].GetInt32());
+        Assert.Equal(3, set["TIME_LEN"].GetInt32());
+        Assert.False(File.Exists(System.IO.Path.Combine(trace, "fix_clock.trc")));
     }
 
     [Fact]

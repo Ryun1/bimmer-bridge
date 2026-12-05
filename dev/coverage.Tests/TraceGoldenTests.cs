@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Coverage;
 
 namespace Coverage.Tests;
@@ -15,22 +16,14 @@ public sealed class TraceGoldenTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
     }
 
-    /// The steps text of every run of the job list, in list order, from `coverage run --trace`
+    /// The steps text of every traced run of the job list, in list order, from `coverage run --trace`
     /// on this interface (offline unless named) with this Ecu folder.
     string Steps(string name, string ecu, string jobs, string iface = "offline")
     {
         var trace = Path.Combine(_dir, name);
         Golden.Cli(_dir, name + ".jsonl", "run", "--interface", iface, "--ecu", ecu, "--jobs", jobs, "--trace", trace);
         var fullEcu = Path.GetFullPath(ecu).TrimEnd('/', '\\');
-        var sb = new StringBuilder();
-        foreach (var run in JobList.Load(jobs, checkSgbds: false))
-        {
-            var file = Path.Combine(trace, run.Run + ".trc");
-            Assert.True(File.Exists(file), file + " was not written");
-            sb.Append(TraceSteps.FromTrace(run.Run, File.ReadAllText(file), fullEcu));
-        }
-
-        return sb.ToString();
+        return TraceSteps.FromRuns(JobList.Load(jobs, checkSgbds: false), trace, fullEcu);
     }
 
     static string Lines(params string[] lines) => string.Join("\n", lines) + "\n";
@@ -446,6 +439,17 @@ public sealed class TraceGoldenTests : IDisposable
     }
 
     [Fact]
+    public void Trace_fixtures_capture_is_what_the_engine_gives()
+    {
+        var fromBuild = Steps("fixtures-capture", Golden.FixtureEcu(), Golden.FixtureJobs(), "capture");
+
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), Golden.FixtureFiles);
+        Assert.Equal(fromBuild, Steps("fixtures-capture-copy", copy, Golden.FixtureJobs(), "capture"));
+
+        Golden.CheckGz("trace-fixtures-capture.txt.gz", fromBuild);
+    }
+
+    [Fact]
     public void Trace_tail_offline_is_what_the_engine_gives()
     {
         var fromSubmodule = Steps("tail-offline", Golden.UpstreamTestEcu(), Golden.TailJobs());
@@ -506,14 +510,63 @@ public sealed class TraceGoldenTests : IDisposable
             Count("trace-tail-capture.txt.gz"));
     }
 
-    /// fix_core (12 jobs and its INITIALISIERUNG) and fix_files (4 jobs and its INITIALISIERUNG).
+    /// fix_core (12 jobs, 1,289 `>` lines), fix_files (4 jobs, 46), fix_host (7 jobs, 245) and
+    /// fix_iface (27 jobs, 250), each with its INITIALISIERUNG; fix_clock is not traced. The ends:
+    /// fix_core's three errors and CORE_FLOATS_ERR's failure, and on offline the 11 fix_iface
+    /// jobs whose opcode reaches the offline interface, which throws.
     [Fact]
-    public void The_fixtures_trace_holds_1335_steps_in_2_runs()
+    public void The_fixtures_trace_holds_1830_steps_in_4_runs()
     {
         var lines = Golden.ReadGz("trace-fixtures.txt.gz").Split('\n');
-        Assert.Equal(["run fix_core", "run fix_files"], lines.Where(l => l.StartsWith("run ", StringComparison.Ordinal)));
-        Assert.Equal(18, lines.Count(l => l.StartsWith("job ", StringComparison.Ordinal)));
-        Assert.Equal(1335, lines.Count(l => l.StartsWith('>')));
+        Assert.Equal(["run fix_core", "run fix_files", "run fix_host", "run fix_iface"], lines.Where(l => l.StartsWith("run ", StringComparison.Ordinal)));
+        Assert.Equal(new StepCounts(Runs: 4, Init: 4, Own: 50, Exit: 0, Ident: 0, EndOk: 39, EndError: 3, EndFailed: 12, Steps: 1830, SetErrors: 43),
+            Count("trace-fixtures.txt.gz"));
+    }
+
+    /// The same on the capture interface: fix_iface runs 263 steps. Its xkeyb, xstate, xbatt and
+    /// xignit jobs end ok there; the odd xawlen, the four transmits and the seven other jobs whose
+    /// interface member stops the job end failed; nothing sets IFH-0056 but the xtype after xhangup.
+    [Fact]
+    public void The_fixtures_capture_trace_holds_1843_steps_in_4_runs()
+    {
+        Assert.Equal(new StepCounts(Runs: 4, Init: 4, Own: 50, Exit: 0, Ident: 0, EndOk: 38, EndError: 3, EndFailed: 13, Steps: 1843, SetErrors: 24),
+            Count("trace-fixtures-capture.txt.gz"));
+    }
+
+    /// The mnemonics of the `&gt;` lines of a steps file's run.
+    static HashSet<string> RunMnemonics(string name, string run)
+    {
+        var ran = new HashSet<string>(StringComparer.Ordinal);
+        string? current = null;
+        foreach (var line in Golden.ReadGz(name).Split('\n'))
+        {
+            if (line.StartsWith("run ", StringComparison.Ordinal)) current = line[4..];
+            else if (current == run && Regex.Match(line, "^>[0-9A-F]{8}: (\\S+)") is { Success: true } m) ran.Add(m.Groups[1].Value);
+        }
+
+        return ran;
+    }
+
+    static readonly string[] InterfaceOps =
+    [
+        "xconnect", "xhangup", "xsetpar", "xawlen", "xsend", "xsendf", "xrequf", "xstopf", "xkeyb", "xstate", "xboot", "xreset",
+        "xtype", "xvers", "xreps", "xbatt", "xgetport", "xignit", "xloopt", "xprog", "xraw", "xsetport", "xsireset",
+    ];
+
+    /// Every one of the 23 interface opcodes has a `&gt;` line in fix_iface's run on offline and on
+    /// capture; the 9 plugin opcodes, wait, etag and ergsysi in fix_host's; fix_clock is in neither.
+    [Fact]
+    public void The_fixture_traces_hold_a_step_of_each_host_opcode_corpus_a_lacks()
+    {
+        Assert.Equal(23, InterfaceOps.Length);
+        foreach (var file in new[] { "trace-fixtures.txt.gz", "trace-fixtures-capture.txt.gz" })
+        {
+            Assert.Equal([], InterfaceOps.Except(RunMnemonics(file, "fix_iface")));
+            Assert.Equal([], new[] { "plink", "plinkv", "ppush", "ppop", "ppushflt", "ppopflt", "ppushy", "ppopy", "pjtsr", "wait", "etag", "ergsysi" }
+                .Except(RunMnemonics(file, "fix_host")));
+            Assert.Empty(RunMnemonics(file, "fix_clock"));
+            Assert.DoesNotContain("run fix_clock", Golden.ReadGz(file).Split('\n'));
+        }
     }
 
     [Fact]

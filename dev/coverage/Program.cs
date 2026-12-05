@@ -24,7 +24,8 @@ namespace Coverage;
 /// parameter array) or on KlineInterface over a
 /// libkline replay (an empty one unless a recording is named: an xconnect opens no device, any
 /// send fails). Nothing it can be told opens a device. Its output holds no
-/// path and no time: the Ecu folder is written "&lt;ECU&gt;", a run's volatile results
+/// path and no time (--trace traces every run but those with "trace": false, whose steps would
+/// hold the clock): the Ecu folder is written "&lt;ECU&gt;", a run's volatile results
 /// "&lt;volatile&gt;". Exit codes: 0 written, 1 error, 2 usage, 3 a strict replay did not go as
 /// recorded. <c>compare</c> exits 0 when every job matches. <c>opcodes</c> writes upstream's opcode
 /// table (EdiabasNet's private OcList, read by reflection) as a JSON array in table order.
@@ -204,7 +205,7 @@ public static class Program
                 ed.SetConfigProperty(k, v);
             }
 
-            if (setup.TraceDir != null)
+            if (setup.TraceDir != null && run.Trace)
             {
                 ed.SetConfigProperty("TracePath", setup.TraceDir);
                 ed.SetConfigProperty("IfhTraceName", run.Run + ".trc");

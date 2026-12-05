@@ -1,5 +1,5 @@
 {
- "comment": "The hand-assembled fixture SGBDs (ediabasd/src/testing/fixtures.zig, written by `zig build fixtures` to ediabasd/zig-out/fixtures/Ecu, never tracked), for the ops upstream's coverage jobs never run. Run with --ecu ediabasd/zig-out/fixtures/Ecu; golden file dev/golden/fixtures-offline.jsonl.",
+ "comment": "The hand-assembled fixture SGBDs (ediabasd/src/testing/fixtures.zig, written by `zig build fixtures` to ediabasd/zig-out/fixtures/Ecu, never tracked), for the ops upstream's coverage jobs never run. Run with --ecu ediabasd/zig-out/fixtures/Ecu; golden files dev/golden/fixtures-offline.jsonl and trace-fixtures.txt.gz (offline), fixtures-capture.jsonl, fixtures-capture-calls.jsonl and trace-fixtures-capture.txt.gz (capture). A run with \"trace\": false is recorded but not traced, so it is in no steps file.",
  "runs": [
   {
    "run": "fix_core",
@@ -30,6 +30,68 @@
     "FILE_PRESENT"
    ],
    "note": "The file ops (fopen, freadln, ftell, ftellln, fseek, fread, fseekln, fclose) on fixture.txt beside the SGBD; a missing file under a trap mask; and a path outside the Ecu folder, which EdiabasLib opens; FILE_MISSING's trap test after an fopen that succeeds (FILE_PRESENT)"
+  },
+  {
+   "run": "fix_host",
+   "sgbd": "fix_host",
+   "jobs": [
+    "HOST_ETAG",
+    "HOST_ETAG##WANTED;ETAG_WANTED;ETAG_WANTED_LOWER;ETAG_UNWANTED",
+    "HOST_PLUGIN",
+    "HOST_WAIT",
+    "HOST_CFG",
+    "HOST_SYSRES",
+    "HOST_RESULTS"
+   ],
+   "note": "The host opcodes no coverage job runs that are not the interface's: etag without a results request (no jump) and with one that leaves out UNWANTED (its etag jumps; the request itself filters nothing, so UNWANTED is stored either way); the 9 plugin opcodes, which EdiabasLib ignores but for the pops' zeros and cleared overflow; wait 0 and waitex 0; cfgsg and cfgig of the constructor's defaults (not TracePath or IfhTrace, which the runner sets), Interface, IfhVersion, BipEcuFile and a missing name, cfgis of a new name and of CompatMode; ergsysi with a plain name (set 0); a result name twice, names that differ in case, enewset on an empty set"
+  },
+  {
+   "run": "fix_iface",
+   "sgbd": "fix_iface",
+   "jobs": [
+    "IFACE_CONNECT",
+    "IFACE_SETPAR#|05FF0A",
+    "IFACE_SETPAR#|10003412",
+    "IFACE_SETPAR#|1001000078563412",
+    "IFACE_SETPAR#|",
+    "IFACE_SETPAR#|FF",
+    "IFACE_SETPAR#|0002",
+    "IFACE_SETPAR#|010002",
+    "IFACE_SETPAR#|000100000000",
+    "IFACE_AWLEN#|0100FFFF",
+    "IFACE_AWLEN#|",
+    "IFACE_AWLEN#|010203",
+    "IFACE_XSEND",
+    "IFACE_XSENDF",
+    "IFACE_XREQUF",
+    "IFACE_XRAW",
+    "IFACE_XKEYB",
+    "IFACE_XSTATE",
+    "IFACE_XBATT",
+    "IFACE_XIGNIT",
+    "IFACE_XLOOPT",
+    "IFACE_XGETPORT",
+    "IFACE_XSETPORT",
+    "IFACE_XPROG",
+    "IFACE_XSIRESET",
+    "IFACE_XRESET",
+    "IFACE_XBOOT"
+   ],
+   "note": "The 23 interface opcodes, each job under a trap mask that lets IFH-0056 pass, so an unconnected interface's error is a result. On offline the interface never connects: every opcode that needs it connected sets IFH-0056, and every other one but xconnect and xhangup reaches the offline interface, which throws. On capture it connects: xstopf, xkeyb, xstate and the two voltages are recorded, every transmit, reset, boot, port, loop test, programming voltage and SI relay stops the job. So each opcode that throws on either has a job of its own, which ends there. xsetpar of a byte (FF), word (00) and long (01) block, and of each block upstream hands the interface as an empty array (none, one byte, width byte 02, a length the width does not divide); xawlen of an even, an empty and an odd block (odd throws on capture). The capture calls file shows each block's array"
+  },
+  {
+   "run": "fix_clock",
+   "sgbd": "fix_clock",
+   "jobs": [
+    "CLOCK_READ"
+   ],
+   "volatile": [
+    "DATE",
+    "TIME",
+    "TICKS"
+   ],
+   "trace": false,
+   "note": "date, time and ticks read the clock: their values are volatile and the run is not traced (a steps file holds no clock value); their lengths are kept"
   }
  ]
 }
