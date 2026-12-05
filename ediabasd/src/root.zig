@@ -23,6 +23,7 @@ pub const interp = struct {
     pub const numbers = @import("interp/numbers.zig");
     pub const operand = @import("interp/operand.zig");
     pub const ops_args = @import("interp/ops_args.zig");
+    pub const ops_arith = @import("interp/ops_arith.zig");
     pub const ops_core = @import("interp/ops_core.zig");
     pub const ops_string = @import("interp/ops_string.zig");
     pub const run = @import("interp/run.zig");

@@ -14,6 +14,7 @@ const operand = @import("operand.zig");
 const trace = @import("trace.zig");
 const errors = @import("errors.zig");
 const ops_args = @import("ops_args.zig");
+const ops_arith = @import("ops_arith.zig");
 const ops_core = @import("ops_core.zig");
 const ops_string = @import("ops_string.zig");
 const Machine = machine.Machine;
@@ -121,19 +122,19 @@ fn step(m: *Machine, host: ?Host, code: *u8) OpError!void {
     try trace.logStep(m, '<', m.pc, op.mnemonic, &ins.a0, &ins.a1);
 }
 
-/// OcList. `.host` entries that tasks 11 and 12 port name their task.
+/// OcList. `.host` entries that task 12 ports name their task.
 const table = [_]Opcode{
     .{ .code = 0x00, .mnemonic = "move", .near = false, .kind = .{ .core = ops_core.move } },
     .{ .code = 0x01, .mnemonic = "clear", .near = false, .kind = .{ .core = ops_core.clear } },
-    .{ .code = 0x02, .mnemonic = "comp", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x03, .mnemonic = "subb", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x04, .mnemonic = "adds", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x05, .mnemonic = "mult", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x06, .mnemonic = "divs", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x07, .mnemonic = "and", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x08, .mnemonic = "or", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x09, .mnemonic = "xor", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x0A, .mnemonic = "not", .near = false, .kind = .host }, // task 11
+    .{ .code = 0x02, .mnemonic = "comp", .near = false, .kind = .{ .core = ops_arith.comp } },
+    .{ .code = 0x03, .mnemonic = "subb", .near = false, .kind = .{ .core = ops_arith.subb } },
+    .{ .code = 0x04, .mnemonic = "adds", .near = false, .kind = .{ .core = ops_arith.adds } },
+    .{ .code = 0x05, .mnemonic = "mult", .near = false, .kind = .{ .core = ops_arith.mult } },
+    .{ .code = 0x06, .mnemonic = "divs", .near = false, .kind = .{ .core = ops_arith.divs } },
+    .{ .code = 0x07, .mnemonic = "and", .near = false, .kind = .{ .core = ops_arith.@"and" } },
+    .{ .code = 0x08, .mnemonic = "or", .near = false, .kind = .{ .core = ops_arith.@"or" } },
+    .{ .code = 0x09, .mnemonic = "xor", .near = false, .kind = .{ .core = ops_arith.xor } },
+    .{ .code = 0x0A, .mnemonic = "not", .near = false, .kind = .{ .core = ops_arith.not } },
     .{ .code = 0x0B, .mnemonic = "jump", .near = true, .kind = .{ .core = ops_core.jump } },
     .{ .code = 0x0C, .mnemonic = "jtsr", .near = true, .kind = .unimplemented },
     .{ .code = 0x0D, .mnemonic = "ret", .near = false, .kind = .unimplemented },
@@ -147,10 +148,10 @@ const table = [_]Opcode{
     .{ .code = 0x15, .mnemonic = "jpl", .near = true, .kind = .{ .core = ops_core.jpl } },
     .{ .code = 0x16, .mnemonic = "clrc", .near = false, .kind = .{ .core = ops_core.clrc } },
     .{ .code = 0x17, .mnemonic = "setc", .near = false, .kind = .{ .core = ops_core.setc } },
-    .{ .code = 0x18, .mnemonic = "asr", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x19, .mnemonic = "lsl", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x1A, .mnemonic = "lsr", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x1B, .mnemonic = "asl", .near = false, .kind = .host }, // task 11
+    .{ .code = 0x18, .mnemonic = "asr", .near = false, .kind = .{ .core = ops_arith.asr } },
+    .{ .code = 0x19, .mnemonic = "lsl", .near = false, .kind = .{ .core = ops_arith.lsl } },
+    .{ .code = 0x1A, .mnemonic = "lsr", .near = false, .kind = .{ .core = ops_arith.lsr } },
+    .{ .code = 0x1B, .mnemonic = "asl", .near = false, .kind = .{ .core = ops_arith.asl } },
     .{ .code = 0x1C, .mnemonic = "nop", .near = false, .kind = .{ .core = ops_core.nop } },
     .{ .code = 0x1D, .mnemonic = "eoj", .near = false, .kind = .{ .core = ops_core.eoj } },
     .{ .code = 0x1E, .mnemonic = "push", .near = false, .kind = .{ .core = ops_core.push } },
@@ -196,8 +197,8 @@ const table = [_]Opcode{
     .{ .code = 0x46, .mnemonic = "clrt", .near = false, .kind = .{ .core = ops_core.clrt } },
     .{ .code = 0x47, .mnemonic = "jt", .near = true, .kind = .{ .core = ops_core.jt } },
     .{ .code = 0x48, .mnemonic = "jnt", .near = true, .kind = .{ .core = ops_core.jnt } },
-    .{ .code = 0x49, .mnemonic = "addc", .near = false, .kind = .host }, // task 11
-    .{ .code = 0x4A, .mnemonic = "subc", .near = false, .kind = .host }, // task 11
+    .{ .code = 0x49, .mnemonic = "addc", .near = false, .kind = .{ .core = ops_arith.addc } },
+    .{ .code = 0x4A, .mnemonic = "subc", .near = false, .kind = .{ .core = ops_arith.subc } },
     .{ .code = 0x4B, .mnemonic = "break", .near = false, .kind = .{ .core = ops_core.@"break" } },
     .{ .code = 0x4C, .mnemonic = "clrv", .near = false, .kind = .{ .core = ops_core.clrv } },
     .{ .code = 0x4D, .mnemonic = "eerr", .near = false, .kind = .{ .core = ops_core.eerr } },
@@ -229,7 +230,7 @@ const table = [_]Opcode{
     .{ .code = 0x67, .mnemonic = "a2fix", .near = false, .kind = .host }, // task 12
     .{ .code = 0x68, .mnemonic = "fix2flt", .near = false, .kind = .host }, // task 12
     .{ .code = 0x69, .mnemonic = "parr", .near = false, .kind = .{ .core = ops_args.parr } },
-    .{ .code = 0x6A, .mnemonic = "test", .near = false, .kind = .host }, // task 11
+    .{ .code = 0x6A, .mnemonic = "test", .near = false, .kind = .{ .core = ops_arith.@"test" } },
     .{ .code = 0x6B, .mnemonic = "wait", .near = false, .kind = .host }, // plan 3 (quiet in the follower)
     .{ .code = 0x6C, .mnemonic = "date", .near = false, .kind = .host }, // plan 3
     .{ .code = 0x6D, .mnemonic = "time", .near = false, .kind = .host }, // plan 3
@@ -420,9 +421,9 @@ test "the near flag is set for exactly the opcodes upstream marks" {
     try testing.expect(!isNear(0xB8));
 }
 
-test "59 opcodes are core after this task" {
-    // The Core group (task 8), the arguments and shared memory (task 9) and the strings (task
-    // 10); tasks 11 and 12 raise this pin to 75 and 97.
+test "75 opcodes are core after this task" {
+    // The Core group (task 8), the arguments and shared memory (task 9), the strings (task 10)
+    // and the arithmetic, logic and shifts (task 11); task 12 raises this pin to 97.
     const core = [_][]const u8{
         "move",   "clear",  "swap",   "nop",    "eoj",
         "jump",   "jc",     "jae",    "jz",     "jnz",
@@ -435,7 +436,10 @@ test "59 opcodes are core after this task" {
         "pars",   "parr",   "pary",   "parn",   "shmset",
         "shmget", "scmp",   "scat",   "scut",   "slen",
         "spaste", "serase", "srevrs", "stoken", "strcat",
-        "strcmp", "strlen", "setspc", "ssize",
+        "strcmp", "strlen", "setspc", "ssize",  "comp",
+        "subb",   "adds",   "mult",   "divs",   "addc",
+        "subc",   "test",   "and",    "or",     "xor",
+        "not",    "asr",    "lsl",    "lsr",    "asl",
     };
     var count: usize = 0;
     for (0..operand.opcode_count) |c| {
@@ -446,8 +450,8 @@ test "59 opcodes are core after this task" {
         try testing.expectEqual(listed, op.kind == .core);
         if (op.kind == .core) count += 1;
     }
-    try testing.expectEqual(59, core.len);
-    try testing.expectEqual(59, count);
+    try testing.expectEqual(75, core.len);
+    try testing.expectEqual(75, count);
 }
 
 test "a job of move, a taken jump and eoj: the trace lines and Outcome.done" {

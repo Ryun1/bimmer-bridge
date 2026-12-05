@@ -704,7 +704,7 @@ test "init and exit jobs read the standard arguments the follower gives them" {
     try testing.expectEqualStrings("<000000A3: pary S0: {$61.B}", g.mismatch.?.got);
 }
 
-test "corpus a: 120 runs followed to their end, 1,710 steps, no mismatch" {
+test "corpus a: 121 runs followed to their end, 33,019 steps, no mismatch" {
     const io = testing.io;
     var dir = try test_ecu.openTestEcu(io);
     defer dir.close(io);
@@ -717,22 +717,26 @@ test "corpus a: 120 runs followed to their end, 1,710 steps, no mismatch" {
         return error.TestUnexpectedResult;
     }
     try testing.expectEqual(125, f.runs);
-    try testing.expectEqual(120, f.runs_complete);
-    try testing.expectEqual(1710, f.steps);
-    try testing.expectEqual(25, f.opcodes.count());
-    // Task 9's 23 and, of the strings, strcmp and ssize. Corpus a also runs scat, scut, serase,
-    // setspc, spaste, srevrs, stoken and strcat, but each only after an arithmetic, conversion or
-    // table opcode in its run, where following stops.
+    try testing.expectEqual(121, f.runs_complete);
+    try testing.expectEqual(33019, f.steps);
+    try testing.expectEqual(60, f.opcodes.count());
+    // Task 11's 16, and the Core opcodes the runs reach once they pass their first arithmetic
+    // (jump, the conditional jumps, jt and jnt, pushf and popf, setc, strcat). Corpus a also runs
+    // clrv, gettmr, parn, scat, scut, serase, setspc, spaste, srevrs, stoken and swap, but each
+    // only after a conversion or table opcode in its run, where following stops.
     try f.expectOpcodes(&.{
-        "move",   "clear", "jz",   "jnz",   "clrc",   "eoj",    "push",   "pop",
-        "settmr", "sett",  "clrt", "break", "eerr",   "atsp",   "parb",   "parw",
-        "parl",   "pars",  "parr", "pary",  "shmset", "shmget", "generr", "strcmp",
-        "ssize",
+        "move",   "clear",  "jz",   "jnz",   "clrc",   "eoj",    "push",   "pop",
+        "settmr", "sett",   "clrt", "break", "eerr",   "atsp",   "parb",   "parw",
+        "parl",   "pars",   "parr", "pary",  "shmset", "shmget", "generr", "strcmp",
+        "ssize",  "strcat", "jump", "jc",    "jae",    "jv",     "jnv",    "jmi",
+        "jpl",    "jg",     "jge",  "jl",    "jle",    "ja",     "jbe",    "setc",
+        "pushf",  "popf",   "comp", "subb",  "adds",   "mult",   "divs",   "addc",
+        "subc",   "test",   "and",  "or",    "xor",    "not",    "asr",    "lsl",
+        "lsr",    "asl",    "jt",   "jnt",
     });
-    // Where the 5 runs stop: tasks 11 (subb, divs), 12 (fix2hex, a2fix) and plan 3 (tabset).
-    // Of the 15 runs that stopped at strcmp in cmd_test2's INITIALISIERUNG, 12 now run to their
-    // end and results11, 15 and 16 stop later; results10 now passes ssize in TEST_SREG.
-    const stops = [_][]const u8{ "results10: fix2hex", "results11: subb", "results15: divs", "results16: a2fix", "results32: tabset" };
+    // Where the 4 runs stop: task 12 (fix2hex, a2flt, a2fix) and plan 3 (tabset). results15 now
+    // runs to its end; results11 passes its subb and stops at an a2flt.
+    const stops = [_][]const u8{ "results10: fix2hex", "results11: a2flt", "results16: a2fix", "results32: tabset" };
     try testing.expectEqual(stops.len, f.stopped_at.len);
     for (stops, f.stopped_at) |want, got| try testing.expectEqualStrings(want, got);
 }

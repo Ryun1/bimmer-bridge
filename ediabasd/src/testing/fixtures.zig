@@ -835,7 +835,7 @@ test "fix_core.prg reads back: its jobs, each ending in eoj" {
     }
 }
 
-test "the fixtures: CORE_STRINGS and CORE_INDEXED are followed to their end" {
+test "the fixtures: CORE_SHIFTS, CORE_DIVS, CORE_DIVS_ERR and CORE_DIV0 are followed to their end" {
     const trace_follow = ediabasd.testing.trace_follow;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -853,20 +853,25 @@ test "the fixtures: CORE_STRINGS and CORE_INDEXED are followed to their end" {
     try testing.expectEqual(2, f.runs);
     try testing.expectEqual(0, f.runs_complete);
     // fix_core: INITIALISIERUNG 2, CORE_MISC 81, CORE_MISC_ERR 2 (its end line, end error
-    // EDIABAS_BIP_0008, held too), CORE_STRINGS 103 and CORE_INDEXED 73 (their end lines held:
-    // end ok), CORE_SHIFTS's move and setc before its first lsl; fix_files: INITIALISIERUNG 2.
-    try testing.expectEqual(2 + 81 + 2 + 103 + 73 + 2 + 2, f.steps);
+    // EDIABAS_BIP_0008, held too), CORE_STRINGS 103, CORE_INDEXED 73, CORE_SHIFTS 589 and
+    // CORE_DIVS 82 (their end lines held: end ok), CORE_DIVS_ERR 4 and CORE_DIV0 4 (each ends at
+    // its divs: end error EDIABAS_BIP_0007, held), CORE_FLOATS's settmr before its first a2flt;
+    // fix_files: INITIALISIERUNG 2.
+    try testing.expectEqual(2 + 81 + 2 + 103 + 73 + 589 + 82 + 4 + 4 + 1 + 2, f.steps);
     try testing.expectEqual(2, f.stopped_at.len);
-    try testing.expectEqualStrings("fix_core: lsl", f.stopped_at[0]);
+    try testing.expectEqualStrings("fix_core: a2flt", f.stopped_at[0]);
     try testing.expectEqualStrings("fix_files: cfgsg", f.stopped_at[1]);
-    try testing.expectEqual(27, f.opcodes.count());
+    try testing.expectEqual(33, f.opcodes.count());
     try f.expectOpcodes(&.{
-        // Core, from CORE_MISC, the flag and trap probes, and the setc before CORE_SHIFTS's lsl.
+        // Core, from CORE_MISC, the flag and trap probes, and the setc before each shift.
         "move",   "nop",    "eoj",    "jt",     "jnt",    "pushf",  "pop",
         "gettmr", "settmr", "sett",   "clrt",   "swap",   "break",  "setc",
         // The 13 string opcodes, from CORE_STRINGS and CORE_INDEXED.
         "scmp",   "scat",   "scut",   "slen",   "spaste", "serase", "srevrs",
         "stoken", "strcat", "strcmp", "strlen", "setspc", "ssize",
+        // From CORE_SHIFTS, CORE_DIVS, CORE_DIVS_ERR and CORE_DIV0.
+         "lsl",
+        "lsr",    "asl",    "asr",    "mult",   "divs",
     });
 }
 
