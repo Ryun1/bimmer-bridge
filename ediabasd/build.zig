@@ -193,6 +193,10 @@ fn addEngineImports(
     mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });
     // health's keys and folders for a given config, which the .NET engine's tests hold it to too.
     mod.addAnonymousImport("health_folders", .{ .root_source_file = b.path("../dev/golden/health-folders.json") });
+    // The job service's request cases (the reference's parser, by src/service/request.zig) and
+    // what the reference's stdio front answers to each as a line (by the front's tests).
+    mod.addAnonymousImport("request_cases", .{ .root_source_file = b.path("../dev/golden/request-cases.json") });
+    mod.addAnonymousImport("stdio_cases", .{ .root_source_file = b.path("../dev/golden/stdio-cases.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.

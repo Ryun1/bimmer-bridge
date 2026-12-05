@@ -193,3 +193,10 @@ interpreter reachable:
   on `xkeyb`, `xstate`, `xbatt`, `xignit` or `xstopf` would otherwise grow memory as long as it
   runs. A long run of short jobs that each record calls could reach it where the C# reference
   does not. No reference run comes near it (fix_iface's run records 16 calls).
+- D60: a stdio request line is measured in bytes, at most 65,536; the .NET engine measures it in
+  UTF-16 units (`StdioServer.cs`, `line.Length`). A line of non-ASCII text longer than 65,536
+  bytes but shorter than 65,536 UTF-16 units is read by the .NET engine and refused here with
+  "a request line must be at most 65536 bytes.": this engine fails closed.
+  `dev/golden/stdio-cases.json` holds two such lines (`line: 40,000 é in args (80,000 bytes)`,
+  which the reference then refuses as a body larger than 64 KB, and `line: params of 65,536
+  bytes, mostly é (65,569 bytes)`, which it parses and hands to the service).

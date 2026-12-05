@@ -132,14 +132,32 @@ engines are judged against it.
   which keeps each `given` byte for byte, replays each case's `strict` strictly to the same
   answers, and builds the text twice to prove it the same. The Zig link layer's parameter tests
   (plan 4, `ediabasd/src/testing/link_cases.zig`) are to read it.
-- `request-cases.json`: 46 job and jobs request bodies and what the agent's parser
+- `request-cases.json`: 104 job and jobs request bodies and what the agent's parser
   (`RequestParsing.ParseJob`, `ParseJobs`) gives for each. Each case's `given` is written by hand:
   `body`, the body as text (parsed as its UTF-8 bytes), or `bodyHex`, the bytes as hex for a body
-  that is not valid UTF-8. `expect` is `ok`, the parsed request, or `error`, the error as the
-  stdio front writes it, preceded by the failure's HTTP status. One case, `64 KiB + 1`, holds its
-  65537-byte body written out, so the file is about 80 KB. Written by
-  `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs`, which keeps each `given` byte for byte and
-  replaces only `expect`.
+  that is not valid UTF-8. `expect` is `ok`, the parsed request, `error`, the error as the
+  stdio front writes it, preceded by the failure's HTTP status, or `throws`, the exception's type
+  where the parser throws instead of answering (a property name holding a lone surrogate escape;
+  the front then answers `internal_error`). The cases from `job: timeoutSeconds 2147483647` on
+  are the job service plan's (number forms, escapes, surrogates, UTF-8, the order of the
+  checks). Two cases, `64 KiB exactly` and `64 KiB + 1`, hold their bodies written out, so the
+  file is about 230 KB. `argBytes` lists job argument texts (`args`, by hand) and their
+  Windows-1252 bytes (`hex`, `Win1252.Encoding.GetBytes`: `?` for a character Windows-1252
+  lacks, two for one outside the BMP). Written by
+  `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs`, which keeps each `given` and `args` byte for
+  byte and replaces only `expect` and `hex`. The Zig parser (`ediabasd/src/service/request.zig`)
+  is held to it.
+- `stdio-cases.json`: each case of `request-cases.json` sent to the .NET stdio front as the line
+  `{"id":7,"method":<method>,"params":<the body's bytes>}`, plus four lines at the 65,536 limit,
+  and every line the front writes back (each batch item's `durationMs` as null). The line is read
+  as the engine's stdin is (UTF-8 with U+FFFD for an ill-formed sequence; a line ends at `\n`,
+  `\r` or `\r\n`) and measured in UTF-16 units: two of the four lines are longer than 65,536
+  bytes and are read by the reference, which the Zig front, measuring bytes, refuses. `line` is
+  the line as text, `lineHex` its bytes for a line that is not UTF-8 or holds a line end. The
+  front runs over an empty Ecu folder with the cable and holder lookup failing the test if asked
+  for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
+  test engine/ediabasd-net.Tests --filter "FullyQualifiedName~StdioCasesTests"`); the Zig front's
+  job and jobs tests are to read it.
 - `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
   from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
   with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status. Written by

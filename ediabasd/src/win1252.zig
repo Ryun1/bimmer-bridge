@@ -21,6 +21,18 @@ pub fn decodeByte(b: u8) u21 {
     return table[b].cp;
 }
 
+/// The byte `decodeByte` gives `cp` for, as Win1252.Encoding.GetBytes encodes one character;
+/// null when there is none (the reference writes '?' for it: its encoder has no best-fit
+/// mappings).
+pub fn encode(cp: u21) ?u8 {
+    // Every byte outside 0x80-0x9F decodes to the code point of the same value.
+    if (cp < table.len and table[cp].cp == cp) return @intCast(cp);
+    for (table[0x80..0xA0], 0x80..) |e, b| {
+        if (e.cp == cp) return @intCast(b);
+    }
+    return null;
+}
+
 /// `bytes` decoded from Windows-1252 into UTF-8. The caller owns the result.
 pub fn decodeAlloc(gpa: std.mem.Allocator, bytes: []const u8) std.mem.Allocator.Error![]u8 {
     var len: usize = 0;
@@ -473,6 +485,31 @@ test "every row of policy/win1252-cases.json" {
         const decoded = try decodeAlloc(testing.allocator, &.{b});
         defer testing.allocator.free(decoded);
         try testing.expectEqualStrings(buf[0..n], decoded);
+    }
+}
+
+test "encode is decodeByte's inverse for every byte of win1252-cases.json" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const root = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), @embedFile("win1252_cases"), .{});
+    if (root != .object) return error.NotAnObject;
+    const rows = root.object.get("bytes") orelse return error.NoBytes;
+    if (rows != .array) return error.NotAnArray;
+    try testing.expectEqual(@as(usize, 256), rows.array.items.len);
+    for (rows.array.items, 0..) |row, i| {
+        if (row != .object) return error.NotAnObject;
+        const byte_text = row.object.get("byte") orelse return error.NoByte;
+        const cp_text = row.object.get("cp") orelse return error.NoCp;
+        if (byte_text != .string or cp_text != .string) return error.NotAString;
+        const b = try hex(u8, byte_text.string);
+        try testing.expectEqual(i, b);
+        const cp = try hex(u21, cp_text.string);
+        try testing.expectEqual(@as(?u8, b), encode(cp));
+        try testing.expectEqual(@as(?u8, b), encode(decodeByte(b)));
+    }
+    // Characters Windows-1252 lacks: U+0080 (0x80 is €), U+009F (0x9F is Ÿ), U+0100, U+2028, U+FFFD, outside the BMP.
+    for ([_]u21{ 0x80, 0x9F, 0x100, 0x2028, 0xFFFD, 0x1F600, 0x10FFFF }) |cp| {
+        try testing.expectEqual(@as(?u8, null), encode(cp));
     }
 }
 

@@ -15,6 +15,11 @@ pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");
 
+/// The job service: what a job or jobs request is turned into before it runs.
+pub const service = struct {
+    pub const request = @import("service/request.zig");
+};
+
 /// The BEST/2 interpreter: reached only from tests and the dev runner.
 pub const interp = struct {
     pub const container = @import("interp/container.zig");
@@ -67,6 +72,7 @@ test {
     std.testing.refAllDecls(testing);
     std.testing.refAllDecls(interp);
     std.testing.refAllDecls(dev);
+    std.testing.refAllDecls(service);
 }
 
 /// The parts of libkline that open the cable or write a session's recording. Built from pieces
