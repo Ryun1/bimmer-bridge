@@ -14,6 +14,8 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "require_test_ecu", b.option(bool, "require_test_ecu", "Fail, not skip, the tests that need upstream's test SGBDs when their folder is missing") orelse false);
     // This engine's own sources, scanned by the D1 test in src/root.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
+    // Corpus a's job list, the dev runner's default for `run --jobs` (src/dev/run_jobs.zig).
+    options.addOption([]const u8, "coverage_jobs", b.pathFromRoot("../dev/coverage/jobs.json"));
 
     // The C library: the interpreter's clock (src/interp/clock.zig) asks it for the local time
     // zone, as DateTime.Now is local time.
@@ -121,6 +123,14 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("tail_jobs", b.path("../dev/coverage/tail-jobs.json"));
     runner_options.addOptionPath("fixture_jobs", b.path("../dev/coverage/fixture-jobs.json"));
     runner_options.addOptionPath("fixtures_ecu", fixtures_dir);
+    // The .NET engine's records (and calls) of each job list, which `run`'s are held to.
+    runner_options.addOptionPath("coverage_offline", b.path("../dev/golden/coverage-offline.jsonl"));
+    runner_options.addOptionPath("fixtures_offline", b.path("../dev/golden/fixtures-offline.jsonl"));
+    runner_options.addOptionPath("fixtures_capture", b.path("../dev/golden/fixtures-capture.jsonl"));
+    runner_options.addOptionPath("fixtures_capture_calls", b.path("../dev/golden/fixtures-capture-calls.jsonl"));
+    runner_options.addOptionPath("tail_offline", b.path("../dev/golden/tail-offline.jsonl"));
+    runner_options.addOptionPath("tail_capture", b.path("../dev/golden/tail-capture.jsonl"));
+    runner_options.addOptionPath("tail_capture_calls", b.path("../dev/golden/tail-capture-calls.jsonl"));
     const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/dev/run_main.zig"),
         .target = target,

@@ -50,6 +50,7 @@ pub const interp = struct {
 /// Developer tools, reached only from tests and the dev runner (src/dev/run_main.zig).
 pub const dev = struct {
     pub const listing = @import("dev/listing.zig");
+    pub const run_jobs = @import("dev/run_jobs.zig");
 };
 
 /// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the

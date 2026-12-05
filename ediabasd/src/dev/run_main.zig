@@ -7,6 +7,10 @@
 //!     ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
 //!                                                  the interpreter core held to a steps file
 //!                                                  (dev/golden/trace-*.txt.gz), step by step
+//!     ediabasd-run run --out FILE [--jobs FILE] [--ecu DIR] [--interface offline|capture]
+//!                      [--calls FILE] [--trace DIR]
+//!                                                  a job list through the engine, one record
+//!                                                  per job as `coverage run` writes it
 //!
 //! Exit 0 ok (for follow: no mismatch), 1 an error (for follow: a mismatch), 2 usage. Nothing
 //! here opens a port or talks to a car.
@@ -14,6 +18,7 @@
 const std = @import("std");
 const ediabasd = @import("ediabasd");
 const listing = ediabasd.dev.listing;
+const run_jobs = ediabasd.dev.run_jobs;
 const trace_follow = ediabasd.testing.trace_follow;
 const container = ediabasd.interp.container;
 const Allocator = std.mem.Allocator;
@@ -29,6 +34,7 @@ const usage_text =
     \\usage: ediabasd-run listing FILE
     \\       ediabasd-run listing-hashes DIR --out FILE
     \\       ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture] [--trace DIR]
+    \\       ediabasd-run run --out FILE [--jobs FILE] [--ecu DIR] [--interface offline|capture] [--calls FILE] [--trace DIR]
     \\
     \\listing: upstream BESTDIS's listing of one SGBD to stdout, its bytes as BESTDIS writes them (Windows-1252).
     \\listing-hashes: one line per .prg/.grp of DIR (extension in any case), written to FILE,
@@ -50,6 +56,17 @@ const usage_text =
     \\  --interface: the interface each run gets, fresh, as the trace's (default offline).
     \\  --trace DIR: each run's lines as the Zig engine wrote them, to DIR/<run>.trc, for
     \\  `node dev/trace-diff.ts` against the .NET engine's (dev/coverage run --trace).
+    \\run: runs a job list (default dev/coverage/jobs.json) on the Zig engine over the SGBDs of --ecu DIR
+    \\  (default upstream's test folder, where only its five test SGBDs may be named), a fresh engine
+    \\  per run, and writes one JSON line per job to FILE, byte for byte as `dev/coverage run` writes
+    \\  the .NET engine's (compare them with `coverage compare A B --exact`). FILE is created, or
+    \\  truncated when it exists; one that is a folder is an error. The run's config is set as given:
+    \\  an EcuPath other than DIR's own path opens nothing (README D24).
+    \\  --interface: offline (default) or capture; replay comes with plan 4.
+    \\  --calls FILE (capture only): one line per job, what the interface recorded, as `coverage run`'s.
+    \\  --trace DIR: as `coverage run --trace` sets the tracing (but for runs with "trace": false),
+    \\  each run's lines as the Zig engine wrote them, to DIR/<run>.trc, as `follow --trace` writes them.
+    \\  Exit 0 when every job ran (whatever its result), 1 on an I/O or job-list error.
     \\
 ;
 
@@ -122,6 +139,48 @@ pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Wr
         else
             .offline;
         return followCommand(io, gpa, .{ .steps = steps.?, .ecu = ecu.?, .trace = trace, .jobs = jobs, .interface = kind }, trace_follow.max_steps_text, out, err);
+    }
+    if (std.mem.eql(u8, command, "run")) {
+        var out_path: ?[]const u8 = null;
+        var jobs: ?[]const u8 = null;
+        var ecu: ?[]const u8 = null;
+        var interface: ?[]const u8 = null;
+        var calls: ?[]const u8 = null;
+        var trace: ?[]const u8 = null;
+        var i: usize = 1;
+        while (i < args.len) : (i += 1) {
+            const slot: *?[]const u8 = if (std.mem.eql(u8, args[i], "--out"))
+                &out_path
+            else if (std.mem.eql(u8, args[i], "--jobs"))
+                &jobs
+            else if (std.mem.eql(u8, args[i], "--ecu"))
+                &ecu
+            else if (std.mem.eql(u8, args[i], "--interface"))
+                &interface
+            else if (std.mem.eql(u8, args[i], "--calls"))
+                &calls
+            else if (std.mem.eql(u8, args[i], "--trace"))
+                &trace
+            else
+                return usage(err, "run does not take {s}", .{args[i]});
+            if (i + 1 >= args.len or slot.* != null) return usage(err, "{s} needs one value", .{args[i]});
+            i += 1;
+            slot.* = args[i];
+        }
+        const out_file = out_path orelse return usage(err, "run needs --out FILE", .{});
+        const kind: run_jobs.Interface = if (interface) |name| kind: {
+            if (std.mem.eql(u8, name, "replay")) return usage(err, "--interface replay comes with plan 4", .{});
+            break :kind std.meta.stringToEnum(run_jobs.Interface, name) orelse return usage(err, "--interface is offline or capture, not {s}", .{name});
+        } else .offline;
+        if (calls != null and kind != .capture) return usage(err, "--calls needs --interface capture", .{});
+        return run_jobs.runJobs(io, gpa, .{
+            .jobs_path = jobs orelse run_jobs.default_jobs,
+            .ecu_path = ecu orelse run_jobs.default_ecu,
+            .out_path = out_file,
+            .interface = kind,
+            .calls_path = calls,
+            .trace_dir = trace,
+        }, err);
     }
     return usage(err, "unknown command {s}", .{command});
 }
@@ -792,4 +851,283 @@ test "ediabasd-run follow refuses a steps file that expands past its cap, exit 1
     try testing.expectEqual(@as(u8, 1), code);
     try testing.expectEqualStrings("", out.written());
     try testing.expectEqualStrings(try std.fmt.allocPrint(a, "ediabasd-run: {s}: the steps file expands to more than 599 bytes\n", .{steps_path}), err.written());
+}
+
+// ---- run ----------------------------------------------------------------------------------
+
+/// A file by its absolute path (a golden file), or by a path under the test's folder.
+fn readAbs(a: Allocator, path: []const u8) ![]const u8 {
+    return std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .unlimited);
+}
+
+/// Every line of `got` is `golden`'s, but the line whose `"job"` is `except_job`, which is
+/// `except_line` (decision C, README D22: FILE_OUTSIDE). Prints the first line that differs.
+fn expectLines(golden: []const u8, got: []const u8, except_job: ?[]const u8, except_line: []const u8) !void {
+    var g = std.mem.splitScalar(u8, golden, '\n');
+    var z = std.mem.splitScalar(u8, got, '\n');
+    var n: usize = 0;
+    var excepted: usize = 0;
+    while (g.next()) |gl| {
+        n += 1;
+        const zl = z.next() orelse {
+            std.debug.print("line {d}: missing\n", .{n});
+            return error.TestUnexpectedResult;
+        };
+        const job = if (except_job) |j| std.mem.indexOf(u8, gl, j) != null else false;
+        const want = if (job) except_line else gl;
+        if (job) excepted += 1;
+        testing.expectEqualStrings(want, zl) catch |e| {
+            std.debug.print("line {d} differs\n", .{n});
+            return e;
+        };
+    }
+    try testing.expectEqual(null, z.next());
+    if (except_job != null) try testing.expectEqual(1, excepted);
+}
+
+const file_outside_line =
+    \\{"run":"fix_files","index":2,"sgbd":"fix_files","job":"FILE_OUTSIDE","ok":false,"error":{"code":66,"text":"BIP-0006: BEST FILE ERROR"},"sets":[]}
+;
+
+test "ediabasd-run run, corpus a on offline: 217 records, each the same as coverage-offline.jsonl's" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const o = @import("cli_options");
+    // The defaults: dev/coverage/jobs.json on upstream's test folder.
+    const r = try c.run(&.{ "run", "--out", "a.jsonl", "--interface", "offline" });
+    try testing.expectEqualStrings("ediabasd-run: 217 jobs in 125 runs written to a.jsonl\n", r.stderr);
+    try testing.expectEqualStrings("", r.stdout);
+    try testing.expectEqual(@as(u8, 0), r.code);
+    const got = try c.tmp.dir.readFileAlloc(testing.io, "a.jsonl", a, .unlimited);
+    const golden = try readAbs(a, o.coverage_offline);
+    try testing.expectEqual(217, std.mem.count(u8, got, "\n"));
+    try expectLines(golden, got, null, "");
+    // Byte for byte, and each record the same by `coverage compare --exact`'s rule.
+    try testing.expectEqualStrings(golden, got);
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, got, "\n"), '\n');
+    var gold = std.mem.splitScalar(u8, std.mem.trimEnd(u8, golden, "\n"), '\n');
+    const model = ediabasd.testing.coverage_model;
+    while (lines.next()) |l| try testing.expect(model.same(try model.readRecord(a, gold.next().?), try model.readRecord(a, l)));
+}
+
+test "ediabasd-run run, the fixtures on offline: every record as fixtures-offline.jsonl's, but FILE_OUTSIDE, which is BIP-0006 here" {
+    // With --trace, as the golden file was written (the tracing a run is given changes none of
+    // its records): a file per traced run, none for fix_clock ("trace": false).
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const o = @import("cli_options");
+    const ecu = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.fixtures_ecu, a);
+    const r = try c.run(&.{ "run", "--out", "f.jsonl", "--ecu", ecu, "--jobs", o.fixture_jobs, "--trace", "trc" });
+    try testing.expectEqualStrings("ediabasd-run: 51 jobs in 5 runs written to f.jsonl\n", r.stderr);
+    try testing.expectEqual(@as(u8, 0), r.code);
+    try expectLines(try readAbs(a, o.fixtures_offline), try c.tmp.dir.readFileAlloc(testing.io, "f.jsonl", a, .unlimited), "\"job\":\"FILE_OUTSIDE\"", file_outside_line);
+    var dir = try c.tmp.dir.openDir(testing.io, "trc", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(testing.io)) |e| try names.append(a, try a.dupe(u8, e.name));
+    std.mem.sort([]const u8, names.items, {}, byName);
+    try testing.expectEqual(4, names.items.len);
+    for (names.items, [_][]const u8{ "fix_core.trc", "fix_files.trc", "fix_host.trc", "fix_iface.trc" }) |n, want| try testing.expectEqualStrings(want, n);
+    // The lines the run loop wrote, the folder as <ECU>: fix_files' FILE_PRESENT opens the
+    // fixture's file.
+    const files_trc = try dir.readFileAlloc(testing.io, "fix_files.trc", a, .unlimited);
+    try testing.expect(std.mem.indexOf(u8, files_trc, ">000001F5: fopen I0: $FFFF, S1: \"<ECU>/fixture.txt\"\n") != null);
+    try testing.expect(std.mem.indexOf(u8, files_trc, ecu) == null);
+}
+
+test "ediabasd-run run, the fixtures and the tail on capture: records and calls files byte for byte the golden files" {
+    // The fixtures' records carry the one FILE_OUTSIDE exception the offline ones do (ruling F7);
+    // everything else, and both calls files whole, are exact.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const o = @import("cli_options");
+    const ecu = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.fixtures_ecu, a);
+    const f = try c.run(&.{ "run", "--out", "f.jsonl", "--ecu", ecu, "--jobs", o.fixture_jobs, "--interface", "capture", "--calls", "f-calls.jsonl" });
+    try testing.expectEqualStrings("ediabasd-run: 51 jobs in 5 runs written to f.jsonl\n", f.stderr);
+    try testing.expectEqual(@as(u8, 0), f.code);
+    try expectLines(try readAbs(a, o.fixtures_capture), try c.tmp.dir.readFileAlloc(testing.io, "f.jsonl", a, .unlimited), "\"job\":\"FILE_OUTSIDE\"", file_outside_line);
+    try testing.expectEqualStrings(try readAbs(a, o.fixtures_capture_calls), try c.tmp.dir.readFileAlloc(testing.io, "f-calls.jsonl", a, .unlimited));
+
+    const t = try c.run(&.{ "run", "--out", "t.jsonl", "--jobs", o.tail_jobs, "--interface", "capture", "--calls", "t-calls.jsonl" });
+    try testing.expectEqualStrings("ediabasd-run: 24 jobs in 2 runs written to t.jsonl\n", t.stderr);
+    try testing.expectEqual(@as(u8, 0), t.code);
+    try testing.expectEqualStrings(try readAbs(a, o.tail_capture), try c.tmp.dir.readFileAlloc(testing.io, "t.jsonl", a, .unlimited));
+    try testing.expectEqualStrings(try readAbs(a, o.tail_capture_calls), try c.tmp.dir.readFileAlloc(testing.io, "t-calls.jsonl", a, .unlimited));
+}
+
+test "ediabasd-run run, the tail on offline: every record as tail-offline.jsonl's" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const o = @import("cli_options");
+    const r = try c.run(&.{ "run", "--out", "t.jsonl", "--jobs", o.tail_jobs });
+    try testing.expectEqual(@as(u8, 0), r.code);
+    try testing.expectEqualStrings(try readAbs(a, o.tail_offline), try c.tmp.dir.readFileAlloc(testing.io, "t.jsonl", a, .unlimited));
+}
+
+test "ediabasd-run run without --out, with --calls on offline, or with --interface replay, is exit 2 with usage" {
+    const c = try Cli.init();
+    defer c.deinit();
+    for ([_][]const []const u8{
+        &.{"run"},
+        &.{ "run", "--jobs", "j.json" },
+        &.{ "run", "--out" },
+        &.{ "run", "--out", "x.jsonl", "--calls", "c.jsonl" },
+        &.{ "run", "--out", "x.jsonl", "--interface", "offline", "--calls", "c.jsonl" },
+        &.{ "run", "--out", "x.jsonl", "--interface", "replay" },
+        &.{ "run", "--out", "x.jsonl", "--interface", "cable" },
+        &.{ "run", "--out", "x.jsonl", "--out", "y.jsonl" },
+        &.{ "run", "--out", "x.jsonl", "extra" },
+        &.{ "run", "--out", "x.jsonl", "--record", "dir" },
+        &.{ "run", "--out", "x.jsonl", "--trace" },
+    }) |args| {
+        const r = try c.run(args);
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try testing.expectEqualStrings("", r.stdout);
+        try testing.expect(std.mem.indexOf(u8, r.stderr, "ediabasd-run run --out FILE [--jobs FILE] [--ecu DIR] [--interface offline|capture] [--calls FILE] [--trace DIR]") != null);
+        if (args.len == 5 and std.mem.eql(u8, args[4], "replay")) try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd-run: --interface replay comes with plan 4\n"));
+    }
+    // Nothing was made.
+    var dir = try c.tmp.dir.openDir(testing.io, ".", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var it = dir.iterate();
+    try testing.expectEqual(null, try it.next(testing.io));
+}
+
+test "ediabasd-run run makes or truncates exactly the files it is named; a folder, a missing folder or another SGBD of upstream's folder is exit 1" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "one.json", .data =
+        \\{"runs":[{"run":"one","sgbd":"cmd_test1","jobs":["_JOBS"]}]}
+    });
+    // An --out that exists is truncated: its old text is gone.
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "out.jsonl", .data = "old\n" ** 10_000 });
+    const r = try c.run(&.{ "run", "--out", "out.jsonl", "--jobs", "one.json" });
+    try testing.expectEqual(@as(u8, 0), r.code);
+    const out = try c.tmp.dir.readFileAlloc(testing.io, "out.jsonl", a, .unlimited);
+    try testing.expectEqual(1, std.mem.count(u8, out, "\n"));
+    try testing.expect(std.mem.startsWith(u8, out, "{\"run\":\"one\",\"index\":0,\"sgbd\":\"cmd_test1\",\"job\":\"_JOBS\",\"ok\":true,"));
+
+    // A folder as --out (or --calls): nothing runs.
+    try c.tmp.dir.createDirPath(testing.io, "adir");
+    const dir_out = try c.run(&.{ "run", "--out", "adir", "--jobs", "one.json" });
+    try testing.expectEqual(@as(u8, 1), dir_out.code);
+    try testing.expect(std.mem.startsWith(u8, dir_out.stderr, "ediabasd-run: cannot write adir: "));
+    const dir_calls = try c.run(&.{ "run", "--out", "c.jsonl", "--jobs", "one.json", "--interface", "capture", "--calls", "adir" });
+    try testing.expectEqual(@as(u8, 1), dir_calls.code);
+    try testing.expect(std.mem.startsWith(u8, dir_calls.stderr, "ediabasd-run: cannot write adir: "));
+
+    // Exit 1 before any file is made: no such folder, no job list, not a job list, a job string
+    // that is not one, and on upstream's folder an SGBD that is not one of its five (the run's,
+    // or a job's own).
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "bad.json", .data = "{\"runs\":[{\"run\":\"x\"}]}" });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "empty_name.json", .data = "{\"runs\":[{\"run\":\"x\",\"sgbd\":\"cmd_test1\",\"jobs\":[\"#A\"]}]}" });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "other.json", .data = "{\"runs\":[{\"run\":\"x\",\"sgbd\":\"adapter_prg\",\"jobs\":[\"J\"]}]}" });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "other_job.json", .data = "{\"runs\":[{\"run\":\"x\",\"sgbd\":\"cmd_test1\",\"jobs\":[\"J####d60m47a0_dcan.prg\"]}]}" });
+    for ([_]struct { []const []const u8, []const u8 }{
+        .{ &.{ "--ecu", "nope", "--jobs", "one.json" }, "ediabasd-run: no such folder: nope\n" },
+        .{ &.{ "--jobs", "nope.json" }, "ediabasd-run: cannot read nope.json: FileNotFound\n" },
+        .{ &.{ "--jobs", "bad.json" }, "ediabasd-run: bad.json: not a job list: MissingField\n" },
+        .{ &.{ "--jobs", "empty_name.json" }, "ediabasd-run: empty_name.json: x: \"#A\": EmptyJobName\n" },
+        .{ &.{ "--jobs", "other.json" }, "ediabasd-run: x: adapter_prg is not one of upstream's test SGBDs (cmd_test1, cmd_test2, base1, base2, cmd_ident)\n" },
+        .{ &.{ "--jobs", "other_job.json" }, "ediabasd-run: x: J####d60m47a0_dcan.prg names d60m47a0_dcan, which is not one of upstream's test SGBDs\n" },
+    }) |k| {
+        const args = try std.mem.concat(a, []const u8, &.{ &.{ "run", "--out", "new.jsonl", "--trace", "trc" }, k[0] });
+        const bad = try c.run(args);
+        try testing.expectEqual(@as(u8, 1), bad.code);
+        try testing.expectEqualStrings(k[1], bad.stderr);
+        try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "new.jsonl", .{}));
+        try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "trc", .{}));
+    }
+}
+
+/// An SGBD of the given jobs, each code its instructions then eoj, INITIALISIERUNG (DONE 1)
+/// first.
+fn testSgbd(a: Allocator, jobs: []const struct { []const u8, *ediabasd.testing.best_asm.Asm }) ![]const u8 {
+    const best_asm = ediabasd.testing.best_asm;
+    var b: ediabasd.testing.sgbd_builder.SgbdBuilder = .init(a);
+    var init_code: best_asm.Asm = .init(a);
+    _ = init_code.op("move", .{ .reg_l = best_asm.reg.L0 }, .{ .imm32 = 1 }).op("ergl", .{ .imm_str = "DONE\x00" }, .{ .reg_l = best_asm.reg.L0 }).op("eoj", .none, .none);
+    _ = b.job("INITIALISIERUNG", "", init_code.bytes());
+    for (jobs) |j| _ = b.job(j[0], "", j[1].op("eoj", .none, .none).bytes());
+    return b.build();
+}
+
+test "ediabasd-run run --calls: what ENDE does at close is on no job's line (R-dispose), and an ENDE as the SGBD changes is the next job's" {
+    // t's ENDE reads the battery voltage, u's the key bytes; J reads the ignition voltage. K on
+    // u closes t first (its ENDE, inside K's call); the run's end closes u (its ENDE at Dispose).
+    // The trace shows u's ENDE ran; the calls file has its KeyBytes on no line.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const best_asm = ediabasd.testing.best_asm;
+    const L4 = best_asm.Arg{ .reg_l = best_asm.reg.L4 };
+    var t_ende: best_asm.Asm = .init(a);
+    _ = t_ende.op("xconnect", .none, .none).op("xbatt", L4, .none);
+    var j: best_asm.Asm = .init(a);
+    _ = j.op("xconnect", .none, .none).op("xignit", L4, .none);
+    var u_ende: best_asm.Asm = .init(a);
+    _ = u_ende.op("xconnect", .none, .none).op("xkeyb", .{ .reg_s = best_asm.reg.S2 }, .none);
+    var k: best_asm.Asm = .init(a);
+    try c.tmp.dir.createDirPath(testing.io, "ecu");
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/t.prg", .data = try testSgbd(a, &.{ .{ "ENDE", &t_ende }, .{ "J", &j } }) });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/u.prg", .data = try testSgbd(a, &.{ .{ "ENDE", &u_ende }, .{ "K", &k } }) });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "jobs.json", .data =
+        \\{"runs":[{"run":"d","sgbd":"t","jobs":["J","K####u"]}]}
+    });
+    const r = try c.run(&.{ "run", "--out", "d.jsonl", "--ecu", "ecu", "--jobs", "jobs.json", "--interface", "capture", "--calls", "calls.jsonl", "--trace", "trc" });
+    try testing.expectEqualStrings("ediabasd-run: 2 jobs in 1 runs written to d.jsonl\n", r.stderr);
+    try testing.expectEqual(@as(u8, 0), r.code);
+    const records = try c.tmp.dir.readFileAlloc(testing.io, "d.jsonl", a, .unlimited);
+    try testing.expectEqual(2, std.mem.count(u8, records, "\"ok\":true"));
+    try testing.expectEqualStrings(
+        \\{"run":"d","index":0,"job":"J","calls":["IgnitionVoltage"],"parameterSets":0,"lastCommParameter":null,"lastCommAnswerLen":null}
+        \\{"run":"d","index":1,"job":"K####u","calls":["BatteryVoltage"],"parameterSets":0,"lastCommParameter":null,"lastCommAnswerLen":null}
+        \\
+    , try c.tmp.dir.readFileAlloc(testing.io, "calls.jsonl", a, .unlimited));
+    // u's ENDE ran at close: its xkeyb comes after J's xignit and t's xbatt (inside K), and
+    // only an eoj follows it.
+    const trace = try c.tmp.dir.readFileAlloc(testing.io, "trc/d.trc", a, .unlimited);
+    const keyb = std.mem.lastIndexOf(u8, trace, ": xkeyb ") orelse return error.TestUnexpectedResult;
+    try testing.expect(keyb > (std.mem.lastIndexOf(u8, trace, ": xbatt ") orelse return error.TestUnexpectedResult));
+    try testing.expect(keyb > (std.mem.lastIndexOf(u8, trace, ": xignit ") orelse return error.TestUnexpectedResult));
+    try testing.expectEqual(1, std.mem.count(u8, trace[keyb..], "\n>"));
+    try testing.expect(std.mem.indexOf(u8, trace[keyb..], ": eoj") != null);
+}
+
+test "ediabasd-run run: a run's config that sets EcuPath to another folder opens nothing there (README D24)" {
+    // coverage run would open the other folder's SGBDs; this engine serves --ecu's folder only.
+    // Set to the folder's own path, byte for byte, the job runs.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const best_asm = ediabasd.testing.best_asm;
+    var from_a: best_asm.Asm = .init(a);
+    _ = from_a.op("ergs", .{ .imm_str = "FROM\x00" }, .{ .imm_str = "A\x00" });
+    var from_b: best_asm.Asm = .init(a);
+    _ = from_b.op("ergs", .{ .imm_str = "FROM\x00" }, .{ .imm_str = "B\x00" });
+    try c.tmp.dir.createDirPath(testing.io, "a");
+    try c.tmp.dir.createDirPath(testing.io, "b");
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "a/t.prg", .data = try testSgbd(a, &.{.{ "J", &from_a }}) });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "b/t.prg", .data = try testSgbd(a, &.{.{ "J", &from_b }}) });
+    const a_path = try std.fs.path.join(a, &.{ c.root, "a" });
+    const b_path = try std.fs.path.join(a, &.{ c.root, "b" });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "jobs.json", .data = try std.fmt.allocPrint(a,
+        \\{{"runs":[{{"run":"same","sgbd":"t","jobs":["J"],"config":{{"EcuPath":"{s}"}}}},{{"run":"other","sgbd":"t","jobs":["J"],"config":{{"EcuPath":"{s}"}}}}]}}
+    , .{ a_path, b_path }) });
+    const r = try c.run(&.{ "run", "--out", "o.jsonl", "--ecu", "a", "--jobs", "jobs.json" });
+    try testing.expectEqual(@as(u8, 0), r.code);
+    const text = try c.tmp.dir.readFileAlloc(testing.io, "o.jsonl", a, .unlimited);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    const same = lines.next().?;
+    try testing.expect(std.mem.indexOf(u8, same, "\"ok\":true") != null);
+    try testing.expect(std.mem.indexOf(u8, same, "{\"name\":\"FROM\",\"type\":\"text\",\"value\":\"A\",\"formatted\":{}}") != null);
+    try testing.expectEqualStrings(
+        \\{"run":"other","index":0,"sgbd":"t","job":"J","ok":false,"error":{"code":90,"text":"SYS-0000: INTERNAL ERROR"},"sets":[]}
+    , lines.next().?);
 }
