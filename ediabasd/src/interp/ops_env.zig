@@ -234,6 +234,25 @@ test "cfgig: a missing name leaves the register; a value is read with StringToVa
     try testing.expectEqualStrings("OpCfgig: Invalid type", m.failure);
 }
 
+test "cfgig into a string register fails as Register.SetRawData: Invalid type" {
+    // Ops:370: a string register passes OpCfgig's register check; SetRawData(value) then refuses
+    // a number for a string register (Net:441). With no value there is nothing to write.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("cfgig", .{ .reg_s = reg.S1 }, str("Dummy"))
+        .op("cfgig", .{ .reg_s = reg.S1 }, str("EdiabasVersion"));
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const t = r.t;
+    const m = &t.m;
+    try t.s(reg.S1, "-\x00");
+    try r.step();
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("Register.SetRawData: Invalid type", m.failure);
+    try testing.expectEqualSlices(u8, "-\x00", t.content(reg.S1));
+}
+
 test "cfgis writes the value as {0} of the number" {
     // Ops:384: the operand's value (masked to its own width) as an unsigned decimal. fix_host's
     // HOST_CFG: cfgis "FixHostNew", $2A.I reads back "42" and 42. A string's GetValueData() has

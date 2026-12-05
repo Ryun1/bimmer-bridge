@@ -241,7 +241,8 @@ pub const Props = struct {
             e.buf = try self.arena.alloc(u8, text.len);
             self.bytes += text.len;
         }
-        @memcpy(e.buf[0..text.len], text);
+        // text may be a slice of e.buf itself (an API caller handing back what get gave it).
+        @memmove(e.buf[0..text.len], text);
         e.len = text.len;
     }
 
@@ -369,6 +370,45 @@ test "set: an empty value removes a name that exists; a missing name is added ev
     try testing.expect(p.unloading);
     try testing.expectError(error.NullValue, p.set("Simulation", null, false));
     try testing.expectEqual(null, p.get("Simulation", .api)); // removed before the exception
+}
+
+test "quirk: Simulation or EDIABASUnload set to null is removed from the dictionary, then throws" {
+    // Net:3594 to :3611 run before the special names: a name that is there is removed by null.
+    // Then Simulation's and EDIABASUnload's StringToValue(null) is upstream's
+    // NullReferenceException (Net:7205), so the caller sees the error with the name already gone.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var p = try Props.init(arena.allocator(), "/ecu");
+    try testing.expectEqualStrings("0", p.get("Simulation", .api).?);
+    try testing.expectError(error.NullValue, p.set("Simulation", null, false));
+    try testing.expectEqual(null, p.get("Simulation", .api));
+    try testing.expectEqual(Props.State.absent, p.find("Simulation").?.state);
+    try testing.expect(!p.simulation);
+    try p.set("EDIABASUnload", "0", false);
+    try testing.expectError(error.NullValue, p.set("EDIABASUnload", null, false));
+    try testing.expectEqual(null, p.get("EDIABASUnload", .api));
+    try testing.expect(!p.unloading);
+    // A name that is not there is added with null, then the same error.
+    try testing.expectError(error.NullValue, p.set("Simulation", null, false));
+    try testing.expectEqual(Props.State.null_value, p.find("Simulation").?.state);
+}
+
+test "set: a value that is a slice of the same name's own room is copied safely" {
+    // An API caller may hand back what get gave it, whole or in part: the source and the
+    // destination of the copy then overlap.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var p = try Props.init(arena.allocator(), "/ecu");
+    try p.set("Fix", "abcdef", false);
+    try p.set("Fix", p.get("Fix", .api).?, false);
+    try testing.expectEqualStrings("abcdef", p.get("Fix", .api).?);
+    try p.set("Fix", p.get("Fix", .api).?[2..], false);
+    try testing.expectEqualStrings("cdef", p.get("Fix", .api).?);
+    try p.set("Fix", p.get("Fix", .api).?[0..2], false);
+    try testing.expectEqualStrings("cd", p.get("Fix", .api).?);
+    const room = p.find("Fix").?.buf;
+    try p.set("Fix", room[1..5], false); // past the value's end: the room holds "cdefef"
+    try testing.expectEqualStrings("defe", p.get("Fix", .api).?);
 }
 
 test "set: EcuPath, Simulation and SimulationPath during a job are refused as upstream refuses them" {
