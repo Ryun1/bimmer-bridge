@@ -16,8 +16,8 @@
  * split writes each input's sessions (a session starts at each "open" event) to
  * DIR/<stem>-s<N>.jsonl, N from 1, even a file with one session, and prints `<file>: N sessions`
  * per input. An empty input has no session and writes nothing; one with no open is one session.
- * It never changes an input and never overwrites a file: if any output exists, or two inputs share
- * a stem, it writes nothing and exits 1.
+ * It never changes an input and never overwrites a file: if any output exists, two inputs share
+ * a stem, or an input cannot be read, it writes nothing and exits 1.
  *
  * Telegrams are compared without checksums (the trace's INPUT has none) and without the
  * K-line echo (the recording has it). Recordings and traces stay local under ~/m2/: a
@@ -70,10 +70,17 @@ function timingTable(paths: string[]): number {
 }
 
 function split(paths: string[], outDir: string): number {
-  const plan = paths.map((p) => {
-    const stem = basename(p, extname(p));
-    return { path: p, stem, sessions: splitSessions(recordingLines(readFileSync(p, "utf8"))) };
-  });
+  const plan: { path: string; stem: string; sessions: string[][] }[] = [];
+  for (const p of paths) {
+    let text: string;
+    try {
+      text = readFileSync(p, "utf8");
+    } catch (e) {
+      console.error(`telegrams: ${p}: ${e instanceof Error ? e.message : String(e)}: nothing written`);
+      return 1;
+    }
+    plan.push({ path: p, stem: basename(p, extname(p)), sessions: splitSessions(recordingLines(text)) });
+  }
   // Every refusal before the first write: a run either writes all its files or none.
   const stems = new Map<string, string>();
   for (const { path, stem } of plan) {

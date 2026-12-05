@@ -111,6 +111,20 @@ describe("split", () => {
     expect(err.join("\n")).toContain("would both write b-s<N>.jsonl");
   });
 
+  it("CRLF lines round-trip; a last line with no newline gains one; a missing input writes nothing", () => {
+    const crlf = input("crlf.jsonl", `${open(0)}\r\n${close(1)}\r\n${open(0)}\r\n`);
+    const noNewline = input("tail.jsonl", `${open(0)}\n${close(1)}`);
+    const out = join(dir, "out");
+    expect(main(["split", crlf, noNewline, "--out", out])).toBe(0);
+    expect(readFileSync(join(out, "crlf-s1.jsonl"), "utf8")).toBe(`${open(0)}\r\n${close(1)}\r\n`);
+    expect(readFileSync(join(out, "crlf-s2.jsonl"), "utf8")).toBe(`${open(0)}\r\n`);
+    expect(readFileSync(join(out, "tail-s1.jsonl"), "utf8")).toBe(`${open(0)}\n${close(1)}\n`);
+
+    expect(main(["split", input("x.jsonl", file([open(0)])), join(dir, "missing.jsonl"), "--out", join(dir, "out3")])).toBe(1);
+    expect(err.join("\n")).toContain("missing.jsonl");
+    expect(readdirSync(dir)).not.toContain("out3");
+  });
+
   it("split without --out DIR or without a file is a usage error", () => {
     const a = input("a.jsonl", file([open(0)]));
     for (const argv of [["split", a], ["split", "--out", join(dir, "o")], ["split", a, "--out"], ["split", a, "--out", "--out"]]) {

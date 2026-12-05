@@ -50,7 +50,7 @@ public static class Program
                 _ => Usage(),
             };
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or FormatException or JsonException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException or JsonException or ArgumentException)
         {
             Console.Error.WriteLine("coverage: " + ex.Message);
             return 1;
@@ -180,15 +180,27 @@ public static class Program
         var replayDirName = strictReplayDirArg ?? replayDirArg;
         var replayDir = replayDirName != null ? FullDir(replayDirName) : null;
         if (replayDir != null && !Directory.Exists(replayDir)) throw new IOException($"{replayDirName}: no such folder");
-        if (replayDir != null)
+        o.TryGetValue("--trace", out var traceArg);
+        if (replayDir != null || traceArg != null)
         {
-            // A run's name becomes a file name in the replay folder and, with --record, the record folder.
+            // A run's name becomes a file name: in the replay folder, with --record the record folder, the trace folder.
             var bad = RecordingNames.Problem(runs.Select(r => r.Run).ToList());
             if (bad != null) throw new InvalidOperationException($"{o.GetValueOrDefault("--jobs") ?? "the job list"}: {bad}");
         }
 
+        if (replayDir != null && recordArg != null)
+        {
+            // A run is only ever given a recording this invocation wrote.
+            var stale = RecordingNames.Stale(recordArg, runs.Select(r => r.Run).ToList());
+            if (stale.Count > 0)
+            {
+                throw new InvalidOperationException($"{recordArg} holds recordings from an earlier run; use an empty folder, or move them away: "
+                                                    + string.Join("; ", stale));
+            }
+        }
+
         var recordDir = recordArg != null ? Directory.CreateDirectory(recordArg).FullName : null;
-        var traceDir = o.TryGetValue("--trace", out var td) ? Directory.CreateDirectory(td).FullName : null;
+        var traceDir = traceArg != null ? Directory.CreateDirectory(traceArg).FullName : null;
         string? empty = null;
         if (kind == Interface.Replay && recording == null && replayDir == null)
         {
@@ -229,18 +241,28 @@ public static class Program
                 }
             }
         }
+        catch
+        {
+            // A run threw: what the runs before it found is still said, then the error.
+            PrintVerdicts(verdicts);
+            throw;
+        }
         finally
         {
             if (empty != null) File.Delete(empty);
         }
 
         Console.Error.WriteLine($"coverage: {jobsWritten} jobs in {runsRun} runs written to {outPath}");
+        PrintVerdicts(verdicts);
+        return verdicts.Errors.Count > 0 ? 1 : verdicts.Problems.Count > 0 ? 3 : 0;
+    }
+
+    static void PrintVerdicts(Verdicts verdicts)
+    {
         foreach (var line in verdicts.Warnings.Concat(verdicts.Errors).Concat(verdicts.Problems))
         {
             Console.Error.WriteLine("coverage: " + line);
         }
-
-        return verdicts.Errors.Count > 0 ? 1 : verdicts.Problems.Count > 0 ? 3 : 0;
     }
 
     static List<JobRecord> RunOne(CoverageRun run, Setup setup, bool guarded, Verdicts verdicts, List<CallsLine> callLines)
@@ -325,7 +347,7 @@ public static class Program
         {
             // Lenient: the run went on, but the recording did not cover what the engine did.
             verdicts.Warnings.Add($"{run.Run}: the lenient replay mismatched: {mismatch}"
-                                  + (recordDir != null ? "; the recording written holds only the calls before it" : ""));
+                                  + (recordDir != null ? "; " + RecordingNames.LacksSends : ""));
         }
 
         if (transport != null && setup.RecordPerRun)
@@ -469,38 +491,68 @@ public static class Program
     }
 }
 
-/// Run names as file names, for coverage run's --replay-dir, --strict-replay-dir and per-run --record.
+/// Run names as file names, for coverage run's --replay-dir, --strict-replay-dir, per-run --record
+/// and --trace.
 public static class RecordingNames
 {
-    /// null when every run name may name a recording, else why not. A name must be a plain file
-    /// name: not empty, not "." or "..", no '/', '\\' or character the system forbids in a file name.
-    /// Run R claims R.jsonl (its recording) and R (its record folder); no two runs may claim the
-    /// same name, compared ignoring case (a Mac's folders ignore it), so "a" and "A", or "a" and
-    /// "a.jsonl", are refused together. Checked before any job runs: nothing is read or written
-    /// outside the folders named, and no run's recording overwrites another's.
+    /// What a lenient replay's recording lacks after a mismatch (kline/src/session.zig: a broken
+    /// lenient replay refuses every later send before it is recorded; every other call, receives
+    /// included, is still recorded; a reconnect opens a fresh replay, recorded whole).
+    public const string LacksSends = "the recording written lacks this send and every later send of the session (the other calls are written): do not replay it strictly";
+
+    /// null when every run name may name a file, else why not. A name must be a plain file name:
+    /// not empty, not "." or "..", no '/', '\\', control character or character the system forbids
+    /// in a file name. Run R claims R.jsonl (its recording) and R (its record folder); no two runs
+    /// may claim the same name, compared in Unicode form C and ignoring case (a Mac's folders do
+    /// both), so "a" and "A", or "a" and "a.jsonl", are refused together. Checked before any job
+    /// runs: nothing is read or written outside the folders named, and no run's file overwrites
+    /// another's.
     public static string? Problem(IReadOnlyList<string> runs)
     {
         var claimed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var run in runs)
         {
-            if (run.Length == 0 || run is "." or ".." || run.IndexOfAny(['/', '\\']) >= 0 || run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            if (run.Length == 0 || run is "." or ".." || run.IndexOfAny(['/', '\\']) >= 0 || run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                || run.Any(char.IsControl))
             {
-                return $"run \"{run}\" cannot name a recording: a run name must be a plain file name";
+                return $"run \"{Printable(run)}\" cannot name a file: a run name must be a plain file name";
             }
 
-            foreach (var name in new[] { run, run + ".jsonl" })
+            var form = run.Normalize(System.Text.NormalizationForm.FormC);
+            foreach (var name in new[] { form, form + ".jsonl" })
             {
                 if (claimed.TryGetValue(name, out var other))
                 {
-                    return $"runs \"{other}\" and \"{run}\" would share the recording name \"{name}\"";
+                    return $"runs \"{other}\" and \"{run}\" would share the file name \"{name}\"";
                 }
             }
 
-            claimed[run] = run;
-            claimed[run + ".jsonl"] = run;
+            claimed[form] = run;
+            claimed[form + ".jsonl"] = run;
         }
 
         return null;
+    }
+
+    /// A name as one line: each control character as \uXXXX.
+    static string Printable(string name) =>
+        string.Concat(name.Select(c => char.IsControl(c) ? $"\\u{(int)c:X4}" : c.ToString()));
+
+    /// What in recordDir a run of runs could take for its own recording: an R.jsonl (or anything
+    /// at that name), anything at R but an empty folder. Empty when there is nothing.
+    public static List<string> Stale(string recordDir, IReadOnlyList<string> runs)
+    {
+        var stale = new List<string>();
+        foreach (var run in runs)
+        {
+            var folder = Path.Combine(recordDir, run);
+            var target = Path.Combine(recordDir, run + ".jsonl");
+            if (Path.Exists(target)) stale.Add($"{target} already exists");
+            if (File.Exists(folder)) stale.Add($"{folder} is a file");
+            else if (Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any()) stale.Add($"{folder} is not empty");
+        }
+
+        return stale;
     }
 
     /// Moves run's recording from recordDir/run/ to recordDir/run.jsonl when that folder holds
@@ -522,7 +574,7 @@ public static class RecordingNames
             {
                 File.Move(files[0], target, overwrite: false);
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 why = ex.Message;
             }
