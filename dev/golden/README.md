@@ -10,10 +10,17 @@ against these files.
   send fails.
 - `opcodes.json`: upstream's opcode table (`coverage opcodes`, EdiabasNet's private `OcList` read by
   reflection), in table order: code, mnemonic, and whether EdiabasLib implements it.
+- `numeric-cases.json`: fixed inputs and what .NET gives for them: EdiabasNet's `StringToValue`,
+  `StringToFloat`, `FormatResult` (every result type, value and format) and `GetErrorDescription`
+  (every `ErrorCodes` member), System.Text.Json's text for a real, and the engine's double to `long`
+  to narrower integer casts. Integers are decimal strings, doubles their 16 hex digits. Written by
+  `dev/coverage.Tests/NumericCasesTests.cs`, which also builds it under other cultures and gets the
+  same text.
 
-The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs`
-(`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests"`),
-which otherwise check that the engine still gives exactly these files. Never edit them by hand.
+The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs` and
+`NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests --filter
+"FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests"`), which otherwise check that
+the engine still gives exactly these files. Never edit them by hand.
 
 They hold no path, clock value or process id: the Ecu folder is written `<ECU>`, and a result that
 depends on where the checkout is (`results10`'s `CFGSG_ECUPATH_Y`) `<volatile>`. The test proves it by
