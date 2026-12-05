@@ -460,7 +460,7 @@ pub const Machine = struct {
         // is its exception.
         if (unit.string_size > std.math.maxInt(i32)) return self.fail("ArrayMaxBufSize: Arithmetic operation resulted in an overflow");
         // The cap upstream lacks: 16 registers of up to 2 GiB each would be allocated and cleared.
-        if (unit.string_size > string_size_cap) return self.fail("string register size above 1048576 bytes");
+        if (unit.string_size > string_size_cap) return self.fail(std.fmt.comptimePrint("string register size above {d} bytes", .{string_size_cap}));
         self.array_max_buf_size = unit.string_size;
         for (&self.strings) |*s| {
             if (unit.string_size > s.data.len) {
@@ -901,7 +901,7 @@ test "shared memory: past max_keys or max_bytes a set is Full and changes nothin
     try testing.expectError(error.Full, b.set("B", big)); // 1 + 2 * (max/2) + 1 bytes
     try testing.expectEqual(null, b.get("B"));
     try testing.expectEqual(1 + big.len, b.bytes);
-    // A replacement counts the old value as freed: the same size fits, one byte more does not.
+    // A replacement counts the old value as freed, so the same size fits again.
     try b.set("a", big);
     try b.set("B", "");
     try testing.expectEqual(SharedMemory.max_bytes / 2 + 2, b.bytes);

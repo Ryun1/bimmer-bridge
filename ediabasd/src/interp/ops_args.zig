@@ -130,7 +130,7 @@ pub fn shmset(m: *Machine, ins: *const Instruction) OpError!void {
     const data = try ins.a1.array(m);
     // SharedMemory.set copies both before anything else is written.
     m.shared.set(key, data) catch |e| switch (e) {
-        error.Full => return m.fail("shared memory: more than 1024 keys or 16777216 bytes"),
+        error.Full => return m.fail(std.fmt.comptimePrint("shared memory: more than {d} keys or {d} bytes", .{ machine.SharedMemory.max_keys, machine.SharedMemory.max_bytes })),
         error.OutOfMemory => return error.OutOfMemory,
     };
 }
