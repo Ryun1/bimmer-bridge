@@ -410,6 +410,18 @@ test "parAfter: every answer follows upstream's reset; a concept-0 block keeps i
         .timeout_nr78 = 5000,
         .checksum = .{ .by_user = true, .no_check = true },
     }, previous);
+    // The reset (Obd:417-457), written out field by field: no transmit function, every timeout,
+    // the inter-byte time and the NR78 retries 0, both checksum flags false (Obd:438).
+    const reset: Par = .{
+        .transmit = null,
+        .timeout_std = 0,
+        .regen_time = 0,
+        .timeout_tel_end = 0,
+        .interbyte_time = 0,
+        .retry_nr78 = 0,
+        .timeout_nr78 = 0,
+        .checksum = .{ .by_user = false, .no_check = false },
+    };
     // raise and upstream_only: the reset, nothing of the previous state (Obd:417-457).
     var dcan: [30]u32 = @splat(0);
     dcan[0] = 0x0110;
@@ -418,7 +430,7 @@ test "parAfter: every answer follows upstream's reset; a concept-0 block keeps i
     for ([_][]const u32{ &.{}, &.{0x010F}, &.{ 1, 9600, 18, 0, 0, 1200, 20 }, &.{ 0x010B, 1 }, &dcan, &.{0x0001010F}, &ds2 }) |block| {
         const parsed = parse(block);
         try testing.expect(parsed == .raise or parsed == .upstream_only);
-        try testing.expectEqual(cleared, parAfter(block, parsed, previous));
+        try testing.expectEqual(reset, parAfter(block, parsed, previous));
     }
     // Concept 0 (`edicPar`, Obd:421): the timeouts are kept; the transmit function and the
     // checksum flags are cleared all the same.
@@ -442,6 +454,7 @@ test "parAfter: every answer follows upstream's reset; a concept-0 block keeps i
     // failed: what upstream kept at the throw.
     const f = parse(kwp_block[0..7]);
     try testing.expectEqual(f.failed.left, parAfter(kwp_block[0..7], f, previous));
-    // A null block (the parameters cleared) is the reset.
-    try testing.expectEqual(Par{}, cleared);
+    // A null block (the parameters cleared) is the reset, and so are Par's defaults.
+    try testing.expectEqual(reset, cleared);
+    try testing.expectEqual(reset, Par{});
 }
