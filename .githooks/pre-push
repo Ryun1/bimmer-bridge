@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs before every push (enable once per clone: git config core.hooksPath .githooks): the
-# quick suites, about 20 seconds. CI (.github/workflows/ci.yml) runs these and the Zig and
-# .NET suites too. Skip once with git push --no-verify.
+# quick suites, in parallel, about 10 seconds. CI (.github/workflows/ci.yml) runs these and the
+# Zig and .NET suites too. Skip once with git push --no-verify.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 dev/check-no-bmw-files.sh
@@ -9,10 +9,44 @@ if [ ! -d mac-mcp/node_modules ]; then
   echo "pre-push: mac-mcp/node_modules is missing: run (cd mac-mcp && npm ci) first" >&2
   exit 1
 fi
-run() { echo "pre-push: $*"; "$@" >/dev/null 2>&1 || { echo "pre-push: FAILED: $* (rerun it to see why)" >&2; exit 1; }; }
-run npm --prefix mac-mcp run typecheck
-run npm --prefix mac-mcp test
-run npm --prefix mac-mcp run typecheck:dev
-run npm --prefix mac-mcp run test:dev
-run python3 -m unittest dev/test_serve.py
+
+logs="$(mktemp -d)"
+trap 'rm -rf "$logs"' EXIT
+names=(typecheck test typecheck:dev test:dev test_serve)
+cmds=(
+  "npm --prefix mac-mcp run typecheck"
+  "npm --prefix mac-mcp test"
+  "npm --prefix mac-mcp run typecheck:dev"
+  "npm --prefix mac-mcp run test:dev"
+  "python3 -m unittest dev/test_serve.py"
+)
+pids=()
+for i in "${!cmds[@]}"; do
+  # </dev/null: git writes the pushed refs to the hook's stdin, and the tests that start child
+  # processes must not read them.
+  bash -c "${cmds[$i]}" </dev/null >"$logs/$i.log" 2>&1 &
+  pids+=($!)
+done
+retry=()
+for i in "${!pids[@]}"; do
+  if wait "${pids[$i]}"; then
+    echo "pre-push: ok      ${names[$i]}"
+  else
+    retry+=("$i")
+  fi
+done
+# A few tests have tight timeouts (a 300 ms engine hang, a 2 s log wait) that can miss while the
+# suites share the CPU. A suite that failed runs once more on its own; only a second failure
+# stops the push.
+failed=0
+for i in ${retry[@]+"${retry[@]}"}; do
+  if bash -c "${cmds[$i]}" </dev/null >"$logs/$i.retry.log" 2>&1; then
+    echo "pre-push: ok      ${names[$i]} (failed in parallel, passed alone: a timing flake)"
+  else
+    echo "pre-push: FAILED  ${names[$i]} (${cmds[$i]}):" >&2
+    tail -n 40 "$logs/$i.retry.log" >&2
+    failed=1
+  fi
+done
+[ "$failed" -eq 0 ] || exit 1
 echo "pre-push: all passed"

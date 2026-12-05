@@ -56,13 +56,14 @@ that a changed fixture can get its new golden trace ([dev/golden/README.md](../d
 ### CI and git hooks
 
 CI (`.github/workflows/ci.yml`) runs every suite above except `release.sh` on each push to
-`main` and each pull request: the TypeScript and Python suites on Linux, and the Zig and .NET
-suites on macOS with the submodule checked out.
+`main` and each pull request, as parallel jobs. The MCP server, dev tools and deploy server suites
+run on Linux. The Zig suites, the agent with the native engine, and the parity harness each run
+in their own macOS job, with the submodule checked out.
 
 The hooks in `.githooks/` are turned on once per clone with
 `git config core.hooksPath .githooks`. `pre-commit` runs `dev/check-no-bmw-files.sh`.
-`pre-push` runs that check plus the MCP server, dev tools and deploy server suites, which take
-about 20 seconds. `--no-verify` skips a hook once.
+`pre-push` runs that check plus the MCP server, dev tools and deploy server suites, in parallel,
+which take about 10 seconds. `--no-verify` skips a hook once.
 
 `zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
 building `engine/` runs it, so a failing kline test fails the engine build too. `zig build` in

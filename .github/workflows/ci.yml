@@ -1,6 +1,9 @@
 # Every test suite of docs/development.md ("Test suites"), on each push to main and each pull
 # request. No VM, no car and no BMW files: the suites run on fakes, replay recordings and
 # upstream's test SGBDs (the third_party/ediabaslib submodule).
+#
+# The suites run as parallel jobs, so a run takes as long as its slowest job (the parity
+# harness), not the sum of them.
 name: CI
 
 on:
@@ -15,6 +18,11 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
 
 jobs:
   mcp:
@@ -31,9 +39,6 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: mac-mcp/package-lock.json
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.x"
       - run: npm ci
         working-directory: mac-mcp
       - name: MCP server (typecheck, tests)
@@ -44,10 +49,34 @@ jobs:
         run: python3 -m unittest dev/test_serve.py
 
   native:
-    name: Zig and .NET
     # macOS, as on the dev Mac: libkline builds as a .dylib and the engine tests load it.
+    # The engine build compiles and tests kline itself, and the parity harness also runs
+    # `zig build fixtures` in ediabasd/, so these jobs cannot share build output; they run
+    # side by side instead.
+    name: ${{ matrix.name }}
     runs-on: macos-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Zig (kline, gate, ediabasd)
+            key: zig
+            run: |
+              (cd kline && zig build test --summary all)
+              (cd gate && zig build test --summary all)
+              (cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)
+          - name: Agent and native engine
+            key: engine
+            # The agent tests need a case-insensitive file system, as in the VM and on a Mac,
+            # so they run here rather than on Linux.
+            run: |
+              dotnet test vm-agent/EdiabasAgent.Tests
+              dotnet test engine/EdiabasLib.Native.Tests
+              dotnet test engine/ediabasd-net.Tests
+          - name: Parity harness
+            key: parity
+            run: dotnet test dev/coverage.Tests && dotnet test dev/census.Tests
     steps:
       - uses: actions/checkout@v5
         with:
@@ -56,21 +85,18 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
-      - uses: actions/setup-dotnet@v5
+          cache-key: ${{ matrix.key }}
+      - if: matrix.key != 'zig'
+        uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - name: Cable layer (kline)
-        working-directory: kline
-        run: zig build test --summary all
-      - name: Telegram gate (gate)
-        working-directory: gate
-        run: zig build test --summary all
-      - name: Zig engine (ediabasd)
-        working-directory: ediabasd
-        run: zig build test -Drequire_test_ecu=true --summary all
-      - name: Agent
-        run: dotnet test vm-agent/EdiabasAgent.Tests
-      - name: Native engine
-        run: dotnet test engine/EdiabasLib.Native.Tests && dotnet test engine/ediabasd-net.Tests
-      - name: Parity harness
-        run: dotnet test dev/coverage.Tests && dotnet test dev/census.Tests
+      - if: matrix.key != 'zig'
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ matrix.key }}-${{ hashFiles('**/*.csproj', 'vm-agent/Directory.Build.props', '!third_party/**') }}
+      - name: Test
+        shell: bash
+        run: |
+          set -euo pipefail
+          ${{ matrix.run }}
