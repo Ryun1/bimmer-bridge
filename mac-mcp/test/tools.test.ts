@@ -458,6 +458,7 @@ describe("ediabas_describe", () => {
     const find = toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file"));
     expect(find.length).toBeGreaterThan(0);
     for (const q of find) expect(q.path).not.toContain("code=");
+    expect(find[0]!.path).toContain("detail=true");
     await call("ediabas_describe", { ecu: "N62_TUE" });
     expect(toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file")).at(-1)!.path).toContain("code=true");
   });
