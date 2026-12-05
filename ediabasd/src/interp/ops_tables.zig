@@ -592,7 +592,13 @@ test "tabsetex opens name.prg, then name.grp; a missing file is SYS-0002" {
 
 test "tabsetex finds a file of the Ecu folder by its name only: a path is SYS-0002 (D20)" {
     // EdiabasLib joins the name to the Ecu path (Ops:2577), so "../out" would open a file beside
-    // the folder. Here only a plain name of the folder is found, whatever its case on disk.
+    // the folder. Here only a plain name of the folder is found, whatever its case on disk. Each
+    // refusal, named: `..` with a forward slash and with a backslash, a forward slash inside the
+    // folder's own path, the absolute path of the file beside the folder and a rooted name, a
+    // drive letter, a dot (an extension given), a name the folder has as a directory. A NUL
+    // cannot reach the folder: GetStringData ends the name at the first zero byte, so
+    // "in\0/../out" is "in" and is found. An empty name opens nothing and keeps the table file
+    // selected (Ops:2576).
     const io = testing.io;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -610,18 +616,126 @@ test "tabsetex finds a file of the Ecu folder by its name only: a path is SYS-00
     var d: container.DirLoader = .{ .io = io, .dir = ecu };
     var code: best_asm.Asm = .init(a);
     _ = code.op("tabsetex", str("T"), str("in")).op("tabline", .{ .imm8 = 0 }, .none).op("tabget", .{ .reg_s = reg.S1 }, str("V"));
-    inline for (.{ "../out", "../ecu/in", "in.prg", "ecu" }) |name| _ = code.op("tabsetex", str("T"), str(name));
+    const outside = try tmp.dir.realPathFileAlloc(io, "out.prg", a);
+    const refused = [_][]const u8{ "../out", "..\\out", "../ecu/in", "sub/in", outside[0 .. outside.len - ".prg".len], "/out", "C:in", "C:\\in", "in.prg", "ecu" };
+    for (refused) |name| _ = code.op("tabsetex", str("T"), .{ .imm_str = try std.mem.concat(a, u8, &.{ name, "\x00" }) });
+    _ = code.op("tabsetex", str("T"), str("in\x00/../out")).op("tabsetex", str("T"), str(""));
+    try tmp.dir.createDir(io, "ecu/sub", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ecu/sub/in.prg", .data = b1.build() });
     const r = try Rig.create(&code, &.{b3.build()}, 0, &.{});
     defer r.destroy();
     r.folder = .dir(&d);
     const m = &r.t.m;
     for (0..3) |_| try r.step();
     try testing.expectEqualSlices(u8, "in\x00", r.t.content(reg.S1));
-    for (0..4) |_| {
+    for (refused) |name| {
+        errdefer std.debug.print("tabsetex \"{s}\" was not refused\n", .{name});
+        m.raised = errors.err_none;
         try testing.expectError(error.Raised, r.step());
         try testing.expectEqual(errors.sys_0002, m.raised);
         try testing.expectEqual(Selection{ .file = .{ .other = 0 }, .table = 0, .row = 0 }, r.selection);
     }
+    try r.step(); // "in\0/../out": "in"
+    try testing.expectEqual(Selection{ .file = .{ .other = 0 }, .table = 0, .row = 0 }, r.selection);
+    try r.step(); // "": no file opened, the same one kept
+    try testing.expectEqual(Selection{ .file = .{ .other = 0 }, .table = 0, .row = 0 }, r.selection);
+}
+
+test "tabsetex: a file found but not readable closes the table file, then SYS-0002" {
+    // Ops:2618: an open that fails inside tabsetex's try comes after CloseTableFs. Here that is a
+    // file over the SGBD size cap (sgbd.max_file_bytes) and, on a case-sensitive folder, two
+    // files whose names differ only by letter case (D16). A Mac's default volume and Windows
+    // cannot hold both names (caseSensitive is false there), so that half runs only on Linux,
+    // where dev/linux-suite.sh and CI run it.
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var b1: SgbdBuilder = .init(a);
+    var b2: SgbdBuilder = .init(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ok.prg", .data = b1.table("T", &.{ &.{"V"}, &.{"ok"} }).build() });
+    var big = try tmp.dir.createFile(io, "BIG.prg", .{});
+    defer big.close(io);
+    try big.setLength(io, @import("../sgbd.zig").max_file_bytes + 1);
+    const case_sensitive = try @import("../testing/ecu.zig").caseSensitive(io, tmp.dir);
+    if (case_sensitive) {
+        try tmp.dir.writeFile(io, .{ .sub_path = "twin.prg", .data = b2.table("T", &.{ &.{"V"}, &.{"a"} }).build() });
+        try tmp.dir.writeFile(io, .{ .sub_path = "TWIN.PRG", .data = b2.build() });
+    }
+    var d: container.DirLoader = .{ .io = io, .dir = tmp.dir };
+    var code: best_asm.Asm = .init(a);
+    _ = code.op("tabsetex", str("T"), str("ok")).op("tabsetex", str("T"), str("big"))
+        .op("tabsetex", str("T"), str("ok")).op("tabsetex", str("T"), str("twin"));
+    var b3: SgbdBuilder = .init(a);
+    const r = try Rig.create(&code, &.{b3.build()}, 0, &.{});
+    defer r.destroy();
+    r.folder = .dir(&d);
+    const m = &r.t.m;
+    try r.step();
+    try testing.expectEqual(Selection{ .file = .{ .other = 0 }, .table = 0 }, r.selection);
+    try testing.expectError(error.Raised, r.step());
+    try testing.expectEqual(errors.sys_0002, m.raised);
+    try testing.expectEqual(Selection{}, r.selection);
+    if (!case_sensitive) return;
+    try r.step();
+    try testing.expectEqual(Selection{ .file = .{ .other = 0 }, .table = 0 }, r.selection);
+    m.raised = errors.err_none;
+    try testing.expectError(error.Raised, r.step());
+    try testing.expectEqual(errors.sys_0002, m.raised);
+    try testing.expectEqual(Selection{}, r.selection);
+}
+
+test "quirk: tabset finds a table whose row count $FFFFFFFF wraps Rows + 1 to 0: tabrows 0, its seeks and tabget BIP-0010" {
+    // IndexTable (Net:5072) walks `Rows + 1` rows as a UInt32 sum: 0 for $FFFFFFFF, so tabset
+    // finds the table and raises nothing, but it has no column names. tabrows is Rows + 1: 0.
+    // tabseek and tabseeku miss the column: -1, BIP-0010, the row kept. tabget: the column is
+    // invalid, so BIP-0010 even at row -1. tabline compares with Rows itself: row 5 is found;
+    // $FFFFFFFF is past it, the last row (Int32)$FFFFFFFE = -2, BIP-0010, and the row is set.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b: SgbdBuilder = .init(a);
+    const main = b.table("W", &.{ &.{"K"}, &.{"a"} }).build();
+    putField(main, 0, 0x4C, 0xFFFFFFFF);
+    var code: best_asm.Asm = .init(a);
+    _ = code.op("tabset", str("W"), .none).op("tabrows", .{ .reg_l = reg.L0 }, .none).op("tabcols", .{ .reg_l = reg.L1 }, .none)
+        .op("tabseek", str("K"), str("a")).op("tabseeku", str("K"), .{ .imm8 = 0 }).op("tabget", .{ .reg_s = reg.S1 }, str("K"))
+        .op("tabline", .{ .imm8 = 5 }, .none).op("tabget", .{ .reg_s = reg.S2 }, str("K")).op("tabline", .{ .imm32 = 0xFFFFFFFF }, .none);
+    const r = try Rig.create(&code, &.{main}, 0, &.{});
+    defer r.destroy();
+    const m = &r.t.m;
+    r.mask(errors.bip_0010);
+    const bit: i32 = errors.trapBit(errors.bip_0010);
+    try r.t.s(reg.S1, "old\x00");
+    try r.t.setReg(reg.L0, 0x7777);
+    try r.step();
+    try testing.expectEqual(-1, m.trap_bit);
+    try testing.expectEqual(Selection{ .table = 0 }, r.selection);
+    try r.step();
+    try r.step();
+    try testing.expectEqual(0, r.long(0));
+    try testing.expectEqual(1, r.long(1));
+    for (0..3) |_| {
+        m.trap_bit = -1;
+        try r.step();
+        try testing.expectEqual(bit, m.trap_bit);
+        try testing.expectEqual(Selection{ .table = 0 }, r.selection);
+    }
+    try testing.expectEqualSlices(u8, "old\x00", r.t.content(reg.S1));
+    m.trap_bit = -1;
+    try r.step();
+    try testing.expectEqual(-1, m.trap_bit);
+    try testing.expectEqual(Selection{ .table = 0, .row = 5 }, r.selection);
+    try testing.expect(!m.flags.zero);
+    try r.step();
+    try testing.expectEqual(bit, m.trap_bit);
+    m.trap_bit = -1;
+    try r.step();
+    try testing.expectEqual(bit, m.trap_bit);
+    try testing.expectEqual(Selection{ .table = 0, .row = -2 }, r.selection);
+    try testing.expect(m.flags.zero);
 }
 
 test "tabget: a negative row with a valid column is an empty string and no error" {

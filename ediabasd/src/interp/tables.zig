@@ -61,7 +61,8 @@ pub const Selection = struct {
 pub const File = union(enum) { unit: u16, other: u32 };
 
 const xor: u8 = 0xF7;
-/// .NET's Array.MaxLength: `new EdValueType[Rows + 1][]` (Net:5072) throws past it.
+/// .NET's Array.MaxLength: `new EdValueType[Rows + 1][]` (Net:5072) throws past it. `Rows + 1`
+/// is a UInt32 sum, unchecked: a row count of $FFFFFFFF is 0 entries, which does not throw.
 const array_max_length = 0x7FFFFFC7;
 
 /// TableInfo (Net:2403).
@@ -79,13 +80,16 @@ const Table = struct {
 };
 
 const Walk = struct {
+    /// TableEntries.Length: `Rows + 1` as UInt32, so 0 for a row count of $FFFFFFFF.
+    entries: u32,
     /// TableEntries: each cell's offset, row by row, row 0 the column names.
     cells: []u32,
     /// ColumnNameDict.
     names: NameMap,
-    /// SeekColumnStringDicts and SeekColumnValueDicts, a column's built on its first seek.
-    text_seek: []?NameMap,
-    value_seek: []?std.AutoHashMapUnmanaged(u32, u32),
+    /// SeekColumnStringDicts and SeekColumnValueDicts: allocated, one slot per column, on the
+    /// table's first seek of that kind (Net:5195, :5246); a column's dictionary on its first seek.
+    text_seek: ?[]?NameMap = null,
+    value_seek: ?[]?std.AutoHashMapUnmanaged(u32, u32) = null,
 };
 
 /// Keys compared as upstream compares its ToUpper(Culture) keys.
@@ -205,10 +209,16 @@ pub const Tables = struct {
         const e = self.table(t) orelse return .{ .found = false, .row = -1 };
         const col = self.columnIndex(e, column) orelse return .{ .found = false, .row = -1 };
         const w = e.walk orelse return .{ .found = false, .row = -1 }; // indexed: walked
-        const map = w.text_seek[col] orelse built: {
+        const slots = w.text_seek orelse slots: {
+            const slots = try self.arena.alloc(?NameMap, e.columns);
+            @memset(slots, null);
+            w.text_seek = slots;
+            break :slots slots;
+        };
+        const map = slots[col] orelse built: {
             var map: NameMap = .empty;
             var r: u32 = 1;
-            while (r <= e.rows) : (r += 1) {
+            while (r < w.entries) : (r += 1) { // i < TableEntries.Length
                 const cell = try self.cellText(w.cells[@as(usize, r) * e.columns + col]);
                 const gop = try map.getOrPut(self.arena, cell);
                 if (!gop.found_existing) {
@@ -216,7 +226,7 @@ pub const Tables = struct {
                     gop.value_ptr.* = r - 1;
                 }
             }
-            w.text_seek[col] = map;
+            slots[col] = map;
             break :built map;
         };
         if (map.get(value)) |row| return .{ .found = true, .row = @bitCast(row) };
@@ -229,16 +239,22 @@ pub const Tables = struct {
         const e = self.table(t) orelse return .{ .found = false, .row = -1 };
         const col = self.columnIndex(e, column) orelse return .{ .found = false, .row = -1 };
         const w = e.walk orelse return .{ .found = false, .row = -1 };
-        const map = w.value_seek[col] orelse built: {
+        const slots = w.value_seek orelse slots: {
+            const slots = try self.arena.alloc(?std.AutoHashMapUnmanaged(u32, u32), e.columns);
+            @memset(slots, null);
+            w.value_seek = slots;
+            break :slots slots;
+        };
+        const map = slots[col] orelse built: {
             var map: std.AutoHashMapUnmanaged(u32, u32) = .empty;
             var r: u32 = 1;
-            while (r <= e.rows) : (r += 1) {
+            while (r < w.entries) : (r += 1) { // i < TableEntries.Length
                 const cell = try self.cellText(w.cells[@as(usize, r) * e.columns + col]);
                 const v: u32 = @truncate(@as(u64, @bitCast(numbers.stringToValue(cell).value)));
                 const gop = try map.getOrPut(self.arena, v);
                 if (!gop.found_existing) gop.value_ptr.* = r - 1;
             }
-            w.value_seek[col] = map;
+            slots[col] = map;
             break :built map;
         };
         if (map.get(value)) |row| return .{ .found = true, .row = @bitCast(row) };
@@ -276,22 +292,23 @@ pub const Tables = struct {
     /// cells the column names. A cell is read up to its zero byte or 1,024 bytes, whichever
     /// comes first; in the second case its zero byte is not read, and the next cell starts
     /// right after the 1,024th byte.
+    /// `Rows + 1` wraps as upstream's UInt32 sum does: a row count of $FFFFFFFF walks no row at
+    /// all, and the table is found with no column names. A larger array than .NET can allocate
+    /// (Array.MaxLength) is upstream's exception, Corrupt here.
     fn walkTable(self: *Tables, t: *const Table) Error!*Walk {
-        if (t.rows >= array_max_length) return error.Corrupt;
-        const cells: u64 = (@as(u64, t.rows) + 1) * t.columns;
+        const entries = t.rows +% 1;
+        if (entries > array_max_length) return error.Corrupt;
+        const cells: u64 = @as(u64, entries) * t.columns;
         // Every cell takes at least one byte: more cells than bytes left is EndOfStream, found
         // before anything is allocated for them.
         const room: u64 = if (t.column_offset < self.data.len) self.data.len - t.column_offset else 0;
         if (cells > room) return error.Corrupt;
         const w = try self.arena.create(Walk);
         w.* = .{
+            .entries = entries,
             .cells = try self.arena.alloc(u32, @intCast(cells)), // cells <= data.len
             .names = .empty,
-            .text_seek = try self.arena.alloc(?NameMap, t.columns),
-            .value_seek = try self.arena.alloc(?std.AutoHashMapUnmanaged(u32, u32), t.columns),
         };
-        @memset(w.text_seek, null);
-        @memset(w.value_seek, null);
         var pos: u64 = t.column_offset;
         for (w.cells, 0..) |*c, k| {
             c.* = std.math.cast(u32, pos) orelse return error.Corrupt;
@@ -542,14 +559,18 @@ test "tables: a header, a row or a cell that runs past the file is a failure, ne
     var b2: SgbdBuilder = .init(a);
     try testing.expectError(error.Corrupt, Tables.read(a, b2.table("Twice", &.{&.{"A"}}).table("TWICE", &.{&.{"A"}}).build()));
 
-    // The rows: a column or row count whose cells cannot fit, a column offset past the end, a
-    // row count past .NET's largest array, two columns of one name.
+    // The rows: a column or row count whose cells cannot fit (each cell takes a byte: the
+    // file's length bounds them), a column offset past the end, Rows + 1 past .NET's largest
+    // array (0x7FFFFFC7 and $FFFFFFFE: 0x7FFFFFC8 and $FFFFFFFF entries), two columns of one
+    // name. A row count of $FFFFFFFF is not here: Rows + 1 wraps to 0 (the quirk test below).
     for ([_]struct { at: usize, v: u32 }{
         .{ .at = 0x48, .v = 0xFFFF },
+        .{ .at = 0x48, .v = 0xFFFFFFFF },
         .{ .at = 0x4C, .v = 0xFFFF },
         .{ .at = 0x40, .v = 0xFFFFFFFF },
+        .{ .at = 0x4C, .v = 0x7FFFFFC6 },
         .{ .at = 0x4C, .v = 0x7FFFFFC7 },
-        .{ .at = 0x4C, .v = 0xFFFFFFFF },
+        .{ .at = 0x4C, .v = 0xFFFFFFFE },
     }) |c| {
         d = try fresh.copy(a, good);
         putXor(d, entryAt(d, 0) + c.at, c.v);
@@ -579,6 +600,52 @@ test "tables: a header, a row or a cell that runs past the file is a failure, ne
     var t3 = try Tables.read(a, long);
     try testing.expectEqual(0, (try t3.index("T")).?);
     try testing.expectEqual(Entry.row_invalid, try t3.entry(0, 0, "Y" ** cell_size));
+}
+
+test "quirk: a row count of $FFFFFFFF wraps Rows + 1 to 0: the table is found, with no rows walked and no columns" {
+    // IndexTable (Net:5072): `new EdValueType[tableInfo.Rows + 1][]` and `j < tableInfo.Rows + 1`
+    // are UInt32 sums, unchecked (EdiabasLib builds without overflow checks): 0. Nothing is read,
+    // not even the column names, wherever the cells would lie; GetTableIndex says found. Every
+    // column lookup then misses (GetTableColumnIdx, Net:5279), while the header's own counts
+    // stand: GetTableRows is $FFFFFFFF, GetTableLine compares with it.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b: SgbdBuilder = .init(a);
+    const data = b.table("W", &.{ &.{"K"}, &.{"a"} }).build();
+    putXor(data, entryAt(data, 0) + 0x4C, 0xFFFFFFFF);
+    putXor(data, entryAt(data, 0) + 0x40, 0xFFFFFFFF); // the cells "past the end": never read
+    var t = try Tables.read(a, data);
+    try testing.expectEqual(0, (try t.index("W")).?);
+    try testing.expectEqual(0, t.list[0].walk.?.entries);
+    try testing.expectEqual(0, t.list[0].walk.?.cells.len);
+    try testing.expectEqual(1, t.columns(0));
+    try testing.expectEqual(0xFFFFFFFF, t.rows(0));
+    try testing.expectEqual(Entry.column_invalid, try t.entry(0, 0, "K"));
+    try testing.expectEqual(Seek{ .found = false, .row = -1 }, try t.seekText(0, "K", "a"));
+    try testing.expectEqual(Seek{ .found = false, .row = -1 }, try t.seekValue(0, "K", 0));
+    try testing.expectEqual(Seek{ .found = true, .row = 5 }, t.line(0, 5));
+    try testing.expectEqual(Seek{ .found = false, .row = -2 }, t.line(0, 0xFFFFFFFF));
+}
+
+test "a column count at its edges: 0 reads nothing, wherever the cells lie; $FFFFFFFF cannot fit" {
+    // IndexTable (Net:5065) with Columns 0: each row is `new EdValueType[0]` and no cell is read,
+    // so a column offset past the end is never read; the table is found with no columns.
+    // Columns $FFFFFFFF: `new EdValueType[Columns]` is past Array.MaxLength, and its cells could
+    // not fit the file anyway: Corrupt (the corrupt-file test above).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b: SgbdBuilder = .init(a);
+    const data = b.table("Z", &.{ &.{"K"}, &.{"a"}, &.{"b"} }).build();
+    putXor(data, entryAt(data, 0) + 0x48, 0);
+    putXor(data, entryAt(data, 0) + 0x40, 0xFFFFFFFF);
+    var t = try Tables.read(a, data);
+    try testing.expectEqual(0, (try t.index("Z")).?);
+    try testing.expectEqual(3, t.list[0].walk.?.entries);
+    try testing.expectEqual(0, t.columns(0));
+    try testing.expectEqual(Entry.column_invalid, try t.entry(0, 0, "K"));
+    try testing.expectEqual(Seek{ .found = true, .row = 1 }, t.line(0, 1));
 }
 
 test "upstream's test SGBDs: every table reads and walks, and each cell is what describe reads" {
