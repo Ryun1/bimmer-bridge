@@ -511,6 +511,49 @@ public sealed class FrontTests : IDisposable
     }
 
     [Fact]
+    public void Health_gives_the_hosts_own_cable_when_it_has_one()
+    {
+        // A configured port: the installed engine's health asks libkline about it and for its
+        // holders. The control below shows that path counts.
+        var c = HostTests.Config(_state);
+        c.Port = TestHost.NoPort;
+        var holders = 0;
+        var own = 0;
+        using var host = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"), new MemoryLatch(), TestHost.OwnGate,
+            _ => { holders++; return []; }, () => { own++; return new CableHealth("replay", "/recordings/one.jsonl", null, []); });
+        var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
+        var cable = Assert.IsType<NativeHealth>(r.Result).Cable;
+        Assert.Equal("replay", cable.State);
+        Assert.Equal("/recordings/one.jsonl", cable.Port);
+        Assert.Null(cable.Latency);
+        Assert.Empty(cable.Holders);
+        Assert.Equal(1, own);
+        Assert.Equal(0, holders);
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options)))
+        {
+            Assert.Equal("{\"state\":\"replay\",\"port\":\"/recordings/one.jsonl\",\"latency\":null,\"holders\":[]}", doc.RootElement.GetProperty("cable").GetRawText());
+        }
+
+        // With no port configured, a host with its own cable has no port to resolve: it does
+        // not look for an FTDI cable, so a job's holder check asks nothing.
+        c.Port = null;
+        Assert.Null(host.ResolvePort());
+        Assert.Null(host.CableBusy());
+        Assert.Equal(0, holders);
+
+        // The control: the same config and holder lookup without an own cable asks for the
+        // port's holders, and the cable is not the replay's.
+        c.Port = TestHost.NoPort;
+        using var installed = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"), new MemoryLatch(), TestHost.OwnGate,
+            _ => { holders++; return []; });
+        var control = Assert.IsType<NativeHealth>(new Front(installed, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null).Result);
+        Assert.Equal(1, holders);
+        Assert.NotEqual("replay", control.Cable.State);
+        Assert.Null(installed.OwnCable);
+        Assert.Equal(1, own);
+    }
+
+    [Fact]
     public void Health_WhenTheHolderLookupFails_ListsNoHolders()
     {
         var c = HostTests.Config(_state);

@@ -187,7 +187,8 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
     }
 
     /// Never opens the cable: its USB identity, a try-lock of its lock file and which
-    /// processes have its device open only.
+    /// processes have its device open only. A host with its own cable (a dev build's source)
+    /// gives that, and libkline is asked for its version only.
     NativeHealth Health()
     {
         string kline;
@@ -196,7 +197,11 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
         try
         {
             kline = KlineLibrary.Version();
-            if (!string.IsNullOrEmpty(host.Config.Port))
+            if (host.OwnCable is { } own)
+            {
+                cable = own();
+            }
+            else if (!string.IsNullOrEmpty(host.Config.Port))
             {
                 cable = new CableHealth(KlineLibrary.CableState(host.Config.Port), host.Config.Port, latency, Holders(host.Config.Port));
             }
@@ -210,7 +215,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
             kline = "unavailable: " + ex.Message;
-            cable = new CableHealth("unknown", host.Config.Port, latency, []);
+            cable = host.OwnCable is { } own ? own() : new CableHealth("unknown", host.Config.Port, latency, []);
         }
 
         var (ruleVersion, list) = host.GateIdentity;

@@ -200,4 +200,73 @@ public sealed class CliTests : IDisposable
         Assert.Equal(1, exit);
         Assert.Equal("frame_refused", JsonDocument.Parse(output).RootElement.GetProperty("error").GetProperty("code").GetString());
     }
+
+    [Fact]
+    public void The_installed_engine_refuses_a_config_that_names_a_recording()
+    {
+        var recording = Path.Combine(_dir, "a.jsonl");
+        File.WriteAllText(recording, "");
+        foreach (var command in new[] { "health", "serve", "unlatch" })
+        {
+            var (exit, output, err) = Run(command, "--config", Config(", \"replay\": " + JsonSerializer.Serialize(recording)));
+            Assert.Equal(78, exit);
+            Assert.Equal("", output);
+            Assert.Equal("ediabasd: config: unknown key \"replay\" (keys: ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs)"
+                         + Environment.NewLine, err);
+        }
+
+        var (strictExit, _, strictErr) = Run("health", "--config", Config(", \"replayStrict\": true"));
+        Assert.Equal(78, strictExit);
+        Assert.Contains("unknown key \"replayStrict\"", strictErr);
+        Assert.False(Directory.Exists(Path.Combine(_dir, "state")));
+    }
+
+    [Fact]
+    public void Program_passes_no_dev_key_and_no_host_factory()
+    {
+        var engine = EngineSources();
+        var program = File.ReadAllText(Path.Combine(engine, "Program.cs"));
+
+        // Every source file of the installed engine: Cli.Run is called in Program.cs only, once.
+        foreach (var file in Directory.EnumerateFiles(engine, "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}") || file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")) continue;
+            if (Path.GetFileName(file) is "Program.cs" or "Cli.cs") continue;
+            Assert.DoesNotContain("Cli.Run(", File.ReadAllText(file));
+        }
+
+        var at = program.IndexOf("Cli.Run(", StringComparison.Ordinal);
+        Assert.True(at >= 0, "Program.cs calls Cli.Run");
+        Assert.Equal(-1, program.IndexOf("Cli.Run(", at + 1, StringComparison.Ordinal));
+
+        // Its arguments, split at the commas outside any parentheses: the five of today.
+        var args = new List<string>();
+        var depth = 0;
+        var start = at + "Cli.Run(".Length;
+        for (var i = start; ; i++)
+        {
+            var ch = program[i];
+            if (ch == '(' || ch == '[') depth++;
+            else if ((ch == ')' || ch == ']') && depth > 0) depth--;
+            else if (ch == ',' && depth == 0) { args.Add(program[start..i].Trim()); start = i + 1; }
+            else if (ch == ')' && depth == 0) { args.Add(program[start..i].Trim()); break; }
+        }
+
+        Assert.Equal(["args", "stdin", "stdout", "Console.Error", "NativeConfig.ProcessEnv()"], args);
+        Assert.DoesNotContain("EdiabasdHost", program);
+        Assert.DoesNotContain("replay", program, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// engine/ediabasd-net, found by walking up from the test binary.
+    internal static string EngineSources()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "engine", "ediabasd-net");
+            if (File.Exists(Path.Combine(candidate, "Ediabasd.csproj"))) return candidate;
+        }
+
+        throw new DirectoryNotFoundException("engine/ediabasd-net not found above " + AppContext.BaseDirectory);
+    }
 }
+
