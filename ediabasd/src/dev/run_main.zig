@@ -46,7 +46,8 @@ const usage_text =
     \\  "<sha256 of the listing, lower-case hex>  <file name>\n" or "error  <file name>\n" for a file
     \\  whose layout is refused or that BESTDIS throws on (the reason goes to stderr as
     \\  "<file name>: <reason>", never into FILE). Lines are sorted by the file name as on disk, by byte.
-    \\  FILE must not be inside DIR.
+    \\  FILE must not be inside DIR (real paths, links resolved, without ASCII case; exit 2): it is
+    \\  written whole beside its real path, then renamed over it (a link is replaced at its target).
     \\follow: runs the jobs of a steps file (dev/coverage/TraceSteps.cs, as dev/golden/trace-offline.txt.gz)
     \\  on the Zig interpreter over the SGBDs of --ecu DIR (its EcuPath, and the folder fopen reads),
     \\  every trace line held to the file's with the folder as <ECU>, and fix_files' FILE_OUTSIDE to
@@ -83,11 +84,12 @@ const usage_text =
     \\  {"file","status","concept","params","calls","error","sets"}, sorted by the bytes of the name;
     \\  status ok, no_xsetpar, job_error or error; error null, an EDIABAS error's name, "stopped: MEMBER"
     \\  or "failed"; sets as `run` writes them. An entry named so that is not a regular file of at
-    \\  least one byte (a folder, a FIFO, a device, a link to one or to nothing) is never opened: a
-    \\  row with status error. FILE must be outside DIR (real paths, links resolved; exit 2): it is
-    \\  written whole beside itself, then renamed over itself, so nothing in DIR is written, renamed or
-    \\  deleted. Exit 0 when every file has its row, 1 on an I/O error (FILE then says INCOMPLETE, or
-    \\  is not written).
+    \\  least one byte (a folder, a FIFO, a device, an empty file) or is a symbolic link (README D31)
+    \\  is never opened: a row with status error. FILE must be outside DIR (real paths, links
+    \\  resolved; exit 2): it is written whole beside its real path, then renamed over it (a link is
+    \\  replaced at its target), so nothing in DIR is written, renamed or deleted. Exit 0 when every
+    \\  file has its row, 1 on an I/O error: FILE is not written, or, when the rows of the files before
+    \\  the failure could be written, stderr says FILE is INCOMPLETE and how many rows it holds.
     \\
 ;
 
@@ -302,17 +304,26 @@ fn listingHashes(io: std.Io, gpa: Allocator, dir_arg: []const u8, out_arg: []con
     };
     defer dir.close(io);
     const dir_path = try dir.realPathFileAlloc(io, ".", arena);
-    // --out as an absolute path: its folder resolved, its name kept.
-    const out_dir_path = cwd.realPathFileAlloc(io, std.fs.path.dirname(out_arg) orelse ".", arena) catch {
+    // --out's real path (links resolved; one that does not exist yet as its folder's real path and
+    // its name): what is checked, and the one path the file is made, written and renamed at
+    // (ruling R-outreal), so a link outside DIR to a file inside it is refused, never written
+    // through.
+    const out_path = try run_jobs.wouldBe(io, arena, out_arg) orelse {
         try err.print("ediabasd-run: no folder for --out: {s}\n", .{out_arg});
         try err.flush();
         return exit_error;
     };
-    const out_path = try std.fs.path.join(arena, &.{ out_dir_path, std.fs.path.basename(out_arg) });
-    if (isInside(dir_path, out_dir_path)) {
+    if (init_census.isInside(dir_path, out_path)) {
         try err.print("ediabasd-run: --out must not be inside the folder it reads: {s}\n", .{out_path});
         try err.flush();
         return exit_usage;
+    }
+    // Its folder is there before any file is read.
+    const out_folder_kind = if (cwd.statFile(io, std.fs.path.dirname(out_path) orelse "/", .{})) |st| st.kind else |_| null;
+    if (out_folder_kind != .directory) {
+        try err.print("ediabasd-run: no folder for --out: {s}\n", .{out_arg});
+        try err.flush();
+        return exit_error;
     }
 
     var names: std.ArrayList([]const u8) = .empty;
@@ -346,7 +357,7 @@ fn listingHashes(io: std.Io, gpa: Allocator, dir_arg: []const u8, out_arg: []con
         try text.print(arena, "{s}  {s}\n", .{ &hash, name });
     }
     try err.flush();
-    cwd.writeFile(io, .{ .sub_path = out_path, .data = text.items }) catch |e| {
+    writeReplacing(io, out_path, text.items) catch |e| {
         try err.print("ediabasd-run: cannot write {s}: {s}\n", .{ out_path, @errorName(e) });
         try err.flush();
         return exit_error;
@@ -356,13 +367,16 @@ fn listingHashes(io: std.Io, gpa: Allocator, dir_arg: []const u8, out_arg: []con
     return exit_ok;
 }
 
-/// Whether the resolved absolute path `path` is the folder `dir` or inside it. `dir` ends in a
-/// separator only when it is the root, which holds every path.
-fn isInside(dir: []const u8, path: []const u8) bool {
-    if (!std.mem.startsWith(u8, path, dir)) return false;
-    if (path.len == dir.len) return true;
-    if (dir.len > 0 and dir[dir.len - 1] == '/') return true;
-    return path[dir.len] == '/';
+/// `data` written whole to a new file beside `path`, then renamed over it: an existing file at
+/// `path` (a hard link to a file elsewhere among them) is replaced, never written through.
+fn writeReplacing(io: std.Io, path: []const u8, data: []const u8) !void {
+    var af = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer af.deinit(io);
+    var buf: [64 * 1024]u8 = undefined;
+    var fw = af.file.writerStreaming(io, &buf);
+    try fw.interface.writeAll(data);
+    try fw.interface.flush();
+    try af.replace(io);
 }
 
 /// The sha256 of one file's listing, streamed (a listing is never held whole).
@@ -835,6 +849,7 @@ test "ediabasd-run follow without --ecu, or with a missing value, is exit 2 with
 }
 
 test "isInside: the root holds every path, and a folder whose name only starts the same is outside" {
+    const isInside = init_census.isInside;
     try testing.expect(isInside("/", "/"));
     try testing.expect(isInside("/", "/tmp"));
     try testing.expect(isInside("/", "/tmp/a"));
@@ -1229,6 +1244,19 @@ test "ediabasd-run run: --out, --calls and a trace file on one path is exit 2; a
 
 // ---- init-census ----------------------------------------------------------------------------
 
+/// The entries of the folder `sub`, sorted, joined by spaces; a link is marked ":L".
+fn folderEntries(a: Allocator, root: std.Io.Dir, sub: []const u8) ![]const u8 {
+    var dir = try root.openDir(testing.io, sub, .{ .iterate = true });
+    defer dir.close(testing.io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(testing.io)) |e| {
+        try names.append(a, if (e.kind == .sym_link) try std.fmt.allocPrint(a, "{s}:L", .{e.name}) else try a.dupe(u8, e.name));
+    }
+    std.mem.sort([]const u8, names.items, {}, byName);
+    return std.mem.join(a, " ", names.items);
+}
+
 /// The row init-census and `census concepts --rows` give an entry that is not a regular file of
 /// at least one byte, or a file that is not an SGBD (ConceptCensusTests' NotAFileRow).
 fn notAFileRow(a: Allocator, name: []const u8) ![]const u8 {
@@ -1263,16 +1291,26 @@ test "init-census refuses an --out inside the folder it reads" {
     try c.tmp.dir.createDirPath(testing.io, "out");
     try c.tmp.dir.symLink(testing.io, "../ecu", "out/into", .{ .is_directory = true });
     try c.tmp.dir.symLink(testing.io, "../ecu/cmd_test1.prg", "out/link.jsonl", .{});
+    // A link inside the folder to nothing: its real path is itself, inside.
+    try c.tmp.dir.symLink(testing.io, "nowhere.jsonl", "ecu/dang.jsonl", .{});
+    // A link inside the folder to a file outside it (R-outreal): allowed, written at the target.
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "out/target.jsonl", .data = "old\n" });
+    try c.tmp.dir.symLink(testing.io, "../out/target.jsonl", "ecu/l.jsonl", .{});
+    // A link outside the folder to a file not there yet inside it: its real path is itself.
+    try c.tmp.dir.symLink(testing.io, "../ecu/new.jsonl", "out/later.jsonl", .{});
     const before = try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test1.prg", a, .unlimited);
+    const listing_before = try folderEntries(a, c.tmp.dir, "ecu");
     for ([_][]const u8{
         "ecu/rows.jsonl",
         "ecu/sub/../rows.jsonl",
         "ecu/new/rows.jsonl",
         "ecu/sub",
         "ecu",
+        // The folder through a link: --out's folder is DIR.
         "out/into/rows.jsonl",
-        // A link to a file of the folder: its real path is inside.
+        // A link outside to a file of the folder: its real path is inside.
         "out/link.jsonl",
+        "ecu/dang.jsonl",
         // Without case: one folder on a Mac (on Linux a folder that does not exist, refused all
         // the same: more is refused, never less).
         "ECU/rows.jsonl",
@@ -1283,15 +1321,25 @@ test "init-census refuses an --out inside the folder it reads" {
         try testing.expect(std.mem.endsWith(u8, r.stderr, usage_text));
     }
     // Nothing in the folder written, made or removed.
-    var dir = try c.tmp.dir.openDir(testing.io, "ecu", .{ .iterate = true });
-    defer dir.close(testing.io);
-    var names: std.ArrayList([]const u8) = .empty;
-    var it = dir.iterate();
-    while (try it.next(testing.io)) |e| try names.append(a, try a.dupe(u8, e.name));
-    std.mem.sort([]const u8, names.items, {}, byName);
-    try testing.expectEqual(6, names.items.len);
-    for (names.items, [_][]const u8{ "base1.prg", "base2.prg", "cmd_ident.grp", "cmd_test1.prg", "cmd_test2.prg", "sub" }) |n, want| try testing.expectEqualStrings(want, n);
+    try testing.expectEqualStrings("base1.prg base2.prg cmd_ident.grp cmd_test1.prg cmd_test2.prg dang.jsonl:L l.jsonl:L sub", listing_before);
+    try testing.expectEqualStrings(listing_before, try folderEntries(a, c.tmp.dir, "ecu"));
     try testing.expectEqualStrings(before, try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test1.prg", a, .unlimited));
+
+    // A link in the folder to a file outside: the target is replaced, and the new file was made
+    // beside the target; the link stays a link and nothing is made in the folder.
+    const via = try c.run(&.{ "init-census", "ecu", "--out", "ecu/l.jsonl" });
+    try testing.expectEqual(@as(u8, 0), via.code);
+    try testing.expect(std.mem.startsWith(u8, try c.tmp.dir.readFileAlloc(testing.io, "out/target.jsonl", a, .unlimited), "{\"file\":\"base1.prg\""));
+    var link_buf: [64]u8 = undefined;
+    const link_len = try c.tmp.dir.readLink(testing.io, "ecu/l.jsonl", &link_buf);
+    try testing.expectEqualStrings("../out/target.jsonl", link_buf[0..link_len]);
+    try testing.expectEqualStrings(listing_before, try folderEntries(a, c.tmp.dir, "ecu"));
+    // A link outside to a path in the folder that is not there yet: the link itself is replaced,
+    // outside; nothing is made in the folder.
+    const later = try c.run(&.{ "init-census", "ecu", "--out", "out/later.jsonl" });
+    try testing.expectEqual(@as(u8, 0), later.code);
+    try testing.expectEqual(std.Io.File.Kind.file, (try c.tmp.dir.statFile(testing.io, "out/later.jsonl", .{ .follow_symlinks = false })).kind);
+    try testing.expectEqualStrings(listing_before, try folderEntries(a, c.tmp.dir, "ecu"));
 
     // Outside: an existing file is replaced, not written through. A hard link to a file of the
     // folder leaves that file as it was.
@@ -1327,7 +1375,9 @@ test "init-census: a file that is not an SGBD is a row with status error, and th
     // same entries and the same rows: a file that is not an SGBD, an empty one, one past the
     // 32 MiB cap (sparse; the .NET engine reads it as a group file whose IDENTIFIKATION cannot
     // open, the Zig engine refuses it at the cap: the same row), a folder, links to a folder, a
-    // device and nothing, and a FIFO, which is never opened (its open would block).
+    // device and nothing, a FIFO, which is never opened (its open would block), and links to an
+    // SGBD in the folder and outside it, never opened either (README D31: EdiabasLib's
+    // GetFileType fails on a link too, with no EDIABAS error, which is this row).
     const c = try Cli.init();
     defer c.deinit();
     const a = c.arena.allocator();
@@ -1347,20 +1397,106 @@ test "init-census: a file that is not an SGBD is a row with status error, and th
     try ecu.symLink(testing.io, "dir.prg", "linkdir.prg", .{ .is_directory = true });
     try ecu.symLink(testing.io, "/dev/null", "null.prg", .{});
     try ecu.symLink(testing.io, "nowhere", "dangling.prg", .{});
+    try ecu.symLink(testing.io, "cmd_test1.prg", "linkin.prg", .{});
+    try c.tmp.dir.createDirPath(testing.io, "outside");
+    try src.copyFile("cmd_test2.prg", c.tmp.dir, "outside/cmd_test2.prg", testing.io, .{});
+    try ecu.symLink(testing.io, "../outside/cmd_test2.prg", "linkout.prg", .{});
     const fifo = try std.fs.path.join(a, &.{ c.root, "ecu", "fifo.prg" });
     const made = try std.process.run(a, testing.io, .{ .argv = &.{ "mkfifo", fifo } });
     try testing.expect(made.term == .exited and made.term.exited == 0);
 
     const r = try c.run(&.{ "init-census", "ecu", "--out", "rows.jsonl" });
-    try testing.expectEqualStrings("ediabasd-run: 9 rows written to rows.jsonl: ok 0, no_xsetpar 1, job_error 0, error 8\n", r.stderr);
+    try testing.expectEqualStrings("ediabasd-run: 11 rows written to rows.jsonl: ok 0, no_xsetpar 1, job_error 0, error 10\n", r.stderr);
     try testing.expectEqual(@as(u8, 0), r.code);
     const got = try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited);
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, got, "\n"), '\n');
-    for ([_][]const u8{ "big.prg", "cmd_test1.prg", "dangling.prg", "dir.prg", "empty.prg", "fifo.prg", "junk.prg", "linkdir.prg", "null.prg" }) |name| {
+    for ([_][]const u8{ "big.prg", "cmd_test1.prg", "dangling.prg", "dir.prg", "empty.prg", "fifo.prg", "junk.prg", "linkdir.prg", "linkin.prg", "linkout.prg", "null.prg" }) |name| {
         const line = lines.next() orelse return error.TestUnexpectedResult;
         if (std.mem.eql(u8, name, "cmd_test1.prg")) {
             try testing.expect(std.mem.startsWith(u8, line, "{\"file\":\"cmd_test1.prg\",\"status\":\"no_xsetpar\",\"concept\":null,\"params\":[],\"calls\":[],\"error\":null,\"sets\":[[{\"name\":\"VARIANTE\""));
         } else try testing.expectEqualStrings(try notAFileRow(a, name), line);
     }
     try testing.expectEqual(null, lines.next());
+}
+
+test "init-census: names that differ only by case each have a row, status error: the engine refuses both (README D16)" {
+    // Only a case-sensitive folder (Linux) holds both names; a Mac's default volume cannot.
+    // EdiabasLib on Linux opens the lower-cased name when it exists (D16), so the .NET rows
+    // differ there: dev/golden/README.md says so.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.tmp.dir.createDirPath(testing.io, "ecu");
+    var ecu = try c.tmp.dir.openDir(testing.io, "ecu", .{ .iterate = true });
+    defer ecu.close(testing.io);
+    if (!try ediabasd.testing.ecu.caseSensitive(testing.io, ecu)) return error.SkipZigTest;
+    var src = try ediabasd.testing.ecu.openTestEcu(testing.io);
+    defer src.close(testing.io);
+    try src.copyFile("cmd_test1.prg", ecu, "x.prg", testing.io, .{});
+    try src.copyFile("cmd_test2.prg", ecu, "X.PRG", testing.io, .{});
+    const r = try c.run(&.{ "init-census", "ecu", "--out", "rows.jsonl" });
+    try testing.expectEqualStrings("ediabasd-run: 2 rows written to rows.jsonl: ok 0, no_xsetpar 0, job_error 0, error 2\n", r.stderr);
+    try testing.expectEqual(@as(u8, 0), r.code);
+    const want = try std.mem.concat(a, u8, &.{ try notAFileRow(a, "X.PRG"), "\n", try notAFileRow(a, "x.prg"), "\n" });
+    try testing.expectEqualStrings(want, try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited));
+}
+
+test "listing-hashes --out (R-outreal): a link outside the folder to a file in it is refused; a link in it to a file outside is written at the target" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.copyUpstreamFive("ecu");
+    try c.tmp.dir.createDirPath(testing.io, "out");
+    const before = try c.tmp.dir.readFileAlloc(testing.io, "ecu/base1.prg", a, .unlimited);
+    try c.tmp.dir.symLink(testing.io, "../ecu/base1.prg", "out/link.txt", .{});
+    try c.tmp.dir.symLink(testing.io, "nowhere.txt", "ecu/dang.txt", .{});
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "out/target.txt", .data = "old\n" });
+    try c.tmp.dir.symLink(testing.io, "../out/target.txt", "ecu/l.txt", .{});
+    const listing_before = try folderEntries(a, c.tmp.dir, "ecu");
+    for ([_][]const u8{ "out/link.txt", "ecu/dang.txt", "ECU/h.txt" }) |out| {
+        const r = try c.run(&.{ "listing-hashes", "ecu", "--out", out });
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try testing.expect(std.mem.indexOf(u8, r.stderr, "--out must not be inside the folder it reads") != null);
+    }
+    try testing.expectEqualStrings(before, try c.tmp.dir.readFileAlloc(testing.io, "ecu/base1.prg", a, .unlimited));
+    const ok = try c.run(&.{ "listing-hashes", "ecu", "--out", "ecu/l.txt" });
+    try testing.expectEqual(@as(u8, 0), ok.code);
+    try testing.expect(std.mem.endsWith(u8, try c.tmp.dir.readFileAlloc(testing.io, "out/target.txt", a, .unlimited), "  cmd_test2.prg\n"));
+    try testing.expectEqualStrings(listing_before, try folderEntries(a, c.tmp.dir, "ecu"));
+    try testing.expectEqual(std.Io.File.Kind.sym_link, (try c.tmp.dir.statFile(testing.io, "ecu/l.txt", .{ .follow_symlinks = false })).kind);
+}
+
+test "run (R-outreal): outputs are compared and opened at their real paths; a link to nothing is refused" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "one.json", .data =
+        \\{"runs":[{"run":"one","sgbd":"cmd_test1","jobs":["_JOBS"]}]}
+    });
+    try c.tmp.dir.createDirPath(testing.io, "real");
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "real/a.jsonl", .data = "old\n" });
+    try c.tmp.dir.symLink(testing.io, "real/a.jsonl", "same.jsonl", .{});
+    try c.tmp.dir.symLink(testing.io, "made.jsonl", "dang.jsonl", .{});
+
+    // --calls a link to --out: one file.
+    const same = try c.run(&.{ "run", "--jobs", "one.json", "--out", "real/a.jsonl", "--interface", "capture", "--calls", "same.jsonl" });
+    try testing.expectEqual(@as(u8, 2), same.code);
+    try testing.expect(std.mem.startsWith(u8, same.stderr, "ediabasd-run: --out and --calls name the same file\n"));
+    // A link to nothing, as --out or as a run's trace file: refused, its target never made.
+    const dang = try c.run(&.{ "run", "--jobs", "one.json", "--out", "dang.jsonl" });
+    try testing.expectEqual(@as(u8, 1), dang.code);
+    try testing.expectEqualStrings("ediabasd-run: cannot write dang.jsonl: a link to nothing\n", dang.stderr);
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "made.jsonl", .{}));
+    try c.tmp.dir.createDirPath(testing.io, "trc");
+    try c.tmp.dir.symLink(testing.io, "../made.trc", "trc/one.trc", .{});
+    const dang_trace = try c.run(&.{ "run", "--jobs", "one.json", "--out", "x.jsonl", "--trace", "trc" });
+    try testing.expectEqual(@as(u8, 1), dang_trace.code);
+    try testing.expect(std.mem.startsWith(u8, dang_trace.stderr, "ediabasd-run: one: cannot write its trace "));
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "made.trc", .{}));
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "x.jsonl", .{}));
+    // A link to a file: the file is written, the link stays.
+    const via = try c.run(&.{ "run", "--jobs", "one.json", "--out", "same.jsonl" });
+    try testing.expectEqual(@as(u8, 0), via.code);
+    try testing.expect(std.mem.startsWith(u8, try c.tmp.dir.readFileAlloc(testing.io, "real/a.jsonl", a, .unlimited), "{\"run\":\"one\""));
+    try testing.expectEqual(std.Io.File.Kind.sym_link, (try c.tmp.dir.statFile(testing.io, "same.jsonl", .{ .follow_symlinks = false })).kind);
 }

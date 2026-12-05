@@ -7,9 +7,9 @@
 //! fresh set of config properties with EcuPath the Ecu folder, then TracePath, IfhTraceName
 //! `<run>.trc` and IfhTrace 3 (an SGBD that reads IfhTrace reads 3), its own user files and
 //! machine, and one JobHost per SGBD it opens. One shared memory serves the whole file, as one
-//! process's static SharedDataDict does (followJobs' engines empty it as each run's engine is
-//! disposed, as upstream's last instance does, Net:3409; followText's runs, which have no engine,
-//! keep it); waits go to one clock.Fixed and wait for nothing. A job
+//! process's static SharedDataDict does, emptied before each run as upstream's last instance
+//! empties it when the run's EdiabasNet is disposed (Net:3409: followJobs' engines do it as they
+//! are disposed, followText at each run); waits go to one clock.Fixed and wait for nothing. A job
 //! list's config is not applied by followText (ruling F14), which runs the jobs the steps file
 //! names, each own job's results request given as Setup.requests (a steps file does not carry
 //! it). followJobs runs from the job list instead: the engine (`src/interp/engine.zig`) decides
@@ -345,7 +345,10 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
         const steps_before = f.steps;
         const tee: ?*std.Io.Writer = if (sink) |k| try k.beginFn(k.ctx, run_name) else null;
         // A fresh engine per run: the integer and float registers carry from job to job only
-        // within it.
+        // within it. The shared memory starts empty, as the traced run's EdiabasNet found it:
+        // `coverage run` disposes each run's engine, the last one, which empties SharedDataDict
+        // (Net:3409), as followJobs' and `run`'s engines do.
+        shared.clear();
         var engine: RunEngine = try .init(arena, setup, run_name, shared, fixed.clock());
         var stopped: ?[]const u8 = null;
         var complete = true;

@@ -134,17 +134,30 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         if (no.*) refused_runs += 1;
     }
 
+    // Where each output is: its real path (wouldBe, links resolved), the path the clash check
+    // compares and the one the file is opened at (ruling R-outreal: what was checked is what is
+    // written). A path whose folder cannot be (a part is not a folder) is opened as given, and
+    // fails there. A link to nothing is refused: opening it would make its target, a path never
+    // checked.
+    const out_at = try outputAt(io, arena, setup.out_path);
+    const calls_at = if (setup.calls_path) |cp| try outputAt(io, arena, cp) else null;
+    for ([_]?[]const u8{ out_at, calls_at }, [_]?[]const u8{ setup.out_path, setup.calls_path }) |at, given| {
+        if (at != null and isLink(io, at.?)) return fail(err, "cannot write {s}: a link to nothing", .{given.?});
+    }
     // No two outputs on one file: --out, --calls, and the trace files of the runs traced. Checked
-    // before the trace folder is made, on the paths each will have (wouldBe), so that a clash
-    // leaves no folder behind.
-    if (try resolveFile(io, arena, setup.out_path)) |o| {
-        if (setup.calls_path) |cp| if (try resolveFile(io, arena, cp)) |c| if (samePath(o, c)) return usageError(err, "--out and --calls name the same file", .{});
+    // before the trace folder is made, on the paths each will have, so that a clash leaves no
+    // folder behind.
+    if (out_at) |o| {
+        if (calls_at) |c| if (samePath(o, c)) return usageError(err, "--out and --calls name the same file", .{});
         const trace_would = if (setup.trace_dir) |p| try wouldBe(io, arena, p) else null;
         if (trace_would) |tw| for (runs) |r| {
             if (!r.trace) continue;
-            const t = try std.fs.path.join(arena, &.{ tw, try std.fmt.allocPrint(arena, "{s}.trc", .{r.run}) });
+            const joined = try std.fs.path.join(arena, &.{ tw, try std.fmt.allocPrint(arena, "{s}.trc", .{r.run}) });
+            // The trace file is made by its name in the folder, which follows a link there.
+            const t = try wouldBe(io, arena, joined) orelse joined;
+            if (isLink(io, t)) return fail(err, "{s}: cannot write its trace {s}: a link to nothing", .{ r.run, joined });
             if (samePath(o, t)) return usageError(err, "--out is the trace file of run {s}", .{r.run});
-            if (setup.calls_path) |cp| if (try resolveFile(io, arena, cp)) |c| if (samePath(c, t)) return usageError(err, "--calls is the trace file of run {s}", .{r.run});
+            if (calls_at) |c| if (samePath(c, t)) return usageError(err, "--calls is the trace file of run {s}", .{r.run});
         };
     }
 
@@ -157,12 +170,12 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
     defer if (trace_dir) |*d| d.close(io);
 
     var out: Output = undefined;
-    out.open(io, setup.out_path) catch |e| return fail(err, "cannot write {s}: {s}", .{ setup.out_path, @errorName(e) });
+    out.open(io, out_at orelse setup.out_path) catch |e| return fail(err, "cannot write {s}: {s}", .{ setup.out_path, @errorName(e) });
     defer out.close(io);
     var calls: ?*Output = null;
     var calls_out: Output = undefined;
     if (setup.calls_path) |p| {
-        calls_out.open(io, p) catch |e| return fail(err, "cannot write {s}: {s}", .{ p, @errorName(e) });
+        calls_out.open(io, calls_at orelse p) catch |e| return fail(err, "cannot write {s}: {s}", .{ p, @errorName(e) });
         calls = &calls_out;
     }
     defer if (calls) |c| c.close(io);
@@ -219,12 +232,18 @@ fn usageError(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 
     return exit_usage;
 }
 
-/// A file's path as it would be opened: its folder's real path (or the one it will have once
-/// made, wouldBe: --out may be in the trace folder, made first), then its name; null when a part
-/// of the folder is not a folder (then nothing can be opened there either).
-fn resolveFile(io: std.Io, arena: Allocator, path: []const u8) !?[]const u8 {
-    const dir = try wouldBe(io, arena, std.fs.path.dirname(path) orelse ".") orelse return null;
-    return try std.fs.path.join(arena, &.{ dir, std.fs.path.basename(path) });
+/// An output file's real path (wouldBe: links resolved, or the one it will have once made: --out
+/// may be in the trace folder, made first); null when a part of its folder is not a folder (then
+/// nothing can be opened there either).
+fn outputAt(io: std.Io, arena: Allocator, path: []const u8) !?[]const u8 {
+    return wouldBe(io, arena, path);
+}
+
+/// Whether `path` is itself a symbolic link (not followed). On a path wouldBe gave, one that did
+/// not resolve: a link to nothing, or a loop.
+fn isLink(io: std.Io, path: []const u8) bool {
+    const st = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return false;
+    return st.kind == .sym_link;
 }
 
 /// The real path `path` has (links resolved), or, when it does not exist, the one it will have

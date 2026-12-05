@@ -318,10 +318,21 @@ pub const SharedMemory = struct {
     }
 
     /// An engine on the store is disposed (Dispose, Net:3409): the last one empties the store
-    /// (SharedDataDict.Clear()), so the next engine made starts with nothing in it.
+    /// (SharedDataDict.Clear()), so the next engine made starts with nothing in it. A detach
+    /// without its attach (an engine disposed twice) is a programming error.
+    ///
+    /// The store has no lock: every engine on it today runs on one thread. A service that makes
+    /// engines on more than one thread must hold one lock around attach, detach, set and get,
+    /// as upstream's SharedDataLock does; and one that always keeps an engine alive never
+    /// empties the store, which is upstream's rule too.
     pub fn detach(self: *SharedMemory) void {
-        self.instances -|= 1;
-        if (self.instances > 0) return;
+        std.debug.assert(self.instances > 0);
+        self.instances -= 1;
+        if (self.instances == 0) self.clear();
+    }
+
+    /// Every key and value removed (SharedDataDict.Clear()).
+    pub fn clear(self: *SharedMemory) void {
         for (self.entries.items) |e| {
             self.gpa.free(e.key);
             self.gpa.free(e.data);

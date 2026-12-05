@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using EdiabasLib.Native;
 
 namespace Census.Tests;
 
@@ -153,19 +154,50 @@ public class InitRowsTests
         File.CreateSymbolicLink(Path.Combine(dir, "linkdir.prg"), "dir.prg");
         File.CreateSymbolicLink(Path.Combine(dir, "null.prg"), "/dev/null");
         File.CreateSymbolicLink(Path.Combine(dir, "dangling.prg"), "nowhere");
+        // Links to an SGBD in the folder and outside it: never opened (README D31).
+        File.CreateSymbolicLink(Path.Combine(dir, "linkin.prg"), "cmd_test1.prg");
+        var outside = TestFiles.TempCopy("cmd_test2.prg");
+        File.CreateSymbolicLink(Path.Combine(dir, "linkout.prg"), Path.Combine(outside, "cmd_test2.prg"));
         Assert.Equal(0, MkFifo(Path.Combine(dir, "fifo.prg"), Convert.ToUInt32("644", 8)));
         // Past the Zig engine's 32 MiB cap (README D22, D30), sparse: zeros, file type 0 (a group).
         using (var f = new FileStream(Path.Combine(dir, "big.prg"), FileMode.CreateNew)) f.SetLength((32 << 20) + 1);
         // TimeoutException if the census hangs (a FIFO or a device opened).
         var text = await Task.Run(() => ConceptCensus.RowsText(ConceptCensus.Rows(dir))).WaitAsync(TimeSpan.FromSeconds(60));
         var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        var names = new[] { "big.prg", "cmd_test1.prg", "dangling.prg", "dir.prg", "empty.prg", "fifo.prg", "junk.prg", "linkdir.prg", "null.prg" };
+        var names = new[] { "big.prg", "cmd_test1.prg", "dangling.prg", "dir.prg", "empty.prg", "fifo.prg", "junk.prg", "linkdir.prg", "linkin.prg", "linkout.prg", "null.prg" };
         Assert.Equal(names, lines.Select(l => System.Text.Json.JsonDocument.Parse(l).RootElement.GetProperty("file").GetString()).ToArray());
         foreach (var (name, line) in names.Zip(lines))
         {
             if (name == "cmd_test1.prg") Assert.Contains("\"status\":\"no_xsetpar\"", line);
             else Assert.Equal(string.Format(System.Globalization.CultureInfo.InvariantCulture, NotAFileRow, name), line);
         }
+    }
+
+    [Fact] // README D31: the census's row for a link is the reference's own failure
+    public void The_reference_engine_cannot_load_an_SGBD_through_a_link_either()
+    {
+        // MemoryStreamReader takes FileInfo.Length of the link itself, so GetFileType cannot read
+        // the file type: an ArgumentOutOfRangeException, no EDIABAS error, nothing sent. Its
+        // census row would be status error, error "failed": NotAFile's, which the census writes
+        // without opening the link.
+        var dir = TestFiles.TempCopy("cmd_test1.prg");
+        File.CreateSymbolicLink(Path.Combine(dir, "linkin.prg"), "cmd_test1.prg");
+        var cap = new CaptureInterface();
+        using var ed = EdiabasFactory.Create(dir, cap, noInitForVJobs: true);
+        Assert.Throws<ArgumentOutOfRangeException>(() => ed.ResolveSgbdFile("linkin"));
+        Assert.Empty(cap.Calls);
+        Assert.Equal(string.Format(System.Globalization.CultureInfo.InvariantCulture, NotAFileRow, "linkin.prg"),
+            ConceptCensus.RowsText(ConceptCensus.Rows(dir).Where(r => r.File == "linkin.prg")).TrimEnd('\n'));
+    }
+
+    [Fact]
+    public void IsInside_folds_ASCII_case_only_as_the_Zig_tool_does()
+    {
+        Assert.True(RealPaths.IsInside("/a/Ecu", "/A/ecu/x.jsonl"));
+        Assert.False(RealPaths.IsInside("/a/Ecu", "/a/Ecu2/x.jsonl"));
+        Assert.True(RealPaths.IsInside("/", "/x"));
+        // U+00C4 and U+00E4 differ beyond ASCII: not one folder to this test.
+        Assert.False(RealPaths.IsInside("/a/\u00C4", "/a/\u00E4/x"));
     }
 
     [Fact]
@@ -176,6 +208,10 @@ public class InitRowsTests
         Directory.CreateDirectory(Path.Combine(dir, "sub"));
         File.CreateSymbolicLink(Path.Combine(outside, "into"), dir);
         File.CreateSymbolicLink(Path.Combine(outside, "rows.jsonl"), Path.Combine(dir, "cmd_test1.prg"));
+        // A link in the folder to nothing: itself, inside. One to a file outside: allowed below.
+        File.CreateSymbolicLink(Path.Combine(dir, "dang.jsonl"), "nowhere.jsonl");
+        File.WriteAllText(Path.Combine(outside, "target.jsonl"), "old\n");
+        File.CreateSymbolicLink(Path.Combine(dir, "l.jsonl"), Path.Combine(outside, "target.jsonl"));
         var before = File.ReadAllBytes(Path.Combine(dir, "cmd_test1.prg"));
         foreach (var rows in new[]
                  {
@@ -184,13 +220,26 @@ public class InitRowsTests
                      Path.Combine(dir, "new", "rows.jsonl"),
                      Path.Combine(outside, "into", "rows.jsonl"),
                      Path.Combine(outside, "rows.jsonl"),
+                     Path.Combine(dir, "dang.jsonl"),
                      dir,
                  })
         {
             Assert.Equal(2, Program.Run(new[] { "concepts", dir, "--rows", rows }, () => Stream.Null));
         }
-        Assert.Equal(new[] { "cmd_test1.prg", "sub" }, Directory.EnumerateFileSystemEntries(dir).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray());
+        string[] Entries() => Directory.EnumerateFileSystemEntries(dir).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray();
+        var listing = new[] { "cmd_test1.prg", "dang.jsonl", "l.jsonl", "sub" };
+        Assert.Equal(listing, Entries());
         Assert.Equal(before, File.ReadAllBytes(Path.Combine(dir, "cmd_test1.prg")));
+
+        // A link in the folder to a file outside (R-outreal): the target is replaced, the link
+        // stays a link, nothing is made in the folder.
+        Assert.Equal(0, Program.Run(new[] { "concepts", dir, "--rows", Path.Combine(dir, "l.jsonl") }, () => Stream.Null));
+        Assert.StartsWith("{\"file\":\"cmd_test1.prg\"", File.ReadAllText(Path.Combine(outside, "target.jsonl")));
+        Assert.NotNull(new FileInfo(Path.Combine(dir, "l.jsonl")).LinkTarget);
+        Assert.Equal(listing, Entries());
+        // No folder for --rows: exit 1 before anything runs.
+        Assert.Equal(1, Program.Run(new[] { "concepts", dir, "--rows", Path.Combine(outside, "nowhere", "rows.jsonl") }, () => Stream.Null));
+        Assert.False(Directory.Exists(Path.Combine(outside, "nowhere")));
 
         // Outside: written, and an existing file replaced, not written through (a hard link to
         // a file of the folder keeps the folder's file as it was).
@@ -199,7 +248,7 @@ public class InitRowsTests
         Assert.Equal(0, Program.Run(new[] { "concepts", dir, "--rows", good }, () => Stream.Null));
         Assert.StartsWith("{\"file\":\"cmd_test1.prg\",\"status\":\"no_xsetpar\"", File.ReadAllText(good));
         Assert.Equal(before, File.ReadAllBytes(Path.Combine(dir, "cmd_test1.prg")));
-        Assert.Equal(new[] { "good.jsonl", "into", "rows.jsonl" }, Directory.EnumerateFileSystemEntries(outside).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(new[] { "good.jsonl", "into", "rows.jsonl", "target.jsonl" }, Directory.EnumerateFileSystemEntries(outside).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray());
     }
 
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]

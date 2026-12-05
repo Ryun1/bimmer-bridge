@@ -253,3 +253,20 @@ interpreter reachable:
   file it names. A NUL ends the text, as it ends upstream's string, so the rest never reaches the
   name. As upstream, the variant is never resolved again: a variant that names a group (itself
   included) fails at its open, and nothing recurses.
+- D31 (ruling R-sgbdlink): the engine does not load an SGBD or group file whose entry in the Ecu
+  folder is a symbolic link, wherever the link points: to a file of the folder, to a file outside
+  it, to a folder, to a device such as `/dev/null`, or to nothing. It answers as it answers a file
+  that is not there ("GetFileType: File not found", and a used file or a group's variant that is
+  a link fails to open as a missing one does), so a link never counts towards two names that
+  differ only by case (D16) either. The entry is taken from the folder's listing by its own kind,
+  never followed (`src/ecu_folder.zig`'s `sgbdEntry`), and opened with `O_NOFOLLOW` on Linux and
+  macOS alike, so a link swapped in after the listing fails the open (`ELOOP`) instead of being
+  followed; that open is an unreadable file, as any other that fails. The reference fails on every
+  link too, with another error: on Linux and the Mac, EdiabasLib's `MemoryStreamReader` takes the
+  link's own length (`FileInfo.Length`), so `GetFileType` cannot read the file type and throws
+  "GetFileType: Unable to read file" (an `ArgumentOutOfRangeException`, no EDIABAS error); on
+  Windows, the reference's own system, it would follow the link. A link is the one way a name
+  inside the Ecu folder reaches a file outside it, and it needs write access to the folder. User
+  files (`fopen`, D22) are unchanged: a link there is followed and refused only when it resolves
+  outside the folder. `describe` and `ecus` (`src/describe.zig`, the agent's `EcuFolder.cs` port)
+  still list and read a link to a file. The cost: an Ecu folder built of links must be copied.

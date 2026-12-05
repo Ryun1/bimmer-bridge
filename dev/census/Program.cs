@@ -74,13 +74,14 @@ public static class Program
         Console.Error.WriteLine("  without characters beyond U+FFFF is UTF-8 byte order. FILE must not be inside DIR; nothing");
         Console.Error.WriteLine("  is written into DIR (each listing is made in a fresh temporary folder).");
         Console.Error.WriteLine("concepts --rows FILE: one JSON line per .prg of the folder (extension in any case; a folder, a link,");
-        Console.Error.WriteLine("  a FIFO or a device named so too), sorted by the bytes of the name, each the row");
+        Console.Error.WriteLine("  a FIFO or a device named so too, never opened: a row with status error), sorted by the bytes of the name, each the row");
         Console.Error.WriteLine("  {\"file\",\"status\",\"concept\",\"params\",\"calls\",\"error\",\"sets\"} that `ediabasd-run init-census`");
         Console.Error.WriteLine("  writes too: the status ok, no_xsetpar, job_error or error; error null, an EDIABAS error's name,");
         Console.Error.WriteLine("  \"stopped: MEMBER\" or \"failed\"; sets as `coverage run` writes them. The folder's real path is");
         Console.Error.WriteLine("  the engine's EcuPath, written \"<ECU>\". FILE must be outside the folder (real paths compared,");
-        Console.Error.WriteLine("  links resolved; exit 2 otherwise); it is written whole to a new file beside it, then renamed");
-        Console.Error.WriteLine("  over it, so nothing in the folder is written, renamed or deleted, through any link.");
+        Console.Error.WriteLine("  links resolved, without ASCII case; exit 2 otherwise) and its folder must exist (exit 1); it is");
+        Console.Error.WriteLine("  written whole to a new file beside its real path, then renamed over it (a link is replaced at");
+        Console.Error.WriteLine("  its target), so nothing in the folder is written, renamed or deleted, through any link.");
         return 2;
     }
 
@@ -164,6 +165,12 @@ public static class Program
                 Console.Error.WriteLine("census: cannot write " + rowsFile + ": it is a folder");
                 return 1;
             }
+            // Its folder is there before anything runs.
+            if (!Directory.Exists(Path.GetDirectoryName(rowsPath) ?? "/"))
+            {
+                Console.Error.WriteLine("census: no folder for --rows: " + rowsFile);
+                return 1;
+            }
         }
         var both = ConceptCensus.Both(ecuPath);
         var rows = both.Select(b => b.Row).ToList();
@@ -191,8 +198,10 @@ public static class Program
         return 0;
     }
 
-    /// Writes text to a new file in path's folder, then renames it over path: an existing path
-    /// (a link, or a hard link to a file elsewhere) is replaced, never written through.
+    /// Writes text to a new file in path's folder, then renames it over path: an existing file at
+    /// path (a hard link to a file elsewhere among them) is replaced, never written through. path
+    /// is --rows' real path (RealPaths.WouldBe), the one checked: for a --rows that is a link,
+    /// the link's target is replaced and the link stays; a link to nothing is replaced itself.
     static void WriteBeside(string path, string text)
     {
         var tmp = Path.Combine(Path.GetDirectoryName(path) ?? ".", "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");

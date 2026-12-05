@@ -3060,3 +3060,40 @@ test "the shared memory is emptied as the last engine on it is disposed, as upst
     defer third.deinit();
     try testing.expectEqualStrings("", try Run.value(&third));
 }
+
+test "README D31: an SGBD or group file whose folder entry is a symbolic link is not there, wherever the link points" {
+    // Ruling R-sgbdlink: the reference fails on every link too (MemoryStreamReader takes the
+    // link's own length, FileInfo.Length, so GetFileType cannot read it: "Unable to read file");
+    // this engine answers as for a file that is not there.
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try DiskRig.create(&.{
+        prgSpec(a, "real.prg"),
+        group(a, "g.grp", ident(a, "real", null)),
+    });
+    defer t.destroy();
+    var outside = testing.tmpDir(.{});
+    defer outside.cleanup();
+    try outside.dir.writeFile(io, .{ .sub_path = "far.prg", .data = try build(a, prgSpec(a, "far.prg")) });
+    const far = try outside.dir.realPathFileAlloc(io, "far.prg", a);
+    try t.tmp.dir.createDirPath(io, "sub");
+    try t.tmp.dir.symLink(io, "real.prg", "inside.prg", .{});
+    try t.tmp.dir.symLink(io, far, "out.prg", .{});
+    try t.tmp.dir.symLink(io, "sub", "dir.prg", .{ .is_directory = true });
+    try t.tmp.dir.symLink(io, "/dev/null", "null.prg", .{});
+    try t.tmp.dir.symLink(io, "nowhere.prg", "dangling.prg", .{});
+    try t.tmp.dir.symLink(io, "g.grp", "lg.grp", .{});
+
+    for ([_][]const u8{ "inside", "out", "dir", "null", "dangling", "lg", "missing" }) |n| {
+        const f = (try t.e.resolveSgbd(n)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings(file_not_found_message, f.failed);
+        try testing.expectEqualStrings("", t.e.sgbd_file_name.items);
+    }
+    // The files the links name are found by their own names.
+    try testing.expectEqual(null, try t.e.resolveSgbd("real"));
+    try testing.expectEqualStrings("real.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqual(null, try t.e.resolveSgbd("g"));
+    try testing.expectEqualStrings("real.prg", t.e.sgbd_file_name.items);
+}

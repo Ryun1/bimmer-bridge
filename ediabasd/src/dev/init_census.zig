@@ -13,7 +13,11 @@
 //!
 //! The row: `{"file","status","concept","params","calls","error","sets"}`.
 //! - `file`: the name as on disk (a name that is not UTF-8 is written as .NET decodes it, each
-//!   bad sequence U+FFFD). Rows are sorted by that text's bytes.
+//!   bad sequence U+FFFD). Rows are sorted by that text's bytes; two names that are not UTF-8
+//!   and decode to one text (Linux only: a Mac's volume holds only UTF-8 names) are ordered by
+//!   their bytes on disk here, by the folder listing's order in .NET, which sorts the text only
+//!   (its OrderBy is stable, and the bytes are gone once decoded). .NET cannot open such a name
+//!   either (it opens the decoded text), so the rows differ there anyway.
 //! - `status`: the census's. `error` when the name did not resolve, or the job failed with no
 //!   EDIABAS error and no stop before it called the interface or set parameters (the file did
 //!   not parse); else `ok` when the parameters were set at all (ENDE included), `job_error` when
@@ -29,14 +33,24 @@
 //!   failure, the Ecu folder as `<ECU>`.
 //!
 //! An entry that is not a regular file of at least one byte (a folder named `x.prg`, a FIFO, a
-//! device, a link to one or to nothing, an empty file) is never opened: its row is status
-//! `error`, error `failed`, nothing else (what EdiabasLib gives an empty file). One bad file
-//! never ends the run.
+//! device, an empty file) or that is a symbolic link, wherever it points, is never opened: its
+//! row is status `error`, error `failed`, nothing else. That is the row EdiabasLib gives an empty
+//! file, and a link to a file (GetFileType reads the link's own length, FileInfo.Length, and
+//! throws "Unable to read file", which is no EDIABAS error); the engine itself loads no link
+//! either (README D31). One bad file never ends the run.
+//!
+//! Names that differ only by letter case (`x.prg` beside `X.PRG`; only a case-sensitive folder,
+//! Linux, holds both) each have a row. Here each is the engine's lookup refusing both (README
+//! D16: Ambiguous, the open fails), so each row is status `error`, error `failed`. EdiabasLib on
+//! Linux reads the file type through the name as spelled and opens the lower-cased name when it
+//! exists, so its rows differ there (both rows can be the lower-case file's).
 //!
 //! FILE must be outside DIR: real paths compared (links resolved, a path that does not exist yet
-//! as its folder's real path and its name), without ASCII case. It is written whole to a new file
-//! beside it, then renamed over it, so nothing in DIR is written, renamed or deleted, through a
-//! link or a hard link either.
+//! as its folder's real path and its name, a link to nothing as itself), without ASCII case. The
+//! file is made, written and renamed at that real path, the one compared (ruling R-outreal): a
+//! FILE that is a link is replaced at the link's target, and the new file is made beside the
+//! target, never beside the link. So nothing in DIR is written, renamed or deleted, through a link
+//! or a hard link either.
 
 const std = @import("std");
 const engine = @import("../interp/engine.zig");
@@ -92,13 +106,15 @@ pub fn censusJob(io: std.Io, gpa: Allocator, dir: []const u8, out: []const u8, j
         try err.flush();
         return exit_usage;
     }
-    if (cwd.statFile(io, out, .{})) |st| {
+    // From here on the file is reached by out_real only (R-outreal): what was checked is what is
+    // written.
+    if (cwd.statFile(io, out_real, .{})) |st| {
         if (st.kind == .directory) return fail(err, "cannot write {s}: IsDir", .{out});
     } else |_| {}
 
     const names = try listPrg(io, arena, ecu);
 
-    var af = cwd.createFileAtomic(io, out, .{ .replace = true }) catch |e| return fail(err, "cannot write {s}: {s}", .{ out, @errorName(e) });
+    var af = cwd.createFileAtomic(io, out_real, .{ .replace = true }) catch |e| return fail(err, "cannot write {s}: {s}", .{ out, @errorName(e) });
     defer af.deinit(io);
     var buf: [64 * 1024]u8 = undefined;
     var fw = af.file.writerStreaming(io, &buf);
@@ -197,7 +213,8 @@ const stop_prefix = "capture interface: stopped at '";
 /// One file's row (ConceptCensus.RunOne). `gpa` serves the user files' bytes; everything the row
 /// holds is in `arena`.
 pub fn censusOne(io: std.Io, arena: Allocator, gpa: Allocator, shared: *machine.SharedMemory, ecu: std.Io.Dir, ecu_real: []const u8, name: Name, job: []const u8) !Row {
-    const st = ecu.statFile(io, name.raw, .{}) catch return notAFile(name);
+    // The entry itself, not followed: a link is never opened (README D31).
+    const st = ecu.statFile(io, name.raw, .{ .follow_symlinks = false }) catch return notAFile(name);
     if (st.kind != .file or st.size == 0) return notAFile(name);
 
     const capture = try arena.create(iface_capture.Capture);

@@ -46,10 +46,13 @@ public static class ConceptCensus
         return rows;
     }
 
-    /// An entry that is not a regular file of at least one byte (a folder, a FIFO, a device, a
-    /// link to one or to nothing, an empty file): never opened (a FIFO's or a device's open could
-    /// block, or reach a device). EdiabasLib cannot read an empty file either (GetFileType's read
-    /// of the file type fails), so the row is the one it would give.
+    /// An entry that is not a regular file of at least one byte (a folder, a FIFO, a device, an
+    /// empty file) or is a symbolic link, wherever it points: never opened (a FIFO's or a
+    /// device's open could block, or reach a device; a link can lead out of the folder, and the
+    /// Zig engine loads none, README D31). EdiabasLib cannot read an empty file or a link to a file
+    /// either: GetFileType's read of the file type fails (for a link, MemoryStreamReader takes the
+    /// link's own length, FileInfo.Length), with an ArgumentOutOfRangeException, no EDIABAS error.
+    /// So the row is the one it would give.
     static (CensusRow, InitRow) NotAFile(string file) =>
         (new CensusRow(file, "error", null, null, Array.Empty<uint>(), Array.Empty<string>(), "not a regular file of at least one byte"),
          new InitRow(file, "error", null, Array.Empty<uint>(), Array.Empty<string>(), "failed", []));
@@ -169,7 +172,11 @@ public static class InitEntries
 {
     /// The names of dir's entries (any kind: a folder, a link or a FIFO named x.prg too) whose
     /// extension is .prg in any case, sorted by the bytes of their UTF-8 form (ordinal by UTF-8;
-    /// .NET decodes a name that is not UTF-8 with U+FFFD, and so does the Zig tool).
+    /// .NET decodes a name that is not UTF-8 with U+FFFD, and so does the Zig tool). Two names
+    /// that are not UTF-8 and decode to one text (Linux only) keep the folder listing's order here
+    /// (OrderBy is stable, and the bytes are gone once decoded); the Zig tool orders them by
+    /// their bytes on disk. Neither row can match then anyway: .NET opens the decoded text, which
+    /// is not the file's name.
     public static IReadOnlyList<string> Find(string dir) =>
         Directory.EnumerateFileSystemEntries(dir)
             .Select(Path.GetFileName)
@@ -177,16 +184,15 @@ public static class InitEntries
             .OrderBy(n => n, Utf8Order.Instance)
             .ToList();
 
-    /// A regular file of at least one byte, a link followed to its final target. FileInfo of a
-    /// link reports the link itself, so the target is looked at; a FIFO or a device has length 0.
+    /// A regular file of at least one byte, and not a symbolic link (README D31: never followed,
+    /// wherever it points). FileInfo describes the entry itself; a FIFO or a device has length 0.
     public static bool IsNonEmptyFile(string path)
     {
         try
         {
-            if (Directory.Exists(path)) return false;
-            FileSystemInfo info = new FileInfo(path);
-            if (info.LinkTarget != null) info = info.ResolveLinkTarget(returnFinalTarget: true);
-            if (info is not FileInfo f || !f.Exists || (f.Attributes & FileAttributes.Directory) != 0) return false;
+            var f = new FileInfo(path);
+            if (!f.Exists || f.LinkTarget != null) return false;
+            if ((f.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
             return f.Length > 0;
         }
         catch (IOException) { return false; }
@@ -240,14 +246,19 @@ public static class RealPaths
         };
     }
 
-    /// Whether `path` is `dir` or inside it, both real paths, compared without ASCII case (a Mac's
-    /// default volume ignores case; on Linux this refuses more, never less).
+    /// Whether `path` is `dir` or inside it, both real paths, compared without ASCII case only,
+    /// as the Zig tool compares them (a Mac's default volume ignores case; on Linux this refuses
+    /// more, never less).
     public static bool IsInside(string dir, string path)
     {
-        if (!path.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) return false;
+        if (path.Length < dir.Length) return false;
+        for (var i = 0; i < dir.Length; i++)
+            if (AsciiLower(path[i]) != AsciiLower(dir[i])) return false;
         if (path.Length == dir.Length || dir.EndsWith('/')) return true;
         return path[dir.Length] == '/';
     }
+
+    static char AsciiLower(char c) => c is >= 'A' and <= 'Z' ? (char)(c + 32) : c;
 }
 
 static class SgbdFiles

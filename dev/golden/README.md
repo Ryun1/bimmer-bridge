@@ -73,9 +73,21 @@ against these files.
   error's name, `"stopped: MEMBER"` or `"failed"`; sets as `coverage run` writes them, the Ecu
   folder `<ECU>`). Only those five are copied: upstream's folder holds BMW-derived SGBDs beside
   them. `ediabasd-run init-census` (`ediabasd/src/dev/init_census.zig`) must write the same
-  bytes. Written by `dev/census.Tests/ConceptCensusTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
-  test dev/census.Tests --filter "FullyQualifiedName~InitRowsTests"`), which also builds it from
-  a copy in a second folder and gets the same text.
+  bytes. Where the two tools' rows cannot be the same: names that differ only by letter case
+  (`x.prg` beside `X.PRG`, a case-sensitive folder, Linux only) each get a row from both, but the
+  Zig engine refuses both names (`ediabasd/README.md` D16), so each of its rows is status `error`,
+  error `failed`, while EdiabasLib on Linux reads the file type through the name as spelled and
+  runs the lower-cased file when there is one, so its rows can both be that file's; two names
+  that are not UTF-8 and decode to one text (Linux only) are ordered by their bytes on disk by
+  the Zig tool and by the folder listing's order by the .NET one, and .NET cannot open either
+  (it opens the decoded text). An entry that is a symbolic link, wherever it points, is never
+  opened by either tool: its row is status `error`, error `failed`, the reference's own row for a
+  link to a file (D31). A file the Zig engine refuses by a bound of `ediabasd/README.md` (a name
+  outside "the rule an SGBD name a caller gives follows", D30 and D20: 1 to 64 ASCII letters,
+  digits and `_`) has an `error` row there only. Written by
+  `dev/census.Tests/ConceptCensusTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests
+  --filter "FullyQualifiedName~InitRowsTests"`), which also builds it from a copy in a second
+  folder and gets the same text.
 - `opcodes.json`: upstream's opcode table (`coverage opcodes`, EdiabasNet's private `OcList` read by
   reflection), in table order: code, mnemonic, and whether EdiabasLib implements it.
 - `json-escaping.txt`: how `coverage run`'s two JSON writers escape a string, as .NET 10 gives
