@@ -266,8 +266,8 @@ pub const Engine = struct {
     nesting: u8 = 0,
     deepest: u8 = 0,
     /// How the open SGBD's memory is reset at the next open. For tests only: production keeps
-    /// `.retain_capacity` (the room is reused, R-hostgrowth). The R-resultlife test puts
-    /// sgbd_arena over the testing allocator and sets `.free_all`, so that anything still
+    /// `.retain_capacity` (the room is reused, R-hostgrowth). The R-resultlife tests put
+    /// sgbd_arena over the tests' Poisoning allocator and set `.free_all`, so that anything still
     /// pointing into the old SGBD's memory reads freed, poisoned memory instead of old bytes
     /// that happen to survive, and the copy keepResultSets makes is proven. Any mode is safe.
     sgbd_reset: std.heap.ArenaAllocator.ResetMode = .retain_capacity,
@@ -2032,8 +2032,9 @@ test "R-tabfail (README D26): a failed open, its table list or its job list corr
 test "R-resultlife: the results of the last job outlive the SGBD memory a reopen frees" {
     // Job J on t; resolve u; a job on u that ends before its loop (SYS-0008) leaves
     // _resultSets as J made them, though their SGBD's memory was reset for u. The SGBD memory
-    // is here freed back to the testing allocator at each open (`.free_all`), which poisons
-    // it, so a result still pointing there cannot read right by luck.
+    // is here freed at each open (`.free_all`) through Poisoning, which overwrites it with
+    // 0xAA first (the testing allocator alone leaves a freed small slot's bytes as they were),
+    // so a result still pointing there cannot read right by luck.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2044,7 +2045,7 @@ test "R-resultlife: the results of the last job outlive the SGBD memory a reopen
         .{ .name = "u.prg", .jobs = &.{.{ "INITIALISIERUNG", initDone(a, 1) }} },
     });
     defer t.destroy();
-    t.e.sgbd_arena.* = .init(testing.allocator);
+    t.e.sgbd_arena.* = .init(Poisoning.allocator());
     t.e.sgbd_reset = .free_all;
     defer t.e.sgbd_arena.deinit();
     try t.resolve("t");
