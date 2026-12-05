@@ -149,3 +149,10 @@ interpreter reachable:
   large or ambiguous (D16) is SYS-0002 too, as an open that fails inside `tabsetex`'s `try`. Each
   file is read once per open SGBD (`src/interp/ops_tables.zig`'s `Cache`), where EdiabasLib opens it
   again at each `tabsetex`; the answers differ only if the file changes on disk meanwhile.
+- D21 (proposed, to be confirmed by Ryan): a single `wait` or `waitex` sleeps at most 60 s, the most
+  a job is ever given (`maxJobTimeoutSeconds`' limit). A longer one, or `waitex $FFFFFFFF` (which
+  EdiabasLib passes to `Thread.Sleep` as -1, a sleep without end), fails the job and sleeps
+  nothing (`src/interp/clock.zig`'s `max_wait_ms`). EdiabasLib sleeps up to 24.8 days, and a wait
+  is not interruptible, so the job's own timeout could not end it. A sleep below -1 (`wait`'s
+  seconds times 1000 wrap as a 32-bit unsigned number, then are read as signed) fails as
+  EdiabasLib's does.

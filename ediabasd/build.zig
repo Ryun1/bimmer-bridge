@@ -15,10 +15,13 @@ pub fn build(b: *std.Build) void {
     // This engine's own sources, scanned by the D1 test in src/root.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
 
+    // The C library: the interpreter's clock (src/interp/clock.zig) asks it for the local time
+    // zone, as DateTime.Now is local time.
     const mod = b.addModule("ediabasd", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
     addEngineImports(b, mod, target, optimize, options);
 
@@ -130,6 +133,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/root.zig"),
             .target = linux_target,
             .optimize = optimize,
+            .link_libc = true,
         });
         addEngineImports(b, linux_mod, linux_target, optimize, options);
         const linux_tests = b.addTest(.{ .root_module = linux_mod });

@@ -385,6 +385,8 @@ pub const Machine = struct {
     raised: errors.Code = errors.err_none,
     /// The message of the last Failed.
     failure: []const u8 = "",
+    /// Room for a message failFmt builds; `failure` points into it until the next failFmt.
+    failure_buf: [160]u8 = undefined,
     /// Where SetError writes its "SetError: NAME" line (and trace.zig the steps); the run loop
     /// sets it. Null: no trace, and nothing is built for one (as upstream below log level Info).
     trace: ?*std.Io.Writer = null,
@@ -497,6 +499,13 @@ pub const Machine = struct {
     /// Upstream's other exceptions, with upstream's message.
     pub fn fail(self: *Machine, comptime message: []const u8) OpError {
         self.failure = message;
+        return error.Failed;
+    }
+
+    /// Upstream's other exceptions, with a message that carries a value (.NET's own formatted
+    /// messages). A message longer than the room is cut there.
+    pub fn failFmt(self: *Machine, comptime fmt: []const u8, args: anytype) OpError {
+        self.failure = std.fmt.bufPrint(&self.failure_buf, fmt, args) catch &self.failure_buf;
         return error.Failed;
     }
 

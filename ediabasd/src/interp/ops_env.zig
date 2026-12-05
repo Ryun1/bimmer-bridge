@@ -1,11 +1,14 @@
 //! The opcodes that read and write the job's surroundings: the config opcodes (cfgig cfgsg
-//! cfgis) here; the clock (date time ticks), the waits (wait waitex) and the plugin opcodes
-//! (plink plinkv ppush ppop ppushflt ppopflt ppushy ppopy pjtsr) come with task 6 and are
-//! NotPorted until then. Each handler is a 1:1 port of its EdOperations.cs function, quirks
-//! included, named in its doc comment.
+//! cfgis), the clock (date time ticks), the waits (wait waitex) and the 9 plugin opcodes
+//! (plink plinkv ppush ppop ppushflt ppopflt ppushy ppopy pjtsr; upstream's tenth, pcall, has no
+//! function and stays unimplemented in run.zig). Each handler is a 1:1 port of its
+//! EdOperations.cs function, quirks included, named in its doc comment.
 //!
 //! The config opcodes read and write props.zig's Props, the engine's, which the JobHost hands in.
-//! An opcode only ever runs inside a job, so every set is made with the job running.
+//! An opcode only ever runs inside a job, so every set is made with the job running. Time and
+//! sleep go through Ctx.clock (clock.zig), never std.Io. The plugin opcodes are what upstream
+//! leaves them: they log (this engine has no log) and change nothing, except that the pops store
+//! a zero.
 
 const std = @import("std");
 const machine = @import("machine.zig");
@@ -13,23 +16,24 @@ const operand = @import("operand.zig");
 const numbers = @import("numbers.zig");
 const ops_core = @import("ops_core.zig");
 const props = @import("props.zig");
+const clock = @import("clock.zig");
 const run = @import("run.zig");
 const Machine = machine.Machine;
 const OpError = machine.OpError;
 const Instruction = operand.Instruction;
 
-/// The engine's parts these opcodes use. Task 6 adds the clock.
-pub const Ctx = struct { props: *props.Props };
+/// The engine's parts these opcodes use: the config properties and the clock.
+pub const Ctx = struct { props: *props.Props, clock: clock.Clock };
 
 pub const mnemonics = [_][]const u8{ "cfgig", "cfgsg", "cfgis", "date", "time", "ticks", "wait", "waitex", "plink", "plinkv", "ppush", "ppop", "ppushflt", "ppopflt", "ppushy", "ppopy", "pjtsr" };
 
 const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void;
-/// The handlers of the first `ported` mnemonics; the rest are NotPorted.
-const handlers = [_]Fn{ cfgig, cfgsg, cfgis };
+/// The handler of each of `mnemonics`, in its order.
+const handlers = [_]Fn{ cfgig, cfgsg, cfgis, date, time, ticks, wait, waitex, plink, plinkv, ppush, ppop, ppushflt, ppopflt, ppushy, ppopy, pjtsr };
 
-/// Runs `op` if it is one of `mnemonics` this file has ported; any other opcode is NotPorted.
+/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted.
 pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) OpError!void {
-    inline for (mnemonics[0..handlers.len], handlers) |name, h| {
+    inline for (mnemonics, handlers) |name, h| {
         if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
     }
     return error.NotPorted;
@@ -81,27 +85,129 @@ pub fn cfgis(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
 /// The failure of the config cap (D19).
 pub const too_large_message = std.fmt.comptimePrint("config: more than {d} names or {d} bytes of config properties", .{ props.Props.max_names, props.Props.max_bytes });
 
+/// OpDate (EdOperations.cs:436): arg 0 must be a register; DateTime.Now's day, month, year % 100,
+/// week of the year (.NET's FirstFourDayWeek rule, not ISO 8601's) and weekday (Sunday 7), five
+/// bytes written with SetArrayData (a string register in mode reg_s only). No flag.
+pub fn date(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    _ = try ops_core.register(m, &ins.a0, "OpDate: Invalid type");
+    const now = ctx.clock.now();
+    const bytes = clock.dateBytes(now.year, now.month, now.day);
+    return ins.a0.setArray(m, &bytes);
+}
+
+/// OpTime (EdOperations.cs:2667): arg 0 must be a register; DateTime.Now's hour, minute and
+/// second, three bytes written with SetArrayData. No flag.
+pub fn time(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    _ = try ops_core.register(m, &ins.a0, "OpTime: Invalid type");
+    const now = ctx.clock.now();
+    return ins.a0.setArray(m, &.{ now.hour, now.minute, now.second });
+}
+
+/// OpTicks (EdOperations.cs:2656): arg 0 must be a register; `(EdValueType)(DateTime.Now.Ticks /
+/// 10000)`, the local millisecond count's low 32 bits, written with SetRawData(value). No flag.
+pub fn ticks(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    _ = try ops_core.register(m, &ins.a0, "OpTicks: Invalid type");
+    return ins.a0.setValue(m, @truncate(ctx.clock.now().ticks_ms));
+}
+
+/// OpWait (EdOperations.cs:3267): Thread.Sleep((int)(arg0.GetValueData() * 1000)), the product
+/// wrapping as a uint and cast to int unchecked (see sleepFor).
+pub fn wait(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    const v = try ins.a0.value(m);
+    return sleepFor(ctx, m, @bitCast(v *% 1000));
+}
+
+/// OpWaitex (EdOperations.cs:3273): Thread.Sleep((int)arg0.GetValueData()).
+pub fn waitex(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    return sleepFor(ctx, m, @bitCast(try ins.a0.value(m)));
+}
+
+/// Thread.Sleep(ms): below -1 it throws ArgumentOutOfRangeException (its message as dotnet 10
+/// gives it, without the "(Parameter …)" and "Actual value" lines). -1 (Timeout.Infinite) and
+/// anything above clock.max_wait_ms fail the job and sleep nothing (D21), where upstream sleeps
+/// for ever or up to 24.8 days.
+fn sleepFor(ctx: Ctx, m: *Machine, ms: i32) OpError!void {
+    if (ms < -1) return m.failFmt("millisecondsTimeout ('{d}') must be greater than or equal to '-1'.", .{ms});
+    if (ms == -1 or ms > clock.max_wait_ms) return m.fail(wait_too_long_message);
+    ctx.clock.sleep(@intCast(ms)); // 0 to max_wait_ms
+}
+
+/// The failure of the wait bound (D21).
+pub const wait_too_long_message = std.fmt.comptimePrint("wait: more than {d} ms, or without end", .{clock.max_wait_ms});
+
+/// OpPjtsr (EdOperations.cs:1880): logs "Ignoring"; nothing is read or changed.
+pub fn pjtsr(_: Ctx, _: *Machine, _: *const Instruction) OpError!void {}
+
+/// OpPlink (EdOperations.cs:1886): logs "Ignoring plugin {0}" with arg 0's GetStringData, which is
+/// read whether or not the line is logged, so an operand that cannot be read fails the job.
+pub fn plink(_: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    _ = try ins.a0.string(m);
+}
+
+/// OpPlinkv (EdOperations.cs:1892): as plink, with arg 1's GetValueData read after arg 0's string
+/// for the line's version.
+pub fn plinkv(_: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    _ = try ins.a0.string(m);
+    _ = try ins.a1.value(m);
+}
+
+/// OpPpush (EdOperations.cs:1998): logs "Ignoring"; nothing is read or changed.
+pub fn ppush(_: Ctx, _: *Machine, _: *const Instruction) OpError!void {}
+
+/// OpPpop (EdOperations.cs:1969): SetRawData((EdValueType)0) into arg 0 (no register check: the
+/// operand's own failure), then Overflow cleared and UpdateFlags(0, arg0.GetDataLen()): Z set,
+/// S cleared; C kept.
+pub fn ppop(_: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    try ins.a0.setValue(m, 0);
+    m.flags.overflow = false;
+    return ops_core.updateFlags(m, 0, try ins.a0.dataLen(m, false));
+}
+
+/// OpPpushflt (EdOperations.cs:2004): logs "Ignoring"; nothing is read or changed.
+pub fn ppushflt(_: Ctx, _: *Machine, _: *const Instruction) OpError!void {}
+
+/// OpPpopflt (EdOperations.cs:1980): SetRawData((EdFloatType)0) into arg 0, then Overflow
+/// cleared; the other flags kept.
+pub fn ppopflt(_: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    try ins.a0.setFloat(m, 0);
+    m.flags.overflow = false;
+}
+
+/// OpPpushy (EdOperations.cs:2010): logs "Ignoring"; nothing is read or changed.
+pub fn ppushy(_: Ctx, _: *Machine, _: *const Instruction) OpError!void {}
+
+/// OpPpopy (EdOperations.cs:1990): SetArrayData(ByteArray0), an empty array, into arg 0 (a string
+/// register in mode reg_s only). No flag.
+pub fn ppopy(_: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+    return ins.a0.setArray(m, "");
+}
+
 const testing = std.testing;
 const errors = @import("errors.zig");
 const best_asm = @import("../testing/best_asm.zig");
 const reg = best_asm.reg;
 const TestRig = operand.TestRig;
 
-/// A rig and its config properties, for one test.
+/// A rig, its config properties and a fixed clock (2021-01-03, a Sunday, 23:59:07), for one test.
 const Rig = struct {
     t: *TestRig,
     props: props.Props,
+    fixed: clock.Fixed,
 
     fn create(a: *best_asm.Asm) !*Rig {
         const r = try testing.allocator.create(Rig);
         errdefer testing.allocator.destroy(r);
         const t = try TestRig.create(a.bytes(), 1024);
         errdefer t.destroy();
-        r.* = .{ .t = t, .props = try .init(t.arena.allocator(), "/ecu") };
+        r.* = .{ .t = t, .props = try .init(t.arena.allocator(), "/ecu"), .fixed = .{
+            .gpa = testing.allocator,
+            .local = .{ .year = 2021, .month = 1, .day = 3, .hour = 23, .minute = 59, .second = 7, .ticks_ms = 0 },
+        } };
         return r;
     }
 
     fn destroy(r: *Rig) void {
+        r.fixed.deinit();
         r.t.destroy();
         testing.allocator.destroy(r);
     }
@@ -115,9 +221,17 @@ const Rig = struct {
         const op = run.opcode(i.opcode).?;
         switch (op.kind) {
             .core => |h| try h(m, &i),
-            .host => try exec(.{ .props = &r.props }, m, op, &i),
+            .host => try exec(r.ctx(), m, op, &i),
             .unimplemented => return error.TestUnexpectedResult,
         }
+    }
+
+    fn ctx(r: *Rig) Ctx {
+        return .{ .props = &r.props, .clock = r.fixed.clock() };
+    }
+
+    fn long(r: *Rig, l: usize) u32 {
+        return std.mem.readInt(u32, r.t.m.ints[l * 4 ..][0..4], .little);
     }
 };
 
@@ -125,13 +239,14 @@ fn str(comptime s: []const u8) best_asm.Arg {
     return .{ .imm_str = s ++ "\x00" };
 }
 
-test "exec: the 17 mnemonics are run.zig's host entries; the 14 of task 6 are NotPorted" {
+test "exec: the 17 mnemonics are run.zig's host entries, each one ported" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    _ = a.op("wait", .{ .imm8 = 1 }, .none).op("move", .{ .reg_l = reg.L0 }, .{ .imm8 = 1 });
+    _ = a.op("pjtsr", .{ .imm32 = 0 }, .none).op("move", .{ .reg_l = reg.L0 }, .{ .imm8 = 1 });
     const r = try Rig.create(&a);
     defer r.destroy();
+    try testing.expectEqual(mnemonics.len, handlers.len);
     var found: usize = 0;
     for (0..operand.opcode_count) |c| {
         const op = run.opcode(@intCast(c)).?;
@@ -143,16 +258,12 @@ test "exec: the 17 mnemonics are run.zig's host entries; the 14 of task 6 are No
         }
     }
     try testing.expectEqual(17, found);
-    const m = &r.t.m;
-    for (mnemonics[handlers.len..]) |n| {
-        for (0..operand.opcode_count) |c| {
-            const op = run.opcode(@intCast(c)).?;
-            if (!std.mem.eql(u8, n, op.mnemonic)) continue;
-            const i: Instruction = .{ .addr = 0, .next = 0, .opcode = @intCast(c), .a0 = .{}, .a1 = .{} };
-            try testing.expectError(error.NotPorted, exec(.{ .props = &r.props }, m, op, &i));
-        }
-    }
-    try testing.expectError(error.NotPorted, r.step()); // wait: task 6's
+    // Any other opcode is NotPorted here.
+    const move = run.opcode(0x00).?;
+    try testing.expectEqualStrings("move", move.mnemonic);
+    const i: Instruction = .{ .addr = 0, .next = 0, .opcode = 0x00, .a0 = .{}, .a1 = .{} };
+    try testing.expectError(error.NotPorted, exec(r.ctx(), &r.t.m, move, &i));
+    try r.step();
 }
 
 test "cfgsg: a missing name leaves the register as it was" {
@@ -323,4 +434,270 @@ fn nextOf(m: *Machine, start: u32, n: usize) !u32 {
 fn withPc(m: *Machine, pc: u32) *Machine {
     m.pc = pc;
     return m;
+}
+
+test "date stores day, month, year mod 100, week, weekday (Sunday 7) as five bytes" {
+    // Ops:436 on the Rig's 2021-01-03, a Sunday in .NET's week 53 (numeric-cases.json's
+    // 0301153507). arg 0 must be a register; SetArrayData takes only a string register.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("date", .{ .reg_s = reg.S1 }, .none)
+        .op("date", str("x"), .none)
+        .op("date", .{ .reg_l = reg.L0 }, .none);
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const m = &r.t.m;
+    try r.t.s(reg.S1, "old text\x00");
+    const flags = m.flags;
+    try r.step();
+    try testing.expectEqualSlices(u8, "\x03\x01\x15\x35\x07", r.t.content(reg.S1));
+    try testing.expectEqual(flags, m.flags);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("OpDate: Invalid type", m.failure);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("Operand.SetArrayData: Invalid address mode", m.failure);
+}
+
+test "time stores hour, minute, second as three bytes" {
+    // Ops:2667: 23:59:07.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("time", .{ .reg_s = reg.S1 }, .none).op("time", .{ .imm8 = 1 }, .none);
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const m = &r.t.m;
+    try r.step();
+    try testing.expectEqualSlices(u8, "\x17\x3B\x07", r.t.content(reg.S1));
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("OpTime: Invalid type", m.failure);
+}
+
+test "ticks is the local millisecond count truncated to 32 bits" {
+    // Ops:2656: (EdValueType)(DateTime.Now.Ticks / 10000), the low 32 bits of a long, written
+    // with SetRawData(value): an I register keeps 16 of them. No flag changes.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("ticks", .{ .reg_l = reg.L0 }, .none)
+        .op("ticks", .{ .reg_i = reg.I2 }, .none)
+        .op("ticks", .{ .imm32 = 1 }, .none);
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const m = &r.t.m;
+    r.fixed.local.ticks_ms = 0x0000_3946_89AB_CDEF;
+    try r.t.setReg(reg.L1, 0xFFFFFFFF);
+    const flags = m.flags;
+    try r.step();
+    try testing.expectEqual(0x89ABCDEF, r.long(0));
+    try r.step();
+    try testing.expectEqual(0xFFFFCDEF, r.long(1));
+    try testing.expectEqual(flags, m.flags);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("OpTicks: Invalid type", m.failure);
+}
+
+test "wait sleeps its seconds as milliseconds; waitex its milliseconds" {
+    // Ops:3267, :3273: Thread.Sleep through the clock, nothing waited here. Any operand's
+    // GetValueData: a register too; a string has no value.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("wait", .{ .imm8 = 2 }, .none)
+        .op("waitex", .{ .imm32 = 100 }, .none)
+        .op("waitex", .{ .reg_l = reg.L0 }, .none)
+        .op("wait", .{ .imm8 = 0 }, .none)
+        .op("waitex", str("1"), .none);
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const m = &r.t.m;
+    try r.t.setReg(reg.L0, 7);
+    const flags = m.flags;
+    for (0..2) |_| try r.step();
+    try testing.expectEqualSlices(u64, &.{ 2000, 100 }, r.fixed.slept.items);
+    for (0..2) |_| try r.step();
+    try testing.expectEqualSlices(u64, &.{ 2000, 100, 7, 0 }, r.fixed.slept.items);
+    try testing.expectEqual(2107, r.fixed.mono_ms);
+    try testing.expectEqual(flags, m.flags);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("Operand.GetValueData: Invalid data length", m.failure);
+    try testing.expectEqual(4, r.fixed.slept.items.len);
+}
+
+test "quirk: wait's seconds times 1000 wrap as a uint and are cast to int; a negative sleep is Thread.Sleep's exception" {
+    // Ops:3270: (int)(GetValueData() * 1000) in C#'s unchecked uint arithmetic. 4294968 s is
+    // 704 ms (4294968000 mod 2^32); 2147484 s is -2147483296 ms. waitex: (int) of the value, so
+    // $80000000 is int.MinValue. Thread.Sleep refuses anything below -1 with
+    // ArgumentOutOfRangeException (measured on dotnet 10; its "(Parameter …)" and "Actual value"
+    // lines left out, as for every .NET message here). Nothing is slept.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("wait", .{ .reg_l = reg.L0 }, .none)
+        .op("wait", .{ .reg_l = reg.L1 }, .none)
+        .op("waitex", .{ .imm32 = 0x80000000 }, .none)
+        .op("waitex", .{ .imm32 = 0xFFFFFFFE }, .none);
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const m = &r.t.m;
+    try r.t.setReg(reg.L0, 4294968);
+    try r.t.setReg(reg.L1, 2147484);
+    try r.step();
+    try testing.expectEqualSlices(u64, &.{704}, r.fixed.slept.items);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("millisecondsTimeout ('-2147483296') must be greater than or equal to '-1'.", m.failure);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("millisecondsTimeout ('-2147483648') must be greater than or equal to '-1'.", m.failure);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("millisecondsTimeout ('-2') must be greater than or equal to '-1'.", m.failure);
+    try testing.expectEqualSlices(u64, &.{704}, r.fixed.slept.items);
+}
+
+test "D21: a wait above 60 s, or waitex $FFFFFFFF (Thread.Sleep's Infinite), fails the job and sleeps nothing" {
+    // Upstream sleeps up to int.MaxValue ms (24.8 days) and, for -1, for ever; a job is never
+    // given more than 60 s here (config.zig's maxJobTimeoutSeconds limit).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("wait", .{ .imm8 = 60 }, .none)
+        .op("waitex", .{ .imm32 = 60000 }, .none)
+        .op("wait", .{ .imm8 = 61 }, .none)
+        .op("waitex", .{ .imm32 = 60001 }, .none)
+        .op("waitex", .{ .imm32 = 0x7FFFFFFF }, .none)
+        .op("waitex", .{ .imm32 = 0xFFFFFFFF }, .none)
+        .op("waitex", .{ .imm16 = 0xFFFF }, .none);
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const m = &r.t.m;
+    try testing.expectEqual(60_000, clock.max_wait_ms);
+    for (0..2) |_| try r.step();
+    for (0..4) |_| {
+        try testing.expectError(error.Failed, r.step());
+        try testing.expectEqualStrings(wait_too_long_message, m.failure);
+    }
+    try testing.expectError(error.Failed, r.step()); // 65535 ms
+    try testing.expectEqualSlices(u64, &.{ 60000, 60000 }, r.fixed.slept.items);
+}
+
+/// What a step can change: the registers, the flags, the stack, the shared memory's size.
+const Snapshot = struct {
+    ints: [32]u8,
+    floats: [8]f64,
+    strings: [16][]const u8,
+    flags: machine.Flags,
+    stack: usize,
+    trap_bit: i32,
+    error_last: errors.Code,
+
+    fn of(a: std.mem.Allocator, m: *Machine) !Snapshot {
+        var s: Snapshot = .{ .ints = m.ints, .floats = m.floats, .strings = undefined, .flags = m.flags, .stack = m.stack.items.len, .trap_bit = m.trap_bit, .error_last = m.error_last };
+        for (&s.strings, &m.strings) |*d, *reg_s| d.* = try a.dupe(u8, reg_s.content());
+        return s;
+    }
+
+    fn expectEqual(want: Snapshot, got: Snapshot) !void {
+        try testing.expectEqual(want.ints, got.ints);
+        try testing.expectEqual(want.floats, got.floats);
+        for (want.strings, got.strings) |w, g| try testing.expectEqualSlices(u8, w, g);
+        try testing.expectEqual(want.flags, got.flags);
+        try testing.expectEqual(want.stack, got.stack);
+        try testing.expectEqual(want.trap_bit, got.trap_bit);
+        try testing.expectEqual(want.error_last, got.error_last);
+    }
+};
+
+test "plink, plinkv, ppush, ppushflt, ppushy and pjtsr change nothing" {
+    // Ops:1880 to :1892, :1998 to :2010: each only logs. fix_host's HOST_PLUGIN runs them all.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("plink", str("FIXPLUGIN"), .none)
+        .op("plinkv", str("FIXPLUGIN"), .{ .imm16 = 0x102 })
+        .op("ppush", .{ .reg_l = reg.L4 }, .none)
+        .op("ppushflt", .{ .reg_s = reg.F0 }, .none)
+        .op("ppushy", .{ .reg_s = reg.S1 }, .none)
+        .op("pjtsr", .{ .imm32 = 0 }, .none)
+        .op("ppush", str("x"), .none) // nothing is read: no failure
+        .op("pjtsr", .none, .none);
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const m = &r.t.m;
+    try r.t.setReg(reg.L4, 0x12345678);
+    m.floats[0] = 1.5;
+    try r.t.s(reg.S1, "ABC\x00");
+    m.flags = .{ .carry = true, .sign = true };
+    const before: Snapshot = try .of(arena.allocator(), m);
+    for (0..8) |_| try r.step();
+    try before.expectEqual(try .of(arena.allocator(), m));
+    try testing.expect(m.job_end == false);
+    try testing.expectEqual(0, r.fixed.slept.items.len);
+}
+
+test "quirk: plink and plinkv read their operands for the log line, so a bad operand fails the job" {
+    // Ops:1888, :1894: LogFormat's arguments are evaluated whether the line is logged or not:
+    // arg 0's GetStringData, and plinkv's arg 1 GetValueData.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("plink", .{ .reg_l = reg.L0 }, .none)
+        .op("plinkv", .{ .reg_l = reg.L0 }, .{ .imm8 = 1 })
+        .op("plinkv", str("P"), str("1"));
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const m = &r.t.m;
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("Operand.GetValueData: Invalid data length", m.failure);
+}
+
+test "ppop stores 0, clears overflow and updates the flags; ppopflt stores 0.0 and clears overflow; ppopy stores an empty array" {
+    // Ops:1969, :1980, :1990, as fix_host's HOST_PLUGIN: after `adds B0 $7F, 1` (sign and
+    // overflow set) ppop leaves the flags $2 (zero) and ppopflt $4 (sign kept). ppop's flags are
+    // by its operand's length; a carry is kept. None checks that arg 0 is a register: the
+    // operand's own SetRawData and SetArrayData fail.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("ppop", .{ .reg_l = reg.L4 }, .none)
+        .op("ppopflt", .{ .reg_s = reg.F1 }, .none)
+        .op("ppopy", .{ .reg_s = reg.S1 }, .none)
+        .op("ppop", .{ .reg_ab = reg.B0 }, .none)
+        .op("ppop", .{ .imm8 = 1 }, .none)
+        .op("ppopflt", .{ .reg_l = reg.L0 }, .none)
+        .op("ppopy", .{ .reg_l = reg.L0 }, .none);
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    const m = &r.t.m;
+    try r.t.setReg(reg.L4, 0x12345678);
+    m.floats[1] = 1.5;
+    try r.t.s(reg.S1, "ABC\x00");
+    m.flags.fromValue(0xC);
+    try r.step();
+    try testing.expectEqual(0, r.long(4));
+    try testing.expectEqual(0x2, m.flags.toValue());
+    m.flags.fromValue(0xC);
+    try r.step();
+    try testing.expectEqual(0, m.floats[1]);
+    try testing.expectEqual(0x4, m.flags.toValue());
+    m.flags.fromValue(0xF);
+    try r.step();
+    try testing.expectEqualSlices(u8, "", r.t.content(reg.S1));
+    try testing.expectEqual(0xF, m.flags.toValue());
+    try r.t.setReg(reg.L0, 0x1FF);
+    m.flags.fromValue(0xD);
+    try r.step(); // B0: one byte written, the flags by one byte
+    try testing.expectEqual(0x100, r.long(0));
+    try testing.expectEqual(0x3, m.flags.toValue());
+    m.flags.fromValue(0xC);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("Operand.SetRawData: Invalid address mode", m.failure);
+    try testing.expectEqual(0xC, m.flags.toValue());
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("Register.SetRawData: Invalid type", m.failure);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings("Operand.SetArrayData: Invalid address mode", m.failure);
 }
