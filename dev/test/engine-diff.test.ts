@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setTimeout as sleep } from "node:timers/promises";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { compareAnswers, diffValues, Engine, pathClass, spread, uniqueEcus, type Answer, type ReadOnlyMethod } from "../engine-diff-lib.ts";
 
 const DEV = new URL("..", import.meta.url).pathname;
@@ -103,15 +104,40 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** A shell wrapper that starts the fake engine with Node, so the tool can spawn it as a binary. */
+const WRAPPER = join(DEV, "test/fakeEngine.sh");
+
+// The CLI tests run on a real clock (the timing-out one with a 2 s budget), which must not
+// include macOS's scan of a new executable on its first exec, which waits behind every other new
+// binary on the machine (fakeEngine.sh says more). So no test writes an executable: each fake
+// engine is a link to fakeEngine.sh, whose one scan is paid here, untimed (the long hook timeout
+// is only a hang guard). The Engine timeout test owns its clock and does not depend on this.
+beforeAll(() => {
+  const r = spawnSync(WRAPPER, ["--warm"]);
+  if (r.status !== 0) throw new Error(`${WRAPPER} --warm: ${r.error?.message ?? `exit ${r.status}`}`);
+}, 60_000);
+
+/** A fake engine the tool can spawn as a binary: a link to fakeEngine.sh, its settings next to it. */
 const fake = (name: string, env: Record<string, string>): string => {
   const path = join(dir, name);
-  const vars = Object.entries(env)
-    .map(([k, v]) => `${k}='${v}'`)
-    .join(" ");
-  writeFileSync(path, `#!/bin/sh\n${vars} exec '${process.execPath}' '${join(DEV, "test/fakeEngine.ts")}' "$@"\n`);
-  chmodSync(path, 0o755);
+  const vars = { FAKE_ENGINE_NODE: process.execPath, FAKE_ENGINE_TS: join(DEV, "test/fakeEngine.ts"), ...env };
+  writeFileSync(
+    `${path}.env`,
+    Object.entries(vars)
+      .map(([k, v]) => `${k}='${v.replaceAll("'", "'\\''")}'\n`)
+      .join(""),
+  );
+  symlinkSync(WRAPPER, path);
   return path;
+};
+
+/** Whether a process is still there (a killed child is gone once it is reaped). */
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 describe("Engine", () => {
@@ -125,13 +151,49 @@ describe("Engine", () => {
     expect(existsSync(log)).toBe(false);
   });
 
-  it("a request with no answer is engine_timeout, and the next request gets a fresh child", async () => {
-    const engine = new Engine(fake("e", { FAKE_ENGINE_HANG: "describe" }), join(dir, "config.json"), process.env, 300);
-    const a = await engine.request("describe", { ecu: "SYN" });
-    expect(a).toMatchObject({ ok: false, error: { code: "engine_timeout" } });
-    expect((await engine.request("ecus", {})).ok).toBe(true);
-    await engine.close();
-  });
+  it("a request with no answer is engine_timeout, the hung child is killed, and the next request gets a fresh child", async () => {
+    // The test owns the engine's clock: only setTimeout/clearTimeout are faked, so the 300 ms
+    // budget passes when the test says, after the fake has the request, and never while a child
+    // is starting (Node plus type stripping took up to 350 ms with the pre-push suites starting
+    // together, which a real clock would count against the budget).
+    const log = join(dir, "requests.jsonl");
+    const engine = new Engine(fake("e", { FAKE_ENGINE_HANG: "describe", FAKE_ENGINE_LOG: log }), join(dir, "config.json"), process.env, 300);
+    // Whole lines only: the poll below can read the file between the fake creating it and
+    // writing its line.
+    const logged = () => {
+      const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+      return text
+        .slice(0, text.lastIndexOf("\n") + 1)
+        .split("\n")
+        .filter((l) => l)
+        .map((l) => JSON.parse(l) as { method: string; pid: number });
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let a: Answer | undefined;
+      void engine.request("describe", { ecu: "SYN" }).then((x) => (a = x));
+      // Real time (node:timers/promises is not faked; vi.waitFor would advance the fake clock), as
+      // long as the child takes to start; the deadline is only a hang guard.
+      for (const end = Date.now() + 30_000; logged().length === 0 && Date.now() < end; ) await sleep(20);
+      expect(logged().map((q) => q.method)).toEqual(["describe"]);
+      await vi.advanceTimersByTimeAsync(299);
+      expect(a).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(a).toMatchObject({ ok: false, error: { code: "engine_timeout", message: "no answer in 300 ms" } });
+      // The hung child is killed (real time until it is reaped; the deadline is only a hang guard).
+      const hungPid = logged()[0]!.pid;
+      for (const end = Date.now() + 30_000; alive(hungPid) && Date.now() < end; ) await sleep(20);
+      expect(alive(hungPid)).toBe(false);
+      // The clock stands still now, so the fresh child answers however long it takes to start.
+      expect((await engine.request("ecus", {})).ok).toBe(true);
+      const [hung, next] = logged();
+      expect(next).toMatchObject({ method: "ecus" });
+      expect(next!.pid).not.toBe(hung!.pid);
+    } finally {
+      vi.useRealTimers();
+      await engine.close();
+    }
+  }, 60_000);
 
   it("a child that exits on a request is engine_exited", async () => {
     const engine = new Engine(fake("e", { FAKE_ENGINE_EXIT: "describe" }), join(dir, "config.json"), process.env, 5000);
@@ -227,16 +289,27 @@ describe("engine-diff.ts against two fake engines", () => {
     expect(row!.compared.describe).toEqual({ same: 3, message_only: 0, different: 0 });
   });
 
+  // The tool's one --timeout also covers a fresh child's start (the first ecus, and describe after
+  // the kills), and this run is another process, so its clock cannot be faked. 2 s is a budget the
+  // hang exceeds by design and a start does not come near: the worst start measured was 0.40 s,
+  // with 24 children started at once. Each engine times out twice (the list and the detail list),
+  // one engine after the other, so the run takes about 8 s, hence the test's own timeout.
   it("both engines timing out on the same request is a difference, never the same", () => {
     const net = fake("net", { FAKE_ENGINE_HANG: "describeFile" });
     const zig = fake("zig", { FAKE_ENGINE_HANG: "describeFile" });
     const out = join(dir, "out.jsonl");
-    const r = run(net, zig, out, ["--only", "syn", "--jobs", "0", "--tables", "0", "--timeout", "1"]);
+    const r = run(net, zig, out, ["--only", "syn", "--jobs", "0", "--tables", "0", "--timeout", "2"]);
     expect(r.status).toBe(1);
     const [row] = rows(out);
     expect(row).toMatchObject({ ecu: "SYN", same: false });
     expect((row as unknown as { compared: { describeFile: { different: number } } }).compared.describeFile.different).toBe(2); // the list and the detail list
-  });
+    expect(row).toMatchObject({
+      differences: [
+        { request: "describeFile", path: "error", net: { code: "engine_timeout" }, zig: { code: "engine_timeout" } },
+        { request: "describeFile detail", path: "error", net: { code: "engine_timeout" }, zig: { code: "engine_timeout" } },
+      ],
+    });
+  }, 60_000);
 
   it("both engines exiting on the same request is a difference, never the same", () => {
     const net = fake("net", { FAKE_ENGINE_EXIT: "describe" });
