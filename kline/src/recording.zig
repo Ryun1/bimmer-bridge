@@ -211,7 +211,7 @@ pub const Writer = struct {
         var chunk: [512]u8 = undefined;
         var rest = bytes;
         while (rest.len > 0) {
-            const n = @min(rest.len, chunk.len / 2);
+            const n: usize = @min(rest.len, chunk.len / 2);
             const hex = "0123456789ABCDEF";
             for (rest[0..n], 0..) |b, i| {
                 chunk[2 * i] = hex[b >> 4];
@@ -294,6 +294,32 @@ test "load reads ops and bytes, and ignores unknown fields" {
     try std.testing.expectEqual(Op.open, r.events[0].op);
     try std.testing.expectEqualSlices(u8, &.{ 0x82, 0x12, 0xF1 }, r.events[1].bytes);
     try std.testing.expectEqual(Op.close, r.events[2].op);
+}
+
+test "a send or receive of 256 bytes or more is recorded whole" {
+    var tmp = try @import("testing/pty.zig").TmpDir.create();
+    defer tmp.cleanup();
+    var long: [300]u8 = undefined;
+    for (&long, 0..) |*b, i| b.* = @truncate(i * 7 + 3);
+    var w = try Writer.create(tmp.path);
+    w.bytesEvent(.send, &long, "");
+    w.bytesEvent(.recv, long[0..256], ",\"want\":256,\"timeout_ms\":30,\"tel_end_ms\":30");
+    w.close();
+    try std.testing.expect(!w.failed);
+    var dir_buf: [256]u8 = undefined;
+    const d = std.c.opendir(tmp.path).?;
+    defer _ = std.c.closedir(d);
+    var path: ?[]const u8 = null;
+    while (std.c.readdir(d)) |ent| {
+        const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ent.name)), 0);
+        if (std.mem.startsWith(u8, name, "kline-")) path = try std.fmt.bufPrint(&dir_buf, "{s}/{s}", .{ tmp.path, name });
+    }
+    var r = try load(std.testing.allocator, path.?);
+    defer r.deinit();
+    try std.testing.expectEqual(@as(usize, 2), r.events.len);
+    try std.testing.expectEqualSlices(u8, &long, r.events[0].bytes);
+    try std.testing.expectEqualSlices(u8, long[0..256], r.events[1].bytes);
+    try std.testing.expectEqual(@as(?usize, 256), r.events[1].want);
 }
 
 test "load of a bad line is BadRecording" {
