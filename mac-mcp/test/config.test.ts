@@ -319,14 +319,14 @@ describe("config.local.json", () => {
     });
 
     it("on the VM backend a relative engine path is a warning and is ignored", () => {
-      write({ ediabasdPath: "ediabasd", ediabasdConfig: "e.json", dotnetRoot: "dotnet" });
+      write({ backend: "vm", ediabasdPath: "ediabasd", ediabasdConfig: "e.json", dotnetRoot: "dotnet" });
       const { config, warnings } = loadConfig({}, "/h", path);
       expect(config.backendError).toBeUndefined();
       expect(config.ediabasdPath).toBe(loadConfig({}, "/h").config.ediabasdPath);
       expect(config.ediabasdConfig).toBeUndefined();
       expect(config.dotnetRoot).toBeUndefined();
       expect(warnings).toEqual(["ediabasdPath", "ediabasdConfig", "dotnetRoot"].map((k) => `${path}: ${k} must be an absolute path or start with ~/; it is ignored.`));
-      expect(loadConfig({ EDIABASD_PATH: "ediabasd" }, "/h").warnings).toEqual(["EDIABASD_PATH must be an absolute path or start with ~/; it is ignored."]);
+      expect(loadConfig({ EDIABAS_BACKEND: "vm", EDIABASD_PATH: "ediabasd" }, "/h").warnings).toEqual(["EDIABASD_PATH must be an absolute path or start with ~/; it is ignored."]);
     });
   });
 
