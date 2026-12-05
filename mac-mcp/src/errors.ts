@@ -177,6 +177,11 @@ export function engineUnavailable(binary: string, detail?: string, hint: string 
   );
 }
 
+/** A tool's arguments were refused before anything was sent or read; the message says why. */
+export function invalidArguments(message: string): BridgeError {
+  return new BridgeError("invalid_arguments", message);
+}
+
 /** ediabasd answered in a shape this server does not expect. */
 export function engineBadResponse(what: string): BridgeError {
   return new BridgeError("bad_response", `The native engine's response to ${what} did not match the expected format. ediabasd and this server may be different versions.`);

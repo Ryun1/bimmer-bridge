@@ -101,7 +101,10 @@ each compared whole; for `--jobs N` jobs spread over the file, `describe` and `d
 job; for `--tables N` tables, `describeFile` of the table. `durationMs` is not compared; two
 errors that differ only in `message` are counted as `message_only`. One JSON line per ECU
 (`same`, the first 20 `differences` as `{ request, path, net, zig }`, `differenceCount`, counts
-per method, and `classes`: differences counted by method and path without indexes); ECUs
+per method, and `classes`: differences counted by method and path without indexes). The counts
+are per request, so a difference in a file's plain job list that the detail list also carries is
+counted again under it (and again under `describe` or `describeFile job=` when their answers carry
+the same field): one broken file can count more than once. ECUs
 already in `--out` are skipped, so a run resumes. It ends with a tally of the whole file and
 exits 1 when anything differed, 2 when the listings differ. Results:
 [m3-results.md](../docs/native/m3-results.md). Outputs from the owner's Ecu folder stay under
