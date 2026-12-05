@@ -60,6 +60,10 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     volatile int _state = ApiState.Ready;
     volatile bool _abort;
     Thread? _worker;
+
+    /// Tests only: runs on the worker thread after the job has set its final state, to hold the
+    /// thread open in the window between that and the thread's return.
+    internal Action? AfterJobForTests;
     List<Dictionary<string, EdiabasNet.ResultData>>? _results;
     int _errorCode;
     string _errorText = "";
@@ -127,12 +131,16 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 
     public void Dispose()
     {
-        if (_worker is { IsAlive: true })
+        if (_state == ApiState.Busy)
         {
             // A job that never stopped: leave its instance alone (the host exits).
             return;
         }
 
+        // The worker's last statement sets _state, so a job that is no longer Busy has finished
+        // and its thread is only returning. Testing IsAlive here instead raced that return: a
+        // Dispose right after the job ended could skip ENDE, the latch and closing the cable.
+        _worker?.Join();
         DisposeLive();
         _offline?.Dispose();
         _offline = null;
@@ -295,7 +303,11 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         var screened = group != null && !offline ? _screened.GetValueOrDefault(ecu) : null;
 
         _state = ApiState.Busy;
-        _worker = new Thread(() => Run(ed, live, cable, ecu, variant, groupHash, screened, job, parameters, results))
+        _worker = new Thread(() =>
+        {
+            Run(ed, live, cable, ecu, variant, groupHash, screened, job, parameters, results);
+            AfterJobForTests?.Invoke();
+        })
         {
             IsBackground = true,
             Name = "ediabasd job",
