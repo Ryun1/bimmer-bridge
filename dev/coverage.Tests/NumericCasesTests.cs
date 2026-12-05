@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -170,6 +171,33 @@ public sealed class NumericCasesTests
                + Outcome(() => "\"text\": " + Str(EdiabasNet.GetErrorDescription(code)));
     }).ToList();
 
+    /// One per distinct ErrorCodes number, ascending: the name .NET gives that number
+    /// (((ErrorCodes)code).ToString(), one of the names when two share it).
+    static List<string> ErrorNameCases() => Enum.GetValues<EdiabasNet.ErrorCodes>()
+        .Select(c => (uint)c).Distinct().Order()
+        .Select(code => "\"code\": " + code.ToString(CultureInfo.InvariantCulture) + ", \"name\": " + Str(((EdiabasNet.ErrorCodes)code).ToString()))
+        .ToList();
+
+    /// EdiabasNet's private static _trapBitDict (the error codes that have their own trap bit,
+    /// every other error sets bit 0), filled by the first EdiabasNet constructed in the process.
+    static Dictionary<EdiabasNet.ErrorCodes, uint> TrapBitDict()
+    {
+        var field = typeof(EdiabasNet).GetField("_trapBitDict", BindingFlags.NonPublic | BindingFlags.Static)
+                    ?? throw new InvalidOperationException("EdiabasNet._trapBitDict not found");
+        if (field.GetValue(null) == null)
+        {
+            using var ed = new EdiabasNet();
+        }
+
+        return field.GetValue(null) as Dictionary<EdiabasNet.ErrorCodes, uint>
+               ?? throw new InvalidOperationException("EdiabasNet._trapBitDict is not a Dictionary<ErrorCodes, uint>");
+    }
+
+    static List<string> TrapBitCases() => TrapBitDict()
+        .OrderBy(kv => kv.Value)
+        .Select(kv => "\"name\": " + Str(kv.Key.ToString()) + ", \"bit\": " + kv.Value.ToString(CultureInfo.InvariantCulture))
+        .ToList();
+
     static string Build()
     {
         var sb = new StringBuilder();
@@ -182,13 +210,17 @@ public sealed class NumericCasesTests
             + "jsonReal: System.Text.Json's text for the double, as the service writes a real result. "
             + "casts: (long)d, then that long narrowed unchecked to each type, as the engine's result accessors do. "
             + "errorTexts: EdiabasNet.GetErrorDescription for every ErrorCodes member, in numeric order. "
+            + "errorNames: for every distinct ErrorCodes number, ascending, the name ((ErrorCodes)code).ToString() gives (code a JSON number). "
+            + "trapBits: EdiabasNet's private _trapBitDict, the errors with their own trap bit (every other error sets bit 0), in bit order (bit a JSON number). "
             + "\"throws\" names the exception a case threw.")).Append(",\n");
         Section(sb, "stringToValue", StringToValueCases());
         Section(sb, "stringToFloat", StringToFloatCases());
         Section(sb, "formatResult", FormatResultCases());
         Section(sb, "jsonReal", JsonRealCases());
         Section(sb, "casts", CastCases());
-        Section(sb, "errorTexts", ErrorTextCases(), last: true);
+        Section(sb, "errorTexts", ErrorTextCases());
+        Section(sb, "errorNames", ErrorNameCases());
+        Section(sb, "trapBits", TrapBitCases(), last: true);
         sb.Append("}\n");
         return sb.ToString();
     }
@@ -234,5 +266,14 @@ public sealed class NumericCasesTests
         var errorTexts = ErrorTextCases();
         Assert.Equal(Enum.GetValues<EdiabasNet.ErrorCodes>().Length, errorTexts.Count);
         Assert.DoesNotContain(errorTexts, c => c.Contains("\"throws\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Error_names_and_trap_bits_are_there()
+    {
+        Assert.Equal(391, ErrorNameCases().Count);
+        var bits = TrapBitDict();
+        Assert.NotEmpty(bits);
+        Assert.All(bits.Values, b => Assert.True(b < 32, $"bit {b}"));
     }
 }

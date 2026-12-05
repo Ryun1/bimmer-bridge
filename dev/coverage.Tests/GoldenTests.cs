@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -35,21 +36,37 @@ public static class Golden
         Assert.True(File.Exists(path), path + " does not exist; BIMMER_WRITE_FIXTURES=1 writes it");
         Assert.Equal(File.ReadAllText(path), text);
     }
-}
 
-public sealed class GoldenTests : IDisposable
-{
-    readonly string _dir = Directory.CreateTempSubdirectory("coverage-golden-").FullName;
-
-    public void Dispose()
+    /// As Check, for a gzipped golden file: under BIMMER_WRITE_FIXTURES=1 writes text (UTF-8)
+    /// gzipped, otherwise unzips the file and asserts its text equals text. The gzip bytes are
+    /// never compared, only the text in them.
+    public static void CheckGz(string name, string text)
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        var path = Path(name);
+        if (Environment.GetEnvironmentVariable("BIMMER_WRITE_FIXTURES") == "1")
+        {
+            using var file = File.Create(path);
+            using var gz = new GZipStream(file, CompressionLevel.SmallestSize);
+            gz.Write(new UTF8Encoding(false).GetBytes(text));
+            return;
+        }
+
+        Assert.True(File.Exists(path), path + " does not exist; BIMMER_WRITE_FIXTURES=1 writes it");
+        Assert.Equal(ReadGz(name), text);
     }
 
-    /// The text `coverage` writes to --out with these arguments; it must exit 0.
-    string Cli(string name, params string[] args)
+    /// The text of a gzipped golden file.
+    public static string ReadGz(string name)
     {
-        var output = System.IO.Path.Combine(_dir, name);
+        using var gz = new GZipStream(File.OpenRead(Path(name)), CompressionMode.Decompress);
+        using var reader = new StreamReader(gz, new UTF8Encoding(false));
+        return reader.ReadToEnd();
+    }
+
+    /// The text `coverage` writes to dir/name (its --out) with these arguments; it must exit 0.
+    public static string Cli(string dir, string name, params string[] args)
+    {
+        var output = System.IO.Path.Combine(dir, name);
         var err = new StringWriter();
         var old = Console.Error;
         Console.SetError(err);
@@ -67,7 +84,8 @@ public sealed class GoldenTests : IDisposable
         return File.ReadAllText(output);
     }
 
-    static string UpstreamTestEcu()
+    /// third_party/ediabaslib/EdiabasLib/Test/Ecu: upstream's test SGBDs, corpus a.
+    public static string UpstreamTestEcu()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
@@ -78,33 +96,12 @@ public sealed class GoldenTests : IDisposable
         throw new DirectoryNotFoundException("third_party/ediabaslib/EdiabasLib/Test/Ecu not found");
     }
 
-    static readonly string[] CorpusFiles =
+    /// The files of the upstream Ecu folder corpus a reads.
+    public static readonly string[] CorpusFiles =
         ["cmd_test1.prg", "cmd_test2.prg", "base1.prg", "base2.prg", "cmd_ident.grp", "test_file1.txt", "test_file2.txt"];
 
-    [Fact]
-    public void Coverage_offline_is_what_the_engine_gives()
-    {
-        var fromSubmodule = Cli("offline.jsonl", "run", "--interface", "offline");
-
-        var lines = fromSubmodule.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(217, lines.Length);
-        Assert.Equal(125, lines.Select(l => Jsonl.Read(l).Run).Distinct().Count());
-
-        // The same text from another folder: nothing in it depends on where the Ecu folder is.
-        var copy = Directory.CreateDirectory(System.IO.Path.Combine(_dir, "elsewhere", "Ecu")).FullName;
-        foreach (var f in CorpusFiles)
-        {
-            File.Copy(System.IO.Path.Combine(UpstreamTestEcu(), f), System.IO.Path.Combine(copy, f));
-        }
-
-        var fromCopy = Cli("offline-copy.jsonl", "run", "--interface", "offline", "--ecu", copy);
-        Assert.Equal(fromSubmodule, fromCopy);
-
-        Golden.Check("coverage-offline.jsonl", fromSubmodule);
-    }
-
     /// ediabasd/zig-out/fixtures/Ecu, written by `zig build fixtures` (this project's build runs it).
-    static string FixtureEcu()
+    public static string FixtureEcu()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
@@ -117,7 +114,54 @@ public sealed class GoldenTests : IDisposable
         throw new DirectoryNotFoundException("ediabasd not found above " + AppContext.BaseDirectory);
     }
 
-    static string FixtureJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs.json");
+    /// The files of the fixture Ecu folder the fixture jobs read.
+    public static readonly string[] FixtureFiles = ["fix_files.prg", "fixture.txt"];
+
+    /// dev/coverage/fixture-jobs.json.
+    public static string FixtureJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs.json");
+
+    /// A new folder dir/elsewhere/Ecu holding a copy of these files of the folder from.
+    public static string CopyEcu(string dir, string from, IEnumerable<string> files)
+    {
+        var copy = Directory.CreateDirectory(System.IO.Path.Combine(dir, "elsewhere", "Ecu")).FullName;
+        foreach (var f in files)
+        {
+            File.Copy(System.IO.Path.Combine(from, f), System.IO.Path.Combine(copy, f));
+        }
+
+        return copy;
+    }
+}
+
+public sealed class GoldenTests : IDisposable
+{
+    readonly string _dir = Directory.CreateTempSubdirectory("coverage-golden-").FullName;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+    }
+
+    /// The text `coverage` writes to --out with these arguments; it must exit 0.
+    string Cli(string name, params string[] args) => Golden.Cli(_dir, name, args);
+
+    [Fact]
+    public void Coverage_offline_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Cli("offline.jsonl", "run", "--interface", "offline");
+
+        var lines = fromSubmodule.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(217, lines.Length);
+        Assert.Equal(125, lines.Select(l => Jsonl.Read(l).Run).Distinct().Count());
+
+        // The same text from another folder: nothing in it depends on where the Ecu folder is.
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+
+        var fromCopy = Cli("offline-copy.jsonl", "run", "--interface", "offline", "--ecu", copy);
+        Assert.Equal(fromSubmodule, fromCopy);
+
+        Golden.Check("coverage-offline.jsonl", fromSubmodule);
+    }
 
     /// The mnemonics the trace shows run for one job, in order, without those of the jobs it
     /// runs inside it (INITIALISIERUNG). Instruction lines are "&gt;XXXXXXXX: mnemonic args".
@@ -144,7 +188,7 @@ public sealed class GoldenTests : IDisposable
     public void Fixtures_offline_is_what_the_engine_gives()
     {
         var trace = System.IO.Path.Combine(_dir, "trace");
-        var fromBuild = Cli("fixtures.jsonl", "run", "--interface", "offline", "--ecu", FixtureEcu(), "--jobs", FixtureJobs(), "--trace", trace);
+        var fromBuild = Cli("fixtures.jsonl", "run", "--interface", "offline", "--ecu", Golden.FixtureEcu(), "--jobs", Golden.FixtureJobs(), "--trace", trace);
         Assert.Equal(3, fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
 
         // The assembler's proof: upstream's own decoder read back the listing in fixtures.zig.
@@ -154,13 +198,9 @@ public sealed class GoldenTests : IDisposable
             TracedMnemonics(System.IO.Path.Combine(trace, "fix_files.trc"), "FILE_READ"));
 
         // The same text from another folder: nothing in it depends on where the Ecu folder is.
-        var copy = Directory.CreateDirectory(System.IO.Path.Combine(_dir, "elsewhere", "Ecu")).FullName;
-        foreach (var f in new[] { "fix_files.prg", "fixture.txt" })
-        {
-            File.Copy(System.IO.Path.Combine(FixtureEcu(), f), System.IO.Path.Combine(copy, f));
-        }
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), Golden.FixtureFiles);
 
-        var fromCopy = Cli("fixtures-copy.jsonl", "run", "--interface", "offline", "--ecu", copy, "--jobs", FixtureJobs());
+        var fromCopy = Cli("fixtures-copy.jsonl", "run", "--interface", "offline", "--ecu", copy, "--jobs", Golden.FixtureJobs());
         Assert.Equal(fromBuild, fromCopy);
 
         Golden.Check("fixtures-offline.jsonl", fromBuild);
