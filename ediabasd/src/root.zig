@@ -19,7 +19,10 @@ pub const win1252 = @import("win1252.zig");
 pub const interp = struct {
     pub const container = @import("interp/container.zig");
     pub const errors = @import("interp/errors.zig");
+    pub const machine = @import("interp/machine.zig");
     pub const numbers = @import("interp/numbers.zig");
+    pub const operand = @import("interp/operand.zig");
+    pub const trace = @import("interp/trace.zig");
 };
 
 /// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the
