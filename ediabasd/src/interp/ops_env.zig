@@ -78,7 +78,7 @@ pub fn cfgis(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
     };
 }
 
-/// The failure of the config cap (D18).
+/// The failure of the config cap (D19).
 pub const too_large_message = std.fmt.comptimePrint("config: more than {d} names or {d} bytes of config properties", .{ props.Props.max_names, props.Props.max_bytes });
 
 const testing = std.testing;

@@ -17,8 +17,11 @@ pub const Listing = struct { ecuPath: []const u8, count: usize, truncated: bool,
 pub const SgbdBytes = struct { name: []const u8, type: []const u8, data: []u8 };
 
 /// `FolderUnreadable`: the Ecu folder itself cannot be listed. `Unreadable`: the listing showed
-/// the file, but it cannot be opened or read.
-pub const ReadError = error{ TooLarge, Unreadable, FolderUnreadable, OutOfMemory };
+/// the file, but it cannot be opened or read. `Ambiguous`: two or more files of the name and type
+/// asked for differ only by letter case (a case-sensitive folder, Linux): none is chosen, because
+/// the case of a request comes from the caller or a group file, not from the folder, and the
+/// engine's approvals are pinned to one file's contents.
+pub const ReadError = error{ TooLarge, Unreadable, FolderUnreadable, Ambiguous, OutOfMemory };
 
 /// The .prg and .grp files in `ecu_path` whose name contains `filter` (without ASCII case; the
 /// caller has checked it is printable ASCII), ordered by name without case and then by type,
@@ -44,42 +47,63 @@ pub fn list(io: std.Io, arena: Allocator, ecu_path: []const u8, filter: ?[]const
 
 /// The bytes of `ecu`.prg, else `ecu`.grp, matched without ASCII case, read-only. Null when
 /// neither exists or `ecu` is not a plain SGBD name (1 to 64 of A-Z, a-z, 0-9, _), so nothing
-/// with a path separator or a dot reaches the file system. One listing, so the file chosen is
-/// the file opened. Allocated in `arena`.
+/// with a path separator or a dot reaches the file system. Ambiguous when two or more files of
+/// the type chosen match (a .prg still wins over two .grp files). One listing, so the file
+/// chosen is the file opened. Allocated in `arena`.
 pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8) ReadError!?SgbdBytes {
     if (!plainName(ecu)) return null;
     var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return error.FolderUnreadable;
     defer dir.close(io);
 
-    var found: ?struct { entry: []const u8, file: EcuFile } = null;
+    // The first match of each type, and how many there are.
+    var prg: Matches = .{};
+    var grp: Matches = .{};
     var it = dir.iterate();
     while (it.next(io) catch return error.FolderUnreadable) |entry| {
         const f = ecuFile(entry.name) orelse continue;
         if (!std.ascii.eqlIgnoreCase(f.name, ecu) or !isFile(io, dir, entry)) continue;
-        // A .prg wins over a .grp of the same name, as when EDIABAS loads it.
-        if (found) |prev| if (std.mem.eql(u8, prev.file.type, "prg") or std.mem.eql(u8, f.type, "grp")) continue;
-        const name = try arena.dupe(u8, entry.name);
-        found = .{ .entry = name, .file = .{ .name = name[0..f.name.len], .type = f.type } };
+        try (if (std.mem.eql(u8, f.type, "prg")) &prg else &grp).add(arena, entry.name);
     }
-    const chosen = found orelse return null;
-    return .{ .name = chosen.file.name, .type = chosen.file.type, .data = try readEntry(io, arena, dir, chosen.entry) };
+    // A .prg wins over a .grp of the same name, as when EDIABAS loads it.
+    const chosen, const kind: []const u8 = if (prg.count > 0) .{ prg, "prg" } else if (grp.count > 0) .{ grp, "grp" } else return null;
+    const entry = try chosen.only();
+    return .{ .name = entry[0 .. entry.len - ".prg".len], .type = kind, .data = try readEntry(io, arena, dir, entry) };
 }
 
 /// The bytes of the file `file_name` (`NAME.prg` or `NAME.grp`, NAME a plain SGBD name as
 /// readSgbd takes it) in `dir`, the name and the extension matched without ASCII case,
-/// read-only. Null when there is no such file or `file_name` is not of that form. `dir` must be
-/// open for iteration. Allocated in `arena`.
+/// read-only. Null when there is no such file or `file_name` is not of that form; Ambiguous when
+/// two or more match. `dir` must be open for iteration. Allocated in `arena`.
 pub fn readFile(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []const u8) ReadError!?[]u8 {
     const want = ecuFile(file_name) orelse return null;
     if (!plainName(want.name)) return null;
+    var found: Matches = .{};
     var it = dir.iterate();
     while (it.next(io) catch return error.FolderUnreadable) |entry| {
         const f = ecuFile(entry.name) orelse continue;
         if (!std.mem.eql(u8, f.type, want.type) or !std.ascii.eqlIgnoreCase(f.name, want.name) or !isFile(io, dir, entry)) continue;
-        return try readEntry(io, arena, dir, try arena.dupe(u8, entry.name));
+        try found.add(arena, entry.name);
     }
-    return null;
+    if (found.count == 0) return null;
+    return try readEntry(io, arena, dir, try found.only());
 }
+
+/// The entries of a listing that match one name and type without case: the first, kept, and
+/// how many.
+const Matches = struct {
+    first: []const u8 = "",
+    count: usize = 0,
+
+    fn add(m: *Matches, arena: Allocator, entry: []const u8) Allocator.Error!void {
+        if (m.count == 0) m.first = try arena.dupe(u8, entry);
+        m.count += 1;
+    }
+
+    /// The one entry; Ambiguous when there are more (names that differ only by letter case).
+    fn only(m: Matches) error{Ambiguous}![]const u8 {
+        return if (m.count == 1) m.first else error.Ambiguous;
+    }
+};
 
 /// The bytes of the file `entry` names in `dir`.
 fn readEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) ReadError![]u8 {
@@ -133,6 +157,7 @@ fn before(_: void, a: EcuFile, b: EcuFile) bool {
 // ---- tests ---------------------------------------------------------------------------------
 
 const testing = std.testing;
+const caseSensitive = @import("testing/ecu.zig").caseSensitive;
 
 /// A fresh folder under .zig-cache/tmp, with its absolute path.
 const Folder = struct {
@@ -309,4 +334,71 @@ test "readSgbd: a file over the SGBD size limit is refused before it is read" {
     defer big.close(testing.io);
     try big.setLength(testing.io, sgbd.max_file_bytes + 1);
     try testing.expectError(error.TooLarge, readSgbd(testing.io, a, f.path, "big"));
+}
+
+test "readSgbd: one file is found whatever the case of its name or its extension" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    try f.file("E60.PRG", &.{1});
+    try f.file("TMode.prg", &.{2});
+    try testing.expectEqualStrings("E60", (try readSgbd(testing.io, a, f.path, "e60")).?.name);
+    try testing.expectEqualSlices(u8, &.{2}, (try readSgbd(testing.io, a, f.path, "TMODE")).?.data);
+}
+
+test "readSgbd: two .prg files that differ only by case are Ambiguous" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("nve_65.prg", &.{1});
+    try f.file("NVE_65.PRG", &.{2});
+    // Neither the case of the request nor the order of the listing picks one.
+    try testing.expectError(error.Ambiguous, readSgbd(testing.io, a, f.path, "NVE_65"));
+    try testing.expectError(error.Ambiguous, readSgbd(testing.io, a, f.path, "nve_65"));
+}
+
+test "readSgbd: a .prg still wins over two .grp files that differ only by case" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("x.grp", &.{1});
+    try f.file("X.GRP", &.{2});
+    try f.file("X.prg", &.{3});
+    try testing.expectEqualSlices(u8, &.{3}, (try readSgbd(testing.io, a, f.path, "x")).?.data);
+    try f.tmp.dir.deleteFile(testing.io, "X.prg");
+    try testing.expectError(error.Ambiguous, readSgbd(testing.io, a, f.path, "x"));
+}
+
+test "readFile: two files of the name and type that differ only by case are Ambiguous" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("base1.prg", &.{1});
+    try f.file("BASE1.prg", &.{2});
+    try f.file("base1.grp", &.{3});
+    try testing.expectError(error.Ambiguous, readFile(testing.io, a, f.tmp.dir, "base1.prg"));
+    try testing.expectEqualSlices(u8, &.{3}, (try readFile(testing.io, a, f.tmp.dir, "BASE1.GRP")).?);
+}
+
+test "list: files that differ only by case are both listed" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("x.prg", "");
+    try f.file("X.prg", "");
+    try testing.expectEqual(@as(usize, 2), (try list(testing.io, a, f.path, null, max_entries)).?.count);
 }

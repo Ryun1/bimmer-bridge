@@ -4,7 +4,7 @@
  * All diagnostics go to stderr.
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { DEFAULT_LOCAL_CONFIG_PATH, loadConfig } from "./config.js";
+import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "./config.js";
 import { createAppServer, stderrLog } from "./server.js";
 import { defaultDeps } from "./deps.js";
 
@@ -13,7 +13,7 @@ console.log = (...args: unknown[]) => console.error(...args);
 console.info = (...args: unknown[]) => console.error(...args);
 
 async function main(): Promise<void> {
-  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH);
+  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
   for (const w of warnings) stderrLog(`warning: ${w}`);
 
   const server = createAppServer(config, defaultDeps());

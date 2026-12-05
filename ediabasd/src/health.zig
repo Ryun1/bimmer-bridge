@@ -130,8 +130,13 @@ fn processName(io: std.Io, arena: Allocator, pid: i32) ![]const u8 {
             return arena.dupe(u8, buf[0..len]);
         },
         .linux => {
+            // Read as a stream: a /proc file reports size 0, so readFileAlloc reads nothing.
             const path = try std.fmt.allocPrint(arena, "/proc/{d}/comm", .{pid});
-            const text = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4096)) catch |e| switch (e) {
+            const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return "?";
+            defer file.close(io);
+            var buf: [64]u8 = undefined;
+            var reader = file.readerStreaming(io, &buf);
+            const text = reader.interface.allocRemaining(arena, .limited(4096)) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return "?",
             };

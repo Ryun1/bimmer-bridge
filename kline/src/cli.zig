@@ -216,12 +216,10 @@ fn probe(out: *std.Io.Writer, device: []const u8) !u8 {
         }
     }
 
-    // latency
-    if (p.setLowLatency()) |_| {
-        try check(out, true, "latency 1ms", .{});
-    } else |e| {
-        try check(out, false, "latency 1ms: {s}", .{if (e == error.Unsupported) "unsupported" else "i/o error"});
-    }
+    // latency: what was set, then (a separate statement, so the read-back follows the set) what
+    // the driver reports back on Linux
+    const latency_set = p.setLowLatency();
+    try latencyCheck(out, latency_set, kline.port.reportedLatencyMs(device));
 
     // modem lines
     const dtr_ok = if (p.setDtr(true)) |_| (if (p.setDtr(false)) |_| true else |_| false) else |_| false;
@@ -241,6 +239,27 @@ fn probe(out: *std.Io.Writer, device: []const u8) !u8 {
 
     try out.flush();
     return if (essential_ok) 0 else 1;
+}
+
+/// probe's latency line. When the driver reports a value (Linux only), the check passes only
+/// if it reports the 1 ms that was set; otherwise the line is about the set alone.
+fn latencyCheck(out: *std.Io.Writer, set: kline.port.LatencyError!void, reported_ms: ?u8) !void {
+    if (set) |_| {
+        if (reported_ms) |r| {
+            if (r == 1) {
+                try check(out, true, "latency 1ms (driver reports 1 ms)", .{});
+            } else {
+                try check(out, false, "latency 1ms: driver reports {d} ms", .{r});
+            }
+        } else try check(out, true, "latency 1ms", .{});
+    } else |e| {
+        try check(out, false, "latency 1ms: {s}", .{if (e == error.Unsupported) "unsupported" else "i/o error"});
+    }
+}
+
+/// loopback's line before its results, when the driver reports a latency (Linux only).
+fn reportedLatencyLine(out: *std.Io.Writer, reported_ms: ?u8) !void {
+    if (reported_ms) |r| try out.print("driver reports latency {d} ms\n", .{r});
 }
 
 fn yesNo(b: bool) []const u8 {
@@ -269,6 +288,7 @@ fn loopback(arena: std.mem.Allocator, out: *std.Io.Writer, device: []const u8, l
         std.debug.print("kline: latency {d}ms: {s}\n", .{ latency_ms, if (e == error.Unsupported) "unsupported" else "i/o error" });
         return 1;
     };
+    try reportedLatencyLine(out, kline.port.reportedLatencyMs(device));
     try p.purge();
 
     const rtt_us = try arena.alloc(u64, count);
@@ -296,9 +316,9 @@ fn loopback(arena: std.mem.Allocator, out: *std.Io.Writer, device: []const u8, l
     try out.print("loopback {s} latency {d}ms: {d}/{d} echoes, {d} timeouts, {d} wrong\n", .{ device, latency_ms, got, count, timeouts, wrong });
     if (got > 0) {
         try out.print("round trip ms: min {d}.{d:0>3}  median {d}.{d:0>3}  max {d}.{d:0>3}\n", .{
-            r[0] / 1000,         r[0] % 1000,
-            r[got / 2] / 1000,   r[got / 2] % 1000,
-            r[got - 1] / 1000,   r[got - 1] % 1000,
+            r[0] / 1000,       r[0] % 1000,
+            r[got / 2] / 1000, r[got / 2] % 1000,
+            r[got - 1] / 1000, r[got - 1] % 1000,
         });
     }
     return if (got == count and wrong == 0) 0 else 1;
@@ -336,4 +356,30 @@ test "loopback latency is 1 or 16 only" {
 test "probe and list parse" {
     try std.testing.expectEqualStrings("/dev/x", (try parseArgs(&.{ "probe", "/dev/x" })).probe);
     try std.testing.expect((try parseArgs(&.{"list"})) == .list);
+}
+
+test "probe's latency line says what the driver reports, when it reports" {
+    var buf: [256]u8 = undefined;
+    const cases = [_]struct { set: kline.port.LatencyError!void, reported: ?u8, want: []const u8 }{
+        .{ .set = {}, .reported = null, .want = "ok   latency 1ms\n" },
+        .{ .set = {}, .reported = 1, .want = "ok   latency 1ms (driver reports 1 ms)\n" },
+        .{ .set = {}, .reported = 16, .want = "FAIL latency 1ms: driver reports 16 ms\n" },
+        .{ .set = error.Unsupported, .reported = null, .want = "FAIL latency 1ms: unsupported\n" },
+        .{ .set = error.Unsupported, .reported = 16, .want = "FAIL latency 1ms: unsupported\n" },
+        .{ .set = error.Io, .reported = 1, .want = "FAIL latency 1ms: i/o error\n" },
+    };
+    for (cases) |c| {
+        var w: std.Io.Writer = .fixed(&buf);
+        try latencyCheck(&w, c.set, c.reported);
+        try std.testing.expectEqualStrings(c.want, w.buffered());
+    }
+}
+
+test "loopback prints the driver's latency only when it reports one" {
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try reportedLatencyLine(&w, null);
+    try std.testing.expectEqualStrings("", w.buffered());
+    try reportedLatencyLine(&w, 16);
+    try std.testing.expectEqualStrings("driver reports latency 16 ms\n", w.buffered());
 }

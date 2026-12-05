@@ -25,7 +25,7 @@
 //! of the engine, `close_sgbd` (_closeSgbdFs) and `clear_groups` (ClearGroupMapping), which the
 //! engine acts on and clears before it next opens an SGBD or resolves a group.
 //!
-//! A bound upstream lacks (D18): at most `max_names` names and `max_bytes` bytes of names and
+//! A bound upstream lacks (D19): at most `max_names` names and `max_bytes` bytes of names and
 //! values. Overwriting a name's value reuses its room, so a job that writes one name in a loop
 //! does not grow; only new names and longer values take more.
 
@@ -40,7 +40,7 @@ pub const Source = enum { api, operation };
 /// and SimulationPath while a job runs, thrown after the dictionary has changed. NullValue:
 /// upstream's NullReferenceException from StringToValue(null), for Simulation and EDIABASUnload
 /// set to null (only the API can give null), also after the dictionary has changed. TooLarge: the
-/// cap upstream lacks (D18); nothing has changed.
+/// cap upstream lacks (D19); nothing has changed.
 pub const SetError = error{ OutOfMemory, JobRunning, NullValue, TooLarge };
 
 /// What .NET's message is for the JobRunning refusal (without its "(Parameter …)" suffix, as the
@@ -72,7 +72,7 @@ pub const Props = struct {
     /// resolved name before it next resolves one.
     clear_groups: bool = false,
 
-    /// Caps upstream lacks (D18): a set that would hold more names or allocate more bytes is
+    /// Caps upstream lacks (D19): a set that would hold more names or allocate more bytes is
     /// TooLarge, and nothing changes.
     pub const max_names = 1024;
     pub const max_bytes = 1 << 20;
@@ -418,7 +418,7 @@ test "set: EcuPath, Simulation and SimulationPath during a job are refused as up
     try testing.expect(p.close_sgbd);
 }
 
-test "set: the name cap and the byte cap (D18) refuse a new name and change nothing" {
+test "set: the name cap and the byte cap (D19) refuse a new name and change nothing" {
     // A bound upstream lacks: a job writing new names in a loop would grow without end. A name
     // written over and over keeps its room.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

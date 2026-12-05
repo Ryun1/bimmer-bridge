@@ -26,7 +26,7 @@ export interface SweepState {
 /** A stopped, non-final sweep is resumed for this long after it started. */
 export const RESUME_WINDOW_MS = 12 * 3_600_000;
 
-const LIST_UNREADABLE_NOTE = "fa.trc could not be read; the sweep's own list is used";
+const LIST_UNREADABLE_NOTE = "the vehicle order could not be read; the sweep's own list is used";
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -104,8 +104,8 @@ export function isResumable(stored: SweepState | null, now: number, restart: boo
 
 /**
  * Resume the stored sweep, start a new one, report that the expected list changed, or (a final
- * stop that is not "done", without restart) refuse to go on. `list` is null when fa.trc could not
- * be read; a resumable sweep then keeps its own list, and with none `decide` throws (the caller
+ * stop that is not "done", without restart) refuse to go on. `list` is null when the vehicle order
+ * could not be read; a resumable sweep then keeps its own list, and with none `decide` throws (the caller
  * builds a list from the always-list first).
  */
 export function decide(stored: SweepState | null, list: ExpectedModule[] | null, now: number, restart: boolean): Decision {

@@ -5,7 +5,7 @@
 //!
 //! Every erg* opcode is `SetResultData(new ResultData(type, arg0.GetStringData(), value))`: the
 //! name is read first, then the value, so a failure of the name's operand comes first. No flag is
-//! touched. A store past one of results.zig's caps (D16, D17) fails the job.
+//! touched. A store past one of results.zig's caps (D17, D18) fails the job.
 //!
 //! The progress opcodes end in JobProgressInform (:2876), which calls ProgressJobFunc when one
 //! is set; this engine has none.
@@ -36,7 +36,7 @@ pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instructio
     return error.NotPorted;
 }
 
-/// The failures of the two caps (D16, D17), for the end of a job's own newSet too.
+/// The failures of the two caps (D17, D18), for the end of a job's own newSet too.
 pub const sets_cap_message = std.fmt.comptimePrint("results: more than {d} result sets in one job", .{results.max_sets});
 pub const bytes_cap_message = std.fmt.comptimePrint("results: more than {d} bytes of results in one job", .{results.max_bytes});
 
@@ -507,7 +507,7 @@ fn runAll(r: *Rig) !run.Outcome {
 }
 
 test "results: the set cap and the byte cap end the job as failed" {
-    // Review Focus 3: a job that stores results without end (D16, D17). Upstream's lists grow
+    // Review Focus 3: a job that stores results without end (D17, D18). Upstream's lists grow
     // until the process runs out of memory; here the job fails and the store stays under the cap.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

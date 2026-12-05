@@ -16,10 +16,11 @@ import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSp
 import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
 import { HistoryStore, isHistoryJobName } from "./historyStore.js";
-import { expectedList, orderLine, readVehicleOrder, type ExpectedModule } from "./faTrc.js";
+import { expectedList, type ExpectedModule } from "./faTrc.js";
 import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
+import { orderLine, readVehicleOrder } from "./vehicleOrder.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
@@ -178,8 +179,10 @@ export interface ServerParts {
   trendCodes?: TrendCode[] | undefined;
   /** Hand-kept labels by upper-case ECU (config.local.json moduleLabels), printed beside the census idents; default none. */
   moduleLabels?: Record<string, string> | undefined;
-  /** Options ediabas_module_check answers from fa.trc (config.local.json optionChecks); default none. */
+  /** Options ediabas_module_check answers from the vehicle order (config.local.json optionChecks); default none. */
   optionChecks?: { code: string; label: string }[] | undefined;
+  /** A copy of fa.trc on this Mac (config.local.json vehicleOrder.file), read when the VM gives no order; default none. */
+  vehicleOrderFile?: string | undefined;
   /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history and trend seeds live here; default none. */
   dataDir?: string | undefined;
   /** The pre-flight telegram check's mode and exceptions (config.local.json preflight, preflightExceptions); default enforce, none. */
@@ -1060,7 +1063,7 @@ export function buildServer(parts: ServerParts): McpServer {
 
   /**
    * What a sweep or census call does before it sends: the config checks, the expected list
-   * (fa.trc + expectedModules) and the resume-or-start decision on `<dataDir>/<w.noun>.json`.
+   * (the vehicle order + expectedModules) and the resume-or-start decision on `<dataDir>/<w.noun>.json`.
    * Throws (nothing sent) as the tool's refusals.
    */
   const startRun = async (w: LoopWords, restart: boolean) => {
@@ -1078,7 +1081,7 @@ export function buildServer(parts: ServerParts): McpServer {
 
     const store = new SweepStore(join(dataDir, `${w.noun}.json`), parts.log);
     const now = (parts.now ?? Date.now)();
-    const fa = await readVehicleOrder(client);
+    const fa = await readVehicleOrder({ vm: client, file: parts.vehicleOrderFile });
     const stored = store.load();
     const notes: string[] = [];
     let list: ExpectedModule[] | null;
@@ -1102,6 +1105,8 @@ export function buildServer(parts: ServerParts): McpServer {
       );
     }
     if (d.kind === "resume" && d.note) notes.push(d.note.replace("the sweep's own list", `the ${w.noun}'s own list`));
+    // A fresh start names the order's source (a copied fa.trc can be stale); a missing order was named above.
+    if (d.kind === "new" && "order" in fa) notes.push(orderLine(fa, fa.order.options.filter((o) => cfg.byOption[o]).length));
     return { cfg, fa, store, notes, state: d.state, stopBelowVolts, dataDir };
   };
 
@@ -1154,7 +1159,7 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "Sweep every expected module's fault memory",
       description:
-        "Reads the fault memory (FS_LESEN) of each module in config expectedModules (with fa.trc's option codes), one module at a time, never the whole-car job; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "Reads the fault memory (FS_LESEN) of each module in config expectedModules (with the vehicle order's option codes: NCS Expert's fa.trc, or the copy vehicleOrder.file names), one module at a time, never the whole-car job; run ediabas_vehicle_status first, as it starts only in a car session. " +
         "It stops at the time budget (budgetSeconds, default 25, counted from the start of the call), at 10 min of car session, on a low battery (N62_TUE STAT_UBATT_IBS_WERT below battery.sweepStopBelowVolts) or after any latch or refusal of the cable or telegram check. " +
         "Call it again to continue where it stopped; a final stop needs restart: true once its cause is dealt with. " +
         "Prints one line per module and, when every module is done, the expected-module check. " +
@@ -1171,7 +1176,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run(
         "ediabas_sweep",
         async (ctx) => {
-          // The budget runs from here, so the fa.trc read and preflight count.
+          // The budget runs from here, so the vehicle order read and preflight count.
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("sweep", async () => {
             const { cfg, fa, store, notes, state, stopBelowVolts } = await startRun(SWEEP_WORDS, a.restart === true);
@@ -1200,7 +1205,7 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "Ask each expected module for its ident",
       description:
-        "Runs IDENT, and nothing else, on each module in config expectedModules (with fa.trc's option codes), one module at a time, to see which answer; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "Runs IDENT, and nothing else, on each module in config expectedModules (with the vehicle order's option codes: NCS Expert's fa.trc, or the copy vehicleOrder.file names), one module at a time, to see which answer; run ediabas_vehicle_status first, as it starts only in a car session. " +
         "Same stops as ediabas_sweep (time budget, 10 min of car session, low battery, latch or refusal); call it again to continue, and a final stop needs restart: true. " +
         "When done: a table of each module's ID_* fields (part, hardware, software, date, supplier), with moduleLabels from config beside them, then what changed since the previous census. " +
         "A module that does not answer is listed as no answer, not as missing. Read-only.",
@@ -1332,8 +1337,8 @@ export function buildServer(parts: ServerParts): McpServer {
         "expected and answering, expected but silent, expected but not read, answering but not expected, and option codes with no entry. " +
         "By default it checks the sweep (all its car sessions) while it is not finished or its newest session is the newest stored, else the newest car session; `session` picks one (its start as ediabas_changes lists it). The first line says what was checked. " +
         (native
-          ? "Reads the Mac's own session files (no fa.trc on the native backend: only \"always\" modules are expected): no car and nothing sent. Read-only."
-          : "Reads fa.trc through the agent and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only."),
+          ? "On the native backend the vehicle order comes from the copied fa.trc that vehicleOrder.file in config.local.json names; without it only \"always\" modules are expected. Reads that file and the Mac's own session files: no car and nothing sent. Read-only."
+          : "Reads fa.trc through the agent (or, without it, the copy vehicleOrder.file names) and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only."),
       inputSchema: {
         session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the sweep while it is not finished or still the newest read, else the newest session)."),
       },
@@ -1371,7 +1376,7 @@ export function buildServer(parts: ServerParts): McpServer {
           } else if (given !== undefined) {
             throw invalidArguments("This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is no session to check.");
           }
-          const fa = await readVehicleOrder(client);
+          const fa = await readVehicleOrder({ vm: client, file: parts.vehicleOrderFile });
           return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks })}`;
         },
         { job: "(module check)" },
@@ -1462,6 +1467,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     trendCodes: config.trendCodes,
     moduleLabels: config.moduleLabels,
     optionChecks: config.optionChecks,
+    vehicleOrderFile: config.vehicleOrder?.file,
     preflight: { mode: config.preflight, exceptions: config.preflightExceptions },
     telegramsSha256,
     keepAwake: deps.keepAwake,

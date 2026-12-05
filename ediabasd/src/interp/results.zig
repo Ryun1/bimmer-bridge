@@ -24,7 +24,7 @@
 //! Two caps EdiabasLib lacks (its lists and dictionaries grow without end, so a job that stores
 //! results in a loop is unbounded memory here): `max_sets` closed sets and `max_bytes` stored
 //! bytes per job. Past either, the store is left as it was and the caller fails the job. Both are
-//! proposed, to be confirmed by the owner (ediabasd/README.md, D16 and D17).
+//! proposed, to be confirmed by the owner (ediabasd/README.md, D17 and D18).
 
 const std = @import("std");
 const numbers = @import("numbers.zig");
@@ -63,12 +63,12 @@ pub const SystemInfo = struct {
     system_results: bool,
 };
 
-/// The most closed sets one job may hold (set 0 not counted). A cap EdiabasLib lacks (D16),
+/// The most closed sets one job may hold (set 0 not counted). A cap EdiabasLib lacks (D17),
 /// proposed, to be confirmed by the owner.
 pub const max_sets = 65_536;
 /// The most bytes one job may store: every name and value copied into the store, the
 /// upper-cased name kept as its key, and each entry's own size, counted once per put (a value
-/// replaced is still counted: the arena does not free it). A cap EdiabasLib lacks (D17),
+/// replaced is still counted: the arena does not free it). A cap EdiabasLib lacks (D18),
 /// proposed, to be confirmed by the owner.
 pub const max_bytes = 64 << 20;
 
@@ -147,9 +147,9 @@ pub const Store = struct {
     /// and the open set is cleared; an empty open set adds nothing. The end of a job that ends
     /// normally does the same (EdiabasNet.cs:5856): the caller calls this before `finish`. A job
     /// that ends in an exception skips that step, and its open set is lost (as upstream's).
-    /// TooManySets: max_sets sets are closed already (D16; at the end of a job too, ruling
+    /// TooManySets: max_sets sets are closed already (D17; at the end of a job too, ruling
     /// R-endcap: the job fails with the cap's message and `finish` still builds set 0).
-    /// TooLarge: the byte cap (D17).
+    /// TooLarge: the byte cap (D18).
     pub fn newSet(self: *Store) error{ OutOfMemory, TooManySets, TooLarge }!void {
         if (self.open.count() == 0) return;
         if (self.sets.items.len >= max_sets) return error.TooManySets;

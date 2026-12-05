@@ -4,40 +4,6 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const mod = b.addModule("ediabasd", .{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    // Shared fixtures, also run by the C# tests (the C# result is the reference).
-    mod.addAnonymousImport("win1252_cases", .{ .root_source_file = b.path("../policy/win1252-cases.json") });
-    mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/policy-cases.json") });
-    mod.addAnonymousImport("policy_parse_cases", .{ .root_source_file = b.path("../policy/policy-parse-cases.json") });
-    mod.addAnonymousImport("screen_cases", .{ .root_source_file = b.path("../policy/screen-cases.json") });
-    // Upstream's opcode table, for the BEST/2 assembler that writes test SGBDs (src/testing).
-    mod.addAnonymousImport("opcodes_json", .{ .root_source_file = b.path("../dev/golden/opcodes.json") });
-    // The coverage golden files and their job list, read by the coverage record model's tests
-    // (src/testing/coverage_model.zig); numeric-cases.json for System.Text.Json's text of a real.
-    mod.addAnonymousImport("coverage_offline", .{ .root_source_file = b.path("../dev/golden/coverage-offline.jsonl") });
-    mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
-    mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
-    mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
-    // The .NET engine's level-3 trace of corpus a as a steps file, which the interpreter's
-    // follower (src/testing/trace_follow.zig) holds the Zig run loop to.
-    mod.addAnonymousImport("trace_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-offline.txt.gz") });
-    // BESTDIS's listings of upstream's five test SGBDs (their hashes and lengths), which the Zig
-    // listing (src/dev/listing.zig) is held to.
-    mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });
-    // The policy itself, built in.
-    mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
-    // For health: the release, and the telegram rule libkline's frame gate must match.
-    mod.addAnonymousImport("version", .{ .root_source_file = b.path("../VERSION") });
-    mod.addAnonymousImport("telegrams_json", .{ .root_source_file = b.path("../policy/telegrams.json") });
-    // The cable layer, for health only: the cable's state, its holders and the gate's identity.
-    // Nothing here opens the cable.
-    const kline = b.dependency("kline", .{ .target = target, .optimize = optimize });
-    mod.addImport("kline", kline.module("kline"));
-
     // Upstream's test SGBDs, read in place from the submodule by the SGBD reader's tests
     // (src/testing/ecu.zig). Without the folder those tests are skipped, unless
     // -Drequire_test_ecu=true: this checkout's suite command sets it (a CI, when there is one,
@@ -48,7 +14,13 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "require_test_ecu", b.option(bool, "require_test_ecu", "Fail, not skip, the tests that need upstream's test SGBDs when their folder is missing") orelse false);
     // This engine's own sources, scanned by the D1 test in src/root.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
-    mod.addOptions("build_options", options);
+
+    const mod = b.addModule("ediabasd", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    addEngineImports(b, mod, target, optimize, options);
 
     const tests = b.addTest(.{ .root_module = mod });
     const test_step = b.step("test", "Run unit tests");
@@ -147,4 +119,61 @@ pub fn build(b: *std.Build) void {
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);
     b.step("run", "Run ediabasd").dependOn(&run_cmd.step);
+
+    // Compiles (does not run) the engine's tests for Linux, as kline's check-linux does: the
+    // engine's own Linux branches (health reads /proc, config the XDG folders) and kline's, from
+    // a Mac. dev/linux-suite.sh runs them on Linux.
+    const check_linux = b.step("check-linux", "Type-check the tests for x86_64 and aarch64 Linux");
+    for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
+        const linux_target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux, .abi = .gnu });
+        const linux_mod = b.createModule(.{
+            .root_source_file = b.path("src/root.zig"),
+            .target = linux_target,
+            .optimize = optimize,
+        });
+        addEngineImports(b, linux_mod, linux_target, optimize, options);
+        const linux_tests = b.addTest(.{ .root_module = linux_mod });
+        check_linux.dependOn(&linux_tests.step);
+    }
+}
+
+/// The engine module's imports and options, the same for every target: the shared fixtures and
+/// golden files, the built-in policy, and the cable layer built for that target.
+fn addEngineImports(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    options: *std.Build.Step.Options,
+) void {
+    // Shared fixtures, also run by the C# tests (the C# result is the reference).
+    mod.addAnonymousImport("win1252_cases", .{ .root_source_file = b.path("../policy/win1252-cases.json") });
+    mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/policy-cases.json") });
+    mod.addAnonymousImport("policy_parse_cases", .{ .root_source_file = b.path("../policy/policy-parse-cases.json") });
+    mod.addAnonymousImport("screen_cases", .{ .root_source_file = b.path("../policy/screen-cases.json") });
+    // Upstream's opcode table, for the BEST/2 assembler that writes test SGBDs (src/testing).
+    mod.addAnonymousImport("opcodes_json", .{ .root_source_file = b.path("../dev/golden/opcodes.json") });
+    // The coverage golden files and their job list, read by the coverage record model's tests
+    // (src/testing/coverage_model.zig); numeric-cases.json for System.Text.Json's text of a real.
+    mod.addAnonymousImport("coverage_offline", .{ .root_source_file = b.path("../dev/golden/coverage-offline.jsonl") });
+    mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
+    mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
+    mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
+    // The .NET engine's level-3 trace of corpus a as a steps file, which the interpreter's
+    // follower (src/testing/trace_follow.zig) holds the Zig run loop to.
+    mod.addAnonymousImport("trace_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-offline.txt.gz") });
+    // BESTDIS's listings of upstream's five test SGBDs (their hashes and lengths), which the Zig
+    // listing (src/dev/listing.zig) is held to.
+    mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });
+    // The policy itself, built in.
+    mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
+    // For health: the release, and the telegram rule libkline's frame gate must match.
+    mod.addAnonymousImport("version", .{ .root_source_file = b.path("../VERSION") });
+    mod.addAnonymousImport("telegrams_json", .{ .root_source_file = b.path("../policy/telegrams.json") });
+    // The cable layer, for health only: the cable's state, its holders and the gate's identity.
+    // Nothing here opens the cable.
+    const kline = b.dependency("kline", .{ .target = target, .optimize = optimize });
+    mod.addImport("kline", kline.module("kline"));
+
+    mod.addOptions("build_options", options);
 }
