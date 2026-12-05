@@ -104,6 +104,9 @@ interpreter reachable:
 - D12: an SGBD that uses more than 65,535 other files is not an SGBD (`NotSgbd`). EdiabasLib has
   no such limit.
 
-Not bounded, as in EdiabasLib, and open for Ryan: a header's string register size (16 buffers of
-up to 2 GiB), the shared memory (bounded only by a run's step count) and a format's width in
-`formatResult`.
+- D13: a string register size (a header's 0x18) above 1 MiB fails the job at its start. EdiabasLib
+  allocates up to 2 GiB for each of 16 registers. The largest of the owner's 1,603 SGBDs is 64 KiB.
+- D14: the shared memory holds at most 1,024 keys and 16 MiB of keys and values. A `shmset` past
+  either fails the job and changes nothing; EdiabasLib's dictionary grows without end.
+- D15: a format whose width or digit count (`L1` or `L2`) is above 1,024 is null in
+  `formatResult`. EdiabasLib pads to any width.

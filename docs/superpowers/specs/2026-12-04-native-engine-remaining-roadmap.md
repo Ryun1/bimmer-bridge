@@ -556,10 +556,9 @@ says otherwise, these hold. Each is recorded as built. The counts and the findin
   it from the run's previous job (task 8's review, Minor 1).
 - The follower keeps one shared memory per run, where upstream keeps one per process. No
   reference run reads another run's key.
-- Caps EdiabasLib does not have, open for Ryan: a header's string register size (16 buffers of
-  up to 2 GiB), the shared memory's size, and a format's width in `formatResult` (plan 5 decides
-  that one when the service takes formats). Each is bounded today only by memory or the step
-  count.
+- Caps EdiabasLib does not have, decided 2026-12-05 (ediabasd/README.md D13 to D15): a string
+  register size above 1 MiB fails the job; the shared memory holds at most 1,024 keys and 16 MiB;
+  a format width or digit count above 1,024 is null in `formatResult`.
 - Changing `fix_core.prg` was a build loop, found in the final review and fixed with the build
   option `-Dfixtures_untested=true`, which the .NET tests pass only under `BIMMER_WRITE_FIXTURES=1`.
 - Minor notes the reviews left: `Machine.scratch` is public (passing its bytes back to a setter
