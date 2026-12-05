@@ -146,7 +146,8 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
      device session writes, through the same code: an `open` event (`"path":"replay","v":2`),
      then one event per call. So a recorded replay of any recording is a version-2 recording in
      which every receive has `want`, `timeout_ms` and `tel_end_ms`, and a failed receive has its
-     `reason`.
+     `reason`. If the recording cannot be created there (`record_dir` is not a folder, say), the
+     replay does not open (`KLINE_IO`); a device open in the same case opens and records nothing.
   2. *Lenient replay.* Each send must match the next recorded send, and receive returns the
      bytes recorded after it (a receive asking for more than is left is `KLINE_TIMEOUT`). A DSR
      read returns the `on` of the next unused `dsr` event, in order, and false when none is

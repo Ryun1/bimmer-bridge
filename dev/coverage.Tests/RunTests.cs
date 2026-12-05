@@ -91,6 +91,18 @@ public sealed class RunTests : IDisposable
     }
 
     [Fact]
+    public void Record_naming_a_file_is_a_usage_error_before_any_job()
+    {
+        // libkline would refuse to open the replay at all (it cannot record there).
+        var notADir = Write("not-a-dir", "");
+        var output = Path.Combine(_dir, "out.jsonl");
+        var (code, err) = Cli("run", "--jobs", Jobs("r1", "TEST_MATH"), "--record", notADir, "--out", output);
+        Assert.True(code == 2, $"exit {code}: {err}");
+        Assert.Contains("could not record to " + notADir, err);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
     public void First_unused_is_the_event_libkline_names_for_the_next_wrong_call()
     {
         // open (1), purge (2), refused (3), dtr (4), purge (5), close (6).

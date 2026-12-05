@@ -62,7 +62,9 @@ int  kline_open_replay(const char *recording_path, kline_t **out);
  * make the same calls, and replay the recording that writes strictly.
  *
  * record_dir may be NULL; otherwise the replay session is recorded as a device session is,
- * to <record_dir>/kline-<UTC time>-<pid>.jsonl, its open event with "path":"replay". A call
+ * to <record_dir>/kline-<UTC time>-<pid>.jsonl, its open event with "path":"replay". If that
+ * file cannot be created (record_dir is not a folder, say), the open fails with KLINE_IO and
+ * nothing is opened; a device open in the same case opens and records nothing. A call
  * that mismatches is not recorded. Any flag but KLINE_REPLAY_STRICT is KLINE_UNSUPPORTED and
  * nothing is opened. */
 int  kline_open_replay_ex(const char *recording_path, unsigned flags, const char *record_dir, kline_t **out);

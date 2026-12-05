@@ -104,6 +104,12 @@ public static class Program
         o.TryGetValue("--strict-replay", out var strictReplay);
         if (offline == null || (replay != null && strictReplay != null)) return Usage();
         if (offline == true && (replay != null || strictReplay != null || o.ContainsKey("--record"))) return Usage();
+        // libkline refuses to open a replay it cannot record (kline.h, kline_open_replay_ex).
+        if (o.TryGetValue("--record", out var recordArg) && File.Exists(recordArg))
+        {
+            Console.Error.WriteLine($"coverage: could not record to {recordArg}: it is a file, not a folder");
+            return Usage();
+        }
 
         var upstream = UpstreamTestEcu();
         var ecu = FullDir(o.GetValueOrDefault("--ecu")
@@ -116,7 +122,7 @@ public static class Program
 
         var recording = strictReplay ?? replay;
         if (recording != null && !File.Exists(recording)) throw new FileNotFoundException($"{recording}: no such recording");
-        var recordDir = o.TryGetValue("--record", out var rd) ? Directory.CreateDirectory(rd).FullName : null;
+        var recordDir = recordArg != null ? Directory.CreateDirectory(recordArg).FullName : null;
         var traceDir = o.TryGetValue("--trace", out var td) ? Directory.CreateDirectory(td).FullName : null;
         string? empty = null;
         if (offline == false && recording == null)

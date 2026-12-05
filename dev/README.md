@@ -148,7 +148,11 @@ has its type, its value and the formatted text of each format the run asks for.
   with the same values. The rules are in [kline/README.md](../kline/README.md). At the end of
   each run, the replay must have been opened, have had no mismatch, and have no event left over.
 - `--record DIR`: record each replay session to `DIR/kline-<time>-<pid>.jsonl`. This is a
-  version-2 recording, in which every receive has its `want` and timeouts.
+  version-2 recording, in which every receive has its `want` and timeouts. A missing DIR is
+  created; a DIR that is a file is a usage error (exit 2, "could not record to DIR"), before any
+  job. libkline refuses to open a replay it cannot record, so if the file cannot be created in
+  DIR (a folder it may not write to), no session opens: a strict replay reports "never opened"
+  (exit 3), and on a lenient one every job that connects fails.
 - `--trace DIR`: write EdiabasLib's level-3 job trace (`IfhTrace 3`) for each run to
   `DIR/<run>.trc`.
 

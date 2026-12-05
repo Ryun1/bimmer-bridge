@@ -313,18 +313,18 @@ pub const Session = struct {
     /// openReplay, strict or lenient, and recorded when opts.record_dir is set: the recording
     /// opens with `"path":"replay"` and the format version, then one event per call, as a
     /// device session's does. A strict open of a recording with a recv that has no want (one
-    /// from before 2026-12-04) is BadRecording.
+    /// from before 2026-12-04) is BadRecording. Unlike a device open, a replay asked to record
+    /// fails (Io) when its recording cannot be created: on a replay the recording is the point.
     pub fn openReplayOpts(alloc: std.mem.Allocator, recording_path: []const u8, opts: ReplayOptions) recording.LoadError!*Session {
         var r = try recording.load(alloc, recording_path);
         errdefer r.deinit();
         if (opts.strict) {
             for (r.events) |e| if (e.op == .recv and e.want == null) return error.BadRecording;
         }
+        var writer: ?recording.Writer = if (opts.record_dir) |d| try recording.Writer.create(d) else null;
+        errdefer if (writer) |*w| w.close();
         const s = try alloc.create(Session);
-        s.* = .{ .alloc = alloc, .device = .{ .replay = .{ .alloc = alloc, .rec = r, .strict = opts.strict } } };
-        if (opts.record_dir) |d| {
-            if (recording.Writer.create(d)) |w| s.rec = w else |_| {}
-        }
+        s.* = .{ .alloc = alloc, .device = .{ .replay = .{ .alloc = alloc, .rec = r, .strict = opts.strict } }, .rec = writer };
         if (s.rec) |*w| w.event(.open, ",\"path\":\"replay\",\"v\":{d}", .{recording.format_version});
         return s;
     }
@@ -1171,6 +1171,18 @@ test "replay of an empty file" {
 
 test "replay of a missing file is no_device" {
     try testing.expectError(error.NoDevice, Session.openReplay(testing.allocator, "/nonexistent/kline-replay.jsonl"));
+}
+
+test "a replay asked to record where no recording can be made fails to open" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const path = try writeFile(dir.path, "empty.jsonl", "");
+    defer testing.allocator.free(path);
+    // record_dir names a regular file, then a folder that does not exist: Writer.create fails.
+    try testing.expectError(error.Io, Session.openReplayOpts(testing.allocator, path, .{ .record_dir = path }));
+    const missing = try std.fmt.allocPrint(testing.allocator, "{s}/no-such-dir", .{dir.path});
+    defer testing.allocator.free(missing);
+    try testing.expectError(error.Io, Session.openReplayOpts(testing.allocator, path, .{ .strict = true, .record_dir = missing }));
 }
 
 test "gate applies in replay too" {
