@@ -45,15 +45,21 @@ DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec dev/gate-screen/bin/Debug/net10.
 
 ## Telegrams (`telegrams.ts`, M2)
 
-Reads files only. `compare` sets EDIABAS's IFH trace from the VM (`IfhTrace = 3`) against a
+Talks to nothing. `compare` sets EDIABAS's IFH trace from the VM (`IfhTrace = 3`) against a
 `libkline` recording of the same read: one exchange per `SENDECUTEL` block on the VM side, one
 per `send` natively, checksums and the K-line echo aside; it prints the first exchange where they
 diverge, with both sides' bytes. `timing` prints, per recording, its latency label, echo and
-reply times (min / median / max ms), short reads and refusals.
+reply times (min / median / max ms), short reads and refusals. `split` writes each recording's
+sessions (a session starts at each `open` event; lines before the first open go with the first
+session) to `DIR/<stem>-s<N>.jsonl`, N from 1, even for a recording of one session, and prints
+`<file>: N sessions` for each. An empty file has no session and writes nothing; a file with no
+`open` is one session. It never changes its inputs and never overwrites: if an output file exists,
+or two inputs share a stem, it writes nothing and exits 1 (2 on a usage error).
 
 ```sh
 node dev/telegrams.ts compare ~/m2/b-ifh.trc ~/m2/b/kline-….jsonl
 node dev/telegrams.ts timing ~/m2/b/*.jsonl
+node dev/telegrams.ts split ~/m2/b/kline-….jsonl --out ~/m3/sessions
 ```
 
 ## Describe comparison (`describe-diff.ts`)
@@ -131,7 +137,8 @@ In the commands below, `D=/opt/homebrew/opt/dotnet@10/bin/dotnet` with
 
 ```sh
 $D run --project dev/coverage -- run --out FILE [--jobs FILE] [--ecu DIR] [--interface replay|offline|capture] \
-  [--replay FILE | --strict-replay FILE] [--record DIR] [--trace DIR] [--calls FILE]
+  [--replay FILE | --strict-replay FILE | --replay-dir DIR | --strict-replay-dir DIR] [--record DIR] \
+  [--trace DIR] [--calls FILE]
 ```
 
 Runs a job list through the .NET engine, using a fresh EdiabasNet for each run of the list. It
@@ -160,12 +167,22 @@ has its type, its value and the formatted text of each format the run asks for.
 - `--strict-replay FILE`: a strict replay. Every cable call must be the recording's next event,
   with the same values. The rules are in [kline/README.md](../kline/README.md). At the end of
   each run, the replay must have been opened, have had no mismatch, and have no event left over.
+- `--replay-dir DIR`, `--strict-replay-dir DIR`: the same, but each run has its own recording:
+  run `R` replays `DIR/R.jsonl`. A run whose file is missing is not run and writes no record;
+  it is an error (exit 1 at the end), and the other runs still run. Every run name must be a plain
+  file name (not empty, not `.` or `..`, no `/` or `\`), and no two runs may claim one name,
+  ignoring case: run `R` claims `R.jsonl` and `R`, so `a` and `A`, or `a` and `a.jsonl`, cannot be
+  in one list. A list that breaks this is refused before any job (exit 1).
 - `--record DIR`: record each replay session to `DIR/kline-<time>-<pid>.jsonl`. This is a
   version-2 recording, in which every receive has its `want` and timeouts. A missing DIR is
   created; a DIR that is a file is a usage error (exit 2, "could not record to DIR"), before any
   job. libkline refuses to open a replay it cannot record, so if the file cannot be created in
   DIR (a folder it may not write to), no session opens: a strict replay reports "never opened"
-  (exit 3), and on a lenient one every job that connects fails.
+  (exit 3), and on a lenient one every job that connects fails. With `--replay-dir` or
+  `--strict-replay-dir`, run `R`'s session is recorded under `DIR/R/` and, when that folder ends
+  up holding exactly one file with one `open` event, moved to `DIR/R.jsonl` (the folder is
+  removed). Otherwise (no session, several files, several sessions in one file, or `DIR/R.jsonl`
+  already there) nothing moves, nothing is overwritten, and the run is reported with exit 3.
 - `--trace DIR`: write EdiabasLib's level-3 job trace (`IfhTrace 3`) for each run to
   `DIR/<run>.trc`, but for a run with `"trace": false` in the job list (it is run and recorded,
   not traced: `fix_clock`, whose steps would hold the clock).
@@ -176,20 +193,30 @@ has its type, its value and the formatted text of each format the run asks for.
   set the parameters in that time, the last parameter array once the job has ended, and the last
   answer-length array `xawlen` set, as given (each null before any).
 
-`--replay` and `--strict-replay` cannot be used together. Neither of them, nor `--record`, goes
-with `--interface offline` or `capture`. `--calls` with any interface but `capture` is a usage
-error (exit 2).
+At most one of `--replay`, `--strict-replay`, `--replay-dir` and `--strict-replay-dir` may be
+given. None of them, nor `--record`, goes with `--interface offline` or `capture`. `--calls` with
+any interface but `capture` is a usage error (exit 2), as are these.
+
+A lenient replay (`--replay`, `--replay-dir`) that mismatched in a run prints a warning to stderr
+and leaves the exit code as it was: `coverage: <run>: the lenient replay mismatched: <text>`
+(libkline's text for the first mismatch), and with `--record`, `; the recording written holds
+only the calls before it`. The empty replay used when no recording is named does not warn.
 
 The output holds no path and no time. The Ecu folder is written `<ECU>` in every text, and a
 result named in its run's `volatile` list is written `<volatile>`. A real that is not finite is
 written as the text `NaN`, `Infinity` or `-Infinity`.
 
-Exit codes: 0 written; 1 an error (a missing recording, folder or job list, or an SGBD outside
-the guard); 2 usage; 3 a strict replay did not go as recorded. With exit 3 the output is still
-written. Each problem is printed to stderr with its run's name: the replay was never opened, it
-mismatched (with the event's index), it opened the recording more than once ("opened the
+Exit codes: 0 written; 1 an error (a missing recording, folder or job list, an SGBD outside
+the guard, a run name that cannot name a recording, or a run whose recording `--replay-dir` lacks);
+2 usage; 3 a run's replay or recording is not as it must be: a strict replay did not go as
+recorded, or a run's recording could not be moved to `DIR/R.jsonl`. With exit 3 the output is
+still written; when a run has an error and another a problem, the exit is 1. Each error, problem
+and warning is printed to stderr with its run's name. A strict replay's problems: the replay was
+never opened, it mismatched (with the event's index), it opened the recording more than once ("opened the
 recording N times"), or events were left over, with the first one the engine did not reach
-("has 2 events left over, the first unused is event 7 (send)", numbered as a mismatch is).
+("has 2 events left over, the first unused is event 7 (send)", numbered as a mismatch is). A
+recording that was not moved: "its recording was not moved to DIR/R.jsonl: …; the files stay
+where they are".
 
 ### `coverage compare`
 
@@ -382,14 +409,18 @@ $D run --project dev/coverage -- run --jobs ONE-RUN.json --ecu ECU --replay OLD.
 $D run --project dev/coverage -- run --jobs ONE-RUN.json --ecu ECU --strict-replay /tmp/rec/kline-*.jsonl --out /tmp/r2.jsonl
 ```
 
+If the old recording does not cover what the engine did, the first command says so: `coverage:
+<run>: the lenient replay mismatched: <text>; the recording written holds only the calls before
+it`, with libkline's text for the first mismatch. Its exit code stays 0.
+
 The glob must name one file. The new recording may be more than one file (one per second in
 which a session opened), or one file with more than one session (several `open` events) if the
 run connected more than once: a strict replay is one session (see "Known limits"), so split it
-first. The second command must exit 0. The new recording holds only the calls the lenient replay
-accepted. A send the old recording does not hold is a mismatch, and it is not written; every
-later send fails too. In that case the strict replay stops at the first missing send (exit 3,
-`the strict replay did not go as recorded: event N …`). The old recording did not cover what
-the engine did.
+first (`node dev/telegrams.ts split`). The second command must exit 0. The new recording holds
+only the calls the lenient replay accepted. A send the old recording does not hold is a
+mismatch, and it is not written; every later send fails too. In that case the strict replay stops
+at the first missing send (exit 3, `the strict replay did not go as recorded: event N …`). The
+old recording did not cover what the engine did.
 
 ### Known limits
 
@@ -400,8 +431,9 @@ the engine did.
   command exits 3. A strict recording is for a one-run job list whose run connects once. A
   recording file can also hold several sessions (libkline appends every session a process opens
   within the same second to one file, each beginning with an `open` event): split it into one
-  file per session before replaying it strictly ([kline/README.md](../kline/README.md), replay
-  rule 7).
+  file per session (`node dev/telegrams.ts split`) before replaying it strictly
+  ([kline/README.md](../kline/README.md), replay rule 7). For a job list of several runs, give
+  each run its own recording with `--strict-replay-dir`.
 - The SGBD guard of `--ecu` compares full paths without resolving symlinks. A symlink to
   upstream's folder lifts the guard.
 

@@ -11,7 +11,7 @@ namespace Coverage;
 /// <code>
 /// coverage run --out FILE [--jobs FILE] [--ecu DIR]
 ///              [--interface replay|offline|capture]
-///              [--replay FILE | --strict-replay FILE]
+///              [--replay FILE | --strict-replay FILE | --replay-dir DIR | --strict-replay-dir DIR]
 ///              [--record DIR] [--trace DIR] [--calls FILE]
 /// coverage compare A.jsonl B.jsonl [--labels a,b] [--exact]
 /// coverage opcodes --out FILE
@@ -23,12 +23,18 @@ namespace Coverage;
 /// calls and the count of parameter sets it recorded since the previous job ended, and its last
 /// parameter array and answer-length array) or on KlineInterface over a
 /// libkline replay (an empty one unless a recording is named: an xconnect opens no device, any
-/// send fails). Nothing it can be told opens a device. Its output holds no
-/// path and no time (--trace traces every run but those with "trace": false, whose steps would
-/// hold the clock): the Ecu folder is written "&lt;ECU&gt;", a run's volatile results
-/// "&lt;volatile&gt;". Exit codes: 0 written, 1 error, 2 usage, 3 a strict replay did not go as
-/// recorded. <c>compare</c> exits 0 when every job matches. <c>opcodes</c> writes upstream's opcode
-/// table (EdiabasNet's private OcList, read by reflection) as a JSON array in table order.
+/// send fails). --replay-dir and --strict-replay-dir give each run its own recording,
+/// DIR/&lt;run&gt;.jsonl, and with --record each run's session is moved to OUT/&lt;run&gt;.jsonl
+/// (RecordingNames says which run names may name a file). A named lenient replay that mismatched
+/// is a warning on stderr, never an exit code. Nothing it can be told opens a device. Its output
+/// holds no path and no time (--trace traces every run but those with "trace": false, whose
+/// steps would hold the clock): the Ecu folder is written "&lt;ECU&gt;", a run's volatile results
+/// "&lt;volatile&gt;". Exit codes: 0 written, 1 error (also a run whose recording --replay-dir
+/// lacks; the other runs still run), 2 usage, 3 a run's replay or recording is not as it must be
+/// (a strict replay did not go as recorded, or a run's recording could not be moved to
+/// OUT/&lt;run&gt;.jsonl): the output is written. 1 wins over 3. <c>compare</c> exits 0 when every
+/// job matches. <c>opcodes</c> writes upstream's opcode table (EdiabasNet's private OcList, read
+/// by reflection) as a JSON array in table order.
 /// </summary>
 public static class Program
 {
@@ -55,15 +61,18 @@ public static class Program
     {
         Console.Error.WriteLine("""
             usage: coverage run --out FILE [--jobs FILE] [--ecu DIR] [--interface replay|offline|capture]
-                                [--replay FILE | --strict-replay FILE] [--record DIR] [--trace DIR]
-                                [--calls FILE]
+                                [--replay FILE | --strict-replay FILE | --replay-dir DIR | --strict-replay-dir DIR]
+                                [--record DIR] [--trace DIR] [--calls FILE]
                    coverage compare A.jsonl B.jsonl [--labels a,b] [--exact]
                    coverage opcodes --out FILE
             """);
         return 2;
     }
 
-    static readonly string[] RunOptions = ["--out", "--jobs", "--ecu", "--interface", "--replay", "--strict-replay", "--record", "--trace", "--calls"];
+    static readonly string[] RunOptions = ["--out", "--jobs", "--ecu", "--interface", "--replay", "--strict-replay", "--replay-dir", "--strict-replay-dir", "--record", "--trace", "--calls"];
+
+    /// The options that name what a replay replays: at most one of them.
+    static readonly string[] RecordingOptions = ["--replay", "--strict-replay", "--replay-dir", "--strict-replay-dir"];
 
     /// Each option once, each with a value; null when that is not so or an option is unknown.
     static Dictionary<string, string>? Options(List<string> args, string[] known)
@@ -96,8 +105,28 @@ public static class Program
     /// The interface each run's engine is given.
     enum Interface { Replay, Offline, Capture }
 
-    /// How every run of one invocation is set up. Recording is null unless on the replay interface.
-    sealed record Setup(Interface Interface, string Ecu, string? Recording, bool Strict, string? RecordDir, string? TraceDir);
+    /// How every run of one invocation is set up. Recording is null unless on the replay interface,
+    /// and null with ReplayDir, where run R replays ReplayDir/R.jsonl. Named: a recording was named
+    /// (--replay, --strict-replay or a replay folder), not the empty one. RecordPerRun: each run
+    /// records to RecordDir/R/ and its session is then moved to RecordDir/R.jsonl.
+    sealed record Setup(Interface Interface, string Ecu, string? Recording, string? ReplayDir, bool Strict, bool Named,
+        string? RecordDir, bool RecordPerRun, string? TraceDir)
+    {
+        /// The recording run replays: its own under ReplayDir, else the one recording.
+        public string? RecordingFor(CoverageRun run) => ReplayDir != null ? Path.Combine(ReplayDir, run.Run + ".jsonl") : Recording;
+
+        /// Where run's replay session is recorded.
+        public string? RecordDirFor(CoverageRun run) => RecordPerRun ? Path.Combine(RecordDir!, run.Run) : RecordDir;
+    }
+
+    /// What ended a run, beside its records: an error (exit 1), a problem (exit 3), a warning
+    /// (no exit code). Each is printed with the run's name.
+    sealed class Verdicts
+    {
+        public List<string> Errors { get; } = [];
+        public List<string> Problems { get; } = [];
+        public List<string> Warnings { get; } = [];
+    }
 
     /// One line of the --calls file: what the capture interface recorded while one job ran, from
     /// the end of the job before (so a group's IDENTIFIKATION, run while the job's SGBD is
@@ -123,9 +152,12 @@ public static class Program
         };
         o.TryGetValue("--replay", out var replay);
         o.TryGetValue("--strict-replay", out var strictReplay);
+        o.TryGetValue("--replay-dir", out var replayDirArg);
+        o.TryGetValue("--strict-replay-dir", out var strictReplayDirArg);
         o.TryGetValue("--calls", out var callsPath);
-        if (kind == null || (replay != null && strictReplay != null)) return Usage();
-        if (kind != Interface.Replay && (replay != null || strictReplay != null || o.ContainsKey("--record"))) return Usage();
+        var recordingOptions = RecordingOptions.Count(o.ContainsKey);
+        if (kind == null || recordingOptions > 1) return Usage();
+        if (kind != Interface.Replay && (recordingOptions > 0 || o.ContainsKey("--record"))) return Usage();
         if (callsPath != null && kind != Interface.Capture) return Usage();
         // libkline refuses to open a replay it cannot record (kline.h, kline_open_replay_ex).
         if (o.TryGetValue("--record", out var recordArg) && File.Exists(recordArg))
@@ -145,25 +177,48 @@ public static class Program
 
         var recording = strictReplay ?? replay;
         if (recording != null && !File.Exists(recording)) throw new FileNotFoundException($"{recording}: no such recording");
+        var replayDirName = strictReplayDirArg ?? replayDirArg;
+        var replayDir = replayDirName != null ? FullDir(replayDirName) : null;
+        if (replayDir != null && !Directory.Exists(replayDir)) throw new IOException($"{replayDirName}: no such folder");
+        if (replayDir != null)
+        {
+            // A run's name becomes a file name in the replay folder and, with --record, the record folder.
+            var bad = RecordingNames.Problem(runs.Select(r => r.Run).ToList());
+            if (bad != null) throw new InvalidOperationException($"{o.GetValueOrDefault("--jobs") ?? "the job list"}: {bad}");
+        }
+
         var recordDir = recordArg != null ? Directory.CreateDirectory(recordArg).FullName : null;
         var traceDir = o.TryGetValue("--trace", out var td) ? Directory.CreateDirectory(td).FullName : null;
         string? empty = null;
-        if (kind == Interface.Replay && recording == null)
+        if (kind == Interface.Replay && recording == null && replayDir == null)
         {
             empty = Path.Combine(Path.GetTempPath(), $"coverage-empty-{Environment.ProcessId}.jsonl");
             File.WriteAllText(empty, "");
         }
 
-        var setup = new Setup(kind.Value, ecu, kind == Interface.Replay ? recording ?? empty : null, strictReplay != null, recordDir, traceDir);
-        var problems = new List<string>();
+        var setup = new Setup(kind.Value, ecu, kind == Interface.Replay && replayDir == null ? recording ?? empty : null, replayDir,
+            strictReplay != null || strictReplayDirArg != null, recording != null || replayDir != null,
+            recordDir, replayDir != null && recordDir != null, traceDir);
+        var verdicts = new Verdicts();
+        int jobsWritten = 0, runsRun = 0;
         try
         {
             using var output = new StreamWriter(outPath, append: false);
             using var calls = callsPath == null ? null : new StreamWriter(callsPath, append: false);
             foreach (var run in runs)
             {
+                var own = setup.RecordingFor(run);
+                if (setup.ReplayDir != null && !File.Exists(own))
+                {
+                    // Its jobs are not run and not written; the other runs still run.
+                    verdicts.Errors.Add($"{run.Run}: no recording {own}: the run was not run");
+                    continue;
+                }
+
                 var callLines = new List<CallsLine>();
-                foreach (var rec in RunOne(run, setup, guarded, problems, callLines))
+                runsRun++;
+                jobsWritten += run.Jobs.Count;
+                foreach (var rec in RunOne(run, setup, guarded, verdicts, callLines))
                 {
                     output.WriteLine(Jsonl.Write(rec));
                 }
@@ -179,22 +234,25 @@ public static class Program
             if (empty != null) File.Delete(empty);
         }
 
-        Console.Error.WriteLine($"coverage: {runs.Sum(r => r.Jobs.Count)} jobs in {runs.Count} runs written to {outPath}");
-        foreach (var p in problems)
+        Console.Error.WriteLine($"coverage: {jobsWritten} jobs in {runsRun} runs written to {outPath}");
+        foreach (var line in verdicts.Warnings.Concat(verdicts.Errors).Concat(verdicts.Problems))
         {
-            Console.Error.WriteLine("coverage: " + p);
+            Console.Error.WriteLine("coverage: " + line);
         }
 
-        return problems.Count == 0 ? 0 : 3;
+        return verdicts.Errors.Count > 0 ? 1 : verdicts.Problems.Count > 0 ? 3 : 0;
     }
 
-    static List<JobRecord> RunOne(CoverageRun run, Setup setup, bool guarded, List<string> problems, List<CallsLine> callLines)
+    static List<JobRecord> RunOne(CoverageRun run, Setup setup, bool guarded, Verdicts verdicts, List<CallsLine> callLines)
     {
         if (guarded) Sgbds.Check(run);
         var records = new List<JobRecord>();
         var formats = Jsonl.FormatsByName(run.Formats);
         var volatileNames = new HashSet<string>(run.Volatile ?? [], StringComparer.OrdinalIgnoreCase);
-        var transport = setup.Recording == null ? null : KlineTransport.Replay(setup.Recording, setup.Strict, setup.RecordDir);
+        var recording = setup.Interface == Interface.Replay ? setup.RecordingFor(run) : null;
+        var recordDir = recording != null ? setup.RecordDirFor(run) : null;
+        if (recordDir != null) Directory.CreateDirectory(recordDir);
+        var transport = recording == null ? null : KlineTransport.Replay(recording, setup.Strict, recordDir);
         var capture = setup.Interface == Interface.Capture ? new CaptureInterface() : null;
         EdInterfaceBase iface = transport != null ? new KlineInterface(transport) { ComPort = "replay" }
             : capture != null ? capture
@@ -259,9 +317,21 @@ public static class Program
         if (transport != null && setup.Strict)
         {
             var remaining = transport.ReplayRemaining;
-            var firstUnused = remaining > 0 ? StrictReplay.FirstUnused(File.ReadAllText(setup.Recording!), remaining) : null;
+            var firstUnused = remaining > 0 ? StrictReplay.FirstUnused(File.ReadAllText(recording!), remaining) : null;
             var problem = StrictReplay.Problem(run.Run, transport.WasOpened, transport.ReplayMismatch, remaining, transport.ReplayOpens, firstUnused);
-            if (problem != null) problems.Add(problem);
+            if (problem != null) verdicts.Problems.Add(problem);
+        }
+        else if (transport != null && setup.Named && transport.ReplayMismatch is { } mismatch)
+        {
+            // Lenient: the run went on, but the recording did not cover what the engine did.
+            verdicts.Warnings.Add($"{run.Run}: the lenient replay mismatched: {mismatch}"
+                                  + (recordDir != null ? "; the recording written holds only the calls before it" : ""));
+        }
+
+        if (transport != null && setup.RecordPerRun)
+        {
+            var problem = RecordingNames.MoveSession(setup.RecordDir!, run.Run);
+            if (problem != null) verdicts.Problems.Add(problem);
         }
 
         return records;
@@ -396,5 +466,93 @@ public static class Program
 
         Console.WriteLine($"matched {r.Matched} of {r.Total} jobs");
         return r.Matched == r.Total ? 0 : 1;
+    }
+}
+
+/// Run names as file names, for coverage run's --replay-dir, --strict-replay-dir and per-run --record.
+public static class RecordingNames
+{
+    /// null when every run name may name a recording, else why not. A name must be a plain file
+    /// name: not empty, not "." or "..", no '/', '\\' or character the system forbids in a file name.
+    /// Run R claims R.jsonl (its recording) and R (its record folder); no two runs may claim the
+    /// same name, compared ignoring case (a Mac's folders ignore it), so "a" and "A", or "a" and
+    /// "a.jsonl", are refused together. Checked before any job runs: nothing is read or written
+    /// outside the folders named, and no run's recording overwrites another's.
+    public static string? Problem(IReadOnlyList<string> runs)
+    {
+        var claimed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var run in runs)
+        {
+            if (run.Length == 0 || run is "." or ".." || run.IndexOfAny(['/', '\\']) >= 0 || run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                return $"run \"{run}\" cannot name a recording: a run name must be a plain file name";
+            }
+
+            foreach (var name in new[] { run, run + ".jsonl" })
+            {
+                if (claimed.TryGetValue(name, out var other))
+                {
+                    return $"runs \"{other}\" and \"{run}\" would share the recording name \"{name}\"";
+                }
+            }
+
+            claimed[run] = run;
+            claimed[run + ".jsonl"] = run;
+        }
+
+        return null;
+    }
+
+    /// Moves run's recording from recordDir/run/ to recordDir/run.jsonl when that folder holds
+    /// exactly one file with exactly one "open" event, and removes the folder; null then. Else
+    /// nothing moves, nothing is deleted or overwritten, and the answer says why.
+    public static string? MoveSession(string recordDir, string run)
+    {
+        var folder = Path.Combine(recordDir, run);
+        var target = Path.Combine(recordDir, run + ".jsonl");
+        var files = Directory.Exists(folder) ? Directory.GetFileSystemEntries(folder) : [];
+        var why = files.Length != 1 ? $"{folder} holds {files.Length} files, not one"
+            : !File.Exists(files[0]) ? $"{files[0]} is not a file"
+            : Opens(files[0]) is var n && n != 1 ? $"{files[0]} holds {n} sessions (\"open\" events), not one: split it with node dev/telegrams.ts split"
+            : Path.Exists(target) ? $"{target} already exists"
+            : null;
+        if (why == null)
+        {
+            try
+            {
+                File.Move(files[0], target, overwrite: false);
+            }
+            catch (IOException ex)
+            {
+                why = ex.Message;
+            }
+        }
+
+        if (why != null) return $"{run}: its recording was not moved to {target}: {why}; the files stay where they are";
+        Directory.Delete(folder);
+        return null;
+    }
+
+    /// How many lines of the recording are an "open" event.
+    static int Opens(string path)
+    {
+        var n = 0;
+        foreach (var raw in File.ReadLines(path))
+        {
+            var line = raw.Trim(' ', '\r', '\t');
+            if (line.Length == 0) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("op", out var op)
+                    && op.ValueKind == JsonValueKind.String && op.GetString() == "open") n++;
+            }
+            catch (JsonException)
+            {
+                // Not an event: not an open.
+            }
+        }
+
+        return n;
     }
 }

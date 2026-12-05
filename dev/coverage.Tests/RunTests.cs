@@ -203,6 +203,211 @@ public sealed class RunTests : IDisposable
         Assert.False(File.Exists(output));
     }
 
+    /// A job list of several runs, each one SGBD and its jobs.
+    string RunList(params (string Run, string Sgbd, string[] Jobs)[] runs) =>
+        Write("runs.json", JsonSerializer.Serialize(new { runs = runs.Select(r => new { run = r.Run, sgbd = r.Sgbd, jobs = r.Jobs }) }));
+
+    /// A folder under the test's folder, created.
+    string Folder(string name) => Directory.CreateDirectory(Path.Combine(_dir, name)).FullName;
+
+    /// A recording of one session that holds nothing but its open: TEST_IFACE_FLAGS connects to it
+    /// and its first send finds the recording ended.
+    const string OpenOnly = "{\"t_us\":0,\"op\":\"open\",\"path\":\"replay\",\"v\":2}\n";
+
+    /// OpenOnly and the two sends TEST_IFACE_FLAGS makes (cmd_test2.b2v:5349 and :5388, with
+    /// their sums): a lenient replay of it matches every send.
+    const string BothSends = OpenOnly
+                             + "{\"t_us\":1,\"op\":\"send\",\"hex\":\"8412F11802FFFF9F\"}\n"
+                             + "{\"t_us\":2,\"op\":\"send\",\"hex\":\"8312F11802FF9F\"}\n";
+
+    const string Mismatched = "the lenient replay mismatched: recording ended: asked send 8412F11802FFFF9F";
+    const string HoldsOnly = "the recording written holds only the calls before it";
+
+    /// How many lines of a recording are an open event.
+    static int Opens(string path) => File.ReadLines(path).Count(l => l.Contains("\"op\":\"open\"", StringComparison.Ordinal));
+
+    [Fact]
+    public void A_lenient_replay_that_mismatched_warns_and_names_the_run()
+    {
+        var jobs = JobsOn("cmd_test2", "r1", "TEST_IFACE_FLAGS");
+        var recording = Write("open-only.jsonl", OpenOnly);
+        var output = Path.Combine(_dir, "out.jsonl");
+
+        // The exit code stays what it was: the run is written.
+        var (code, err) = Cli("run", "--replay", recording, "--jobs", jobs, "--out", output);
+        Assert.True(code == 0, $"exit {code}: {err}");
+        Assert.Contains("coverage: r1: " + Mismatched + "\n", err.ReplaceLineEndings("\n"));
+        Assert.DoesNotContain(HoldsOnly, err);
+        Assert.Single(Jsonl.ReadFile(output));
+
+        // With --record, it says what the recording lacks.
+        var (recCode, recErr) = Cli("run", "--replay", recording, "--jobs", jobs, "--record", Path.Combine(_dir, "rec"), "--out", output);
+        Assert.True(recCode == 0, $"exit {recCode}: {recErr}");
+        Assert.Contains("coverage: r1: " + Mismatched + "; " + HoldsOnly, recErr);
+
+        // A replay that matched every send, and the empty replay no recording was named for, say nothing.
+        var (okCode, okErr) = Cli("run", "--replay", Write("both.jsonl", BothSends), "--jobs", jobs, "--out", output);
+        Assert.True(okCode == 0, $"exit {okCode}: {okErr}");
+        Assert.DoesNotContain("mismatched", okErr);
+        var (emptyCode, emptyErr) = Cli("run", "--jobs", jobs, "--out", output);
+        Assert.True(emptyCode == 0, $"exit {emptyCode}: {emptyErr}");
+        Assert.DoesNotContain("mismatched", emptyErr);
+    }
+
+    [Fact]
+    public void Replay_dir_gives_each_run_its_own_recording()
+    {
+        var dir = Folder("sessions");
+        File.WriteAllText(Path.Combine(dir, "r1.jsonl"), BothSends);
+        File.WriteAllText(Path.Combine(dir, "r2.jsonl"), OpenOnly);
+        var output = Path.Combine(_dir, "out.jsonl");
+        var (code, err) = Cli("run", "--replay-dir", dir, "--out", output,
+            "--jobs", RunList(("r1", "cmd_test2", ["TEST_IFACE_FLAGS"]), ("r2", "cmd_test2", ["TEST_IFACE_FLAGS"])));
+        Assert.True(code == 0, $"exit {code}: {err}");
+        // r1's sends are in its own recording, r2's is not in its own.
+        Assert.DoesNotContain("r1: the lenient", err);
+        Assert.Contains("coverage: r2: " + Mismatched, err);
+        Assert.Equal(["r1", "r2"], Jsonl.ReadFile(output).Select(r => r.Run));
+    }
+
+    [Fact]
+    public void Replay_dir_with_a_missing_recording_fails_that_run_only()
+    {
+        var dir = Folder("sessions");
+        File.WriteAllText(Path.Combine(dir, "r1.jsonl"), OpenOnly);
+        File.WriteAllText(Path.Combine(dir, "r3.jsonl"), OpenOnly);
+        var output = Path.Combine(_dir, "out.jsonl");
+        var (code, err) = Cli("run", "--strict-replay-dir", dir, "--out", output,
+            "--jobs", RunList(("r1", "cmd_test1", ["TEST_MATH"]), ("r2", "cmd_test1", ["TEST_MATH"]), ("r3", "cmd_test1", ["TEST_MATH"])));
+        // TEST_MATH never connects, so r1 and r3 are strict problems (exit 3); r2's missing file is an error, and 1 wins.
+        Assert.True(code == 1, $"exit {code}: {err}");
+        Assert.Contains("coverage: r2: no recording " + Path.Combine(dir, "r2.jsonl"), err);
+        Assert.Contains("r1: the strict replay was never opened", err);
+        Assert.Contains("r3: the strict replay was never opened", err);
+        Assert.Equal(["r1", "r3"], Jsonl.ReadFile(output).Select(r => r.Run));
+        Assert.Contains("2 jobs in 2 runs", err);
+    }
+
+    [Fact]
+    public void Record_under_replay_dir_writes_one_recording_per_run()
+    {
+        var dir = Folder("sessions");
+        File.WriteAllText(Path.Combine(dir, "r1.jsonl"), BothSends);
+        File.WriteAllText(Path.Combine(dir, "r2.jsonl"), OpenOnly);
+        var record = Path.Combine(_dir, "derived");
+        var jobs = RunList(("r1", "cmd_test2", ["TEST_IFACE_FLAGS"]), ("r2", "cmd_test2", ["TEST_IFACE_FLAGS"]));
+        var (code, err) = Cli("run", "--replay-dir", dir, "--record", record, "--jobs", jobs, "--out", Path.Combine(_dir, "out.jsonl"));
+        Assert.True(code == 0, $"exit {code}: {err}");
+        Assert.Contains("coverage: r2: " + Mismatched + "; " + HoldsOnly, err);
+        Assert.Equal(["r1.jsonl", "r2.jsonl"], Directory.GetFileSystemEntries(record).Select(Path.GetFileName).Order());
+        foreach (var run in new[] { "r1", "r2" })
+        {
+            Assert.Equal(1, Opens(Path.Combine(record, run + ".jsonl")));
+        }
+
+        // r1's derived recording holds both sends; r2's none (the mismatched send is not written).
+        Assert.Equal(2, File.ReadLines(Path.Combine(record, "r1.jsonl")).Count(l => l.Contains("\"op\":\"send\"", StringComparison.Ordinal)));
+        Assert.DoesNotContain(File.ReadLines(Path.Combine(record, "r2.jsonl")), l => l.Contains("\"op\":\"send\"", StringComparison.Ordinal));
+
+        // Again into the same folder: the move would overwrite, so nothing moves and each run is reported.
+        var before = File.ReadAllText(Path.Combine(record, "r1.jsonl"));
+        var (again, againErr) = Cli("run", "--replay-dir", dir, "--record", record, "--jobs", jobs, "--out", Path.Combine(_dir, "out2.jsonl"));
+        Assert.True(again == 3, $"exit {again}: {againErr}");
+        Assert.Contains("r1: its recording was not moved to " + Path.Combine(record, "r1.jsonl"), againErr);
+        Assert.Contains("already exists; the files stay where they are", againErr);
+        Assert.Equal(before, File.ReadAllText(Path.Combine(record, "r1.jsonl")));
+        Assert.Single(Directory.GetFiles(Path.Combine(record, "r1")));
+        Assert.Single(Directory.GetFiles(Path.Combine(record, "r2")));
+    }
+
+    [Fact]
+    public void Record_under_replay_dir_reports_a_run_whose_folder_is_not_one_session()
+    {
+        var record = Folder("derived");
+
+        // No session: a run that never connected.
+        var sessions = Folder("sessions");
+        File.WriteAllText(Path.Combine(sessions, "r1.jsonl"), OpenOnly);
+        var (code, err) = Cli("run", "--replay-dir", sessions, "--record", record, "--out", Path.Combine(_dir, "out.jsonl"),
+            "--jobs", RunList(("r1", "cmd_test1", ["TEST_MATH"])));
+        Assert.True(code == 3, $"exit {code}: {err}");
+        Assert.Contains("holds 0 files, not one", err);
+        Assert.False(File.Exists(Path.Combine(record, "r1.jsonl")));
+
+        // Two sessions in one file (a run that connected twice within a second): it stays, whole.
+        var two = Folder(Path.Combine("derived", "r2"));
+        var text = OpenOnly + "{\"t_us\":5,\"op\":\"close\"}\n" + OpenOnly;
+        File.WriteAllText(Path.Combine(two, "kline-x.jsonl"), text);
+        var problem = RecordingNames.MoveSession(record, "r2");
+        Assert.NotNull(problem);
+        Assert.Contains("holds 2 sessions", problem);
+        Assert.Equal(text, File.ReadAllText(Path.Combine(two, "kline-x.jsonl")));
+        Assert.False(File.Exists(Path.Combine(record, "r2.jsonl")));
+
+        // Two files: both stay.
+        var files = Folder(Path.Combine("derived", "r3"));
+        File.WriteAllText(Path.Combine(files, "kline-1.jsonl"), OpenOnly);
+        File.WriteAllText(Path.Combine(files, "kline-2.jsonl"), OpenOnly);
+        Assert.Contains("holds 2 files, not one", RecordingNames.MoveSession(record, "r3"));
+        Assert.Equal(2, Directory.GetFiles(files).Length);
+    }
+
+    [Fact]
+    public void A_run_name_that_is_not_a_plain_file_name_cannot_name_a_recording()
+    {
+        Assert.Null(RecordingNames.Problem(["r1", "results11_tail", "a.b"]));
+        foreach (var bad in new[] { "", ".", "..", "../x", "a/b", "a\\b", "a\0b" })
+        {
+            Assert.Contains("a run name must be a plain file name", RecordingNames.Problem(["ok", bad]));
+        }
+
+        // Two runs that would claim one name: the same, the same but for case, or a run's file as another's folder.
+        Assert.Contains("would share", RecordingNames.Problem(["a", "a"]));
+        Assert.Contains("would share", RecordingNames.Problem(["a", "A"]));
+        Assert.Contains("would share", RecordingNames.Problem(["a", "a.jsonl"]));
+        Assert.Contains("would share", RecordingNames.Problem(["a.JSONL", "a"]));
+
+        // Refused before any job: nothing written, nothing outside the folders.
+        var dir = Folder("sessions");
+        File.WriteAllText(Path.Combine(dir, "x.jsonl"), OpenOnly);
+        var record = Path.Combine(_dir, "derived");
+        var output = Path.Combine(_dir, "out.jsonl");
+        var (code, err) = Cli("run", "--replay-dir", dir, "--record", record, "--out", output,
+            "--jobs", RunList(("../x", "cmd_test2", ["TEST_IFACE_FLAGS"])));
+        Assert.True(code == 1, $"exit {code}: {err}");
+        Assert.Contains("run \"../x\" cannot name a recording", err);
+        Assert.False(File.Exists(output));
+        Assert.False(Directory.Exists(record));
+        Assert.False(File.Exists(Path.Combine(_dir, "x.jsonl")));
+    }
+
+    [Fact]
+    public void Two_recording_options_together_are_a_usage_error()
+    {
+        var jobs = Jobs("r1", "TEST_MATH");
+        var recording = Write("open-only.jsonl", OpenOnly);
+        var dir = Folder("sessions");
+        var options = new[] { ("--replay", recording), ("--strict-replay", recording), ("--replay-dir", dir), ("--strict-replay-dir", dir) };
+        var output = Path.Combine(_dir, "out.jsonl");
+        for (var i = 0; i < options.Length; i++)
+        {
+            for (var j = i + 1; j < options.Length; j++)
+            {
+                var (code, err) = Cli("run", options[i].Item1, options[i].Item2, options[j].Item1, options[j].Item2, "--jobs", jobs, "--out", output);
+                Assert.True(code == 2, $"{options[i].Item1} with {options[j].Item1}: exit {code}: {err}");
+                Assert.Contains("usage: coverage run", err);
+                Assert.False(File.Exists(output));
+            }
+        }
+
+        // Nor does a replay folder go with another interface.
+        foreach (var iface in new[] { "offline", "capture" })
+        {
+            var (code, err) = Cli("run", "--interface", iface, "--replay-dir", dir, "--jobs", jobs, "--out", output);
+            Assert.True(code == 2, $"{iface}: exit {code}: {err}");
+        }
+    }
+
     [Fact]
     public void First_unused_is_the_event_libkline_names_for_the_next_wrong_call()
     {
