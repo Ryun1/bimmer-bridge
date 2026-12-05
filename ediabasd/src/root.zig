@@ -45,17 +45,25 @@ pub const interp = struct {
     pub const trace = @import("interp/trace.zig");
 };
 
+/// The link: what an SGBD's interface opcodes say to the cable, ported from EdiabasLib's
+/// EdInterfaceObd. Reached only from tests.
+pub const link = struct {
+    pub const params = @import("link/params.zig");
+};
+
 /// Developer tools, reached only from tests and the dev runner (src/dev/run_main.zig).
 pub const dev = struct {
     pub const listing = @import("dev/listing.zig");
 };
 
 /// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the
-/// coverage record model the golden files are read with, and the opener of upstream's test SGBDs.
+/// coverage record model the golden files are read with, the opener of upstream's test SGBDs,
+/// and the reader of the link's golden files.
 pub const testing = struct {
     pub const best_asm = @import("testing/best_asm.zig");
     pub const coverage_model = @import("testing/coverage_model.zig");
     pub const ecu = @import("testing/ecu.zig");
+    pub const link_cases = @import("testing/link_cases.zig");
     pub const sgbd_builder = @import("testing/sgbd_builder.zig");
     pub const trace_follow = @import("testing/trace_follow.zig");
 };
@@ -66,6 +74,7 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(testing);
     std.testing.refAllDecls(interp);
+    std.testing.refAllDecls(link);
     std.testing.refAllDecls(dev);
 }
 
