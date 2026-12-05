@@ -688,12 +688,12 @@ fn expectBad(parameter: []const u8, message: []const u8, r: anytype) !void {
     }
 }
 
-test "request-cases.json reads: 151 cases and the argBytes list" {
+test "request-cases.json reads: 157 cases and the argBytes list" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const file = try readCases(a);
-    try testing.expectEqual(@as(usize, 151), file.cases.len);
+    try testing.expectEqual(@as(usize, 157), file.cases.len);
     var jobs: usize = 0;
     var names: std.StringHashMapUnmanaged(void) = .empty;
     for (file.cases) |c| {

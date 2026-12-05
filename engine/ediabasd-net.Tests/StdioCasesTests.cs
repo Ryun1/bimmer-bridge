@@ -39,8 +39,14 @@ public sealed class StdioCasesTests : IDisposable
     ];
 
     /// Cases the line reader refuses before the front sees a method: the first line written has
-    /// id null and the parameter "request". Measured on the reference.
-    const int LineLevelRefusals = 57;
+    /// id null and the parameter "request". Measured on the reference: 60 = 3 lines longer than
+    /// 65,536 UTF-16 units ("64 KiB + 1", "64 KiB exactly" with the line around it, "line: 65,537
+    /// bytes") + 57 lines that are not one JSON object once read as stdin is read: 46 bodies that
+    /// are not valid JSON, the empty body, the 3 that start with a byte-order mark (U+FEFF is not
+    /// JSON whitespace), the 5 whose ill-formed UTF-8 lies outside any string (read as U+FFFD,
+    /// which is not JSON; inside a string it is text and the request reaches the front),
+    /// "whitespace around the object" (its \r\n ends the line early) and the bare \r line.
+    const int LineLevelRefusals = 60;
 
     static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 

@@ -132,7 +132,7 @@ engines are judged against it.
   which keeps each `given` byte for byte, replays each case's `strict` strictly to the same
   answers, and builds the text twice to prove it the same. The Zig link layer's parameter tests
   (plan 4, `ediabasd/src/testing/link_cases.zig`) are to read it.
-- `request-cases.json`: 151 job and jobs request bodies and what the agent's parser
+- `request-cases.json`: 157 job and jobs request bodies and what the agent's parser
   (`RequestParsing.ParseJob`, `ParseJobs`) gives for each. Each case's `given` is written by hand:
   `body`, the body as text (parsed as its UTF-8 bytes), or `bodyHex`, the bytes as hex for a body
   that is not valid UTF-8. `expect` is `ok`, the parsed request, `error`, the error as the

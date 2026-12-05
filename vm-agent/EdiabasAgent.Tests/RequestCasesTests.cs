@@ -30,7 +30,9 @@ public class RequestCasesTests
     /// "job: timeoutSeconds 2147483647" on) the job service plan's: the edges a parser written
     /// from the bytes up can get wrong (number forms, escapes, surrogates, UTF-8, the order of
     /// the checks), and from "job: args [1,]" on one case for each grammar class the Zig
-    /// reader decides (src/service/request.zig), so none rests on reading the code alone.
+    /// reader decides (src/service/request.zig), so none rests on reading the code alone; last,
+    /// the ill-formed UTF-8 forms not pinned before them (an overlong 3-byte and 4-byte form, a
+    /// stray continuation byte), each inside a string value and once outside any string.
     /// "job: 64 KiB exactly" sits beside the case one byte longer.
     private static readonly string[] Names =
     [
@@ -185,6 +187,12 @@ public class RequestCasesTests
         "job: args []",
         "job: timeoutSeconds -1.5e-3",
         "job: object with members left open",
+        "job: invalid UTF-8: overlong 3-byte slash in a string",
+        "job: invalid UTF-8: overlong 4-byte slash in a string",
+        "job: invalid UTF-8: stray continuation byte in a string",
+        "job: invalid UTF-8: overlong 3-byte slash outside a string",
+        "job: invalid UTF-8: overlong 4-byte slash outside a string",
+        "job: invalid UTF-8: stray continuation byte outside a string",
     ];
 
     /// The task's list of cases the file must hold, and the case that is each.

@@ -906,6 +906,42 @@
       "method": "job",
       "given": { "body": "{\"ecu\":\"A\",\"job\":\"B\"" },
       "expect": {"error":{"status":400,"code":"bad_request","message":"The body is not valid JSON.","details":{"parameter":"body"}}}
+    },
+    {
+      "name": "job: invalid UTF-8: overlong 3-byte slash in a string",
+      "method": "job",
+      "given": {"bodyHex": "7B22656375223A22E080AF222C226A6F62223A2242227D"},
+      "expect": {"error":{"status":400,"code":"bad_request","message":"The body is not valid UTF-8.","details":{"parameter":"body"}}}
+    },
+    {
+      "name": "job: invalid UTF-8: overlong 4-byte slash in a string",
+      "method": "job",
+      "given": {"bodyHex": "7B22656375223A22F08080AF222C226A6F62223A2242227D"},
+      "expect": {"error":{"status":400,"code":"bad_request","message":"The body is not valid UTF-8.","details":{"parameter":"body"}}}
+    },
+    {
+      "name": "job: invalid UTF-8: stray continuation byte in a string",
+      "method": "job",
+      "given": {"bodyHex": "7B22656375223A224180222C226A6F62223A2242227D"},
+      "expect": {"error":{"status":400,"code":"bad_request","message":"The body is not valid UTF-8.","details":{"parameter":"body"}}}
+    },
+    {
+      "name": "job: invalid UTF-8: overlong 3-byte slash outside a string",
+      "method": "job",
+      "given": {"bodyHex": "7BE080AF22656375223A2241222C226A6F62223A2242227D"},
+      "expect": {"error":{"status":400,"code":"bad_request","message":"The body is not valid UTF-8.","details":{"parameter":"body"}}}
+    },
+    {
+      "name": "job: invalid UTF-8: overlong 4-byte slash outside a string",
+      "method": "job",
+      "given": {"bodyHex": "7BF08080AF22656375223A2241222C226A6F62223A2242227D"},
+      "expect": {"error":{"status":400,"code":"bad_request","message":"The body is not valid UTF-8.","details":{"parameter":"body"}}}
+    },
+    {
+      "name": "job: invalid UTF-8: stray continuation byte outside a string",
+      "method": "job",
+      "given": {"bodyHex": "7B8022656375223A2241222C226A6F62223A2242227D"},
+      "expect": {"error":{"status":400,"code":"bad_request","message":"The body is not valid UTF-8.","details":{"parameter":"body"}}}
     }
   ],
   "argBytes": [
