@@ -66,6 +66,16 @@ against these files.
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
   header 0x94 or 0x7C, and the fixture writer leaves both at -1. Written by
   `dev/census.Tests/ListingTests.cs`.
+- `init-rows.jsonl`: `census concepts DIR --rows FILE` (`dev/census/ConceptCensus.cs`) on a copy
+  of upstream's five test SGBDs: each `.prg`'s `INITIALISIERUNG` run on the capture interface,
+  one row per file, sorted by the bytes of the name: `{"file","status","concept","params","calls",
+  "error","sets"}` (status `ok`, `no_xsetpar`, `job_error` or `error`; error null, the EDIABAS
+  error's name, `"stopped: MEMBER"` or `"failed"`; sets as `coverage run` writes them, the Ecu
+  folder `<ECU>`). Only those five are copied: upstream's folder holds BMW-derived SGBDs beside
+  them. `ediabasd-run init-census` (`ediabasd/src/dev/init_census.zig`) must write the same
+  bytes. Written by `dev/census.Tests/ConceptCensusTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
+  test dev/census.Tests --filter "FullyQualifiedName~InitRowsTests"`), which also builds it from
+  a copy in a second folder and gets the same text.
 - `opcodes.json`: upstream's opcode table (`coverage opcodes`, EdiabasNet's private `OcList` read by
   reflection), in table order: code, mnemonic, and whether EdiabasLib implements it.
 - `json-escaping.txt`: how `coverage run`'s two JSON writers escape a string, as .NET 10 gives
@@ -149,9 +159,10 @@ until the count and the files agree.
 The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs`,
 `TraceGoldenTests.cs` and `NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
 dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests"`,
-whose `~GoldenTests` also matches `TraceGoldenTests`), and `bestdis-listings.json` by
+whose `~GoldenTests` also matches `TraceGoldenTests`), `bestdis-listings.json` by
 `dev/census.Tests/ListingTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests --filter
-"FullyQualifiedName~ListingTests"`). Otherwise they check that the engine still gives exactly these
+"FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by `dev/census.Tests/ConceptCensusTests.cs`
+(the filter `FullyQualifiedName~InitRowsTests`). Otherwise they check that the engine still gives exactly these
 files. Never edit them by hand.
 
 The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a and the tail,

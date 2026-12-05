@@ -283,12 +283,15 @@ pub const Reg = struct {
 
 /// The process-wide store shmset writes and shmget reads (EdiabasNet.SharedDataDict, :2442):
 /// keys upper-cased as ToUpper(InvariantCulture) upper-cases their Windows-1252 text
-/// (EdOperations.cs:2143, :2163). Values are copies the store owns.
+/// (EdOperations.cs:2143, :2163). Values are copies the store owns. Emptied as the last engine on
+/// it is disposed (attach, detach: upstream's _instanceCount, Net:3176 and :3409).
 pub const SharedMemory = struct {
     gpa: std.mem.Allocator,
     entries: std.ArrayList(Entry) = .empty,
     /// Every key's and value's length, summed.
     bytes: usize = 0,
+    /// _instanceCount: the engines made on the store and not yet disposed.
+    instances: usize = 0,
 
     /// Caps upstream lacks (its dictionary grows with every new key): a set that would hold more
     /// keys or more bytes is Full, and the store is left as it was.
@@ -307,6 +310,24 @@ pub const SharedMemory = struct {
             self.gpa.free(e.data);
         }
         self.entries.deinit(self.gpa);
+    }
+
+    /// An engine is made on the store (the EdiabasNet constructor's _instanceCount++, Net:3176).
+    pub fn attach(self: *SharedMemory) void {
+        self.instances += 1;
+    }
+
+    /// An engine on the store is disposed (Dispose, Net:3409): the last one empties the store
+    /// (SharedDataDict.Clear()), so the next engine made starts with nothing in it.
+    pub fn detach(self: *SharedMemory) void {
+        self.instances -|= 1;
+        if (self.instances > 0) return;
+        for (self.entries.items) |e| {
+            self.gpa.free(e.key);
+            self.gpa.free(e.data);
+        }
+        self.entries.clearRetainingCapacity();
+        self.bytes = 0;
     }
 
     /// SharedDataDict[key.ToUpper()] = data.

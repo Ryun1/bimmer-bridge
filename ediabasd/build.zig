@@ -131,6 +131,8 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("tail_offline", b.path("../dev/golden/tail-offline.jsonl"));
     runner_options.addOptionPath("tail_capture", b.path("../dev/golden/tail-capture.jsonl"));
     runner_options.addOptionPath("tail_capture_calls", b.path("../dev/golden/tail-capture-calls.jsonl"));
+    // `census concepts --rows` on upstream's five test SGBDs, which `init-census` is held to.
+    runner_options.addOptionPath("init_rows", b.path("../dev/golden/init-rows.jsonl"));
     const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/dev/run_main.zig"),
         .target = target,

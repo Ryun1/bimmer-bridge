@@ -196,8 +196,16 @@ pub fn writeRecord(w: *std.Io.Writer, r: JobRecord) !void {
     } else {
         try w.writeAll("null");
     }
-    try w.writeAll(",\"sets\":[");
-    for (r.sets, 0..) |set, i| {
+    try w.writeAll(",\"sets\":");
+    try writeSets(w, r.sets);
+    try w.writeByte('}');
+}
+
+/// A record's `sets`, as the records' writer (Jsonl) writes them: also each row of `census
+/// concepts --rows` and `ediabasd-run init-census` (dev/init_census.zig).
+pub fn writeSets(w: *std.Io.Writer, sets: []const []const ResultValue) !void {
+    try w.writeByte('[');
+    for (sets, 0..) |set, i| {
         if (i > 0) try w.writeByte(',');
         try w.writeByte('[');
         for (set, 0..) |v, j| {
@@ -224,7 +232,7 @@ pub fn writeRecord(w: *std.Io.Writer, r: JobRecord) !void {
         }
         try w.writeByte(']');
     }
-    try w.writeAll("]}");
+    try w.writeByte(']');
 }
 
 /// How System.Text.Json escapes a string: which BMP code points an encoder escapes, as

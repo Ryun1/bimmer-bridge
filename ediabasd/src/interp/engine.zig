@@ -287,7 +287,7 @@ pub const Engine = struct {
             s.* = .{ .io = options.files_io };
             break :system s.clock();
         };
-        return .{
+        const e: Engine = .{
             .arena = arena,
             .options = options,
             .m = try .init(arena, options.shared),
@@ -300,12 +300,18 @@ pub const Engine = struct {
             .scratch = try childArena(arena),
             .group_arena = try childArena(arena),
         };
+        // The constructor's _instanceCount++ (Net:3176), once nothing can fail; deinit is
+        // Dispose's decrement.
+        options.shared.attach();
+        return e;
     }
 
     /// The user files closed (their bytes are Options.gpa's). The rest is the arena's. No ENDE:
-    /// close() runs it.
+    /// close() runs it. The end of Dispose (Net:3409): the last engine on the shared memory
+    /// disposed empties it.
     pub fn deinit(self: *Engine) void {
         self.user_files.deinit();
+        self.options.shared.detach();
     }
 
     fn childArena(arena: Allocator) error{OutOfMemory}!*std.heap.ArenaAllocator {
@@ -2983,4 +2989,74 @@ test "R-vjobsys: with no_init_for_vjobs, a virtual job first on a newly opened S
     try testing.expectEqualStrings("ok", try t.job("_JOBS"));
     try testing.expectEqual(3, S.sys(&t.e, "FROM_C").?);
     try testing.expectEqual(null, S.sys(&t.e, "FROM_IDENT"));
+}
+
+test "the shared memory is emptied as the last engine on it is disposed, as upstream's last EdiabasNet instance empties SharedDataDict (Net:3409)" {
+    // EdiabasNet counts its instances (_instanceCount, Net:3176 and :3411): while one is alive,
+    // SharedDataDict is kept; the Dispose of the last one clears it. So a runner that makes one
+    // engine at a time (coverage run's runs, the concept census's files) starts each with an
+    // empty shared memory, and an SGBD whose INITIALISIERUNG reads shmget sees nothing the file
+    // before it left there.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var set = asm_(a);
+    _ = set.op("shmset", str("KEY"), str("V"));
+    var get = asm_(a);
+    _ = get.op("shmget", .{ .reg_s = reg.S0 }, str("KEY")).op("ergs", str("V"), .{ .reg_s = reg.S0 });
+    const folder_files = [_]FilesLoader.File{.{ .name = "t.prg", .data = try build(a, .{ .name = "t.prg", .jobs = &.{
+        .{ "INITIALISIERUNG", initDone(a, 1) },
+        .{ "SET", eoj(&set) },
+        .{ "GET", eoj(&get) },
+    } }) }};
+    var folder: FilesLoader = .{ .files = &folder_files };
+    var fixed: clock.Fixed = .{ .gpa = a, .local = .{ .year = 2026, .month = 12, .day = 5, .hour = 12, .minute = 0, .second = 0, .ticks_ms = 0 } };
+    var shared: machine.SharedMemory = .init(testing.allocator);
+    defer shared.deinit();
+    var offline: iface_offline.Offline = .{};
+    const options: Options = .{
+        .gpa = testing.allocator,
+        .loader = folder.loader(),
+        .ecu_path = "/ecu",
+        .files_io = testing.io,
+        .files_dir = std.Io.Dir.cwd(),
+        .interface = offline.interface(),
+        .clock = fixed.clock(),
+        .shared = &shared,
+    };
+    const Run = struct {
+        /// GET's V on `e`.
+        fn value(e: *Engine) ![]const u8 {
+            const sets = switch (try e.call(.{ .sgbd = "t", .job = "GET" })) {
+                .ok => |s| s,
+                .failure => return error.TestUnexpectedResult,
+            };
+            return sets[1].get("V").?.value.text;
+        }
+    };
+
+    var first_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer first_arena.deinit();
+    var first: Engine = try .init(first_arena.allocator(), options);
+    try testing.expect((try first.call(.{ .sgbd = "t", .job = "SET" })) == .ok);
+    {
+        // A second engine while the first lives: one store, the value seen.
+        var second_arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer second_arena.deinit();
+        var second: Engine = try .init(second_arena.allocator(), options);
+        try testing.expectEqualStrings("V", try Run.value(&second));
+        try second.close();
+        second.deinit();
+    }
+    // The first still lives: kept (the text with its terminator, as shmset stores it).
+    try testing.expectEqualStrings("V\x00", shared.get("KEY").?);
+    try first.close();
+    first.deinit();
+    // The last one disposed: empty, and an engine made after it sees nothing.
+    try testing.expectEqual(null, shared.get("KEY"));
+    var third_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer third_arena.deinit();
+    var third: Engine = try .init(third_arena.allocator(), options);
+    defer third.deinit();
+    try testing.expectEqualStrings("", try Run.value(&third));
 }

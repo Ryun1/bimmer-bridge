@@ -11,6 +11,9 @@
 //!                      [--calls FILE] [--trace DIR]
 //!                                                  a job list through the engine, one record
 //!                                                  per job as `coverage run` writes it
+//!     ediabasd-run init-census DIR --out FILE      each .prg's INITIALISIERUNG on the capture
+//!                                                  interface, one row per file as `census
+//!                                                  concepts --rows` writes it
 //!
 //! Exit 0 ok (for follow: no mismatch), 1 an error (for follow: a mismatch), 2 usage. Nothing
 //! here opens a port or talks to a car.
@@ -19,6 +22,7 @@ const std = @import("std");
 const ediabasd = @import("ediabasd");
 const listing = ediabasd.dev.listing;
 const run_jobs = ediabasd.dev.run_jobs;
+const init_census = ediabasd.dev.init_census;
 const trace_follow = ediabasd.testing.trace_follow;
 const container = ediabasd.interp.container;
 const Allocator = std.mem.Allocator;
@@ -35,6 +39,7 @@ const usage_text =
     \\       ediabasd-run listing-hashes DIR --out FILE
     \\       ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture] [--trace DIR]
     \\       ediabasd-run run --out FILE [--jobs FILE] [--ecu DIR] [--interface offline|capture] [--calls FILE] [--trace DIR]
+    \\       ediabasd-run init-census DIR --out FILE
     \\
     \\listing: upstream BESTDIS's listing of one SGBD to stdout, its bytes as BESTDIS writes them (Windows-1252).
     \\listing-hashes: one line per .prg/.grp of DIR (extension in any case), written to FILE,
@@ -71,6 +76,18 @@ const usage_text =
     \\  Exit 0 when every job ran (whatever its result), 1 on an I/O or job-list error or a refused run.
     \\  An error after the runs began leaves FILE INCOMPLETE (stderr says so and how many records it
     \\  holds): whole records of the jobs before the failure, as `coverage run` leaves its runs.
+    \\init-census: runs the INITIALISIERUNG of each .prg of DIR (extension in any case) on the capture
+    \\  interface (no cable, no device: it records what the job asks and stops it at the first call that
+    \\  would reach a car), a fresh engine per file over DIR's real path, and writes one JSON line per
+    \\  file to FILE, byte for byte as `census concepts DIR --rows FILE` writes the .NET engine's:
+    \\  {"file","status","concept","params","calls","error","sets"}, sorted by the bytes of the name;
+    \\  status ok, no_xsetpar, job_error or error; error null, an EDIABAS error's name, "stopped: MEMBER"
+    \\  or "failed"; sets as `run` writes them. An entry named so that is not a regular file of at
+    \\  least one byte (a folder, a FIFO, a device, a link to one or to nothing) is never opened: a
+    \\  row with status error. FILE must be outside DIR (real paths, links resolved; exit 2): it is
+    \\  written whole beside itself, then renamed over itself, so nothing in DIR is written, renamed or
+    \\  deleted. Exit 0 when every file has its row, 1 on an I/O error (FILE then says INCOMPLETE, or
+    \\  is not written).
     \\
 ;
 
@@ -177,20 +194,49 @@ pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Wr
             break :kind std.meta.stringToEnum(run_jobs.Interface, name) orelse return usage(err, "--interface is offline or capture, not {s}", .{name});
         } else .offline;
         if (calls != null and kind != .capture) return usage(err, "--calls needs --interface capture", .{});
-        return run_jobs.runJobs(io, gpa, .{
+        return withUsage(err, try run_jobs.runJobs(io, gpa, .{
             .jobs_path = jobs orelse run_jobs.default_jobs,
             .ecu_path = ecu orelse run_jobs.default_ecu,
             .out_path = out_file,
             .interface = kind,
             .calls_path = calls,
             .trace_dir = trace,
-        }, err);
+        }, err));
+    }
+    if (std.mem.eql(u8, command, "init-census")) {
+        var dir: ?[]const u8 = null;
+        var out_file: ?[]const u8 = null;
+        var i: usize = 1;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--out")) {
+                if (i + 1 >= args.len or out_file != null) return usage(err, "--out needs one FILE", .{});
+                i += 1;
+                out_file = args[i];
+            } else if (std.mem.startsWith(u8, args[i], "--")) {
+                return usage(err, "init-census does not take {s}", .{args[i]});
+            } else if (dir == null) {
+                dir = args[i];
+            } else return usage(err, "init-census takes one DIR", .{});
+        }
+        if (dir == null or out_file == null) return usage(err, "init-census needs DIR and --out FILE", .{});
+        return withUsage(err, try init_census.census(io, gpa, dir.?, out_file.?, err));
     }
     return usage(err, "unknown command {s}", .{command});
 }
 
+/// A command's exit code; for a usage error (2, its message already written) the usage text too,
+/// as `usage` writes it.
+fn withUsage(err: *std.Io.Writer, code: u8) !u8 {
+    if (code == exit_usage) {
+        try err.writeAll(usage_text);
+        try err.flush();
+    }
+    return code;
+}
+
 fn usage(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 {
-    try err.print("ediabasd-run: " ++ fmt ++ "\n" ++ usage_text, args);
+    try err.print("ediabasd-run: " ++ fmt ++ "\n", args);
+    try err.writeAll(usage_text);
     try err.flush();
     return exit_usage;
 }
@@ -1160,17 +1206,161 @@ test "ediabasd-run run: --out, --calls and a trace file on one path is exit 2; a
         .{ &.{ "--out", "x.jsonl", "--interface", "capture", "--calls", "sub/../X.jsonl" }, "ediabasd-run: --out and --calls name the same file\n", 2 },
         .{ &.{ "--out", "sub/one.trc", "--trace", "sub" }, "ediabasd-run: --out is the trace file of run one\n", 2 },
         .{ &.{ "--out", "y.jsonl", "--interface", "capture", "--calls", "sub/one.trc", "--trace", "sub" }, "ediabasd-run: --calls is the trace file of run one\n", 2 },
+        // A trace folder that does not exist yet: the clash is found before it is made.
+        .{ &.{ "--out", "new/deeper/../one.trc", "--trace", "new" }, "ediabasd-run: --out is the trace file of run one\n", 2 },
         .{ &.{ "--out", "z.jsonl", "--jobs", "slash.json", "--trace", "trc" }, "ediabasd-run: a/b: a run name that is not a file name, for the trace\n", 1 },
     }) |k| {
         const args = try std.mem.concat(c.arena.allocator(), []const u8, &.{ &.{ "run", "--jobs", "one.json" }, k[0] });
         // --jobs given twice is usage; the last case names its own list.
         const final = if (std.mem.indexOf(u8, k[1], "a/b") != null) try std.mem.concat(c.arena.allocator(), []const u8, &.{ &.{"run"}, k[0] }) else args;
         const r = try c.run(final);
-        try testing.expectEqualStrings(k[1], r.stderr);
+        // A usage error (2) is followed by the usage text, as every other.
+        if (k[2] == 2) {
+            try testing.expectEqualStrings(k[1], r.stderr[0..@min(k[1].len, r.stderr.len)]);
+            try testing.expectEqualStrings(usage_text, r.stderr[k[1].len..]);
+        } else try testing.expectEqualStrings(k[1], r.stderr);
         try testing.expectEqual(k[2], r.code);
     }
-    // Nothing was written but the folders named.
-    for ([_][]const u8{ "x.jsonl", "X.jsonl", "y.jsonl", "z.jsonl", "sub/one.trc", "trc" }) |name| {
+    // Nothing was written but the folders named; no trace folder made for a clash.
+    for ([_][]const u8{ "x.jsonl", "X.jsonl", "y.jsonl", "z.jsonl", "sub/one.trc", "trc", "new" }) |name| {
         try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, name, .{}));
     }
+}
+
+// ---- init-census ----------------------------------------------------------------------------
+
+/// The row init-census and `census concepts --rows` give an entry that is not a regular file of
+/// at least one byte, or a file that is not an SGBD (ConceptCensusTests' NotAFileRow).
+fn notAFileRow(a: Allocator, name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{{\"file\":\"{s}\",\"status\":\"error\",\"concept\":null,\"params\":[],\"calls\":[],\"error\":\"failed\",\"sets\":[]}}", .{name});
+}
+
+test "init-census on upstream's folder writes the rows census concepts --rows writes" {
+    // dev/golden/init-rows.jsonl, written by dev/census.Tests (ConceptCensusTests'
+    // Rows_of_upstreams_folder_have_a_line_per_prg_with_sets) from upstream's five test SGBDs,
+    // copied: the folder holds BMW-derived SGBDs beside them, which no golden file may hold.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const golden = try readAbs(a, @import("cli_options").init_rows);
+    for ([_][]const u8{ "ecu", "elsewhere/Ecu" }) |sub| {
+        try c.copyUpstreamFive(sub);
+        const r = try c.run(&.{ "init-census", sub, "--out", "rows.jsonl" });
+        try testing.expectEqualStrings("ediabasd-run: 4 rows written to rows.jsonl: ok 0, no_xsetpar 4, job_error 0, error 0\n", r.stderr);
+        try testing.expectEqualStrings("", r.stdout);
+        try testing.expectEqual(@as(u8, 0), r.code);
+        // Byte for byte, from either folder: no path in it.
+        try testing.expectEqualStrings(golden, try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited));
+    }
+}
+
+test "init-census refuses an --out inside the folder it reads" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.copyUpstreamFive("ecu");
+    try c.tmp.dir.createDirPath(testing.io, "ecu/sub");
+    try c.tmp.dir.createDirPath(testing.io, "out");
+    try c.tmp.dir.symLink(testing.io, "../ecu", "out/into", .{ .is_directory = true });
+    try c.tmp.dir.symLink(testing.io, "../ecu/cmd_test1.prg", "out/link.jsonl", .{});
+    const before = try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test1.prg", a, .unlimited);
+    for ([_][]const u8{
+        "ecu/rows.jsonl",
+        "ecu/sub/../rows.jsonl",
+        "ecu/new/rows.jsonl",
+        "ecu/sub",
+        "ecu",
+        "out/into/rows.jsonl",
+        // A link to a file of the folder: its real path is inside.
+        "out/link.jsonl",
+        // Without case: one folder on a Mac (on Linux a folder that does not exist, refused all
+        // the same: more is refused, never less).
+        "ECU/rows.jsonl",
+    }) |out| {
+        const r = try c.run(&.{ "init-census", "ecu", "--out", out });
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd-run: --out must be outside the folder it reads: "));
+        try testing.expect(std.mem.endsWith(u8, r.stderr, usage_text));
+    }
+    // Nothing in the folder written, made or removed.
+    var dir = try c.tmp.dir.openDir(testing.io, "ecu", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(testing.io)) |e| try names.append(a, try a.dupe(u8, e.name));
+    std.mem.sort([]const u8, names.items, {}, byName);
+    try testing.expectEqual(6, names.items.len);
+    for (names.items, [_][]const u8{ "base1.prg", "base2.prg", "cmd_ident.grp", "cmd_test1.prg", "cmd_test2.prg", "sub" }) |n, want| try testing.expectEqualStrings(want, n);
+    try testing.expectEqualStrings(before, try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test1.prg", a, .unlimited));
+
+    // Outside: an existing file is replaced, not written through. A hard link to a file of the
+    // folder leaves that file as it was.
+    try c.tmp.dir.hardLink("ecu/cmd_test1.prg", c.tmp.dir, "out/hard.jsonl", testing.io, .{});
+    const ok = try c.run(&.{ "init-census", "ecu", "--out", "out/hard.jsonl" });
+    try testing.expectEqual(@as(u8, 0), ok.code);
+    try testing.expectEqualStrings(before, try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test1.prg", a, .unlimited));
+    try testing.expect(std.mem.startsWith(u8, try c.tmp.dir.readFileAlloc(testing.io, "out/hard.jsonl", a, .unlimited), "{\"file\":\"base1.prg\""));
+
+    // Usage, and the errors that make nothing.
+    for ([_]struct { []const []const u8, u8 }{
+        .{ &.{"init-census"}, 2 },
+        .{ &.{ "init-census", "ecu" }, 2 },
+        .{ &.{ "init-census", "--out", "x.jsonl" }, 2 },
+        .{ &.{ "init-census", "ecu", "--out" }, 2 },
+        .{ &.{ "init-census", "ecu", "other", "--out", "x.jsonl" }, 2 },
+        .{ &.{ "init-census", "ecu", "--out", "x.jsonl", "--out", "y.jsonl" }, 2 },
+        .{ &.{ "init-census", "ecu", "--out", "x.jsonl", "--jobs", "j.json" }, 2 },
+        .{ &.{ "init-census", "missing", "--out", "x.jsonl" }, 1 },
+        .{ &.{ "init-census", "ecu", "--out", "out" }, 1 },
+        .{ &.{ "init-census", "ecu", "--out", "nowhere/x.jsonl" }, 1 },
+    }) |k| {
+        const r = try c.run(k[0]);
+        try testing.expectEqual(k[1], r.code);
+        if (k[1] == 2) try testing.expect(std.mem.endsWith(u8, r.stderr, usage_text));
+    }
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "x.jsonl", .{}));
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "y.jsonl", .{}));
+}
+
+test "init-census: a file that is not an SGBD is a row with status error, and the run goes on" {
+    // ConceptCensusTests' Entries_that_are_not_SGBD_files_are_error_rows_and_the_run_goes_on, the
+    // same entries and the same rows: a file that is not an SGBD, an empty one, one past the
+    // 32 MiB cap (sparse; the .NET engine reads it as a group file whose IDENTIFIKATION cannot
+    // open, the Zig engine refuses it at the cap: the same row), a folder, links to a folder, a
+    // device and nothing, and a FIFO, which is never opened (its open would block).
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.tmp.dir.createDirPath(testing.io, "ecu/dir.prg");
+    var src = try ediabasd.testing.ecu.openTestEcu(testing.io);
+    defer src.close(testing.io);
+    var ecu = try c.tmp.dir.openDir(testing.io, "ecu", .{});
+    defer ecu.close(testing.io);
+    try src.copyFile("cmd_test1.prg", ecu, "cmd_test1.prg", testing.io, .{});
+    try ecu.writeFile(testing.io, .{ .sub_path = "junk.prg", .data = &.{ 1, 2, 3 } });
+    try ecu.writeFile(testing.io, .{ .sub_path = "empty.prg", .data = "" });
+    {
+        var big = try ecu.createFile(testing.io, "big.prg", .{});
+        defer big.close(testing.io);
+        try big.setLength(testing.io, ediabasd.sgbd.max_file_bytes + 1);
+    }
+    try ecu.symLink(testing.io, "dir.prg", "linkdir.prg", .{ .is_directory = true });
+    try ecu.symLink(testing.io, "/dev/null", "null.prg", .{});
+    try ecu.symLink(testing.io, "nowhere", "dangling.prg", .{});
+    const fifo = try std.fs.path.join(a, &.{ c.root, "ecu", "fifo.prg" });
+    const made = try std.process.run(a, testing.io, .{ .argv = &.{ "mkfifo", fifo } });
+    try testing.expect(made.term == .exited and made.term.exited == 0);
+
+    const r = try c.run(&.{ "init-census", "ecu", "--out", "rows.jsonl" });
+    try testing.expectEqualStrings("ediabasd-run: 9 rows written to rows.jsonl: ok 0, no_xsetpar 1, job_error 0, error 8\n", r.stderr);
+    try testing.expectEqual(@as(u8, 0), r.code);
+    const got = try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited);
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, got, "\n"), '\n');
+    for ([_][]const u8{ "big.prg", "cmd_test1.prg", "dangling.prg", "dir.prg", "empty.prg", "fifo.prg", "junk.prg", "linkdir.prg", "null.prg" }) |name| {
+        const line = lines.next() orelse return error.TestUnexpectedResult;
+        if (std.mem.eql(u8, name, "cmd_test1.prg")) {
+            try testing.expect(std.mem.startsWith(u8, line, "{\"file\":\"cmd_test1.prg\",\"status\":\"no_xsetpar\",\"concept\":null,\"params\":[],\"calls\":[],\"error\":null,\"sets\":[[{\"name\":\"VARIANTE\""));
+        } else try testing.expectEqualStrings(try notAFileRow(a, name), line);
+    }
+    try testing.expectEqual(null, lines.next());
 }

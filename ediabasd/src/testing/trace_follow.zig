@@ -7,7 +7,9 @@
 //! fresh set of config properties with EcuPath the Ecu folder, then TracePath, IfhTraceName
 //! `<run>.trc` and IfhTrace 3 (an SGBD that reads IfhTrace reads 3), its own user files and
 //! machine, and one JobHost per SGBD it opens. One shared memory serves the whole file, as one
-//! process's static SharedDataDict does; waits go to one clock.Fixed and wait for nothing. A job
+//! process's static SharedDataDict does (followJobs' engines empty it as each run's engine is
+//! disposed, as upstream's last instance does, Net:3409; followText's runs, which have no engine,
+//! keep it); waits go to one clock.Fixed and wait for nothing. A job
 //! list's config is not applied by followText (ruling F14), which runs the jobs the steps file
 //! names, each own job's results request given as Setup.requests (a steps file does not carry
 //! it). followJobs runs from the job list instead: the engine (`src/interp/engine.zig`) decides

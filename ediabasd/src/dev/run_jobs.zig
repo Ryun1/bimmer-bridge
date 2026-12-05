@@ -2,10 +2,11 @@
 //! JSONL record per job, byte for byte as `coverage run` (dev/coverage/Program.cs) writes them
 //! for the .NET engine, so that `coverage compare --exact` can hold one engine to the other.
 //!
-//! As Program.cs's Run and RunOne: one shared memory for the process; per run a fresh engine
-//! (EdiabasFactory.Create: a fresh interface, EcuPath the Ecu folder), the run's config set, then,
-//! with --trace and unless the run says `"trace": false`, TracePath, IfhTraceName `<run>.trc`
-//! and IfhTrace 3; each job through `Engine.call` (the per-job sequence written once, ruling F9),
+//! As Program.cs's Run and RunOne: one shared memory for the process (emptied as each run's
+//! engine, the last one on it, is disposed, as upstream's Dispose empties SharedDataDict); per
+//! run a fresh engine (EdiabasFactory.Create: a fresh interface, EcuPath the Ecu folder), the
+//! run's config set, then, with --trace and unless the run says `"trace": false`, TracePath,
+//! IfhTraceName `<run>.trc` and IfhTrace 3; each job through `Engine.call` (the per-job sequence written once, ruling F9),
 //! its record built at once (the results are valid until the next job begins, ruling
 //! R-resultlife); then the engine closed (Dispose: ENDE of the SGBD still open). On capture,
 //! `--calls` gets one line per job: what the interface recorded from the end of the job before
@@ -133,6 +134,20 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         if (no.*) refused_runs += 1;
     }
 
+    // No two outputs on one file: --out, --calls, and the trace files of the runs traced. Checked
+    // before the trace folder is made, on the paths each will have (wouldBe), so that a clash
+    // leaves no folder behind.
+    if (try resolveFile(io, arena, setup.out_path)) |o| {
+        if (setup.calls_path) |cp| if (try resolveFile(io, arena, cp)) |c| if (samePath(o, c)) return usageError(err, "--out and --calls name the same file", .{});
+        const trace_would = if (setup.trace_dir) |p| try wouldBe(io, arena, p) else null;
+        if (trace_would) |tw| for (runs) |r| {
+            if (!r.trace) continue;
+            const t = try std.fs.path.join(arena, &.{ tw, try std.fmt.allocPrint(arena, "{s}.trc", .{r.run}) });
+            if (samePath(o, t)) return usageError(err, "--out is the trace file of run {s}", .{r.run});
+            if (setup.calls_path) |cp| if (try resolveFile(io, arena, cp)) |c| if (samePath(c, t)) return usageError(err, "--calls is the trace file of run {s}", .{r.run});
+        };
+    }
+
     var trace_dir: ?std.Io.Dir = null;
     var trace_real: []const u8 = "";
     if (setup.trace_dir) |p| {
@@ -140,17 +155,6 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         trace_real = trace_dir.?.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}", .{ p, @errorName(e) });
     }
     defer if (trace_dir) |*d| d.close(io);
-
-    // No two outputs on one file: --out, --calls, and the trace files of the runs traced.
-    if (try resolveFile(io, arena, setup.out_path)) |o| {
-        if (setup.calls_path) |cp| if (try resolveFile(io, arena, cp)) |c| if (samePath(o, c)) return usageError(err, "--out and --calls name the same file", .{});
-        if (trace_dir != null) for (runs) |r| {
-            if (!r.trace) continue;
-            const t = try std.fmt.allocPrint(arena, "{s}/{s}.trc", .{ trace_real, r.run });
-            if (samePath(o, t)) return usageError(err, "--out is the trace file of run {s}", .{r.run});
-            if (setup.calls_path) |cp| if (try resolveFile(io, arena, cp)) |c| if (samePath(c, t)) return usageError(err, "--calls is the trace file of run {s}", .{r.run});
-        };
-    }
 
     var out: Output = undefined;
     out.open(io, setup.out_path) catch |e| return fail(err, "cannot write {s}: {s}", .{ setup.out_path, @errorName(e) });
@@ -215,14 +219,35 @@ fn usageError(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 
     return exit_usage;
 }
 
-/// A file's path as it would be opened: its folder's real path, then its name; null when the
-/// folder does not exist (then nothing can be opened there either).
+/// A file's path as it would be opened: its folder's real path (or the one it will have once
+/// made, wouldBe: --out may be in the trace folder, made first), then its name; null when a part
+/// of the folder is not a folder (then nothing can be opened there either).
 fn resolveFile(io: std.Io, arena: Allocator, path: []const u8) !?[]const u8 {
-    const dir = std.Io.Dir.cwd().realPathFileAlloc(io, std.fs.path.dirname(path) orelse ".", arena) catch |e| switch (e) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
-    };
+    const dir = try wouldBe(io, arena, std.fs.path.dirname(path) orelse ".") orelse return null;
     return try std.fs.path.join(arena, &.{ dir, std.fs.path.basename(path) });
+}
+
+/// The real path `path` has (links resolved), or, when it does not exist, the one it will have
+/// once made: the real path its folder has or will have (found the same way), then its name;
+/// "." is that folder and ".." its parent, as making the folders resolves them. Null when a part
+/// of it is not a folder or cannot be read. A link to nothing is taken as not existing: the
+/// path's folder and its name.
+pub fn wouldBe(io: std.Io, arena: Allocator, path: []const u8) error{OutOfMemory}!?[]const u8 {
+    if (std.Io.Dir.cwd().realPathFileAlloc(io, path, arena)) |resolved| {
+        return resolved;
+    } else |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound => {},
+        else => return null,
+    }
+    const trimmed = std.mem.trimEnd(u8, path, "/");
+    // The root and "" always resolve: not here.
+    if (trimmed.len == 0) return null;
+    const parent = try wouldBe(io, arena, std.fs.path.dirname(trimmed) orelse ".") orelse return null;
+    const base = std.fs.path.basename(trimmed);
+    if (std.mem.eql(u8, base, ".")) return parent;
+    if (std.mem.eql(u8, base, "..")) return std.fs.path.dirname(parent) orelse parent;
+    return try std.fs.path.join(arena, &.{ parent, base });
 }
 
 /// Two resolved paths that may be one file: equal but for ASCII case (a Mac's default volume

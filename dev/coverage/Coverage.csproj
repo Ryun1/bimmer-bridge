@@ -14,6 +14,8 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Coverage.Tests" />
+    <!-- census concepts writes each row result as Program.Value does, with Jsonl.Options. -->
+    <InternalsVisibleTo Include="census" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../engine/EdiabasLib.Native/EdiabasLib.Native.csproj" />
