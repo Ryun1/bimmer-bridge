@@ -30,7 +30,7 @@ Found while reading the code and the reference traces. Task 13 records these in 
 - No BMW file enters the repo (`dev/check-no-bmw-files.sh` before every commit). Golden files hold only output of upstream's five test SGBDs or of SGBDs this repo's builder writes. Task 7 reads the owner's `~/ediabas-ecu` and writes only outside the repo.
 - The port is 1:1 from EdiabasLib, quirks included. Every handler's doc comment names its upstream function and line (`EdOperations.cs:2365`). Where upstream's behaviour looks wrong, copy it and add a test named for the quirk. The 16 opcodes upstream leaves unimplemented stay unimplemented and fail as upstream does.
 - Wrapping arithmetic is written explicitly (`+%`, `-%`, `*%`, masked shifts). No `unreachable`, `@intCast` that can fail, or unchecked slice on anything derived from an SGBD file's bytes, a job argument or a register: a bad value is an `OpError`, never a crash.
-- Bounds upstream lacks are added only where their absence is a crash or unbounded memory in Zig: the program counter and every operand stay inside the file, the stack is capped at 65,536 bytes, a uses chain is capped at 16 files deep. Each is listed in `ediabasd/README.md` as a difference.
+- Bounds upstream lacks are added only where their absence is a crash or unbounded memory in Zig: the program counter and every operand stay inside the file, and the stack is capped at 65,536 bytes. Each is listed in `ediabasd/README.md` as a difference.
 - Zig conventions of `ediabasd/` (see `src/policy.zig`): typed JSON through wrappers that require a string token where a string is meant; `io: std.Io` passed from the caller; stderr through the streaming writer.
 - The C# result is the reference for every golden file. A golden file is never edited by hand; it is written by its .NET test under `BIMMER_WRITE_FIXTURES=1` and compared by the same test otherwise. Golden files hold no path, clock value or process id.
 - A pinned count in a test is changed only together with a written reason. If a count this plan gives does not come out, find out why before touching the pin, and report it.
@@ -54,7 +54,7 @@ Inputs the roadmap implies but does not spell out, most likely first. Each has i
 
 1. **A corrupt SGBD**: a job offset, a jump target or an operand that runs past the end of the file; a string immediate with a negative or oversized length; an opcode byte above `0xB7`. The run ends as `failed` with a message; no crash, no read outside the file. Tasks 6 and 8.
 2. **A job that never ends** (a jump to itself) or pushes without popping: the run loop stops at `max_steps` when one is given, and the stack cap is a failure, not memory growth. Task 8.
-3. **A uses list that names its own file, or a file that is missing**: the container stops at 16 levels with a message; a missing used file fails as upstream does, when the job is looked up, not with a crash. Task 5.
+3. **A uses list that names its own file, or a file that is missing**: as upstream, uses are read one level deep (`ReadAllJobs`, `EdiabasNet.cs:4842`), a file is loaded once, and a missing used file is left out; none of it is a crash or a loop. Task 5.
 4. **Bytes that are not text**: a string register holding `0x00` or bytes above `0x7F` is traced and converted exactly as upstream writes it (corpus a's `TEST_SREG` holds `$FF` bytes). Tasks 6 and 10.
 5. **Argument lists at their edges**: no arguments, an empty item (`;;`), an index past the end, binary arguments read by a text opcode and text read by `pary`. Task 9.
 
@@ -148,9 +148,9 @@ end error EDIABAS_BIP_0000
 ```
 
   - `run NAME`: one per run of the job list, in list order.
-  - `job FILE NAME KIND ARGS`: one per job whose code ran at least one instruction, in the order their first instruction ran (an `INITIALISIERUNG` that runs inside a job's `executeJob` comes before that job). `FILE` is the file name in the trace's `executeJob('…')`. `KIND` is `own` (the job asked for), `init` (`INITIALISIERUNG` run by `ExecuteInitJob`) or `exit` (`ENDE` run by `ExecuteExitJob`). `ARGS` is the upper-case hex of the bytes `GetActiveArgBinary` returns while that job runs (the job's own arguments, or the standard arguments for `init` and `exit`), `-` when there are none.
-  - Then every `>` line, `<` line and `SetError: ` line the trace holds for that job, unchanged and in order.
-  - `end ok` (trace: `executeJob successfull`), `end error NAME` (an exception line `… Exception: Error occurred: NAME`), `end failed` (any other exception). Stack-trace lines and everything else are dropped. A job that ran no instruction (a virtual job, a job not found) has no `job` line.
+  - `job FILE NAME KIND ARGS`: one per job whose code ran at least one instruction, in the order their first instruction ran (an `INITIALISIERUNG` that runs inside a job's `executeJob` comes before that job). `FILE` is the file name in the trace's `executeJob('…')`. `KIND` is `own` (the job asked for), `init` (`INITIALISIERUNG` run by `ExecuteInitJob`), `exit` (`ENDE` run by `ExecuteExitJob`) or `ident` (`IDENTIFIKATION` run by `ExecuteIdentJob` while a group file is resolved; found while building task 1). `ARGS` is the upper-case hex of the bytes `GetActiveArgBinary` returns while that job runs (the job's own arguments, or the standard arguments for the other kinds), `-` when there are none.
+  - Then every `>` line, `<` line and `SetError: ` line the trace holds for that job, in order, unchanged except that the Ecu folder's path (as text, or as a string register's `$XX.B` bytes) is written `<ECU>`, as the coverage golden files write it. A path reaches a step only through `cfgsg`, a stop for this plan's follower; plan 3's follower makes the same substitution.
+  - `end ok` (trace: `executeJob successfull`), `end error NAME` (an exception line `… Exception: Error occurred: NAME`), `end failed` (any other exception). Stack-trace lines and everything else are dropped. A job that ran no instruction (a virtual job, a job not found) has no `job` line. A job the trace stops inside has no `end` line: `results11`'s `TEST_CFG_FLAGS` sets `IfhTrace`, which closes the trace (`EdiabasNet.cs:3705`), so the reference holds nothing of that run after it.
 - `numeric-cases.json` gains `errorNames`: `[{"code": 9, "name": "…"}]`, one per distinct `ErrorCodes` number in ascending order, `name` being `((ErrorCodes)code).ToString()`; and `trapBits`: `[{"name": "EDIABAS_BIP_0002", "bit": 2}]`, EdiabasNet's private `_trapBitDict` in ascending bit order.
 
 - [ ] **Step 1: Write the failing tests** in `TraceGoldenTests.cs` (same collection and helpers as `GoldenTests`, so the two never run at once):
@@ -378,11 +378,11 @@ pub const Diagnostic = struct { message: []const u8 = "" };
 
 /// One file: the SGBD itself or one it uses.
 pub const Unit = struct {
-    name: []const u8,          // the file's name as found in the folder, with its extension
+    name: []const u8,          // the file's name with its extension, lower-cased as upstream names it
     data: []const u8,          // the whole file, still XORed
     file_type: u32,            // 0x10: 1 a .prg, 0 a group
     string_size: u32,          // 0x18 as EdiabasLib reads it (0 means 1024): a job's ArraySize
-    version: [2]u32,           // 0x94, ReadVersionInfos: BIP then EDIABAS, as the trace's "Version BIP=…" line shows them
+    bip_version: u32,          // 0x94, ReadVersionInfos's BipVersion; 0 when absent, and for a used file
     uses: []const []const u8,  // 0x7C, the names as written
     /// The decoded byte at `at`, null past the end. The only way code is read.
     pub fn byte(self: *const Unit, at: u32) ?u8;
@@ -391,7 +391,7 @@ pub const Unit = struct {
 pub const Job = struct { name: []const u8, unit: u16, offset: u32 };
 
 pub const Program = struct {
-    units: []const Unit,       // [0] is the file opened, then the files it uses in upstream's order
+    units: []const Unit,       // [0] is the file opened, then the files it uses (one level, NAME.prg only; a missing one is left out)
     jobs: []const Job,         // own jobs first, then each used file's; a name already present is left out, and a used file's INITIALISIERUNG and ENDE always
     pub fn job(self: *const Program, name: []const u8) ?*const Job;   // case-insensitive, as GetJobInfo
 };
@@ -417,7 +417,7 @@ test "string size 0 reads as 1024; a file's own value is kept"                  
 test "file type and version are the header's"                                            // builder fileType(0); upstream's cmd_test1: version as the trace prints it, BIP=00070100 EDIABAS=00070100
 test "a job name is found whatever its case"
 test "a used file that is missing"                 // as upstream: read GetJobList for whether open fails or only the lookup does, and pin that with its upstream line
-test "a file that uses itself stops at 16 levels with a message"
+test "uses are read one level deep, as upstream"                 // as built: A uses B, B uses C; C is never asked for (:4842)
 test "an offset outside the file is NotSgbd with a message, for each header field read"  // 0x7C, 0x88, 0x94, a job's code offset
 test "a job table count that does not fit the file is NotSgbd"
 test "Unit.byte is null past the end and decodes with the XOR before it"
@@ -449,7 +449,7 @@ git commit -m "ediabasd interp: the run-time view of an SGBD: uses, version, str
 /// NotPorted: an opcode this engine does not run yet.
 /// WriteFailed: the trace writer failed.
 pub const OpError = error{ Raised, Failed, NotPorted, OutOfMemory, WriteFailed };
-pub const JobKind = enum { own, init, exit };
+pub const JobKind = enum { own, init, exit, ident };
 
 pub const Flags = struct {
     carry: bool = false, zero: bool = false, sign: bool = false, overflow: bool = false,
@@ -484,7 +484,7 @@ pub const Machine = struct {
     /// What ExecuteJobPrivate resets before a job's first instruction (:5750), and nothing else: the integer and float registers stay.
     pub fn beginJob(self: *Machine, unit: *const container.Unit, job: *const container.Job, kind: JobKind, args: []const u8) OpError!void;
     pub fn setError(self: *Machine, code: errors.Code) OpError!void;                       // SetError: the trap bit, and Raised unless masked
-    pub fn raise(self: *Machine, code: errors.Code) OpError;                               // RaiseError: SYS_0018 in an exit job
+    pub fn raise(self: *Machine, code: errors.Code) OpError;                               // RaiseError: SYS_0018 in an exit job (_jobStdExit)
     pub fn fail(self: *Machine, comptime message: []const u8) OpError;                     // upstream's other exceptions, with upstream's message
 };
 ```
@@ -671,7 +671,8 @@ pub const Followed = struct {
 };
 /// Follows a steps file: one Machine and one SharedMemory per run, each job begun as its `job` line says and run with
 /// quiet_host, every trace line the run loop writes compared with the file's next line as it is written, the job's outcome
-/// with its `end` line. A run stops at its first not_ported outcome and is not complete.
+/// with its `end` line. A run stops at its first not_ported outcome and is not complete. A job with no `end` line
+/// (the reference trace was closed inside it) is compared as far as its lines go and ends the run.
 pub fn follow(arena: std.mem.Allocator, loader: container.Loader, steps_gz: []const u8) !Followed;
 ```
 
@@ -847,7 +848,7 @@ node dev/trace-diff.ts /tmp/trc-net/results11.trc /tmp/trc-zig/results11.trc    
   - `docs/native/m3-results.md`, part 3, in part 2's shape: status and date; commands and versions; the suites table with this branch's counts; what was built; the pins table as measured; corpus b's counts and every difference with its ruling or "open, for Ryan"; what was found while porting (each surprise the implementers reported, each quirk with its test's name); the bounds this engine adds; what this does not cover (results, tables, orchestration, corpus c, the three runs that stop).
   - `dev/README.md`: `ediabasd-run` and its three commands, `census listing` and `listing-hashes`, the trace golden files and how to regenerate them. `dev/golden/README.md`: the three new files and the two new sections.
   - `ediabasd/README.md`: the interpreter core exists and is not reachable from the installed binary; the differences list gains the bounds.
-  - The roadmap: a section "Amendments from plan 2 (2026-12-05)" holding this plan's "What this plan changes" as built, the "Where things stand" row for M3.3 updated, and "Follow-ups for plan 3": the pins to raise to 125 and 58,920, run-time tables, `date`'s week of year, `run --jobs … --out` for the runner, and anything the reviews of this plan leave.
+  - The roadmap: a section "Amendments from plan 2 (2026-12-05)" holding this plan's "What this plan changes" as built, the "Where things stand" row for M3.3 updated, and "Follow-ups for plan 3": the pins to raise to 125 and 58,920, run-time tables, `date`'s week of year, `run --jobs … --out` for the runner, a reference for the jobs of `results11` after `TEST_CFG_FLAGS` (the trace closes there), the `<ECU>` substitution in the follower, and anything the reviews of this plan leave.
   - Check every count in those documents against a command's output run in this step.
 
 - [ ] **Step 7: The whole suite, every line of it; `dev/check-no-bmw-files.sh`; commit**
