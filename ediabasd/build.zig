@@ -73,6 +73,10 @@ pub fn build(b: *std.Build) void {
     });
     // The .NET engine's trace of the fixtures, which the follower holds the Zig run loop to.
     fixtures_mod.addAnonymousImport("trace_fixtures_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures.txt.gz") });
+    // The same on the capture interface, and its calls file: fix_iface's interface opcodes are
+    // held to both (plan 3, task 8).
+    fixtures_mod.addAnonymousImport("trace_fixtures_capture_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures-capture.txt.gz") });
+    fixtures_mod.addAnonymousImport("fixtures_capture_calls", .{ .root_source_file = b.path("../dev/golden/fixtures-capture-calls.jsonl") });
     const fixtures_tests = b.addRunArtifact(b.addTest(.{ .root_module = fixtures_mod }));
     test_step.dependOn(&fixtures_tests.step);
     core_tests.dependOn(&fixtures_tests.step);

@@ -868,11 +868,11 @@ fn hostWait(arena: std.mem.Allocator) []const u8 {
 /// Net:5773); and two names nobody set: CompressTrace (set only under COMPRESS_TRACE, which
 /// this build of EdiabasLib does not define) and FixNoSuchName.
 const cfg_names = [_][]const u8{
-    "EdiabasVersion", "Simulation",       "BipDebugLevel", "ApiTrace",      "TraceBuffering",
-    "IfhTraceBuffering", "AppendTrace",   "CompressTrace", "LockTrace",     "CompatMode",
-    "UbattHandling",  "IgnitionHandling", "ClampHandling", "RetryComm",     "SystemResults",
-    "TaskPriority",   "EdicApiHandle",    "EcuPath",       "Interface",     "IfhVersion",
-    "BipEcuFile",     "FixNoSuchName",
+    "EdiabasVersion",    "Simulation",       "BipDebugLevel", "ApiTrace",  "TraceBuffering",
+    "IfhTraceBuffering", "AppendTrace",      "CompressTrace", "LockTrace", "CompatMode",
+    "UbattHandling",     "IgnitionHandling", "ClampHandling", "RetryComm", "SystemResults",
+    "TaskPriority",      "EdicApiHandle",    "EcuPath",       "Interface", "IfhVersion",
+    "BipEcuFile",        "FixNoSuchName",
 };
 
 /// cfgsg and cfgig of one name, each into a register set beforehand, so a missing name (the
@@ -1164,10 +1164,10 @@ test "fix_host.prg, fix_iface.prg and fix_clock.prg read back: their jobs, each 
     const a = arena.allocator();
     const host = [_][]const u8{ "INITIALISIERUNG", "HOST_ETAG", "HOST_PLUGIN", "HOST_WAIT", "HOST_CFG", "HOST_SYSRES", "HOST_RESULTS" };
     const iface = [_][]const u8{
-        "INITIALISIERUNG", "IFACE_CONNECT", "IFACE_SETPAR",   "IFACE_AWLEN",    "IFACE_XSEND",
-        "IFACE_XSENDF",    "IFACE_XREQUF",  "IFACE_XRAW",     "IFACE_XKEYB",    "IFACE_XSTATE",
-        "IFACE_XBATT",     "IFACE_XIGNIT",  "IFACE_XLOOPT",   "IFACE_XGETPORT", "IFACE_XSETPORT",
-        "IFACE_XPROG",     "IFACE_XSIRESET", "IFACE_XRESET",  "IFACE_XBOOT",
+        "INITIALISIERUNG", "IFACE_CONNECT",  "IFACE_SETPAR", "IFACE_AWLEN",    "IFACE_XSEND",
+        "IFACE_XSENDF",    "IFACE_XREQUF",   "IFACE_XRAW",   "IFACE_XKEYB",    "IFACE_XSTATE",
+        "IFACE_XBATT",     "IFACE_XIGNIT",   "IFACE_XLOOPT", "IFACE_XGETPORT", "IFACE_XSETPORT",
+        "IFACE_XPROG",     "IFACE_XSIRESET", "IFACE_XRESET", "IFACE_XBOOT",
     };
     const clock = [_][]const u8{ "INITIALISIERUNG", "CLOCK_READ" };
     for ([_][]u8{ fixHost(a), fixIface(a), fixClock(a) }, [_][]const []const u8{ &host, &iface, &clock }) |data, names| {
@@ -1185,13 +1185,12 @@ test "fix_host.prg, fix_iface.prg and fix_clock.prg read back: their jobs, each 
 /// opcodes, the 7 file opcodes besides fopen, date time ticks wait etag ergsysi, and the 9
 /// plugin opcodes.
 const corpus_a_lacks = [_][]const u8{
-    "xconnect", "xhangup", "xsetpar", "xawlen",   "xsend",  "xsendf",   "xrequf", "xstopf",
-    "xkeyb",    "xstate",  "xboot",   "xreset",   "xtype",  "xvers",    "xreps",  "xbatt",
-    "xgetport", "xignit",  "xloopt",  "xprog",    "xraw",   "xsetport", "xsireset",
-    "fclose",   "fread",   "freadln", "fseek",    "fseekln", "ftell",   "ftellln",
-    "date",     "time",    "ticks",   "wait",     "etag",   "ergsysi",
-    "plink",    "plinkv",  "ppush",   "ppop",     "ppushflt", "ppopflt", "ppushy", "ppopy",
-    "pjtsr",
+    "xconnect", "xhangup", "xsetpar", "xawlen",  "xsend", "xsendf",   "xrequf",   "xstopf",
+    "xkeyb",    "xstate",  "xboot",   "xreset",  "xtype", "xvers",    "xreps",    "xbatt",
+    "xgetport", "xignit",  "xloopt",  "xprog",   "xraw",  "xsetport", "xsireset", "fclose",
+    "fread",    "freadln", "fseek",   "fseekln", "ftell", "ftellln",  "date",     "time",
+    "ticks",    "wait",    "etag",    "ergsysi", "plink", "plinkv",   "ppush",    "ppop",
+    "ppushflt", "ppopflt", "ppushy",  "ppopy",   "pjtsr",
 };
 
 test "the fixtures between them name every host opcode corpus a's trace lacks" {
@@ -1315,6 +1314,185 @@ test "every one of the 97 ported opcodes ran under comparison" {
     }
     try testing.expectEqual(97, core);
     try testing.expectEqual(97, seen.count());
+}
+
+/// A host for fix_iface: the interface opcodes through ops_iface on `ctx`'s interface, the rest
+/// as the follower's quiet host runs them (fix_iface's other host opcodes are erg*, which store
+/// nothing a step shows).
+const IfaceHost = struct {
+    ctx: ediabasd.interp.ops_iface.Ctx,
+
+    fn host(self: *IfaceHost) ediabasd.interp.run.Host {
+        return .{ .ctx = self, .execFn = exec };
+    }
+
+    fn exec(ctx: *anyopaque, m: *ediabasd.interp.machine.Machine, op: *const ediabasd.interp.run.Opcode, ins: *const ediabasd.interp.operand.Instruction) ediabasd.interp.machine.OpError!void {
+        const self: *IfaceHost = @ptrCast(@alignCast(ctx));
+        const quiet = ediabasd.testing.trace_follow.quiet_host;
+        ediabasd.interp.ops_iface.exec(self.ctx, m, op, ins) catch |e| switch (e) {
+            error.NotPorted => return quiet.execFn(quiet.ctx, m, op, ins),
+            error.Canceled => return m.fail("canceled"), // neither interface here cancels
+            else => |other| return other,
+        };
+    }
+};
+
+/// The text of `run NAME`'s lines in a steps file, without its run line.
+fn runSection(text: []const u8, run_name: []const u8) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var start: ?usize = null;
+    var at: usize = 0;
+    while (it.next()) |l| : (at += l.len + 1) {
+        if (!std.mem.startsWith(u8, l, "run ")) continue;
+        if (start) |s| return text[s..at];
+        if (std.mem.eql(u8, l["run ".len..], run_name)) start = at + l.len + 1;
+    }
+    return if (start) |s| text[@min(s, text.len)..] else null;
+}
+
+const IfaceKind = enum { offline, capture };
+
+/// Runs fix_iface's run of a .NET steps file on the Zig run loop with the interface opcodes
+/// ported, on a fresh interface of `kind` for the run (as the .NET runner's), and holds every
+/// line each job writes, and its end line, to the file's. On capture, each own job's calls line
+/// is held to `calls_jsonl` too. Returns the `>` lines compared and the interface opcodes among
+/// them.
+fn followIface(a: std.mem.Allocator, steps_gz: []const u8, kind: IfaceKind, calls_jsonl: []const u8) !struct { steps: u32, x_ops: std.StaticBitSet(256) } {
+    const interp = ediabasd.interp;
+    const container = interp.container;
+    const text = try ediabasd.testing.trace_follow.gunzip(a, steps_gz);
+    const section = runSection(text, "fix_iface") orelse return error.TestUnexpectedResult;
+    var files: ediabasd.testing.trace_follow.FilesLoader = .{ .files = &.{.{ .name = "fix_iface.prg", .data = fixIface(a) }} };
+    var diag: container.Diagnostic = .{};
+    const program = try container.open(a, files.loader(), "fix_iface.prg", &diag);
+
+    var offline: interp.iface_offline.Offline = .{};
+    var capture: interp.iface_capture.Capture = .init(a);
+    var buffers: interp.ops_iface.Buffers = .{};
+    var host: IfaceHost = .{ .ctx = .{ .interface = switch (kind) {
+        .offline => offline.interface(),
+        .capture => capture.interface(),
+    }, .buffers = &buffers } };
+    const shared = try a.create(interp.machine.SharedMemory);
+    shared.* = .init(a);
+    var m: interp.machine.Machine = try .init(a, shared);
+
+    var calls_lines = std.mem.tokenizeScalar(u8, calls_jsonl, '\n');
+    var calls_index: i64 = 0;
+    var mark = capture.mark();
+    var steps: u32 = 0;
+    var x_ops: std.StaticBitSet(256) = .initEmpty();
+    var lines = std.mem.splitScalar(u8, section, '\n');
+    while (lines.next()) |job_line| {
+        if (job_line.len == 0) continue;
+        if (!std.mem.startsWith(u8, job_line, "job fix_iface.prg ")) return error.TestUnexpectedResult;
+        var fields = std.mem.splitScalar(u8, job_line["job fix_iface.prg ".len..], ' ');
+        const job_name = fields.next().?;
+        const job_kind = std.meta.stringToEnum(interp.machine.JobKind, fields.next().?).?;
+        const hex = fields.next().?;
+        const args: []u8 = if (std.mem.eql(u8, hex, "-")) &.{} else try a.alloc(u8, hex.len / 2);
+        if (args.len > 0) _ = try std.fmt.hexToBytes(args, hex);
+        // The lines the .NET engine wrote for the job, up to its end line.
+        var want: std.ArrayList(u8) = .empty;
+        const end_line = while (lines.next()) |l| {
+            if (std.mem.startsWith(u8, l, "end ")) break l;
+            if (l.len > 0 and l[0] == '>') {
+                steps += 1;
+                const mnemonic = l[">00000000: ".len..];
+                if (mnemonic[0] == 'x') {
+                    const op_name = mnemonic[0 .. std.mem.indexOfScalar(u8, mnemonic, ' ') orelse mnemonic.len];
+                    for (0..interp.operand.opcode_count) |c| {
+                        if (std.mem.eql(u8, interp.run.opcode(@intCast(c)).?.mnemonic, op_name)) x_ops.set(c);
+                    }
+                }
+            }
+            try want.appendSlice(a, l);
+            try want.append(a, '\n');
+        } else return error.TestUnexpectedResult;
+
+        const job = program.job(job_name) orelse return error.TestUnexpectedResult;
+        var out: std.Io.Writer.Allocating = .init(a);
+        try m.beginJob(&program.units[job.unit], job, job_kind, args);
+        const outcome = try interp.run.runJob(&m, .{ .host = host.host(), .trace = &out.writer });
+        const got_end: []const u8 = switch (outcome) {
+            .done => "end ok",
+            .failed => "end failed",
+            .raised => |code| try std.fmt.allocPrint(a, "end error {s}", .{interp.errors.name(code).?}),
+            .not_ported, .step_limit => "(not run to its end)",
+        };
+        errdefer std.debug.print("{t} {s} {s}\nexpected:\n{s}{s}\ngot:\n{s}{s}\n", .{ kind, job_name, hex, want.items, end_line, out.written(), got_end });
+        try testing.expectEqualStrings(want.items, out.written());
+        try testing.expectEqualStrings(end_line, got_end);
+
+        if (kind == .capture and job_kind == .own) {
+            // The calls file holds every fixture run; fix_iface's lines are the ones held here.
+            const line = while (calls_lines.next()) |l| {
+                if (std.mem.indexOf(u8, l, "\"run\":\"fix_iface\"") != null) break l;
+            } else return error.TestUnexpectedResult;
+            const v = try std.json.parseFromSliceLeaky(std.json.Value, a, line, .{});
+            const o = v.object;
+            try testing.expectEqualStrings("fix_iface", o.get("run").?.string);
+            try testing.expectEqual(calls_index, o.get("index").?.integer);
+            try testing.expect(std.mem.startsWith(u8, o.get("job").?.string, job_name));
+            const calls = capture.callsSince(mark);
+            const want_calls = o.get("calls").?.array.items;
+            try testing.expectEqual(want_calls.len, calls.len);
+            for (want_calls, calls) |w, g| try testing.expectEqualStrings(w.string, g);
+            try testing.expectEqual(o.get("parameterSets").?.integer, capture.parameterSetsSince(mark));
+            try expectInts(u32, o.get("lastCommParameter").?, capture.lastCommParameter());
+            try expectInts(i16, o.get("lastCommAnswerLen").?, capture.lastCommAnswerLen());
+            calls_index += 1;
+            mark = capture.mark();
+        }
+    }
+    if (kind == .capture) {
+        // Every line of the calls file's fix_iface run was held.
+        while (calls_lines.next()) |line| {
+            if (std.mem.indexOf(u8, line, "\"run\":\"fix_iface\"") != null) return error.TestUnexpectedResult;
+        }
+        try testing.expectEqual(27, calls_index);
+    }
+    return .{ .steps = steps, .x_ops = x_ops };
+}
+
+/// A calls line's array (null, or integers) against what the Zig capture holds.
+fn expectInts(comptime T: type, want: std.json.Value, got: ?[]const T) !void {
+    switch (want) {
+        .null => try testing.expectEqual(null, got),
+        .array => |arr| {
+            const g = got orelse return error.TestUnexpectedResult;
+            try testing.expectEqual(arr.items.len, g.len);
+            for (arr.items, g) |w, x| try testing.expectEqual(w.integer, x);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "fix_iface on offline and on capture: every step of the 23 interface opcodes is the .NET engine's, and capture's calls are its calls file's" {
+    // Ruling F3: each of the 23 opcodes has a step-level reference on both interfaces
+    // (trace-fixtures.txt.gz on offline, trace-fixtures-capture.txt.gz on capture), and this is
+    // where the Zig opcodes are held to it, every `>`, `<` and SetError line and each job's end
+    // line, the registers carried from job to job. The `>` lines are task 2's counts: 250 on
+    // offline, 263 on capture. On capture each own job's calls, parameter sets and last arrays
+    // are fixtures-capture-calls.jsonl's (the jobs before the run's first own job make no call).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const off = try followIface(a, @embedFile("trace_fixtures_gz"), .offline, "");
+    const cap = try followIface(a, @embedFile("trace_fixtures_capture_gz"), .capture, @embedFile("fixtures_capture_calls"));
+    try testing.expectEqual(250, off.steps);
+    try testing.expectEqual(263, cap.steps);
+    try testing.expectEqual(23, ediabasd.interp.ops_iface.mnemonics.len);
+    for (ediabasd.interp.ops_iface.mnemonics) |mnemonic| {
+        const code = for (0..ediabasd.interp.operand.opcode_count) |c| {
+            if (std.mem.eql(u8, ediabasd.interp.run.opcode(@intCast(c)).?.mnemonic, mnemonic)) break c;
+        } else return error.TestUnexpectedResult;
+        errdefer std.debug.print("{s}: no step\n", .{mnemonic});
+        try testing.expect(off.x_ops.isSet(code));
+        try testing.expect(cap.x_ops.isSet(code));
+    }
+    try testing.expectEqual(23, off.x_ops.count());
+    try testing.expectEqual(23, cap.x_ops.count());
 }
 
 const listing = ediabasd.dev.listing;
