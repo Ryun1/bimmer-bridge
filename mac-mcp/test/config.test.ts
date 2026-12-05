@@ -152,6 +152,31 @@ describe("config.local.json", () => {
 
   const write = (value: unknown) => writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
 
+  it("vehicleOrder.file: a ~/ path is kept, expanded", () => {
+    write({ vehicleOrder: { file: "~/car/fa.trc" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.vehicleOrder).toEqual({ file: "/h/car/fa.trc" });
+    expect(warnings).toEqual([]);
+  });
+  it("vehicleOrder.file: a relative path is ignored with a warning", () => {
+    write({ vehicleOrder: { file: "fa.trc" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.vehicleOrder).toBeUndefined();
+    expect(warnings).toEqual([`${path}: vehicleOrder.file must be an absolute path or start with ~/; it is ignored.`]);
+  });
+  it("vehicleOrder: not an object, or an unknown key in it, is a warning", () => {
+    write({ vehicleOrder: { file: "/car/fa.trc", vin: "x" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.vehicleOrder).toEqual({ file: "/car/fa.trc" });
+    expect(warnings).toEqual([`${path}: vehicleOrder.vin is not a known key; it is ignored (known: file).`]);
+  });
+  it("vehicleOrder that is not an object is ignored with a warning", () => {
+    write({ vehicleOrder: "~/car/fa.trc" });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.vehicleOrder).toBeUndefined();
+    expect(warnings).toEqual([`${path}: vehicleOrder must be an object such as {"file": "~/car/fa.trc"}; it is ignored.`]);
+  });
+
   it("is at the repo root", () => {
     expect(DEFAULT_LOCAL_CONFIG_PATH).toBe(join(import.meta.dirname, "..", "..", "config.local.json"));
   });
@@ -214,7 +239,7 @@ describe("config.local.json", () => {
     expect(config.vmMac).toBeUndefined();
     expect(config.agentPort).toBe(8765);
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels, optionChecks, backend, ediabasdPath, ediabasdConfig, dotnetRoot, describeEnginePath).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels, optionChecks, backend, ediabasdPath, ediabasdConfig, dotnetRoot, describeEnginePath, vehicleOrder).`,
       `${path}: vmMac must be a non-empty string; it is ignored.`,
       `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
     ]);

@@ -31,6 +31,7 @@ const LOCAL_KEYS = [
   "ediabasdConfig",
   "dotnetRoot",
   "describeEnginePath",
+  "vehicleOrder",
 ] as const;
 
 /** ediabasd's Release build in this repo: two levels above both src/ and dist/. */
@@ -68,6 +69,12 @@ export interface OptionCheck {
   /** Upper-cased, 3 characters. */
   code: string;
   label: string;
+}
+
+/** Where the vehicle order comes from (config.local.json `vehicleOrder`). */
+export interface VehicleOrderSettings {
+  /** A copy of NCS Expert's fa.trc on this Mac, absolute after ~/ expansion. */
+  file?: string;
 }
 
 /** What the pre-flight telegram check does with a job it finds would latch the agent's gate. */
@@ -184,6 +191,8 @@ export interface Config {
   moduleLabels: Record<string, string>;
   /** Options ediabas_module_check answers from fa.trc, as the owner named them (config.local.json only). */
   optionChecks: OptionCheck[];
+  /** Where the vehicle order comes from (config.local.json only); undefined when nothing is set. */
+  vehicleOrder: VehicleOrderSettings | undefined;
 }
 
 export const DEFAULTS = {
@@ -237,6 +246,8 @@ interface LocalConfig {
   trendCodes?: TrendCode[];
   moduleLabels?: Record<string, string>;
   optionChecks?: OptionCheck[];
+  /** As written: `file` is not yet ~/-expanded (loadConfig does that). */
+  vehicleOrder?: VehicleOrderSettings;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -417,6 +428,29 @@ function readOptionChecks(path: string, value: unknown, warnings: string[]): Opt
   return out;
 }
 
+const VEHICLE_ORDER_KEYS = ["file"] as const;
+
+function readVehicleOrder(path: string, value: unknown, warnings: string[]): VehicleOrderSettings | undefined {
+  if (!isPlainObject(value)) {
+    warnings.push(`${path}: vehicleOrder must be an object such as {"file": "~/car/fa.trc"}; it is ignored.`);
+    return undefined;
+  }
+  const out: VehicleOrderSettings = {};
+  for (const [key, v] of Object.entries(value)) {
+    if (!(VEHICLE_ORDER_KEYS as readonly string[]).includes(key)) {
+      warnings.push(`${path}: vehicleOrder.${cleanText(key, 40)} is not a known key; it is ignored (known: ${VEHICLE_ORDER_KEYS.join(", ")}).`);
+      continue;
+    }
+    const text = typeof v === "string" ? v.trim() : "";
+    if (!isAbsoluteOrHome(text)) {
+      warnings.push(`${path}: vehicleOrder.file must be an absolute path or start with ~/; it is ignored.`);
+      continue;
+    }
+    out.file = text;
+  }
+  return out.file === undefined ? undefined : out;
+}
+
 function readPreflightExceptions(path: string, value: unknown, warnings: string[]): PreflightException[] {
   if (!Array.isArray(value) || value.length > PREFLIGHT_EXCEPTIONS_MAX) {
     warnings.push(`${path}: preflightExceptions must be an array of at most ${PREFLIGHT_EXCEPTIONS_MAX} {"job": "ECU:JOB", "reason"} entries; it is ignored.`);
@@ -586,6 +620,11 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       out.moduleLabels = readModuleLabels(path, value, warnings);
       continue;
     }
+    if (key === "vehicleOrder") {
+      const vo = readVehicleOrder(path, value, warnings);
+      if (vo !== undefined) out.vehicleOrder = vo;
+      continue;
+    }
     const text = typeof value === "string" ? value.trim() : "";
     if (key === "capturesDir" && text && !isAbsoluteOrHome(text)) {
       warnings.push(`${path}: capturesDir must be an absolute path or start with ~/; it is ignored.`);
@@ -747,6 +786,8 @@ export function loadConfig(
       trendCodes: local.trendCodes ?? [],
       moduleLabels: local.moduleLabels ?? {},
       optionChecks: local.optionChecks ?? [],
+      vehicleOrder:
+        local.vehicleOrder?.file === undefined ? undefined : { file: expandHome(local.vehicleOrder.file, home) },
     },
     warnings,
   };
