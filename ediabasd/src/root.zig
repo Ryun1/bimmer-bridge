@@ -18,6 +18,8 @@ pub const win1252 = @import("win1252.zig");
 /// The BEST/2 interpreter: reached only from tests and the dev runner.
 pub const interp = struct {
     pub const container = @import("interp/container.zig");
+    pub const errors = @import("interp/errors.zig");
+    pub const numbers = @import("interp/numbers.zig");
 };
 
 /// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the
