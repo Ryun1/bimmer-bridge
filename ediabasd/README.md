@@ -110,3 +110,8 @@ interpreter reachable:
   either fails the job and changes nothing; EdiabasLib's dictionary grows without end.
 - D15: a format whose width or digit count (`L1` or `L2`) is above 1,024 is null in
   `formatResult`. EdiabasLib pads to any width.
+- D16: two files of one name and type that differ only by letter case (`nve_65.prg` beside
+  `NVE_65.PRG`) are refused, never picked by directory order: `describe` and `describeFile` answer
+  `sgbd_unreadable`, and an SGBD that uses such a file fails to open rather than running without its
+  base jobs. EdiabasLib on a case-sensitive folder opens only the lower-case name. A Windows or
+  default macOS folder cannot hold both; one file is found whatever the case of its name.

@@ -174,7 +174,7 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, text: []const u8
                 var diag: container.Diagnostic = .{};
                 const p = container.open(arena, loader, file, &diag) catch |e| switch (e) {
                     error.OutOfMemory => return error.OutOfMemory,
-                    error.FileNotFound, error.NotSgbd => {
+                    error.FileNotFound, error.NotSgbd, error.Ambiguous => {
                         f.mismatch = try cmp.mismatchAt(lines.number, l, diag.message);
                         return finishAt(arena, &f, &stops, &per_run, sink);
                     },
