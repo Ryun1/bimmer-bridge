@@ -1,0 +1,581 @@
+{
+  "comment": "Every communication concept\u0027s answer. given (params, the block an SGBD\u0027s xsetpar sets) is written by hand; expect is what the .NET engine (EdiabasLib on libkline) gives when CommParameter is set to it on an interface connected to an empty lenient replay: error, ErrorCodeLast afterwards; failed, whether the setter threw (an EDIABAS error, or the IndexOutOfRangeException of a block upstream reads past its end); lastReason, the transport\u0027s last reason; refusal, the reason libkline\u0027s gate gave when it latched (null if it did not); and strict, every cable call the setter made (the recording of the replay, open and close dropped, t_us and start_us removed), which replays strictly with the same answers. Written and checked by engine/EdiabasLib.Native.Tests/ConceptCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).",
+  "cases": [
+    {
+      "name": "empty block",
+      "given": { "params": [] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [] }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, the concept alone",
+      "given": { "params": [271] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271] }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, 6 values",
+      "given": { "params": [271, 115200, 1200, 20, 10, 2] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2] }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, 7 values",
+      "given": { "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, 8 values, checksum flags 0",
+      "given": { "params": [271, 115200, 1200, 20, 10, 2, 5000, 0] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000, 0] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, 8 values, checksum flags 1",
+      "given": { "params": [271, 115200, 1200, 20, 10, 2, 5000, 1] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000, 1] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, 8 values, checksum flags 2",
+      "given": { "params": [271, 115200, 1200, 20, 10, 2, 5000, 2] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000, 2] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, 8 values, checksum flags 3",
+      "given": { "params": [271, 115200, 1200, 20, 10, 2, 5000, 3] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000, 3] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, 8 values, checksum flags 4",
+      "given": { "params": [271, 115200, 1200, 20, 10, 2, 5000, 4] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000, 4] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010D, 6 values",
+      "given": { "params": [269, 9600, 1200, 20, 10, 5] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5] }
+        ]
+      }
+    },
+    {
+      "name": "0x010D, 7 values (index 7 read past the end)",
+      "given": { "params": [269, 9600, 1200, 20, 10, 5, 2] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": true,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2] }
+        ]
+      }
+    },
+    {
+      "name": "0x010D, 8 values",
+      "given": { "params": [269, 9600, 1200, 20, 10, 5, 2, 5000] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010D, 22 values, checksum flags 0",
+      "given": { "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010D, 22 values, checksum flags 1",
+      "given": { "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010D, 22 values, checksum flags 2",
+      "given": { "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010D, 22 values, checksum flags 3",
+      "given": { "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x010D, 22 values, checksum flags 4",
+      "given": { "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x0110, full block",
+      "given": { "params": [272, 0, 0, 0, 0, 0, 0, 1200, 20, 5000, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [272, 0, 0, 0, 0, 0, 0, 1200, 20, 5000, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x0000, short",
+      "given": { "params": [0] },
+      "expect": {
+        "error": "EDIABAS_IFH_0014",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x0000, long enough",
+      "given": { "params": [0, 9600, 0, 0, 129] },
+      "expect": {
+        "error": "EDIABAS_IFH_0014",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 0 }
+        ]
+      }
+    },
+    {
+      "name": "0x0001, short",
+      "given": { "params": [1] },
+      "expect": {
+        "error": "EDIABAS_IFH_0006",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 1 }
+        ]
+      }
+    },
+    {
+      "name": "0x0001, long enough",
+      "given": { "params": [1, 9600, 18, 0, 0, 1200, 20] },
+      "expect": {
+        "error": "EDIABAS_IFH_0006",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 1 }
+        ]
+      }
+    },
+    {
+      "name": "0x0002, short",
+      "given": { "params": [2] },
+      "expect": {
+        "error": "EDIABAS_IFH_0006",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 2 }
+        ]
+      }
+    },
+    {
+      "name": "0x0002, long enough",
+      "given": { "params": [2, 9600, 18, 0, 0, 1200, 20] },
+      "expect": {
+        "error": "EDIABAS_IFH_0006",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 2 }
+        ]
+      }
+    },
+    {
+      "name": "0x0003, short",
+      "given": { "params": [3] },
+      "expect": {
+        "error": "EDIABAS_IFH_0006",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 3 }
+        ]
+      }
+    },
+    {
+      "name": "0x0003, long enough",
+      "given": { "params": [3, 9600, 18, 0, 0, 1200, 20] },
+      "expect": {
+        "error": "EDIABAS_IFH_0006",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 3 }
+        ]
+      }
+    },
+    {
+      "name": "0x0005, short",
+      "given": { "params": [5, 9600, 0, 0, 0, 1200, 20] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 5 }
+        ]
+      }
+    },
+    {
+      "name": "0x0005, long enough",
+      "given": { "params": [5, 9600, 0, 0, 0, 1200, 20, 10] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 5 }
+        ]
+      }
+    },
+    {
+      "name": "0x0006, short",
+      "given": { "params": [6, 9600, 0, 0, 0, 1200, 20] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "ds2",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "ds2", "concept": 6 }
+        ]
+      }
+    },
+    {
+      "name": "0x0006, long enough",
+      "given": { "params": [6, 9600, 0, 0, 0, 1200, 20, 10] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "ds2",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "ds2", "concept": 6 }
+        ]
+      }
+    },
+    {
+      "name": "0x010B, short",
+      "given": { "params": [267] },
+      "expect": {
+        "error": "EDIABAS_IFH_0014",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 267 }
+        ]
+      }
+    },
+    {
+      "name": "0x010B, long enough",
+      "given": { "params": [267, 10400, 1200, 20, 10, 5, 2, 5000] },
+      "expect": {
+        "error": "EDIABAS_IFH_0014",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 267 }
+        ]
+      }
+    },
+    {
+      "name": "0x010C, short",
+      "given": { "params": [268, 10400, 1200, 20, 10, 5, 2, 5000] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 268 }
+        ]
+      }
+    },
+    {
+      "name": "0x010C, long enough",
+      "given": { "params": [268, 10400, 1200, 20, 10, 5, 2, 5000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 268 }
+        ]
+      }
+    },
+    {
+      "name": "0x000E, the default branch",
+      "given": { "params": [14, 9600, 1200, 20, 10] },
+      "expect": {
+        "error": "EDIABAS_IFH_0014",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 14 }
+        ]
+      }
+    },
+    {
+      "name": "0x000F, the default branch",
+      "given": { "params": [15, 9600, 1200, 20, 10] },
+      "expect": {
+        "error": "EDIABAS_IFH_0014",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 15 }
+        ]
+      }
+    },
+    {
+      "name": "0x0111, the default branch",
+      "given": { "params": [273, 9600, 1200, 20, 10] },
+      "expect": {
+        "error": "EDIABAS_IFH_0014",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 273 }
+        ]
+      }
+    },
+    {
+      "name": "0xFFFF, the default branch",
+      "given": { "params": [65535, 9600, 1200, 20, 10] },
+      "expect": {
+        "error": "EDIABAS_IFH_0014",
+        "failed": true,
+        "lastReason": "GateRefused",
+        "refusal": "unknown_concept",
+        "strict": [
+          { "op": "refused", "hex": "", "what": "concept", "reason": "unknown_concept", "concept": 65535 }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, baud 0",
+      "given": { "params": [271, 0, 1200, 20, 10, 2, 5000] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271, 0, 1200, 20, 10, 2, 5000] }
+        ]
+      }
+    },
+    {
+      "name": "0x010F, TimeoutStd 0xFFFFFFFF",
+      "given": { "params": [271, 115200, 4294967295, 20, 10, 2, 5000] },
+      "expect": {
+        "error": "EDIABAS_ERR_NONE",
+        "failed": false,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 4294967295, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 }
+        ]
+      }
+    }
+  ]
+}

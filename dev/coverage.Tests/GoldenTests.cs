@@ -438,6 +438,36 @@ public sealed class GoldenTests : IDisposable
         Golden.Check("tail-capture-calls.jsonl", callsText);
     }
 
+    /// The tail jobs on an empty libkline replay: an xconnect opens the recording, which holds no
+    /// event, so the interface opcodes reach EdiabasLib's own EdInterfaceObd over libkline (the
+    /// live interface the Zig link layer ports) and every send fails.
+    [Fact]
+    public void Tail_replay_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Cli("tail-replay.jsonl", "run", "--interface", "replay", "--jobs", Golden.TailJobs());
+        Assert.Equal(24, fromSubmodule.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        Assert.Equal(fromSubmodule, Cli("tail-replay-copy.jsonl", "run", "--interface", "replay", "--jobs", Golden.TailJobs(), "--ecu", copy));
+
+        Golden.Check("tail-replay.jsonl", fromSubmodule);
+    }
+
+    /// The fixture jobs on an empty libkline replay, as the tail above: fix_iface's 23 interface
+    /// opcodes on EdInterfaceObd over libkline.
+    [Fact]
+    public void Fixtures_replay_is_what_the_engine_gives()
+    {
+        var fromBuild = Cli("fixtures-replay.jsonl", "run", "--interface", "replay", "--ecu", Golden.FixtureEcu(), "--jobs", Golden.FixtureJobs());
+        var jobs = JobList.Load(Golden.FixtureJobs(), checkSgbds: false).Sum(r => r.Jobs.Count);
+        Assert.Equal(jobs, fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), Golden.FixtureFiles);
+        Assert.Equal(fromBuild, Cli("fixtures-replay-copy.jsonl", "run", "--interface", "replay", "--ecu", copy, "--jobs", Golden.FixtureJobs()));
+
+        Golden.Check("fixtures-replay.jsonl", fromBuild);
+    }
+
     /// The group map stores the name the group was asked for by where the family belongs
     /// (EdiabasNet.cs:5368, new VariantInfo(variantName, fileName)): the first resolve of
     /// cmd_ident takes the family IDENTIFIKATION gives, the second, from the map, its file name.

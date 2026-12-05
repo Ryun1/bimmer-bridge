@@ -62,6 +62,19 @@ engines are judged against it.
 - `trace-tail-offline.txt.gz` and `trace-tail-capture.txt.gz`: the same for
   `dev/coverage/tail-jobs.json`: 2 runs each, 10,991 and 20,390 `>` lines (on capture
   `TEST_IFACE_FLAGS` connects and runs on to its first `xsend`). Written by `TraceGoldenTests.cs`.
+- `tail-replay.jsonl` and `fixtures-replay.jsonl`: `dev/coverage/tail-jobs.json` and
+  `dev/coverage/fixture-jobs.json` (on the fixture SGBDs) on an empty libkline replay (`coverage
+  run --interface replay`), 24 and 51 records: the interface opcodes on EdiabasLib's own
+  `EdInterfaceObd` over libkline, the live interface the Zig link layer ports. `cmd_test2`'s
+  `TEST_IFACE_FLAGS` connects, sets BMW-FAST parameters and runs to its end (its two `xsend`s set
+  IFH-0003: the recording holds no send). `fix_iface`'s first `xsetpar` declares DS1 (`[5, 255,
+  10]`), which the gate refuses: the transport stays latched for the rest of the run, so each later
+  job's `xconnect` sets IFH-0018. Written by `GoldenTests.cs`.
+- `trace-tail-replay.txt.gz` and `trace-fixtures-replay.txt.gz`: the steps files of the same two
+  runs (as `trace-offline.txt.gz`): 2 runs and 30,179 `>` lines (`TEST_IFACE_FLAGS` 19,822), and
+  4 runs and 1,895 (`fix_iface` 315). `fix_iface`'s run holds a `>` line of each of the 23
+  interface opcodes, as on offline and capture. Written by `TraceGoldenTests.cs`, which pins both
+  counts. The Zig live interface (plan 4) is to be followed against them.
 - `bestdis-listings.json`: for each of upstream's five test SGBDs, the SHA-256 and length of
   upstream BESTDIS's listing of it (`census listing`). The Zig listing (`ediabasd/src/dev/listing.zig`)
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
@@ -83,7 +96,9 @@ engines are judged against it.
   expressions: day, month, year % 100, .NET's week of the year (`GetWeekOfYear`,
   `FirstFourDayWeek`, Monday: 2007-12-31 is week 53, where ISO 8601 says week 1) and the weekday
   with Sunday 7. No golden trace can hold a clock value, so `date`'s arithmetic is held here.
-- `link-cases.json`: 20 hand-written BMW-FAST link scenarios. Each case's `given` (the
+- `link-cases.json`: 25 hand-written link scenarios, 20 on BMW-FAST (`0x010F`) and 5 on KWP2000\*
+  (`0x010D`, parameters `[269, 9600, 1200, 20, 10, 5, 2, 5000]`: answered, no answer, wrong echo,
+  bad checksum, response pending then the answer). Each case's `given` (the
   parameters, a libkline recording, the calls) is written by hand; `expect` is what the engine
   gives on a lenient replay of the recording: the results, the transport's last reason, and
   `strict`, every cable call it made (the replay's own recording, `open` and `close` dropped,
@@ -92,6 +107,20 @@ engines are judged against it.
   engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"`), which keeps
   each `given` byte for byte, replaces only `expect`, and builds the text twice in separate temp
   folders to prove it the same.
+- `concept-cases.json`: 40 hand-written communication parameter blocks (`given.params`, what an
+  SGBD's `xsetpar` hands the interface) and what the engine answers when `CommParameter` is set to
+  each on an interface connected to an empty lenient replay: `error` (`ErrorCodeLast`), `failed`
+  (the setter threw: an EDIABAS error, or the `IndexOutOfRangeException` of the 7-value KWP2000\*
+  block upstream reads past its end), `lastReason` (the transport's), `refusal` (the reason
+  libkline's gate gave when the transport latched, else null) and `strict`, every cable call the
+  setter made, as in `link-cases.json`. The blocks cover the length checks, BMW-FAST and KWP2000\*
+  at their lengths and checksum flags 0 to 4, D-CAN, every other concept EdiabasLib names short and
+  long enough, four concepts of the default branch, a baud of 0 and a TimeoutStd of `0xFFFFFFFF`.
+  Written by `engine/EdiabasLib.Native.Tests/ConceptCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1
+  dotnet test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~ConceptCasesTests"`),
+  which keeps each `given` byte for byte, replays each case's `strict` strictly to the same
+  answers, and builds the text twice to prove it the same. The Zig link layer's parameter tests
+  (plan 4, `ediabasd/src/testing/link_cases.zig`) are to read it.
 - `request-cases.json`: 46 job and jobs request bodies and what the agent's parser
   (`RequestParsing.ParseJob`, `ParseJobs`) gives for each. Each case's `given` is written by hand:
   `body`, the body as text (parsed as its UTF-8 bytes), or `bodyHex`, the bytes as hex for a body

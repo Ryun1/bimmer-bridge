@@ -4,8 +4,8 @@ using Coverage;
 
 namespace Coverage.Tests;
 
-/// dev/golden/trace-offline.txt.gz and trace-fixtures.txt.gz: the .NET engine's level-3 trace of
-/// corpus a and of the fixture SGBDs as steps files (TraceSteps), the reference the Zig
+/// dev/golden/trace-*.txt.gz: the .NET engine's level-3 trace of corpus a, the tail jobs and the
+/// fixture SGBDs, on each interface, as steps files (TraceSteps), the reference the Zig
 /// interpreter's follower is held to step by step.
 public sealed class TraceGoldenTests : IDisposable
 {
@@ -471,6 +471,28 @@ public sealed class TraceGoldenTests : IDisposable
         Golden.CheckGz("trace-tail-capture.txt.gz", fromSubmodule);
     }
 
+    [Fact]
+    public void Trace_tail_replay_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Steps("tail-replay", Golden.UpstreamTestEcu(), Golden.TailJobs(), "replay");
+
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        Assert.Equal(fromSubmodule, Steps("tail-replay-copy", copy, Golden.TailJobs(), "replay"));
+
+        Golden.CheckGz("trace-tail-replay.txt.gz", fromSubmodule);
+    }
+
+    [Fact]
+    public void Trace_fixtures_replay_is_what_the_engine_gives()
+    {
+        var fromBuild = Steps("fixtures-replay", Golden.FixtureEcu(), Golden.FixtureJobs(), "replay");
+
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), Golden.FixtureFiles);
+        Assert.Equal(fromBuild, Steps("fixtures-replay-copy", copy, Golden.FixtureJobs(), "replay"));
+
+        Golden.CheckGz("trace-fixtures-replay.txt.gz", fromBuild);
+    }
+
     /// The counts of a steps file: runs, job lines by kind, ends, steps and SetError lines.
     sealed record StepCounts(int Runs, int Init, int Own, int Exit, int Ident, int EndOk, int EndError, int EndFailed, int Steps, int SetErrors);
 
@@ -533,6 +555,28 @@ public sealed class TraceGoldenTests : IDisposable
             Count("trace-fixtures-capture.txt.gz"));
     }
 
+    /// The same jobs on an empty libkline replay: TEST_IFACE_FLAGS connects, sets BMW-FAST
+    /// parameters and runs to its end (19,822 steps), every interface call reaching EdInterfaceObd
+    /// over libkline. Its two xsends set IFH-0003 (the recording holds no send to match), and after
+    /// its xhangup seven calls set IFH-0056; its trap mask lets both pass, so it ends ok.
+    [Fact]
+    public void The_tail_replay_trace_holds_30179_steps_in_2_runs()
+    {
+        Assert.Equal(new StepCounts(Runs: 2, Init: 8, Own: 24, Exit: 4, Ident: 1, EndOk: 37, EndError: 0, EndFailed: 0, Steps: 30179, SetErrors: 9),
+            Count("trace-tail-replay.txt.gz"));
+    }
+
+    /// The same on an empty libkline replay: fix_iface runs 315 steps and every one of its jobs
+    /// ends ok. Its first xsetpar block, [5, 255, 10], declares DS1, which libkline's gate refuses:
+    /// the transport stays latched for the rest of the run (KlineTransport.Connect), so each later
+    /// job's xconnect sets IFH-0018 and the calls after it run on an unconnected interface.
+    [Fact]
+    public void The_fixtures_replay_trace_holds_1895_steps_in_4_runs()
+    {
+        Assert.Equal(new StepCounts(Runs: 4, Init: 4, Own: 50, Exit: 0, Ident: 0, EndOk: 50, EndError: 3, EndFailed: 1, Steps: 1895, SetErrors: 70),
+            Count("trace-fixtures-replay.txt.gz"));
+    }
+
     /// The mnemonics of the `&gt;` lines of a steps file's run.
     static HashSet<string> RunMnemonics(string name, string run)
     {
@@ -553,13 +597,14 @@ public sealed class TraceGoldenTests : IDisposable
         "xtype", "xvers", "xreps", "xbatt", "xgetport", "xignit", "xloopt", "xprog", "xraw", "xsetport", "xsireset",
     ];
 
-    /// Every one of the 23 interface opcodes has a `&gt;` line in fix_iface's run on offline and on
-    /// capture; the 9 plugin opcodes, wait, etag and ergsysi in fix_host's; fix_clock is in neither.
+    /// Every one of the 23 interface opcodes has a `&gt;` line in fix_iface's run on offline, on
+    /// capture and on an empty replay; the 9 plugin opcodes, wait, etag and ergsysi in fix_host's;
+    /// fix_clock is in none.
     [Fact]
     public void The_fixture_traces_hold_a_step_of_each_host_opcode_corpus_a_lacks()
     {
         Assert.Equal(23, InterfaceOps.Length);
-        foreach (var file in new[] { "trace-fixtures.txt.gz", "trace-fixtures-capture.txt.gz" })
+        foreach (var file in new[] { "trace-fixtures.txt.gz", "trace-fixtures-capture.txt.gz", "trace-fixtures-replay.txt.gz" })
         {
             Assert.Equal([], InterfaceOps.Except(RunMnemonics(file, "fix_iface")));
             Assert.Equal([], new[] { "plink", "plinkv", "ppush", "ppop", "ppushflt", "ppopflt", "ppushy", "ppopy", "pjtsr", "wait", "etag", "ergsysi" }

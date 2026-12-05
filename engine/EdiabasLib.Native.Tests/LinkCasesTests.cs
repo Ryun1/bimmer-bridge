@@ -6,7 +6,7 @@ using EdiabasLib.Native;
 
 namespace EdiabasLib.Native.Tests;
 
-/// dev/golden/link-cases.json: hand-written BMW-FAST link scenarios (given: the parameters, a
+/// dev/golden/link-cases.json: hand-written BMW-FAST and KWP2000* link scenarios (given: the parameters, a
 /// libkline recording, the calls) and what the .NET engine does with each (expect: its answers,
 /// the transport's last reason, and every cable call it made). The Zig link layer replays
 /// expect.strict strictly and must make exactly those calls. given is never touched by the test;
@@ -15,7 +15,7 @@ public sealed class LinkCasesTests
 {
     const string FileName = "link-cases.json";
 
-    const string Comment = "BMW-FAST link cases. given (params, a libkline recording, the calls) is written by hand; expect is what the .NET engine (EdiabasLib on libkline) gives on a lenient replay of the recording: the results, the transport's last reason, and strict, every cable call it made (the recording of the replay, open and close dropped, t_us and start_us removed), which replays strictly. Written and checked by engine/EdiabasLib.Native.Tests/LinkCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).";
+    const string Comment = "BMW-FAST (0x010F) and KWP2000* (0x010D) link cases. given (params, a libkline recording, the calls) is written by hand; expect is what the .NET engine (EdiabasLib on libkline) gives on a lenient replay of the recording: the results, the transport's last reason, and strict, every cable call it made (the recording of the replay, open and close dropped, t_us and start_us removed), which replays strictly. Written and checked by engine/EdiabasLib.Native.Tests/LinkCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).";
 
     static readonly string[] Names =
     [
@@ -39,6 +39,11 @@ public sealed class LinkCasesTests
         "DSR high",
         "DSR low",
         "refused write",
+        "KWP2000*: answered",
+        "KWP2000*: no answer",
+        "KWP2000*: wrong echo",
+        "KWP2000*: bad checksum",
+        "KWP2000*: response pending, then the answer",
     ];
 
     /// The fields an event of expect.strict may carry: none names a path, a time or a process.
@@ -77,7 +82,7 @@ public sealed class LinkCasesTests
         var names = Parse(File.ReadAllText(GoldenPath()))
             .Select(c => JsonSerializer.Deserialize<string>(c.NameJson))
             .ToList();
-        Assert.Equal(20, names.Count);
+        Assert.Equal(25, names.Count);
         Assert.Equal(names.Count, names.Distinct().Count());
         Assert.Equal(Names, names);
     }
