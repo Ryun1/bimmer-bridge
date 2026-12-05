@@ -29,8 +29,9 @@
 //! _tableIndex, _tableRowIndex, _tableItemBuffer, _tableInfos, _tableInfosExt; _userFilesArray;
 //! EdInterfaceClass; _configDict (BipEcuFile and the rest); _requestInit (ergsysi sets it, the
 //! run loop runs INITIALISIERUNG on it); _sgbdFileResolveLast (SetError empties it, forcing the
-//! next group resolution to reload: the host's concern); ErrorRaisedFunc, AbortJobFunc,
-//! ProgressJobFunc; _argInfo.StringList (GetActiveArgStrings' split of the argument string).
+//! next group resolution to reload: the engine's, told through `error_set`); ErrorRaisedFunc,
+//! AbortJobFunc, ProgressJobFunc; _argInfo.StringList (GetActiveArgStrings' split of the
+//! argument string).
 
 const std = @import("std");
 const container = @import("container.zig");
@@ -390,6 +391,10 @@ pub const Machine = struct {
     raised: errors.Code = errors.err_none,
     /// The message of the last Failed.
     failure: []const u8 = "",
+    /// SetError was given an error (not ERR_NONE), trapped or not, since the engine last
+    /// cleared this. Upstream's SetError then empties _sgbdFileResolveLast (:4156), which is the
+    /// engine's (engine.zig), so the next ResolveSgbdFile of the same name looks again.
+    error_set: bool = false,
     /// Room for a message failFmt builds; `failure` points into it until the next failFmt.
     failure_buf: [160]u8 = undefined,
     /// Where SetError writes its "SetError: NAME" line (and trace.zig the steps); the run loop
@@ -484,6 +489,7 @@ pub const Machine = struct {
             try w.writeByte('\n');
         }
         if (code != errors.err_none) {
+            self.error_set = true;
             const bit = errors.trapBit(code);
             self.trap_bit = bit;
             const active = (@as(u32, 1) << bit) & ~self.trap_mask;

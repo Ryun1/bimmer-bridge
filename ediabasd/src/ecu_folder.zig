@@ -108,6 +108,40 @@ pub fn findFile(io: std.Io, dir: std.Io.Dir, file_name: []const u8, out: []u8) F
     return out[0..file_name.len];
 }
 
+/// The names of `dir`'s entries that are regular files or links to one, as on disk: what
+/// findFile looks a name up in, taken once so that many lookups list the folder once
+/// (interp/container.zig's DirLoader keeps it for an open SGBD). `dir` must be open for
+/// iteration. Allocated in `arena`.
+pub fn listFiles(io: std.Io, arena: Allocator, dir: std.Io.Dir) (FindError || Allocator.Error)![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (it.next(io) catch |e| return canceledOr(e, error.FolderUnreadable)) |entry| {
+        if (!try fileEntry(io, dir, entry)) continue;
+        try names.append(arena, try arena.dupe(u8, entry.name));
+    }
+    return names.items;
+}
+
+/// findFile over a listing listFiles took: the one name matched without ASCII case, null when
+/// none, Ambiguous when two or more.
+pub fn findListed(names: []const []const u8, file_name: []const u8) error{Ambiguous}!?[]const u8 {
+    var found: ?[]const u8 = null;
+    for (names) |n| {
+        if (!std.ascii.eqlIgnoreCase(n, file_name)) continue;
+        if (found != null) return error.Ambiguous;
+        found = n;
+    }
+    return found;
+}
+
+/// readFile, the name looked up in a listing listFiles took of `dir` instead of in the folder.
+pub fn readListed(io: std.Io, arena: Allocator, dir: std.Io.Dir, names: []const []const u8, file_name: []const u8) FileReadError!?[]u8 {
+    const want = ecuFile(file_name) orelse return null;
+    if (!plainName(want.name)) return null;
+    const entry = try findListed(names, file_name) orelse return null;
+    return try readEntryCancelable(io, arena, dir, entry);
+}
+
 /// The entries of a listing that match one name and type without case: the first, kept, and
 /// how many.
 const Matches = struct {

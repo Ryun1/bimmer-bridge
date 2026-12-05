@@ -92,25 +92,67 @@ pub const Program = struct {
 pub const Loader = struct {
     ctx: *anyopaque,
     loadFn: *const fn (ctx: *anyopaque, arena: Allocator, name: []const u8) Error![]const u8,
+    /// A new open begins (the engine calls it before it resolves or opens an SGBD): a loader
+    /// that answers from a listing of the folder lists it again at its next lookup. Null: the
+    /// loader keeps nothing between lookups.
+    forgetFn: ?*const fn (ctx: *anyopaque) void = null,
 
     pub fn dir(d: *DirLoader) Loader {
-        return .{ .ctx = d, .loadFn = DirLoader.load };
+        return .{ .ctx = d, .loadFn = DirLoader.load, .forgetFn = DirLoader.forget };
     }
 
     fn load(self: Loader, arena: Allocator, name: []const u8) Error![]const u8 {
         return self.loadFn(self.ctx, arena, name);
     }
+
+    pub fn forget(self: Loader) void {
+        if (self.forgetFn) |f| f(self.ctx);
+    }
 };
 
 /// The Ecu folder on disk: the file `name` names, matched without case as ecu_folder.zig matches
 /// names (ecu_folder.readFile). `dir` must be open for iteration.
+///
+/// With `cache` set, the folder is listed at most once per open SGBD (ruling F16): at the first
+/// lookup after Loader.forget, into `cache` (reset there), and every later lookup (the uses list,
+/// tabsetex) is answered from that listing; only the file found is opened and read. So an SGBD
+/// whose uses list names thousands of files costs one listing, not one per name. A file added
+/// or removed after the listing is not seen until the next open. Without `cache`, each lookup
+/// lists the folder (ecu_folder.readFile).
 pub const DirLoader = struct {
     io: std.Io,
     dir: std.Io.Dir,
+    cache: ?*std.heap.ArenaAllocator = null,
+    /// The listing `cache` holds, null until a lookup takes it.
+    names: ?[]const []const u8 = null,
+    /// How many times the folder was listed for a lookup (the F16 test counts them).
+    listings: usize = 0,
+
+    fn forget(ctx: *anyopaque) void {
+        const self: *DirLoader = @ptrCast(@alignCast(ctx));
+        self.names = null;
+    }
 
     fn load(ctx: *anyopaque, arena: Allocator, name: []const u8) Error![]const u8 {
         const self: *DirLoader = @ptrCast(@alignCast(ctx));
-        const data = ecu_folder.readFile(self.io, arena, self.dir, name) catch |e| return switch (e) {
+        const read = if (self.cache) |cache| listed: {
+            const names = self.names orelse names: {
+                _ = cache.reset(.retain_capacity);
+                self.listings += 1;
+                const n = ecu_folder.listFiles(self.io, cache.allocator(), self.dir) catch |e| return switch (e) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    error.Canceled => error.Canceled,
+                    error.FolderUnreadable, error.Ambiguous => error.FileNotFound,
+                };
+                self.names = n;
+                break :names n;
+            };
+            break :listed ecu_folder.readListed(self.io, arena, self.dir, names, name);
+        } else direct: {
+            self.listings += 1;
+            break :direct ecu_folder.readFile(self.io, arena, self.dir, name);
+        };
+        const data = read catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.NotSgbd,
             error.Ambiguous => error.Ambiguous,
@@ -263,7 +305,7 @@ fn readJobList(r: Reader) Error!JobList {
 
 /// `utf8` lower-cased code point by code point by win1252.zig's table (others kept), as
 /// ToLower(InvariantCulture) lower-cases a Windows-1252 name.
-fn lowerAlloc(a: Allocator, utf8: []const u8) Allocator.Error![]u8 {
+pub fn lowerAlloc(a: Allocator, utf8: []const u8) Allocator.Error![]u8 {
     return mapAlloc(a, utf8, win1252.lower);
 }
 

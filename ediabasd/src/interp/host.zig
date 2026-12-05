@@ -54,6 +54,13 @@ pub const Options = struct {
     clock: clock.Clock,
     /// The engine's interface (EdInterfaceClass).
     interface: iface.Interface,
+    /// The path of the folder `files` opens from (its ecu_dir), when the caller serves one Ecu
+    /// folder (the engine, README D24): a job whose EcuPath is not exactly this path gets no
+    /// Ecu path for its user files, so every fopen is BIP-0006. Upstream opens the path the job
+    /// gives, wherever EcuPath points (an EcuPath a refused cfgis left in the config, or one the
+    /// API set to another folder); this engine opens only from its own folder. Null: the user
+    /// files get the job's EcuPath as it is (the follower, whose folder is the one EcuPath names).
+    ecu_folder: ?[]const u8 = null,
 };
 
 /// Which ops file runs a host opcode.
@@ -99,20 +106,24 @@ pub const Run = struct {
     args: []const u8 = "",
     trace: ?*std.Io.Writer = null,
     max_steps: ?u64 = null,
+    /// AbortJobFunc: set, the job ends cancelled before its next instruction (run.Options.cancel).
+    cancel: ?*const std.atomic.Value(bool) = null,
     /// GroupName and FamilyName, set 0's GRUPPE and FAMILIE: the engine's ("" with no group).
     group: []const u8 = "",
     family: []const u8 = "",
 };
 
-/// How a job ended, and _resultSets.
+/// How a job ended, and _resultSets. Valid until the next job begins on the same host (ruling
+/// R-resultlife): whoever keeps either longer copies it.
 pub const Ended = struct {
     /// A `failed` message is the JobHost's copy (ruling R-failmsg): it lives in the job arena,
-    /// until the next job begins.
+    /// until the next job begins on the host.
     outcome: run.Outcome,
     /// Set 0 (CreateSystemResultDict) then the closed sets, as ExecuteJobPrivate's finally leaves
     /// them for every job whose loop began, however it ended. Null for a job that failed before
     /// its loop (the BipEcuFile set or ArrayMaxBufSize, which upstream does before its try, so
-    /// its finally never runs and ResultSets stays null).
+    /// its finally never runs and ResultSets stays null). In the job arena: valid until the next
+    /// job begins on the host, which drops them as upstream's next job drops _resultSets.
     sets: ?[]const results.Set,
 };
 
@@ -137,6 +148,11 @@ pub const JobHost = struct {
     /// The job running, between beginJob and endJob (tabset asks whether it runs from a used
     /// file).
     job: ?*const container.Job = null,
+    /// SgbdFileName when the engine's is not the program's own name: an ENDE run while the SGBD
+    /// closes after ResolveSgbdFile named another file, which upstream runs with the new name
+    /// (BipEcuFile, set 0's VARIANTE and OBJECT read SgbdFileName, not the file the code is in).
+    /// Null: the program's name. The caller keeps the bytes alive while a job runs.
+    sgbd_file_name: ?[]const u8 = null,
 
     /// A host for the open SGBD. Everything it keeps lives in `arena` (the job arena's room
     /// included). A job's results (Ended) are valid until the next job begins on the host.
@@ -164,10 +180,11 @@ pub const JobHost = struct {
         self.store.rebase(self.job_arena.allocator());
         self.store.beginJob();
         self.progress.beginJob();
-        try o.props.set("BipEcuFile", try bytes1252(self.job_arena.allocator(), stem(sgbdFileName(o.program))), true);
+        try o.props.set("BipEcuFile", try bytes1252(self.job_arena.allocator(), stem(self.fileName())), true);
         self.selection.close();
         o.files.closeAll();
-        o.files.ecu_path = o.props.get("EcuPath", .operation) orelse "";
+        const ecu_path = o.props.get("EcuPath", .operation) orelse "";
+        o.files.ecu_path = if (o.ecu_folder) |folder| (if (std.mem.eql(u8, ecu_path, folder)) ecu_path else "") else ecu_path;
         self.job = job;
     }
 
@@ -191,6 +208,10 @@ pub const JobHost = struct {
     /// the set cap that fails the job, ruling R-endcap), eoj's status as set 0's JOBSTATUS
     /// (ruling R-jobstatus), set 0 built (CreateSystemResultDict) and endJob. A job that ends in
     /// any other way loses its open set, as upstream's exception does.
+    ///
+    /// The Ended, its sets and its message are valid until the next job begins on this host
+    /// (ruling R-resultlife): the next runJob drops them, as upstream's next job drops
+    /// _resultSets. A caller that keeps them longer copies them.
     ///
     /// OutOfMemory, or WriteFailed from the trace writer: the job is abandoned (endJob has run)
     /// and there are no result sets.
@@ -217,7 +238,7 @@ pub const JobHost = struct {
         errdefer self.endJob();
 
         // The cancel is checked on the clock's Io (Clock.io): the one a wait re-arms it on.
-        var outcome = try run.runJob(m, .{ .host = self.host(), .trace = r.trace, .max_steps = r.max_steps, .io = o.clock.io });
+        var outcome = try run.runJob(m, .{ .host = self.host(), .trace = r.trace, .max_steps = r.max_steps, .io = o.clock.io, .cancel = r.cancel });
         switch (outcome) {
             .done => self.store.newSet() catch |e| {
                 outcome = .{ .failed = switch (e) {
@@ -237,15 +258,20 @@ pub const JobHost = struct {
         }
         self.store.job_status = m.job_status.items;
         const sets = try self.store.finish(.{
-            .variant = try bytes1252(self.job_arena.allocator(), stem(sgbdFileName(o.program))),
+            .variant = try bytes1252(self.job_arena.allocator(), stem(self.fileName())),
             .group = r.group,
             .family = r.family,
-            .object = try bytes1252(self.job_arena.allocator(), objectName(o.program, job)),
+            .object = try bytes1252(self.job_arena.allocator(), objectName(o.program, self.fileName(), job)),
             .job = try bytes1252(self.job_arena.allocator(), job.name),
             .system_results = o.props.systemResults(),
         });
         self.endJob();
         return .{ .outcome = outcome, .sets = sets };
+    }
+
+    /// SgbdFileName: the engine's, else the program's own name.
+    fn fileName(self: *const JobHost) []const u8 {
+        return self.sgbd_file_name orelse sgbdFileName(self.options.program);
     }
 
     /// A failure message copied out of the machine (Machine.failFmt's room is reused).
@@ -286,7 +312,7 @@ pub fn setInterface(p: *props.Props, i: iface.Interface) props.SetError!void {
 /// Windows-1252) as the Windows-1252 bytes the results and the config properties hold. ASCII,
 /// as every name of the corpora is, is the name itself; a code point Windows-1252 lacks (none
 /// can come from a file) is `?`, as Encoding.GetBytes writes it.
-fn bytes1252(arena: Allocator, utf8: []const u8) error{OutOfMemory}![]const u8 {
+pub fn bytes1252(arena: Allocator, utf8: []const u8) error{OutOfMemory}![]const u8 {
     for (utf8) |c| {
         if (c >= 0x80) break;
     } else return utf8;
@@ -302,7 +328,8 @@ fn bytes1252(arena: Allocator, utf8: []const u8) error{OutOfMemory}![]const u8 {
     return out.items;
 }
 
-/// SgbdFileName: the opened file's name, its extension included.
+/// The opened file's name, its extension included: SgbdFileName, unless the engine says
+/// otherwise (JobHost.sgbd_file_name).
 fn sgbdFileName(program: *const container.Program) []const u8 {
     return if (program.units.len > 0) program.units[0].name else "";
 }
@@ -314,9 +341,9 @@ fn stem(name: []const u8) []const u8 {
 
 /// Set 0's OBJECT (CreateSystemResultDict, Net:4620): for a job of a used file,
 /// jobInfo.UsesInfo.Name, the name as the uses list writes it (the file was opened as its lower
-/// case and .prg, Net:5687); else the SGBD's name without its extension.
-fn objectName(program: *const container.Program, job: *const container.Job) []const u8 {
-    if (job.unit == 0 or job.unit >= program.units.len) return stem(sgbdFileName(program));
+/// case and .prg, Net:5687); else SgbdFileName without its extension.
+fn objectName(program: *const container.Program, file_name: []const u8, job: *const container.Job) []const u8 {
+    if (job.unit == 0 or job.unit >= program.units.len) return stem(file_name);
     const file = program.units[job.unit].name;
     for (program.units[0].uses) |u| {
         if (file.len == u.len + ".prg".len and win1252.eqlIgnoreCase(file[0..u.len], u) and std.mem.endsWith(u8, file, ".prg")) return u;
