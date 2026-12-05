@@ -1,6 +1,7 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import { CAR_SESSION_GAP_MS } from "../src/carSession.js";
-import { awakeCommandFor, CAFFEINATE, KeepAwake, SYSTEMD_INHIBIT } from "../src/keepAwake.js";
+import { awakeCommandFor, CAFFEINATE, KeepAwake, SYSTEMD_INHIBIT, watchAwakeChild } from "../src/keepAwake.js";
 
 function fake() {
   const spawned: { cmd: string; args: string[]; killed: number }[] = [];
@@ -124,5 +125,73 @@ describe("KeepAwake on Linux", () => {
     expect(awakeCommandFor("darwin")).toBe(CAFFEINATE);
     expect(awakeCommandFor("linux")).toBe(SYSTEMD_INHIBIT);
     expect(awakeCommandFor("win32")).toBeUndefined();
+  });
+});
+
+describe("watchAwakeChild: a keep-awake child that ends by itself with an error", () => {
+  function child() {
+    return Object.assign(new EventEmitter(), { killed: false });
+  }
+  function watched(cmd = "/usr/bin/systemd-inhibit") {
+    const c = child();
+    const errors: string[] = [];
+    watchAwakeChild(c, cmd, (e) => void errors.push(e.message));
+    return { c, errors };
+  }
+
+  it("an exit with code 1 calls onError naming the command and the code", () => {
+    const { c, errors } = watched();
+    c.emit("exit", 1, null);
+    expect(errors).toEqual(["/usr/bin/systemd-inhibit exited with code 1"]);
+  });
+
+  it("an exit with code 0 (the hold lapsed) calls nothing", () => {
+    const { c, errors } = watched();
+    c.emit("exit", 0, null);
+    expect(errors).toEqual([]);
+  });
+
+  it("an end by a signal calls nothing", () => {
+    const { c, errors } = watched();
+    c.emit("exit", null, "SIGTERM");
+    expect(errors).toEqual([]);
+  });
+
+  it("a child the server stopped calls nothing, whatever its exit code", () => {
+    const { c, errors } = watched();
+    c.killed = true;
+    c.emit("exit", 143, null);
+    expect(errors).toEqual([]);
+  });
+
+  it("a spawn error still reaches onError as it is", () => {
+    const { c, errors } = watched("/usr/bin/caffeinate");
+    c.emit("error", new Error("spawn /usr/bin/caffeinate ENOENT"));
+    expect(errors).toEqual(["spawn /usr/bin/caffeinate ENOENT"]);
+  });
+
+  it("through KeepAwake: warned once with the command's own text, and later touches spawn nothing", () => {
+    const logs: string[] = [];
+    const children: ReturnType<typeof child>[] = [];
+    let t = 0;
+    const ka = new KeepAwake(
+      (cmd, _args, onError) => {
+        const c = Object.assign(child(), { kill() {} });
+        watchAwakeChild(c, cmd, onError);
+        children.push(c);
+        return c;
+      },
+      (m) => void logs.push(m),
+      () => t,
+      SYSTEMD_INHIBIT,
+    );
+    ka.touch();
+    children[0]!.emit("exit", 1, null);
+    t = 60_000;
+    ka.touch();
+    expect(children).toHaveLength(1);
+    expect(logs).toEqual([
+      "warning: could not run systemd-inhibit; this computer may suspend during a car session (/usr/bin/systemd-inhibit exited with code 1)",
+    ]);
   });
 });

@@ -2,7 +2,7 @@ import { execFile as execFileCb, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { promisify } from "node:util";
-import { awakeCommandFor, KeepAwake } from "./keepAwake.js";
+import { awakeCommandFor, KeepAwake, watchAwakeChild } from "./keepAwake.js";
 import type { AppDeps } from "./server.js";
 import { stderrLog } from "./server.js";
 import type { ExecFileFn } from "./vmAddress.js";
@@ -27,7 +27,7 @@ export function defaultDeps(): AppDeps {
     ? new KeepAwake(
         (cmd, args, onError) => {
           const child = spawn(cmd, args, { stdio: "ignore" });
-          child.on("error", onError); // a missing binary arrives here, not as a throw
+          watchAwakeChild(child, cmd, onError); // a missing binary or a failing hold arrives here, not as a throw
           child.unref();
           return child;
         },
