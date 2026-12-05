@@ -28,6 +28,7 @@ to the VM: [install.md](install.md#updating).
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
 | telegram gate | `(cd gate && zig build test --summary all)` | `XGate32.dll`'s rule and handler, every case in `policy/telegram-cases.json` |
+| Zig suites on Linux | `dev/linux-suite.sh [kline\|gate\|ediabasd]` (needs Docker) | the cable layer, Zig engine and telegram gate suites above, run on Linux (Debian, aarch64 by default, `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64) in a container with no network and no device, as an ordinary user; the ediabasd suite may skip nothing there, so its case-sensitive folder tests run. `zig build check-linux` in `kline/` and `ediabasd/` only compiles the Linux tests from the Mac ([dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)) |
 | native engine | `$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST link cases (`dev/golden/link-cases.json`) |
 | parity harness | `$D test dev/coverage.Tests && $D test dev/census.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, its level-3 trace and the fixtures' as steps files, the opcode table, the numeric cases, the fixture SGBDs. `census`, and BESTDIS's listings of upstream's test SGBDs ([dev/README.md](../dev/README.md#parity-harness-m3)) |
 | everything | `./release.sh --no-build` | the four VM-side suites above (agent, MCP server, deploy server, dev tools) plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and, when `pwsh` is installed, a parse check of the `vm-setup/*.ps1` scripts |
@@ -39,6 +40,8 @@ does not run them. For `dotnet` by hand:
 (cd kline && zig build test --summary all)
 (cd gate && zig build test --summary all)
 (cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)
+(cd kline && zig build check-linux) && (cd ediabasd && zig build check-linux)
+dev/linux-suite.sh   # needs Docker
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
 $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests && $D test dev/coverage.Tests && $D test dev/census.Tests
 (cd mac-mcp && npx vitest run && npm run test:dev)
@@ -58,7 +61,8 @@ that a changed fixture can get its new golden trace ([dev/golden/README.md](../d
 CI (`.github/workflows/ci.yml`) runs every suite above except `release.sh` on each push to
 `main` and each pull request, as parallel jobs. The MCP server, dev tools and deploy server suites
 run on Linux. The Zig suites, the agent with the native engine, and the parity harness each run
-in their own macOS job, with the submodule checked out.
+in their own macOS job, with the submodule checked out. One more job runs the Zig suites on Linux
+through `dev/linux-suite.sh` on x86_64; it fails if any ediabasd test is skipped.
 
 The hooks in `.githooks/` are turned on once per clone with
 `git config core.hooksPath .githooks`. `pre-commit` runs `dev/check-no-bmw-files.sh`.

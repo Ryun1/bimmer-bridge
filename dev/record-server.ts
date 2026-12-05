@@ -14,7 +14,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { DEFAULT_LOCAL_CONFIG_PATH, loadConfig } from "../mac-mcp/src/config.ts";
+import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "../mac-mcp/src/config.ts";
 import { defaultDeps } from "../mac-mcp/src/deps.ts";
 import { createAppServer, stderrLog } from "../mac-mcp/src/server.ts";
 import { recordingFetch } from "./recorder.ts";
@@ -27,7 +27,7 @@ async function main(): Promise<void> {
   if (!text) throw new Error("set EDIABAS_RECORD_DIR to the folder to record into (outside the repo)");
   const dir = resolve(text === "~" ? homedir() : text.startsWith("~/") ? join(homedir(), text.slice(2)) : text);
 
-  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH);
+  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
   for (const w of warnings) stderrLog(`warning: ${w}`);
 
   const envToken = config.envToken;

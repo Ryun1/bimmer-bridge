@@ -367,6 +367,47 @@ pub const Port = struct {
     }
 };
 
+/// The latency timer the driver reports for a device, in ms: on Linux the ftdi_sio
+/// `latency_timer` in sysfs (what the chip was set to, whatever kline asked for); null when
+/// the device or the file is missing or unreadable. macOS: always null, Apple's driver does
+/// not report it (docs/native/m0-results.md, section 9). Opens nothing but the sysfs file.
+pub fn reportedLatencyMs(device: []const u8) ?u8 {
+    if (!is_linux) return null;
+    var given: [std.fs.max_path_bytes]u8 = undefined;
+    const given_z = std.fmt.bufPrintZ(&given, "{s}", .{device}) catch return null;
+    var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const real = std.c.realpath(given_z, &real_buf) orelse return null;
+    return readLatencyMsFrom("/sys", std.fs.path.basename(std.mem.span(real)));
+}
+
+/// The number in <sysfs_root>/class/tty/<tty_name>/device/latency_timer, or null when the file
+/// is missing, is not a decimal number from 0 to 255 followed by at most a newline, or
+/// tty_name is not a plain name (empty, ".", ".." or holding a '/').
+pub fn readLatencyMsFrom(sysfs_root: []const u8, tty_name: []const u8) ?u8 {
+    if (tty_name.len == 0 or std.mem.indexOfScalar(u8, tty_name, '/') != null) return null;
+    if (std.mem.eql(u8, tty_name, ".") or std.mem.eql(u8, tty_name, "..")) return null;
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const p = std.fmt.bufPrintZ(&pbuf, "{s}/class/tty/{s}/device/latency_timer", .{ sysfs_root, tty_name }) catch return null;
+    const fd = std.c.open(p, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    if (fd < 0) return null;
+    defer _ = std.c.close(fd);
+    // "255\n" is four bytes; anything that fills the buffer is not a latency.
+    var buf: [8]u8 = undefined;
+    var len: usize = 0;
+    while (len < buf.len) {
+        const n = std.c.read(fd, buf[len..].ptr, buf.len - len);
+        if (n < 0) return null;
+        if (n == 0) break;
+        len += @intCast(n);
+    }
+    if (len == buf.len) return null;
+    var text: []const u8 = buf[0..len];
+    if (std.mem.endsWith(u8, text, "\n")) text = text[0 .. text.len - 1];
+    if (text.len == 0) return null;
+    for (text) |c| if (c < '0' or c > '9') return null;
+    return std.fmt.parseInt(u8, text, 10) catch null;
+}
+
 fn isStandard(baud: u32) bool {
     return switch (baud) {
         9600, 19200, 38400, 57600, 115200 => true,
@@ -845,4 +886,80 @@ test "an open that meets a lock held throughout is Locked after the bounded wait
     const elapsed = libc.monotonicNs() - start;
     try std.testing.expect(elapsed >= lock_wait_ns);
     try std.testing.expect(elapsed < lock_wait_ns + 500 * std.time.ns_per_ms);
+}
+
+// ---- Linux P9 task 3: what the driver reports for the latency timer ----
+
+/// A fake sysfs for readLatencyMsFrom: <root>/class/tty/ttyUSB7/device/latency_timer.
+const FakeSysfs = struct {
+    tmp: TmpDir,
+    file: [std.fs.max_path_bytes]u8 = undefined,
+    file_len: usize = 0,
+
+    const dirs = [_][]const u8{ "class", "class/tty", "class/tty/ttyUSB7", "class/tty/ttyUSB7/device" };
+
+    fn create() !FakeSysfs {
+        var f: FakeSysfs = .{ .tmp = try TmpDir.create() };
+        errdefer f.tmp.cleanup();
+        for (dirs) |d| {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const p = try std.fmt.bufPrintZ(&buf, "{s}/{s}", .{ f.tmp.path, d });
+            if (std.c.mkdir(p, 0o700) != 0) return error.MkdirFailed;
+        }
+        f.file_len = (try std.fmt.bufPrintZ(&f.file, "{s}/class/tty/ttyUSB7/device/latency_timer", .{f.tmp.path})).len;
+        return f;
+    }
+
+    fn write(self: *FakeSysfs, content: []const u8) !void {
+        const p: [:0]const u8 = self.file[0..self.file_len :0];
+        const fd = std.c.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(std.c.mode_t, 0o600));
+        if (fd < 0) return error.OpenFailed;
+        defer _ = std.c.close(fd);
+        if (std.c.write(fd, content.ptr, content.len) != @as(isize, @intCast(content.len))) return error.WriteFailed;
+    }
+
+    /// TmpDir.cleanup removes only a flat folder: take the file and the folders off first.
+    fn cleanup(self: *FakeSysfs) void {
+        _ = std.c.unlink(self.file[0..self.file_len :0]);
+        var i: usize = dirs.len;
+        while (i > 0) {
+            i -= 1;
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const p = std.fmt.bufPrintZ(&buf, "{s}/{s}", .{ self.tmp.path, dirs[i] }) catch continue;
+            _ = std.c.rmdir(p);
+        }
+        self.tmp.cleanup();
+    }
+};
+
+test "readLatencyMsFrom reads the driver's latency_timer, and nothing else" {
+    var fs = try FakeSysfs.create();
+    defer fs.cleanup();
+    const root: []const u8 = fs.tmp.path;
+    try fs.write("1\n");
+    try std.testing.expectEqual(@as(?u8, 1), readLatencyMsFrom(root, "ttyUSB7"));
+    try fs.write("16");
+    try std.testing.expectEqual(@as(?u8, 16), readLatencyMsFrom(root, "ttyUSB7"));
+    try fs.write("255\n");
+    try std.testing.expectEqual(@as(?u8, 255), readLatencyMsFrom(root, "ttyUSB7"));
+    for ([_][]const u8{ "abc\n", "300\n", "1 2\n", "", "\n", "1\n\n", " 1\n", "-1\n", "+1\n", "1\r\n", "00000000000000000001\n" }) |bad| {
+        try fs.write(bad);
+        try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, "ttyUSB7"));
+    }
+    try fs.write("1\n");
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, "ttyUSB8")); // no such device
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, "../ttyUSB7")); // not a name
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, "tty/ttyUSB7"));
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, ".."));
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, ""));
+}
+
+test "reportedLatencyMs of a pty is null" {
+    var pty = try Pty.open();
+    defer pty.close();
+    try std.testing.expectEqual(@as(?u8, null), reportedLatencyMs(pty.slave_path));
+}
+
+test "reportedLatencyMs of a missing device is null" {
+    try std.testing.expectEqual(@as(?u8, null), reportedLatencyMs("/dev/kline-no-such-device"));
 }

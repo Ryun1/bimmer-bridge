@@ -332,13 +332,14 @@ pub const Service = struct {
     const FolderUnreadable = enum { not_found, unreadable };
 
     /// The bytes of `name`.prg, else `name`.grp; null when neither is there. A file too large
-    /// or unreadable is sgbd_unreadable, named `shown`; a folder that cannot be listed is as
+    /// or unreadable, or two that differ only by letter case, is sgbd_unreadable, named `shown`; a folder that cannot be listed is as
     /// `folder` says.
     fn read(self: *const Service, arena: Allocator, name: []const u8, shown: []const u8, folder: FolderUnreadable) !Outcome(?ecu_folder.SgbdBytes) {
         const bytes = ecu_folder.readSgbd(self.io, arena, self.ecu_path, name) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.TooLarge => return .{ .failure = try unreadable(arena, shown, std.fmt.comptimePrint("the file is larger than {d} bytes", .{sgbd.max_file_bytes})) },
             error.Unreadable => return .{ .failure = try unreadable(arena, shown, "the file could not be read") },
+            error.Ambiguous => return .{ .failure = try unreadable(arena, shown, "two files in the Ecu folder have this name in different letter case") },
             error.FolderUnreadable => return .{ .failure = switch (folder) {
                 .not_found => try ecuNotFound(arena, shown),
                 .unreadable => try unreadable(arena, shown, "the file could not be read"),
@@ -550,6 +551,7 @@ fn sha256Hex(data: []const u8) [64]u8 {
 
 const testing = std.testing;
 const SgbdBuilder = @import("testing/sgbd_builder.zig").SgbdBuilder;
+const caseSensitive = @import("testing/ecu.zig").caseSensitive;
 
 const status_aktiv_comment = "Aktiviert die Pumpe";
 
@@ -958,6 +960,21 @@ test "a file over the SGBD size limit is sgbd_unreadable" {
     try expectString("BIG", r1.details, "ecu");
     try expectString("the file is larger than 33554432 bytes", r1.details, "reason");
     try expectFailure("sgbd_unreadable", message, try failed(try s.describe(f.a(), "big", null, null, true, &audit)));
+}
+
+test "two files whose names differ only by letter case are sgbd_unreadable, neither one described" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("testecu.prg", sample(f.a()));
+    const s = f.service();
+    var audit: Audit = .{};
+    const message = "TESTECU's SGBD file could not be read as one (two files in the Ecu folder have this name in different letter case). Nothing was sent.";
+    const r = try failed(try s.describe(f.a(), "TESTECU", null, null, true, &audit));
+    try expectFailure("sgbd_unreadable", message, r);
+    try expectString("two files in the Ecu folder have this name in different letter case", r.details, "reason");
+    try expectFailure("sgbd_unreadable", message, try failed(try s.describe(f.a(), "testecu", "INFO", null, true, &audit)));
+    try expectFailure("sgbd_unreadable", message, try failed(try s.describeFile(f.a(), "TestEcu", null, null, null, false, &audit)));
 }
 
 test "an Ecu folder that cannot be listed: describe says ecu_not_found, describeFile sgbd_unreadable" {

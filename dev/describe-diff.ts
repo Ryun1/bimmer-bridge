@@ -148,12 +148,12 @@ const execFile: ExecFileFn = async (file, args, opts) => {
 
 const dist = (name: string) => new URL(`../mac-mcp/dist/${name}.js`, import.meta.url).href;
 const { AgentClient: AgentClientImpl } = (await import(dist("agentClient"))) as typeof ClientModule;
-const { DEFAULT_LOCAL_CONFIG_PATH, loadConfig } = (await import(dist("config"))) as typeof ConfigModule;
+const { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } = (await import(dist("config"))) as typeof ConfigModule;
 const { BridgeError } = (await import(dist("errors"))) as typeof ErrorsModule;
 const { TokenProvider } = (await import(dist("token"))) as typeof TokenModule;
 
 function vmClient(): AgentClient {
-  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH);
+  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
   for (const w of warnings) console.error(`warning: ${w}`);
   const log = (m: string) => console.error(m);
   const tokens = new TokenProvider({

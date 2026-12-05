@@ -19,7 +19,15 @@ Zig 0.16.0.
 cd ediabasd
 zig build test -Drequire_test_ecu=true   # every test; the CLI tests run the built executable
 zig build        # runs the tests first, installs only if they pass: zig-out/bin/ediabasd
+zig build check-linux   # from a Mac: compile (not run) the tests for x86_64 and aarch64 Linux
 ```
+
+`check-linux` compiles the tests reached from `src/root.zig` (the engine's Linux branches:
+`health` reads `/proc`, `config` the XDG folders, and kline's), not those of the CLI and the dev
+runner. The whole suite runs on Linux through `dev/linux-suite.sh` (in a Docker container, aarch64
+at the desk and x86_64 in CI; [dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)),
+where none of its tests may be skipped. That container run is the engine's only test on Linux so
+far: nothing has yet run it on a Linux machine with the cable plugged in (plan 9's bench, pending).
 
 Some tests read upstream's test SGBDs in place from the submodule
 (`third_party/ediabaslib/EdiabasLib/Test/Ecu`, or the folder `-Dtest_ecu_dir=` names). Without
@@ -110,3 +118,13 @@ interpreter reachable:
   either fails the job and changes nothing; EdiabasLib's dictionary grows without end.
 - D15: a format whose width or digit count (`L1` or `L2`) is above 1,024 is null in
   `formatResult`. EdiabasLib pads to any width.
+- D16: two files of one name and type that differ only by letter case (`nve_65.prg` beside
+  `NVE_65.PRG`) are refused, never picked by directory order: `describe` and `describeFile` answer
+  `sgbd_unreadable`, and an SGBD that uses such a file fails to open rather than running without its
+  base jobs. EdiabasLib asks for the name lower-cased (an SGBD it runs and each file it uses) and
+  opens the file of exactly that name if there is one, otherwise the first file of the folder's
+  listing that matches without letter case (`MemoryStreamReader.GetRealFileName` and `GetDirDict`).
+  It reads the file type first through the name as the caller spelled it (`GetFileType` in
+  `ResolveSgbdFile`), which can be the other file. Which file runs would then depend on the names
+  on disk and on listing order, while this engine's approvals are pinned to one file's contents. A
+  Windows or default macOS folder cannot hold both; one file is found whatever the case of its name.
