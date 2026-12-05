@@ -10,7 +10,7 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
-import { BridgeError, DESCRIBE_ENGINE_UNAVAILABLE_HINT, cleanText, configError, describePolicyMismatch, enginePolicyMismatch, errorText, gateMismatch, policyMismatch, toBridgeError } from "./errors.js";
+import { BridgeError, DESCRIBE_ENGINE_UNAVAILABLE_HINT, cleanText, configError, describePolicyMismatch, enginePolicyMismatch, errorText, gateMismatch, invalidArguments, policyMismatch, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
@@ -37,6 +37,7 @@ import { SplitBackend } from "./splitBackend.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
 import { Preflight, createPreflight, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
+import { BRIDGE_LOG_MAX, logRange } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
@@ -99,14 +100,10 @@ export function stderrLog(message: string): void {
 }
 
 export const MAX_FAULT_ECUS = 20;
-/** vm_logs_read: the largest range, and the tail read when no range is given. */
-const LOG_READ_MAX = 65_536;
-
 /** Further describe requests after one cut off by the agent's time limit (each up to ~75 s). */
 const DESCRIBE_FOLLOW_UPS = 2;
 
 const commentCount = (d: DescribeList): number => d.jobs.filter((j) => j.comment).length;
-const LOG_TAIL_DEFAULT = 16_384;
 
 type Client = Pick<
   AgentClient,
@@ -247,10 +244,6 @@ function sessionStartText(ms: number): string {
 
 const EMPTY_EXPECTED =
   'expectedModules in config.local.json lists no module: fill "always" (and "byOption" for option codes) on the Mac and restart the MCP server (restart Claude). Nothing was sent.';
-
-function invalidArguments(message: string): BridgeError {
-  return new BridgeError("invalid_arguments", message);
-}
 
 // Argument shapes. Names are only length-limited here: the job policy decides, so that a bad
 // name gets the policy's refusal and an audit line.
@@ -516,20 +509,15 @@ export function buildServer(parts: ServerParts): McpServer {
           "whether more exists) and the text. Read-only.",
         inputSchema: {
           path: z.string().min(1).max(1024).describe("Absolute path of the log file in the VM."),
-          tailBytes: z.number().int().min(1).max(LOG_READ_MAX).optional().describe("Read this many bytes from the end."),
+          tailBytes: z.number().int().min(1).max(BRIDGE_LOG_MAX).optional().describe("Read this many bytes from the end."),
           offset: z.number().int().min(0).optional().describe("Start of the range in bytes (with length)."),
-          length: z.number().int().min(1).max(LOG_READ_MAX).optional().describe("Length of the range in bytes (with offset)."),
+          length: z.number().int().min(1).max(BRIDGE_LOG_MAX).optional().describe("Length of the range in bytes (with offset)."),
           grep: z.string().min(1).max(200).optional().describe("Regular expression; only matching lines are returned."),
         },
         annotations: { title: "Read a VM log file", ...READ_ONLY },
       },
       async (a) =>
-        run("vm_logs_read", async () => {
-          const ranged = a.offset !== undefined || a.length !== undefined;
-          if (ranged && a.tailBytes !== undefined) throw invalidArguments("Give either tailBytes, or offset and length, not both.");
-          if (ranged && (a.offset === undefined || a.length === undefined)) throw invalidArguments("offset and length go together: give both.");
-          return formatLogRead(await client.readLog(ranged || a.tailBytes !== undefined ? a : { ...a, tailBytes: LOG_TAIL_DEFAULT }));
-        }),
+        run("vm_logs_read", async () => formatLogRead(await client.readLog({ path: a.path, grep: a.grep, ...logRange(a) }))),
     );
   }
 

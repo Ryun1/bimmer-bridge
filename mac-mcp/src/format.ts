@@ -1,4 +1,5 @@
-import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
+import type { Capture, Health, WindowList } from "./agentClient.js";
+import type { LogList, LogRead } from "./bridgeLogs.js";
 import { NOTICE_ENTRIES_MAX, NOTICE_ENTRY_MAX } from "./approvalWatch.js";
 import { RESTART_HINT, updateHint } from "./errors.js";
 import { olderSide, type OlderSide } from "./versions.js";
