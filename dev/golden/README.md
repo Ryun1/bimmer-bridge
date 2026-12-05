@@ -158,7 +158,7 @@ engines are judged against it.
   for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
   test engine/ediabasd-net.Tests --filter "FullyQualifiedName~StdioCasesTests"`); the Zig front's
   job and jobs tests are to read it.
-- `job-cases.json`: 43 cases of job requests and what the .NET engine's whole front (`Front`
+- `job-cases.json`: 45 cases of job requests and what the .NET engine's whole front (`Front`
   over `EdiabasdHost`, as the installed engine builds it) answers on this repo's job fixtures
   (`fix_job.prg`, `fix_job2.prg`, `fix_ende.prg`, `fix_group.grp` and `fix_job_uses.prg`, from
   `ediabasd/src/testing/fixtures.zig`) and hand-written recordings: results of every type, args,
@@ -181,6 +181,12 @@ engines are judged against it.
   --filter "FullyQualifiedName~JobCasesTests"`), which keeps each `given` byte for byte and
   builds the text twice to prove it the same; one case (`timeout:`) runs a real second. The Zig
   job service (plan 5, task 10) is held to it case by case.
+
+  One case is a replay-only path: `cable: a recording that ends before the send (replay only:
+  IFH-0003)`. A lenient replay with no event left answers the send with `replay_mismatch`,
+  which the engine maps to plain IFH-0003. A real cable always sees its own echo, so this is not
+  what a car that does not answer gives; the Zig replay cable must match it, and nothing about a
+  real cable is to be read from it. The test checks that no other case's recording mismatches.
 
   Before rewriting it after a job fixture changes, rebuild the fixtures with `zig build fixtures
   -Dfixtures_untested=true` in `ediabasd/` (the `BIMMER_WRITE_FIXTURES=1` build does this), then

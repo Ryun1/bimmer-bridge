@@ -112,22 +112,28 @@ public static class Program
     }
 
     /// Whether stateDir is a replay build's own: absent or empty (then it is created and gets the
-    /// marker), or holding the marker. A folder that holds anything else without the marker is
-    /// another engine's (the installed one may run with any XDG_STATE_HOME): nothing in it is
-    /// created or changed. Anything that cannot be read or written is not the build's own.
-    internal static bool ClaimStateDir(string stateDir)
+    /// marker), or holding the marker, a regular file (a marker that is a link or a folder is
+    /// not the build's own). A folder that holds anything else without the marker is another
+    /// engine's (the installed one may run with any XDG_STATE_HOME): nothing in it is created or
+    /// changed. Anything that cannot be read or written is not the build's own; a folder this
+    /// call created is removed again when its marker cannot be written. writeMarker is for
+    /// tests (a write that fails).
+    internal static bool ClaimStateDir(string stateDir, Action<string>? writeMarker = null)
     {
+        var created = new List<string>();
         try
         {
             var marker = Path.Combine(stateDir, Marker);
             if (Directory.Exists(stateDir))
             {
-                if (File.Exists(marker))
+                var entries = Directory.EnumerateFileSystemEntries(stateDir).ToList();
+                var markerInfo = new FileInfo(marker);
+                if (markerInfo.Exists || markerInfo.LinkTarget != null || Directory.Exists(marker))
                 {
-                    return true;
+                    return markerInfo.Exists && markerInfo.LinkTarget == null;
                 }
 
-                if (Directory.EnumerateFileSystemEntries(stateDir).Any())
+                if (entries.Count > 0)
                 {
                     return false;
                 }
@@ -136,13 +142,34 @@ public static class Program
             {
                 return false;
             }
+            else
+            {
+                // The folders this call is about to create, deepest first.
+                for (var d = Path.GetFullPath(stateDir); !string.IsNullOrEmpty(d) && !Directory.Exists(d) && !File.Exists(d); d = Path.GetDirectoryName(d))
+                {
+                    created.Add(d);
+                }
+            }
 
             Directory.CreateDirectory(stateDir);
-            File.WriteAllText(marker, "this state folder belongs to an ediabasd replay build\n");
+            (writeMarker ?? (m => File.WriteAllText(m, "this state folder belongs to an ediabasd replay build\n")))(marker);
             return true;
         }
         catch (Exception)
         {
+            // Only the folders this call made, and only while empty: never anything else.
+            foreach (var d in created)
+            {
+                try
+                {
+                    Directory.Delete(d, recursive: false);
+                }
+                catch (Exception)
+                {
+                    break;
+                }
+            }
+
             return false;
         }
     }

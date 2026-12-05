@@ -222,6 +222,72 @@ public sealed class ReplayBuildTests : IDisposable
         File.WriteAllText(StateFolder, "x");
         Assert.Equal(78, Run("health", "--config", config).Exit);
         Assert.Equal("x", File.ReadAllText(StateFolder));
+        File.Delete(StateFolder);
+
+        // A marker that is not a regular file: a folder, a link to a file, a dangling link.
+        var target = Path.Combine(_dir, "marker-target");
+        File.WriteAllText(target, "");
+        foreach (var plant in new Action<string>[]
+                 {
+                     m => Directory.CreateDirectory(m),
+                     m => File.CreateSymbolicLink(m, target),
+                     m => File.CreateSymbolicLink(m, Path.Combine(_dir, "no-such-marker")),
+                 })
+        {
+            Directory.CreateDirectory(StateFolder);
+            plant(Path.Combine(StateFolder, Replay.Marker));
+            var before = Snapshot(_dir);
+            var (exit, _, err) = Run("health", "--config", config);
+            Assert.Equal(78, exit);
+            Assert.Equal("ediabasd: " + Replay.StateNotOwn + Environment.NewLine, err);
+            Assert.Equal(before, Snapshot(_dir));
+            Directory.Delete(StateFolder, recursive: true);
+        }
+
+        // A folder that cannot be read: refused, left as it is.
+        if (!OperatingSystem.IsWindows() && Environment.UserName != "root")
+        {
+            Directory.CreateDirectory(StateFolder);
+            File.SetUnixFileMode(StateFolder, UnixFileMode.None);
+            try
+            {
+                Assert.False(Replay.ClaimStateDir(StateFolder));
+                Assert.Equal(78, Run("health", "--config", config).Exit);
+            }
+            finally
+            {
+                File.SetUnixFileMode(StateFolder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(StateFolder));
+            Directory.Delete(StateFolder);
+        }
+
+        // A marker that cannot be written: the folders the call created are removed again, and
+        // a folder that was there before stays.
+        Directory.Delete(State, recursive: true);
+        Assert.False(Replay.ClaimStateDir(StateFolder, _ => throw new IOException("disk full")));
+        Assert.False(Directory.Exists(State));
+        Directory.CreateDirectory(StateFolder);
+        Assert.False(Replay.ClaimStateDir(StateFolder, _ => throw new IOException("disk full")));
+        Assert.True(Directory.Exists(StateFolder));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(StateFolder));
+    }
+
+    [Fact]
+    public void The_default_state_folder_with_a_marker_planted_is_still_refused_as_the_default()
+    {
+        // OwnStateFolder runs before ClaimStateDir: a marker in the owner's folder takes nothing.
+        var defaultFolder = Path.Combine(Home, ".local", "state", NativeConfig.AppDir);
+        Directory.CreateDirectory(defaultFolder);
+        File.WriteAllText(Path.Combine(defaultFolder, Replay.Marker), "");
+        var config = Config(ReplayKey(Recording("a.jsonl")));
+        var before = Snapshot(_dir);
+        var (exit, output, err) = Run(Env(Path.Combine(Home, ".local", "state")), "", "health", "--config", config);
+        Assert.Equal(78, exit);
+        Assert.Equal(Ok, output);
+        Assert.Equal("ediabasd: " + Replay.StateRequired + Environment.NewLine, err);
+        Assert.Equal(before, Snapshot(_dir));
     }
 
     [Fact]

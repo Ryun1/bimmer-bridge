@@ -41,6 +41,7 @@ public sealed class JobCasesTests : IDisposable
         "results: two sets, the status from the second",
         "results: a results filter",
         "results: a name given twice",
+        "results: a name given twice in another case",
         "results: _JOBS as a job",
         "jobs: _JOBCOMMENTS of a job written in lower case",
         "args: plain",
@@ -55,15 +56,16 @@ public sealed class JobCasesTests : IDisposable
         "screen: an exact name is not screened",
         "screen: a description written in lower case",
         "screen: a job from a used file",
-        "screen: a term in a used file's description",
+        "screen: a used file's description is not read, not even its term (no description)",
         "error: the SGBD raises",
         "error: a job the file does not hold, by exact name",
         "error: no such file",
-        "error: _ARGUMENTS as a job",
+        "results: _ARGUMENTS with no job named",
+        "results: _ARGUMENTS of STATUS_ARGS",
         "cable: none",
         "cable: held by another process",
         "cable: the holder check fails",
-        "cable: an empty recording",
+        "cable: a recording that ends before the send (replay only: IFH-0003)",
         "cable: answered",
         "refused: a frame the gate refuses fails the job and latches",
         "refused: in a batch, the whole request fails and nothing more starts",
@@ -83,11 +85,15 @@ public sealed class JobCasesTests : IDisposable
     ];
 
     /// The brief's 37 cases (with "error: _JOBS as a job" renamed "results: _JOBS as a job",
-    /// P5-F16), plus "results: a name given twice" (P5-F17),
-    /// "jobs: _JOBCOMMENTS of a job written in lower case" and "screen: a description written in
-    /// lower case" (P5-F16), "screen: a job from a used file" and "screen: a term in a used
-    /// file's description" (P5-F20), "cable: the holder check fails" (a lookup that fails refuses).
-    const int CaseCount = 43;
+    /// P5-F16), plus "results: a name given twice" (P5-F17), "jobs: _JOBCOMMENTS of a job
+    /// written in lower case" and "screen: a description written in lower case" (P5-F16), the two
+    /// used-file screen cases (P5-F20), "cable: the holder check fails" (a lookup that fails
+    /// refuses): 43. Task 4's review added two (45): "results: a name given twice in another
+    /// case" (the results request is upper-cased before the duplicate check) and "results:
+    /// _ARGUMENTS of STATUS_ARGS" (the argument rows), and renamed three to say what they show:
+    /// "error: _ARGUMENTS as a job" (it answers ok), "cable: an empty recording" (a replay-only
+    /// path), and the used-file case with a term (its description is not found at all: P5-R11 a).
+    const int CaseCount = 45;
 
     /// Every given.config port: a path that names no device.
     const string NoDevicePort = "/dev/does-not-exist-ediabasd";
@@ -119,11 +125,12 @@ public sealed class JobCasesTests : IDisposable
     sealed record Outcome(
         JsonObject Expect,
         List<bool> LatchFileAfterRequest,
-        int HolderLookups,
+        List<string> HolderPorts,
         int HealthAsks,
         bool OwnCable,
         string? ResolvedPort,
-        List<JsonNode?> HealthCables);
+        List<JsonNode?> HealthCables,
+        string ReplayErrors);
 
     [Fact]
     public void Fixture_is_what_the_engine_gives()
@@ -240,6 +247,11 @@ public sealed class JobCasesTests : IDisposable
         // Every host has its own cable health and its port set, so neither health nor the port's
         // resolution asks libkline about a device (EdiabasdHost.ResolvePort, Front.Health), and
         // every live cable comes from the case's recordings.
+        //
+        // This holds by construction: RunCase gives the host every seam, and the checks below
+        // prove the seams are wired (and that the holder lookup was asked only about the fixed
+        // port). It would not catch a new libkline call elsewhere in the front that no seam
+        // covers: that call would reach the real library, and nothing here observes it.
         var holderLookups = 0;
         var healthAsks = 0;
         foreach (var c in Parse(File.ReadAllText(Golden.Path(FileName))))
@@ -252,7 +264,8 @@ public sealed class JobCasesTests : IDisposable
                 Assert.Equal("{\"state\":\"replay\",\"port\":\"recordings\",\"latency\":null,\"holders\":[]}", cable!.ToJsonString());
             }
 
-            holderLookups += run.HolderLookups;
+            Assert.All(run.HolderPorts, port => Assert.Equal(NoDevicePort, port));
+            holderLookups += run.HolderPorts.Count;
             healthAsks += run.HealthAsks;
         }
 
@@ -263,6 +276,28 @@ public sealed class JobCasesTests : IDisposable
         // health's cable came from the case's own CableHealth.
         Assert.True(holderLookups > 0);
         Assert.Equal(1, healthAsks);
+    }
+
+    /// The one case whose recording is meant to end before the job's send.
+    const string ReplayOnlyCase = "cable: a recording that ends before the send (replay only: IFH-0003)";
+
+    [Fact]
+    public void Only_the_replay_only_case_mismatches_its_recording()
+    {
+        // A fixture change that makes a job send something its case's recording does not hold
+        // shows up here by name, not only as a changed answer in the golden comparison.
+        foreach (var c in Parse(File.ReadAllText(Golden.Path(FileName))))
+        {
+            var errors = RunCase(c).ReplayErrors;
+            if (c.Name == ReplayOnlyCase)
+            {
+                Assert.Contains("ediabasd: recording: ", errors);
+            }
+            else
+            {
+                Assert.True(errors == "", $"{c.Name}: {errors}");
+            }
+        }
     }
 
     // ------------------------------------------------------------------ building the file
@@ -352,11 +387,12 @@ public sealed class JobCasesTests : IDisposable
             return new ReplayCable(n < recordings.Count ? recordings[n] : null, strict: false, recordDir: null, replayErrors);
         }
 
-        var holderLookups = 0;
+        // The ports asked are recorded and checked after the run: an assert in here would be
+        // swallowed (EdiabasdHost.CableBusy answers any exception as "Could not check …").
+        var holderPorts = new List<string>();
         IReadOnlyList<CableHolder> Holders(string port)
         {
-            holderLookups++;
-            Assert.Equal(NoDevicePort, port);
+            holderPorts.Add(port);
             return given["holders"] switch
             {
                 null => [],
@@ -457,7 +493,7 @@ public sealed class JobCasesTests : IDisposable
             ["variants"] = variantsAfter,
             ["opens"] = opens,
         };
-        return new Outcome(expect, latchAfter, holderLookups, healthAsks, ownCable, resolved, healthCables);
+        return new Outcome(expect, latchAfter, holderPorts, healthAsks, ownCable, resolved, healthCables, replayErrors.ToString());
     }
 
     /// This engine's own frame gate identity, so the front's gate check passes without asking

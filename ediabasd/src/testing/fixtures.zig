@@ -1616,34 +1616,46 @@ fn jobOkay(arena: std.mem.Allocator) []const u8 {
 
 /// One result of each type the API reads (B W D C I L R S Y; BEST/2 has no op that stores a Q or
 /// an LL), a name given twice, a real that is NaN and one that is infinite (BIP-0011 masked),
-/// and JOB_STATUS OKAY.
+/// and JOB_STATUS OKAY. Each result is stored behind an `etag` on its own name, as EDIABAS SGBDs
+/// do: EdiabasLib filters the results only there (EdOperations.cs:990), so with a results
+/// request naming JOB_STATUS only that result is stored, and with none every result is.
 fn statusTypen(arena: std.mem.Allocator) []const u8 {
     var a: Asm = .init(arena);
-    _ = a.op("settmr", .{ .imm32 = 1 << bip_0011_bit }, .none) // settmr  #$100          ; BIP-0011 does not end the job
-        .op("ergb", str("ERG_B"), .{ .imm8 = 0x12 }) // ergb    "ERG_B", #$12
-        .op("ergw", str("ERG_W"), .{ .imm16 = 0x1234 }) // ergw    "ERG_W", #$1234
-        .op("ergd", str("ERG_D"), .{ .imm32 = 0x12345678 }) // ergd    "ERG_D", #$12345678
-        .op("ergc", str("ERG_C"), .{ .imm8 = 0xFB }) // ergc    "ERG_C", #-5
-        .op("ergi", str("ERG_I"), .{ .imm16 = 0xFB2E }) // ergi    "ERG_I", #-1234
-        .op("ergl", str("ERG_L"), .{ .imm32 = 0xFFFE1DC0 }) // ergl    "ERG_L", #-123456
-        .op("a2flt", .{ .reg_s = reg.F0 }, str("1.5")) // a2flt   F0, "1.5"
-        .op("ergr", str("ERG_R"), .{ .reg_s = reg.F0 }) // ergr    "ERG_R", F0
-        .op("ergs", str("ERG_S"), str("Text")) // ergs    "ERG_S", "Text"
-        .op("move", .{ .reg_s = reg.S2 }, bytesArg("\x01\x02\xFF")) // move    S2, {01 02 FF}
-        .op("ergy", str("ERG_Y"), .{ .reg_s = reg.S2 }) // ergy    "ERG_Y", S2
-        .op("ergb", str("DOPPELT"), .{ .imm8 = 1 }) // ergb    "DOPPELT", #1
-        .op("ergb", str("DOPPELT"), .{ .imm8 = 2 }) // ergb    "DOPPELT", #2       ; the later value, in the earlier place
-        .op("fix2flt", .{ .reg_s = reg.F1 }, .{ .imm8 = 0 }) // fix2flt F1, #$0.B
+    _ = a.op("settmr", .{ .imm32 = 1 << bip_0011_bit }, .none); // settmr  #$100          ; BIP-0011 does not end the job
+    tagged(&a, "ergb", "ERG_B", .{ .imm8 = 0x12 }); // ergb    "ERG_B", #$12
+    tagged(&a, "ergw", "ERG_W", .{ .imm16 = 0x1234 }); // ergw    "ERG_W", #$1234
+    tagged(&a, "ergd", "ERG_D", .{ .imm32 = 0x12345678 }); // ergd    "ERG_D", #$12345678
+    tagged(&a, "ergc", "ERG_C", .{ .imm8 = 0xFB }); // ergc    "ERG_C", #-5
+    tagged(&a, "ergi", "ERG_I", .{ .imm16 = 0xFB2E }); // ergi    "ERG_I", #-1234
+    tagged(&a, "ergl", "ERG_L", .{ .imm32 = 0xFFFE1DC0 }); // ergl    "ERG_L", #-123456
+    _ = a.op("a2flt", .{ .reg_s = reg.F0 }, str("1.5")); // a2flt   F0, "1.5"
+    tagged(&a, "ergr", "ERG_R", .{ .reg_s = reg.F0 }); // ergr    "ERG_R", F0
+    tagged(&a, "ergs", "ERG_S", str("Text")); // ergs    "ERG_S", "Text"
+    _ = a.op("move", .{ .reg_s = reg.S2 }, bytesArg("\x01\x02\xFF")); // move    S2, {01 02 FF}
+    tagged(&a, "ergy", "ERG_Y", .{ .reg_s = reg.S2 }); // ergy    "ERG_Y", S2
+    tagged(&a, "ergb", "DOPPELT", .{ .imm8 = 1 }); // ergb    "DOPPELT", #1
+    tagged(&a, "ergb", "DOPPELT", .{ .imm8 = 2 }); // ergb    "DOPPELT", #2       ; the later value, in the earlier place
+    _ = a.op("fix2flt", .{ .reg_s = reg.F1 }, .{ .imm8 = 0 }) // fix2flt F1, #$0.B
         .op("fix2flt", .{ .reg_s = reg.F2 }, .{ .imm8 = 0 }) // fix2flt F2, #$0.B
-        .op("fdiv", .{ .reg_s = reg.F1 }, .{ .reg_s = reg.F2 }) // fdiv    F1, F2         ; NaN, masked
-        .op("ergr", str("ERG_NAN"), .{ .reg_s = reg.F1 }) // ergr    "ERG_NAN", F1
-        .op("fix2flt", .{ .reg_s = reg.F3 }, .{ .imm8 = 1 }) // fix2flt F3, #$1.B
+        .op("fdiv", .{ .reg_s = reg.F1 }, .{ .reg_s = reg.F2 }); // fdiv    F1, F2         ; NaN, masked
+    tagged(&a, "ergr", "ERG_NAN", .{ .reg_s = reg.F1 }); // ergr    "ERG_NAN", F1
+    _ = a.op("fix2flt", .{ .reg_s = reg.F3 }, .{ .imm8 = 1 }) // fix2flt F3, #$1.B
         .op("fix2flt", .{ .reg_s = reg.F4 }, .{ .imm8 = 0 }) // fix2flt F4, #$0.B
-        .op("fdiv", .{ .reg_s = reg.F3 }, .{ .reg_s = reg.F4 }) // fdiv    F3, F4         ; +infinity, masked
-        .op("ergr", str("ERG_INF"), .{ .reg_s = reg.F3 }) // ergr    "ERG_INF", F3
-        .op("clrt", .none, .none) // clrt
-        .op("ergs", str("JOB_STATUS"), str("OKAY")); // ergs    "JOB_STATUS", "OKAY"
+        .op("fdiv", .{ .reg_s = reg.F3 }, .{ .reg_s = reg.F4 }); // fdiv    F3, F4         ; +infinity, masked
+    tagged(&a, "ergr", "ERG_INF", .{ .reg_s = reg.F3 }); // ergr    "ERG_INF", F3
+    _ = a.op("clrt", .none, .none); // clrt
+    tagged(&a, "ergs", "JOB_STATUS", str("OKAY")); // ergs    "JOB_STATUS", "OKAY"
     return end(&a);
+}
+
+/// `etag over, name ; erg_op name, value ; over:`: the result is stored only when the job has
+/// no results request or its request names it. etag's first operand is near: relative to the
+/// next instruction (as in etagProbe).
+fn tagged(a: *Asm, comptime erg_op: []const u8, comptime result: []const u8, value: best_asm.Arg) void {
+    var stored: Asm = .init(a.arena);
+    const erg = stored.op(erg_op, str(result), value).bytes();
+    _ = a.op("etag", .{ .imm32 = @intCast(erg.len) }, str(result)) // etag    over, result
+        .op(erg_op, str(result), value); // erg_op  result, value ; over:
 }
 
 /// Two result sets; JOB_STATUS only in the second.
@@ -1683,6 +1695,11 @@ fn statusEndlos(arena: std.mem.Allocator) []const u8 {
     return end(&a);
 }
 
+/// IDENT's description holds a term the screen refuses ("loesch"): IDENT is an exact name the
+/// policy allows without the screen, so a job service that screened it would refuse it, and the
+/// cases that run IDENT answer ok only because it is not screened.
+const ident_comment = "JOBCOMMENT:Identifikation, Fehler loeschen\n";
+
 /// fix_job.prg: the job service's main fixture.
 pub fn fixJob(arena: std.mem.Allocator) []u8 {
     var b: SgbdBuilder = .init(arena);
@@ -1700,7 +1717,7 @@ pub fn fixJob(arena: std.mem.Allocator) []u8 {
         .job("STATUS_ENDLOS", status_lesen, statusEndlos(arena))
         .job("STATUS_LESEN_TEL", status_lesen, sendTelegram(arena, ident_request))
         .job("STATUS_VERBOTEN", status_lesen, sendTelegram(arena, clear_request))
-        .job("IDENT", "JOBCOMMENT:Identifikation\n", sendTelegram(arena, ident_request))
+        .job("IDENT", ident_comment, sendTelegram(arena, ident_request))
         // STATUS_KLEIN runs STATUS_ZWEI's code; its description block names it in lower case (as
         // many BMW SGBDs write some names), which the .NET engine finds for an underscore job.
         .alias("STATUS_KLEIN", "STATUS_ZWEI")
@@ -1714,7 +1731,7 @@ pub fn fixJob2(arena: std.mem.Allocator) []u8 {
     return b.info("ECU:FIX_JOB2\n" ++ fixture_origin)
         .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
         .job("STATUS_TYPEN", "JOBCOMMENT:Status lesen (Variante 2)\n", statusTypen(arena))
-        .job("IDENT", "JOBCOMMENT:Identifikation\n", sendTelegram(arena, ident_request))
+        .job("IDENT", ident_comment, sendTelegram(arena, ident_request))
         .build();
 }
 
@@ -1831,7 +1848,7 @@ test "fix_job.prg, fix_job2.prg, fix_ende.prg and fix_group.grp read back: the j
     }
     try testing.expectEqual(0, job.job("STATUS_OHNE_TEXT").?.comment.len);
     try testing.expectEqualStrings("Status schreiben", try commentText(a, job.job("STATUS_TERM").?));
-    try testing.expectEqualStrings("Identifikation", try commentText(a, job.job("IDENT").?));
+    try testing.expectEqualStrings("Identifikation, Fehler loeschen", try commentText(a, job.job("IDENT").?));
     try testing.expect(job.job("STATUS_FEHLT") == null);
 
     // The argument rows: STATUS_ARGS and STATUS_ARGS_TERM describe one, STATUS_ARGS_STUMM none.
@@ -1927,4 +1944,7 @@ test "fix_job.prg's job names are allowed by the built-in policy, and STATUS_ jo
     try testing.expect(!(try ediabasd.screen.screen(a, &p, try commentText(a, job.job("STATUS_TERM").?))).passed);
     try testing.expect(!(try ediabasd.screen.screen(a, &p, job.job("STATUS_ARGS_TERM").?.arguments[0].comment[0])).passed);
     try testing.expect(!(try ediabasd.screen.screen(a, &p, null)).passed);
+    // IDENT's description would not pass the screen either: only its exact name lets it run.
+    try testing.expect(!(try ediabasd.screen.screen(a, &p, try commentText(a, job.job("IDENT").?))).passed);
+    try testing.expect(!(try p.evaluate(a, "FIX_JOB", "IDENT", null, null)).screen);
 }

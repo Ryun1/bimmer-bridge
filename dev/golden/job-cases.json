@@ -147,18 +147,6 @@
               },
               "sets": [
                 {
-                  "ERG_B": 18,
-                  "ERG_W": 4660,
-                  "ERG_D": 305419896,
-                  "ERG_C": -5,
-                  "ERG_I": -1234,
-                  "ERG_L": -123456,
-                  "ERG_R": 1.5,
-                  "ERG_S": "Text",
-                  "ERG_Y": "0102FF",
-                  "DOPPELT": 2,
-                  "ERG_NAN": null,
-                  "ERG_INF": null,
                   "JOB_STATUS": "OKAY"
                 }
               ]
@@ -181,6 +169,38 @@
         "recordings": [],
         "requests": [
           {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN", "results": "JOB_STATUS;JOB_STATUS"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 ediabas_error FIX_JOB STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "results: a name given twice in another case",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN", "results": "JOB_STATUS;job_status"}}
         ]
       },
       "expect": {
@@ -817,7 +837,7 @@
       }
     },
     {
-      "name": "screen: a term in a used file's description",
+      "name": "screen: a used file's description is not read, not even its term (no description)",
       "given": {
         "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
         "variants": null, "latch": null, "holders": null,
@@ -946,7 +966,7 @@
       }
     },
     {
-      "name": "error: _ARGUMENTS as a job",
+      "name": "results: _ARGUMENTS with no job named",
       "given": {
         "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
         "variants": null, "latch": null, "holders": null,
@@ -978,6 +998,56 @@
                 "IGNITIONHISTORY": -1
               },
               "sets": []
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB _ARGUMENTS -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "results: _ARGUMENTS of STATUS_ARGS",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "_ARGUMENTS", "args": "STATUS_ARGS"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "_ARGUMENTS",
+              "variant": "FIX_JOB",
+              "jobStatus": null,
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "_ARGUMENTS",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ARG": "WERT",
+                  "ARGTYPE": "string",
+                  "ARGCOMMENT0": "Kanal"
+                }
+              ]
             }
           }
         ],
@@ -1090,7 +1160,7 @@
       }
     },
     {
-      "name": "cable: an empty recording",
+      "name": "cable: a recording that ends before the send (replay only: IFH-0003)",
       "given": {
         "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
         "variants": null, "latch": null, "holders": null,
@@ -1597,7 +1667,7 @@
                 },
                 {
                   "name": "IDENT",
-                  "comment": "Identifikation",
+                  "comment": "Identifikation, Fehler loeschen",
                   "verdict": {
                     "allowed": true,
                     "rule": "allow.global",
