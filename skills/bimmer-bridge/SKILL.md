@@ -33,6 +33,7 @@ is a decision, not an obstacle. Report it.
 | `vm_health` | both versions (Mac server, agent), BMW tools running (they hold the cable), EDIABAS DLL and whether it is loaded, policy version and its revision line (what changed in the policy's content), approved jobs |
 | `vm_list_windows`, `vm_screenshot` | what is open in the VM, front first; a picture of one window or the desktop |
 | `vm_logs_list`, `vm_logs_read` | list and read EDIABAS / NCS Expert trace files |
+| `bridge_logs_list`, `bridge_logs_read` | native backend only: list and read the engine's audit log, EDIABAS traces and cable recordings on the Mac |
 | `ediabas_list_ecus` | SGBD names (`prg`) and group names (`grp`) installed in the VM |
 | `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. By default the agent reads the `.prg` itself: no EDIABAS, no cable, nothing sent, same verdicts (`fromFile: false` asks EDIABAS: only at the car with the module answering, or for a group file); it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`); each job also shows what its code sends, and a `!` line means the code shows more than a read |
 | `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage: KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V and with no car (2026-11-29). On the E61 the car's voltage came from `NVE_65` `STATUS_BORDNETZSPANNUNG` (0.1 V steps) and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT` |
@@ -53,8 +54,12 @@ is a decision, not an obstacle. Report it.
 its own engine on the Mac (`EDIABAS_BACKEND=native`) instead of the VM. Then call `bridge_health`
 wherever this skill says `vm_health`: it shows the engine, the Ecu folder and the cable. If it
 says the cable is absent, the VM may still have it: ask the user to untick it in UTM's USB menu.
-There are no VM windows, screenshots or logs to read in that mode, and a read the cable layer
-refuses is `[frame_refused]`: final, like any refusal. Call `bridge_health` first and read it
+There are no VM windows or screenshots in that mode, and a read the cable layer
+refuses is `[frame_refused]`: final, like any refusal. `bridge_logs_list` and `bridge_logs_read` take
+the place of the `vm_logs_*` tools: they read the engine's own audit log, EDIABAS traces and cable
+recordings on the Mac. Pass a path exactly as `bridge_logs_list` gave it; `grep` is a plain
+substring there, not a regular expression. Traces and recordings hold the VIN: a read of one starts
+with a note saying so, and that text stays in the conversation. Call `bridge_health` first and read it
 before any other tool: any `WARNING` line in it means no read until the user has dealt with it.
 `[frame_refused]` ends the session: the bridge is latched until the user clears it, so tell them
 and stop. `ediabas_describe` on native always reads the file offline: `table` and
@@ -70,7 +75,7 @@ verdicts `ediabas_describe` shows may come from a second engine (`bridge_health`
 `Describe engine:` line), whose policy is checked to be the same file as the Mac's.
 
 Names are base names; the prefix differs between Claude Code and the desktop app. All twenty-one
-are built on the VM backend (seventeen on native: no `vm_*` tools, `bridge_health` in their place). If a session offers fewer, Claude is running an old Mac server: ask the user to
+are built on the VM backend (nineteen on native: no `vm_*` tools; `bridge_health`, `bridge_logs_list` and `bridge_logs_read` in their place). If a session offers fewer, Claude is running an old Mac server: ask the user to
 restart Claude. `[agent_outdated]` means the VM agent is older than the Mac server (`vm_health` shows
 both): it needs the Update line; say so and stop. Do not get the result another way.
 

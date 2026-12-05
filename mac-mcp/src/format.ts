@@ -1,4 +1,5 @@
-import type { Capture, Health, LogList, LogRead, WindowList } from "./agentClient.js";
+import type { Capture, Health, WindowList } from "./agentClient.js";
+import type { LogList, LogRead } from "./bridgeLogs.js";
 import { NOTICE_ENTRIES_MAX, NOTICE_ENTRY_MAX } from "./approvalWatch.js";
 import { RESTART_HINT, updateHint } from "./errors.js";
 import { olderSide, type OlderSide } from "./versions.js";
@@ -529,10 +530,23 @@ function bytes(n: number): string {
 
 const PATH_MAX = 260;
 
-export function formatLogList(l: LogList): string {
+/**
+ * A log listing. `rootNames` is for the engine's folders (bridge_logs_list): each folder is named
+ * (`[1] trace: …`), one the engine reports as null (listed with path "") says `not reported`, and
+ * one that is not used says why it may not be. Without it, the VM agent's listing as before.
+ */
+export function formatLogList(l: LogList, rootNames?: readonly string[]): string {
   const out = ["Log folders:"];
   if (l.roots.length === 0) out.push("  none configured in the agent");
-  for (const r of l.roots) out.push(`  [${r.index}] ${truncate(clean(r.path), PATH_MAX)}${r.exists ? "" : " (does not exist)"}`);
+  for (const r of l.roots) {
+    if (rootNames === undefined) {
+      out.push(`  [${r.index}] ${truncate(clean(r.path), PATH_MAX)}${r.exists ? "" : " (does not exist)"}`);
+      continue;
+    }
+    const name = rootNames[r.index] ?? "folder";
+    const shown = r.path === "" ? "not reported" : `${truncate(clean(r.path), PATH_MAX)}${r.exists ? "" : " (not read: missing, not a folder, a link, or not a plain absolute path)"}`;
+    out.push(`  [${r.index}] ${name}: ${shown}`);
+  }
   const n = l.files.length;
   out.push("");
   if (n === 0) {
