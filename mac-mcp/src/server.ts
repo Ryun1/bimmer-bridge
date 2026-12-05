@@ -599,7 +599,8 @@ export function buildServer(parts: ServerParts): McpServer {
         title: "Read an engine log file",
         description:
           "Read part of one of the native engine's files on this Mac. Pass `path` exactly as bridge_logs_list returned it: " +
-          "any other spelling, a link, a subfolder or another file name is refused and nothing is read. Give either " +
+          "a link, a subfolder, another file name, or the folder spelled other than as listed or by its real path (doubled or " +
+          "trailing slashes aside) is refused and nothing is read. Give either " +
           "`tailBytes` (the end of the file; default 16384) or `offset` and `length`; at most 65536 bytes. `grep` (a plain " +
           "substring, case-insensitive, up to 200 characters) keeps only matching lines. Returns a header line (path, byte range, encoding, " +
           "whether more exists) and the text. Traces and recordings hold every byte the car answered, the VIN among them, and are not masked: " +

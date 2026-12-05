@@ -7,7 +7,6 @@ import {
   BRIDGE_LOG_MAX,
   BRIDGE_LOG_TAIL,
   globMatches,
-  holdsCarBytes,
   listBridgeLogs,
   logRange,
   readBridgeLog,
@@ -232,11 +231,22 @@ describe("readBridgeLog", () => {
     }
   });
 
+  it("refuses a slash after the file name, whatever the folder's spelling", () => {
+    writeFileSync(join(trace, "ifh.trc"), "made-up trace\n");
+    writeFileSync(join(state, "audit.log"), "made-up audit\n");
+    const doubled: LogRoots = { ...roots, traceDir: `${dir}//trace/` };
+    for (const r of [roots, doubled]) {
+      for (const p of [`${join(trace, "ifh.trc")}/`, `${dir}//trace//ifh.trc//`, `${join(realpathSync(trace), "ifh.trc")}/`, `${join(state, "audit.log")}/`]) {
+        refused(() => readBridgeLog(r, { path: p }), /is not one of the engine's log files/);
+      }
+    }
+  });
+
   it("serves a file named by the folder's real path (macOS: /private/var for /var)", () => {
     writeFileSync(join(trace, "ifh.trc"), "made-up trace\n");
     const real = join(realpathSync(trace), "ifh.trc");
     expect(readBridgeLog(roots, { path: real }).text).toBe("made-up trace\n");
-    expect(holdsCarBytes(roots, real)).toBe(true);
+    expect(readBridgeLog(roots, { path: real }).root).toBe(1);
   });
 
   it("both spellings a root can be listed under round-trip: what the list gives, the read serves", () => {
@@ -371,14 +381,22 @@ describe("logRange: the range rule vm_logs_read shares", () => {
   });
 });
 
-describe("holdsCarBytes", () => {
-  it("holdsCarBytes: the trace and record folders, not the state folder", () => {
-    expect([join(state, "audit.log"), join(trace, "ifh.trc"), join(record, "kline-1-1.jsonl")].map((p) => holdsCarBytes(roots, p))).toEqual([false, true, true]);
+describe("readBridgeLog's root: which folder a read came from (the VIN note's only input)", () => {
+  it("0 for the state folder, 1 for the trace folder, 2 for the record folder", () => {
+    const paths = [touch(state, "audit.log", 1), touch(trace, "ifh.trc", 2), touch(record, "kline-1-1.jsonl", 3)];
+    expect(paths.map((p) => readBridgeLog(roots, { path: p }).root)).toEqual([0, 1, 2]);
   });
 
-  it("is false for a path that is not one of the engine's files", () => {
-    expect(holdsCarBytes(roots, "/etc/hosts")).toBe(false);
-    expect(holdsCarBytes(roots, join(trace, "audit.log"))).toBe(false);
+  it("one folder reported as all three: each name gets its own folder's index", () => {
+    const one: LogRoots = { stateDir: trace, traceDir: trace, recordDir: trace };
+    const paths = [touch(trace, "audit.log", 1), touch(trace, "ifh.trc", 2), touch(trace, "kline-1-1.jsonl", 3)];
+    expect(paths.map((p) => readBridgeLog(one, { path: p }).root)).toEqual([0, 1, 2]);
+  });
+
+  it("a path that is not one of the engine's files gives no root: it is refused", () => {
+    touch(trace, "audit.log", 1);
+    refused(() => readBridgeLog(roots, { path: "/etc/hosts" }), /is not one of the engine's log files/);
+    refused(() => readBridgeLog(roots, { path: join(trace, "audit.log") }), /is not one of the engine's log files/);
   });
 });
 

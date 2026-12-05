@@ -8,10 +8,11 @@
  *   is itself a folder, not a link. It is never placed against this server's working folder and
  *   `~` is never expanded: anything else is an absent folder that grants nothing.
  * - a request names a folder and a file name; the file name must be one its folder gives
- *   (ROOT_FILES). The folder is compared as text only, with doubled and trailing slashes dropped,
- *   against each root's reported spelling (cleaned the same way) and against the root's real
- *   path; nothing on disk is consulted for text the caller names. So `/x//trace/ifh.trc` is served
- *   for a root `/x/trace`, and for a root reported as `/var/x` both `/var/x/...` (as listed) and
+ *   (ROOT_FILES), and nothing follows the name (`.../ifh.trc/` is refused). The folder is
+ *   compared as text only, with doubled and trailing slashes dropped, against each root's
+ *   reported spelling (cleaned the same way) and against the root's real path; nothing on disk
+ *   is consulted for text the caller names. So `/x//trace/ifh.trc` is served for a root
+ *   `/x/trace`, and for a root reported as `/var/x` both `/var/x/...` (as listed) and
  *   `/private/var/x/...` (its real path) are served; any other spelling is refused, even one
  *   that leads to the same folder: a subfolder, a link to or in the folder, a link further up,
  *   or an alias the list never gives (`/var/x/...` for a root reported as `/private/var/x`).
@@ -153,6 +154,8 @@ function namesRoot(folder: string, root: Root): boolean {
 
 /** The folder and file name `path` names among the engine's files, or null. Does not look at the file. */
 function locate(placed: (Root | null)[], path: unknown): { root: Root; name: string } | null {
+  // Slashes are dropped in the folder part only: a slash after the file name is refused.
+  if (typeof path !== "string" || path.endsWith("/")) return null;
   const plain = plainAbsolute(path);
   if (plain === null || plain === "/") return null;
   const cut = plain.lastIndexOf("/");
@@ -333,13 +336,4 @@ export function readBridgeLog(roots: LogRoots, q: { path: string; tailBytes?: nu
   } finally {
     closeSync(fd);
   }
-}
-
-/**
- * True for a file of the trace or record folder. It places the folders on disk again: a tool
- * deciding the VIN note for a file it has read uses readBridgeLog's `root` instead.
- */
-export function holdsCarBytes(roots: LogRoots, path: string): boolean {
-  const at = locate(placeRoots(roots), path);
-  return at !== null && at.root.index !== 0;
 }

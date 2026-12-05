@@ -23,7 +23,7 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
-const { holdsCarBytes, readBridgeLog } = await import("../src/bridgeLogs.js");
+const { readBridgeLog } = await import("../src/bridgeLogs.js");
 
 let dir: string;
 let trace: string;
@@ -83,7 +83,6 @@ describe("no disk call on folder text the caller names", () => {
 
   it.each(["/Volumes/x/ifh.trc", "/net/host/ifh.trc", "/Volumes/x//trace/ifh.trc"])("%s is refused without touching it", (p) => {
     expect(() => readBridgeLog(roots(), { path: p })).toThrow(/is not one of the engine's log files/);
-    expect(holdsCarBytes(roots(), p)).toBe(false);
     const asked = pathsAsked();
     expect(asked.length).toBeGreaterThan(0); // the roots were looked at
     for (const a of asked) expect(a.startsWith("/Volumes") || a.startsWith("/net")).toBe(false);
