@@ -469,6 +469,10 @@ pub const Obd = struct {
         return self.retryLoop(concept, send_len, retries, transOnce);
     }
 
+    /// The most attempts one transmit makes (ruling P4-R12 a): 1 + CommRepeats, but never more
+    /// than this. A bound upstream lacks (see `retryLoop`).
+    pub const max_attempts = 256;
+
     /// One attempt of a transmit, as `retryLoop` calls it (`transOnce`; tests give their own).
     const Attempt = *const fn (self: *Obd, concept: params.Concept, send_len: usize) Transmit;
 
@@ -484,22 +488,27 @@ pub const Obd = struct {
     /// a failed attempt does not move, so on a monotonic clock it never waits a second time),
     /// then the inter-byte time, the purge and the send.
     ///
-    /// The count is upstream's arithmetic, quirks included: `retries + 1` is C#'s unchecked
-    /// UInt32 addition, so CommRepeats 0xFFFFFFFF makes no attempt at all, and the transmit
-    /// answers ERR_NONE with an empty response, nothing sent (quirk test below); the counter is
-    /// an `int` compared as a `long`, so from 0x7FFFFFFF repeats it wraps before it reaches the
-    /// count and the loop has no end of its own (EdicSimulation is false here, so
-    /// ParEdicAddRetries adds 0). What bounds the attempts is the job: each attempt reaches the
-    /// cable only after looking at the job's cancel (its timeout too, plan 3's at most 60 s,
-    /// cancelling through std.Io), and it is looked at before every repeat as well, so an attempt
-    /// that makes no cable call still ends with the job (ruling P4-F2: `canceled`, never an
-    /// EDIABAS error). An attempt that ends `failed` (.NET's exception) or `canceled` ends the
-    /// loop at once: an exception leaves ObdTrans, and a cancel is not a failure to repeat.
+    /// The count is upstream's, with one bound upstream lacks. `retries + 1` is C#'s unchecked
+    /// UInt32 addition (EdicSimulation is false here, so ParEdicAddRetries adds 0), so
+    /// CommRepeats 0xFFFFFFFF makes no attempt at all and the transmit answers ERR_NONE with an
+    /// empty response, nothing sent (upstream's quirk, kept; its test is below). Upstream's
+    /// counter is an `int` compared as a `long`: up to 0x7FFFFFFE repeats the loop is finite but
+    /// runs for days at a silent module, and from 0x7FFFFFFF it wraps and has no end. Here one
+    /// transmit makes at most `max_attempts` attempts (ruling P4-R12 a), whatever CommRepeats an
+    /// SGBD set; at the cap it ends as upstream's loop ends after its last attempt, with that
+    /// attempt's answer (IFH-0011 as IFH-0010). The cap is what bounds the loop at this layer:
+    /// nothing here has a job timeout, and on a clock without std.Io (clock.Fixed) no cancel is
+    /// ever seen. It is a difference from upstream, which task 12 writes into ediabasd/README.md
+    /// for the owner. A later plan's job timeout, cancelling through std.Io, ends the loop sooner:
+    /// the job's cancel is looked at before every repeat and before every cable call of an
+    /// attempt (ruling P4-F2: `canceled`, never an EDIABAS error). An attempt that ends `failed`
+    /// (.NET's exception) or `canceled` ends the loop at once: an exception leaves ObdTrans, and a
+    /// cancel is not a failure to repeat.
     fn retryLoop(self: *Obd, concept: params.Concept, send_len: usize, retries: u32, attempt: Attempt) Transmit {
-        const count: i64 = retries +% 1;
+        const count: u32 = @min(retries +% 1, max_attempts);
         var last: ?errors.Code = null;
-        var i: i32 = 0;
-        while (@as(i64, i) < count) : (i +%= 1) {
+        var i: u32 = 0;
+        while (i < count) : (i += 1) {
             if (last != null and self.cancelRequested()) return .canceled;
             const code = switch (attempt(self, concept, send_len)) {
                 .raise => |code| code,
@@ -1289,6 +1298,28 @@ test "a job's std.Io cancel request is seen before a cable call: canceled, nothi
     var one: [1]u8 = undefined;
     try testing.expectEqual(Done.ok, b.rig.obd.receiveData(&one, 0, 0));
     try testing.expectEqual(0x55, one[0]);
+}
+
+fn sendAfterWait(o: *Obd) Done {
+    o.clock.sleep(clock.max_wait_ms);
+    return o.sendData(&ident, 0);
+}
+
+test "a job's std.Io cancel request is seen before a send: canceled, nothing sent" {
+    // Ruling P4-F2, as for the receive above: the send looks at the job's cancel before its
+    // first cable call (the inter-byte time), so a cancel re-armed by a wait ends it with no
+    // call. A strict replay holds only the setter: any call would be a mismatch. Outcome only
+    // (ruling P4-R3).
+    var b: Bench = undefined;
+    try b.init(fast_setter ++ "]", true);
+    defer b.deinit();
+    var system: clock.System = .{ .io = testing.io };
+    b.rig.obd.clock = system.clock();
+    try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+    var f = try testing.io.concurrent(sendAfterWait, .{&b.rig.obd});
+    try testing.expectEqual(Done.canceled, f.cancel(testing.io));
+    try b.expectAllUsed();
+    try testing.expectEqual(Reason.ok, b.rig.obd.lastReason());
 }
 
 test "latched with a session still open, SetConfig, DTR, RTS and send make no libkline call" {
@@ -2208,17 +2239,29 @@ test "transmit: RetryComm 0 makes one attempt whatever CommRepeats is" {
 }
 
 /// A scripted attempt for `retryLoop`: answers `answers` in turn (the last one again once they
-/// run out) and counts its calls.
+/// run out) and counts its calls. Its state is the attempt's (a function pointer carries none),
+/// so every test reaches it through `run` alone, which sets all of it before the loop starts:
+/// nothing one test leaves is seen by the next.
 const Fake = struct {
-    var answers: []const Transmit = &.{};
+    var answers: []const Transmit = &.{.{ .raise = errors.ifh_0009 }};
     var calls: u64 = 0;
+    var sleeps: bool = false;
 
-    fn reset(list: []const Transmit) void {
-        answers = list;
+    const Ran = struct { got: Transmit, calls: u64 };
+
+    /// `retryLoop` over the scripted attempt. `answers` must not be empty. With `sleep_first`,
+    /// each attempt first sleeps `clock.max_wait_ms` on the Obd's clock (on clock.System a
+    /// cancelation point: a cancel request ends it and stays pending).
+    fn run(o: *Obd, list: []const Transmit, send_len: usize, retries: u32, sleep_first: bool) Ran {
+        answers = if (list.len > 0) list else &.{.{ .raise = errors.ifh_0009 }};
         calls = 0;
+        sleeps = sleep_first;
+        const got = o.retryLoop(.bmw_fast, send_len, retries, attempt);
+        return .{ .got = got, .calls = calls };
     }
 
-    fn attempt(_: *Obd, _: params.Concept, _: usize) Transmit {
+    fn attempt(o: *Obd, _: params.Concept, _: usize) Transmit {
+        if (sleeps) o.clock.sleep(clock.max_wait_ms);
         const t = answers[@min(calls, answers.len - 1)];
         calls += 1;
         return t;
@@ -2232,13 +2275,13 @@ test "transmit: IFH-0011 from an attempt is reported as IFH-0010" {
     try b.init("[]", false);
     defer b.deinit();
     const o = &b.rig.obd;
-    Fake.reset(&.{.{ .raise = errors.ifh_0011 }});
-    try expectRaise(errors.ifh_0010, o.retryLoop(.bmw_fast, 6, 5, Fake.attempt));
-    try testing.expectEqual(1, Fake.calls);
+    const once = Fake.run(o, &.{.{ .raise = errors.ifh_0011 }}, 6, 5, false);
+    try expectRaise(errors.ifh_0010, once.got);
+    try testing.expectEqual(1, once.calls);
     // Reached after other errors too.
-    Fake.reset(&.{ .{ .raise = errors.ifh_0009 }, .{ .raise = errors.ifh_0011 } });
-    try expectRaise(errors.ifh_0010, o.retryLoop(.bmw_fast, 6, 5, Fake.attempt));
-    try testing.expectEqual(2, Fake.calls);
+    const twice = Fake.run(o, &.{ .{ .raise = errors.ifh_0009 }, .{ .raise = errors.ifh_0011 } }, 6, 5, false);
+    try expectRaise(errors.ifh_0010, twice.got);
+    try testing.expectEqual(2, twice.calls);
 }
 
 test "transmit: a receive-only call is not retried" {
@@ -2258,9 +2301,9 @@ test "transmit: a receive-only call is not retried" {
     try expectRaise(errors.ifh_0009, o.transmit(&.{}, true));
     try b.expectAllUsed();
     // Whatever the error is.
-    Fake.reset(&.{.{ .raise = errors.ifh_0006 }});
-    try expectRaise(errors.ifh_0006, o.retryLoop(.bmw_fast, 0, 3, Fake.attempt));
-    try testing.expectEqual(1, Fake.calls);
+    const ran = Fake.run(o, &.{.{ .raise = errors.ifh_0006 }}, 0, 3, false);
+    try expectRaise(errors.ifh_0006, ran.got);
+    try testing.expectEqual(1, ran.calls);
 }
 
 test "retries: every error but IFH-0003 and IFH-0011 is attempted again, 1 + CommRepeats times; an answer, an exception or a cancel ends the loop at once" {
@@ -2284,17 +2327,97 @@ test "retries: every error but IFH-0003 and IFH-0011 is attempted again, 1 + Com
         .{ .answers = &.{failed}, .retries = 4, .calls = 1, .want = failed },
         .{ .answers = &.{ .{ .raise = errors.ifh_0009 }, .canceled }, .retries = 4, .calls = 2, .want = .canceled },
     }) |c| {
-        Fake.reset(c.answers);
-        try testing.expectEqualDeep(c.want, o.retryLoop(.bmw_fast, 6, c.retries, Fake.attempt));
-        try testing.expectEqual(c.calls, Fake.calls);
+        const ran = Fake.run(o, c.answers, 6, c.retries, false);
+        try testing.expectEqualDeep(c.want, ran.got);
+        try testing.expectEqual(c.calls, ran.calls);
     }
-    // A large CommRepeats is attempted as upstream attempts it: no bound of the loop's own
-    // (the job's cancel bounds it; see retryLoop). Here 2,000 failures, then an answer.
-    var many: [2001]Transmit = @splat(.{ .raise = errors.ifh_0009 });
-    many[2000] = .{ .response = "" };
-    Fake.reset(&many);
-    try testing.expectEqualDeep(Transmit{ .response = "" }, o.retryLoop(.bmw_fast, 6, 0xFFFFFFFE, Fake.attempt));
-    try testing.expectEqual(2001, Fake.calls);
+}
+
+test "retries: one transmit makes at most 256 attempts, whatever CommRepeats is; at the cap it ends with the last attempt's answer" {
+    // Ruling P4-R12 a: a bound upstream lacks (see retryLoop). Scripted attempts: 255 failures
+    // and then IFH-0006 end with IFH-0006 at the 256th; with a 257th answer that would succeed,
+    // the cap still ends at the 256th, its error the answer.
+    var b: Bench = undefined;
+    try b.init("[]", false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(256, Obd.max_attempts);
+    var script: [257]Transmit = @splat(.{ .raise = errors.ifh_0009 });
+    script[255] = .{ .raise = errors.ifh_0006 };
+    script[256] = .{ .response = "" };
+    for ([_]u32{ 255, 256, 300, 0x7FFFFFFE, 0x7FFFFFFF, 0xFFFFFFFE }) |retries| {
+        errdefer std.debug.print("CommRepeats {d}\n", .{retries});
+        const ran = Fake.run(o, &script, 6, retries, false);
+        try expectRaise(errors.ifh_0006, ran.got);
+        try testing.expectEqual(256, ran.calls);
+    }
+    // Below the cap the count is upstream's: 254 repeats, 255 attempts.
+    const below = Fake.run(o, &script, 6, 254, false);
+    try expectRaise(errors.ifh_0009, below.got);
+    try testing.expectEqual(255, below.calls);
+    // IFH-0011 at the cap is reported as IFH-0010, as after any last attempt.
+    script[255] = .{ .raise = errors.ifh_0011 };
+    try expectRaise(errors.ifh_0010, Fake.run(o, &script, 6, 0x7FFFFFFF, false).got);
+    // 0xFFFFFFFF still wraps to no attempt (upstream's quirk, kept).
+    const none = Fake.run(o, &script, 6, 0xFFFFFFFF, false);
+    try testing.expectEqualDeep(Transmit{ .response = "" }, none.got);
+    try testing.expectEqual(0, none.calls);
+}
+
+/// The script of a silent module for `attempts` attempts of the ident: each sent, echoed, and its
+/// header never comes.
+fn silentScript(a: std.mem.Allocator, attempts: usize) ![]const u8 {
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    for (0..attempts) |_| {
+        try s.sendEchoed("8212F11A801F");
+        try s.miss(4, 1220, 30);
+    }
+    return s.json();
+}
+
+test "retries: at a silent module CommRepeats 0x7FFFFFFF or 300 makes exactly 256 attempts and ends with the timeout's error; 255 is not cut short" {
+    // On clock.Fixed (no cancel can come) and a strict replay of exactly 256 attempts: a 257th
+    // would find no event (IFH-0003, not IFH-0009) and one fewer would leave events unused. The
+    // regeneration wait is paid once (20 ms): a failed attempt does not move the last response.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const json = try silentScript(arena.allocator(), Obd.max_attempts);
+    for ([_]u32{ 0x7FFFFFFF, 300, 255 }) |repeats| {
+        errdefer std.debug.print("CommRepeats {d}\n", .{repeats});
+        var b: Bench = undefined;
+        try b.init(json, true);
+        defer b.deinit();
+        const o = &b.rig.obd;
+        try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+        o.setCommRepeats(repeats);
+        try expectRaise(errors.ifh_0009, o.transmit(&ident5, true));
+        try b.expectAllUsed();
+        try testing.expectEqualSlices(u64, &.{20}, b.rig.fixed.slept.items);
+        try testing.expectEqual(Reason.ok, o.lastReason());
+    }
+}
+
+test "retries: KWP2000*'s stopgap under a huge CommRepeats returns IFH-0006 after 256 turns, with no cable call and no sleep" {
+    // The stopgap (transOnce's IFH-0006, task 7's to replace) is retried, as upstream retries
+    // IFH-0006; it reaches no cable, so on clock.Fixed only the cap ends the loop.
+    var b: Bench = undefined;
+    try b.init(
+        \\[{"op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000]},
+        \\ {"op": "line", "baud": 9600, "bits": 8, "parity": "even"},
+        \\ {"op": "dtr", "on": false}, {"op": "rts", "on": false}, {"op": "interbyte", "ms": 0}]
+    , true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&.{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 }));
+    o.setCommRepeats(0x7FFFFFFF);
+    try expectRaise(errors.ifh_0006, o.transmit(&.{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x00 }, true));
+    try b.expectAllUsed();
+    try testing.expectEqual(0, b.rig.fixed.slept.items.len);
+    // The turns, counted: the same loop over a scripted IFH-0006.
+    const ran = Fake.run(o, &.{.{ .raise = errors.ifh_0006 }}, 6, 0x7FFFFFFF, false);
+    try expectRaise(errors.ifh_0006, ran.got);
+    try testing.expectEqual(256, ran.calls);
 }
 
 test "quirk: CommRepeats 0xFFFFFFFF makes no attempt, and the transmit answers an empty response" {
@@ -2347,22 +2470,26 @@ test "retries: the pending addresses are forgotten by each attempt" {
 
 test "retries: a job's std.Io cancel request is looked at before each repeat" {
     // Ruling P4-F2: an attempt that makes no cable call (here a scripted one) still ends with the
-    // job. clock.System with a cancel already requested; only the outcome is asserted (P4-R3).
+    // job. Each scripted attempt first sleeps on clock.System, which the cancel request ends and
+    // leaves pending (Io.recancel), so the first attempt ends once the cancel has come, and the
+    // look before the repeat must see it: one attempt, `canceled`. Bounded by attempts, never by
+    // time (P4-R3): without that look every later sleep returns at once, the cap ends the loop
+    // after 256 attempts with IFH-0009, and this test fails rather than hangs.
     var b: Bench = undefined;
     try b.init("[]", false);
     defer b.deinit();
     const o = &b.rig.obd;
     var system: clock.System = .{ .io = testing.io };
     o.clock = system.clock();
-    Fake.reset(&.{.{ .raise = errors.ifh_0009 }});
     var f = try testing.io.concurrent(retryCanceled, .{o});
-    try testing.expect(f.cancel(testing.io));
-    try testing.expect(Fake.calls >= 1);
+    const ran = f.cancel(testing.io);
+    try testing.expectEqual(Transmit.canceled, ran.got);
+    try testing.expectEqual(1, ran.calls);
 }
 
-/// Whether a loop of failing attempts with no end of its own ended as cancelled.
-fn retryCanceled(o: *Obd) bool {
-    return o.retryLoop(.bmw_fast, 6, 0x7FFFFFFF, Fake.attempt) == .canceled;
+/// A loop of failing attempts under the largest count the cap allows, each attempt sleeping first.
+fn retryCanceled(o: *Obd) Fake.Ran {
+    return Fake.run(o, &.{.{ .raise = errors.ifh_0009 }}, 6, 0x7FFFFFFF, true);
 }
 
 test "dsr: a read the session fails is IFH-0019 and false" {
