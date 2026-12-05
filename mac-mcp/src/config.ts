@@ -617,17 +617,51 @@ export function isHttpUrl(url: string): boolean {
   }
 }
 
+/** Where the defaults live: macOS's ~/Library folders, or the XDG folders Linux uses. */
+export type PathStyle = "macos" | "xdg";
+
+/** The path style of the host: XDG folders on Linux, ~/Library on macOS (and anything else). */
+export function hostPathStyle(platform: NodeJS.Platform = process.platform): PathStyle {
+  return platform === "linux" ? "xdg" : "macos";
+}
+
+/**
+ * The default audit-log folder and data folder for `paths`. An XDG variable counts only when it is
+ * an absolute path (the engine's rule, ediabasd/src/config.zig): a relative or blank one would make
+ * the store move with the working directory.
+ */
+function defaultFolders(paths: PathStyle, env: Env, home: string): { logDir: string; dataDir: string } {
+  if (paths === "macos") {
+    return {
+      logDir: join(home, "Library", "Logs", "ediabas-bridge"),
+      dataDir: join(home, "Library", "Application Support", "ediabas-bridge"),
+    };
+  }
+  const xdg = (name: string, fallback: string): string => {
+    const v = env[name];
+    return v !== undefined && v.startsWith("/") ? v : join(home, fallback);
+  };
+  return {
+    logDir: join(xdg("XDG_STATE_HOME", ".local/state"), "ediabas-bridge"),
+    dataDir: join(xdg("XDG_DATA_HOME", ".local/share"), "ediabas-bridge"),
+  };
+}
+
 /**
  * Build the configuration. Each setting comes from its environment variable, else from
  * config.local.json (`localConfigPath`; not read when undefined), else its default. The VM's
- * MAC has no default: without one, discovery reads it from UTM's config for the VM.
+ * MAC has no default: without one, discovery reads it from UTM's config for the VM. `paths` picks
+ * the default folders; it is "macos" unless the caller passes one (production callers pass
+ * hostPathStyle()), so a test means the same on every host.
  */
 export function loadConfig(
   env: Env = process.env,
   home: string = homedir(),
   localConfigPath?: string,
+  paths: PathStyle = "macos",
 ): { config: Config; warnings: string[] } {
   const warnings: string[] = [];
+  const defaults = defaultFolders(paths, env, home);
   const local = localConfigPath === undefined ? {} : readLocalConfig(localConfigPath, warnings);
 
   let agentUrl = nonEmpty(env.EDIABAS_AGENT_URL);
@@ -647,7 +681,7 @@ export function loadConfig(
   }
 
   const auditLogPath = expandHome(
-    nonEmpty(env.EDIABAS_AUDIT_LOG) ?? join(home, "Library", "Logs", "ediabas-bridge", "audit.log"),
+    nonEmpty(env.EDIABAS_AUDIT_LOG) ?? join(defaults.logDir, "audit.log"),
     home,
   );
 
@@ -672,7 +706,7 @@ export function loadConfig(
       ? expandHome(historyFile, home)
       : agentUrl !== undefined && backend !== "native"
         ? undefined
-        : join(home, "Library", "Application Support", "ediabas-bridge", "last-reads.json");
+        : join(defaults.dataDir, "last-reads.json"); // the style's default folder, never EDIABAS_DATA_DIR
 
   // The engine's paths must not depend on the working directory or PATH: a bare name is looked up
   // on the inherited PATH and a relative path resolved against this server's working directory,
@@ -710,7 +744,7 @@ export function loadConfig(
       ? expandHome(dataDirEnv, home)
       : agentUrl !== undefined && backend !== "native"
         ? undefined
-        : join(home, "Library", "Application Support", "ediabas-bridge");
+        : defaults.dataDir;
   const capturesDir =
     dataDir === undefined ? undefined : local.capturesDir !== undefined ? expandHome(local.capturesDir, home) : join(dataDir, "captures");
 
