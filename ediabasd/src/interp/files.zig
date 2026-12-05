@@ -59,7 +59,7 @@ pub const Files = struct {
         self.closeAll();
     }
 
-    /// OpFopen's open (EdOperations.cs:1025) and StoreUserFile (Net:4027): the first free
+    /// OpFopen's open (EdOperations.cs:1016) and StoreUserFile (Net:4027): the first free
     /// handle, 0 to 4, under decision C (see the file's comment). Upstream checks File.Exists,
     /// opens, then looks for a handle; here the handle is looked for before the bytes are read,
     /// which answers the same (every failure is BIP-0006) without reading a file it would drop.
