@@ -129,7 +129,10 @@ pub fn shmset(m: *Machine, ins: *const Instruction) OpError!void {
     const key = try ins.a0.string(m);
     const data = try ins.a1.array(m);
     // SharedMemory.set copies both before anything else is written.
-    try m.shared.set(key, data);
+    m.shared.set(key, data) catch |e| switch (e) {
+        error.Full => return m.fail("shared memory: more than 1024 keys or 16777216 bytes"),
+        error.OutOfMemory => return error.OutOfMemory,
+    };
 }
 
 /// OpShmget (EdOperations.cs:2136): the bytes SharedDataDict holds under the second operand's

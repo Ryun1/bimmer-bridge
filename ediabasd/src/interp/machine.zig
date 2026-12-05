@@ -286,6 +286,13 @@ pub const Reg = struct {
 pub const SharedMemory = struct {
     gpa: std.mem.Allocator,
     entries: std.ArrayList(Entry) = .empty,
+    /// Every key's and value's length, summed.
+    bytes: usize = 0,
+
+    /// Caps upstream lacks (its dictionary grows with every new key): a set that would hold more
+    /// keys or more bytes is Full, and the store is left as it was.
+    pub const max_keys = 1024;
+    pub const max_bytes = 16 << 20;
 
     const Entry = struct { key: []u8, data: []u8 };
 
@@ -302,18 +309,24 @@ pub const SharedMemory = struct {
     }
 
     /// SharedDataDict[key.ToUpper()] = data.
-    pub fn set(self: *SharedMemory, key: []const u8, data: []const u8) error{OutOfMemory}!void {
+    pub fn set(self: *SharedMemory, key: []const u8, data: []const u8) error{ OutOfMemory, Full }!void {
+        const existing = self.find(key);
+        const freed = if (existing) |e| e.data.len else 0;
+        const added = data.len + if (existing == null) key.len else 0;
+        if (existing == null and self.entries.items.len >= max_keys) return error.Full;
+        if (self.bytes - freed + added > max_bytes) return error.Full;
         const copy = try self.gpa.dupe(u8, data);
         errdefer self.gpa.free(copy);
-        if (self.find(key)) |e| {
+        if (existing) |e| {
             self.gpa.free(e.data);
             e.data = copy;
-            return;
+        } else {
+            const k = try self.gpa.alloc(u8, key.len);
+            errdefer self.gpa.free(k);
+            for (key, k) |c, *u| u.* = upper_table[c];
+            try self.entries.append(self.gpa, .{ .key = k, .data = copy });
         }
-        const k = try self.gpa.alloc(u8, key.len);
-        errdefer self.gpa.free(k);
-        for (key, k) |c, *u| u.* = upper_table[c];
-        try self.entries.append(self.gpa, .{ .key = k, .data = copy });
+        self.bytes = self.bytes - freed + added;
     }
 
     /// SharedDataDict.TryGetValue(key.ToUpper()); null when it is not there.
@@ -417,6 +430,9 @@ pub const Machine = struct {
 
     /// A bound upstream lacks (its Stack<byte> grows without end): a push past it is Failed.
     pub const stack_cap = 65536;
+    /// The most bytes a string register may hold (a header's 0x18), a cap upstream lacks. The
+    /// largest of the owner's 1,603 SGBDs is 65,536; most leave it at the 1024 default.
+    pub const string_size_cap = 1 << 20;
 
     /// A fresh EdiabasNet's state (field initialisers and constructor, :2457 and :3216): zero
     /// registers, 16 string registers of 1024 bytes, no trap. Everything lives in `arena`.
@@ -443,6 +459,8 @@ pub const Machine = struct {
         // ArrayMaxBufSize's setter: a size .NET cannot allocate (new byte[n] past int.MaxValue)
         // is its exception.
         if (unit.string_size > std.math.maxInt(i32)) return self.fail("ArrayMaxBufSize: Arithmetic operation resulted in an overflow");
+        // The cap upstream lacks: 16 registers of up to 2 GiB each would be allocated and cleared.
+        if (unit.string_size > string_size_cap) return self.fail("string register size above 1048576 bytes");
         self.array_max_buf_size = unit.string_size;
         for (&self.strings) |*s| {
             if (unit.string_size > s.data.len) {
@@ -848,6 +866,46 @@ test "the stack holds 65536 bytes; popping an empty one is Failed" {
     for (0..Machine.stack_cap) |i| try m.push(@truncate(i));
     try testing.expectError(error.Failed, m.push(0));
     try testing.expectEqual(0xFF, try m.pop());
+}
+
+test "a string register size above the cap fails the job at its start; the cap itself runs" {
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    const job: container.Job = .{ .name = "J", .unit = 0, .offset = 0 };
+    const over = testUnit(Machine.string_size_cap + 1);
+    try testing.expectError(error.Failed, m.beginJob(&over, &job, .own, ""));
+    try testing.expectEqualStrings("string register size above 1048576 bytes", m.failure);
+    for (m.strings) |s| try testing.expectEqual(1024, s.data.len);
+    const at = testUnit(Machine.string_size_cap);
+    try m.beginJob(&at, &job, .own, "");
+    for (m.strings) |s| try testing.expectEqual(Machine.string_size_cap, s.data.len);
+}
+
+test "shared memory: past max_keys or max_bytes a set is Full and changes nothing" {
+    var s: SharedMemory = .init(testing.allocator);
+    defer s.deinit();
+    var name: [4]u8 = undefined;
+    for (0..SharedMemory.max_keys) |i| try s.set(std.fmt.bufPrint(&name, "{d}", .{i}) catch unreachable, "v");
+    try testing.expectError(error.Full, s.set("NEW", "v"));
+    try testing.expectEqual(null, s.get("NEW"));
+    // Replacing an existing key's value is not a new key.
+    try s.set("0", "w");
+    try testing.expectEqualStrings("w", s.get("0").?);
+
+    var b: SharedMemory = .init(testing.allocator);
+    defer b.deinit();
+    const big = try testing.allocator.alloc(u8, SharedMemory.max_bytes / 2);
+    defer testing.allocator.free(big);
+    try b.set("A", big);
+    try testing.expectError(error.Full, b.set("B", big)); // 1 + 2 * (max/2) + 1 bytes
+    try testing.expectEqual(null, b.get("B"));
+    try testing.expectEqual(1 + big.len, b.bytes);
+    // A replacement counts the old value as freed: the same size fits, one byte more does not.
+    try b.set("a", big);
+    try b.set("B", "");
+    try testing.expectEqual(SharedMemory.max_bytes / 2 + 2, b.bytes);
+    try testing.expectError(error.Full, b.set("C", big));
 }
 
 test "shared memory: keys are upper-cased; a missing key is null" {

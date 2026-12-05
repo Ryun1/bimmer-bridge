@@ -594,6 +594,9 @@ pub const ResultType = enum { B, W, D, Q, C, I, L, LL, R, S, Y };
 /// a byte array.
 pub const Result = union(enum) { integer: i64, real: f64, text: []const u8, binary: []const u8 };
 
+/// The largest L1 or L2 formatResult accepts; above it the format is null. Upstream has no cap.
+pub const max_format_length = 1024;
+
 /// EdiabasNet.FormatResult (EdiabasNet.cs:4199). null where upstream gives null.
 ///
 /// The format, with white space removed: an optional '-' (left align; nothing after it is
@@ -601,6 +604,8 @@ pub const Result = union(enum) { integer: i64, real: f64, text: []const u8, bina
 /// zeros), an 'E' or 'e' before an 'R' (exponent form), and the conversion letter, the last
 /// character: C B I W L D integer types, R real, T as is, X hex. Empty is T. Any other letter,
 /// more than one '.', or a length .NET cannot read is null, and so is a binary value.
+///
+/// An L1 or L2 above max_format_length is null too, a cap upstream lacks.
 ///
 /// Like upstream it looks only at the value, not at `t`. A text is read with StringToFloat
 /// (0 when not valid) for every letter but T, and C B I W L D X are null unless StringToValue
@@ -648,6 +653,8 @@ pub fn formatResult(arena: std.mem.Allocator, t: ResultType, v: Result, format: 
             if (w1) |w| {
                 if (w.len > 0) length2 = convertToInt32(w) orelse return null;
             }
+            // The cap upstream lacks: a width or digit count is otherwise allocated as given.
+            if (length1 > max_format_length or length2 > max_format_length) return null;
         }
     }
 
@@ -888,6 +895,18 @@ test "every casts case" {
         try testing.expectEqual(try std.fmt.parseInt(i8, c.sbyte.s, 10), @as(i8, @truncate(l)));
         try testing.expectEqual(try std.fmt.parseInt(u8, c.byte.s, 10), @as(u8, @truncate(@as(u64, @bitCast(l)))));
     }
+}
+
+test "a format width or digit count above max_format_length is null; at it, padded" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "1025D", "-1025T", "01025X", "1.1025R", "1025.2R", "2147483647T" }) |f| {
+        try testing.expectEqual(null, try formatResult(a, .L, .{ .integer = 7 }, f));
+    }
+    try testing.expectEqual(null, try formatResult(a, .S, .{ .text = "x" }, "1025T"));
+    try testing.expectEqual(1024, (try formatResult(a, .L, .{ .integer = 7 }, "1024D")).?.len);
+    try testing.expectEqual(1024, (try formatResult(a, .L, .{ .integer = 7 }, ".1024D")).?.len);
 }
 
 test "every formatResult case" {

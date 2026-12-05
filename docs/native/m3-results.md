@@ -933,10 +933,20 @@ No reference run reaches one.
 - A program holds at most 65,536 units (the opened file and the files it uses): a file that uses
   more than 65,535 others is `NotSgbd`. Upstream has no such limit.
 
-Not bounded, as upstream, and **open, for Ryan**: a header's string register size (16 buffers of
-up to 2 GiB, allocated and cleared each job), the shared memory (one entry per new key, so
-bounded only by the run's step count), and a format's width in `formatResult` (up to about
-2 GiB). Plan 5 decides the last when the service takes formats from a caller.
+- A string register size above 1 MiB fails the job at its start, after the `Int32.MaxValue`
+  check above. The largest of the owner's 1,603 SGBDs is 65,536 bytes (1,557 leave it at 0, the
+  1024 default). Upstream allocates and clears 16 buffers of up to 2 GiB each job. Test "a string
+  register size above the cap fails the job at its start; the cap itself runs".
+- The shared memory holds at most 1,024 keys and 16 MiB of keys and values: a `shmset` past
+  either fails the job and leaves the store as it was. Upstream's dictionary grows by one entry
+  per new key. Test "shared memory: past max_keys or max_bytes a set is Full and changes
+  nothing".
+- `formatResult` gives null for a format whose `L1` or `L2` is above 1,024. Upstream pads to any
+  width `Convert.ToInt32` reads. The widest format in the coverage jobs is 10, and in
+  `numeric-cases.json` 12. Test "a format width or digit count above max_format_length is null;
+  at it, padded".
+
+Decided by Ryan on 2026-12-05; these three were open until then.
 
 ## 19. What this does not cover
 
@@ -955,10 +965,6 @@ bounded only by the run's step count), and a format's width in `formatResult` (u
   without their `(Parameter '…')` suffix.
 - **`run --jobs … --out`** for the Zig runner (coverage run's flags): plan 3, with results.
 - **`date`'s week of year**, with the `date` opcode: plan 3.
-
-Open, for Ryan:
-
-- The bounds above that upstream lacks (string register size, shared memory, a format's width).
 
 Found in the final review and fixed, so no longer open: changing `fix_core.prg` was a build loop.
 The build option `-Dfixtures_untested=true`, which the .NET tests pass only under
