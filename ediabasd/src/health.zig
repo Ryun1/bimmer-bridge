@@ -46,6 +46,11 @@ pub fn health(
         .{ "approvals", try approvalsValue(arena, approvals) },
         .{ "approvalsProblem", if (approvals_problem) |s| str(s) else .null },
         .{ "latchPath", str(latch_path) },
+        // The folder latch_path is in; the trace and record folders as configured, whether or
+        // not they exist (the Mac checks).
+        .{ "stateDir", str(cfg.state_dir) },
+        .{ "traceDir", optStr(cfg.trace_dir) },
+        .{ "recordDir", optStr(cfg.record_dir) },
     });
 }
 
@@ -288,7 +293,7 @@ test "health has docs/api.md's shape and names this engine" {
     const f = try Fixture.init();
     defer f.deinit();
     const h = try f.report(null);
-    try expectKeys(&.{ "engine", "version", "kline", "ecuPath", "cable", "policyVersion", "policySha256", "latch", "gate", "approvals", "approvalsProblem", "latchPath" }, h);
+    try expectKeys(&.{ "engine", "version", "kline", "ecuPath", "cable", "policyVersion", "policySha256", "latch", "gate", "approvals", "approvalsProblem", "latchPath", "stateDir", "traceDir", "recordDir" }, h);
     try testing.expectEqualStrings("ediabasd-zig", (try get(h, "engine")).string);
     try testing.expectEqualStrings(std.mem.trim(u8, @embedFile("version"), " \t\r\n"), (try get(h, "version")).string);
     try testing.expectEqualStrings(kline.version, (try get(h, "kline")).string);
@@ -296,6 +301,68 @@ test "health has docs/api.md's shape and names this engine" {
     try testing.expect((try get(h, "approvalsProblem")) == .null);
     const latch_path = try std.fs.path.join(f.arena.allocator(), &.{ f.state_dir, "latch.json" });
     try testing.expectEqualStrings(latch_path, (try get(h, "latchPath")).string);
+}
+
+test "health: the state folder, and the trace and record folders or null" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    f.cfg.trace_dir = null;
+    f.cfg.record_dir = "/tmp/rec";
+    const h = try f.report(null);
+    try testing.expectEqualStrings(f.state_dir, (try get(h, "stateDir")).string);
+    try testing.expectEqualStrings(std.fs.path.dirname((try get(h, "latchPath")).string).?, (try get(h, "stateDir")).string);
+    try testing.expect((try get(h, "traceDir")) == .null);
+    try testing.expectEqualStrings("/tmp/rec", (try get(h, "recordDir")).string);
+}
+
+/// One case of dev/golden/health-folders.json, with `$ROOT` not yet replaced.
+const FolderCase = struct {
+    name: []const u8,
+    env: struct { HOME: ?[]const u8 = null, XDG_STATE_HOME: ?[]const u8 = null },
+    config: Value,
+    expect: struct { latchPath: Value, stateDir: Value, traceDir: Value, recordDir: Value },
+};
+
+test "health: the shared folder cases" {
+    // dev/golden/health-folders.json, which engine/ediabasd-net.Tests/FrontTests.cs's
+    // Health_FolderCases reads too: the same config and environment give both engines the same
+    // keys, in the same order, and the same folders.
+    const f = try Fixture.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const file = try std.json.parseFromSliceLeaky(struct { comment: []const u8, keys: []const []const u8, cases: []const FolderCase }, a, @embedFile("health_folders"), .{});
+    for (file.cases, 0..) |c, i| {
+        errdefer std.debug.print("case: {s}\n", .{c.name});
+        const dir = try std.fmt.allocPrint(a, "case{d}", .{i});
+        try f.tmp.dir.createDirPath(testing.io, dir);
+        const root = try f.tmp.dir.realPathFileAlloc(testing.io, dir, a);
+        const config_text = try std.mem.replaceOwned(u8, a, try std.json.Stringify.valueAlloc(a, c.config, .{}), "$ROOT", root);
+        const config_path = try std.fs.path.join(a, &.{ root, "config.json" });
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = config_path, .data = config_text });
+        const env: config.Env = .{
+            .home = if (c.env.HOME) |s| try std.mem.replaceOwned(u8, a, s, "$ROOT", root) else null,
+            .xdg_state_home = if (c.env.XDG_STATE_HOME) |s| try std.mem.replaceOwned(u8, a, s, "$ROOT", root) else null,
+        };
+        f.cfg = switch (try config.load(testing.io, a, config_path, env)) {
+            .ok => |cfg| cfg,
+            .errors => |errors| {
+                for (errors) |e| std.debug.print("{s}\n", .{e});
+                return error.ConfigRefused;
+            },
+        };
+        const h = try f.report(null);
+        try expectKeys(file.keys, h);
+        inline for (.{ "latchPath", "stateDir", "traceDir", "recordDir" }) |key| {
+            const want = @field(c.expect, key);
+            const got = try get(h, key);
+            switch (want) {
+                .null => try testing.expect(got == .null),
+                .string => |s| try testing.expectEqualStrings(try std.mem.replaceOwned(u8, a, s, "$ROOT", root), got.string),
+                else => return error.BadCase,
+            }
+        }
+    }
+    try testing.expectEqual(4, file.cases.len);
 }
 
 test "health: the policy's version and the SHA-256 of policy/policy.json" {

@@ -66,6 +66,14 @@ export const NativeHealthSchema = z.object({
   approvalsProblem: z.string().nullable().optional(),
   /** The latch file the engine reads and writes; null for a latch kept in memory. */
   latchPath: z.string().nullable().optional(),
+  /**
+   * The folder latchPath is in, and the config's traceDir and recordDir as written (whether or
+   * not they exist). Absent from an engine before them; null where there is no such folder: no
+   * state folder with a latch kept in memory, no trace or record folder configured.
+   */
+  stateDir: z.string().nullable().optional(),
+  traceDir: z.string().nullable().optional(),
+  recordDir: z.string().nullable().optional(),
 });
 export type NativeHealth = z.infer<typeof NativeHealthSchema>;
 

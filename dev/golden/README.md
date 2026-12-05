@@ -69,6 +69,11 @@ against these files.
 
   Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test vm-agent/EdiabasAgent.Tests --filter
   "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
+- `health-folders.json`: written by hand, not by an engine. `health`'s keys in order, and its
+  `latchPath`, `stateDir`, `traceDir` and `recordDir`, for four configs and environments (`$ROOT` is
+  a temp folder each test makes). Both engines' tests read it, `engine/ediabasd-net.Tests/FrontTests.cs`
+  (`Health_FolderCases`) and `ediabasd/src/health.zig` ("health: the shared folder cases"), so
+  they are held to one expectation, as `dev/engine-diff.ts` never asks `health`.
 
 The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and
 `dev/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and

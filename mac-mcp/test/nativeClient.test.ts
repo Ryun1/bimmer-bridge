@@ -315,6 +315,22 @@ describe("NativeClient", () => {
     expect(nulls.latchPath).toBeNull();
   });
 
+  it("health parses the state, trace and record folders: absent from an older engine, else null or a string", async () => {
+    const health = {
+      engine: "ediabasd-zig",
+      version: "0.1.0",
+      kline: "0.1.0",
+      ecuPath: "/ecu",
+      cable: { state: "absent", port: null, latency: null },
+    };
+    const folders = { latchPath: "/state/bimmer-bridge/latch.json", stateDir: "/state/bimmer-bridge", traceDir: null, recordDir: "/rec" };
+    const c = client([{ answer: { ok: true, result: health } }, { answer: { ok: true, result: { ...health, ...folders } } }]);
+    const older = await c.health();
+    expect([older.stateDir, older.traceDir, older.recordDir]).toEqual([undefined, undefined, undefined]);
+    const h = await c.health();
+    expect([h.stateDir, h.traceDir, h.recordDir]).toEqual(["/state/bimmer-bridge", null, "/rec"]);
+  });
+
   it("kind is native", () => {
     expect(client([]).kind).toBe("native");
   });

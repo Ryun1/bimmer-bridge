@@ -797,7 +797,7 @@ request object gets `bad_request` with `"id": null`; the server carries on.
 | `describeFile` | `{ "ecu", "job"?, "table"?, "filter"?, "code"?: bool, "detail"?: bool }` | as `GET /ediabas/describe-file` (the SGBD file read directly; `code` and `detail` are JSON booleans). `detail: true` means what `detail=true` means there (each job in the list carries `arguments` and `results`; with `job` or `table` it is `bad_request`); an engine from before it answers `bad_request` for the unknown key, as an agent before 0.12.0 does |
 | `job` | the body of `POST /ediabas/job` | as `POST /ediabas/job` |
 | `jobs` | the body of `POST /ediabas/jobs` | as `POST /ediabas/jobs` |
-| `health` | `{}` | `{ "engine": "ediabasd-net", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath" }` |
+| `health` | `{}` | `{ "engine": "ediabasd-net", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "traceDir", "recordDir" }` |
 
 Unknown params are `bad_request`. `health` never opens the cable: it reads USB identities and
 try-locks the cable's lock file in `/tmp`, releasing it at once. `locked` means another session
@@ -831,6 +831,14 @@ last live session in this process applied (`"1ms"`, `"16ms"`, `"unsupported"`), 
 - `latchPath`: the latch file this process reads and writes, or `null` for a latch kept in
   memory. `bridge_health` prints it in the LATCHED line, so the owner can compare it with the path
   `ediabasd unlatch` prints.
+- `stateDir`: the folder `latchPath` is in, where the audit log is written too (`$XDG_STATE_HOME/bimmer-bridge`,
+  else `$HOME/.local/state/bimmer-bridge`), or `null` with a latch kept in memory. `traceDir` and
+  `recordDir`: the config's `traceDir` (EdiabasLib's traces) and `recordDir` (libkline's
+  recordings) as written, or `null` when the key is absent, null or blank. A folder is reported
+  whether or not it exists; the engine does not check. An engine before these three leaves them
+  out (absent is not `null`). Both engines give the same keys in the same
+  order and the same folders for the same config and environment: their tests are held to one
+  file, `dev/golden/health-folders.json`.
 There is no `vehicle` method, as the agent has no vehicle endpoint: the MCP server reads vehicle
 status as `jobs` batches (one on the VM; on native two, the voltage sources apart, so a gate
 refusal of one cannot fail the fixed readings).
