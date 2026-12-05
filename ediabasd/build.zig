@@ -191,6 +191,9 @@ fn addEngineImports(
     // Every communication concept's answer from the .NET engine, which the link's parameter
     // tables are held to (src/testing/link_cases.zig, plan 4).
     mod.addAnonymousImport("concept_cases", .{ .root_source_file = b.path("../dev/golden/concept-cases.json") });
+    // The BMW-FAST and KWP2000* link cases from the .NET engine, which the link is held to by
+    // strict replay (src/testing/link_cases.zig, plan 4).
+    mod.addAnonymousImport("link_cases", .{ .root_source_file = b.path("../dev/golden/link-cases.json") });
     // BESTDIS's listings of upstream's five test SGBDs (their hashes and lengths), which the Zig
     // listing (src/dev/listing.zig) is held to.
     mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });

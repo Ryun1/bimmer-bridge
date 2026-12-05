@@ -1,14 +1,19 @@
 //! The link's golden files: dev/golden/concept-cases.json, every communication concept's answer
-//! from the .NET engine (EdiabasLib on libkline), which `link/params.zig`'s `parse` is held to.
-//! (dev/golden/link-cases.json joins it with the link, plan 4 task 4.)
+//! from the .NET engine (EdiabasLib on libkline), which `link/params.zig`'s `parse` and
+//! `link/obd.zig`'s setter are held to; and dev/golden/link-cases.json, the BMW-FAST and KWP2000*
+//! link cases (written by engine/EdiabasLib.Native.Tests/LinkCasesTests.cs), which the link's
+//! layers are held to by strict replay of each case's recorded calls.
 //!
 //! Reading follows src/policy.zig and src/testing/coverage_model.zig: a string field takes a JSON
 //! string token only (std.json would also fill one from an array of byte values), a number field
 //! an integer token only, and an unknown key is refused.
 
 const std = @import("std");
+const clock = @import("../interp/clock.zig");
 const errors = @import("../interp/errors.zig");
+const obd = @import("../link/obd.zig");
 const params = @import("../link/params.zig");
+const replay = @import("replay.zig");
 
 /// One case of concept-cases.json: `given.params` and the five fields of `expect`.
 pub const ConceptCase = struct {
@@ -88,6 +93,175 @@ pub fn readConceptCases(arena: std.mem.Allocator, json: []const u8) ![]const Con
         .strict = r.expect.strict,
     };
     return cases;
+}
+
+/// One call of a link case (LinkCasesTests.Run): a TransmitData of the request (bytes; empty is a
+/// receive only), or a read of the battery voltage, the ignition voltage or the state.
+pub const Call = union(enum) { transmit: []const u8, battery, ignition, state };
+
+/// One answer of a link case, as the golden file spells it: a transmit's response (hex) or its
+/// error's name, or a reading's value as text.
+pub const Result = union(enum) { ok: []const u8, @"error": []const u8, value: []const u8 };
+
+/// One case of link-cases.json: `given` and `expect`.
+pub const LinkCase = struct {
+    name: []const u8,
+    params: []const u32,
+    /// CommRepeats.
+    repeats: u32,
+    /// The hand-written recording, replayed leniently by the .NET test.
+    recording: []const std.json.Value,
+    calls: []const Call,
+    results: []const Result,
+    /// The transport's last reason, as KlineReason spells it (`obd.reasonName`).
+    last_reason: []const u8,
+    /// Every cable call the .NET engine made, which replays strictly.
+    strict: []const std.json.Value,
+};
+
+/// An integer token from 0 to 0xFFFFFFFF only (std.json would also take a string).
+const U32 = struct {
+    value: u32,
+
+    pub fn jsonParse(arena: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !U32 {
+        if (try source.peekNextTokenType() != .number) return error.UnexpectedToken;
+        const digits = switch (try source.nextAllocMax(arena, .alloc_always, options.max_value_len.?)) {
+            .allocated_number => |d| d,
+            else => return error.UnexpectedToken,
+        };
+        if (!std.json.isNumberFormattedLikeAnInteger(digits)) return error.InvalidNumber;
+        return .{ .value = try std.fmt.parseInt(u32, digits, 10) };
+    }
+};
+
+/// A call: an object with exactly one of its four keys.
+const RawCall = struct {
+    transmit: ?Text = null,
+    battery: ?bool = null,
+    ignition: ?bool = null,
+    state: ?bool = null,
+};
+
+/// A result: `{ok: true, hex}`, `{ok: false, error}` or `{value}`.
+const RawResult = struct {
+    ok: ?bool = null,
+    hex: ?Text = null,
+    @"error": ?Text = null,
+    value: ?Text = null,
+};
+
+const RawLinkCase = struct {
+    name: Text,
+    given: struct { params: U32List, repeats: U32, recording: []const std.json.Value, calls: []const RawCall },
+    expect: struct { results: []const RawResult, lastReason: Text, strict: []const std.json.Value },
+};
+
+fn call(arena: std.mem.Allocator, r: RawCall) !Call {
+    const set = @as(u3, @intFromBool(r.transmit != null)) + @intFromBool(r.battery != null) +
+        @intFromBool(r.ignition != null) + @intFromBool(r.state != null);
+    if (set != 1) return error.UnexpectedToken;
+    if (r.transmit) |t| return .{ .transmit = try hexBytes(arena, t.text) };
+    // A reading is written `true`; `false` is no call the .NET test knows.
+    if (r.battery) |b| return if (b) .battery else error.UnexpectedToken;
+    if (r.ignition) |b| return if (b) .ignition else error.UnexpectedToken;
+    if (r.state) |b| return if (b) .state else error.UnexpectedToken;
+    return error.UnexpectedToken;
+}
+
+fn result(r: RawResult) !Result {
+    if (r.value) |v| {
+        if (r.ok != null or r.hex != null or r.@"error" != null) return error.UnexpectedToken;
+        return .{ .value = v.text };
+    }
+    const ok = r.ok orelse return error.UnexpectedToken;
+    if (ok) {
+        if (r.@"error" != null) return error.UnexpectedToken;
+        return .{ .ok = (r.hex orelse return error.UnexpectedToken).text };
+    }
+    if (r.hex != null) return error.UnexpectedToken;
+    return .{ .@"error" = (r.@"error" orelse return error.UnexpectedToken).text };
+}
+
+/// Hex digits to bytes; an odd count or a non-hex digit is refused.
+fn hexBytes(arena: std.mem.Allocator, hex: []const u8) ![]const u8 {
+    if (hex.len % 2 != 0) return error.InvalidCharacter;
+    const out = try arena.alloc(u8, hex.len / 2);
+    return std.fmt.hexToBytes(out, hex);
+}
+
+/// link-cases.json's cases, in the file's order.
+pub fn readLinkCases(arena: std.mem.Allocator, json: []const u8) ![]const LinkCase {
+    const raw = try std.json.parseFromSliceLeaky(struct { comment: Text, cases: []const RawLinkCase }, arena, json, .{});
+    const cases = try arena.alloc(LinkCase, raw.cases.len);
+    for (raw.cases, cases) |r, *c| {
+        const calls = try arena.alloc(Call, r.given.calls.len);
+        for (r.given.calls, calls) |rc, *out| out.* = try call(arena, rc);
+        const results = try arena.alloc(Result, r.expect.results.len);
+        for (r.expect.results, results) |rr, *out| out.* = try result(rr);
+        c.* = .{
+            .name = r.name.text,
+            .params = r.given.params.items,
+            .repeats = r.given.repeats.value,
+            .recording = r.given.recording,
+            .calls = calls,
+            .results = results,
+            .last_reason = r.expect.lastReason.text,
+            .strict = r.expect.strict,
+        };
+    }
+    return cases;
+}
+
+/// A recording file of `events` in `dir`, as LinkCasesTests.JsonLines writes one: each event an
+/// object, written as a JSON line with `"t_us": 0` first. Returns the file's absolute path (for
+/// libkline, which opens it by path).
+pub fn writeRecording(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, events: []const std.json.Value) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    for (events) |e| {
+        if (e != .object) return error.UnexpectedToken;
+        var line: std.json.ObjectMap = .empty;
+        try line.put(arena, "t_us", .{ .integer = 0 });
+        var it = e.object.iterator();
+        while (it.next()) |kv| {
+            if (std.mem.eql(u8, kv.key_ptr.*, "t_us")) continue;
+            try line.put(arena, kv.key_ptr.*, kv.value_ptr.*);
+        }
+        try std.json.Stringify.value(std.json.Value{ .object = line }, .{}, &out.writer);
+        try out.writer.writeByte('\n');
+    }
+    try dir.writeFile(io, .{ .sub_path = name, .data = out.written() });
+    return dir.realPathFileAlloc(io, name, arena);
+}
+
+/// For tests: an `obd.Obd` whose opener is a replay of `events` (written to `dir` as `name`), on
+/// a fixed clock. `create` connects nothing; `deinit` disconnects and closes the replay.
+pub const Rig = struct {
+    fixed: clock.Fixed,
+    replay: replay.Replay,
+    obd: obd.Obd,
+
+    /// `arena` holds the Rig, the recording's path and the Obd's copy of a block; `gpa` is what
+    /// libkline's session allocates with.
+    pub fn create(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, events: []const std.json.Value, strict: bool) !*Rig {
+        const path = try writeRecording(arena, io, dir, name, events);
+        const r = try arena.create(Rig);
+        r.fixed = .{ .gpa = arena, .local = .{ .year = 2026, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .ticks_ms = 0 } };
+        r.replay = .init(gpa, path, .{ .strict = strict });
+        r.obd = .init(arena, r.replay.opener(), r.fixed.clock());
+        return r;
+    }
+
+    pub fn deinit(self: *Rig) void {
+        _ = self.obd.disconnect();
+        self.replay.deinit();
+    }
+};
+
+/// For tests: a JSON array of recording events.
+pub fn parseEvents(arena: std.mem.Allocator, json: []const u8) ![]const std.json.Value {
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{});
+    if (v != .array) return error.UnexpectedToken;
+    return v.array.items;
 }
 
 // Tests
@@ -259,4 +433,337 @@ test "readConceptCases: a string field takes a string token, params integers onl
         , .{n});
         if (readConceptCases(a, json)) |_| return error.TestUnexpectedResult else |_| {}
     }
+}
+
+/// LinkCasesTests.Names, in its order.
+const link_case_names = [_][]const u8{
+    "ident answered",
+    "800 ms module",
+    "no echo",
+    "wrong echo",
+    "no answer",
+    "short answer",
+    "bad checksum",
+    "length in byte 3",
+    "16-bit length",
+    "response pending, then the answer",
+    "response pending three times (RetryNr78 2)",
+    "response pending four times (RetryNr78 2)",
+    "pending from another address",
+    "two functional answers",
+    "a retry that succeeds",
+    "a retry that is not made after an echo failure",
+    "header that is not a response",
+    "DSR high",
+    "DSR low",
+    "refused write",
+    "KWP2000*: answered",
+    "KWP2000*: no answer",
+    "KWP2000*: wrong echo",
+    "KWP2000*: bad checksum",
+    "KWP2000*: response pending, then the answer",
+};
+
+fn linkCase(cases: []const LinkCase, name: []const u8) !LinkCase {
+    for (cases) |c| if (std.mem.eql(u8, c.name, name)) return c;
+    std.debug.print("no link case \"{s}\"\n", .{name});
+    return error.TestUnexpectedResult;
+}
+
+/// A recorded event's "op".
+fn opOf(e: std.json.Value) ?[]const u8 {
+    if (e != .object) return null;
+    const o = e.object.get("op") orelse return null;
+    return if (o == .string) o.string else null;
+}
+
+/// The setter's five calls, in the order Obd:869-905 makes them after the declaration.
+const setter_ops = [_][]const u8{ "concept", "line", "dtr", "rts", "interbyte" };
+
+test "link-cases.json reads: 25 cases, the names in LinkCasesTests' order" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cases = try readLinkCases(arena.allocator(), @embedFile("link_cases"));
+    try testing.expectEqual(link_case_names.len, cases.len);
+    for (link_case_names, cases) |name, c| try testing.expectEqualStrings(name, c.name);
+    // Spot checks of each part.
+    const ident = cases[0];
+    try testing.expectEqualSlices(u32, &.{ 0x010F, 115200, 1200, 20, 10, 2, 5000 }, ident.params);
+    try testing.expectEqual(0, ident.repeats);
+    try testing.expectEqual(3, ident.recording.len);
+    try testing.expectEqualSlices(u8, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80 }, ident.calls[0].transmit);
+    try testing.expectEqualStrings("82F1125A805F", ident.results[0].ok);
+    try testing.expectEqualStrings("Ok", ident.last_reason);
+    try testing.expectEqual(11, ident.strict.len);
+    const dsr = try linkCase(cases, "DSR low");
+    try testing.expectEqualDeep(&[_]Call{ .battery, .ignition, .state }, dsr.calls);
+    try testing.expectEqualStrings("0030", dsr.results[2].value);
+    const two = try linkCase(cases, "two functional answers");
+    try testing.expectEqual(0, two.calls[1].transmit.len);
+    const refused = try linkCase(cases, "refused write");
+    try testing.expectEqualStrings("EDIABAS_IFH_0003", refused.results[0].@"error");
+    try testing.expectEqualStrings("GateRefused", refused.last_reason);
+}
+
+test "readLinkCases: a call has one key, a result one of its three shapes, numbers are integers" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const good =
+        \\{"comment": "c", "cases": [{"name": "n", "given": {"params": [271], "repeats": 1, "recording": [], "calls": [{"transmit": "0aFF"}, {"state": true}]},
+        \\ "expect": {"results": [{"ok": true, "hex": "00"}, {"ok": false, "error": "E"}, {"value": "1"}], "lastReason": "Ok", "strict": []}}]}
+    ;
+    const cases = try readLinkCases(a, good);
+    try testing.expectEqualSlices(u8, &.{ 0x0A, 0xFF }, cases[0].calls[0].transmit);
+    try testing.expectEqual(Call.state, cases[0].calls[1]);
+    try testing.expectEqual(1, cases[0].repeats);
+    try testing.expectEqualStrings("E", cases[0].results[1].@"error");
+    for ([_][2][]const u8{
+        // Two keys in one call; none; an unknown one; a reading written false; odd hex; not hex.
+        .{ "{\"transmit\": \"00\", \"state\": true}", "{\"value\": \"1\"}" },
+        .{ "{}", "{\"value\": \"1\"}" },
+        .{ "{\"xsend\": \"00\"}", "{\"value\": \"1\"}" },
+        .{ "{\"battery\": false}", "{\"value\": \"1\"}" },
+        .{ "{\"transmit\": \"0\"}", "{\"value\": \"1\"}" },
+        .{ "{\"transmit\": \"0g\"}", "{\"value\": \"1\"}" },
+        // A result mixing shapes, or missing its half; hex as a byte array.
+        .{ "{\"state\": true}", "{\"ok\": true, \"value\": \"1\"}" },
+        .{ "{\"state\": true}", "{\"ok\": true, \"error\": \"E\"}" },
+        .{ "{\"state\": true}", "{\"ok\": false, \"hex\": \"00\"}" },
+        .{ "{\"state\": true}", "{\"ok\": true}" },
+        .{ "{\"state\": true}", "{\"ok\": true, \"hex\": [0]}" },
+    }) |pair| {
+        const json = try std.fmt.allocPrint(a,
+            \\{{"comment": "c", "cases": [{{"name": "n", "given": {{"params": [], "repeats": 0, "recording": [], "calls": [{s}]}},
+            \\ "expect": {{"results": [{s}], "lastReason": "Ok", "strict": []}}}}]}}
+        , .{ pair[0], pair[1] });
+        if (readLinkCases(a, json)) |_| {
+            std.debug.print("accepted: {s}\n", .{json});
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+    // repeats as a string, or negative.
+    for ([_][]const u8{ "\"1\"", "-1" }) |n| {
+        const json = try std.fmt.allocPrint(a,
+            \\{{"comment": "c", "cases": [{{"name": "n", "given": {{"params": [], "repeats": {s}, "recording": [], "calls": []}},
+            \\ "expect": {{"results": [], "lastReason": "Ok", "strict": []}}}}]}}
+        , .{n});
+        if (readLinkCases(a, json)) |_| return error.TestUnexpectedResult else |_| {}
+    }
+}
+
+/// Runs the setter of `c` on a strict replay of the first five of its recorded calls.
+fn setterOnly(c: LinkCase, want_line: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // The reference's first five calls are the setter's, in its order.
+    for (setter_ops, c.strict[0..setter_ops.len]) |op, e| try testing.expectEqualStrings(op, opOf(e).?);
+    const line = c.strict[1].object;
+    const got_line = try std.fmt.allocPrint(a, "{d} {d}{s}", .{ line.get("baud").?.integer, line.get("bits").?.integer, line.get("parity").?.string });
+    try testing.expectEqualStrings(want_line, got_line);
+    const r = try Rig.create(testing.allocator, a, testing.io, tmp.dir, "setter.jsonl", c.strict[0..setter_ops.len], true);
+    defer r.deinit();
+    try testing.expect(r.obd.connect());
+    try testing.expectEqual(obd.SetResult.ok, try r.obd.setCommParameter(c.params));
+    try testing.expectEqual(null, r.replay.mismatch());
+    try testing.expectEqual(0, r.replay.remaining());
+    try testing.expectEqualStrings("Ok", obd.reasonName(r.obd.lastReason()));
+    try testing.expectEqual(params.parse(c.params).params.par(), r.obd.par());
+    try testing.expectEqualSlices(u32, c.params, r.obd.commParameter().?);
+}
+
+test "setCommParameter, BMW-FAST: concept, line 115200 8N1, DTR on, RTS off, inter-byte 0, in that order" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const c = try linkCase(try readLinkCases(arena.allocator(), @embedFile("link_cases")), "ident answered");
+    try testing.expectEqual(true, c.strict[2].object.get("on").?.bool);
+    try testing.expectEqual(false, c.strict[3].object.get("on").?.bool);
+    try testing.expectEqual(0, c.strict[4].object.get("ms").?.integer);
+    try setterOnly(c, "115200 8none");
+}
+
+test "setCommParameter, KWP2000*: concept, line 9600 8E1, DTR off, RTS off, inter-byte 0" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const c = try linkCase(try readLinkCases(arena.allocator(), @embedFile("link_cases")), "KWP2000*: answered");
+    try testing.expectEqual(false, c.strict[2].object.get("on").?.bool);
+    try testing.expectEqual(false, c.strict[3].object.get("on").?.bool);
+    // The line's inter-byte time is 0 (Obd:900); the block's 5 is the transmit's own.
+    try testing.expectEqual(0, c.strict[4].object.get("ms").?.integer);
+    try setterOnly(c, "9600 8even");
+}
+
+/// The setter's answer as concept-cases.json records it: ErrorCodeLast's name, and whether the
+/// setter threw.
+fn answerOf(r: obd.SetResult) struct { @"error": []const u8, failed: bool } {
+    return switch (r) {
+        .ok => .{ .@"error" = "EDIABAS_ERR_NONE", .failed = false },
+        .raise => |code| .{ .@"error" = errors.name(code) orelse "?", .failed = true },
+        // A .NET exception: no EDIABAS error.
+        .failed => .{ .@"error" = "EDIABAS_ERR_NONE", .failed = true },
+    };
+}
+
+test "setCommParameter: every block of concept-cases.json makes the reference's calls and gives its error" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cases = try readConceptCases(a, @embedFile("concept_cases"));
+    try testing.expectEqual(41, cases.len);
+    var decision_j: usize = 0;
+    for (cases, 0..) |c, i| {
+        errdefer std.debug.print("concept case \"{s}\"\n", .{c.name});
+        const name = try std.fmt.allocPrint(a, "case-{d}.jsonl", .{i});
+        const r = try Rig.create(testing.allocator, a, testing.io, tmp.dir, name, c.strict, true);
+        defer r.deinit();
+        try testing.expect(r.obd.connect());
+        const answer = answerOf(try r.obd.setCommParameter(c.params));
+        const refusal: ?[]const u8 = if (r.obd.refusal()) |info| @tagName(info.reason) else null;
+        if (ownerOf(c.name) == .decision_j) {
+            // Decision J: the reference accepts D-CAN and sets its line; this engine declares the
+            // block (the gate accepts D-CAN, nothing latches) and answers IFH-0014 with no line
+            // call: the reference's other four calls are left.
+            decision_j += 1;
+            try testing.expectEqualStrings("EDIABAS_ERR_NONE", c.@"error");
+            try testing.expectEqualStrings("EDIABAS_IFH_0014", answer.@"error");
+            try testing.expect(answer.failed);
+            try testing.expectEqual(4, r.replay.remaining());
+            for (setter_ops[1..], c.strict[1..]) |op, e| try testing.expectEqualStrings(op, opOf(e).?);
+        } else {
+            try testing.expectEqualStrings(c.@"error", answer.@"error");
+            try testing.expectEqual(c.failed, answer.failed);
+            try testing.expectEqual(0, r.replay.remaining());
+        }
+        try testing.expectEqual(null, r.replay.mismatch());
+        try testing.expectEqualStrings(c.last_reason, obd.reasonName(r.obd.lastReason()));
+        if (c.refusal) |want| try testing.expectEqualStrings(want, refusal.?) else try testing.expectEqual(null, refusal);
+    }
+    try testing.expectEqual(1, decision_j);
+}
+
+test "link case: refused write" {
+    // IFH-0003 is the transmit's (task 5); here the setter, then the send of the refused frame as
+    // the transmit sends it (checksum included): the calls end at the refusal, and the latch and
+    // the refusal outlive the session.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const c = try linkCase(try readLinkCases(a, @embedFile("link_cases")), "refused write");
+    const last = c.strict[c.strict.len - 1].object;
+    try testing.expectEqualStrings("refused", last.get("op").?.string);
+    const frame = try hexBytes(a, last.get("hex").?.string);
+    const r = try Rig.create(testing.allocator, a, testing.io, tmp.dir, "refused.jsonl", c.strict, true);
+    defer r.deinit();
+    try testing.expect(r.obd.connect());
+    try testing.expectEqual(obd.SetResult.ok, try r.obd.setCommParameter(c.params));
+    try testing.expectEqual(obd.Done.failed, r.obd.sendData(frame, r.obd.par().interbyte_time));
+    try testing.expectEqual(null, r.replay.mismatch());
+    try testing.expectEqual(0, r.replay.remaining());
+    try testing.expectEqualStrings(c.last_reason, obd.reasonName(r.obd.lastReason()));
+    const info = r.obd.refusal().?;
+    try testing.expectEqualStrings(last.get("what").?.string, @tagName(info.what));
+    try testing.expectEqualStrings(last.get("reason").?.string, @tagName(info.reason));
+    try testing.expectEqual(last.get("concept").?.integer, info.concept.?);
+    try testing.expectEqualSlices(u8, frame, info.frame[0..info.frame_len]);
+    // A disconnect and a connect: nothing is opened, the refusal and the reason are kept.
+    try testing.expect(r.obd.disconnect());
+    try testing.expect(!r.obd.connect());
+    try testing.expectEqual(1, r.replay.opens());
+    try testing.expectEqualStrings("GateRefused", obd.reasonName(r.obd.lastReason()));
+    try testing.expectEqual(info, r.obd.refusal().?);
+}
+
+/// The layer that completes each link case, after the setter's five calls (this layer's).
+const Layer = enum {
+    /// Completed here: "link case: refused write".
+    l2_link,
+    /// Task 5: the BMW-FAST transact loop.
+    l3_transact,
+    /// Task 6: the retries, DSR and the state.
+    l4_retries,
+    /// Task 7: KWP2000*.
+    l5_kwp2000_star,
+};
+
+const layer_of = [_]struct { name: []const u8, layer: Layer }{
+    .{ .name = "ident answered", .layer = .l3_transact },
+    .{ .name = "800 ms module", .layer = .l3_transact },
+    .{ .name = "no echo", .layer = .l3_transact },
+    .{ .name = "wrong echo", .layer = .l3_transact },
+    .{ .name = "no answer", .layer = .l3_transact },
+    .{ .name = "short answer", .layer = .l3_transact },
+    .{ .name = "bad checksum", .layer = .l3_transact },
+    .{ .name = "length in byte 3", .layer = .l3_transact },
+    .{ .name = "16-bit length", .layer = .l3_transact },
+    .{ .name = "response pending, then the answer", .layer = .l3_transact },
+    .{ .name = "response pending three times (RetryNr78 2)", .layer = .l3_transact },
+    .{ .name = "response pending four times (RetryNr78 2)", .layer = .l3_transact },
+    .{ .name = "pending from another address", .layer = .l3_transact },
+    .{ .name = "two functional answers", .layer = .l3_transact },
+    .{ .name = "header that is not a response", .layer = .l3_transact },
+    .{ .name = "a retry that succeeds", .layer = .l4_retries },
+    .{ .name = "a retry that is not made after an echo failure", .layer = .l4_retries },
+    .{ .name = "DSR high", .layer = .l4_retries },
+    .{ .name = "DSR low", .layer = .l4_retries },
+    .{ .name = "refused write", .layer = .l2_link },
+    .{ .name = "KWP2000*: answered", .layer = .l5_kwp2000_star },
+    .{ .name = "KWP2000*: no answer", .layer = .l5_kwp2000_star },
+    .{ .name = "KWP2000*: wrong echo", .layer = .l5_kwp2000_star },
+    .{ .name = "KWP2000*: bad checksum", .layer = .l5_kwp2000_star },
+    .{ .name = "KWP2000*: response pending, then the answer", .layer = .l5_kwp2000_star },
+};
+
+test "link cases: on a strict replay of each case's calls the setter makes its first five; the layer that makes the rest is named per case" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cases = try readLinkCases(a, @embedFile("link_cases"));
+    var placed: [layer_of.len]usize = @splat(0);
+    var per_layer: std.enums.EnumArray(Layer, usize) = .initFill(0);
+    for (cases, 0..) |c, i| {
+        errdefer std.debug.print("link case \"{s}\"\n", .{c.name});
+        const layer = for (layer_of, &placed) |l, *n| {
+            if (std.mem.eql(u8, l.name, c.name)) {
+                n.* += 1;
+                break l.layer;
+            }
+        } else {
+            std.debug.print("cannot place: no layer is named for this case\n", .{});
+            return error.TestUnexpectedResult;
+        };
+        per_layer.getPtr(layer).* += 1;
+        for (setter_ops, c.strict[0..setter_ops.len]) |op, e| try testing.expectEqualStrings(op, opOf(e).?);
+        const name = try std.fmt.allocPrint(a, "link-{d}.jsonl", .{i});
+        const r = try Rig.create(testing.allocator, a, testing.io, tmp.dir, name, c.strict, true);
+        defer r.deinit();
+        try testing.expect(r.obd.connect());
+        try testing.expectEqual(obd.SetResult.ok, try r.obd.setCommParameter(c.params));
+        try testing.expectEqual(null, r.replay.mismatch());
+        // What is left is the named layer's: every later call (a refusal is a record of the
+        // latch, not a call, and a strict replay skips it).
+        var calls_left: usize = 0;
+        for (c.strict[setter_ops.len..]) |e| {
+            if (!std.mem.eql(u8, opOf(e).?, "refused")) calls_left += 1;
+        }
+        try testing.expectEqual(calls_left, r.replay.remaining());
+        try testing.expect(calls_left > 0);
+    }
+    // Every named case is in the file, once.
+    for (layer_of, placed) |l, n| {
+        if (n != 1) std.debug.print("\"{s}\" is in the file {d} times\n", .{ l.name, n });
+        try testing.expectEqual(1, n);
+    }
+    try testing.expectEqual(1, per_layer.get(.l2_link));
+    try testing.expectEqual(15, per_layer.get(.l3_transact));
+    try testing.expectEqual(4, per_layer.get(.l4_retries));
+    try testing.expectEqual(5, per_layer.get(.l5_kwp2000_star));
 }
