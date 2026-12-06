@@ -1412,8 +1412,16 @@ fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
     // no default for either); `opener` is passed on by the link and the engine files only.
     const builds = [_][]const u8{ "openFn", "closeFn", "holdersFn" };
     const passes_opener = std.mem.startsWith(u8, f.path, "link/") or named(&engine_files, f.path);
+    // A file that names Front (but front.zig and cli.zig) unwraps no type: no `std.meta` (its
+    // `Child(*x.Front)` is Front) and no `@TypeOf` (of `front.*`), outside its tests (fix
+    // round 2, N-b). A file that is handed a front as `anytype` and names no Front is not read.
+    const names_front = !is_front and !is_cli and for (toks, 0..) |t, i| {
+        if (!mask[i] and t.tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(f.text, t)), "Front")) break true;
+    } else false;
     for (toks, 0..) |t, i| {
         if (mask[i]) continue;
+        if (names_front and t.tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(f.text, t)), "meta")) return "unwraps a type in a file that names Front";
+        if (names_front and t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@TypeOf")) return "unwraps a type in a file that names Front";
         if (t.tag == .period and i + 2 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .equal) {
             const n = try identName(a, tokenText(f.text, toks[i + 1]));
             for (builds) |b| if (std.ascii.eqlIgnoreCase(n, b)) return "builds a Cable or an Opener";
@@ -1865,6 +1873,9 @@ test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach in
         .{ .path = "health.zig", .to = head ++ " const Me: type = @This(); fn hidden(c: anytype) void { c.holdersFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
         .{ .path = "health.zig", .to = head ++ " const Me = (@This()); fn hidden(c: anytype) void { c.holdersFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
         .{ .path = "health.zig", .to = head ++ " fn me() type { return @This(); } fn hidden(c: anytype) void { c.holdersFn = undefined; } pub fn g(c: anytype) void { me().hidden(c); }", .why = "builds a Cable or an Opener" },
+        // Fix round 2 (N-b): Front.init reached by unwrapping `*Front`.
+        .{ .path = "stdio.zig", .to = head ++ " pub fn mk(x: anytype) !void { _ = try std.meta.Child(*front_mod.Front).init(x, x, x, x, \"x\", .{}); }", .why = "unwraps a type in a file that names Front" },
+        .{ .path = "stdio.zig", .to = head ++ " pub fn mk(front: *front_mod.Front, x: anytype) !void { _ = try @TypeOf(front.*).init(x, x, x, x, \"x\", .{}); }", .why = "unwraps a type in a file that names Front" },
         // Fix round 1 (S3, M2): Front in any other expression; @typeInfo; @FieldType's name;
         // the known @field and @typeInfo reads bound to their whole line and file.
         .{ .path = "stdio.zig", .to = head ++ " pub const F = (front_mod.Front);", .why = "names Front other than as a pointer type" },
