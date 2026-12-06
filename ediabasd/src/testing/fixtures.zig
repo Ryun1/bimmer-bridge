@@ -1109,13 +1109,18 @@ pub fn fixClock(arena: std.mem.Allocator) []u8 {
 /// A parameter block as xsetpar reads longs: each value little-endian in 4 bytes (byte 1 of the
 /// block, the concept's high byte 0x01, is what makes OpXsetpar read longs).
 fn longBlock(comptime values: []const u32) best_asm.Arg {
+    return bytesArg(longBytes(values));
+}
+
+/// longBlock's bytes.
+fn longBytes(comptime values: []const u32) []const u8 {
     const bytes = comptime blk: {
         var out: [values.len * 4]u8 = undefined;
         for (values, 0..) |v, i| std.mem.writeInt(u32, out[i * 4 ..][0..4], v, .little);
         const final = out;
         break :blk final;
     };
-    return bytesArg(&bytes);
+    return &bytes;
 }
 
 /// BMW-FAST as the link cases set it (dev/golden/link-cases.json): concept 0x010F, 115200 baud,
@@ -1766,18 +1771,11 @@ test "a file shorter than its header, and one whose job table runs past the end,
 // The job service's fixtures (plan 5, task 4): what dev/golden/job-cases.json runs the .NET
 // front on. Every job meant to pass the description screen says "Status lesen"; every name is
 // one the built-in policy allows (^STATUS_[A-Z0-9_]+$ or an exact name). A job that reaches
-// the cable connects, sets BMW-FAST with link-cases.json's parameters and sends one of two
-// telegrams of policy/telegram-cases.json: ReadECUIdentification (82 12 F1 1A 80, allowed) or
-// ClearDiagnosticInformation (83 12 F1 14 FF FF, refused by the gate before the line).
-
-/// The BMW-FAST concept parameters of link-cases.json ([271, 115200, 1200, 20, 10, 2, 5000]), as
-/// xsetpar reads them: little-endian longs, so byte 1 (01) says long.
-const bmw_fast_params = "\x0F\x01\x00\x00" ++ "\x00\xC2\x01\x00" ++ "\xB0\x04\x00\x00" ++ "\x14\x00\x00\x00" ++
-    "\x0A\x00\x00\x00" ++ "\x02\x00\x00\x00" ++ "\x88\x13\x00\x00";
-/// ReadECUIdentification, without its checksum (the interface adds it).
-const ident_request = "\x82\x12\xF1\x1A\x80";
-/// ClearDiagnosticInformation: the gate refuses it (reason service).
-const clear_request = "\x83\x12\xF1\x14\xFF\xFF";
+// the cable connects, sets BMW-FAST with link-cases.json's parameters (the gate fixtures'
+// gate_fast_block) and sends one of two telegrams of policy/telegram-cases.json, the gate
+// fixtures' two: ReadECUIdentification (gate_ident, 82 12 F1 1A 80, allowed) or
+// ClearDiagnosticInformation (gate_write, 83 12 F1 14 FF FF, refused by the gate before the
+// line).
 
 const status_lesen = "JOBCOMMENT:Status lesen\n";
 const fixture_origin = "ORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n";
@@ -1785,7 +1783,7 @@ const fixture_origin = "ORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n
 /// xconnect, then BMW-FAST: xsetpar of link-cases.json's parameters.
 fn setBmwFast(a: *Asm) void {
     _ = a.op("xconnect", .none, .none) // xconnect
-        .op("move", .{ .reg_s = reg.S1 }, bytesArg(bmw_fast_params)) // move    S1, {params}
+        .op("move", .{ .reg_s = reg.S1 }, longBlock(&gate_fast_block)) // move    S1, {params}
         .op("xsetpar", .{ .reg_s = reg.S1 }, .none); // xsetpar S1
 }
 
@@ -1912,9 +1910,9 @@ pub fn fixJob(arena: std.mem.Allocator) []u8 {
         .job("STATUS_TERM", "JOBCOMMENT:Status schreiben\n", jobOkay(arena))
         .job("STATUS_FEHLER", status_lesen, statusFehler(arena))
         .job("STATUS_ENDLOS", status_lesen, statusEndlos(arena))
-        .job("STATUS_LESEN_TEL", status_lesen, sendTelegram(arena, ident_request))
-        .job("STATUS_VERBOTEN", status_lesen, sendTelegram(arena, clear_request))
-        .job("IDENT", ident_comment, sendTelegram(arena, ident_request))
+        .job("STATUS_LESEN_TEL", status_lesen, sendTelegram(arena, gate_ident))
+        .job("STATUS_VERBOTEN", status_lesen, sendTelegram(arena, gate_write))
+        .job("IDENT", ident_comment, sendTelegram(arena, gate_ident))
         // STATUS_KLEIN runs STATUS_ZWEI's code; its description block names it in lower case (as
         // many BMW SGBDs write some names), which the .NET engine finds for an underscore job.
         .alias("STATUS_KLEIN", "STATUS_ZWEI")
@@ -1928,7 +1926,7 @@ pub fn fixJob2(arena: std.mem.Allocator) []u8 {
     return b.info("ECU:FIX_JOB2\n" ++ fixture_origin)
         .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
         .job("STATUS_TYPEN", "JOBCOMMENT:Status lesen (Variante 2)\n", statusTypen(arena))
-        .job("IDENT", ident_comment, sendTelegram(arena, ident_request))
+        .job("IDENT", ident_comment, sendTelegram(arena, gate_ident))
         .build();
 }
 
@@ -1943,7 +1941,7 @@ fn initialisierungBmwFast(arena: std.mem.Allocator) []const u8 {
 /// ENDE that sends ClearDiagnosticInformation on the connection INITIALISIERUNG made.
 fn endeVerboten(arena: std.mem.Allocator) []const u8 {
     var a: Asm = .init(arena);
-    _ = a.op("xsend", .{ .reg_s = reg.S2 }, bytesArg(clear_request)); // xsend   S2, {83 12 F1 14 FF FF}
+    _ = a.op("xsend", .{ .reg_s = reg.S2 }, bytesArg(gate_write)); // xsend   S2, {83 12 F1 14 FF FF}
     return end(&a);
 }
 
@@ -1974,7 +1972,7 @@ fn identifikation(arena: std.mem.Allocator) []const u8 {
 
     var a: Asm = .init(arena);
     setBmwFast(&a);
-    _ = a.op("xsend", .{ .reg_s = reg.S2 }, bytesArg(ident_request)) // xsend   S2, {82 12 F1 1A 80}
+    _ = a.op("xsend", .{ .reg_s = reg.S2 }, bytesArg(gate_ident)) // xsend   S2, {82 12 F1 1A 80}
         .op("move", .{ .reg_ab = reg.B0 }, .{ .idx_imm = .{ .r = reg.S2, .idx = 4 } }) // move    B0, S2[#4]
         .op("comp", .{ .reg_ab = reg.B0 }, .{ .imm8 = 1 }) // comp    B0, #1
         .op("jnz", .{ .imm32 = @intCast(first.len) }, .none); // jnz     not1
@@ -2122,8 +2120,8 @@ test "fix_job.prg, fix_job2.prg, fix_ende.prg and fix_group.grp read back: the j
     }
 
     // The two telegrams, and nothing else sent: each sending job's code holds its request.
-    for ([_][]const u8{ "STATUS_LESEN_TEL", "IDENT" }) |job_name| try testing.expect(std.mem.indexOf(u8, try job.jobCode(a, job_name), ident_request) != null);
-    try testing.expect(std.mem.indexOf(u8, try job.jobCode(a, "STATUS_VERBOTEN"), clear_request) != null);
+    for ([_][]const u8{ "STATUS_LESEN_TEL", "IDENT" }) |job_name| try testing.expect(std.mem.indexOf(u8, try job.jobCode(a, job_name), gate_ident) != null);
+    try testing.expect(std.mem.indexOf(u8, try job.jobCode(a, "STATUS_VERBOTEN"), gate_write) != null);
 
     const job2 = try sgbd.parse(a, fixJob2(a), &diag);
     try testing.expectEqualStrings("FIX_JOB2", job2.infoValue("ECU").?);
@@ -2137,8 +2135,8 @@ test "fix_job.prg, fix_job2.prg, fix_ende.prg and fix_group.grp read back: the j
         try testing.expectEqualStrings(e, j.name);
         try testing.expect(std.mem.endsWith(u8, try ende.jobCode(a, e), &eoj2));
     }
-    try testing.expect(std.mem.indexOf(u8, try ende.jobCode(a, "ENDE"), clear_request) != null);
-    try testing.expect(std.mem.indexOf(u8, try ende.jobCode(a, "INITIALISIERUNG"), bmw_fast_params) != null);
+    try testing.expect(std.mem.indexOf(u8, try ende.jobCode(a, "ENDE"), gate_write) != null);
+    try testing.expect(std.mem.indexOf(u8, try ende.jobCode(a, "INITIALISIERUNG"), longBytes(&gate_fast_block)) != null);
 
     const group_data = fixGroup(a);
     try testing.expectEqual(0, std.mem.readInt(u32, group_data[0x10..][0..4], .little)); // a group file
@@ -2147,7 +2145,7 @@ test "fix_job.prg, fix_job2.prg, fix_ende.prg and fix_group.grp read back: the j
     for ([_][]const u8{ "INITIALISIERUNG", "IDENTIFIKATION" }, group.jobs) |e, j| try testing.expectEqualStrings(e, j.name);
     const ident_code = try group.jobCode(a, "IDENTIFIKATION");
     try testing.expect(std.mem.endsWith(u8, ident_code, &eoj2));
-    try testing.expect(std.mem.indexOf(u8, ident_code, ident_request) != null);
+    try testing.expect(std.mem.indexOf(u8, ident_code, gate_ident) != null);
     for ([_][]const u8{ "FIX_JOB\x00", "FIX_JOB2\x00" }) |variant| try testing.expect(std.mem.indexOf(u8, ident_code, variant) != null);
 }
 
