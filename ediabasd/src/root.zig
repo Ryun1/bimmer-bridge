@@ -762,11 +762,21 @@ const not_installed = [_][]const u8{ "link", "interp", "dev", "testing" };
 /// builder (front.zig, describe.zig) and the opener of upstream's test SGBDs (describe.zig).
 const front_test_helpers = [_][]const u8{ "testing/sgbd_builder.zig", "testing/ecu.zig" };
 
+/// Without regard to letter case: on macOS `Link/live.zig` is `link/live.zig`.
 fn inNotInstalled(path: []const u8) bool {
     for (not_installed) |d| {
-        if (std.mem.startsWith(u8, path, d) and path.len > d.len and path[d.len] == '/') return true;
+        if (std.ascii.startsWithIgnoreCase(path, d) and path.len > d.len and path[d.len] == '/') return true;
     }
     return false;
+}
+
+test "inNotInstalled: a folder in another letter case is the same folder" {
+    for ([_][]const u8{ "link/live.zig", "Link/live.zig", "INTER" ++ "P/engine.zig", "Dev/run_jobs.zig", "TESTING/ecu.zig" }) |p| {
+        try std.testing.expect(inNotInstalled(p));
+    }
+    for ([_][]const u8{ "front.zig", "linker/x.zig", "link", "devices.zig" }) |p| {
+        try std.testing.expect(!inNotInstalled(p));
+    }
 }
 
 /// root.zig's file declarations, `pub const name = @import("path");`, by name; a namespace
@@ -1105,7 +1115,7 @@ fn hasParentSegment(target: []const u8) bool {
 /// included), or, from an installed file (one on none of `testing_allowed`, `link_names_interp`
 /// and `link_test_helpers`), any path with a `..` segment (ruling P4-R13 c: so
 /// `../src/dev/run_jobs.zig` cannot come back in by another way). Import paths are read as Zig
-/// reads them, escapes decoded. A file on `link_names_interp` or `link_test_helpers` (ruling
+/// reads them, escapes decoded, and compared without regard to letter case. A file on `link_names_interp` or `link_test_helpers` (ruling
 /// P4-R15) is exempt from (d), may import `link_test_helpers`, and of the interpreter may import
 /// only `link_interp_files` and name no declaration.
 fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]const u8 {
@@ -1130,7 +1140,9 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
         const target = try literal(a, code[start .. end + 1]);
         if (!std.mem.endsWith(u8, target, ".zig")) continue;
         if (std.mem.startsWith(u8, target, "/")) return try std.fmt.allocPrint(a, "imports a path outside the source folder ({s})", .{target});
-        const imported = try importedPath(a, path, target);
+        // Compared without regard to letter case: on macOS `Dev/x.zig` is `dev/x.zig`, and Zig
+        // compiles it (every list here is lower case).
+        const imported = try std.ascii.allocLowerString(a, try importedPath(a, path, target));
         if (std.mem.eql(u8, imported, "..") or std.mem.startsWith(u8, imported, "../")) return try std.fmt.allocPrint(a, "imports a path outside the source folder ({s})", .{target});
         if (!link_file and !helper and hasParentSegment(target)) return try std.fmt.allocPrint(a, "imports a path with a .. segment ({s})", .{target});
         if (std.mem.startsWith(u8, imported, "inter" ++ "p/") and !(link_file and named(&link_interp_files, imported))) return try std.fmt.allocPrint(a, "reaches the interpreter ({s})", .{imported});
@@ -1277,6 +1289,16 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "testing/ecu.zig", .code = "const t = @import(\"../../src/testing/trace_follow.zig\");", .why = "imports a path outside the source folder" },
         .{ .path = "link/obd.zig", .code = "const r = @import(\"../../src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
         .{ .path = "svc/x.zig", .code = "const c = @import(\"../config.zig\");", .why = "imports a path with a .. segment" },
+        // A folder or file name in another letter case: on macOS's file system it is the same
+        // file, and Zig compiles it (merge re-review of plan 4 into plan 5, O1; final review B,
+        // Minor 2).
+        .{ .path = "link/live.zig", .code = "const e = @import(\"../INTER" ++ "P/engine.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "link/obd.zig", .code = "const e = @import(\"../Inter" ++ "p/Engine.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "main.zig", .code = "const r = @import(\"Dev/run_jobs.zig\");", .why = "imports the dev runner" },
+        .{ .path = "front.zig", .code = "const l = @import(\"Link/live.zig\");", .why = "imports a link file that names the interpreter" },
+        .{ .path = "front.zig", .code = "const l = @import(\"link/Live.zig\");", .why = "imports a link file that names the interpreter" },
+        .{ .path = "sgbd.zig", .code = "const t = @import(\"Testing/trace_follow.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "testing/ecu.zig", .code = "const r = @import(\"../DEV/run_jobs.zig\");", .why = "imports the dev runner" },
     }) |c| {
         // As the scan hands each file over: `@"…"` identifiers decoded.
         const code = try decodedText(arena.allocator(), c.path, try arena.allocator().dupeZ(u8, c.code));
