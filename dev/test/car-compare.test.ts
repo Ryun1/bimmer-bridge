@@ -478,7 +478,7 @@ describe("stopsRun", () => {
 });
 
 describe("job lists", () => {
-  const files = ["session-b.json", "session-c.json"].map((f) => new URL(`../m2/${f}`, import.meta.url));
+  const files = ["session-b.json", "session-c.json", "session-e-volts.json"].map((f) => new URL(`../m2/${f}`, import.meta.url));
 
   it.each(files.map((f) => [f.pathname.split("/").pop()!, f] as const))("%s reads and has no gate-refused read", (_name, file) => {
     const jobs = readJobList(readFileSync(file, "utf8"));
@@ -502,6 +502,17 @@ describe("job lists", () => {
 
   it("session B is NVE_65 IDENT alone", () => {
     expect(readJobList(readFileSync(files[0]!, "utf8"))).toEqual([{ ecu: "NVE_65", job: "IDENT" }]);
+  });
+
+  it("trip E sends nothing the .NET engine did not run on this car on 2026-12-04", () => {
+    const read = (f: string) => readJobList(readFileSync(new URL(`../m2/${f}`, import.meta.url), "utf8"));
+    const c = read("session-c.json");
+    expect(c).toHaveLength(20);
+    // The voltage read and the MCP step's fault read are two of session C's twenty.
+    expect(read("session-e-volts.json")).toEqual([{ ecu: "KOMB60", job: "STATUS_KLEMMENSPANNUNG" }]);
+    expect(c).toContainEqual({ ecu: "KOMB60", job: "STATUS_KLEMMENSPANNUNG" });
+    expect(c).toContainEqual({ ecu: "NVE_65", job: "FS_LESEN" });
+    expect(read("session-b.json")).toEqual([{ ecu: "NVE_65", job: "IDENT" }]);
   });
 
   it("gateRefusedIn finds a refused read whatever the case", () => {
