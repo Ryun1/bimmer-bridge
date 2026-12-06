@@ -127,6 +127,14 @@ const Plan = struct {
     screened: ?[]const u8 = null,
 };
 
+/// For tests: see `EngineRunner.box_probe`.
+pub const BoxProbe = struct {
+    ctx: *anyopaque,
+    f: *const fn (ctx: *anyopaque, r: *EngineRunner, at: At) void,
+
+    pub const At = enum { cancel, clear };
+};
+
 pub const EngineRunner = struct {
     options: Options,
     /// SharedDataDict, one per process.
@@ -134,7 +142,16 @@ pub const EngineRunner = struct {
     /// AbortJobFunc and the clock's slices: set by `cancel`, cleared by `start`.
     abort: std.atomic.Value(bool) = .init(false),
     offline_box: ?*Box = null,
+    /// The request's live engine and its Live. Set and cleared on the request thread, each time
+    /// under `box_lock`, which `cancel` also holds while it reads the pointer and cancels the
+    /// Live (ruling P5-R32): a cancel from another thread never meets a box being cleared and
+    /// freed. Lock order: `box_lock`, then the link's handle lock (inside Live.cancel); neither
+    /// is held across a send, a receive or a job.
     live_box: ?*Box = null,
+    box_lock: std.Io.Mutex = .init,
+    /// For tests: called with `box_lock` held, where `cancel` has read the box and where the
+    /// request's end clears it (ruling P5-R32).
+    box_probe: ?BoxProbe = null,
     /// The request's memory: `screened` and the live job's names. Reset by `begin`.
     request_arena: std.heap.ArenaAllocator,
     /// The job's memory: its plan, failure text and anything the worker copies. Reset by `start`.
@@ -297,7 +314,13 @@ pub const EngineRunner = struct {
         // Break: `if (_state != ApiState.Busy) return;`
         if (self.published.load(.acquire)) return;
         self.abort.store(true, .release);
-        if (self.live_box) |b| b.cable_live.?.cancel();
+        const io = self.options.io;
+        self.box_lock.lockUncancelable(io);
+        defer self.box_lock.unlock(io);
+        if (self.live_box) |b| {
+            if (builtin.is_test) if (self.box_probe) |p| p.f(p.ctx, self, .cancel);
+            b.cable_live.?.cancel();
+        }
     }
 
     fn failure(ctx: *anyopaque) error_map.EngineError {
@@ -340,7 +363,7 @@ pub const EngineRunner = struct {
         }
         self.joinFinished();
         self.latchFrom(&b.cable_live.?, self.live_ecu, "ENDE");
-        self.live_box = null;
+        self.setLiveBox(null);
         self.destroyBox(b);
     }
 
@@ -359,6 +382,16 @@ pub const EngineRunner = struct {
             self.done.waitTimeout(io, .{ .duration = .{ .raw = .fromMilliseconds(left), .clock = .awake } }) catch {};
         }
         return true;
+    }
+
+    /// Sets or clears `live_box` under `box_lock` (ruling P5-R32). The box is made before and
+    /// freed after, outside the lock.
+    fn setLiveBox(self: *EngineRunner, b: ?*Box) void {
+        const io = self.options.io;
+        self.box_lock.lockUncancelable(io);
+        defer self.box_lock.unlock(io);
+        if (builtin.is_test and b == null) if (self.box_probe) |p| p.f(p.ctx, self, .clear);
+        self.live_box = b;
     }
 
     fn joinFinished(self: *EngineRunner) void {
@@ -412,10 +445,10 @@ pub const EngineRunner = struct {
                 .busy => |sentence| return .{ .fail = .{ .state = .failed, .code = native.locked, .text = try a.dupe(u8, sentence) } },
                 .none => {},
             };
-            if (self.live_box == null) self.live_box = self.makeBox(.live) catch |e| switch (e) {
+            if (self.live_box == null) self.setLiveBox(self.makeBox(.live) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.FolderUnreadable => return .{ .fail = sysFailure() },
-            };
+            });
             const ra = self.request_arena.allocator();
             self.live_ecu = try ra.dupe(u8, call.ecu);
             self.live_job = try ra.dupe(u8, job);
@@ -1111,8 +1144,14 @@ test "a second job of the request reuses the engine and the open cable; begin dr
     t.rr().begin();
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
     const engine_before = &t.r.live_box.?.e;
+    // The Live does not move after interface() (ruling P5-R27): the engine's interface points at
+    // the Live in the request's box, before and after a second job.
+    const live_before = &t.r.live_box.?.cable_live.?;
+    try testing.expectEqual(@as(*anyopaque, live_before), t.r.live_box.?.e.options.interface.ctx);
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
     try testing.expectEqual(engine_before, &t.r.live_box.?.e);
+    try testing.expectEqual(live_before, &t.r.live_box.?.cable_live.?);
+    try testing.expectEqual(@as(*anyopaque, live_before), t.r.live_box.?.e.options.interface.ctx);
     try testing.expectEqual(1, t.cab.opens);
     try testing.expectEqual(1, t.cab.lives);
     try testing.expectEqual(1, t.cab.holder_checks);
@@ -1386,6 +1425,55 @@ test "cancel stops an endless job: the interpreter's flag and the cable's" {
     // The next job starts uncancelled (its transmit_cancel(false)).
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
     try testing.expectEqual(false, t.cab.sessionCancelled().?);
+}
+
+/// Records, at each place `cancel` reads `live_box` and the request's end clears it, whether
+/// `box_lock` was held there (ruling P5-R32).
+const BoxLockSeen = struct {
+    cancel_held: ?bool = null,
+    clear_held: ?bool = null,
+
+    fn probe(self: *BoxLockSeen) BoxProbe {
+        return .{ .ctx = self, .f = f };
+    }
+
+    fn f(ctx: *anyopaque, r: *EngineRunner, at: BoxProbe.At) void {
+        const self: *BoxLockSeen = @ptrCast(@alignCast(ctx));
+        const free = r.box_lock.tryLock();
+        if (free) r.box_lock.unlock(r.options.io);
+        switch (at) {
+            .cancel => self.cancel_held = !free,
+            .clear => self.clear_held = !free,
+        }
+    }
+};
+
+test "a cancel and the request's end never meet on the live box: both hold the box lock (P5-R32)" {
+    // Sequenced: a live job held in its wait, a cancel while it runs (the read of the box and
+    // the Live's cancel), then the request's end (the box cleared, then freed). At each place the
+    // probe sees whether the lock is held: a cancel that read the box outside it could read a box
+    // the request thread is clearing and freeing.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    var seen: BoxLockSeen = .{};
+    t.r.box_probe = seen.probe();
+    t.held.block.store(true, .release);
+    t.rr().begin();
+    t.rr().start(.{ .ecu = "T", .job = "ENDLOS" });
+    t.held.sleeping.waitUncancelable(testing.io);
+    t.rr().cancel();
+    try testing.expectEqual(@as(?bool, true), seen.cancel_held);
+    try testing.expectEqual(true, t.cab.sessionCancelled().?);
+    t.held.block.store(false, .release);
+    t.held.release.set(testing.io);
+    _ = t.r.waitPublished(std.math.maxInt(u64));
+    try testing.expectEqual(@as(?bool, null), seen.clear_held);
+    t.rr().end();
+    try testing.expectEqual(@as(?bool, true), seen.clear_held);
+    try testing.expectEqual(null, t.r.live_box);
+    // Nothing is held after either.
+    try testing.expect(t.r.box_lock.tryLock());
+    t.r.box_lock.unlock(testing.io);
 }
 
 test "a job in waitex 60000 is stopped by cancel within one slice and is not stuck" {
