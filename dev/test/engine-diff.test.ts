@@ -940,6 +940,37 @@ describe("engine-diff.ts jobs and screen against two fake engines", () => {
     expect(j.stdout).toContain("latched, NOT compared: 1");
   }, 60_000);
 
+  // Final fix wave (final-review-D2.md I-1): `same` is split by what was compared; print only.
+  it("screen: the tally splits same by what was compared, and says so when no job result was", () => {
+    const out = join(dir, "screen.jsonl");
+    const mixed = { FAKE_ENGINE_REFUSE: JSON.stringify({ READ_A: "job_not_allowed", READ_B: "cable_not_found", READ_C: "ediabas_error" }) };
+    const r = runMode("screen", fake("net", mixed), fake("zig", mixed), out, ["--only", "syn"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(lines<ScreenRow>(out).map((x) => [x.job, x.net, x.class])).toEqual([
+      ["INFO", null, "same"],
+      ["READ_A", "job_not_allowed", "same"],
+      ["READ_A", "job_not_allowed", "same"],
+      ["READ_B", "cable_not_found", "same"],
+      ["READ_C", "ediabas_error", "same"],
+    ]);
+    expect(r.stdout).toMatch(/^ {2}same: 5$/m);
+    expect(r.stdout).toMatch(/^ {4}refused by name on both, before the job ran: 2$/m);
+    expect(r.stdout).toMatch(/^ {4}stopped on both before the job reached the car \(.*cable_not_found.*\): 1$/m);
+    expect(r.stdout).toMatch(/^ {4}the same error on both, from the job or the engine: 1$/m);
+    expect(r.stdout).toMatch(/^ {4}results compared: 1$/m);
+    expect(r.stdout).not.toContain("no job result was compared");
+
+    // Every job stops at the absent cable on both (the empty-folder run): the same exit, 0, and a
+    // line that says no result was compared.
+    const none = join(dir, "none.jsonl");
+    const stop = { FAKE_ENGINE_REFUSE: JSON.stringify({ INFO: "cable_not_found", READ_A: "cable_not_found", READ_B: "cable_not_found", READ_C: "cable_not_found" }) };
+    const s = runMode("screen", fake("net2", stop), fake("zig2", stop), none, ["--only", "syn"]);
+    expect(s.status, s.stderr).toBe(0);
+    expect(s.stdout).toMatch(/^ {4}stopped on both before the job reached the car \(.*\): 5$/m);
+    expect(s.stdout).toMatch(/^ {4}results compared: 0$/m);
+    expect(s.stdout).toMatch(/^no job result was compared: /m);
+  }, 60_000);
+
   // Final fix wave (P5-R42, final-review-D2.md I-2): screen compares recording lines as jobs does.
   it("screen: unequal recording lines make a row different; equal ones keep it the same", () => {
     const out = join(dir, "screen.jsonl");

@@ -460,6 +460,14 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   differ, or an error stops the run (a replacement engine that is not a replay build, a failed
   write), `--out` is still tallied, and the exit is 3 when a stopping row is there, else 2. At most 20 differences are
   kept per row.
+- In `screen`, the tally splits the job rows that are `same` by what was compared, read from the
+  .NET error code: `refused by name on both, before the job ran` (one of `REFUSALS`), `stopped on
+  both before the job reached the car` (the rest of the not-started codes: `cable_not_found`,
+  `not_run`, `sgbd_unreadable`, …), `the same error on both, from the job or the engine` (any other
+  code), and `results compared` (an answer on both; always printed, 0 included). A run in which no
+  job answered with a result on both engines prints `no job result was compared: …`. This is print
+  only: such a run still exits 0 when every row is `same`, so read these lines before taking a 0 as
+  a comparison of what the jobs read.
 - Before the owner's run (task 13's step 4 on the fixtures, `task-13-step4-report.md`):
   - DS2 files (the gate refuses the DS2 concept) latch BOTH engines on a source that opens (a
     recording file, a folder that still has files, an empty file): the first DS2 job that passes
@@ -469,7 +477,9 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   - On an empty-folder source (no recording: every open fails as no device) they do not latch:
     INITIALISIERUNG stops at `xconnect` before the concept reaches the gate, and both engines
     answer `cable_not_found`, which is `same` when the answers are identical (P5-R38). Such a row
-    compares the screen and where the job stopped, not a result.
+    compares the screen and where the job stopped, not a result; the tally counts it under
+    `stopped on both before the job reached the car`, and `results compared` shows how few rows
+    compared a result.
   - A job that runs offline and never ends (as `fix_job.prg`'s `STATUS_ENDLOS`) costs each engine
     its own job timeout (`jobTimeoutSeconds`, 30 s by default), one engine after the other;
     `--timeout` must be longer, or the tool's own `engine_timeout` makes the row `different`.

@@ -64,6 +64,10 @@
  * details.latched) is `latched` (P5-R39): it compared nothing, has a tally line of its own, is
  * said once on stderr where it first appears, and makes the exit 1 at least; a run whose engines
  * start latched (their health says so: a kept --state) says so before it asks anything.
+ * In `screen`, the tally splits the job rows that are `same` by what was compared (by the .NET
+ * code): refused by name on both, stopped on both before the job reached the car, the same error
+ * on both, and results compared (always printed); a run in which no job answered with a result on
+ * both engines says so on a line of its own. Print only: the exit is unchanged.
  * Engine-supplied text is printed with control characters escaped.
  */
 import { existsSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync } from "node:fs";
@@ -72,6 +76,8 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import {
   classifyScreen,
   compareAnswers,
+  NOT_STARTED,
+  REFUSALS,
   diffValues,
   Engine,
   pathClass,
@@ -650,12 +656,34 @@ async function runScreen(net: ReplayEngine, zig: ReplayEngine, args: ReplayArgs)
   return true;
 }
 
-/** Prints one group of the tally: its count and its classes. */
-function printClasses(what: string, classes: ScreenClass[]): void {
+/**
+ * What a `same` job row compared, by its .NET error code (final-review-D2.md I-1): a refusal by
+ * name (REFUSALS), a stop before the job reached the car (the rest of NOT_STARTED), the same error
+ * from the job or the engine (any other code; EDIABAS error 98 among them, as the row keeps only
+ * the code), or the job's results (no error).
+ */
+type SameKind = "refused" | "stopped" | "error" | "results";
+const sameKind = (net: string | null): SameKind => (net === null ? "results" : REFUSALS.has(net) ? "refused" : NOT_STARTED.has(net) ? "stopped" : "error");
+const SAME_KINDS: [SameKind, string][] = [
+  ["refused", "refused by name on both, before the job ran"],
+  ["stopped", "stopped on both before the job reached the car (cable_not_found, not_run, sgbd_unreadable, …)"],
+  ["error", "the same error on both, from the job or the engine"],
+];
+
+/** Prints one group of the tally: its count and its classes; with `sameCodes` (the .NET codes of
+ * its `same` rows), `same` split by what was compared, `results compared` always printed. */
+function printClasses(what: string, classes: ScreenClass[], sameCodes?: (string | null)[]): void {
   print(`${what}: ${classes.length}`);
   for (const c of RANK) {
     const n = classes.filter((x) => x === c).length;
     if (n > 0) print(c === "latched" ? `  latched, NOT compared: ${n} (both engines were already latched: each job was refused by the latch before it ran)` : `  ${c}: ${n}`);
+    if (c !== "same" || sameCodes === undefined) continue;
+    const kinds = sameCodes.map(sameKind);
+    for (const [k, text] of SAME_KINDS) {
+      const m = kinds.filter((x) => x === k).length;
+      if (m > 0) print(`    ${text}: ${m}`);
+    }
+    print(`    results compared: ${kinds.filter((x) => x === "results").length}`);
   }
 }
 
@@ -673,11 +701,16 @@ function tallyOut(mode: "jobs" | "screen", out: string): number {
     printClasses("requests", asked);
   } else {
     const rows = readLines<ScreenRow>(out);
-    asked = rows.filter((r) => r.job !== LIST_ROW).map((r) => r.class);
+    const jobRows = rows.filter((r) => r.job !== LIST_ROW);
+    asked = jobRows.map((r) => r.class);
     const lists = rows.filter((r) => r.job === LIST_ROW).map((r) => r.class);
     all = [...asked, ...lists];
-    printClasses("job requests", asked);
+    const sameCodes = jobRows.filter((r) => r.class === "same").map((r) => r.net);
+    printClasses("job requests", asked, sameCodes);
     if (lists.length > 0) printClasses("file lists that failed on either side", lists);
+    if (jobRows.length > 0 && !jobRows.some((r) => r.net === null && r.zig === null)) {
+      print("no job result was compared: no job answered with a result on both engines, so each row compared the screen and where the job stopped or failed, not what a job read");
+    }
   }
   if (all.includes("ZIG_STARTED_WHAT_NET_REFUSED")) {
     print("STOP: the Zig engine started a job the .NET engine did not");
