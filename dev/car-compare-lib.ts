@@ -77,15 +77,24 @@ function sameValue(a: unknown, b: unknown): boolean {
   return typeof a === typeof b && JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** One job's two outcomes: result sets compared per set by field name (type and value). */
-export function compareJobResults(vmIn: unknown, nativeIn: unknown): Comparison {
+/**
+ * One job's two outcomes: result sets compared per set by field name (type and value).
+ * `exact`: both sides are EdiabasLib's, so GRUPPE and FAMILIE are compared like any field, no
+ * emulation note is added, and a both_error whose messages differ has a `message` difference.
+ */
+export function compareJobResults(vmIn: unknown, nativeIn: unknown, opts: { exact?: boolean } = {}): Comparison {
+  const exact = opts.exact === true;
   const vm = asResponse(vmIn);
   const native = asResponse(nativeIn);
   if (!vm.ok || !native.ok) {
     const kind = !vm.ok && !native.ok ? "both_error" : !vm.ok ? "vm_error" : "native_error";
-    const differences = !vm.ok && !native.ok && vm.code !== native.code ? [{ path: "code", vm: vm.code, native: native.code }] : [];
+    const differences: Difference[] = [];
+    if (!vm.ok && !native.ok) {
+      if (vm.code !== native.code) differences.push({ path: "code", vm: vm.code, native: native.code });
+      if (exact && vm.message !== native.message) differences.push({ path: "message", vm: vm.message, native: native.message });
+    }
     const out: Comparison = { kind, differences };
-    if (!native.ok && /BIP[-_]00(07|11)/.test(native.message) && (vm.ok || !/BIP[-_]00(07|11)/.test(vm.message))) out.note = EMULATION_NOTE;
+    if (!exact && !native.ok && /BIP[-_]00(07|11)/.test(native.message) && (vm.ok || !/BIP[-_]00(07|11)/.test(vm.message))) out.note = EMULATION_NOTE;
     return out;
   }
 
@@ -101,7 +110,7 @@ export function compareJobResults(vmIn: unknown, nativeIn: unknown): Comparison 
   for (let i = 0; i < Math.min(setsA.length, setsB.length); i++) {
     const sa = setsA[i] ?? {};
     const sb = setsB[i] ?? {};
-    const names = [...new Set([...Object.keys(sa), ...Object.keys(sb)])].filter((n) => !IGNORED_FIELDS.has(n.toUpperCase()));
+    const names = [...new Set([...Object.keys(sa), ...Object.keys(sb)])].filter((n) => exact || !IGNORED_FIELDS.has(n.toUpperCase()));
     for (const name of names) {
       if (!sameValue(sa[name], sb[name])) differences.push({ path: `sets[${i}].${name}`, vm: sa[name], native: sb[name] });
     }
@@ -155,4 +164,158 @@ export function gateRefusedIn(jobs: JobSpec[], file: GateRefusedFile): string[] 
   const key = (ecu: string, job: string) => `${ecu.toUpperCase()} ${job.toUpperCase()}`;
   const refused = new Set(file.refused.map((r) => key(r.ecu, r.job)));
   return jobs.filter((j) => refused.has(key(j.ecu, j.job))).map((j) => `${j.ecu} ${j.job}`);
+}
+
+/**
+ * Throws unless `expected` is a run of exactly this job list, in order: "the reference run has N jobs and the
+ * job list M", or "reference [i] is ECU JOB, the job list has ECU JOB".
+ */
+export function checkExpected(jobs: JobSpec[], expected: RunLine[]): void {
+  if (expected.length !== jobs.length) throw new Error(`the reference run has ${expected.length} jobs and the job list ${jobs.length}`);
+  jobs.forEach((j, i) => {
+    const r = expected[i]!;
+    if (r.ecu !== j.ecu || r.job !== j.job) throw new Error(`reference [${i}] is ${r.ecu} ${r.job}, the job list has ${j.ecu} ${j.job}`);
+    // A line without a response must not read as "the reference failed here too".
+    if (typeof r.response !== "object" || r.response === null || typeof r.response.ok !== "boolean") throw new Error(`reference [${i}] has no response`);
+  });
+}
+
+/** Whether a run stops after `got`: it is an error, and the reference's was not (`expected` null: any error stops). */
+export function unexpectedFailure(expected: Response | null, got: Response): boolean {
+  return !got.ok && (expected === null || expected.ok);
+}
+
+/** What the native side's check reads of the engine's health (mac-mcp's NativeHealthSchema). */
+export interface NativeHealth {
+  engine: string;
+  version: string;
+  kline: string;
+  cable: { state: string; port?: string | null | undefined };
+  policyVersion?: number | null | undefined;
+}
+
+/** What `run` asks of the native engine: `--engine NAME` and `--rehearsal`. */
+export interface NativeWant {
+  engine?: string | undefined;
+  rehearsal: boolean;
+}
+
+/**
+ * Why this engine must not be sent a job, or null. In this order: another engine than the one
+ * named; a rehearsal on anything but a replay build; a replay build outside a rehearsal; a real
+ * cable that is not free. `replay` is the cable state of a replay build (plan 5).
+ */
+export function nativeReady(h: { engine: string; cable: { state: string; port?: string | null | undefined } }, want: NativeWant): string | null {
+  if (want.engine !== undefined && h.engine !== want.engine) return `the engine is ${h.engine}, not ${want.engine}`;
+  const state = h.cable.state;
+  if (want.rehearsal && state !== "replay") return `--rehearsal needs a replay build, and this engine's cable is ${state}`;
+  if (!want.rehearsal && state === "replay") return "this is a replay build: it never runs at the car";
+  if (!want.rehearsal && state !== "free") return `the cable is ${state}${h.cable.port ? ` (${h.cable.port})` : ""}, not free; untick it in UTM's USB menu if the VM has it`;
+  return null;
+}
+
+/** The native side's check line, engine name first; throws nativeReady's refusal, which says nothing was sent. */
+export function nativeCheckLine(h: NativeHealth, want: NativeWant): string {
+  const refusal = nativeReady(h, want);
+  if (refusal !== null) throw new Error(`${refusal}; nothing was sent`);
+  return `${h.engine} ${h.version}, libkline ${h.kline}, cable ${h.cable.state} at ${h.cable.port ?? "?"}, policy version ${h.policyVersion ?? "?"}`;
+}
+
+/** A comparison's kind with the two sides' names in place of vm and native. */
+export function kindLabel(kind: Comparison["kind"], labels: readonly [string, string]): string {
+  if (kind === "vm_error") return `${labels[0]}_error`;
+  if (kind === "native_error") return `${labels[1]}_error`;
+  return kind;
+}
+
+/** One side of a run: its check before any job, and one job sent (a bridge error comes back as a response). */
+export interface RunSide {
+  name: string;
+  /** Throws if the side must not be sent a job; else the line to print. */
+  check(): Promise<string>;
+  send(job: JobSpec): Promise<Response>;
+}
+
+export interface RunOptions {
+  /** Where the lines go, for the messages. */
+  out: string;
+  append(text: string): void;
+  log(line: string): void;
+  /** `--expect`: a run of this job list; a failure where its line at the same index was a result stops the run. */
+  reference?: RunLine[] | undefined;
+  /** `--must-pass`: any failure stops the run. */
+  mustPass?: boolean | undefined;
+}
+
+/**
+ * Sends each job once, in order, after the side's check; one line per job, appended before the
+ * next is sent. Exit 3: a refusal (STOP_CODES) stopped the run. Exit 4: with `mustPass` or a
+ * `reference`, a failure the reference did not have stopped it. Nothing is sent after a stop,
+ * and nothing is ever sent again.
+ */
+export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions): Promise<number> {
+  const { reference, mustPass = false, out, log } = opts;
+  if (reference !== undefined && mustPass) throw new Error("--must-pass or --expect, not both");
+  if (reference !== undefined) checkExpected(jobs, reference);
+  // Before any job: the backend answers and the cable is where this side needs it.
+  log(`${side.name}: ${await side.check()}`);
+  const started = Date.now();
+  for (const [i, j] of jobs.entries()) {
+    const t0 = Date.now();
+    const response = await side.send(j);
+    const line: RunLine = { ecu: j.ecu, job: j.job, response, at: new Date().toISOString() };
+    opts.append(`${JSON.stringify(line)}\n`);
+    log(`${j.ecu} ${j.job}: ${response.ok ? "ok" : `[${response.code}]`} (${Date.now() - t0} ms)`);
+    const done = i + 1;
+    // stopsRun narrows `response` to a result when false; `failed` keeps the error for the next check.
+    const failed = response.ok ? null : response;
+    if (stopsRun(response)) {
+      log(`STOPPED after job ${done} of ${jobs.length}: [${response.code}] ${response.message}`);
+      log(`${jobs.length - done} jobs not sent. Do not run them again; tell Ryan what was refused (above). Written to ${out}`);
+      return 3;
+    }
+    if ((mustPass || reference !== undefined) && failed !== null && unexpectedFailure(reference ? reference[i]!.response : null, failed)) {
+      log(`STOPPED after job ${done} of ${jobs.length}: [${failed.code}] ${failed.message}`);
+      log(`This read failed where the reference did not. ${jobs.length - done} jobs not sent. Do not run them again. Written to ${out}`);
+      return 4;
+    }
+  }
+  log(`${jobs.length} jobs in ${Math.round((Date.now() - started) / 1000)} s; written to ${out}`);
+  return 0;
+}
+
+function show(v: unknown): string {
+  const s = JSON.stringify(v);
+  return s === undefined ? "(absent)" : s.length > 120 ? `${s.slice(0, 119)}…` : s;
+}
+
+/**
+ * Pairs two runs job by job and prints each job's kind, the side errors and the differences, the
+ * tally and the IFH-0003 counts, with `labels` (default VM, native) naming the sides. Exit 0 only
+ * when both runs have jobs, the same number, and every job is `match`.
+ */
+export function compareRuns(a: RunLine[], b: RunLine[], opts: { labels?: readonly [string, string] | undefined; exact?: boolean | undefined; log(line: string): void }): number {
+  const labels = opts.labels ?? (["VM", "native"] as const);
+  const [la, lb] = labels;
+  const log = opts.log;
+  const n = Math.min(a.length, b.length);
+  if (a.length !== b.length) log(`The runs differ in length: ${la} ${a.length} jobs, ${lb} ${b.length}; comparing the first ${n}.`);
+  if (n === 0) log("Nothing was compared: both runs must have jobs.");
+  const tally = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x.ecu !== y.ecu || x.job !== y.job) throw new Error(`job ${i} is ${x.ecu} ${x.job} in the ${la} run but ${y.ecu} ${y.job} in the ${lb} run: not the same job list`);
+    const c = compareJobResults(x.response, y.response, { exact: opts.exact === true });
+    const kind = kindLabel(c.kind, labels);
+    tally.set(kind, (tally.get(kind) ?? 0) + 1);
+    log(`${x.ecu} ${x.job}: ${kind}`);
+    if (!x.response.ok) log(`  ${la}: [${x.response.code}] ${x.response.message}`);
+    if (!y.response.ok) log(`  ${lb}: [${y.response.code}] ${y.response.message}`);
+    for (const d of c.differences) log(`  ${d.path}: ${la} ${show(d.vm)}, ${lb} ${show(d.native)}`);
+    if (c.note) log(`  note: ${c.note}`);
+  }
+  log([...tally].map(([k, count]) => `${k} ${count}`).join(", "));
+  log(`IFH-0003: ${la} ${countIfh0003(a)}, ${lb} ${countIfh0003(b)}`);
+  return a.length === b.length && n > 0 && [...tally.keys()].every((k) => k === "match") ? 0 : 1;
 }

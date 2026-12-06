@@ -3,7 +3,25 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { PolicyGuard } from "../../mac-mcp/src/policy.ts";
-import { compareJobResults, countIfh0003, gateRefusedIn, readGateRefused, readJobList, stopsRun } from "../car-compare-lib.ts";
+import {
+  checkExpected,
+  compareJobResults,
+  compareRuns,
+  countIfh0003,
+  gateRefusedIn,
+  kindLabel,
+  nativeCheckLine,
+  nativeReady,
+  readGateRefused,
+  readJobList,
+  runJobs,
+  stopsRun,
+  unexpectedFailure,
+  type JobSpec,
+  type Response,
+  type RunLine,
+} from "../car-compare-lib.ts";
+import { parseCompareArgs, parseRunArgs } from "../car-compare.ts";
 
 const ok = (sets: Record<string, unknown>[], o: Record<string, unknown> = {}) => ({
   ok: true as const,
@@ -54,6 +72,275 @@ describe("compareJobResults", () => {
     const r = compareJobResults(ok([{ A: 1 }]), err("ediabas_error", "EDIABAS reported error 67: BIP-0007: DIVISION BY ZERO"));
     expect(r.kind).toBe("native_error");
     expect(r.note).toMatch(/7\.7\.3/);
+  });
+});
+
+describe("compareJobResults, exact", () => {
+  it("GRUPPE and FAMILIE are compared", () => {
+    const c = compareJobResults(ok([{ GRUPPE: "A", X: 1 }]), ok([{ GRUPPE: "B", X: 1 }]), { exact: true });
+    expect(c.kind).toBe("differ");
+    expect(c.differences).toEqual([{ path: "sets[0].GRUPPE", vm: "A", native: "B" }]);
+    expect(compareJobResults(ok([{ GRUPPE: "A" }]), ok([{ GRUPPE: "B" }])).kind).toBe("match");
+  });
+  it("adds no emulation note", () => {
+    expect(compareJobResults(ok([{}]), err("ediabas_error", "BIP-0007"), { exact: true }).note).toBeUndefined();
+  });
+  // Ruling P6-F2: the desk proof needs "the same code and message" on a both_error.
+  it("a both_error whose messages differ has a message difference, and the kind stays both_error", () => {
+    const c = compareJobResults(err("ediabas_error", "IFH-0009"), err("ediabas_error", "IFH-0003"), { exact: true });
+    expect(c).toEqual({ kind: "both_error", differences: [{ path: "message", vm: "IFH-0009", native: "IFH-0003" }] });
+    expect(compareJobResults(err("ediabas_error", "IFH-0009"), err("ediabas_error", "IFH-0003")).differences).toEqual([]);
+    expect(compareJobResults(err("ediabas_error", "IFH-0009"), err("ediabas_error", "IFH-0009"), { exact: true }).differences).toEqual([]);
+  });
+});
+
+describe("a run against a reference", () => {
+  const line = (ecu: string, job: string, response: object) => ({ ecu, job, response }) as never;
+  const jobs = [{ ecu: "A", job: "IDENT" }, { ecu: "B", job: "FS_LESEN" }];
+  it("checkExpected takes a run of the same list and refuses any other, naming the entry", () => {
+    expect(() => checkExpected(jobs, [line("A", "IDENT", ok([{}])), line("B", "FS_LESEN", err("ediabas_error"))])).not.toThrow();
+    expect(() => checkExpected(jobs, [line("A", "IDENT", ok([{}])), line("B", "IS_LESEN", ok([{}]))])).toThrow(/\[1\]/);
+    expect(() => checkExpected(jobs, [line("A", "IDENT", ok([{}]))])).toThrow(/has 1 jobs and the job list 2/);
+  });
+  it("checkExpected refuses a reference line with no response (it must not read as a failure the reference had)", () => {
+    expect(() => checkExpected(jobs, [line("A", "IDENT", ok([{}])), { ecu: "B", job: "FS_LESEN" } as never])).toThrow("reference [1] has no response");
+  });
+  it("unexpectedFailure: an error where the reference had a result, or any error with no reference", () => {
+    expect(unexpectedFailure(ok([{}]), err("ediabas_error"))).toBe(true);
+    expect(unexpectedFailure(err("ediabas_error"), err("job_timeout"))).toBe(false);
+    expect(unexpectedFailure(ok([{}]), ok([{}]))).toBe(false);
+    expect(unexpectedFailure(null, err("ediabas_error"))).toBe(true);
+    expect(unexpectedFailure(null, ok([{}]))).toBe(false);
+  });
+});
+
+describe("nativeReady", () => {
+  const h = (engine: string, state: string) => ({ engine, cable: { state, port: "/dev/cu.x" } });
+  it("the engine asked for, on a free cable, is ready", () => {
+    expect(nativeReady(h("ediabasd-zig", "free"), { engine: "ediabasd-zig", rehearsal: false })).toBeNull();
+    expect(nativeReady(h("ediabasd-net", "free"), { rehearsal: false })).toBeNull();
+  });
+  it("another engine is refused by name", () => {
+    expect(nativeReady(h("ediabasd-net", "free"), { engine: "ediabasd-zig", rehearsal: false })).toMatch(/ediabasd-net, not ediabasd-zig/);
+  });
+  it("a replay build never runs at the car, and a rehearsal never on a real cable", () => {
+    expect(nativeReady(h("ediabasd-zig", "replay"), { engine: "ediabasd-zig", rehearsal: false })).toMatch(/replay build/);
+    expect(nativeReady(h("ediabasd-zig", "free"), { engine: "ediabasd-zig", rehearsal: true })).toMatch(/needs a replay build/);
+    expect(nativeReady(h("ediabasd-zig", "replay"), { engine: "ediabasd-zig", rehearsal: true })).toBeNull();
+  });
+  it("a cable that is not free is refused as before", () => {
+    expect(nativeReady(h("ediabasd-zig", "locked"), { rehearsal: false })).toMatch(/locked.*not free/);
+  });
+});
+
+describe("kindLabel", () => {
+  it("names the sides", () => {
+    expect((["match", "differ", "vm_error", "native_error", "both_error"] as const).map((k) => kindLabel(k, ["net", "zig"]))).toEqual(["match", "differ", "net_error", "zig_error", "both_error"]);
+  });
+});
+
+// Task 2 (trip E): the native check, run's job loop (the stop rule) and compare's exit code.
+describe("trip E: nativeCheckLine", () => {
+  const health = (engine: string, state: string, port: string | null = "/dev/cu.x") => ({ engine, version: "0.9.1", kline: "1.4.0", cable: { state, port }, policyVersion: 7 });
+  it("names the engine first, then its version, libkline and the cable", () => {
+    expect(nativeCheckLine(health("ediabasd-zig", "free"), { engine: "ediabasd-zig", rehearsal: false })).toBe("ediabasd-zig 0.9.1, libkline 1.4.0, cable free at /dev/cu.x, policy version 7");
+  });
+  it("a rehearsal on a replay build passes and says so; the .NET engine's replay build too (P6-F12)", () => {
+    expect(nativeCheckLine(health("ediabasd-zig", "replay", null), { rehearsal: true })).toBe("ediabasd-zig 0.9.1, libkline 1.4.0, cable replay at ?, policy version 7");
+    expect(nativeCheckLine(health("ediabasd-net", "replay"), { engine: "ediabasd-net", rehearsal: true })).toMatch(/^ediabasd-net /);
+  });
+  it("a refusal is nativeReady's text and says nothing was sent", () => {
+    expect(() => nativeCheckLine(health("ediabasd-net", "free"), { engine: "ediabasd-zig", rehearsal: false })).toThrow("the engine is ediabasd-net, not ediabasd-zig; nothing was sent");
+    expect(() => nativeCheckLine(health("ediabasd-zig", "busy"), { rehearsal: false })).toThrow(
+      "the cable is busy (/dev/cu.x), not free; untick it in UTM's USB menu if the VM has it; nothing was sent",
+    );
+  });
+});
+
+describe("trip E: runJobs, the stop rule", () => {
+  const jobs: JobSpec[] = [
+    { ecu: "A", job: "J1" },
+    { ecu: "B", job: "J2" },
+    { ecu: "C", job: "J3" },
+  ];
+  const refLines = (rs: Response[]): RunLine[] => rs.map((response, i) => ({ ecu: jobs[i]!.ecu, job: jobs[i]!.job, response }));
+
+  /** A fake side: answers each job from `answers` in order and records what was sent. */
+  function harness(answers: Response[], check: () => Promise<string> = async () => "fake 1.0") {
+    const sent: string[] = [];
+    const log: string[] = [];
+    let file = "";
+    const side = {
+      name: "native",
+      check,
+      send: async (j: JobSpec) => {
+        sent.push(`${j.ecu} ${j.job}`);
+        const a = answers[sent.length - 1];
+        if (!a) throw new Error("the fake side has no answer for this job");
+        return a;
+      },
+    };
+    return {
+      sent,
+      log,
+      written: () => file.split("\n").filter(Boolean).map((l) => JSON.parse(l) as RunLine),
+      run: (o: { reference?: RunLine[]; mustPass?: boolean } = {}) => runJobs(side, jobs, { out: "OUT.jsonl", append: (t) => (file += t), log: (l) => log.push(l), ...o }),
+    };
+  }
+
+  it("without --must-pass or --expect, a failure does not stop the run (as before)", async () => {
+    const t = harness([ok([{}]), err("ediabas_error"), ok([{}])]);
+    expect(await t.run()).toBe(0);
+    expect(t.sent).toEqual(["A J1", "B J2", "C J3"]);
+    expect(t.written().map((l) => l.job)).toEqual(["J1", "J2", "J3"]);
+    expect(t.log[0]).toBe("native: fake 1.0");
+    expect(t.log.at(-1)).toMatch(/^3 jobs in \d+ s; written to OUT\.jsonl$/);
+  });
+
+  it("a refusal stops at once with exit 3, before the must-pass stop", async () => {
+    const t = harness([ok([{}]), err("frame_refused", "refused 0x30"), ok([{}])]);
+    expect(await t.run({ mustPass: true })).toBe(3);
+    expect(t.sent).toEqual(["A J1", "B J2"]);
+    expect(t.written().map((l) => l.response.ok)).toEqual([true, false]);
+    expect(t.log).toContain("STOPPED after job 2 of 3: [frame_refused] refused 0x30");
+  });
+
+  it("--must-pass: the first failure stops with exit 4 and nothing after it is sent", async () => {
+    const t = harness([ok([{}]), err("ediabas_error", "IFH-0003"), ok([{}])]);
+    expect(await t.run({ mustPass: true })).toBe(4);
+    expect(t.sent).toEqual(["A J1", "B J2"]);
+    expect(t.written().map((l) => `${l.ecu} ${l.job}`)).toEqual(["A J1", "B J2"]);
+    expect(t.log.slice(-2)).toEqual([
+      "STOPPED after job 2 of 3: [ediabas_error] IFH-0003",
+      "This read failed where the reference did not. 1 jobs not sent. Do not run them again. Written to OUT.jsonl",
+    ]);
+  });
+
+  it("--must-pass: a failure of the last job is still exit 4", async () => {
+    const t = harness([ok([{}]), ok([{}]), err("job_timeout", "t")]);
+    expect(await t.run({ mustPass: true })).toBe(4);
+    expect(t.log.slice(-2)).toEqual(["STOPPED after job 3 of 3: [job_timeout] t", "This read failed where the reference did not. 0 jobs not sent. Do not run them again. Written to OUT.jsonl"]);
+  });
+
+  it("--expect: a failure the reference also had at the same index goes on", async () => {
+    // The reference's failure is at index 1 only: a reference taken one job early or late would stop here.
+    const t = harness([ok([{}]), err("ediabas_error", "x"), ok([{}])]);
+    expect(await t.run({ reference: refLines([ok([{}]), err("ediabas_error", "y"), ok([{}])]) })).toBe(0);
+    expect(t.sent).toEqual(["A J1", "B J2", "C J3"]);
+  });
+
+  it("--expect: a failure where the reference had a result stops with exit 4 at that job", async () => {
+    // Taken one job late, the reference's line for job 1 would be a result and the run would stop at job 1.
+    const t = harness([err("ediabas_error", "x"), err("ediabas_error", "IFH-0009"), ok([{}])]);
+    expect(await t.run({ reference: refLines([err("ediabas_error", "x"), ok([{}]), ok([{}])]) })).toBe(4);
+    expect(t.sent).toEqual(["A J1", "B J2"]);
+    expect(t.written()).toHaveLength(2);
+    expect(t.log).toContain("STOPPED after job 2 of 3: [ediabas_error] IFH-0009");
+  });
+
+  it("--expect: a reference that is not this job list sends nothing", async () => {
+    const t = harness([ok([{}]), ok([{}]), ok([{}])]);
+    await expect(t.run({ reference: refLines([ok([{}]), ok([{}])]) })).rejects.toThrow(/has 2 jobs and the job list 3/);
+    expect(t.sent).toEqual([]);
+    expect(t.written()).toEqual([]);
+  });
+
+  const health = (engine: string, state: string) => ({ engine, version: "1", kline: "1", cable: { state, port: "/dev/cu.x" } });
+  it.each([
+    ["another engine", health("ediabasd-net", "free"), { engine: "ediabasd-zig", rehearsal: false }, /ediabasd-net, not ediabasd-zig; nothing was sent$/],
+    ["a cable not free", health("ediabasd-zig", "locked"), { engine: "ediabasd-zig", rehearsal: false }, /not free.*; nothing was sent$/],
+    ["a replay build at the car", health("ediabasd-zig", "replay"), { engine: "ediabasd-zig", rehearsal: false }, /replay build: it never runs at the car; nothing was sent$/],
+    ["a rehearsal on a real cable", health("ediabasd-zig", "free"), { engine: "ediabasd-zig", rehearsal: true }, /needs a replay build.*; nothing was sent$/],
+  ] as const)("a health with %s sends nothing at all", async (_name, h, want, message) => {
+    const t = harness([ok([{}]), ok([{}]), ok([{}])], async () => nativeCheckLine(h, want));
+    await expect(t.run({ mustPass: true })).rejects.toThrow(message);
+    expect(t.sent).toEqual([]);
+    expect(t.written()).toEqual([]);
+  });
+});
+
+describe("trip E: compareRuns", () => {
+  const run = (...rs: Response[]): RunLine[] => rs.map((response, i) => ({ ecu: "E", job: `J${i}`, response }));
+  const go = (a: RunLine[], b: RunLine[], o: { labels?: readonly [string, string]; exact?: boolean } = {}) => {
+    const log: string[] = [];
+    return { code: compareRuns(a, b, { log: (l) => log.push(l), ...o }), log };
+  };
+
+  it("exit 0 only when every job matches", () => {
+    expect(go(run(ok([{ A: 1 }]), err("ediabas_error")), run(ok([{ A: 1 }]), ok([{}]))).code).toBe(1);
+    const r = go(run(ok([{ A: 1 }])), run(ok([{ A: 1 }])));
+    expect(r.code).toBe(0);
+    expect(r.log).toEqual(["E J0: match", "match 1", "IFH-0003: VM 0, native 0"]);
+  });
+
+  // Ruling P6-F1: a pass must have measured every job of both runs.
+  it("runs of different lengths exit 1 even when the shared jobs match", () => {
+    const r = go(run(ok([{ A: 1 }]), ok([{ A: 2 }])), run(ok([{ A: 1 }])));
+    expect(r.code).toBe(1);
+    expect(r.log[0]).toBe("The runs differ in length: VM 2 jobs, native 1; comparing the first 1.");
+    expect(go(run(ok([{ A: 1 }])), run(ok([{ A: 1 }]), ok([{ A: 2 }])), { exact: true }).code).toBe(1);
+  });
+
+  it("an empty run is never a pass, under every flag", () => {
+    for (const o of [{}, { exact: true }, { labels: ["net", "zig"] as const, exact: true }]) {
+      expect(go([], [], o).code).toBe(1);
+      expect(go(run(ok([{}])), [], o).code).toBe(1);
+      expect(go([], run(ok([{}])), o).code).toBe(1);
+    }
+    expect(go([], []).log).toContain("Nothing was compared: both runs must have jobs.");
+  });
+
+  it("labels replace VM and native in every line, and kinds are named by side", () => {
+    const r = go(run(err("ediabas_error", "IFH-0009"), ok([{ A: 1 }])), run(ok([{}]), ok([{ A: 2 }]), ok([{}])), { labels: ["net", "zig"] });
+    expect(r.log).toEqual([
+      "The runs differ in length: net 2 jobs, zig 3; comparing the first 2.",
+      "E J0: net_error",
+      "  net: [ediabas_error] IFH-0009",
+      "E J1: differ",
+      "  sets[0].A: net 1, zig 2",
+      "net_error 1, differ 1",
+      "IFH-0003: net 0, zig 0",
+    ]);
+  });
+
+  it("--exact compares GRUPPE and a both_error's message", () => {
+    const a = run(ok([{ GRUPPE: "X" }]), err("ediabas_error", "IFH-0009"));
+    const b = run(ok([{ GRUPPE: "Y" }]), err("ediabas_error", "IFH-0003"));
+    expect(go(a, b).code).toBe(1); // the both_error is not a match either way
+    const r = go(a, b, { exact: true, labels: ["first", "second"] });
+    expect(r.code).toBe(1);
+    expect(r.log).toContain('  sets[0].GRUPPE: first "X", second "Y"');
+    expect(r.log).toContain('  message: first "IFH-0009", second "IFH-0003"');
+    expect(go(run(ok([{ GRUPPE: "X" }])), run(ok([{ GRUPPE: "Y" }]))).code).toBe(0);
+  });
+
+  it("a job list that differs is an error naming the job", () => {
+    expect(() => compareRuns([{ ecu: "E", job: "A", response: ok([{}]) }], [{ ecu: "E", job: "B", response: ok([{}]) }], { log: () => {} })).toThrow(
+      "job 0 is E A in the VM run but E B in the native run: not the same job list",
+    );
+  });
+});
+
+describe("trip E: argument errors", () => {
+  const base = ["--jobs", "j.json", "--out", "o.jsonl"];
+  it("run takes --engine, --rehearsal, --must-pass and --expect on the native side", () => {
+    expect(parseRunArgs(["--side", "native", ...base, "--engine", "ediabasd-zig", "--rehearsal", "--must-pass"])).toMatchObject({ engine: "ediabasd-zig", rehearsal: true, mustPass: true, expect: undefined });
+    expect(parseRunArgs(["--side", "native", ...base, "--expect", "ref.jsonl"])).toMatchObject({ engine: undefined, rehearsal: false, mustPass: false, expect: "ref.jsonl" });
+    expect(parseRunArgs(["--side", "vm", ...base, "--must-pass"])).toMatchObject({ side: "vm", mustPass: true });
+  });
+  it("--engine or --rehearsal with --side vm, and --must-pass with --expect, are refused", () => {
+    expect(() => parseRunArgs(["--side", "vm", ...base, "--engine", "ediabasd-zig"])).toThrow(/--engine and --rehearsal are for --side native/);
+    expect(() => parseRunArgs(["--side", "vm", ...base, "--rehearsal"])).toThrow(/--engine and --rehearsal are for --side native/);
+    expect(() => parseRunArgs(["--side", "native", ...base, "--must-pass", "--expect", "r.jsonl"])).toThrow(/--must-pass or --expect, not both/);
+  });
+  it("compare takes two files, --labels a,b and --exact", () => {
+    expect(parseCompareArgs(["a.jsonl", "b.jsonl"])).toEqual({ a: "a.jsonl", b: "b.jsonl", labels: ["VM", "native"], exact: false });
+    expect(parseCompareArgs(["a.jsonl", "--labels", "net,zig", "b.jsonl", "--exact"])).toEqual({ a: "a.jsonl", b: "b.jsonl", labels: ["net", "zig"], exact: true });
+    expect(() => parseCompareArgs(["a.jsonl"])).toThrow(/two run files/);
+    expect(() => parseCompareArgs(["a.jsonl", "b.jsonl", "--labels", "net"])).toThrow(/two names/);
+    expect(() => parseCompareArgs(["a.jsonl", "b.jsonl", "--labels", "net,"])).toThrow(/two names/);
+    expect(() => parseCompareArgs(["a.jsonl", "b.jsonl", "--labels", "net,net"])).toThrow(/two names/);
+    expect(() => parseCompareArgs(["a.jsonl", "b.jsonl", "--fast"])).toThrow(/unknown argument --fast/);
   });
 });
 

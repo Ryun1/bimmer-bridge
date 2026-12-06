@@ -25,6 +25,36 @@ node dev/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
 Needs `mac-mcp` built (`npm run build`) and, for native, `ediabasd`'s Release build. Outputs stay
 under `~/m2/`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
 
+Trip E's flags for `run` (the job loop is `runJobs` in `car-compare-lib.ts`, tested with a fake
+side):
+
+- `--engine NAME` (native only): the engine's health must name exactly `NAME` (`ediabasd-zig`,
+  `ediabasd-net`), or nothing is sent. The check line names the engine first:
+  `native: ediabasd-zig <version>, libkline …, cable free at …`.
+- `--rehearsal` (native only): the engine must be a replay build (cable state `replay`), of
+  either engine. Without it a replay build is refused (`this is a replay build: it never runs at
+  the car`), and with it a real cable is refused. A refused check ends `; nothing was sent`.
+- `--must-pass`: any failed job stops the run, **exit 4**.
+- `--expect REF.jsonl`: `REF` must be a run of the same job list, entry for entry (checked
+  before the engine starts); a job that fails where `REF`'s line at the same index had a result
+  stops the run, **exit 4**. A failure `REF` also had goes on. Not with `--must-pass`.
+
+The stop prints `STOPPED after job N of M: [code] message` and `This read failed where the
+reference did not. M-N jobs not sent. Do not run them again. Written to <out>`. A refusal
+(`frame_refused`, `telegram_not_allowed`, `telegram_check_unavailable`) still stops first,
+**exit 3**. Without `--must-pass` or `--expect` a failure does not stop the run, as before.
+
+`compare A.jsonl B.jsonl [--labels a,b] [--exact]`: `--labels` names the sides in every line
+(default `VM,native`), and the kinds with them (`vm_error` prints as `a_error`, `native_error`
+as `b_error`). `--exact` is for two EdiabasLib runs: `GRUPPE` and `FAMILIE` are compared, no
+emulation note is added, and a `both_error` whose messages differ gets a `message` difference
+line. Exit 0 only when both runs have jobs, the same number, and every job is a `match`: two
+runs of different lengths (the "differ in length" line), or an empty run, exit 1.
+
+Exit codes: `run` 0 every job sent, 3 a refusal, 4 a failure the reference did not have, 1 any
+other error **including a usage error** (an unknown flag, `--engine`/`--rehearsal` with `--side
+vm`, `--must-pass` with `--expect`). `compare` 0 a pass, 1 not, **2 a usage error**.
+
 ## Gate screen (`gate-screen/`, M2)
 
 Opens no device. For each SGBD named, runs every job the policy allows by name that takes no

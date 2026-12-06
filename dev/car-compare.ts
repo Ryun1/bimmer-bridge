@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Car comparison (M2): run a job list through the VM agent, then (with the cable moved from UTM
- * to the Mac) through ediabasd, and compare the two runs.
+ * Car comparison (M2, trip E): run a job list through the VM agent, then (with the cable moved
+ * from UTM to the Mac) through ediabasd, and compare the two runs.
  *
  * `run` TALKS TO THE CAR. Run it only at the car, with Ryan there and his go for that session
  * (M2 plan, tasks 8 and 9), a charger on and the ignition-on time watched. Each job is sent
@@ -14,6 +14,28 @@
  *   node dev/car-compare.ts run --side vm --jobs dev/m2/session-c.json --out ~/m2/c-vm.jsonl
  *   node dev/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs dev/m2/session-c.json --out ~/m2/c-native.jsonl
  *   node dev/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
+ *
+ * Trip E's flags for `run` (the job loop and these checks are runJobs and nativeCheckLine in
+ * car-compare-lib.ts):
+ *   --engine NAME   native only: the engine's health must name exactly NAME (ediabasd-zig,
+ *                   ediabasd-net), else nothing is sent.
+ *   --rehearsal     native only: the engine must be a replay build (cable state "replay"), of
+ *                   either engine. Without it a replay build is refused: it never runs at the car.
+ *   --must-pass     any failed job stops the run, exit 4.
+ *   --expect REF    REF is a run of the same job list (checked before the engine starts); a job
+ *                   that fails where REF's line at the same index had a result stops the run,
+ *                   exit 4. Not with --must-pass.
+ * A refusal of the check prints its reason followed by "; nothing was sent" (exit 1). The check
+ * line names the engine first: "native: ediabasd-zig <version>, libkline …, cable free at …".
+ *
+ * `compare A B [--labels a,b] [--exact]`: --labels names the two sides in every line (default
+ * VM,native) and in the kinds (vm_error is a_error, native_error b_error); --exact compares
+ * GRUPPE and FAMILIE, adds no emulation note, and compares a both_error's message. Exit 0 only
+ * when both runs have jobs, the same number, and every job is a match; else 1.
+ *
+ * Exit codes. run: 0 every job sent, 3 a refusal stopped it, 4 a failure the reference did not
+ * have stopped it, 1 any other error, a usage error included. compare: 0 a match, 1 not, 2 a
+ * usage error.
  *
  * The VM side finds the agent as the MCP server does (config.local.json, Keychain token). The
  * native side starts ediabasd serve (default: this repo's Release build) with DOTNET_ROOT from
@@ -35,23 +57,31 @@ import type * as ErrorsModule from "../mac-mcp/src/errors.ts";
 import type * as NativeModule from "../mac-mcp/src/nativeClient.ts";
 import type * as TokenModule from "../mac-mcp/src/token.ts";
 import type { ExecFileFn } from "../mac-mcp/src/vmAddress.ts";
-import { compareJobResults, countIfh0003, readJobList, stopsRun, type Response, type RunLine } from "./car-compare-lib.ts";
+import { checkExpected, compareRuns, nativeCheckLine, readJobList, runJobs, type JobSpec, type Response, type RunLine, type RunSide } from "./car-compare-lib.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DEFAULT_DOTNET_ROOT = "/opt/homebrew/opt/dotnet@10/libexec";
 const USAGE =
   "usage: car-compare.ts run --side vm|native --jobs FILE.json --out FILE.jsonl [--ediabasd PATH] [--ediabasd-config PATH]\n" +
-  "       car-compare.ts compare VM.jsonl NATIVE.jsonl";
+  "                          [--engine NAME] [--rehearsal] [--must-pass | --expect REF.jsonl]\n" +
+  "       car-compare.ts compare A.jsonl B.jsonl [--labels a,b] [--exact]\n" +
+  "run: exit 0 done, 3 a refusal stopped it, 4 a failure the reference did not have stopped it, 1 any other error (a usage error too).\n" +
+  "compare: exit 0 every job a match, 1 not (or the runs differ in length, or one is empty), 2 a usage error.";
 
-interface RunArgs {
+export interface RunArgs {
   side: "vm" | "native";
   jobs: string;
   out: string;
   ediabasd: string;
   ediabasdConfig: string | undefined;
+  engine: string | undefined;
+  rehearsal: boolean;
+  mustPass: boolean;
+  expect: string | undefined;
 }
 
-function parseRunArgs(argv: string[]): RunArgs {
+/** `run`'s arguments; a usage problem throws (exit 1). */
+export function parseRunArgs(argv: string[]): RunArgs {
   const a: Partial<RunArgs> = {};
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -68,16 +98,52 @@ function parseRunArgs(argv: string[]): RunArgs {
     else if (k === "--out") a.out = v();
     else if (k === "--ediabasd") a.ediabasd = v();
     else if (k === "--ediabasd-config") a.ediabasdConfig = v();
+    else if (k === "--engine") a.engine = v();
+    else if (k === "--rehearsal") a.rehearsal = true;
+    else if (k === "--must-pass") a.mustPass = true;
+    else if (k === "--expect") a.expect = v();
     else throw new Error(`unknown argument ${k}`);
   }
   if (!a.side || !a.jobs || !a.out) throw new Error(USAGE);
+  if (a.side === "vm" && (a.engine !== undefined || a.rehearsal)) throw new Error("--engine and --rehearsal are for --side native only");
+  if (a.mustPass && a.expect !== undefined) throw new Error("--must-pass or --expect, not both");
   return {
     side: a.side,
     jobs: a.jobs,
     out: a.out,
     ediabasd: a.ediabasd ?? join(repo, "engine/ediabasd-net/bin/Release/net10.0/ediabasd"),
     ediabasdConfig: a.ediabasdConfig,
+    engine: a.engine,
+    rehearsal: a.rehearsal ?? false,
+    mustPass: a.mustPass ?? false,
+    expect: a.expect,
   };
+}
+
+export interface CompareArgs {
+  a: string;
+  b: string;
+  labels: readonly [string, string];
+  exact: boolean;
+}
+
+/** `compare`'s arguments; a usage problem throws (exit 2). */
+export function parseCompareArgs(argv: string[]): CompareArgs {
+  const files: string[] = [];
+  let labels: readonly [string, string] = ["VM", "native"];
+  let exact = false;
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i]!;
+    if (k === "--exact") exact = true;
+    else if (k === "--labels") {
+      const parts = (argv[++i] ?? "").split(",");
+      if (parts.length !== 2 || !parts[0] || !parts[1] || parts[0] === parts[1]) throw new Error("--labels takes two names, different, as a,b");
+      labels = [parts[0], parts[1]];
+    } else if (k.startsWith("--")) throw new Error(`unknown argument ${k}`);
+    else files.push(k);
+  }
+  if (files.length !== 2) throw new Error("compare takes two run files");
+  return { a: files[0]!, b: files[1]!, labels, exact };
 }
 
 const execFileP = promisify(execFileCb);
@@ -132,44 +198,38 @@ async function nativeBackend(args: RunArgs): Promise<Side> {
   return {
     backend: client,
     close: () => client.close(),
-    check: async () => {
-      const h = await client.health();
-      if (h.cable.state !== "free") throw new Error(`the cable is ${h.cable.state}${h.cable.port ? ` (${h.cable.port})` : ""}, not free; untick it in UTM's USB menu if the VM has it`);
-      return `ediabasd ${h.version}, libkline ${h.kline}, cable free at ${h.cable.port ?? "?"}, policy version ${h.policyVersion ?? "?"}`;
-    },
+    check: async () => nativeCheckLine(await client.health(), { engine: args.engine, rehearsal: args.rehearsal }),
   };
 }
 
 async function run(args: RunArgs): Promise<number> {
   if (existsSync(args.out)) throw new Error(`${args.out} exists; choose another --out (a run is never repeated into the same file)`);
   const jobs = readJobList(readFileSync(args.jobs, "utf8"));
+  // Before the side is started: the reference is a run of this job list, entry for entry.
+  const reference = args.expect !== undefined ? readRun(args.expect) : undefined;
+  if (reference !== undefined) checkExpected(jobs, reference);
   const { BridgeError } = (await import(dist("errors"))) as typeof ErrorsModule;
   const side = args.side === "vm" ? await vmBackend() : await nativeBackend(args);
   try {
-    // Before any job: the backend answers and the cable is where this side needs it.
-    console.log(`${args.side}: ${await side.check()}`);
-    const started = Date.now();
-    for (const j of jobs) {
-      const t0 = Date.now();
-      let response: Response;
-      try {
-        response = { ok: true, result: await side.backend.runJob({ ecu: j.ecu, job: j.job, args: j.args, results: j.results, timeoutSeconds: j.timeoutSeconds }) };
-      } catch (e) {
-        if (!(e instanceof BridgeError)) throw e;
-        response = { ok: false, code: e.code, message: e.message };
-      }
-      const line: RunLine = { ecu: j.ecu, job: j.job, response, at: new Date().toISOString() };
-      appendFileSync(args.out, `${JSON.stringify(line)}\n`);
-      console.log(`${j.ecu} ${j.job}: ${response.ok ? "ok" : `[${response.code}]`} (${Date.now() - t0} ms)`);
-      if (stopsRun(response)) {
-        const done = jobs.indexOf(j) + 1;
-        console.log(`STOPPED after job ${done} of ${jobs.length}: [${response.code}] ${response.message}`);
-        console.log(`${jobs.length - done} jobs not sent. Do not run them again; tell Ryan what was refused (above). Written to ${args.out}`);
-        return 3;
-      }
-    }
-    console.log(`${jobs.length} jobs in ${Math.round((Date.now() - started) / 1000)} s; written to ${args.out}`);
-    return 0;
+    const runSide: RunSide = {
+      name: args.side,
+      check: side.check,
+      send: async (j: JobSpec): Promise<Response> => {
+        try {
+          return { ok: true, result: await side.backend.runJob({ ecu: j.ecu, job: j.job, args: j.args, results: j.results, timeoutSeconds: j.timeoutSeconds }) };
+        } catch (e) {
+          if (!(e instanceof BridgeError)) throw e;
+          return { ok: false, code: e.code, message: e.message };
+        }
+      },
+    };
+    return await runJobs(runSide, jobs, {
+      out: args.out,
+      append: (text) => appendFileSync(args.out, text),
+      log: (line) => console.log(line),
+      reference,
+      mustPass: args.mustPass,
+    });
   } finally {
     side.close?.();
   }
@@ -182,45 +242,29 @@ function readRun(path: string): RunLine[] {
     .map((l) => JSON.parse(l) as RunLine);
 }
 
-function show(v: unknown): string {
-  const s = JSON.stringify(v);
-  return s === undefined ? "(absent)" : s.length > 120 ? `${s.slice(0, 119)}…` : s;
-}
-
-function compare(vmPath: string, nativePath: string): number {
-  const vm = readRun(vmPath);
-  const native = readRun(nativePath);
-  if (vm.length !== native.length) console.log(`The runs differ in length: VM ${vm.length} jobs, native ${native.length}; comparing the first ${Math.min(vm.length, native.length)}.`);
-  const tally = new Map<string, number>();
-  for (let i = 0; i < Math.min(vm.length, native.length); i++) {
-    const a = vm[i]!;
-    const b = native[i]!;
-    if (a.ecu !== b.ecu || a.job !== b.job) throw new Error(`job ${i} is ${a.ecu} ${a.job} in the VM run but ${b.ecu} ${b.job} natively: not the same job list`);
-    const c = compareJobResults(a.response, b.response);
-    tally.set(c.kind, (tally.get(c.kind) ?? 0) + 1);
-    console.log(`${a.ecu} ${a.job}: ${c.kind}`);
-    if (!a.response.ok) console.log(`  VM: [${a.response.code}] ${a.response.message}`);
-    if (!b.response.ok) console.log(`  native: [${b.response.code}] ${b.response.message}`);
-    for (const d of c.differences) console.log(`  ${d.path}: VM ${show(d.vm)}, native ${show(d.native)}`);
-    if (c.note) console.log(`  note: ${c.note}`);
-  }
-  console.log([...tally].map(([k, n]) => `${k} ${n}`).join(", "));
-  console.log(`IFH-0003: VM ${countIfh0003(vm)}, native ${countIfh0003(native)}`);
-  return [...tally.keys()].every((k) => k === "match") ? 0 : 1;
-}
-
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   if (cmd === "run") return run(parseRunArgs(rest));
-  if (cmd === "compare" && rest.length === 2) return compare(rest[0]!, rest[1]!);
+  if (cmd === "compare") {
+    let c: CompareArgs;
+    try {
+      c = parseCompareArgs(rest);
+    } catch (e) {
+      console.error(`${e instanceof Error ? e.message : String(e)}\n${USAGE}`);
+      return 2;
+    }
+    return compareRuns(readRun(c.a), readRun(c.b), { labels: c.labels, exact: c.exact, log: (line) => console.log(line) });
+  }
   console.error(USAGE);
   return 2;
 }
 
-main(process.argv.slice(2)).then(
-  (code) => (process.exitCode = code),
-  (e: unknown) => {
-    console.error(e instanceof Error ? e.message : String(e));
-    process.exitCode = 1;
-  },
-);
+if (import.meta.main) {
+  main(process.argv.slice(2)).then(
+    (code) => (process.exitCode = code),
+    (e: unknown) => {
+      console.error(e instanceof Error ? e.message : String(e));
+      process.exitCode = 1;
+    },
+  );
+}
