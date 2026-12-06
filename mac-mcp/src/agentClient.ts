@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/client.ts (docs/development.md): a change to the shared part is made in both.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { EdiabasBackend } from "./backend.js";

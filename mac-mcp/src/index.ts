@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// A cut copy of part of this file is vm-watch/src/index.ts (docs/development.md): a change to the shared part is made in both.
 /**
  * bimmer-bridge MCP server (stdio). stdout is the MCP channel: nothing else may write to it.
  * All diagnostics go to stderr.

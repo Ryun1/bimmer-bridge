@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/index.ts (docs/development.md): a change to the shared part is made in both.
 import { execFile as execFileCb, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";

@@ -43,6 +43,12 @@ When the user wants help with a screen ("what do I press", "what does this show"
 `vm_list_windows` and `vm_screenshot`, which work while INPA is open; only the bridge's
 `ediabas_*` calls are refused while a BMW tool holds the cable.
 
+The `vm_*` tools come from the `bimmer-bridge` server when it runs on the VM backend, and from
+the `bimmer-vm-watch` server when the bridge runs natively on the Mac: same names, same
+arguments. If neither offers them, watching mode is not available: say so, and that the user can
+add it by installing `vm-watch/` from the bridge's repo (its README says how). Then help from
+what the user describes, and do not use computer use or screen control instead.
+
 1. `vm_list_windows` to see what is open, then `vm_screenshot` of that window.
 2. Describe what is on the screen, in plain English (much of it is in German): title, the
    values shown, and the function-key or menu labels visible.

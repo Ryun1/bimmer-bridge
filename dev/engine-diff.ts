@@ -15,13 +15,17 @@
  *     [--only NAME]… [--limit N] [--jobs N] [--tables N] [--dotnet-root DIR] [--timeout SECONDS]
  *
  * Per name `ecus` lists (both engines must list the same first; a .prg and a .grp of one name are
- * compared once, as the .prg the engines read; a truncated listing is warned of): the `describeFile` list and
- * the `describe` list, each compared whole; for N jobs spread over the file (`--jobs`, names from
+ * compared once, as the .prg the engines read; a truncated listing is warned of): the `describeFile` list,
+ * the `describeFile` list with `detail: true` (each job's arguments and results; labelled
+ * `describeFile detail`) and the `describe` list, each compared whole; for N jobs spread over the file (`--jobs`, names from
  * the `describeFile` list) `describe` and `describeFile` of that job; for N tables (`--tables`)
  * `describeFile` of that table. `durationMs` is not compared. One JSON line per ECU goes to
  * --out: { ecu, type, same, differences: [{ request, path, net, zig }] (at most 20),
  * differenceCount, compared: { describeFile, describe: { same, message_only, different } },
- * classes: { "<request method> <path without indexes>": count } }. ECUs already in --out are
+ * classes: { "<request method> <path without indexes>": count } }. The counts are per request,
+ * so a difference in a file's plain job list that the detail list also carries is counted again
+ * under it (and again under `describe` or `describeFile job=` when their answers carry the same
+ * field): one broken file can count more than once. ECUs already in --out are
  * skipped, so a run resumes. It ends with a tally of the whole file and exits 1 when anything
  * differed (2 on a usage error or when the listings differ).
  */
@@ -148,6 +152,7 @@ async function compareEcu(net: Engine, zig: Engine, ecu: string, type: string, a
   };
 
   const [fileNet, fileZig] = await ask("describeFile", {}, "describeFile");
+  await ask("describeFile", { detail: true }, "describeFile detail");
   await ask("describe", {}, "describe");
   const listing = (fileNet.ok ? fileNet.result : fileZig.ok ? fileZig.result : {}) as { jobs?: { name?: unknown }[]; tables?: unknown[] };
   const jobs = (listing.jobs ?? []).map((j) => j.name).filter((n): n is string => typeof n === "string");

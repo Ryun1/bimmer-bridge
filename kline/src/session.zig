@@ -840,17 +840,51 @@ test "inter-byte pacing" {
     try testing.expectEqual(Reason.ok, s.setInterByte(5));
     var arrivals = Arrivals{ .fd = pty.master };
     const t = try std.Thread.spawn(.{}, Arrivals.run, .{ &arrivals, 4 });
+    const start = libc.monotonicNs();
     try testing.expectEqual(Reason.ok, s.send(&.{ 0x81, 0x12, 0xF1, 0x3E }));
     t.join();
     try testing.expectEqual(@as(usize, 4), arrivals.count);
-    const spread_ms = (arrivals.times[3] - arrivals.times[0]) / std.time.ns_per_ms;
-    try testing.expect(spread_ms >= 3 * 5 - 1);
+    // Byte i is due i steps (the 5 ms inter-byte time plus a byte time) after the send starts,
+    // so it cannot be seen sooner. Timed from the send's start, not from the first arrival: a
+    // reader thread that starts or wakes late reads several bytes at once and gives them one
+    // time, which squeezed the old first-to-last spread under its bound on a busy machine.
+    // Measured this way, lateness only adds.
+    for (1..4) |i| try testing.expect(arrivals.times[i] - start >= i * 5 * std.time.ns_per_ms);
 }
 
-fn cancelAfter(s: *Session, ms: u64) void {
-    libc.sleepNs(ms * std.time.ns_per_ms);
-    s.cancel(true);
-}
+/// Cancels s after ms and keeps the times just before and just after it did, so a test can
+/// check that what was cancelled returned after the cancel, and how soon after.
+const Canceller = struct {
+    s: *Session,
+    before_ns: u64 = 0,
+    after_ns: u64 = 0,
+
+    fn run(self: *Canceller, ms: u64) void {
+        libc.sleepNs(ms * std.time.ns_per_ms);
+        self.before_ns = libc.monotonicNs();
+        self.s.cancel(true);
+        self.after_ns = libc.monotonicNs();
+    }
+
+    /// What a cancel test shows besides the cancelled reason; end is when the call returned.
+    fn check(self: *const Canceller, end: u64) !void {
+        // It returned because of the cancel: not before the cancel was being set...
+        try testing.expect(end >= self.before_ns);
+        // ... and soon after it was set, as kline/README.md promises (about 10 ms: one poll or
+        // sleep slice). Timed from the cancel, so the thread start and its late wake-up from
+        // the 50 ms sleep (which took a CI runner over 200 ms) are outside the window; what
+        // is left is one slice and this thread's own wake-up, which the slack is for. A call
+        // that ran on to its own end (seconds here) fails this too, so the time from the call's
+        // start, which a late thread start stretches, is not checked.
+        try testing.expect(end -| self.after_ns < cancel_slack_ns);
+    }
+};
+
+/// Slack over the 10 ms cancel promise for a busy machine's wake-up (see Canceller.check).
+/// Under background priority beside another suite a cancel took at most 18 ms in a receive and
+/// 214 ms in a paced send, whose 10 ms sleeps macOS stretches for a background process (48
+/// runs); a 1000 ms poll or sleep slice (about 950 ms here) still fails.
+const cancel_slack_ns: u64 = 500 * std.time.ns_per_ms;
 
 test "cancel interrupts a blocked receive" {
     var pty = try Pty.open();
@@ -859,13 +893,15 @@ test "cancel interrupts a blocked receive" {
     defer lock.cleanup();
     const s = try openPty(&pty, &lock, null);
     defer s.close();
-    const t = try std.Thread.spawn(.{}, cancelAfter, .{ s, 50 });
-    const start = libc.monotonicNs();
+    var c = Canceller{ .s = s };
+    const t = try std.Thread.spawn(.{}, Canceller.run, .{ &c, 50 });
     var buf: [4]u8 = undefined;
     const r = s.receive(&buf, 5000, 100);
+    const end = libc.monotonicNs();
     t.join();
     try testing.expectEqual(Reason.cancelled, r);
-    try testing.expect(libc.monotonicNs() - start < 200 * std.time.ns_per_ms);
+    // Nothing is ever written, so the only other way out is the receive's 5000 ms timeout.
+    try c.check(end);
     // Cleared by the caller; then the port works again.
     s.cancel(false);
     try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
@@ -880,13 +916,14 @@ test "cancel interrupts a paced send during a long inter-byte time" {
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
     try testing.expectEqual(Reason.ok, s.setInterByte(5000));
-    const t = try std.Thread.spawn(.{}, cancelAfter, .{ s, 50 });
-    const t0 = libc.monotonicNs();
+    var c = Canceller{ .s = s };
+    const t = try std.Thread.spawn(.{}, Canceller.run, .{ &c, 50 });
     const r = s.send(&ident);
-    const elapsed = libc.monotonicNs() - t0;
+    const end = libc.monotonicNs();
     t.join();
     try testing.expectEqual(Reason.cancelled, r);
-    try testing.expect(elapsed < 500 * std.time.ns_per_ms);
+    // Uncancelled, the second byte is not due until 5000 ms after the first (25 s for the frame).
+    try c.check(end);
     // The first byte goes at once; the cancel lands while waiting for the second.
     var buf: [16]u8 = undefined;
     try testing.expect(readMaster(pty.master, &buf, 50) <= 1);
@@ -1182,7 +1219,10 @@ test "replay runs out" {
     var more: [1]u8 = undefined;
     const start = libc.monotonicNs();
     try testing.expectEqual(Reason.timeout, s.receive(&more, 5000, 50));
-    try testing.expect(libc.monotonicNs() - start < 50 * std.time.ns_per_ms);
+    // The same reason would come from waiting out the 5000 ms timeout, so time tells them apart:
+    // a replay answers from memory at once, and under half the timeout leaves a busy machine
+    // all the room it needs (the old 50 ms bound could be lost to one preemption).
+    try testing.expect(libc.monotonicNs() - start < 2500 * std.time.ns_per_ms);
     try testing.expectEqual(Reason.replay_mismatch, s.send(&ident));
 }
 

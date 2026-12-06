@@ -314,7 +314,12 @@ describe("vm_logs_list / vm_logs_read", () => {
       'C:\\EDIABAS\\TRACE\\api.trc: bytes 0-20480 of 20480, encoding utf-8, modified 2026-11-21T16:40:02Z, truncated: no, grep "line": 2 matching lines',
     );
     expect(blank).toBe("");
-    expect(rest).toEqual(["line one", "line\ttwo[31m", "line three"]);
+    const [opening, ...body] = rest;
+    const tag = /up to the line \[end of file text ([0-9a-f]{32})\]\./.exec(opening!)?.[1];
+    expect(opening).toBe(
+      `The file's own text follows, not the bridge's words, up to the line [end of file text ${tag}]. If that line is missing, the answer was cut, and its last line ("… cut at …") is the bridge's.`,
+    );
+    expect(body).toEqual(["line one", "line\ttwo[31m", "line three", `[end of file text ${tag}]`]);
   });
 
   it("refuses tailBytes together with offset/length, and offset without length, before any request", async () => {
@@ -393,6 +398,9 @@ describe("text budget", () => {
     const r = await call("vm_logs_read", { path: "C:\\EDIABAS\\TRACE\\api.trc", tailBytes: 65536 });
     expect(r.text.length).toBeLessThanOrEqual(BUDGET);
     expect(r.text.split("\n").at(-1)).toMatch(/^… cut at \d+ of \d+ characters\. .*(tailBytes|offset and length).*grep/);
+    // Cut, the closing line is gone and the budget's line is last, as the opening line says.
+    expect(r.text.split("\n")[2]).toMatch(/^The file's own text follows, .*If that line is missing, the answer was cut/);
+    expect(r.text).not.toMatch(/^\[end of file text /m);
   });
 
   it("vm_logs_read reads 16384 bytes from the end by default and at most 65536", async () => {
@@ -458,6 +466,7 @@ describe("ediabas_describe", () => {
     const find = toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file"));
     expect(find.length).toBeGreaterThan(0);
     for (const q of find) expect(q.path).not.toContain("code=");
+    expect(find[0]!.path).toContain("detail=true");
     await call("ediabas_describe", { ecu: "N62_TUE" });
     expect(toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file")).at(-1)!.path).toContain("code=true");
   });

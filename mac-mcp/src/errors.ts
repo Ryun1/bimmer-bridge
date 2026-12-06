@@ -1,3 +1,4 @@
+// A cut copy of part of this file is vm-watch/src/errors.ts (docs/development.md): a change to the shared part is made in both.
 /**
  * Typed errors and the user-facing messages for them. Every message here is shown to the
  * user (through Claude) as the text of a failed tool call, so each says what to do.
@@ -175,6 +176,11 @@ export function engineUnavailable(binary: string, detail?: string, hint: string 
       `Nothing reached the car. ${hint} ` +
       "run bridge_health. Do not retry in a loop.",
   );
+}
+
+/** A tool's arguments were refused before anything was sent or read; the message says why. */
+export function invalidArguments(message: string): BridgeError {
+  return new BridgeError("invalid_arguments", message);
 }
 
 /** ediabasd answered in a shape this server does not expect. */

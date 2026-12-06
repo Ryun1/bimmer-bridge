@@ -1,7 +1,8 @@
 # Golden files
 
 What the .NET engine (EdiabasLib on libkline, the reference) gives. The Zig engine is judged
-against these files.
+against these files. One file is the exception: `health-folders.json` is written by hand, and both
+engines are judged against it.
 
 - `coverage-offline.jsonl`: `dev/coverage/jobs.json` (upstream's coverage jobs) run by
   `coverage run --interface offline`, one JSON record per job (217 jobs in 125 runs).
@@ -136,6 +137,12 @@ against these files.
 
   Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test vm-agent/EdiabasAgent.Tests --filter
   "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
+- `health-folders.json`: written by hand, not by an engine. `health`'s keys in order, and its
+  `latchPath`, `stateDir`, `traceDir` and `recordDir`, for six configs and environments (`$ROOT` is
+  a temp folder each test makes), compared as strings, so a path one engine normalised and the
+  other did not (a doubled or trailing `/`) fails. Both engines' tests read it, `engine/ediabasd-net.Tests/FrontTests.cs`
+  (`Health_FolderCases`) and `ediabasd/src/health.zig` ("health: the shared folder cases"), so
+  they are held to one expectation, as `dev/engine-diff.ts` never asks `health`.
 
 The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and
 `dev/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
@@ -175,7 +182,7 @@ whose `~GoldenTests` also matches `TraceGoldenTests`), `bestdis-listings.json` b
 `dev/census.Tests/ListingTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests --filter
 "FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by `dev/census.Tests/ConceptCensusTests.cs`
 (the filter `FullyQualifiedName~InitRowsTests`). Otherwise they check that the engine still gives exactly these
-files. Never edit them by hand.
+files. Never edit them by hand (`health-folders.json` apart, which no test writes).
 
 The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a and the tail,
 `fixtures.zig` for the fixtures: runs followed to their end, steps compared, the opcodes by name)

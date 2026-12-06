@@ -82,7 +82,7 @@ says what enforces each one natively, and what is absent.
 | 4 | `kline/src/port.zig`: an `flock` on `/tmp/kline-<device>.lock` and exclusive open (`TIOCEXCL`). No override. Before a request opens the cable, `ediabasd` asks libkline which of this user's other processes have it open (`EdiabasdHost.CableBusy`, asked by `engine/ediabasd-net/NativeEdiabasApi.cs`): one that does fails the job with `cable_in_use`, naming it, and a lookup that fails refuses too. A cable passed through to the VM is absent on the Mac (`cable_not_found`) |
 | 5 | EdiabasLib opens the port when the SGBD's `xconnect` asks for it and closes it at the request's `End` (`NativeEdiabasApi.cs`); `Port.close` releases a held break first (`kline/src/port.zig`). A job still busy 10 s after it was broken off (`EdiabasService.BreakGraceMs`) ends the process: `ediabasd` answers, latches any refusal, and exits with code 3 (`engine/ediabasd-net/StdioServer.cs`); the Mac starts a fresh one for the next request |
 | 6 | No listener: stdin and stdout of a child process. The child gets only a short list of environment variables (`CHILD_ENV_KEYS` in `mac-mcp/src/nativeClient.ts`) and is stopped when the Mac server closes |
-| 7 | `ediabasd` reads `ecuPath` and its config. It writes only the state directory (`audit.log`, `variants.json`, `latch.json`; `$XDG_STATE_HOME/bimmer-bridge`, default `~/.local/state/bimmer-bridge`), `traceDir` (EdiabasLib's traces) and `recordDir` (libkline's recordings), and libkline's lock file in `/tmp`. The state directory is created 0700 and its files 0600 (`OwnerOnly` in `engine/ediabasd-net/NativeConfig.cs`); recordings are created 0600 (`kline/src/recording.zig`). Two writes are not owner-only: EdiabasLib's trace files in `traceDir` follow the umask, and the lock file in `/tmp` is mode 0666 by design, so a run under another user meets the same lock. A state directory or `audit.log` from an older build keeps its mode; `variants.json` and `latch.json` are replaced whole, 0600, at each write |
+| 7 | `ediabasd` reads `ecuPath` and its config. It writes only the state directory (`audit.log`, `variants.json`, `latch.json`; `$XDG_STATE_HOME/bimmer-bridge`, default `~/.local/state/bimmer-bridge`), `traceDir` (EdiabasLib's traces) and `recordDir` (libkline's recordings), and libkline's lock file in `/tmp`. The state directory is created 0700 and its files 0600 (`OwnerOnly` in `engine/ediabasd-net/NativeConfig.cs`); recordings are created 0600 (`kline/src/recording.zig`). The Mac server reads, and never writes, the three folders through `bridge_logs_list` and `bridge_logs_read` (`mac-mcp/src/bridgeLogs.ts`), at the folders the engine's `health` reports: only the engine's own file names directly in each folder (`audit.log`, `variants.json`, `latch.json`; `*.trc`; `kline-*.jsonl`), by file name, following no link (a link, a subfolder, another name, or a folder spelled other than as listed or by its real path, doubled or trailing slashes aside, is refused), at most 65,536 bytes a call. Traces and recordings are returned unmasked, with a note that they hold the VIN. As in `vm_logs_read`, a read's file text sits between an opening line and the line `[end of file text <tag>]`, with 32 random hex digits new for each call (`formatLogRead` in `mac-mcp/src/format.ts`), so text in a file cannot end the block or pass for the bridge's own words. Two writes are not owner-only: EdiabasLib's trace files in `traceDir` follow the umask, and the lock file in `/tmp` is mode 0666 by design, so a run under another user meets the same lock. A state directory or `audit.log` from an older build keeps its mode; `variants.json` and `latch.json` are replaced whole, 0600, at each write |
 | 8 | No setter in the protocol or the command line (`Front.cs`, `engine/ediabasd-net/Cli.cs`); the config is the owner's file. The transport opens the port path it was built with, not EdiabasLib's `ComPort` (`KlineTransport.cs`) |
 | 9 | `engine/ediabasd-net/AuditLog.cs` (one `AuditLine` per request and per batch item, `stdio` or `cli` as the address) and the Mac's `mac-mcp/src/audit.ts`. The latch file holds what was refused, the reason, the concept, the refused frame's first 64 bytes and its whole length |
 | 10 | Unchanged: a working rule, not a code check |
@@ -102,6 +102,28 @@ names libkline's port, session or recording (`ediabasd/src/root.zig`). It reads 
 config, `latch.json` and `variants.json`, and writes only `audit.log`, which both engines append to
 (its lines say `zig-stdio` or `zig-cli`). `ediabasd unlatch` exists in both binaries, a command line
 only, for the owner.
+
+**The watch server (optional, `vm-watch/`).** On the native backend the bridge has no `vm_*`
+tools, so a second MCP server, `bimmer-vm-watch`, offers the same five
+([vm-watch/README.md](../vm-watch/README.md)). It has no job, no policy and no cable: it asks
+the VM agent for `/hello`, `/health`, `/windows`, `/screen/capture`, `/logs` and `/logs/read`,
+all with GET, and for none of the agent's EDIABAS paths. Rules 1 and 2 hold for it by the
+agent's own endpoints: the agent has no route that clicks, types or writes to the car
+(`vm-agent/EdiabasAgent/Endpoints.cs`), so there is nothing for it to ask for. It keeps rule 6's Mac side as the bridge does (only on-link
+addresses, the `/hello` proof before the token is sent, the token from the Keychain), with its
+own copy of that code, and writes no audit file of its own (rule 9 is the agent's audit line).
+What holds its boundary is the client's shape: one `fetch`, with the method `GET` written once,
+no body, six fixed paths, and the token sent only to an address that passed the `/hello` proof.
+The request checks in `vm-watch/test/client.test.ts` and `server.test.ts` see every request the
+suite makes and fail on any that is not a GET to one of the six paths.
+`vm-watch/test/boundary.test.ts` is a tripwire beside them: it catches the plain ways of adding
+another route in sight of a reviewer (an EDIABAS path on the agent, the policy or telegram rule
+files, the bridge's server or an engine named in any file of the package; a method other than GET
+in any quoting; an import outside a stated list, which has none of Node's modules that open a
+connection; `fetch` outside the client; `eval`, `Function`, `getBuiltinModule` or `globalThis[…]`;
+a program other than `/usr/bin/security` and `/usr/bin/plutil`). It does not catch code that
+builds a verb, a path, a module name or a program name at run time, so a change under
+`vm-watch/src` still needs a reviewer.
 
 **What differs from the VM, accepted.**
 - No second, independent check of what was sent (rule 3a). The gate stops a refused telegram

@@ -241,6 +241,21 @@ tools report `local_network_blocked`; see [Troubleshooting](#troubleshooting).
 
 The token needs no configuration: the server reads it from the Keychain.
 
+**On the native backend, the watch server too.** With `EDIABAS_BACKEND=native` the bridge has
+no `vm_*` tools, so watching mode and the VM's trace files need a second, small server,
+`bimmer-vm-watch` (`vm-watch/`). It offers the same five `vm_*` tools, with the same names and
+arguments, and nothing else: no job, no policy, no cable. It reads the same `config.local.json`
+keys (`vmName`, `vmMac`, `agentPort`) and the same Keychain token. From the repo root:
+
+```sh
+(cd vm-watch && npm ci && npm run build)
+claude mcp add --scope user bimmer-vm-watch -- /opt/homebrew/bin/node "$PWD/vm-watch/dist/index.js"
+```
+
+For the desktop app, add a `bimmer-vm-watch` entry beside `bimmer-bridge` under `mcpServers`,
+in the same form, with `args` `["<repo>/vm-watch/dist/index.js"]`. On the VM backend the bridge
+already has the five tools: do not add it. More: [vm-watch/README.md](../vm-watch/README.md).
+
 ### 5. Install the skills
 
 ```sh
@@ -469,14 +484,16 @@ On the Mac:
 
 ```sh
 claude mcp remove --scope user bimmer-bridge              # Claude Code
+claude mcp remove --scope user bimmer-vm-watch            # the watch server, if you added it
 rm ~/.claude/skills/bimmer-bridge ~/.claude/skills/bmw-standard-tools   # the skill links only
 security delete-generic-password -s ediabas-bridge -a agent # the token in the Keychain
 ```
 
-For the desktop app, delete the `bimmer-bridge` entry from `mcpServers` in
-`~/Library/Application Support/Claude/claude_desktop_config.json` and restart the app. Remove
-the uploaded skills in claude.ai if you uploaded them. Keep the Keychain item if you uninstalled
-without `$Purge` and mean to reinstall: the kept `token.txt` still matches it.
+For the desktop app, delete the `bimmer-bridge` entry (and `bimmer-vm-watch`, if there is one)
+from `mcpServers` in `~/Library/Application Support/Claude/claude_desktop_config.json` and
+restart the app. Remove the uploaded skills in claude.ai if you uploaded them. Keep the
+Keychain item if you uninstalled without `$Purge` and mean to reinstall: the kept `token.txt`
+still matches it.
 
 ---
 
