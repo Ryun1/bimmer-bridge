@@ -4,7 +4,7 @@
  * `ediabasd` (reads SGBD files directly) the same read-only questions about every file in an Ecu
  * folder, and reports where the answers differ (engine-diff-lib.ts).
  *
- * It sends only `ecus`, `describe` and `describeFile`, which read files and open no cable; the
+ * This mode sends only `ecus`, `describe` and `describeFile`, which read files and open no cable; the
  * client type cannot send `job` or `jobs`. Each engine runs as `serve --config CONFIG` with
  * XDG_STATE_HOME set to a fresh temp directory of its own (HOME is left as it is), so no audit
  * log, latch or variant cache of the owner's is read or written. With that empty variant cache a
@@ -28,11 +28,54 @@
  * field): one broken file can count more than once. ECUs already in --out are
  * skipped, so a run resumes. It ends with a tally of the whole file and exits 1 when anything
  * differed (2 on a usage error or when the listings differ).
+ *
+ * Two more modes send `job` and `jobs`, to replay builds only (`ediabasd-replay`, one per
+ * engine): jobs are sent only to an engine that says its cable is a recording (`health`'s
+ * `cable.state` is "replay", asked of every child before anything else), and the installed
+ * binaries never say so. Each engine has a config of its own (the replay source is a config key):
+ *
+ *   node dev/engine-diff.ts jobs   --net BIN --zig BIN --config-net FILE --config-zig FILE --requests FILE.jsonl --out FILE.jsonl
+ *                                  [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
+ *   node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl
+ *                                  [--only NAME]… [--limit N] [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
+ *
+ * `jobs`: each line of --requests is { "method": "job" | "jobs", "params": {…} }, sent to both in
+ * order; one line per request to --out: { index, request, same, class, differences (at most 20),
+ * net, zig (each an error code, or null for an answer), recording: { net, zig } (the engine's
+ * `ediabasd: recording:` lines written for that request) }, compared without any durationMs; a
+ * difference in the recording lines is a difference. `screen`: for every file `ecus` lists, the
+ * `describe` list; per job `describe ECU JOB` (both descriptionHash values and the review), then
+ * `job` with no args and, when either engine's `describe` shows an argument, `job` with args "0":
+ * one ScreenRow per job request, classed by classifyScreen (engine-diff-lib.ts) and `different`
+ * when the hashes or reviews differ. --state DIR makes DIR/net and DIR/zig the engines'
+ * XDG_STATE_HOME (default: a fresh temp folder each, removed after), so a variant cache can be
+ * seeded; a folder under the owner's ~/.local/state (or $XDG_STATE_HOME) is refused. Both resume
+ * past what --out holds (request indexes; ECUs), end with a tally by class, and exit 1 when
+ * anything differed, 3 when any row is ZIG_STARTED_WHAT_NET_REFUSED (the plan's stopping class:
+ * the Zig engine started a job the .NET engine refused), 2 on a usage error, a refused state
+ * folder, an engine that is not a replay build, or listings that differ.
  */
-import { existsSync, appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { compareAnswers, Engine, pathClass, spread, uniqueEcus, type Answer, type ReadOnlyMethod } from "./engine-diff-lib.ts";
+import { existsSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import {
+  classifyScreen,
+  compareAnswers,
+  diffValues,
+  Engine,
+  pathClass,
+  ReplayEngine,
+  spread,
+  stripDurations,
+  toolError,
+  uniqueEcus,
+  type Answer,
+  type JobMethod,
+  type ReadOnlyMethod,
+  type ScreenClass,
+  type ScreenRow,
+  type ValueDifference,
+} from "./engine-diff-lib.ts";
 
 interface Args {
   net: string;
@@ -120,9 +163,6 @@ const readRows = (path: string): Row[] =>
         .map((l) => JSON.parse(l) as Row)
     : [];
 
-/** A failure of the tool's own (timeout, exit) is never "the same". */
-const toolError = (x: Answer) => !x.ok && (x.error.code === "engine_timeout" || x.error.code === "engine_exited");
-
 async function compareEcu(net: Engine, zig: Engine, ecu: string, type: string, args: Args): Promise<Row> {
   const row: Row = {
     ecu,
@@ -186,6 +226,8 @@ function tally(out: string): boolean {
 }
 
 async function main(): Promise<number> {
+  const mode = process.argv[2];
+  if (mode === "jobs" || mode === "screen") return replayMain(mode, process.argv.slice(3));
   let args: Args;
   try {
     args = parseArgs(process.argv.slice(2));
@@ -225,6 +267,314 @@ async function main(): Promise<number> {
     rmSync(state, { recursive: true, force: true });
   }
   return tally(args.out) ? 0 : 1;
+}
+
+// ---- The two modes that send jobs, to replay builds only ----
+
+interface ReplayArgs {
+  net: string;
+  zig: string;
+  configNet: string;
+  configZig: string;
+  out: string;
+  requests: string | undefined;
+  only: string[];
+  limit: number | undefined;
+  state: string | undefined;
+  dotnetRoot: string;
+  timeoutMs: number;
+}
+
+const REPLAY_USAGE = `usage: engine-diff.ts jobs --net BIN --zig BIN --config-net FILE --config-zig FILE --requests FILE.jsonl --out FILE.jsonl [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
+       engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl [--only NAME]… [--limit N] [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]`;
+
+function parseReplayArgs(mode: "jobs" | "screen", argv: string[]): ReplayArgs {
+  const a: Partial<ReplayArgs> & { only: string[] } = { only: [] };
+  const int = (k: string, x: string) => {
+    const n = Number.parseInt(x, 10);
+    if (!(n >= 0) || String(n) !== x) throw new Error(`${k} needs a whole number, not ${x}`);
+    return n;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    const v = () => {
+      const x = argv[++i];
+      if (x === undefined) throw new Error(`${k} needs a value`);
+      return x;
+    };
+    if (k === "--net") a.net = v();
+    else if (k === "--zig") a.zig = v();
+    else if (k === "--config-net") a.configNet = v();
+    else if (k === "--config-zig") a.configZig = v();
+    else if (k === "--out") a.out = v();
+    else if (k === "--requests" && mode === "jobs") a.requests = v();
+    else if (k === "--only" && mode === "screen") a.only.push(v().toUpperCase());
+    else if (k === "--limit" && mode === "screen") a.limit = int(k, v());
+    else if (k === "--state") a.state = v();
+    else if (k === "--dotnet-root") a.dotnetRoot = v();
+    else if (k === "--timeout") a.timeoutMs = int(k, v()) * 1000;
+    else throw new Error(`unknown argument ${k}`);
+  }
+  if (!a.net || !a.zig || !a.configNet || !a.configZig || !a.out || (mode === "jobs" && !a.requests)) throw new Error(REPLAY_USAGE);
+  for (const p of [a.net, a.zig, a.configNet, a.configZig, ...(a.requests ? [a.requests] : [])]) if (!existsSync(p)) throw new Error(`${p} not found`);
+  return {
+    net: a.net,
+    zig: a.zig,
+    configNet: a.configNet,
+    configZig: a.configZig,
+    out: a.out,
+    requests: a.requests,
+    only: a.only,
+    limit: a.limit,
+    state: a.state,
+    dotnetRoot: a.dotnetRoot ?? "/opt/homebrew/opt/dotnet@10/libexec",
+    timeoutMs: a.timeoutMs ?? 300_000,
+  };
+}
+
+/** The path with `..`, a trailing slash and any links in its existing part resolved. */
+function resolvedPath(p: string): string {
+  let head = resolve(p);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return join(realpathSync(head), ...rest.reverse());
+    } catch {
+      const up = dirname(head);
+      if (up === head) return resolve(p);
+      rest.push(basename(head));
+      head = up;
+    }
+  }
+}
+
+/** Why a --state folder is refused (it is, or is under, the owner's own state folder), or null. */
+function ownStateFolder(state: string): string | null {
+  const own = [join(homedir(), ".local", "state"), ...(process.env.XDG_STATE_HOME ? [process.env.XDG_STATE_HOME] : [])];
+  const s = resolvedPath(state);
+  for (const o of own.map(resolvedPath)) if (s === o || s.startsWith(o.endsWith(sep) ? o : `${o}${sep}`)) return o;
+  return null;
+}
+
+interface JobRequest {
+  method: JobMethod;
+  params: Record<string, unknown>;
+}
+
+function readRequests(path: string): JobRequest[] {
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .map((l, i) => [l, i + 1] as const)
+    .filter(([l]) => l.trim())
+    .map(([l, n]) => {
+      let q: unknown;
+      try {
+        q = JSON.parse(l);
+      } catch {
+        throw new Error(`${path}:${n}: not JSON`);
+      }
+      const r = q as { method?: unknown; params?: unknown };
+      const isParams = r.params !== null && typeof r.params === "object" && !Array.isArray(r.params);
+      if ((r.method !== "job" && r.method !== "jobs") || !isParams) throw new Error(`${path}:${n}: needs { "method": "job" | "jobs", "params": {…} }`);
+      return { method: r.method, params: r.params as Record<string, unknown> };
+    });
+}
+
+const readLines = <T>(path: string): T[] =>
+  existsSync(path)
+    ? readFileSync(path, "utf8")
+        .split("\n")
+        .filter((l) => l.trim())
+        .map((l) => JSON.parse(l) as T)
+    : [];
+
+const codeOf = (x: Answer): string | null => (x.ok ? null : x.error.code);
+
+/** Differences as a row holds them: values cut as `shown` does, at most MAX_DIFFERENCES. */
+const shownDifferences = (ds: ValueDifference[]): ValueDifference[] => ds.slice(0, MAX_DIFFERENCES).map((d) => ({ path: d.path, a: shown(d.a), b: shown(d.b) }));
+
+const RANK: ScreenClass[] = ["same", "message_only", "different", "both_refuse", "zig_refuses_more", "ZIG_STARTED_WHAT_NET_REFUSED"];
+const worse = (x: ScreenClass, y: ScreenClass): ScreenClass => (RANK.indexOf(y) > RANK.indexOf(x) ? y : x);
+
+/** A class that says the answers agree becomes `different` when something else differed. */
+const withOther = (c: ScreenClass, otherDiffers: boolean): ScreenClass => (otherDiffers && (c === "same" || c === "message_only") ? "different" : c);
+
+interface JobsRow {
+  index: number;
+  request: JobRequest;
+  same: boolean;
+  class: ScreenClass;
+  differences: ValueDifference[];
+  net: string | null;
+  zig: string | null;
+  recording: { net: string[]; zig: string[] };
+}
+
+/** A `jobs` request's class: its answers', and for two answers each item pair's, the worst. */
+function classifyRequest(method: JobMethod, a: Answer, b: Answer): ScreenClass {
+  let c = classifyScreen(a, b);
+  if (method === "jobs" && a.ok && b.ok) {
+    const items = (x: unknown): Answer[] => {
+      const it = (x as { items?: unknown } | null)?.items;
+      return Array.isArray(it) ? (it as Answer[]) : [];
+    };
+    const [ia, ib] = [items(a.result), items(b.result)];
+    for (let i = 0; i < Math.min(ia.length, ib.length); i++) {
+      const [x, y] = [ia[i], ib[i]];
+      if (x && y && typeof x.ok === "boolean" && typeof y.ok === "boolean") c = worse(c, classifyScreen(x, y));
+    }
+  }
+  return c;
+}
+
+async function runJobs(net: ReplayEngine, zig: ReplayEngine, args: ReplayArgs, requests: JobRequest[]): Promise<void> {
+  const done = new Set(readLines<JobsRow>(args.out).map((r) => r.index));
+  for (const [index, request] of requests.entries()) {
+    if (done.has(index)) continue;
+    const a = await net.ask(request.method, request.params);
+    const b = await zig.ask(request.method, request.params);
+    const answers = compareAnswers(stripDurations(a.answer), stripDurations(b.answer));
+    const recording = diffValues(a.recording, b.recording, "recording");
+    const cls = withOther(classifyRequest(request.method, a.answer, b.answer), recording.length > 0);
+    const row: JobsRow = {
+      index,
+      request,
+      same: cls === "same",
+      class: cls,
+      differences: shownDifferences([...answers.differences, ...recording]),
+      net: codeOf(a.answer),
+      zig: codeOf(b.answer),
+      recording: { net: a.recording, zig: b.recording },
+    };
+    appendFileSync(args.out, `${JSON.stringify(row)}\n`);
+    console.error(`${index}: ${cls}`);
+  }
+}
+
+const stringOr = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/** What the screen compares of a job's `describe`: the hash and the review (null when it failed). */
+function description(x: Answer): { descriptionHash: string | null; review: string | null; argumentCount: number } {
+  const r = x.ok && x.result !== null && typeof x.result === "object" ? (x.result as { descriptionHash?: unknown; verdict?: { review?: unknown } | null; arguments?: unknown }) : {};
+  return { descriptionHash: stringOr(r.descriptionHash), review: stringOr(r.verdict?.review), argumentCount: Array.isArray(r.arguments) ? r.arguments.length : 0 };
+}
+
+const jobNames = (x: Answer): string[] => {
+  const jobs = x.ok ? (x.result as { jobs?: unknown } | null)?.jobs : undefined;
+  return Array.isArray(jobs) ? jobs.map((j) => (j as { name?: unknown } | null)?.name).filter((n): n is string => typeof n === "string") : [];
+};
+
+async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string): Promise<ScreenRow[]> {
+  const [ln, lz] = [(await net.ask("describe", { ecu })).answer, (await zig.ask("describe", { ecu })).answer];
+  const [nn, nz] = [jobNames(ln), jobNames(lz)];
+  if (!ln.ok || !lz.ok) console.error(`${ecu}: describe: net ${codeOf(ln) ?? "ok"}, zig ${codeOf(lz) ?? "ok"}`);
+  // Every job either engine lists is screened, the reference's order first.
+  const jobs = [...nn, ...nz.filter((n) => !nn.includes(n))];
+  if (jobs.length !== nn.length || nz.length !== nn.length) console.error(`${ecu}: the engines' describe lists differ; every job either lists is screened`);
+  const rows: ScreenRow[] = [];
+  for (const job of jobs) {
+    const [da, db] = [(await net.ask("describe", { ecu, job })).answer, (await zig.ask("describe", { ecu, job })).answer];
+    const [na, nb] = [description(da), description(db)];
+    const described = diffValues({ descriptionHash: na.descriptionHash, verdict: { review: na.review } }, { descriptionHash: nb.descriptionHash, verdict: { review: nb.review } }, "describe");
+    const variants: { args: boolean; params: Record<string, unknown> }[] = [{ args: false, params: { ecu, job } }];
+    if (na.argumentCount > 0 || nb.argumentCount > 0) variants.push({ args: true, params: { ecu, job, args: "0" } });
+    for (const v of variants) {
+      const a = (await net.ask("job", v.params)).answer;
+      const b = (await zig.ask("job", v.params)).answer;
+      const cls = withOther(classifyScreen(a, b), described.length > 0);
+      rows.push({
+        ecu,
+        job,
+        args: v.args,
+        hash: { net: na.descriptionHash, zig: nb.descriptionHash },
+        net: codeOf(a),
+        zig: codeOf(b),
+        class: cls,
+        differences: shownDifferences([...described, ...compareAnswers(stripDurations(a), stripDurations(b)).differences]),
+      });
+    }
+  }
+  return rows;
+}
+
+async function runScreen(net: ReplayEngine, zig: ReplayEngine, args: ReplayArgs): Promise<boolean> {
+  const [la, lb] = [(await net.ask("ecus", {})).answer, (await zig.ask("ecus", {})).answer];
+  const listing = compareAnswers(la, lb);
+  if (!la.ok || listing.kind !== "same") {
+    console.error(`the engines' ecus listings differ or failed; nothing screened: ${JSON.stringify(listing.differences.slice(0, 5).map((d) => ({ path: d.path, net: shown(d.a), zig: shown(d.b) })))}`);
+    return false;
+  }
+  const list = la.result as { truncated?: boolean; files?: { name: string; type: string }[] };
+  if (list.truncated) console.error(`warning: ecus lists only the first ${list.files?.length ?? 0} files of the Ecu folder; the rest are not screened`);
+  const listed = uniqueEcus((list.files ?? []).map((f) => ({ ecu: f.name.toUpperCase(), type: f.type })));
+  for (const name of args.only) if (!listed.some((f) => f.ecu === name)) console.error(`warning: --only ${name}: no such file in the listing`);
+  const done = new Set(readLines<ScreenRow>(args.out).map((r) => r.ecu));
+  let count = 0;
+  for (const f of listed.filter((x) => args.only.length === 0 || args.only.includes(x.ecu))) {
+    if (done.has(f.ecu)) continue;
+    if (args.limit !== undefined && count >= args.limit) break;
+    count++;
+    const rows = await screenEcu(net, zig, f.ecu);
+    // One write per file, so a run stopped inside a file screens all of it again on resume.
+    if (rows.length > 0) appendFileSync(args.out, rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
+    console.error(`${f.ecu}: ${rows.length} job requests, ${rows.filter((r) => r.class !== "same").length} not the same`);
+  }
+  return true;
+}
+
+/** Prints the tally by class of the whole --out file and returns the exit code: 3 on the stopping class, 1 on any other difference. */
+function tallyByClass(classes: ScreenClass[], what: string): number {
+  const counts = new Map<ScreenClass, number>();
+  for (const c of classes) counts.set(c, (counts.get(c) ?? 0) + 1);
+  console.log(`${what}: ${classes.length}`);
+  for (const c of RANK) if (counts.has(c)) console.log(`  ${c}: ${counts.get(c)}`);
+  if (counts.has("ZIG_STARTED_WHAT_NET_REFUSED")) {
+    console.log("STOP: the Zig engine started a job the .NET engine refused");
+    return 3;
+  }
+  return classes.every((c) => c === "same") ? 0 : 1;
+}
+
+async function replayMain(mode: "jobs" | "screen", argv: string[]): Promise<number> {
+  let args: ReplayArgs;
+  let requests: JobRequest[] = [];
+  try {
+    args = parseReplayArgs(mode, argv);
+    if (args.requests !== undefined) requests = readRequests(args.requests);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    return 2;
+  }
+  if (args.state !== undefined) {
+    const own = ownStateFolder(args.state);
+    if (own !== null) {
+      console.error(`--state ${args.state} refused: it is under the owner's own state folder ${own}`);
+      return 2;
+    }
+  }
+  const state = args.state ?? mkdtempSync(join(tmpdir(), "engine-diff-state-"));
+  for (const e of ["net", "zig"]) mkdirSync(join(state, e), { recursive: true });
+  const engines: ReplayEngine[] = [];
+  try {
+    try {
+      engines.push(await ReplayEngine.start(args.net, args.configNet, { ...process.env, XDG_STATE_HOME: join(state, "net"), DOTNET_ROOT: args.dotnetRoot }, args.timeoutMs));
+      engines.push(await ReplayEngine.start(args.zig, args.configZig, { ...process.env, XDG_STATE_HOME: join(state, "zig") }, args.timeoutMs));
+    } catch (e) {
+      console.error(e instanceof Error ? e.message : String(e));
+      return 2;
+    }
+    const [net, zig] = engines as [ReplayEngine, ReplayEngine];
+    console.error(`net: ${net.engineName}, zig: ${zig.engineName}; both replay builds`);
+    if (mode === "jobs") {
+      await runJobs(net, zig, args, requests);
+      return tallyByClass(readLines<JobsRow>(args.out).map((r) => r.class), "requests");
+    }
+    if (!(await runScreen(net, zig, args))) return 2;
+    return tallyByClass(readLines<ScreenRow>(args.out).map((r) => r.class), "job requests");
+  } finally {
+    await Promise.all(engines.map((e) => e.stop()));
+    if (args.state === undefined) rmSync(state, { recursive: true, force: true });
+  }
 }
 
 main().then(

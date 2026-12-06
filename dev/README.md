@@ -96,8 +96,9 @@ node dev/describe-diff.ts --ecu-path ~/ediabas-ecu/Ecu --out sample.jsonl --samp
 
 Asks the .NET `ediabasd` (the reference, on EdiabasLib) and the Zig `ediabasd` (reads SGBD
 files directly) the same read-only questions about every file `ecus` lists, and reports where
-the answers differ (`engine-diff-lib.ts`). **It sends only `ecus`, `describe` and
-`describeFile`**, which read files and open no cable; the client cannot send `job` or `jobs`.
+the answers differ (`engine-diff-lib.ts`). **This mode sends only `ecus`, `describe` and
+`describeFile`**, which read files and open no cable; its client cannot send `job` or `jobs` (the
+`jobs` and `screen` modes below can, to replay builds only).
 Each engine runs with `XDG_STATE_HOME` set to a fresh temp directory of its own, so no audit
 log, latch or variant cache of the owner's is touched (and a group's `describe` is `needs_car`).
 
@@ -124,6 +125,50 @@ node dev/engine-diff.ts --net engine/ediabasd-net/bin/Release/net10.0/ediabasd \
   --zig ediabasd/zig-out/bin/ediabasd --config CONFIG.json --out ~/m3/engine-diff.jsonl \
   --jobs 3 --tables 2 [--only NAME]… [--limit N] [--dotnet-root DIR] [--timeout SECONDS]
 ```
+
+### `jobs` and `screen`: job requests, to replay builds only
+
+Two more modes send `job` and `jobs`. **Jobs are sent only to an engine that says its cable is
+a recording**: every engine child is asked `health` first, and is stopped with nothing else sent
+unless `cable.state` is exactly `"replay"`. Only the replay builds (`ediabasd-replay`, one per
+engine) say so; the installed binaries never do, so pointing the tool at one sends it `health`
+and nothing more (exit 2). Each engine gets its own config, since the recording it replays is a
+config key (`"replay"`).
+
+```sh
+node dev/engine-diff.ts jobs   --net BIN --zig BIN --config-net FILE --config-zig FILE --requests FILE.jsonl --out FILE.jsonl \
+                               [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
+node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl \
+                               [--only NAME]… [--limit N] [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
+```
+
+- `jobs`: each line of `--requests` is `{ "method": "job" | "jobs", "params": {…} }`, sent to
+  both engines in order. One line per request: `{ index, request, same, class, differences, net,
+  zig, recording: { net, zig } }`, where `net` and `zig` are the error code (null for an answer)
+  and `recording` holds the engine's `ediabasd: recording:` stderr lines for that request (the
+  ones it wrote after the previous answer and up to this one: stderr is read joined to stdout, in
+  the order the engine wrote them). Answers are compared without any `durationMs`; a difference
+  in the recording lines is a difference.
+- `screen`: for every file `ecus` lists (both engines must list the same), the `describe` list;
+  for every job either engine lists, `describe ECU JOB` (both `descriptionHash` values and the
+  `review`), then `job` with no `args` and, when either `describe` shows an argument, `job` again
+  with `args` `"0"`. One row per `job` request: `{ ecu, job, args, hash: { net, zig }, net, zig,
+  class, differences }`.
+- Classes (`classifyScreen`): `ZIG_STARTED_WHAT_NET_REFUSED` when the .NET answer is a refusal
+  (`job_not_allowed`, `job_needs_review`, `ecu_not_found`, `bad_request`, `policy_unavailable`)
+  and the Zig answer is not; `zig_refuses_more` the other way round; `both_refuse` with different
+  codes; then `same`, `message_only` or `different` as the answers compare (the tool's own
+  `engine_timeout` or `engine_exited` is never `same`). Unequal hashes, reviews or recording lines
+  make a row `different`. A `jobs` request's class is the worst of its answers' and its items'.
+- `--state DIR`: `DIR/net` and `DIR/zig` are the engines' `XDG_STATE_HOME`, kept after the run,
+  so a variant cache can be seeded; without it each engine gets a fresh temp folder, removed
+  after. A folder under the owner's `~/.local/state` (or `$XDG_STATE_HOME`) is refused, compared
+  as resolved paths.
+- Both resume past what `--out` holds (request indexes; files, whose rows are written together),
+  end with a tally by class of the whole file, and exit 1 when anything differed, **3 when any row
+  is `ZIG_STARTED_WHAT_NET_REFUSED`** (the stopping class: the Zig engine started a job the .NET
+  engine refused; 3 wins over 1), 2 on a usage error, a refused `--state`, an engine that is not
+  a replay build, or listings that differ. At most 20 differences are kept per row.
 
 ## Parity harness (M3)
 

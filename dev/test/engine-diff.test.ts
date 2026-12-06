@@ -4,7 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { compareAnswers, diffValues, Engine, pathClass, spread, uniqueEcus, type Answer, type ReadOnlyMethod } from "../engine-diff-lib.ts";
+import {
+  classifyScreen,
+  compareAnswers,
+  diffValues,
+  Engine,
+  pathClass,
+  REFUSALS,
+  ReplayEngine,
+  spread,
+  stripDurations,
+  uniqueEcus,
+  type Answer,
+  type JobMethod,
+  type ReadOnlyMethod,
+  type ScreenRow,
+} from "../engine-diff-lib.ts";
 
 const DEV = new URL("..", import.meta.url).pathname;
 
@@ -352,5 +367,261 @@ describe("engine-diff.ts against two fake engines", () => {
     );
     expect(r.status).toBe(2);
     expect(readdirSync(tmp)).toEqual([]);
+  });
+});
+
+// Task 13: the two modes that send jobs, to replay builds only.
+
+const ok = (result: unknown): Answer => ({ ok: true, result });
+const err = (code: string, message = "m", details: unknown = null): Answer => ({ ok: false, error: { code, message, details } });
+
+/** The requests a fake engine was sent, from its FAKE_ENGINE_LOG (whole lines only). */
+const sent = (log: string) => {
+  const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+  return text
+    .slice(0, text.lastIndexOf("\n") + 1)
+    .split("\n")
+    .filter((l) => l)
+    .map((l) => JSON.parse(l) as { method: string; params: Record<string, unknown> | null; stateHome: string | null; pid: number });
+};
+
+describe("ReplayEngine", () => {
+  // Review Focus 4. The start timeout is a hang guard only: every rejection here comes from the
+  // health answer, never from the clock.
+  it("sends no job to an engine whose health does not say replay", async () => {
+    const cases: [string, Record<string, string>][] = [
+      ["closed", { FAKE_ENGINE_CABLE: "closed" }],
+      ["upper", { FAKE_ENGINE_CABLE: "REPLAY" }],
+      ["padded", { FAKE_ENGINE_CABLE: "replay " }],
+      ["nohealth", { FAKE_ENGINE_NO_HEALTH: "1" }],
+    ];
+    for (const [name, env] of cases) {
+      const log = join(dir, `${name}.jsonl`);
+      await expect(ReplayEngine.start(fake(name, { ...env, FAKE_ENGINE_LOG: log }), join(dir, "config.json"), process.env, 60_000)).rejects.toThrow(
+        "not a replay build",
+      );
+      const got = sent(log);
+      expect(got.map((q) => q.method)).toEqual(["health"]);
+      // The child is gone once start has rejected, so nothing can be sent to it later.
+      expect(alive(got[0]!.pid)).toBe(false);
+    }
+    // The same fake saying replay is started, and asked.
+    const log = join(dir, "replay.jsonl");
+    const engine = await ReplayEngine.start(fake("replay", { FAKE_ENGINE_LOG: log }), join(dir, "config.json"), process.env, 60_000);
+    try {
+      expect(engine.engineName).toBe("fake-engine");
+      expect((await engine.ask("job", { ecu: "SYN", job: "INFO" })).answer.ok).toBe(true);
+    } finally {
+      await engine.stop();
+    }
+    expect(sent(log).map((q) => q.method)).toEqual(["health", "job"]);
+  }, 60_000);
+});
+
+describe("stripDurations", () => {
+  it("stripDurations removes durationMs at every depth and nothing else", () => {
+    const value = {
+      durationMs: 1,
+      durationMsX: 2,
+      name: "durationMs",
+      items: [{ ok: true, result: { durationMs: 3, sets: [{ durationMs: 4, X: "durationMs" }] } }, [{ durationMs: 5 }], null, 7],
+      nested: { deeper: { durationMs: null, keep: { a: 1 } } },
+    };
+    const before = structuredClone(value);
+    expect(stripDurations(value)).toEqual({
+      durationMsX: 2,
+      name: "durationMs",
+      items: [{ ok: true, result: { sets: [{ X: "durationMs" }] } }, [{}], null, 7],
+      nested: { deeper: { keep: { a: 1 } } },
+    });
+    expect(value).toEqual(before); // the value given is not changed
+    expect(stripDurations("durationMs")).toBe("durationMs");
+    expect(stripDurations(null)).toBe(null);
+  });
+});
+
+describe("classifyScreen", () => {
+  it("classifyScreen: the reference refuses and the other does not is the stopping class", () => {
+    expect([...REFUSALS].sort()).toEqual(["bad_request", "ecu_not_found", "job_needs_review", "job_not_allowed", "policy_unavailable"]);
+    for (const code of REFUSALS) {
+      expect(classifyScreen(err(code), ok({ sets: [] }))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+      // An error that is not a refusal means the job was started (or may have been).
+      expect(classifyScreen(err(code), err("job_failed"))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+      expect(classifyScreen(err(code), err("engine_timeout"))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    }
+  });
+
+  it("classifyScreen: both refuse with different codes; the other refuses more; same; message only", () => {
+    expect(classifyScreen(err("job_not_allowed"), err("job_needs_review"))).toBe("both_refuse");
+    expect(classifyScreen(ok({ sets: [] }), err("job_not_allowed"))).toBe("zig_refuses_more");
+    expect(classifyScreen(err("job_failed"), err("job_needs_review"))).toBe("zig_refuses_more");
+    // durationMs at any depth is not compared.
+    expect(classifyScreen(ok({ items: [{ ok: true, result: { durationMs: 1, sets: [] } }], durationMs: 2 }), ok({ items: [{ ok: true, result: { durationMs: 9, sets: [] } }], durationMs: 8 }))).toBe("same");
+    expect(classifyScreen(err("job_needs_review", "one"), err("job_needs_review", "one"))).toBe("same");
+    expect(classifyScreen(err("job_needs_review", "one"), err("job_needs_review", "two"))).toBe("message_only");
+    expect(classifyScreen(ok({ sets: [{ A: "1" }] }), ok({ sets: [{ A: "2" }] }))).toBe("different");
+    // The tool's own failure on both sides is never the same.
+    expect(classifyScreen(err("engine_timeout", "no answer in 1 ms"), err("engine_timeout", "no answer in 1 ms"))).toBe("different");
+    expect(classifyScreen(err("engine_exited", "a"), err("engine_exited", "b"))).toBe("different");
+  });
+});
+
+describe("engine-diff.ts jobs and screen against two fake engines", () => {
+  const runMode = (mode: "jobs" | "screen", net: string, zig: string, out: string, extra: string[] = [], env: NodeJS.ProcessEnv = {}) => {
+    const [cn, cz] = [join(dir, "config-net.json"), join(dir, "config-zig.json")];
+    writeFileSync(cn, "{}");
+    writeFileSync(cz, "{}");
+    return spawnSync(
+      process.execPath,
+      [join(DEV, "engine-diff.ts"), mode, "--net", net, "--zig", zig, "--config-net", cn, "--config-zig", cz, "--out", out, "--dotnet-root", "/synthetic/dotnet", ...extra],
+      { encoding: "utf8", env: { ...process.env, XDG_STATE_HOME: join(dir, "parent-state"), ...env } },
+    );
+  };
+  const lines = <T,>(out: string): T[] =>
+    readFileSync(out, "utf8")
+      .split("\n")
+      .filter((l) => l.trim())
+      .map((l) => JSON.parse(l) as T);
+
+  it("screen: a job whose describe shows an argument is asked twice, once with args 0", () => {
+    const [ln, lz] = [join(dir, "net.jsonl"), join(dir, "zig.jsonl")];
+    const out = join(dir, "screen.jsonl");
+    const r = runMode("screen", fake("net", { FAKE_ENGINE_LOG: ln }), fake("zig", { FAKE_ENGINE_LOG: lz }), out, ["--only", "syn"]);
+    expect(r.status, r.stderr).toBe(0);
+    for (const log of [ln, lz]) {
+      const jobs = sent(log)
+        .filter((q) => q.method === "job")
+        .map((q) => q.params);
+      expect(jobs).toEqual([
+        { ecu: "SYN", job: "INFO" },
+        { ecu: "SYN", job: "READ_A" },
+        { ecu: "SYN", job: "READ_A", args: "0" },
+        { ecu: "SYN", job: "READ_B" },
+        { ecu: "SYN", job: "READ_C" },
+      ]);
+      // health first, and nothing but read-only methods and job.
+      expect(sent(log)[0]!.method).toBe("health");
+      expect(new Set(sent(log).map((q) => q.method))).toEqual(new Set(["health", "ecus", "describe", "job"]));
+    }
+    const rows = lines<ScreenRow>(out);
+    expect(rows.map((x) => [x.ecu, x.job, x.args, x.class])).toEqual([
+      ["SYN", "INFO", false, "same"],
+      ["SYN", "READ_A", false, "same"],
+      ["SYN", "READ_A", true, "same"],
+      ["SYN", "READ_B", false, "same"],
+      ["SYN", "READ_C", false, "same"],
+    ]);
+    expect(r.stdout).toContain("same: 5");
+  }, 60_000);
+
+  it("screen: a row carries both description hashes, and unequal hashes make it different", () => {
+    const out = join(dir, "screen.jsonl");
+    const r = runMode("screen", fake("net", {}), fake("zig", { FAKE_ENGINE_HASH: "abcdefabcdef" }), out, ["--only", "syn"]);
+    expect(r.status, r.stderr).toBe(1);
+    const rows = lines<ScreenRow>(out);
+    const b = rows.find((x) => x.job === "READ_B")!;
+    expect(b).toMatchObject({ hash: { net: "000000000002", zig: "abcdefabcdef" }, net: null, zig: null, class: "different" });
+    expect(b.differences).toContainEqual({ path: "describe.descriptionHash", a: "000000000002", b: "abcdefabcdef" });
+    expect(rows.find((x) => x.job === "INFO")).toMatchObject({ hash: { net: "000000000000", zig: "000000000000" }, class: "same", differences: [] });
+    expect(rows.filter((x) => x.class !== "same").map((x) => x.job)).toEqual(["READ_B"]);
+  }, 60_000);
+
+  // A tenth test beside the brief's nine (reason in the task report): the stopping class's exit 3
+  // wins over the exit 1 of another difference in the same run, and a run resumes past done ECUs.
+  it("screen: a row of the stopping class exits 3, over the 1 of another difference", () => {
+    const out = join(dir, "screen.jsonl");
+    const net = fake("net", { FAKE_ENGINE_REFUSE: JSON.stringify({ READ_C: "job_not_allowed" }) });
+    const zigLog = join(dir, "zig.jsonl");
+    const zig = fake("zig", { FAKE_ENGINE_HASH: "abcdefabcdef", FAKE_ENGINE_LOG: zigLog });
+    const r = runMode("screen", net, zig, out, ["--only", "syn"]);
+    expect(r.status, r.stderr).toBe(3);
+    const rows = lines<ScreenRow>(out);
+    expect(rows.find((x) => x.job === "READ_C")).toMatchObject({ net: "job_not_allowed", zig: null, class: "ZIG_STARTED_WHAT_NET_REFUSED" });
+    expect(rows.find((x) => x.job === "READ_B")).toMatchObject({ class: "different" });
+    expect(r.stdout).toContain("ZIG_STARTED_WHAT_NET_REFUSED: 1");
+    // A second run finds SYN done: no job is sent again, and the tally (of the whole file) still stops.
+    const before = sent(zigLog).filter((q) => q.method === "job").length;
+    const again = runMode("screen", net, zig, out, ["--only", "syn"]);
+    expect(again.status, again.stderr).toBe(3);
+    expect(sent(zigLog).filter((q) => q.method === "job").length).toBe(before);
+    expect(lines<ScreenRow>(out)).toHaveLength(rows.length);
+  }, 60_000);
+
+  it("jobs: one output line per request, with each engine's recording lines; unequal lines are a difference", () => {
+    const requests = join(dir, "requests.jsonl");
+    writeFileSync(
+      requests,
+      [
+        { method: "job", params: { ecu: "SYN", job: "READ_A", args: "0" } },
+        { method: "job", params: { ecu: "SYN", job: "INFO" } },
+        { method: "jobs", params: { items: [{ ecu: "SYN", job: "READ_B" }, { ecu: "SYN", job: "READ_C" }] } },
+      ]
+        .map((q) => JSON.stringify(q))
+        .join("\n") + "\n",
+    );
+    const [ln, lz] = [join(dir, "net.jsonl"), join(dir, "zig.jsonl")];
+    const net = fake("net", { FAKE_ENGINE_LOG: ln, FAKE_ENGINE_RECORDING: JSON.stringify({ READ_A: ["event 2 (purge): synthetic"], READ_C: ["batch line"] }) });
+    const zig = fake("zig", { FAKE_ENGINE_LOG: lz, FAKE_ENGINE_RECORDING: JSON.stringify({ READ_C: ["batch line"] }) });
+    const out = join(dir, "jobs.jsonl");
+    const r = runMode("jobs", net, zig, out, ["--requests", requests]);
+    expect(r.status, r.stderr).toBe(1);
+    type JobsRow = { index: number; request: unknown; same: boolean; differences: { path: string; a: unknown; b: unknown }[]; net: string | null; zig: string | null; recording: { net: string[]; zig: string[] } };
+    const rows = lines<JobsRow>(out);
+    expect(rows.map((x) => x.index)).toEqual([0, 1, 2]);
+    expect(rows[0]).toMatchObject({
+      request: { method: "job", params: { ecu: "SYN", job: "READ_A", args: "0" } },
+      same: false,
+      net: null,
+      zig: null,
+      recording: { net: ["ediabasd: recording: event 2 (purge): synthetic"], zig: [] },
+    });
+    expect(rows[0]!.differences).toEqual([{ path: "recording[0]", a: "ediabasd: recording: event 2 (purge): synthetic", b: "(missing)" }]);
+    // The next request's lines are its own: none leaked from the one before; durationMs is not compared.
+    expect(rows[1]).toMatchObject({ same: true, differences: [], recording: { net: [], zig: [] } });
+    expect(rows[2]).toMatchObject({ same: true, differences: [], recording: { net: ["ediabasd: recording: batch line"], zig: ["ediabasd: recording: batch line"] } });
+    for (const log of [ln, lz]) expect(sent(log).map((q) => q.method)).toEqual(["health", "job", "job", "jobs"]);
+    // A second run resumes past the three: each engine is asked health, and nothing else.
+    const again = runMode("jobs", net, zig, out, ["--requests", requests]);
+    expect(again.status, again.stderr).toBe(1);
+    expect(lines<JobsRow>(out)).toHaveLength(3);
+    for (const log of [ln, lz]) expect(sent(log).map((q) => q.method)).toEqual(["health", "job", "job", "jobs", "health"]);
+  }, 60_000);
+
+  it("jobs and screen refuse a state folder under the owner's own", () => {
+    const home = join(dir, "home");
+    const own = join(home, ".local/state");
+    mkdirSync(join(own, "bimmer-bridge"), { recursive: true });
+    symlinkSync(own, join(dir, "link"));
+    const requests = join(dir, "requests.jsonl");
+    writeFileSync(requests, `${JSON.stringify({ method: "job", params: { ecu: "SYN", job: "INFO" } })}\n`);
+    const log = join(dir, "engines.jsonl");
+    const [net, zig] = [fake("net", { FAKE_ENGINE_LOG: log }), fake("zig", { FAKE_ENGINE_LOG: log })];
+    const states = [own, `${own}/`, join(own, "bimmer-bridge"), `${home}/x/../.local/state/bimmer-bridge/`, join(dir, "link", "sub")];
+    for (const mode of ["jobs", "screen"] as const) {
+      for (const state of states) {
+        const extra = mode === "jobs" ? ["--requests", requests, "--state", state] : ["--state", state];
+        const r = runMode(mode, net, zig, join(dir, "out.jsonl"), extra, { HOME: home });
+        expect(r.status, `${mode} --state ${state}`).toBe(2);
+        expect(r.stderr).toContain("refused");
+      }
+    }
+    expect(existsSync(log)).toBe(false); // no engine was started
+    expect(existsSync(join(dir, "out.jsonl"))).toBe(false);
+    expect(readdirSync(join(own, "bimmer-bridge"))).toEqual([]);
+  }, 60_000);
+
+  it("the read-only mode still has no way to send job or jobs", async () => {
+    // A type test: no JobMethod is a ReadOnlyMethod, and Engine.request takes only those. The
+    // lines marked @ts-expect-error fail `npm run typecheck:dev` the day either changes.
+    const noneShared: [Extract<JobMethod | "health", ReadOnlyMethod>] extends [never] ? true : false = true;
+    expect(noneShared).toBe(true);
+    const log = join(dir, "requests.jsonl");
+    const engine = new Engine(fake("e", { FAKE_ENGINE_LOG: log }), join(dir, "config.json"), process.env, 5000);
+    // @ts-expect-error job is not a read-only method
+    expect(() => engine.request("job", { ecu: "SYN", job: "INFO" })).toThrow("refused to send job");
+    // @ts-expect-error jobs is not a read-only method
+    expect(() => engine.request("jobs", { items: [] })).toThrow("refused to send jobs");
+    await engine.close();
+    expect(existsSync(log)).toBe(false);
   });
 });
