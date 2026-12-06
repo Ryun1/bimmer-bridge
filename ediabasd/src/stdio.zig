@@ -146,7 +146,7 @@ fn rawParams(arena: Allocator, readable: []const u8, line: []const u8) Allocator
     if (first != .object_begin) return null;
     var found: ?[]const u8 = null;
     while (true) {
-        const token = scanner.nextAlloc(arena, .alloc_if_needed) catch |e| return scanFailed(e);
+        const token = scanner.nextAllocMax(arena, .alloc_if_needed, readable.len) catch |e| return scanFailed(e);
         const key = switch (token) {
             .string, .allocated_string => |k| k,
             else => return found,
@@ -579,30 +579,36 @@ test "a response line holding a string that is not UTF-8 is still all strings" {
 const cable_rig = @import("testing/cable_rig.zig");
 const scripted_runner = @import("testing/scripted_runner.zig");
 
-/// The stdio cases whose answer here differs from the reference's, each with its reason.
-const stdio_differs = [_]struct { name: []const u8, reason: []const u8 }{
+/// This engine's answer to a line D63 refuses (ill-formed UTF-8) and to one D60 refuses (over
+/// 65,536 bytes): a line-level bad_request with id null.
+const d63_answer = "[{\"id\":null,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"each line must be one JSON object: {\\\"id\\\", \\\"method\\\", \\\"params\\\"}.\",\"details\":{\"parameter\":\"request\"}}}]";
+const d60_answer = "[{\"id\":null,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"a request line must be at most 65536 bytes.\",\"details\":{\"parameter\":\"request\"}}}]";
+
+/// The stdio cases whose answer here differs from the reference's, each with its reason and the
+/// answer this engine gives (the README's), compact, with the Ecu folder's path redacted.
+const stdio_differs = [_]struct { name: []const u8, reason: []const u8, zig: []const u8 }{
     // P5-R8, P5-R9 c (README D63): a line holding ill-formed UTF-8 is not a request here; the
     // reference reads each bad sequence as U+FFFD and answers the request.
-    .{ .name = "job: invalid UTF-8: overlong slash", .reason = "D63: ill-formed UTF-8 refuses the line" },
-    .{ .name = "job: invalid UTF-8: encoded surrogate", .reason = "D63: ill-formed UTF-8 refuses the line" },
-    .{ .name = "job: invalid UTF-8: above U+10FFFF", .reason = "D63: ill-formed UTF-8 refuses the line" },
-    .{ .name = "job: invalid UTF-8: overlong 3-byte slash in a string", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed)" },
-    .{ .name = "job: invalid UTF-8: overlong 4-byte slash in a string", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed)" },
-    .{ .name = "job: invalid UTF-8: stray continuation byte in a string", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed)" },
+    .{ .name = "job: invalid UTF-8: overlong slash", .reason = "D63: ill-formed UTF-8 refuses the line", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: encoded surrogate", .reason = "D63: ill-formed UTF-8 refuses the line", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: above U+10FFFF", .reason = "D63: ill-formed UTF-8 refuses the line", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: overlong 3-byte slash in a string", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed)", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: overlong 4-byte slash in a string", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed)", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: stray continuation byte in a string", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed)", .zig = d63_answer },
     // P5-F18 (README D60): the line limit is in bytes, the reference's in UTF-16 units.
-    .{ .name = "line: 40,000 \u{E9} in args (80,000 bytes)", .reason = "D60: the line is over 65,536 bytes" },
-    .{ .name = "line: params of 65,536 bytes, mostly \u{E9} (65,569 bytes)", .reason = "D60: the line is over 65,536 bytes" },
-    .{ .name = "line: C0 AF (ill-formed UTF-8) in the args of a well-formed job", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed, shape.args)" },
+    .{ .name = "line: 40,000 \u{E9} in args (80,000 bytes)", .reason = "D60: the line is over 65,536 bytes", .zig = d60_answer },
+    .{ .name = "line: params of 65,536 bytes, mostly \u{E9} (65,569 bytes)", .reason = "D60: the line is over 65,536 bytes", .zig = d60_answer },
+    .{ .name = "line: C0 AF (ill-formed UTF-8) in the args of a well-formed job", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed, shape.args)", .zig = d63_answer },
     // README D64: a lone surrogate escape outside a job's params. The reference's process ends
     // on the first three (an unhandled InvalidOperationException) and answers internal_error to
     // the fourth; this engine reads U+FFFD there and answers.
-    .{ .name = "line: lone surrogate escape in method", .reason = "D64: the reference's process ends" },
-    .{ .name = "line: lone surrogate escape in id", .reason = "D64: the reference's process ends" },
-    .{ .name = "line: lone surrogate escape in a root key", .reason = "D64: the reference's process ends" },
-    .{ .name = "line: lone surrogate escape in describe's ecu", .reason = "D64: the reference answers internal_error" },
+    .{ .name = "line: lone surrogate escape in method", .reason = "D64: the reference's process ends", .zig = "[{\"id\":7,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"unknown method \\\"\u{FFFD}\\\"; use ecus, describe, describeFile, job, jobs or health.\",\"details\":{\"parameter\":\"method\"}}}]" },
+    .{ .name = "line: lone surrogate escape in id", .reason = "D64: the reference's process ends", .zig = "[{\"id\":\"\u{FFFD}\",\"ok\":true,\"result\":{\"ecuPath\":\"(the Ecu folder)\",\"count\":0,\"truncated\":false,\"files\":[]}}]" },
+    .{ .name = "line: lone surrogate escape in a root key", .reason = "D64: the reference's process ends", .zig = "[{\"id\":7,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"unknown key \\\"\u{FFFD}\\\" in the request.\",\"details\":{\"parameter\":\"request\"}}}]" },
+    .{ .name = "line: lone surrogate escape in describe's ecu", .reason = "D64: the reference answers internal_error", .zig = "[{\"id\":7,\"ok\":false,\"error\":{\"code\":\"job_not_allowed\",\"message\":\"The job policy refuses this job (rule shape.ecu).\",\"details\":{\"ecu\":\"\u{FFFD}\",\"job\":\"_JOBS\",\"rule\":\"shape.ecu\"}}}]" },
 };
 
-test "stdio-cases.json: every line gets the reference's id, ok, code and message" {
+test "stdio-cases.json: every line gets the reference's answer whole, and the named differences this engine's own" {
     // StdioCasesTests' host: an empty Ecu folder, the latch (none), this engine's own gate, and
     // a cable and holder lookup that are never asked for (counted here).
     var never: cable_rig.NeverCable = .{};
@@ -617,6 +623,7 @@ test "stdio-cases.json: every line gets the reference's id, ok, code and message
     try testing.expectEqual(167, cases.len);
     var line_level: usize = 0;
     var differing: std.ArrayList([]const u8) = .empty;
+    var named_changed: usize = 0;
     for (cases) |c| {
         const name = (try get(c, "name")).string;
         const expect = (try get(c, "expect")).array.items;
@@ -634,31 +641,51 @@ test "stdio-cases.json: every line gets the reference's id, ok, code and message
         };
         const input = try std.mem.concat(a, u8, &.{ bytes, "\n" });
         var in: std.Io.Reader = .fixed(input);
-        const got = (try f.serveFrom(&in)).lines;
-        const same = got.len == expect.len and for (expect, got) |w, g| {
-            // {"unhandled": …}: the reference's process ended there; this engine answers.
-            const w_id = w.object.get("id") orelse break false;
-            const wid = try std.json.Stringify.valueAlloc(a, w_id, .{});
-            const gid = try std.json.Stringify.valueAlloc(a, g.object.get("id") orelse .null, .{});
-            if (!std.mem.eql(u8, wid, gid)) break false;
-            if (w.object.get("ok").?.bool != (g.object.get("ok") orelse Value{ .bool = true }).bool) break false;
-            const we = w.object.get("error") orelse continue;
-            const ge = g.object.get("error") orelse break false;
-            if (!std.mem.eql(u8, we.object.get("code").?.string, ge.object.get("code").?.string)) break false;
-            if (!std.mem.eql(u8, we.object.get("message").?.string, ge.object.get("message").?.string)) break false;
-        } else true;
-        if (!same) {
-            try differing.append(a, name);
-            var named = false;
-            for (stdio_differs) |d| named = named or std.mem.eql(u8, d.name, name);
-            if (!named) std.debug.print("stdio case \"{s}\" differs:\n  reference {s}\n  zig       {s}\n", .{ name, try std.json.Stringify.valueAlloc(a, Value{ .array = (try get(c, "expect")).array }, .{}), try std.json.Stringify.valueAlloc(a, got, .{}) });
-        }
+        const served = try f.serveFrom(&in);
+        // StdioCasesTests.cs:223: every case's run ends 0 (none leaves the front stuck).
+        try testing.expectEqual(0, served.code);
+        // Each answer whole, its durations removed (the C# writer nulls them).
+        var got_v: Value = .{ .array = .fromOwnedSlice(a, try a.dupe(Value, served.lines)) };
+        withoutDurations(&got_v);
+        // The temp Ecu folder's path (no reference answer on file holds one).
+        for (got_v.array.items) |*line| if (line.object.getPtr("result")) |r| if (r.* == .object) if (r.object.getPtr("ecuPath")) |e| {
+            e.* = .{ .string = "(the Ecu folder)" };
+        };
+        var want_v: Value = .{ .array = .fromOwnedSlice(a, try a.dupe(Value, expect)) };
+        withoutDurations(&want_v);
+        const want = try std.json.Stringify.valueAlloc(a, want_v, .{});
+        const got = try std.json.Stringify.valueAlloc(a, got_v, .{});
+        if (std.mem.eql(u8, want, got)) continue;
+        try differing.append(a, name);
+        const named = for (stdio_differs) |d| {
+            if (std.mem.eql(u8, d.name, name)) break d;
+        } else null;
+        if (named) |d| {
+            // A named difference is held to the answer the README gives this engine.
+            if (!std.mem.eql(u8, d.zig, got)) {
+                std.debug.print("stdio case \"{s}\" (named): this engine's answer changed:\n  named {s}\n  zig   {s}\n", .{ name, d.zig, got });
+                named_changed += 1;
+            }
+        } else std.debug.print("stdio case \"{s}\" differs:\n  reference {s}\n  zig       {s}\n", .{ name, want, got });
     }
+    try testing.expectEqual(0, named_changed);
     try testing.expectEqual(60, line_level);
     try testing.expectEqual(stdio_differs.len, differing.items.len);
     for (stdio_differs, differing.items) |d, n| try testing.expectEqualStrings(d.name, n);
     try testing.expectEqual(0, never.opens);
     try testing.expectEqual(0, never.holder_checks);
+}
+
+/// Removes every durationMs (JobCasesTests.WithoutDurations; testing/job_cases.zig's copy).
+fn withoutDurations(v: *Value) void {
+    switch (v.*) {
+        .object => |*o| {
+            _ = o.orderedRemove("durationMs");
+            for (o.values()) |*x| withoutDurations(x);
+        },
+        .array => |*l| for (l.items) |*x| withoutDurations(x),
+        else => {},
+    }
 }
 
 /// A front on a scripted runner whose IDENT never stops, even after its break, on a fixed
