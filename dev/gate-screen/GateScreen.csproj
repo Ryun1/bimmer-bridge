@@ -14,5 +14,7 @@
   <ItemGroup>
     <ProjectReference Include="../../engine/EdiabasLib.Native/EdiabasLib.Native.csproj" />
     <ProjectReference Include="../../vm-agent/EdiabasAgent.Core/EdiabasAgent.Core.csproj" />
+    <!-- RealPaths: an output inside the Ecu folder is refused, as coverage run refuses it. -->
+    <ProjectReference Include="../coverage/Coverage.csproj" />
   </ItemGroup>
 </Project>

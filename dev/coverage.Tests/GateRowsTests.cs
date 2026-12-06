@@ -87,6 +87,54 @@ public sealed class GateRowsTests : IDisposable
     }
 
     [Fact]
+    public void An_output_inside_the_Ecu_folder_is_refused_before_anything_is_written()
+    {
+        // Final review C, Minor 2: as ediabasd-run gate-screen refuses FILE inside DIR and coverage
+        // run every output there (R-outreal, P4-R15): --out, --rows and --refused, by the real path
+        // each has or will have (links resolved, ASCII case folded); exit 2, nothing written.
+        var ecu = Golden.CopyEcu(_dir, Golden.FixtureEcu(), GateFiles);
+        var sgbd = Path.Combine(ecu, "fix_gate.prg");
+        var bytes = File.ReadAllBytes(sgbd);
+        var outside = Path.Combine(_dir, "report.json");
+        var link = Path.Combine(_dir, "link.jsonl");
+        File.CreateSymbolicLink(link, sgbd);
+        var before = Directory.GetFileSystemEntries(ecu).Order().ToList();
+        var cases = new (string Flag, string[] Args)[]
+        {
+            ("--out", ["--out", Path.Combine(ecu, "report.json")]),
+            ("--out", ["--out", sgbd]),
+            ("--out", ["--out", link]),
+            ("--rows", ["--out", outside, "--rows", Path.Combine(ecu, "rows.jsonl")]),
+            ("--rows", ["--out", outside, "--rows", link]),
+            ("--refused", ["--out", outside, "--refused", Path.Combine(ecu, "refused.json")]),
+        };
+        foreach (var (flag, args) in cases)
+        {
+            var err = new StringWriter();
+            var (oldOut, oldErr) = (Console.Out, Console.Error);
+            Console.SetOut(new StringWriter());
+            Console.SetError(err);
+            int code;
+            try
+            {
+                code = GateScreen.Program.Main(["--ecu", ecu, .. args, "fix_gate"]);
+            }
+            finally
+            {
+                Console.SetOut(oldOut);
+                Console.SetError(oldErr);
+            }
+
+            Assert.True(code == 2, $"{string.Join(' ', args)}: exit {code}: {err}");
+            Assert.StartsWith($"gate-screen: {flag} must be outside the Ecu folder it reads: ", err.ToString());
+            Assert.False(File.Exists(outside));
+        }
+
+        Assert.Equal(before, Directory.GetFileSystemEntries(ecu).Order().ToList());
+        Assert.Equal(bytes, File.ReadAllBytes(sgbd));
+    }
+
+    [Fact]
     public void Rows_hold_no_exception_text_and_no_path()
     {
         var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), GateFiles);
