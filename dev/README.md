@@ -79,7 +79,9 @@ not run them again. Written to <out>`. A refusal
 (default `VM,native`), and the kinds with them (`vm_error` prints as `a_error`, `native_error`
 as `b_error`; with no `--labels` the kinds print `vm_error` and `native_error`, as before). `--exact` is for two EdiabasLib runs: `GRUPPE` and `FAMILIE` are compared, no
 emulation note is added, and a `both_error` whose messages differ gets a `message` difference
-line. Exit 0 only when both runs have jobs, the same number, and every job is a `match`: two
+line. Even under `--exact`, system results (`systemResults`) and `durationMs` are not compared:
+only `variant`, `jobStatus` and the result sets are (whether system results belong in the trip's
+"every result" is the plan's choice, not made here). Exit 0 only when both runs have jobs, the same number, and every job is a `match`: two
 runs of different lengths (the "differ in length" line), or an empty run, exit 1.
 
 Exit codes: `run` 0 every job sent, 3 a refusal, 4 the engine lost or ended, or a failure the
