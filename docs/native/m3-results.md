@@ -1556,19 +1556,37 @@ is copied anywhere but `~/m3`).
     `dev/`, `.dev` declaration or `"dev"` string; (c) no `.testing` declaration or `"testing"`
     string (`std.testing` and `@import("std").testing` aside), and import from `testing/` only
     those two helpers. Import paths are resolved against the file's folder, so
-    `../dev/run_jobs.zig` from a helper counts. Each rule was broken once and reverted, and each
+    `../dev/run_jobs.zig` from a helper counts. Since plan 4 merged this plan in (its ruling
+    P4-R13), two more rules: (d) no import of `link/live.zig`, `link/obd.zig` or
+    `link/params.zig`, the link files that name the interpreter, and no `.link` declaration;
+    (e) no import path that leaves `src/` (`../src/dev/run_jobs.zig` from `main.zig` resolved
+    to `../src/dev/run_jobs.zig`, which no rule matched, until then), and from a file that is
+    neither a listed helper nor a listed link file no `..` segment at all. The three link files
+    are scanned too, exempt from (a) and (d) only, and may also import `testing/link_cases.zig`
+    and `testing/replay.zig`, their own tests' helpers; the scan counts them, so one renamed
+    or moved fails it. That an installed file importing one of them is refused is also held by
+    plan 4's "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp or dev"
+    (`root.zig`: the import closure from `main.zig` reaches nothing under `link/`) and, on the
+    binary, by `main.zig`'s symbol test (no `obd.`, `Obd`, `params.`, `live.Live`, `iface.`,
+    `machine.Machine` or `host.JobHost` in the executable). Each rule was broken once and reverted, and each
     failed the test: `_ = ediabasd.interp.engine.Engine;` in `main.zig` ("main.zig reaches the
     interpreter"); `@import("dev/run_jobs.zig")` in `main.zig` ("main.zig imports the dev runner
     (dev/run_jobs.zig)"; the compiler also refuses it, the file being in two modules);
     `ediabasd.dev.run_jobs` in `main.zig` and in `front.zig` ("names the module's dev runner
     (.dev)"); `@import("testing/trace_follow.zig")` in `sgbd.zig` ("imports a test helper that is
     not on the list"); an `interp/engine.zig` import in `testing/ecu.zig` ("testing/ecu.zig
-    reaches the interpreter");
+    reaches the interpreter"). Plan 4's rules, the same way:
+    `@import("link/live.zig")` in `screen.zig` ("screen.zig imports a link file that names the
+    interpreter (link/live.zig)", and the closure test: "the installed front reaches
+    link/live.zig"); `@import("../src/config.zig")` in `screen.zig` ("screen.zig imports a path
+    outside the source folder", and the D1 test's own import reader); and each new line of
+    `breaksNoInterp` taken out in turn, each failing a case of "R-nointerp: what counts as
+    naming the interpreter, the dev runner or a test helper";
   - what that scan cannot hold: it reads text, not what the compiler resolves. It does not see
     a declaration name built at comptime (`@field(ediabasd, "de" ++ "v")`, or one a comptime
     function returns); a declaration `root.zig` adds under another name for something in
-    `interp/`, `dev/` or `testing/` (`root.zig` is not scanned, and only the names `interp`,
-    `dev` and `testing` are looked for); or a module `build.zig` gives the executable (`build.zig`
+    `interp/`, `dev/`, `testing/` or `link/` (`root.zig` is not scanned, and only the names
+    `interp`, `dev`, `testing` and `link` are looked for); or a module `build.zig` gives the executable (`build.zig`
     is not read). Only the import closure the compiler builds would hold those; review holds them
     today;
   - the build: the default install waits for the `core-tests` step and never compiles

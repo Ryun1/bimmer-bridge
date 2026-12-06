@@ -78,10 +78,17 @@ implementations; the live one is plan 4's. Nothing in the installed `ediabasd` c
 first, by reading the source text: a file outside `src/interp/`, `src/dev/`, `src/testing/` and
 `root.zig` itself names no `interp/` import path, `.interp` declaration or `"interp"` string; no
 `dev/` import, `.dev` declaration or `"dev"` string; no `.testing` declaration or `"testing"` string
-(`std.testing` aside); and from `src/testing/` it imports only `ecu.zig` and `sgbd_builder.zig`,
-which are held to the same rules. So no import path or declaration reference written in `main.zig`,
-`front.zig` or another file so scanned leads to the interpreter, directly or through the dev runner
-or a test helper. What a text scan cannot see (a name built at comptime, a new name in `root.zig`, a
+(`std.testing` aside); from `src/testing/` it imports only `ecu.zig` and `sgbd_builder.zig`,
+which are held to the same rules; it imports none of the three link files that name the
+interpreter (`link/live.zig`, `link/obd.zig`, `link/params.zig`) and names no `.link` declaration;
+and it imports no path that leaves `src/`, and, if it is not one of those helpers or link files,
+no path with a `..` segment at all (so `../src/dev/run_jobs.zig` from `main.zig` is refused, not
+resolved back into `src/`). The three link files are scanned with one waiver (plan 4, ruling
+P4-R13): they may name the interpreter, and import the two helpers their own tests use
+(`testing/link_cases.zig`, `testing/replay.zig`); every other rule holds for them. So no import
+path or declaration reference written in `main.zig`, `front.zig` or another file so scanned leads
+to the interpreter, directly or through the dev runner, a test helper or the link. What a text scan
+cannot see (a name built at comptime, a new name in `root.zig`, a
 module from `build.zig`) is in section 28. The D1 test holds the second. The tests that hold this
 are in
 [m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
