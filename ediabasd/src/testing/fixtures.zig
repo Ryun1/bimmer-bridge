@@ -6,8 +6,8 @@
 //!
 //! `fixtures OUT_DIR` writes `fix_core.prg`, `fix_files.prg`, `fix_host.prg`, `fix_iface.prg`,
 //! `fix_clock.prg`, `fix_gate.prg`, `fix_gate_dcan.prg`, `fix_gate_sends.prg`, `fix_gate_trap.prg`,
-//! `fix_gate_grp.grp`, `fix_gate_grp_dcan.grp`, `fix_ds2.prg`, `fix_ds2i.prg`, `fix_ds2x.prg` and
-//! `fixture.txt` into OUT_DIR.
+//! `fix_gate_grp.grp`, `fix_gate_grp_dcan.grp`, `fix_ds2.prg`, `fix_ds2i.prg`, `fix_ds2x.prg`,
+//! `fix_ds2w.prg` and `fixture.txt` into OUT_DIR.
 //! `zig build fixtures` runs it into zig-out/fixtures/Ecu. The files are never tracked.
 //!
 //! fix_core.prg is for the Zig interpreter core (plan 2): its jobs run the ported opcodes upstream's
@@ -17,7 +17,7 @@
 //! every register (and the float precision and token separator, which also survive from job to
 //! job) before it reads it.
 //!
-//! fix_ds2.prg, fix_ds2i.prg and fix_ds2x.prg are the DS2 plan's (task 1): what the DS2 census
+//! fix_ds2.prg, fix_ds2i.prg, fix_ds2x.prg and fix_ds2w.prg are the DS2 plan's (task 1): what the DS2 census
 //! (dev/census/Ds2Census.cs) is tested on, and the first two what the DS2 tasks after it run.
 //!
 //! fix_host.prg, fix_iface.prg and fix_clock.prg are for plan 3: the host opcodes corpus a's trace
@@ -1214,11 +1214,11 @@ pub fn fixGateDcan(arena: std.mem.Allocator) []u8 {
     return gateSgbd(arena, "FIX_GATE_DCAN", gateInit(arena, &gate_dcan_block, false));
 }
 
-// fix_ds2.prg, fix_ds2i.prg and fix_ds2x.prg (the DS2 plan, task 1): synthetic DS2 SGBDs for the
+// fix_ds2.prg, fix_ds2i.prg, fix_ds2x.prg and fix_ds2w.prg (the DS2 plan, task 1): synthetic DS2 SGBDs for the
 // DS2 census (dev/census/Ds2Census.cs) and the DS2 tasks after it. The address and commands follow
 // the DS2 example in policy/telegram-cases.json (12 05 0B 03 1F). Each telegram is as the SGBD
 // hands it to the interface: the interface adds the XOR (in brackets) unless the parameter block's
-// tenth value says the SGBD supplies it, as fix_ds2i's does. All three are built listable(), so
+// tenth value says the SGBD supplies it, as fix_ds2i's does. All four are built listable(), so
 // BESTDIS lists them (ruling P10-F1). The plan's "The fixtures' telegrams" is their contract.
 
 /// The DS2 parameter block, nine words: concept 6, 9600 baud, address 0x12, then the timeouts.
@@ -1424,6 +1424,42 @@ fn ds2NotOkay(arena: std.mem.Allocator) []const u8 {
     return end(&a);
 }
 
+/// Sends 12 04 0B, then loops back to send it again, for ever: a run records sends without end.
+fn ds2Spin(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg("\x12\x04\x0B")); // here: xsend S1, {12 04 0B}
+    const back: i32 = -@as(i32, @intCast(a.bytes().len)) - 6;
+    _ = a.op("jump", .{ .imm32 = @bitCast(back) }, .none); // jump here
+    return end(&a);
+}
+
+/// Sends 12 04 0B, then waits (waitex) as many milliseconds as answer bytes 3 to 6 say, a long
+/// little-endian in L0 (B0-B3): 0 on the 00 filler, about 16 days on 55, for ever on FF ((int)
+/// 0xFFFFFFFF is -1, Thread.Sleep's Infinite).
+fn ds2WaitAnswer(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg("\x12\x04\x0B")) // xsend   S1, {12 04 0B}
+        .op("move", .{ .reg_ab = reg.B0 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 3 } }) // move    B0, S1[#3]
+        .op("move", .{ .reg_ab = reg.B1 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 4 } }) // move    B1, S1[#4]
+        .op("move", .{ .reg_ab = reg.B2 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 5 } }) // move    B2, S1[#5]
+        .op("move", .{ .reg_ab = reg.B3 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 6 } }) // move    B3, S1[#6]
+        .op("waitex", .{ .reg_l = reg.L0 }, .none) // waitex  L0
+        .op("ergl", str("WAITED"), .{ .reg_l = reg.L0 }); // ergl    "WAITED", L0
+    return end(&a);
+}
+
+/// fix_ds2w.prg: a job that sleeps in a wait on an answer value, and a plain job after it
+/// (ruling P10-R5). Its own file, so the census's other tests never meet the wait.
+pub fn fixDs2Wait(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_DS2W\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Connects and sets the DS2 parameter block\n", ds2Init(arena, wordBlock(&ds2_block), null))
+        .job("STATUS_WAIT_ANSWER", "JOBCOMMENT:Sends 12 04 0B, waits as long as answer bytes 3 to 6 say\n", ds2WaitAnswer(arena))
+        .job("IDENT", "JOBCOMMENT:Sends 12 04 0C\n", ds2Send(arena, "\x12\x04\x0C"))
+        .listable()
+        .build();
+}
+
 /// fix_ds2x.prg: the census's own cases, one job for each safety ruling a census test holds
 /// (P10-F3 to P10-F8, P10-F13, P10-F18, P10-R3, P10-R4) and the fake's interface answers. No task
 /// after the census uses it.
@@ -1444,6 +1480,7 @@ pub fn fixDs2Extra(arena: std.mem.Allocator) []u8 {
         .job("STEUERN_IDENT", "JOBCOMMENT:Sends 12 04 00, fix_ds2i's IDENT without its checksum\n", ds2Send(arena, "\x12\x04\x00"))
         .job("STATUS_STATE", "JOBCOMMENT:Sends 12 07 09 and the lengths of the interface's state and type and its version's low byte\n", ds2State(arena))
         .job("STATUS_NOT_OKAY", "JOBCOMMENT:Sends 12 04 0A, ends with JOB_STATUS ERROR_ECU_RESPONSE\n", ds2NotOkay(arena))
+        .job("STATUS_SPIN", "JOBCOMMENT:Sends 12 04 0B again and again, for ever\n", ds2Spin(arena))
         .job("STEUERN_ARG", "JOBCOMMENT:Sends 12 05 F1 and its argument: with F1 it would be STATUS_F1's address and first byte\nARG:WERT\nARGTYPE:int\nARGCOMMENT:The byte sent\n", ds2ArgAfter(arena, "\x12\x05\xF1\x00"))
         .job("ENDE", "JOBCOMMENT:Sends 12 04 0E\n", ds2Send(arena, "\x12\x04\x0E"))
         .listable()
@@ -1479,6 +1516,7 @@ pub fn main(init: std.process.Init) !u8 {
     try dir.writeFile(io, .{ .sub_path = "fix_ds2.prg", .data = fixDs2(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_ds2i.prg", .data = fixDs2Init(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_ds2x.prg", .data = fixDs2Extra(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_ds2w.prg", .data = fixDs2Wait(arena) });
     try dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
     return 0;
 }
@@ -1573,7 +1611,7 @@ test "fix_host.prg, fix_iface.prg and fix_clock.prg read back: their jobs, each 
     }
 }
 
-test "fix_ds2.prg, fix_ds2i.prg and fix_ds2x.prg read back: their jobs, each ending in eoj, and the listing lists them" {
+test "fix_ds2.prg, fix_ds2i.prg, fix_ds2x.prg and fix_ds2w.prg read back: their jobs, each ending in eoj, and the listing lists them" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1585,9 +1623,10 @@ test "fix_ds2.prg, fix_ds2i.prg and fix_ds2x.prg read back: their jobs, each end
     const ds2x = [_][]const u8{
         "INITIALISIERUNG",     "IDENT",           "STATUS_UNDECLARED", "STATUS_SEND_ERR", "STATUS_LEN",  "STATUS_PORT",
         "STATUS_PORT_SKIPPED", "STATUS_LOOP",     "STATUS_F1",         "STEUERN_RAW",     "STEUERN_KWP", "STEUERN_IDENT",
-        "STATUS_STATE",        "STATUS_NOT_OKAY", "STEUERN_ARG",       "ENDE",
+        "STATUS_STATE",        "STATUS_NOT_OKAY", "STATUS_SPIN",       "STEUERN_ARG",     "ENDE",
     };
-    for ([_][]u8{ fixDs2(a), fixDs2Init(a), fixDs2Extra(a) }, [_][]const []const u8{ &ds2, &ds2i, &ds2x }) |data, names| {
+    const ds2w = [_][]const u8{ "INITIALISIERUNG", "STATUS_WAIT_ANSWER", "IDENT" };
+    for ([_][]u8{ fixDs2(a), fixDs2Init(a), fixDs2Extra(a), fixDs2Wait(a) }, [_][]const []const u8{ &ds2, &ds2i, &ds2x, &ds2w }) |data, names| {
         var diag: sgbd.Diagnostic = .{};
         const f = try sgbd.parse(a, data, &diag);
         try testing.expectEqual(names.len, f.jobs.len);
