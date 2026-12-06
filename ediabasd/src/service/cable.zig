@@ -23,6 +23,10 @@ pub const Cable = struct {
     /// Called each time the runner makes a request's Live, before it is used (preflight P5-F6):
     /// a recording meant for one request at a time starts again from its first event.
     nextFn: ?*const fn (ctx: *anyopaque) void = null,
+    /// Called once when a Live made after `nextFn` is done with the cable (after its last
+    /// session is handed back, or when it is dropped unused): ILiveCable.Dispose. A request that
+    /// went stuck never ends its Live. Null for a cable with nothing to do then.
+    endFn: ?*const fn (ctx: *anyopaque) void = null,
 
     pub fn holders(self: Cable, arena: Allocator) Allocator.Error!Holders {
         return self.holdersFn(self.ctx, arena);
@@ -30,5 +34,9 @@ pub const Cable = struct {
 
     pub fn next(self: Cable) void {
         if (self.nextFn) |f| f(self.ctx);
+    }
+
+    pub fn end(self: Cable) void {
+        if (self.endFn) |f| f(self.ctx);
     }
 };

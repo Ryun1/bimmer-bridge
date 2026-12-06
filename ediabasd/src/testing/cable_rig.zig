@@ -17,8 +17,11 @@ pub const RecordedCable = struct {
     inner: replay.Replay,
     opens: u32 = 0,
     closes: u32 = 0,
-    /// How many Lives the runner made (Cable.next).
+    /// How many Lives the runner made (Cable.next), and ended (Cable.end).
     lives: u32 = 0,
+    ends: u32 = 0,
+    /// `closes` when the last Live ended: every session of a Live is handed back before its end.
+    closes_at_end: u32 = 0,
     holders: cable_mod.Holders = .none,
     holder_checks: u32 = 0,
     /// The next `fail_opens` opens fail with this reason (none: they open the recording).
@@ -43,6 +46,7 @@ pub const RecordedCable = struct {
             .opener = .{ .ctx = self, .openFn = openFn, .closeFn = closeFn },
             .holdersFn = holdersFn,
             .nextFn = nextFn,
+            .endFn = endFn,
         };
     }
 
@@ -94,6 +98,12 @@ pub const RecordedCable = struct {
     fn nextFn(ctx: *anyopaque) void {
         const self: *RecordedCable = @ptrCast(@alignCast(ctx));
         self.lives += 1;
+    }
+
+    fn endFn(ctx: *anyopaque) void {
+        const self: *RecordedCable = @ptrCast(@alignCast(ctx));
+        self.ends += 1;
+        self.closes_at_end = self.closes;
     }
 };
 

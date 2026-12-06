@@ -675,6 +675,12 @@ pub const EngineRunner = struct {
         const a = b.arena.allocator();
         var interface: iface.Interface = b.offline.interface();
         var sink: ?engine.JobSink = null;
+        // A Live made here and not handed on is closed, and ended once (Cable.end) after it
+        // hands its session back, whichever step below fails.
+        errdefer if (b.cable_live) |*l| {
+            l.close();
+            self.options.cable.end();
+        };
         if (kind == .live) {
             // The config the Live reads (RetryComm) is the engine's, named once it exists.
             const p = try a.create(props.Props);
@@ -688,7 +694,6 @@ pub const EngineRunner = struct {
                 sink = b.trace.?.sink();
             }
         }
-        errdefer if (b.cable_live) |*l| l.close();
         b.e = try engine.Engine.init(a, .{
             .gpa = gpa,
             .loader = .dir(&b.loader),
@@ -715,7 +720,10 @@ pub const EngineRunner = struct {
     fn destroyBox(self: *EngineRunner, b: *Box) void {
         if (builtin.is_test) self.boxes_freed += 1;
         b.e.deinit();
-        if (b.cable_live) |*l| l.close();
+        if (b.cable_live) |*l| {
+            l.close();
+            self.options.cable.end();
+        }
         if (b.trace) |*t| t.closeFile();
         b.cache.deinit();
         b.dir.close(self.options.io);
@@ -1149,6 +1157,9 @@ test "a job runs on the live engine: INITIALISIERUNG, the job, and ENDE at end; 
     try testing.expectEqual(1, t.cab.opens);
     try testing.expectEqual(1, t.cab.closes);
     try testing.expectEqual(1, t.cab.lives);
+    // The Live is ended once, after its session is handed back (ILiveCable.Dispose).
+    try testing.expectEqual(1, t.cab.ends);
+    try testing.expectEqual(1, t.cab.closes_at_end);
     try testing.expect(!t.r.stuck());
 }
 
@@ -1819,8 +1830,13 @@ test "a request that connects twice plays its one recording twice from the start
     try testing.expectEqualSlices(u8, "\x82\xF1\x12\x5A\x80\x5F", t.rr().sets().?[1].get("ANTWORT").?.value.binary);
     try testing.expectEqual(2, t.cab.opens);
     try testing.expectEqual(1, t.cab.lives);
+    // Two sessions, one Live: not ended at the hang-up, once at the request's end, after both
+    // sessions are handed back (P5-R37).
+    try testing.expectEqual(0, t.cab.ends);
     t.rr().end();
     try testing.expectEqual(2, t.cab.closes);
+    try testing.expectEqual(1, t.cab.ends);
+    try testing.expectEqual(2, t.cab.closes_at_end);
 }
 
 test "an allocation failing at any step of a whole request: opens equal closes and nothing leaks (P5-R27)" {
@@ -1838,9 +1854,12 @@ test "an allocation failing at any step of a whole request: opens equal closes a
         const opens = t.cab.opens;
         const closes = t.cab.closes;
         const stuck = t.r.stuck();
+        // And every Live made is ended once, whichever step failed.
+        const lives = t.cab.lives;
+        const ends = t.cab.ends;
         t.destroy();
-        testing.expect(!stuck and opens == closes) catch |e| {
-            std.debug.print("at allocation {d}: opens {d}, closes {d}, stuck {}\n", .{ index, opens, closes, stuck });
+        testing.expect(!stuck and opens == closes and lives == ends) catch |e| {
+            std.debug.print("at allocation {d}: opens {d}, closes {d}, lives {d}, ends {d}, stuck {}\n", .{ index, opens, closes, lives, ends, stuck });
             return e;
         };
         if (!failing.has_induced_failure) break;
