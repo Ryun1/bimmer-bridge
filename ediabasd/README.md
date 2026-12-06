@@ -62,7 +62,7 @@ error. The config, the audit log and the state folder are the .NET engine's. Bot
 to the same audit log; this one writes `zig-stdio` (serve) or `zig-cli` (a command) as a line's
 origin where the .NET engine writes `stdio` or `cli`, so the two can be told apart.
 
-## The interpreter core (not reachable from `ediabasd`)
+## The interpreter core (linked into `ediabasd`, which runs no job: D1)
 
 `src/interp/` holds the BEST/2 interpreter, ported 1:1 from EdiabasLib at the submodule's
 commit, quirks included: the run-time view of an SGBD (`container.zig`), error codes and .NET's
@@ -99,7 +99,9 @@ module from `build.zig`) is in section 28. The D1 test holds the second. The tes
 are in
 [m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
 
-It is reached only from tests and from the dev runner `ediabasd-run` (`src/dev/run_main.zig`),
+It is reached from tests, from the job service's files under `src/service/` (which the front
+builds; the installed binary is given no cable, so it runs no job: D1), and from the dev runner
+`ediabasd-run` (`src/dev/run_main.zig`),
 which `zig build` does not build: `zig build runner` runs every test and installs
 `zig-out/dev/ediabasd-run`. The default install waits for the `core-tests` step, every test but
 the runner's CLI tests, so it never compiles the runner. The proof is the .NET engine's level-3
@@ -117,7 +119,7 @@ c's rows. Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-t
 and [part 4](../docs/native/m3-results.md#part-4-jobs-and-the-outside). The runner:
 [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
 
-## The link (not reachable from `ediabasd`)
+## The link (linked into `ediabasd`, which is given no cable: D1)
 
 `src/link/` ports the external-transport path of EdiabasLib's `EdInterfaceObd` and the .NET
 binding over it (`engine/EdiabasLib.Native/KlineInterface.cs`, `KlineTransport.cs`), 1:1, quirks
@@ -163,7 +165,12 @@ writer, `src/latch.zig`, and the runner's holder check over a `Cable` are built)
 ## How it differs from the .NET engine
 
 - D1: it runs no job. `job` and `jobs` answer `ediabas_unavailable` with `details.reason`
-  `no_interpreter`; `ediabasd job` is a usage error naming the .NET engine.
+  `no_interpreter`; `ediabasd job` is a usage error naming the .NET engine. The front runs them
+  on the job service when it is given a cable (`src/front.zig`, `Options`; the tests and
+  `src/testing/job_cases.zig` give one over recordings); `main.zig` gives none, which the
+  structure test "main.zig names nothing of link, interp, dev or testing" holds, and the
+  binary holds no opener of a device or a recording (the symbol check in `src/main.zig`).
+  `serve` exits 3 after answering a request whose job did not stop (StdioServer's exit).
 - D4: the job policy's patterns must be in the subset `src/pattern.zig` reads; any other
   pattern makes the policy unavailable, and every verdict is then `policy_unavailable`.
 - D5: policy text outside Windows-1252 is refused, and a `reviewedJobs` entry holding such a
@@ -572,6 +579,13 @@ The job service (plan 5) adds these:
   differ only by a CR the pin's trim removes). The installed `describe` reads these shapes as
   the VM agent's static reader does, so it can show "passed" for a job the run-time screen
   refuses; its review is advisory.
+- D63 (P5-R8, P5-R9 c): a stdio line that holds ill-formed UTF-8 is not a request here: it is
+  answered `bad_request` ("each line must be one JSON object …", `"id": null`). The .NET
+  engine reads stdin as UTF-8 with each bad sequence replaced by U+FFFD and answers the request
+  (`job is required and must be a string.`, or `job_not_allowed` by shape when the sequence is
+  inside a string). `dev/golden/stdio-cases.json` holds six such lines (`job: invalid UTF-8:
+  …`); `src/stdio.zig`'s cases test names each. Both refuse; nothing runs. A lone surrogate
+  escape (`\ud800`) is valid UTF-8 text and is read as the reference reads it.
 - D62: two answers of the screen's file reading (`src/service/job_screen.zig` `Files`) are not
   the reference's. A group file given as the file to read is `sgbd_unreadable` ("a group file
   is not an SGBD; the screen reads its variant"): the reference's screen runs `_JOBCOMMENTS` on

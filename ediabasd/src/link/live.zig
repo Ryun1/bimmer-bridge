@@ -6,8 +6,9 @@
 //! cable call is link/obd.zig's.
 //!
 //! Its session comes from an `Opener` it is handed; nothing here can open a device (the structure
-//! tests in src/root.zig). In this plan the only opener is testing/replay.zig's; plan 5's opens
-//! the cable.
+//! tests in src/root.zig). The openers today are the test helpers' (testing/replay.zig's, and
+//! testing/cable_rig.zig's and testing/job_cases.zig's over it); the installed front is given no
+//! cable, so it has none. The opener of the device itself is plan 5's task 15.
 //!
 //! One `Live` is one EdInterfaceObd with its KlineTransport, and it holds exactly one `Obd` for
 //! its whole life (ruling P4-R10 c): the latch, the refusal, the first failure, the persistent

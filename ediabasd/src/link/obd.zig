@@ -16,8 +16,9 @@
 //! Because the latch lives here and nowhere else, the live interface (task 8) must keep exactly
 //! one `Obd` for the interface's whole life (ruling P4-R10 c): a new `Obd` starts unlatched.
 //!
-//! The session comes from an `Opener`. The only opener in this engine is testing/replay.zig's,
-//! which opens a recording; nothing here opens a device (the structure tests in src/root.zig).
+//! The session comes from an `Opener`. The openers in this engine are the test helpers', each
+//! over testing/replay.zig, which opens a recording; nothing here opens a device (the structure
+//! tests in src/root.zig), and the installed front is given no cable.
 //!
 //! Every cable call goes through KlineTransport's rules (`check`): the first failure that is not a
 //! timeout is kept, a gate refusal latches, and a call with no session is libkline's null handle,
