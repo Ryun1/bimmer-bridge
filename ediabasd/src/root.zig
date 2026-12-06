@@ -1174,7 +1174,18 @@ fn mainBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const f: Source = .{ .path = "main.zig", .text = text, .decoded = text };
     const toks = try tokensOf(a, text);
     const imports = importsOf(a, f) catch return "has an import these tests cannot follow";
+    // The engine module is bound once, as `ediabasd`, and `ediabasd` is nothing else (M3).
+    for (toks, 0..) |t, i| {
+        if (t.tag != .keyword_const or i + 3 >= toks.len or toks[i + 1].tag != .identifier or toks[i + 2].tag != .equal) continue;
+        const bound = try identName(a, tokenText(text, toks[i + 1]));
+        const engine = toks[i + 3].tag == .builtin and std.mem.eql(u8, tokenText(text, toks[i + 3]), "@import") and i + 5 < toks.len and
+            toks[i + 4].tag == .l_paren and toks[i + 5].tag == .string_literal and std.mem.eql(u8, literal(a, tokenText(text, toks[i + 5])) catch "", "ediabasd");
+        if (std.mem.eql(u8, bound, "ediabasd") and !engine) return "binds ediabasd to something other than the engine module";
+        if (engine and !std.mem.eql(u8, bound, "ediabasd")) return "binds the engine module to a name other than ediabasd";
+    }
     for (imports.files) |p| if (inNotInstalled(p)) return "imports from link/, interp/, dev/ or testing/";
+    if (imports.files.len > 0) return "imports a file other than through the engine module";
+    for (imports.modules) |m| if (!named(&.{ "std", "ediabasd", "cli_options" }, m.name)) return "imports a module other than std, ediabasd or cli_options";
     for (imports.members("ediabasd")) |m| for (not_installed) |n| if (std.ascii.eqlIgnoreCase(m, n)) return "names ediabasd.link, .interp, .dev or .testing";
     // What main.zig names of the engine module today, and nothing else: not `front` or
     // `service` (the front, the cable and the engine runner), nor a member to be added later.
@@ -1308,6 +1319,18 @@ test "main.zig names nothing of link, interp, dev or testing" {
         .{ .to = head ++ " fn f(o: anytype) void { o.clock = undefined; }", .why = "sets a front option or a setup field" },
         .{ .to = head ++ " fn f(o: anytype) void { o.engine_clock = undefined; }", .why = "sets a front option or a setup field" },
         .{ .to = head ++ " fn f(o: anytype) void { o.Cable = undefined; }", .why = "sets a front option or a setup field" },
+        // Fix round 1 (S4): the plain names, and @field of a folder on a value that is no module.
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.cable; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.dev_keys; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.origin_prefix; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = @field(x, \"dev\"); }", .why = "names link, interp, dev or testing by @field" },
+        // Fix round 1 (S3, M3): no file but through the engine module, no other module, and
+        // `ediabasd` is the engine module.
+        .{ .to = head ++ " const c = @import(\"config.zig\");", .why = "imports a file other than through the engine module" },
+        .{ .to = head ++ " const k = @import(\"kline\");", .why = "imports a module other than std, ediabasd or cli_options" },
+        .{ .to = head ++ " const b = @import(\"build_options\");", .why = "imports a module other than std, ediabasd or cli_options" },
+        .{ .to = "const ediabasd = @import(\"cli_options\");", .why = "binds ediabasd to something other than the engine module" },
+        .{ .to = head ++ " const e2 = @import(\"ediabasd\");", .why = "binds the engine module to a name other than ediabasd" },
     }) |m| {
         const at = std.mem.indexOf(u8, main_text, m.from) orelse {
             std.debug.print("main.zig no longer holds {s}\n", .{m.from});
@@ -1325,6 +1348,9 @@ test "main.zig names nothing of link, interp, dev or testing" {
             return error.TestUnexpectedResult;
         }
     }
+    // A cli.run call that does not close (at the file's end).
+    const open_call = try std.mem.concatWithSentinel(a, u8, &.{ main_text, "\npub fn z() void { ediabasd.cli.run(" }, 0);
+    try std.testing.expectEqualStrings("has a call this test cannot read", (try mainBreaks(a, open_call)).?);
 }
 
 /// What a front file does that breaks its rule, or null: an import of dev/ or a `.dev` member
