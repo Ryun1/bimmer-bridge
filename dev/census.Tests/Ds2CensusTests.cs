@@ -266,6 +266,40 @@ public class Ds2CensusTests
         Assert.Empty(Ds2Census.Conflicts([constant, read]));
     }
 
+    // P10-R3: a write that takes arguments, run without them, may still send a read's telegram
+    // with some argument: what the census can see is the address and the first data byte.
+
+    [Fact]
+    public void AnArgumentTakingWrite_WithAReadsAddressAndFirstByte_IsAPossibleConflict()
+    {
+        Assert.Equal("args", Job(ExtraFile(), "STEUERN_ARG").Status);
+        var p = Assert.Single(Extra.Value.PossibleConflicts);
+        Assert.Equal(("12", "F1"), (p.Address, p.FirstByte));
+        Assert.Equal(["fix_ds2x.prg:STATUS_F1"], p.ReadJobs);
+        Assert.Equal(["fix_ds2x.prg:STEUERN_ARG"], p.ArgumentJobs);
+        // Not an exact conflict (F1 against F1 00), and no status moves.
+        Assert.DoesNotContain(Extra.Value.Conflicts, c => c.OtherJobs.Contains("fix_ds2x.prg:STEUERN_ARG"));
+        Assert.Equal("constant", Job(ExtraFile(), "STATUS_F1").Status);
+        Assert.Equal(1, Tally(Extra.Value, "possible conflicts with an argument-taking job"));
+    }
+
+    [Fact]
+    public void AnArgumentTakingWrite_WithAnotherFirstByte_IsNoPossibleConflict()
+    {
+        var write = Sent("STEUERN_X", "other", "args", "12 05 0C 00");
+        var read = Sent("STATUS_Y", "read", "constant", "12 05 0B 03");
+        Assert.Empty(Ds2Census.PossibleConflicts([new Ds2FileRow("a.prg", [6], [write, read])]));
+        // The same first byte, whatever the length: possible.
+        var same = Sent("STATUS_Z", "read", "constant", "12 06 0C 07 01");
+        var p = Assert.Single(Ds2Census.PossibleConflicts([new Ds2FileRow("a.prg", [6], [write, read, same])]));
+        Assert.Equal(("12", "0C"), (p.Address, p.FirstByte));
+        Assert.Equal(["a.prg:STATUS_Z"], p.ReadJobs);
+        Assert.Equal(["a.prg:STEUERN_X"], p.ArgumentJobs);
+        // An other job that reads no argument is not on that side.
+        var plain = Sent("STEUERN_X", "other", "constant", "12 05 0C 00");
+        Assert.Empty(Ds2Census.PossibleConflicts([new Ds2FileRow("a.prg", [6], [plain, same])]));
+    }
+
     [Fact]
     public void ASendUnderAnotherConcept_IsNotADs2Telegram()
     {

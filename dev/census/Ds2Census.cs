@@ -45,8 +45,15 @@ public sealed record Ds2Conflict(string Address, string Data, string[] ReadJobs,
 /// concept is not 6).
 public sealed record Ds2LeftOut(string File, string Reason);
 
+/// Ruling P10-R3: a job of class other that takes arguments is run only without them, so a send
+/// it would make with some argument is unseen. What the census can see: a read-side telegram (as
+/// Ds2Conflict's) and a send of such a job (status args, or ReadsArguments) with the same address
+/// and the same first data byte, whatever the length. Evidence for the person deciding the list;
+/// it changes no status. An exact conflict between the same two jobs is listed here too.
+public sealed record Ds2PossibleConflict(string Address, string FirstByte, string[] ReadJobs, string[] ArgumentJobs);
+
 public sealed record Ds2Report(IReadOnlyList<Ds2FileRow> Files, IReadOnlyList<Ds2Conflict> Conflicts,
-    IReadOnlyList<Ds2LeftOut> LeftOut);
+    IReadOnlyList<Ds2LeftOut> LeftOut, IReadOnlyList<Ds2PossibleConflict> PossibleConflicts);
 
 /// The DS2 census (the DS2 plan, task 1): what each DS2 file's jobs send, run without arguments
 /// against Ds2FakeModule. The evidence for which read jobs may ever be exact telegram entries, so
@@ -101,7 +108,7 @@ public static partial class Ds2Census
             if (row != null) files.Add(row);
             else leftOut.Add(new Ds2LeftOut(name, reason));
         }
-        return new Ds2Report(files, Conflicts(files), leftOut);
+        return new Ds2Report(files, Conflicts(files), leftOut, PossibleConflicts(files));
     }
 
     /// The file's row, or null and why it is left out.
@@ -454,6 +461,34 @@ public static partial class Ds2Census
             .ToList();
     }
 
+    /// The read side of Conflicts against every send of every job of class other that takes
+    /// arguments, compared on the address and the first data byte (P10-R3).
+    public static IReadOnlyList<Ds2PossibleConflict> PossibleConflicts(IReadOnlyList<Ds2FileRow> files)
+    {
+        var reads = new Dictionary<(string, string), SortedSet<string>>();
+        var writes = new Dictionary<(string, string), SortedSet<string>>();
+        static void Add(Dictionary<(string, string), SortedSet<string>> d, Ds2Send s, string who)
+        {
+            if (s.Address == null || string.IsNullOrEmpty(s.Data)) return;
+            var key = (s.Address, s.Data[..2]);
+            if (!d.TryGetValue(key, out var set)) d[key] = set = new SortedSet<string>(StringComparer.Ordinal);
+            set.Add(who);
+        }
+        foreach (var f in files)
+            foreach (var j in f.Jobs)
+            {
+                var who = f.File + ":" + j.Job;
+                if (j.Status == "constant" && j.Class != "other")
+                    foreach (var s in j.Sends) Add(reads, s, who);
+                if (j.Class == "other" && (j.Status == "args" || j.ReadsArguments))
+                    foreach (var s in j.Runs.SelectMany(r => r.Sends)) Add(writes, s, who);
+            }
+        return reads.Keys.Where(writes.ContainsKey)
+            .OrderBy(k => k.Item1, StringComparer.Ordinal).ThenBy(k => k.Item2, StringComparer.Ordinal)
+            .Select(k => new Ds2PossibleConflict(k.Item1, k.Item2, reads[k].ToArray(), writes[k].ToArray()))
+            .ToList();
+    }
+
     /// Outside the read class and not a G3 entry: class other, or a non-constant init or exit.
     static bool OnTheOtherSide(Ds2JobRow j) =>
         j.Class == "other" || (j.Class is "init" or "exit" && j.Status != "constant");
@@ -482,6 +517,7 @@ public static partial class Ds2Census
         t.Add(("files that set par[9] with bit 0 clear or bit 1 set", r.Files.Count(f => ChecksumFlags(f.Params))));
         t.Add(("jobs that set par[9] with bit 0 clear or bit 1 set", jobs.Count(j => j.Class != "init" && j.Ds2Params.Any(ChecksumFlags))));
         t.Add(("conflicts", r.Conflicts.Count));
+        t.Add(("possible conflicts with an argument-taking job", r.PossibleConflicts.Count));
         return t;
     }
 }
