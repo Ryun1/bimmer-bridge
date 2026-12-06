@@ -437,6 +437,25 @@ public class Ds2CensusTests
         }).WaitAsync(TimeSpan.FromMinutes(1));
     }
 
+    [Fact] // final review M7: an INITIALISIERUNG that is aborted is one abort, not two
+    public void AnInitAbort_IsCountedOncePerRun()
+    {
+        Ds2Run Run(string error) => new(0, 8, [], ["InterfaceConnect"], error);
+        Ds2JobRow Row(string job, string cls, int runs, string error) =>
+            new(job, cls, "error", [], [], false, false, [], error, [], [], true, Enumerable.Repeat(Run(error), runs).ToArray());
+        // Two jobs, four runs each: eight runs, each aborted in INITIALISIERUNG; the init row holds
+        // the same eight.
+        foreach (var error in new[] { "aborted", "capped" })
+        {
+            var f = new Ds2FileRow("a.prg", [6], [Row("INITIALISIERUNG", "init", 8, error), Row("IDENT", "read", 4, error), Row("STATUS_X", "read", 4, error)]);
+            var r = new Ds2Report([f], [], [], []);
+            Assert.Equal(8, Tally(r, error == "aborted" ? "runs aborted at the limit" : "runs stopped at the record cap"));
+            // A file with no other job: its init row's runs are the runs.
+            var alone = new Ds2Report([new Ds2FileRow("b.prg", [6], [Row("INITIALISIERUNG", "init", 4, error)])], [], [], []);
+            Assert.Equal(4, Tally(alone, error == "aborted" ? "runs aborted at the limit" : "runs stopped at the record cap"));
+        }
+    }
+
     // P10-F18 and G4: the counts the decisions need.
 
     [Fact]

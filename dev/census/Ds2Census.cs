@@ -594,6 +594,17 @@ public static partial class Ds2Census
     static bool OnTheOtherSide(Ds2JobRow j) =>
         j.Class == "other" || (j.Class is "init" or "exit" && j.Status != "constant");
 
+    /// The runs that ended in `error`, each once (final review M7): an INITIALISIERUNG that ends so
+    /// ends the job's run too, so the init row's runs count only in a file with no other job (its
+    /// carriers are then explicit INITIALISIERUNG runs). ENDE's part, a limit of its own, counts
+    /// apart.
+    static int Runs(Ds2Report r, string error) =>
+        r.Files.Sum(f =>
+        {
+            bool alone = !f.Jobs.Any(j => j.Class is "read" or "other");
+            return f.Jobs.Where(j => alone || j.Class != "init").Sum(j => j.Runs.Count(x => x.Error == error));
+        });
+
     static bool ChecksumFlags(uint[] p) => p.Length >= 10 && ((p[9] & 1) == 0 || (p[9] & 2) != 0);
 
     /// The counts `census ds2` prints, in order: no file name, job name or telegram (P10-F9).
@@ -613,8 +624,8 @@ public static partial class Ds2Census
         t.Add(("files whose init job sends", r.Files.Count(f => f.Jobs.Any(j => j.Class == "init" && j.Runs.Any(x => x.Sends.Length > 0)))));
         t.Add(("files whose exit job sends", r.Files.Count(f => f.Jobs.Any(j => j.Class == "exit" && j.Runs.Any(x => x.Sends.Length > 0)))));
         t.Add(("jobs that ended not OKAY", jobs.Count(j => j.Status == "not_okay")));
-        t.Add(("runs aborted at the limit", jobs.Sum(j => j.Runs.Count(x => x.Error == "aborted"))));
-        t.Add(("runs stopped at the record cap", jobs.Sum(j => j.Runs.Count(x => x.Error == "capped"))));
+        t.Add(("runs aborted at the limit", Runs(r, "aborted")));
+        t.Add(("runs stopped at the record cap", Runs(r, "capped")));
         t.Add(("read constant telegrams whose data starts with F1",
             jobs.Where(j => j.Class == "read" && j.Status == "constant").Sum(j => j.Sends.Count(s => s.Data != null && s.Data.StartsWith("F1", StringComparison.Ordinal)))));
         t.Add(("files that set par[9] with bit 0 clear or bit 1 set", r.Files.Count(f => ChecksumFlags(f.Params))));
