@@ -48,7 +48,7 @@ pub fn main(init: std.process.Init) !u8 {
     return run(io, init.gpa, arena, if (argv.len > 0) argv[1..] else argv, env, &stdin.interface, &stdout.interface, &stderr.interface);
 }
 
-const Options = struct {
+const Flags = struct {
     config: ?[]const u8 = null,
     filter: ?[]const u8 = null,
     table: ?[]const u8 = null,
@@ -59,21 +59,21 @@ const Options = struct {
 /// Cli.Run: parses `args` (without the program name), runs the command, returns the exit code.
 pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u8, env: config.Env, in: *std.Io.Reader, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
     var positional: std.ArrayList([]const u8) = .empty;
-    var options: Options = .{};
+    var flags: Flags = .{};
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
         if (std.mem.eql(u8, a, "--no-comments")) {
-            options.no_comments = true;
+            flags.no_comments = true;
         } else if (std.mem.eql(u8, a, "--code")) {
-            options.code = true;
+            flags.code = true;
         } else if (isValueOption(a)) {
             if (i + 1 >= args.len) return usage(err, "{s} needs a value", .{a});
             i += 1;
             const v = args[i];
-            if (std.mem.eql(u8, a, "--config")) options.config = v;
-            if (std.mem.eql(u8, a, "--filter")) options.filter = v;
-            if (std.mem.eql(u8, a, "--table")) options.table = v;
+            if (std.mem.eql(u8, a, "--config")) flags.config = v;
+            if (std.mem.eql(u8, a, "--filter")) flags.filter = v;
+            if (std.mem.eql(u8, a, "--table")) flags.table = v;
             // --args, --results and --timeout belong to `job`, refused below.
         } else if (std.mem.startsWith(u8, a, "--")) {
             return usage(err, "unknown option {s}", .{a});
@@ -99,16 +99,16 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
         method = "describe";
         try p.put(arena, "ecu", .{ .string = rest[0] });
         if (rest.len == 2) try p.put(arena, "job", .{ .string = rest[1] });
-        if (options.filter) |f| try p.put(arena, "filter", .{ .string = f });
-        if (options.no_comments) try p.put(arena, "comments", .{ .bool = false });
+        if (flags.filter) |f| try p.put(arena, "filter", .{ .string = f });
+        if (flags.no_comments) try p.put(arena, "comments", .{ .bool = false });
     } else if (std.mem.eql(u8, command, "describe-file")) {
         if (rest.len < 1 or rest.len > 2) return usage(err, "describe-file needs ECU and optionally JOB", .{});
         method = "describeFile";
         try p.put(arena, "ecu", .{ .string = rest[0] });
         if (rest.len == 2) try p.put(arena, "job", .{ .string = rest[1] });
-        if (options.table) |t| try p.put(arena, "table", .{ .string = t });
-        if (options.filter) |f| try p.put(arena, "filter", .{ .string = f });
-        if (options.code) try p.put(arena, "code", .{ .bool = true });
+        if (flags.table) |t| try p.put(arena, "table", .{ .string = t });
+        if (flags.filter) |f| try p.put(arena, "filter", .{ .string = f });
+        if (flags.code) try p.put(arena, "code", .{ .bool = true });
     } else if (std.mem.eql(u8, command, "job")) {
         return usage(err, "this engine (ediabasd-zig) runs no job; use the .NET engine's ediabasd for job", .{});
     } else if (std.mem.eql(u8, command, "health") or std.mem.eql(u8, command, "unlatch")) {
@@ -118,7 +118,7 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
         return usage(err, "unknown command {s}", .{command});
     }
 
-    const cfg = switch (try config.load(io, arena, options.config, env)) {
+    const cfg = switch (try config.load(io, arena, flags.config, env)) {
         .ok => |c| c,
         .errors => |errors| {
             for (errors) |e| try err.print("ediabasd: {s}\n", .{e});
@@ -480,12 +480,23 @@ test "the installed executable holds no opener of the cable or of a recording, a
     // The scan sees the job service where it is linked.
     try testing.expect(std.mem.indexOf(u8, bin, "engine_runner." ++ "EngineRunner") != null);
     try testing.expect(std.mem.indexOf(u8, bin, "service." ++ "Service.runJob") != null);
+    // And libkline's session in the spelling the device needles below use (fix round 1, S6).
+    try testing.expect(std.mem.indexOf(u8, bin, "session." ++ "Session.send") != null);
     const needles = [_][]const u8{
         // libkline's recording open and loader (a session plays a recording only through these).
         // Not `recording.Recording`: a closed session frees the recording it may hold, so the
         // Linux build keeps `Recording.deinit`, which opens nothing.
         "open" ++ "Re" ++ "play",
         "recording" ++ ".load",
+        // Any open of a libkline session or port, not only the three named below (a later
+        // `openFd` too), and the recording writer only an open creates; and any implementation
+        // of an Opener (each names its open `openFn`; the field name alone, in DWARF, has no
+        // leading dot). Fix round 1, S6: in place of the broad `session.Session.` and
+        // `port.Port.` the link now needs.
+        "session." ++ "Session.open",
+        "port.Po" ++ "rt.open",
+        "recording" ++ ".Writer.create",
+        "." ++ "openFn",
         // The recording opener under testing/ (any spelling of its name) and the cable over it.
         "re" ++ "play.Re" ++ "play",
         "Re" ++ "play.openSession",
@@ -524,6 +535,8 @@ test "the installed executable holds no opener of the cable or of a recording, a
     try testing.expectEqual(0, found);
 }
 
+/// libkline's device opens; a test in src/root.zig holds this copy equal to the list in
+/// src/testing/symbols.zig, which this file cannot import.
 const device_opens = [_][]const []const u8{
     &.{ "session.", "Session.", "open", "Device" },
     &.{ "port.", "Port", ".open" },
