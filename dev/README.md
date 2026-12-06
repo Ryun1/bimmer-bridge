@@ -64,8 +64,10 @@ not sent. Do not run them again. Written to <out>`. If the engine exits only aft
 request was written to it, that request is lost with the checked process (`ediabas_request_lost`,
 the stop above); it never reaches a new one. An engine that ends after the last job ends nothing.
 
-The stop prints `STOPPED after job N of M: [code] message` and `This read failed where the
-reference did not. M-N jobs not sent. Do not run them again. Written to <out>`. A refusal
+The stop prints `STOPPED after job N of M: [code] message` and, with `--expect`, `This read failed
+where the reference did not. M-N jobs not sent. Do not run them again. Written to <out>`; with
+`--must-pass`, `This job failed, and --must-pass stops at the first failure. M-N jobs not sent. Do
+not run them again. Written to <out>`. A refusal
 (`frame_refused`, `telegram_not_allowed`, `telegram_check_unavailable`) still stops first,
 **exit 3**. Without `--must-pass` or `--expect` a failure does not stop the run, as before.
 

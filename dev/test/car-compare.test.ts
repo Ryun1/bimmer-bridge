@@ -260,14 +260,15 @@ describe("trip E: runJobs, the stop rule", () => {
     expect(t.written().map((l) => `${l.ecu} ${l.job}`)).toEqual(["A J1", "B J2"]);
     expect(t.log.slice(-2)).toEqual([
       "STOPPED after job 2 of 3: [ediabas_error] IFH-0003",
-      "This read failed where the reference did not. 1 jobs not sent. Do not run them again. Written to OUT.jsonl",
+      // Ruling P6-R10: with no reference the text names none.
+      "This job failed, and --must-pass stops at the first failure. 1 jobs not sent. Do not run them again. Written to OUT.jsonl",
     ]);
   });
 
   it("--must-pass: a failure of the last job is still exit 4", async () => {
     const t = harness([ok([{}]), ok([{}]), err("job_timeout", "t")]);
     expect(await t.run({ mustPass: true })).toBe(4);
-    expect(t.log.slice(-2)).toEqual(["STOPPED after job 3 of 3: [job_timeout] t", "This read failed where the reference did not. 0 jobs not sent. Do not run them again. Written to OUT.jsonl"]);
+    expect(t.log.slice(-2)).toEqual(["STOPPED after job 3 of 3: [job_timeout] t", "This job failed, and --must-pass stops at the first failure. 0 jobs not sent. Do not run them again. Written to OUT.jsonl"]);
   });
 
   it("--expect: a failure the reference also had at the same index goes on", async () => {
@@ -284,6 +285,8 @@ describe("trip E: runJobs, the stop rule", () => {
     expect(t.sent).toEqual(["A J1", "B J2"]);
     expect(t.written()).toHaveLength(2);
     expect(t.log).toContain("STOPPED after job 2 of 3: [ediabas_error] IFH-0009");
+    // With a reference the text is unchanged.
+    expect(t.log.at(-1)).toBe("This read failed where the reference did not. 1 jobs not sent. Do not run them again. Written to OUT.jsonl");
   });
 
   it("--expect: a reference that is not this job list sends nothing", async () => {

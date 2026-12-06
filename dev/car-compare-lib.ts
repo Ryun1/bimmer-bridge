@@ -433,7 +433,9 @@ export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions):
     }
     if ((mustPass || reference !== undefined) && failed !== null && unexpectedFailure(reference ? reference[i]!.response : null, failed)) {
       log(`STOPPED after job ${done} of ${jobs.length}: [${failed.code}] ${failed.message}`);
-      log(`This read failed where the reference did not. ${jobs.length - done} jobs not sent. Do not run them again. Written to ${out}`);
+      // With no reference there is none to name (ruling P6-R10).
+      const why = reference !== undefined ? "This read failed where the reference did not." : "This job failed, and --must-pass stops at the first failure.";
+      log(`${why} ${jobs.length - done} jobs not sent. Do not run them again. Written to ${out}`);
       return 4;
     }
   }
