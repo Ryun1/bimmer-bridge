@@ -132,7 +132,7 @@ pub const BoxProbe = struct {
     ctx: *anyopaque,
     f: *const fn (ctx: *anyopaque, r: *EngineRunner, at: At) void,
 
-    pub const At = enum { cancel, clear };
+    pub const At = enum { read, cancel, clear };
 };
 
 pub const EngineRunner = struct {
@@ -151,9 +151,12 @@ pub const EngineRunner = struct {
     box_lock: std.Io.Mutex = .init,
     /// The last ended request's latency label (libkline's, static).
     last_latency: ?[]const u8 = null,
-    /// For tests: called with `box_lock` held, where `cancel` has read the box and where the
-    /// request's end clears it (ruling P5-R32).
+    /// For tests: called where `cancel` reads the box, where it cancels the Live, and where the
+    /// request's end clears it (ruling P5-R32), each with `box_lock` held.
     box_probe: ?BoxProbe = null,
+    /// For tests: how many boxes `destroyBox` has freed (a box freed before it is cleared is
+    /// seen by the clear probe).
+    boxes_freed: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {},
     /// The request's memory: `screened` and the live job's names. Reset by `begin`.
     request_arena: std.heap.ArenaAllocator,
     /// The job's memory: its plan, failure text and anything the worker copies. Reset by `start`.
@@ -320,10 +323,16 @@ pub const EngineRunner = struct {
         const io = self.options.io;
         self.box_lock.lockUncancelable(io);
         defer self.box_lock.unlock(io);
-        if (self.live_box) |b| {
+        if (self.readLiveBox()) |b| {
             if (builtin.is_test) if (self.box_probe) |p| p.f(p.ctx, self, .cancel);
             b.cable_live.?.cancel();
         }
+    }
+
+    /// `live_box`, as `cancel` reads it (under `box_lock`; the probe sees where).
+    fn readLiveBox(self: *EngineRunner) ?*Box {
+        if (builtin.is_test) if (self.box_probe) |p| p.f(p.ctx, self, .read);
+        return self.live_box;
     }
 
     fn failure(ctx: *anyopaque) error_map.EngineError {
@@ -704,6 +713,7 @@ pub const EngineRunner = struct {
     /// The engine first (its ENDE has run), then the Live, which hands its session back to the
     /// opener once (ruling P5-R27: `close` exactly once, the opener outliving it).
     fn destroyBox(self: *EngineRunner, b: *Box) void {
+        if (builtin.is_test) self.boxes_freed += 1;
         b.e.deinit();
         if (b.cable_live) |*l| l.close();
         if (b.trace) |*t| t.closeFile();
@@ -1447,8 +1457,11 @@ test "cancel stops an endless job: the interpreter's flag and the cable's" {
 /// Records, at each place `cancel` reads `live_box` and the request's end clears it, whether
 /// `box_lock` was held there (ruling P5-R32).
 const BoxLockSeen = struct {
+    read_held: ?bool = null,
     cancel_held: ?bool = null,
     clear_held: ?bool = null,
+    /// `boxes_freed` when the box was cleared.
+    freed_at_clear: ?u32 = null,
 
     fn probe(self: *BoxLockSeen) BoxProbe {
         return .{ .ctx = self, .f = f };
@@ -1459,8 +1472,12 @@ const BoxLockSeen = struct {
         const free = r.box_lock.tryLock();
         if (free) r.box_lock.unlock(r.options.io);
         switch (at) {
+            .read => self.read_held = !free,
             .cancel => self.cancel_held = !free,
-            .clear => self.clear_held = !free,
+            .clear => {
+                self.clear_held = !free;
+                self.freed_at_clear = r.boxes_freed;
+            },
         }
     }
 };
@@ -1478,7 +1495,10 @@ test "a cancel and the request's end never meet on the live box: both hold the b
     t.rr().begin();
     t.rr().start(.{ .ecu = "T", .job = "ENDLOS" });
     t.held.sleeping.waitUncancelable(testing.io);
+    const freed_before = t.r.boxes_freed;
     t.rr().cancel();
+    // The box is read under the lock, not before it (fix round 1, B6).
+    try testing.expectEqual(@as(?bool, true), seen.read_held);
     try testing.expectEqual(@as(?bool, true), seen.cancel_held);
     try testing.expectEqual(true, t.cab.sessionCancelled().?);
     t.held.block.store(false, .release);
@@ -1487,6 +1507,9 @@ test "a cancel and the request's end never meet on the live box: both hold the b
     try testing.expectEqual(@as(?bool, null), seen.clear_held);
     t.rr().end();
     try testing.expectEqual(@as(?bool, true), seen.clear_held);
+    // Cleared before it is freed: no box of this request was freed when it was cleared.
+    try testing.expectEqual(@as(?u32, freed_before), seen.freed_at_clear);
+    try testing.expectEqual(freed_before + 1, t.r.boxes_freed);
     try testing.expectEqual(null, t.r.live_box);
     // Nothing is held after either.
     try testing.expect(t.r.box_lock.tryLock());
