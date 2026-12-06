@@ -4,8 +4,10 @@ using System.Text.RegularExpressions;
 namespace Coverage.Tests;
 
 /// `gate-screen --rows` on the gate fixtures (ediabasd/src/testing/fixtures.zig: fix_gate.prg, a
-/// BMW-FAST SGBD, and fix_gate_dcan.prg, the same jobs on D-CAN): the rows the .NET engine gives,
-/// dev/golden/gate-rows.jsonl, which `ediabasd-run gate-screen` is held to.
+/// BMW-FAST SGBD; fix_gate_dcan.prg, the same jobs on D-CAN; fix_gate_grp.grp, a group whose
+/// identification sends; fix_gate_grp_dcan.grp, a group whose identification sends, then sets
+/// D-CAN and sends again): the rows the .NET engine gives, dev/golden/gate-rows.jsonl, which
+/// `ediabasd-run gate-screen` is held to.
 public sealed class GateRowsTests : IDisposable
 {
     readonly string _dir = Directory.CreateTempSubdirectory("gate-rows-").FullName;
@@ -15,7 +17,7 @@ public sealed class GateRowsTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
     }
 
-    static readonly string[] GateFiles = ["fix_gate.prg", "fix_gate_dcan.prg"];
+    static readonly string[] GateFiles = ["fix_gate.prg", "fix_gate_dcan.prg", "fix_gate_grp.grp", "fix_gate_grp_dcan.grp"];
 
     /// The rows gate-screen writes for the two gate fixtures of `ecu`; it must exit 0.
     string Rows(string ecu, string name)
@@ -30,7 +32,7 @@ public sealed class GateRowsTests : IDisposable
         int code;
         try
         {
-            code = GateScreen.Program.Main(["--ecu", ecu, "--out", report, "--rows", rows, "fix_gate", "fix_gate_dcan"]);
+            code = GateScreen.Program.Main(["--ecu", ecu, "--out", report, "--rows", rows, "fix_gate", "fix_gate_dcan", "fix_gate_grp", "fix_gate_grp_dcan"]);
         }
         finally
         {
@@ -47,14 +49,16 @@ public sealed class GateRowsTests : IDisposable
     {
         var fromBuild = Rows(Golden.FixtureEcu(), "build");
         var lines = fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        // The policy's version, then per fixture <init>, IDENT, STATUS_GESPERRT and STATUS_LEER:
-        // STATUS_KANAL takes an argument and FS_LOESCHEN is refused by name, so neither runs.
-        Assert.Equal(9, lines.Length);
+        // The policy's version, then per SGBD <init>, IDENT, STATUS_GESPERRT and STATUS_LEER
+        // (STATUS_KANAL takes an argument and FS_LOESCHEN is refused by name, so neither runs),
+        // then per group its <ident> alone.
+        Assert.Equal(11, lines.Length);
         Assert.Equal("{\"policyVersion\":" + EdiabasAgent.Core.JobPolicy.Embedded.Version + "}", lines[0]);
         var rows = lines.Skip(1).Select(l => JsonDocument.Parse(l).RootElement).ToList();
         Assert.Equal(
             ["fix_gate <init>", "fix_gate IDENT", "fix_gate STATUS_GESPERRT", "fix_gate STATUS_LEER",
-             "fix_gate_dcan <init>", "fix_gate_dcan IDENT", "fix_gate_dcan STATUS_GESPERRT", "fix_gate_dcan STATUS_LEER"],
+             "fix_gate_dcan <init>", "fix_gate_dcan IDENT", "fix_gate_dcan STATUS_GESPERRT", "fix_gate_dcan STATUS_LEER",
+             "fix_gate_grp <ident>", "fix_gate_grp_dcan <ident>"],
             rows.Select(r => r.GetProperty("sgbd").GetString() + " " + r.GetProperty("job").GetString()));
         var ident = rows[1];
         Assert.Equal("let_through", ident.GetProperty("outcome").GetString());
@@ -66,6 +70,14 @@ public sealed class GateRowsTests : IDisposable
         Assert.Equal(JsonValueKind.String, write.GetProperty("refusal").ValueKind);
         Assert.Equal("nothing_sent", rows[3].GetProperty("outcome").GetString());
         Assert.Equal(JsonValueKind.Null, rows[3].GetProperty("error").ValueKind);
+        // Both groups' identification sends the ident request first, and the empty recording
+        // fails it (fix_gate_grp_dcan's after its D-CAN send too).
+        foreach (var group in rows.Skip(8))
+        {
+            Assert.Equal("let_through", group.GetProperty("outcome").GetString());
+            Assert.Equal("8212F11A801F", group.GetProperty("frame").GetString());
+            Assert.Equal("EDIABAS_IFH_0003", group.GetProperty("error").GetString());
+        }
 
         // The same rows from another folder: nothing in them depends on where the Ecu folder is.
         var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), GateFiles);

@@ -2233,7 +2233,7 @@ test "ediabasd-run run and follow on an empty replay: the empty recording is mad
 
 // ---- gate-screen ----------------------------------------------------------------------------
 
-test "ediabasd-run gate-screen on the fixtures: fix_gate's rows are gate-rows.jsonl's, fix_gate_dcan's nothing_sent with IFH-0014" {
+test "ediabasd-run gate-screen on the fixtures: the rows are gate-rows.jsonl's but the D-CAN ones, which end in IFH-0014" {
     // The screen's own tests (src/testing/fixtures.zig) hold every row; this holds the command:
     // its arguments, the file it writes and what it says.
     const c = try Cli.init();
@@ -2241,10 +2241,10 @@ test "ediabasd-run gate-screen on the fixtures: fix_gate's rows are gate-rows.js
     const a = c.arena.allocator();
     const o = @import("cli_options");
     const ecu = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.fixtures_ecu, a);
-    const r = try c.run(&.{ "gate-screen", "--ecu", ecu, "--rows", "rows.jsonl", "fix_gate", "fix_gate_dcan" });
+    const r = try c.run(&.{ "gate-screen", "--ecu", ecu, "--rows", "rows.jsonl", "fix_gate", "fix_gate_dcan", "fix_gate_grp", "fix_gate_grp_dcan" });
     try testing.expectEqual(@as(u8, 0), r.code);
-    try testing.expectEqualStrings("ediabasd-run: 8 rows of 2 SGBDs written to rows.jsonl: refused 1, let_through 1, nothing_sent 6\n" ++
-        "ediabasd-run: parameter blocks: 2 SGBDs set one, the longest 30 elements; 0 SGBDs ran xsetpar with IFH-0041 trapped, 0 of them for a concept with no transport here\n", r.stderr);
+    try testing.expectEqualStrings("ediabasd-run: 10 rows of 4 SGBDs written to rows.jsonl: refused 1, let_through 3, nothing_sent 6\n" ++
+        "ediabasd-run: parameter blocks: 4 SGBDs set one, the longest 30 elements; 0 SGBDs ran xsetpar with IFH-0041 trapped, 0 of them for a concept with no transport here\n", r.stderr);
     const golden = try readAbs(a, o.gate_rows);
     const got = try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited);
     var want_lines: usize = 0;
@@ -2253,13 +2253,15 @@ test "ediabasd-run gate-screen on the fixtures: fix_gate's rows are gate-rows.js
         if (line.len == 0) continue;
         if (std.mem.startsWith(u8, line, "{\"sgbd\":\"fix_gate_dcan\",")) {
             try testing.expect(std.mem.endsWith(u8, line, ",\"outcome\":\"nothing_sent\",\"frame\":null,\"service\":null,\"refusal\":null,\"error\":\"EDIABAS_IFH_0014\"}"));
+        } else if (std.mem.startsWith(u8, line, "{\"sgbd\":\"fix_gate_grp_dcan\",")) {
+            try testing.expect(std.mem.endsWith(u8, line, ",\"outcome\":\"let_through\",\"frame\":\"8212F11A801F\",\"service\":\"1A\",\"refusal\":null,\"error\":\"EDIABAS_IFH_0014\"}"));
         } else {
             try testing.expect(std.mem.indexOf(u8, golden, try std.fmt.allocPrint(a, "{s}\n", .{line})) != null);
             want_lines += 1;
         }
     }
-    // {"policyVersion":N} and fix_gate's four.
-    try testing.expectEqual(5, want_lines);
+    // {"policyVersion":N}, fix_gate's four and fix_gate_grp's one.
+    try testing.expectEqual(6, want_lines);
     try testing.expectEqual(std.mem.count(u8, golden, "\n"), std.mem.count(u8, got, "\n"));
 }
 

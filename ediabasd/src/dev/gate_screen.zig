@@ -20,8 +20,12 @@
 //! `ARG:` lines of the job's description, an empty name not counted), where the .NET tool runs
 //! `_ARGUMENTS`, which this engine does not port (README D29); a file sgbd.zig cannot read has
 //! every job counted as taking an argument, as the .NET tool counts a job whose `_ARGUMENTS`
-//! throws. An SGBD that sets D-CAN answers IFH-0014 here (decision J), so its rows are all
-//! nothing_sent with that error, where the .NET engine sends: the one expected difference.
+//! throws. An SGBD that sets D-CAN answers IFH-0014 here (decision J), where the .NET engine has a
+//! transport: the one expected difference. A row whose job set D-CAN before any telegram went out
+//! (an INITIALISIERUNG that sets it, and every job after it) is nothing_sent with IFH-0014, where
+//! the .NET engine's is let_through; one that set it after its first telegram (a group's
+//! identification that tries BMW-FAST, then D-CAN) keeps that telegram's outcome, frame and
+//! service, and its error is IFH-0014, where the .NET engine's is that of its D-CAN send.
 //!
 //! The row: `{"sgbd","job","outcome","frame","service","refusal","error"}`, the first line
 //! `{"policyVersion":N}`, the rows sorted by the SGBD's bytes, then the job's. `outcome` is
@@ -240,10 +244,14 @@ fn screenOne(ctx: Ctx, arena: Allocator, policy: *const policy_mod.Policy, name:
     for (jobs) |j| {
         if (j.len > 0 and j[0] == '_') continue;
         if (std.ascii.eqlIgnoreCase(j, "INITIALISIERUNG")) continue;
-        if (!(try policy.evaluate(arena, name, j, null, null)).allowed) continue;
-        if (takesArguments(file, j) and !named(with_args, name, j)) continue;
+        // The policy and --with-args judge the name as the .NET tool has it: decoded from
+        // Windows-1252. (The policy's name shape is ASCII, so it refuses a name outside ASCII
+        // decoded or not; the file and the engine take the bytes.)
+        const text = try win1252.decodeAlloc(arena, j);
+        if (!(try policy.evaluate(arena, name, text, null, null)).allowed) continue;
+        if (takesArguments(file, j) and !named(with_args, name, text)) continue;
         const p = try probe(ctx, arena, name, .{ .job = j }, seen);
-        try rows.append(arena, p.row(name, try win1252.decodeAlloc(arena, j)));
+        try rows.append(arena, p.row(name, text));
     }
 }
 

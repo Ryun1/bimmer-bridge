@@ -91,15 +91,18 @@ engines are judged against it.
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
   header 0x94 or 0x7C, and the fixture writer leaves both at -1. Written by
   `dev/census.Tests/ListingTests.cs`.
-- `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the two gate
-  fixtures `fix_gate.prg` (a BMW-FAST SGBD) and `fix_gate_dcan.prg` (the same jobs, D-CAN) over an
-  empty recording: `{"policyVersion":N}`, then one row per probe sorted by the bytes of the SGBD,
+- `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the gate
+  fixtures `fix_gate.prg` (a BMW-FAST SGBD), `fix_gate_dcan.prg` (the same jobs, D-CAN),
+  `fix_gate_grp.grp` (a group whose identification sends) and `fix_gate_grp_dcan.grp` (a group
+  whose identification sends, then sets D-CAN and sends again) over an empty recording: `{"policyVersion":N}`, then one row per probe sorted by the bytes of the SGBD,
   then of the job: `{"sgbd","job","outcome","frame","service","refusal","error"}` (outcome
   `refused`, `let_through` or `nothing_sent`; job `<init>` for `INITIALISIERUNG`, `<ident>` for a
   group's identification; error null, the EDIABAS error's name or `"failed"`). `ediabasd-run
-  gate-screen` (`ediabasd/src/dev/gate_screen.zig`) must write `fix_gate`'s rows byte for byte;
-  `fix_gate_dcan`'s differ (README decision J: this engine answers a D-CAN block with IFH-0014, so
-  each of its rows is `nothing_sent` with error `EDIABAS_IFH_0014`). Written by
+  gate-screen` (`ediabasd/src/dev/gate_screen.zig`) must write `fix_gate`'s and `fix_gate_grp`'s
+  rows byte for byte; the D-CAN fixtures' differ (README decision J: this engine answers a D-CAN
+  block with IFH-0014): each of `fix_gate_dcan`'s rows is `nothing_sent` with error
+  `EDIABAS_IFH_0014`, and `fix_gate_grp_dcan`'s `<ident>` keeps its outcome, frame and service
+  with error `EDIABAS_IFH_0014`. Written by
   `dev/coverage.Tests/GateRowsTests.cs`.
 - `init-rows.jsonl`: `census concepts DIR --rows FILE` (`dev/census/ConceptCensus.cs`) on a copy
   of upstream's five test SGBDs: each `.prg`'s `INITIALISIERUNG` run on the capture interface,
@@ -207,7 +210,8 @@ runs in the job list). They read the rest of plan 3's files as well:
   allowed to differ (decision C).
 - `init-census`'s test compares its rows with `init-rows.jsonl`.
 - The gate screen's tests (`src/testing/fixtures.zig` and `run_main.zig`) compare its rows with
-  `gate-rows.jsonl`: `fix_gate`'s byte for byte, `fix_gate_dcan`'s as the D-CAN difference.
+  `gate-rows.jsonl`: `fix_gate`'s and `fix_gate_grp`'s byte for byte, the D-CAN fixtures' as the
+  D-CAN difference.
 - The two Zig JSON writers take their escaping from `json-escaping.txt` at compile time, and a
   test holds them to its every case.
 
