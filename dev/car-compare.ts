@@ -29,8 +29,11 @@
  * engine that is latched or whose frame gate is not its own (gate.matches). On the native side,
  * whatever the flags, a job answered with an engine-lost code (ENGINE_LOST_CODES: the request got
  * no answer from the engine that was checked, and the next would reach a new, unchecked one)
- * stops the run at once, exit 4. A send that throws anything else writes a send_failed line and
- * stops, exit 1.
+ * stops the run at once, exit 4. One engine process per run: the native side's spawn starts
+ * ediabasd once (for the health check, which every job then shares) and refuses a second start;
+ * when that process has ended (a stuck job is answered job_timeout and the engine exits 3), the
+ * run stops before the next job, exit 4, and the engine is not started again. A send that
+ * throws anything else writes a send_failed line and stops, exit 1.
  * A refusal of the check prints its reason followed by "; nothing was sent" (exit 1). The check
  * line names the engine first: "native: ediabasd-zig <version>, libkline …, cable free at …".
  *
@@ -49,8 +52,8 @@
  * the environment, else Homebrew's dotnet@10. Outputs stay local under ~/m2/: a C_FA_LESEN
  * reply holds the VIN. An existing --out is never overwritten.
  */
-import { execFile as execFileCb } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { execFile as execFileCb, spawn as nodeSpawn } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
@@ -64,7 +67,7 @@ import type * as ErrorsModule from "../mac-mcp/src/errors.ts";
 import type * as NativeModule from "../mac-mcp/src/nativeClient.ts";
 import type * as TokenModule from "../mac-mcp/src/token.ts";
 import type { ExecFileFn } from "../mac-mcp/src/vmAddress.ts";
-import { checkExpected, compareRuns, nativeCheckLine, readJobList, runJobs, type JobSpec, type Response, type RunLine, type RunSide } from "./car-compare-lib.ts";
+import { bridgeSend, checkExpected, compareRuns, nativeRunSide, oneEngineProcess, readJobList, runJobs, type RunLine, type RunSide } from "./car-compare-lib.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DEFAULT_DOTNET_ROOT = "/opt/homebrew/opt/dotnet@10/libexec";
@@ -74,7 +77,8 @@ const USAGE =
   "       car-compare.ts compare A.jsonl B.jsonl [--labels a,b] [--exact]\n" +
   "--side native with --must-pass or --expect needs --engine.\n" +
   "run: exit 0 done, 3 a refusal stopped it, 4 the native engine was lost (ediabas_request_lost, engine_unavailable, bad_response,\n" +
-  "     ediabas_busy, config_error: always) or a failure the reference did not have stopped it, 1 any other error (a usage error too).\n" +
+  "     ediabas_busy, config_error: always), the native engine ended (one engine process per run: it is never started again),\n" +
+  "     or a failure the reference did not have stopped it, 1 any other error (a usage error too).\n" +
   "compare: exit 0 every job a match, 1 not (or the runs differ in length, or one is empty), 2 a usage error.";
 
 export interface RunArgs {
@@ -198,19 +202,22 @@ async function vmBackend(): Promise<Side> {
   };
 }
 
-async function nativeBackend(args: RunArgs): Promise<Side> {
+async function nativeSide(args: RunArgs): Promise<{ side: RunSide; close: () => void }> {
   const { NativeClient } = (await import(dist("nativeClient"))) as typeof NativeModule;
+  const { BridgeError } = (await import(dist("errors"))) as typeof ErrorsModule;
   if (!existsSync(args.ediabasd)) throw new Error(`${args.ediabasd} not found; build engine/ediabasd-net (Release) first`);
+  // One engine process per run: the one the check sees is the one every job goes to.
+  const guard = oneEngineProcess((c, a, o) => nodeSpawn(c, a, o));
   const client = new NativeClient({
     binary: args.ediabasd,
     configPath: args.ediabasdConfig,
     env: { DOTNET_ROOT: process.env.DOTNET_ROOT ?? DEFAULT_DOTNET_ROOT },
+    spawn: guard.spawn,
     log: (m) => console.error(m),
   });
   return {
-    backend: client,
+    side: nativeRunSide(client, guard, { engine: args.engine, rehearsal: args.rehearsal }, (e): e is InstanceType<typeof BridgeError> => e instanceof BridgeError),
     close: () => client.close(),
-    check: async () => nativeCheckLine(await client.health(), { engine: args.engine, rehearsal: args.rehearsal }),
   };
 }
 
@@ -221,23 +228,12 @@ export interface RunDeps {
 }
 
 async function startSide(args: RunArgs): Promise<{ side: RunSide; close?: (() => void) | undefined }> {
+  if (args.side === "native") return nativeSide(args);
   const { BridgeError } = (await import(dist("errors"))) as typeof ErrorsModule;
-  const s = args.side === "vm" ? await vmBackend() : await nativeBackend(args);
+  const s = await vmBackend();
   return {
     close: s.close,
-    side: {
-      name: args.side,
-      check: s.check,
-      // One runJob per job: a bridge error is the job's response; anything else is thrown to runJobs.
-      send: async (j: JobSpec): Promise<Response> => {
-        try {
-          return { ok: true, result: await s.backend.runJob({ ecu: j.ecu, job: j.job, args: j.args, results: j.results, timeoutSeconds: j.timeoutSeconds }) };
-        } catch (e) {
-          if (!(e instanceof BridgeError)) throw e;
-          return { ok: false, code: e.code, message: e.message };
-        }
-      },
-    },
+    side: { name: "vm", check: s.check, send: bridgeSend(s.backend, (e): e is InstanceType<typeof BridgeError> => e instanceof BridgeError) },
   };
 }
 
@@ -294,7 +290,15 @@ export async function main(argv: string[]): Promise<number> {
  */
 export function entryMode(isMain: boolean | undefined, argv1: string | undefined, self: string): "run" | "imported" | "unsupported" {
   if (isMain !== undefined) return isMain ? "run" : "imported";
-  return argv1 !== undefined && resolve(argv1) === self ? "unsupported" : "imported";
+  // Real paths on both sides: a symbolic link to the script is the script.
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  return argv1 !== undefined && real(argv1) === real(self) ? "unsupported" : "imported";
 }
 
 const mode = entryMode((import.meta as { main?: boolean }).main, process.argv[1], fileURLToPath(import.meta.url));

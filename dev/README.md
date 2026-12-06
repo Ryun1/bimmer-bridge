@@ -54,6 +54,16 @@ the engine that was checked); nothing more was sent. M-N jobs not sent. Do not r
 Written to <out>`. A send that throws anything else writes a `send_failed` line for the job and
 stops, exit 1.
 
+**One engine process per run** (native side, every flag): `ediabasd` is started once, for the
+health check, and every job goes to that process; a second start is refused. When the process
+has ended, for example a stuck job answered `job_timeout` after which the engine exits 3, or a
+child that died between jobs, the run stops before the next job, **exit 4**, with no line for it:
+`STOPPED before job N of M: the engine ended after the job before it.` and `The engine ended
+(<why>) and was not started again (one engine process per run); nothing more was sent. K jobs
+not sent. Do not run them again. Written to <out>`. If the engine exits only after the next
+request was written to it, that request is lost with the checked process (`ediabas_request_lost`,
+the stop above); it never reaches a new one. An engine that ends after the last job ends nothing.
+
 The stop prints `STOPPED after job N of M: [code] message` and `This read failed where the
 reference did not. M-N jobs not sent. Do not run them again. Written to <out>`. A refusal
 (`frame_refused`, `telegram_not_allowed`, `telegram_check_unavailable`) still stops first,
@@ -66,8 +76,8 @@ emulation note is added, and a `both_error` whose messages differ gets a `messag
 line. Exit 0 only when both runs have jobs, the same number, and every job is a `match`: two
 runs of different lengths (the "differ in length" line), or an empty run, exit 1.
 
-Exit codes: `run` 0 every job sent, 3 a refusal, 4 the engine lost or a failure the reference did
-not have, 1 any other error **including a usage error** (an unknown flag, `--engine`/`--rehearsal`
+Exit codes: `run` 0 every job sent, 3 a refusal, 4 the engine lost or ended, or a failure the
+reference did not have, 1 any other error **including a usage error** (an unknown flag, `--engine`/`--rehearsal`
 with `--side vm`, `--must-pass` with `--expect`, `--must-pass`/`--expect` on the native side
 without `--engine`). On a Node without `import.meta.main` (before 24.2) the tool refuses to run,
 exit 1. `compare` 0 a pass, 1 not, **2 a usage error**.

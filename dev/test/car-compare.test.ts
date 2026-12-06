@@ -1,10 +1,15 @@
 // The car comparison's result comparison and job lists. Synthetic results only; nothing here
 // reaches a VM, the engine or a car.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { BridgeError } from "../../mac-mcp/src/errors.ts";
 import { readFaults } from "../../mac-mcp/src/faults.ts";
+import { NativeClient, type SpawnFn } from "../../mac-mcp/src/nativeClient.ts";
 import { PolicyGuard, type JobRequest } from "../../mac-mcp/src/policy.ts";
 import {
   checkExpected,
@@ -15,6 +20,8 @@ import {
   gateRefusedIn,
   kindLabel,
   nativeCheckLine,
+  nativeRunSide,
+  oneEngineProcess,
   nativeReady,
   readGateRefused,
   readJobList,
@@ -641,5 +648,260 @@ describe("trip E fix 1: entryMode", () => {
     expect(entryMode(false, "/x/vitest.mjs", "/x/dev/car-compare.ts")).toBe("imported");
     expect(entryMode(undefined, "/x/dev/car-compare.ts", "/x/dev/car-compare.ts")).toBe("unsupported");
     expect(entryMode(undefined, "/x/vitest.mjs", "/x/dev/car-compare.ts")).toBe("imported");
+  });
+});
+
+// Ruling P6-R5 SAFETY: one engine process per run. The real NativeClient (mac-mcp/src) with an
+// in-memory stand-in for `ediabasd serve`, started through the run's spawn guard. No process, no device.
+describe("trip E fix 2: one engine process per run", () => {
+  interface Step {
+    result?: Record<string, unknown>;
+    error?: { code: string; message: string };
+    /** The child exits with this code after this answer: "answered" once the run has written the job's line (before the next request), "later" after the next request was written. */
+    exit?: { code: number; when: "answered" | "later" };
+  }
+  const health = { engine: "ediabasd-zig", version: "1", kline: "1", ecuPath: "/ecu", cable: { state: "free", port: "/dev/cu.x" }, policyVersion: 1, latch: null, gate: { ruleVersion: 1, list: "0123456789ab", matches: true } };
+  const result = (job: string) => ({ ecu: "E", job, variant: "E", jobStatus: "OKAY", systemResults: null, sets: [{ JOB_STATUS: "OKAY" }] });
+
+  /** A fake engine: answers health, then each job from `steps` in order; records what each child was sent. */
+  function fakeEngine(steps: Step[]) {
+    const children: { written: string[]; exit: (code: number) => void }[] = [];
+    let onAnswered: (() => void) | null = null;
+    const spawn: SpawnFn = () => {
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const proc = Object.assign(new EventEmitter(), { stdin, stdout, stderr, killed: false }) as unknown as ChildProcess;
+      let exited = false;
+      // On its way out: what it is sent is recorded and never answered.
+      let dying = false;
+      const exit = (code: number | null, signal: string | null = null) => {
+        if (exited) return;
+        exited = true;
+        stderr.destroy();
+        proc.emit("exit", code, signal);
+      };
+      (proc as unknown as { kill: (s?: string) => boolean }).kill = (signal?: string) => (queueMicrotask(() => exit(null, signal ?? "SIGTERM")), true);
+      const child = { written: [] as string[], exit: (code: number) => exit(code) };
+      children.push(child);
+      let buf = "";
+      stdin.on("data", (d: Buffer) => {
+        buf += d.toString("utf8");
+        for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          child.written.push(line);
+          if (exited || dying) continue;
+          const req = JSON.parse(line) as { id: number; method: string; params: { job?: string } };
+          if (req.method === "health") {
+            stdout.write(`${JSON.stringify({ id: req.id, ok: true, result: health })}\n`);
+            continue;
+          }
+          const step = steps.shift() ?? {};
+          stdout.write(`${JSON.stringify(step.error ? { id: req.id, ok: false, error: step.error } : { id: req.id, ok: true, result: step.result ?? result(req.params.job ?? "?") })}\n`);
+          const ex = step.exit;
+          if (ex?.when === "answered") onAnswered = () => exit(ex.code);
+          if (ex?.when === "later") {
+            dying = true;
+            setImmediate(() => exit(ex.code));
+          }
+        }
+      });
+      queueMicrotask(() => proc.emit("spawn"));
+      return proc;
+    };
+    const answered = () => {
+      const f = onAnswered;
+      onAnswered = null;
+      f?.();
+    };
+    return { spawn, children, answered };
+  }
+
+  const jobs: JobSpec[] = [
+    { ecu: "E", job: "A" },
+    { ecu: "E", job: "B" },
+    { ecu: "E", job: "C" },
+  ];
+  const clients: NativeClient[] = [];
+  afterEach(() => clients.splice(0).forEach((c) => c.close()));
+
+  async function go(steps: Step[], o: { reference?: RunLine[]; mustPass?: boolean } = {}) {
+    const engine = fakeEngine(steps);
+    const guard = oneEngineProcess(engine.spawn);
+    const client = new NativeClient({ binary: "/fake/ediabasd", spawn: guard.spawn, log: () => {} });
+    clients.push(client);
+    const side = nativeRunSide(client, guard, { engine: "ediabasd-zig", rehearsal: false }, (e): e is BridgeError => e instanceof BridgeError);
+    const log: string[] = [];
+    let file = "";
+    const code = await runJobs(side, jobs, {
+      out: "OUT.jsonl",
+      append: (t) => {
+        file += t;
+        engine.answered();
+      },
+      log: (l) => log.push(l),
+      ...o,
+    });
+    const sentJobs = engine.children.map((c) =>
+      c.written
+        .map((w) => JSON.parse(w) as { method: string; params: { job?: string } })
+        .filter((r) => r.method === "job")
+        .map((r) => r.params.job),
+    );
+    const lines = file
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => (JSON.parse(l) as RunLine).job);
+    return { code, log, sentJobs, lines, guard, children: engine.children };
+  }
+  const ref = (b: Response): RunLine[] => [
+    { ecu: "E", job: "A", response: ok([{}]) },
+    { ecu: "E", job: "B", response: b },
+    { ecu: "E", job: "C", response: ok([{}]) },
+  ];
+  const stuck: Step = { error: { code: "job_timeout", message: "stuck" }, exit: { code: 3, when: "answered" } };
+
+  it("a stuck job (job_timeout, then the engine exits 3): the next job is sent to no engine, exit 4; no flags", async () => {
+    const r = await go([{}, stuck, {}]);
+    expect(r.code).toBe(4);
+    expect(r.sentJobs).toEqual([["A", "B"]]);
+    expect(r.lines).toEqual(["A", "B"]);
+    expect(r.guard.starts()).toBe(1);
+    expect(r.log.slice(-2)).toEqual([
+      "STOPPED before job 3 of 3: the engine ended after the job before it.",
+      "The engine ended (ediabasd exited with code 3) and was not started again (one engine process per run); nothing more was sent. 1 jobs not sent. Do not run them again. Written to OUT.jsonl",
+    ]);
+  });
+
+  it("the same with --expect and a reference that had an error at that job", async () => {
+    const r = await go([{}, { ...stuck }, {}], { reference: ref(err("ediabas_error", "IFH-0009")) });
+    expect(r.code).toBe(4);
+    expect(r.sentJobs).toEqual([["A", "B"]]);
+    expect(r.guard.starts()).toBe(1);
+  });
+
+  it("the engine exits only after the next request was written: that request dies with the checked process, and no second one starts", async () => {
+    const r = await go([{}, { error: { code: "job_timeout", message: "stuck" }, exit: { code: 3, when: "later" } }, {}]);
+    expect(r.code).toBe(4);
+    expect(r.children).toHaveLength(1);
+    expect(r.guard.starts()).toBe(1);
+    // C reached the checked process as it exited (the engine gives no sign before it exits); ediabas_request_lost stops the run.
+    expect(r.sentJobs).toEqual([["A", "B", "C"]]);
+    expect(r.log.at(-2)).toMatch(/^STOPPED after job 3 of 3: \[ediabas_request_lost\] /);
+  });
+
+  it("the engine dies between jobs with no failing answer: nothing more is sent, exit 4", async () => {
+    const r = await go([{ exit: { code: 0, when: "answered" } }, {}, {}]);
+    expect(r.code).toBe(4);
+    expect(r.sentJobs).toEqual([["A"]]);
+    expect(r.lines).toEqual(["A"]);
+    expect(r.log.slice(-2)).toEqual([
+      "STOPPED before job 2 of 3: the engine ended after the job before it.",
+      "The engine ended (ediabasd exited with code 0) and was not started again (one engine process per run); nothing more was sent. 2 jobs not sent. Do not run them again. Written to OUT.jsonl",
+    ]);
+  });
+
+  it("the health check's process is the one the jobs use: one start for health and three jobs", async () => {
+    const r = await go([{}, {}, {}]);
+    expect(r.code).toBe(0);
+    expect(r.guard.starts()).toBe(1);
+    expect(r.children).toHaveLength(1);
+    expect(r.children[0]!.written.map((w) => (JSON.parse(w) as { method: string }).method)).toEqual(["health", "job", "job", "job"]);
+  });
+
+  it("an ordinary job_timeout whose engine stays up goes on, without flags and with a reference that had an error there", async () => {
+    const steps = (): Step[] => [{}, { error: { code: "job_timeout", message: "slow" } }, {}];
+    const a = await go(steps());
+    expect(a.code).toBe(0);
+    expect(a.sentJobs).toEqual([["A", "B", "C"]]);
+    const b = await go(steps(), { reference: ref(err("job_timeout", "slow")) });
+    expect(b.code).toBe(0);
+    expect(b.sentJobs).toEqual([["A", "B", "C"]]);
+  });
+
+  it("the client asks for a second process after the first ended: the guard refuses, nothing is written to any child", async () => {
+    const engine = fakeEngine([{}]);
+    const guard = oneEngineProcess(engine.spawn);
+    const client = new NativeClient({ binary: "/fake/ediabasd", spawn: guard.spawn, log: () => {} });
+    clients.push(client);
+    await client.health();
+    engine.children[0]!.exit(3);
+    expect(guard.state()).toEqual({ ended: "ediabasd exited with code 3", restartRefused: false });
+    await expect(client.runJob({ ecu: "E", job: "A" })).rejects.toMatchObject({ code: "engine_unavailable" });
+    expect(guard.state().restartRefused).toBe(true);
+    expect(guard.starts()).toBe(1);
+    expect(engine.children).toHaveLength(1);
+    expect(engine.children[0]!.written.map((w) => (JSON.parse(w) as { method: string }).method)).toEqual(["health"]);
+  });
+
+  it("the guard refuses a second start even while the first process runs", () => {
+    const engine = fakeEngine([]);
+    const guard = oneEngineProcess(engine.spawn);
+    guard.spawn("/fake/ediabasd", ["serve"], { env: {} });
+    expect(() => guard.spawn("/fake/ediabasd", ["serve"], { env: {} })).toThrow("one engine process per run: a second start was refused");
+    expect(guard.state()).toEqual({ ended: "a second engine process was asked for", restartRefused: true });
+    expect(engine.children).toHaveLength(1);
+  });
+
+  it("an engine already ended before a job: that job is not sent at all (checked before each send)", async () => {
+    const sent: string[] = [];
+    let ended: string | null = null;
+    const side = {
+      name: "native" as const,
+      check: async () => "x",
+      engineState: () => ({ ended, restartRefused: false }),
+      send: async (j: JobSpec): Promise<Response> => {
+        sent.push(j.job);
+        ended = "ediabasd exited with code 3";
+        return ok([{}]);
+      },
+    };
+    const log: string[] = [];
+    expect(await runJobs(side, jobs, { out: "OUT.jsonl", append: () => {}, log: (l) => log.push(l) })).toBe(4);
+    expect(sent).toEqual(["A"]);
+    expect(log.at(-1)).toMatch(/^The engine ended \(ediabasd exited with code 3\) and was not started again .* 2 jobs not sent\./);
+  });
+
+  it("a send the guard refused is not a job sent: no line for it, exit 4", async () => {
+    let state = { ended: null as string | null, restartRefused: false };
+    const sent: string[] = [];
+    const side = {
+      name: "native" as const,
+      check: async () => "x",
+      engineState: () => state,
+      send: async (j: JobSpec): Promise<Response> => {
+        sent.push(j.job);
+        if (j.job === "B") {
+          state = { ended: "a second engine process was asked for", restartRefused: true };
+          return err("engine_unavailable", "not started");
+        }
+        return ok([{}]);
+      },
+    };
+    let file = "";
+    const log: string[] = [];
+    expect(await runJobs(side, jobs, { out: "OUT.jsonl", append: (t) => (file += t), log: (l) => log.push(l) })).toBe(4);
+    expect(sent).toEqual(["A", "B"]);
+    expect(file.split("\n").filter(Boolean)).toHaveLength(1);
+    expect(log.slice(-2)).toEqual([
+      "STOPPED before job 2 of 3: the engine ended after the job before it.",
+      "The engine ended (a second engine process was asked for) and was not started again (one engine process per run); nothing more was sent. 2 jobs not sent. Do not run them again. Written to OUT.jsonl",
+    ]);
+  });
+});
+
+describe("trip E fix 2: entryMode through a symbolic link", () => {
+  it("a link to the script is the script: a Node without import.meta.main refuses it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "car-compare-link-"));
+    try {
+      const self = join(dir, "car-compare.ts");
+      writeFileSync(self, "");
+      symlinkSync(self, join(dir, "link.ts"));
+      expect(entryMode(undefined, join(dir, "link.ts"), self)).toBe("unsupported");
+      expect(entryMode(undefined, join(dir, "missing.ts"), self)).toBe("imported");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

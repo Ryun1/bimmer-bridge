@@ -2,6 +2,7 @@
  * The car comparison (M2): the same job list run through the VM agent and then natively, one
  * JSON line per job, compared here. The CLI is car-compare.ts.
  */
+import type { SpawnFn } from "../mac-mcp/src/nativeClient.ts";
 
 /** One job as the job lists (dev/m2/*.json) give it. */
 export interface JobSpec {
@@ -278,6 +279,86 @@ export interface RunSide {
   /** Throws if the side must not be sent a job; else the line to print. */
   check(): Promise<string>;
   send(job: JobSpec): Promise<Response>;
+  /** Native: the run's one engine process (oneEngineProcess). Read before each send and after a failed one. */
+  engineState?(): EngineState;
+}
+
+export interface EngineState {
+  /** Why the run's one engine process is gone, or null while it runs (or before it starts). */
+  ended: string | null;
+  /** The client asked for a second process and was refused: the request that asked was never written to any engine. */
+  restartRefused: boolean;
+}
+
+export interface OneEngineProcess {
+  /** For NativeClient's `spawn`: starts the engine once and refuses every later start. */
+  spawn: SpawnFn;
+  state(): EngineState;
+  /** How many engine processes were started (0 or 1). */
+  starts(): number;
+}
+
+/**
+ * One engine process per run (ruling P6-R5): the check runs on the process the health request
+ * started, so a later start would be an engine no check has seen. NativeClient starts a new child
+ * when its child exited (a stuck job: the engine answers job_timeout, then exits 3) or was killed
+ * (a request that timed out); this spawn refuses that start, and NativeClient answers the request
+ * engine_unavailable without writing it anywhere.
+ */
+export function oneEngineProcess(spawn: SpawnFn): OneEngineProcess {
+  let started = 0;
+  let ended: string | null = null;
+  let restartRefused = false;
+  return {
+    spawn: (command, args, options) => {
+      if (started > 0) {
+        restartRefused = true;
+        ended ??= "a second engine process was asked for";
+        throw new Error("one engine process per run: a second start was refused");
+      }
+      started++;
+      const proc = spawn(command, args, options);
+      proc.once("exit", (code, signal) => {
+        ended ??= signal ? `ediabasd was stopped (${signal})` : `ediabasd exited with code ${code}`;
+      });
+      proc.once("error", (e) => {
+        ended ??= `ediabasd failed: ${e.message}`;
+      });
+      return proc;
+    },
+    state: () => ({ ended, restartRefused }),
+    starts: () => started,
+  };
+}
+
+/** One job through a backend: its result, or a bridge error as the job's response; anything else is thrown. */
+export function bridgeSend(
+  backend: { runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }): Promise<unknown> },
+  isBridgeError: (e: unknown) => e is { code: string; message: string },
+): (j: JobSpec) => Promise<Response> {
+  return async (j) => {
+    try {
+      return { ok: true, result: await backend.runJob({ ecu: j.ecu, job: j.job, args: j.args, results: j.results, timeoutSeconds: j.timeoutSeconds }) };
+    } catch (e) {
+      if (!isBridgeError(e)) throw e;
+      return { ok: false, code: e.code, message: e.message };
+    }
+  };
+}
+
+/** The native side: a NativeClient built with `guard.spawn`, checked by nativeCheckLine, its process watched by `guard`. */
+export function nativeRunSide(
+  client: { health(): Promise<NativeHealth>; runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }): Promise<unknown> },
+  guard: OneEngineProcess,
+  want: NativeWant,
+  isBridgeError: (e: unknown) => e is { code: string; message: string },
+): RunSide {
+  return {
+    name: "native",
+    check: async () => nativeCheckLine(await client.health(), want),
+    send: bridgeSend(client, isBridgeError),
+    engineState: () => guard.state(),
+  };
 }
 
 export interface RunOptions {
@@ -305,7 +386,14 @@ export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions):
   // Before any job: the backend answers and the cable is where this side needs it.
   log(`${side.name}: ${await side.check()}`);
   const started = Date.now();
+  // The run's one engine process has ended, or a start was refused: nothing more is sent.
+  const engineEnded = (i: number): number => {
+    log(`STOPPED before job ${i + 1} of ${jobs.length}: the engine ended after the job before it.`);
+    log(`The engine ended (${side.engineState?.().ended ?? "?"}) and was not started again (one engine process per run); nothing more was sent. ${jobs.length - i} jobs not sent. Do not run them again. Written to ${out}`);
+    return 4;
+  };
   for (const [i, j] of jobs.entries()) {
+    if (side.engineState?.().ended) return engineEnded(i);
     const t0 = Date.now();
     const done = i + 1;
     const lineOf = (response: Response): RunLine => ({
@@ -327,6 +415,8 @@ export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions):
       log(`${jobs.length - done} jobs not sent. Do not run them again. Written to ${out}`);
       return 1;
     }
+    // A request the guard refused to start an engine for was written nowhere: not a job sent, no line.
+    if (!response.ok && side.engineState?.().restartRefused) return engineEnded(i);
     opts.append(`${JSON.stringify(lineOf(response))}\n`);
     log(`${j.ecu} ${j.job}: ${response.ok ? "ok" : `[${response.code}]`} (${Date.now() - t0} ms)`);
     // stopsRun narrows `response` to a result when false; `failed` keeps the error for the next check.
