@@ -945,8 +945,16 @@ test "firstSent: the first telegram handed to the binding's send, a refused one 
     const refused = case.strict[case.strict.len - 1].object;
     var frame: [64]u8 = undefined;
     const want = try std.fmt.hexToBytes(&frame, refused.get("hex").?.string);
+    // Then the same request again in the next job, on the latched link: the inter-byte time and
+    // the purge still reach libkline (KlineTransport.cs:222-223 check no latch), and the binding's
+    // send refuses it before libkline (:328). The gate screen sees that frame too.
+    var events: std.ArrayList(std.json.Value) = .empty;
+    try events.appendSlice(a, case.strict);
+    try events.appendSlice(a, try link_cases.parseEvents(a,
+        \\[{"op": "interbyte", "ms": 0}, {"op": "purge"}]
+    ));
     var b: Bench = undefined;
-    try b.init(case.strict, true);
+    try b.init(events.items, true);
     defer b.deinit();
     const i = b.i();
     try testing.expectEqual(null, b.live.firstSent());
@@ -954,12 +962,16 @@ test "firstSent: the first telegram handed to the binding's send, a refused one 
     try i.setCommParameter(&b.m, case.params);
     const request = try std.mem.concat(a, u8, &.{ case.calls[0].transmit, &.{0} });
     try expectRaised(&b.m, errors.ifh_0003, i.transmitData(&b.m, request));
-    try b.expectAllUsed();
+    try testing.expectEqual(null, b.replay.mismatch());
+    try testing.expectEqual(2, b.replay.remaining());
     try testing.expectEqualSlices(u8, want, b.live.firstSent().?);
     try testing.expectEqualSlices(u8, want, b.live.refusal().?.frame[0..b.live.refusal().?.frame_len]);
     b.live.clearReason();
     try testing.expectEqual(null, b.live.firstSent());
     try testing.expectEqual(kline.session.Reason.gate_refused, b.live.lastReason());
+    try expectRaised(&b.m, errors.ifh_0003, i.transmitData(&b.m, request));
+    try b.expectAllUsed();
+    try testing.expectEqualSlices(u8, want, b.live.firstSent().?);
 }
 
 test "close hands an opened session back once, and nothing when none was opened" {
