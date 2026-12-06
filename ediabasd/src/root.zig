@@ -1413,10 +1413,15 @@ fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
                 for (builds) |b| if (std.ascii.eqlIgnoreCase(lit, b)) return "builds a Cable or an Opener";
                 if (!is_front and std.ascii.eqlIgnoreCase(lit, "cable")) return "passes a cable on";
                 if (!passes_opener and std.ascii.eqlIgnoreCase(lit, "opener")) return "passes an opener on";
-            } else if (!fieldNameException(f, toks, args[1])) return "gives @field a name that is not one string literal";
+            } else if (!knownLine(&field_name_exceptions, f, t)) return "gives @field a name that is not one string literal";
         }
+        if (t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@typeInfo") and !knownLine(&type_info_exceptions, f, t))
+            return "uses @typeInfo other than in the known read";
         if (t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@FieldType")) {
             const args = try callArgs(a, toks, i + 1) orelse return "has a @FieldType this test cannot read";
+            if (args.len != 2) return "has a @FieldType this test cannot read";
+            const name_toks = toks[args[1].start..args[1].end];
+            if (name_toks.len != 1 or name_toks[0].tag != .string_literal) return "gives @FieldType a name that is not one string literal";
             for (toks[args[0].start..args[args.len - 1].end]) |at| {
                 const word = switch (at.tag) {
                     .identifier => try identName(a, tokenText(f.text, at)),
@@ -1428,26 +1433,41 @@ fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
                 }
             }
         }
-        if (t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(f.text, t)), "Front")) continue;
-        if (!is_front and !is_cli and i + 1 < toks.len and toks[i + 1].tag == .semicolon) return "declares a name for Front";
-        if (!is_cli and i + 3 < toks.len and toks[i + 1].tag == .period and toks[i + 2].tag == .identifier and
+        if (is_front or is_cli or t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(f.text, t)), "Front")) continue;
+        // Outside front.zig and cli.zig, `Front` only as a pointer type `*x.Front` (stdio.zig's
+        // run): no alias or re-export in any expression form (fix round 1, M2), no call.
+        if (i + 3 < toks.len and toks[i + 1].tag == .period and toks[i + 2].tag == .identifier and
             std.mem.eql(u8, try identName(a, tokenText(f.text, toks[i + 2])), "init") and toks[i + 3].tag == .l_paren)
             return "calls Front.init";
+        const pointer = i >= 3 and toks[i - 1].tag == .period and toks[i - 2].tag == .identifier and toks[i - 3].tag == .asterisk;
+        if (!pointer) return "names Front other than as a pointer type";
     }
     return null;
 }
 
-/// The two @field calls outside tests whose name is not a string literal: config.zig's read of
-/// each installed key into its field of `Raw` (an inline for over Raw's own fields), and the
-/// engine runner's map of a refusal's enum to the latch's by tag name.
-const field_name_exceptions = [_]struct { path: []const u8, name: []const u8 }{
-    .{ .path = "config.zig", .name = "field.name" },
-    .{ .path = "service/engine_runner.zig", .name = "@tagName(t)" },
+/// The two @field reads outside tests whose name is not a string literal, each bound to its
+/// file and its whole line (fix round 1, M2): config.zig's read of each installed key into its
+/// field of `Raw` (an inline for over Raw's own fields, `type_info_exceptions`), and the engine
+/// runner's map of a refusal's enum to the latch's by tag name.
+const KnownLine = struct { path: []const u8, line: []const u8 };
+const field_name_exceptions = [_]KnownLine{
+    .{ .path = "config.zig", .line = "@field(raw, field.name) = try self.value(field.type, field.name);" },
+    .{ .path = "service/engine_runner.zig", .line = "inline else => |t| @field(latch.Refusal.What, @tagName(t))," },
+    .{ .path = "service/engine_runner.zig", .line = "inline else => |t| @field(latch.Refusal.Reason, @tagName(t))," },
 };
 
-fn fieldNameException(f: Source, toks: []const std.zig.Token, arg: Span) bool {
-    const text = f.text[toks[arg.start].loc.start..toks[arg.end - 1].loc.end];
-    for (field_name_exceptions) |e| if (std.mem.eql(u8, e.path, f.path) and std.mem.eql(u8, e.name, text)) return true;
+/// The one @typeInfo outside tests in the files the installed binary is built from: config.zig's
+/// loop over `Raw`'s fields.
+const type_info_exceptions = [_]KnownLine{
+    .{ .path = "config.zig", .line = "inline for (@typeInfo(Raw).@\"struct\".fields) |field| {" },
+};
+
+/// Whether the line of `tok` in `f`, without its indent, is one of `list`'s for this file.
+fn knownLine(list: []const KnownLine, f: Source, tok: std.zig.Token) bool {
+    const start = if (std.mem.lastIndexOfScalar(u8, f.text[0..tok.loc.start], '\n')) |n| n + 1 else 0;
+    const end = std.mem.indexOfScalarPos(u8, f.text, tok.loc.start, '\n') orelse f.text.len;
+    const line = std.mem.trim(u8, f.text[start..end], " \t\r");
+    for (list) |e| if (std.mem.eql(u8, e.path, f.path) and std.mem.eql(u8, e.line, line)) return true;
     return false;
 }
 
@@ -1765,10 +1785,26 @@ test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach in
         .{ .path = "describe.zig", .to = head ++ " const n = \"ca\" ++ \"ble\"; pub fn mk(x: anytype) void { @field(x, n) = undefined; }", .why = "gives @field a name that is not one string literal" },
         .{ .path = "config.zig", .from = "@field(raw, field.name)", .to = "@field(raw, field.name ++ \"\")", .why = "gives @field a name that is not one string literal" },
         // N1: an alias or a re-export of Front, and @FieldType of the front's or the cable's.
-        .{ .path = "stdio.zig", .to = head ++ " pub const F = front_mod.Front;", .why = "declares a name for Front" },
-        .{ .path = "health.zig", .to = head ++ " pub const Front = @import(\"front.zig\").Front;", .why = "declares a name for Front" },
+        .{ .path = "stdio.zig", .to = head ++ " pub const F = front_mod.Front;", .why = "names Front other than as a pointer type" },
+        .{ .path = "health.zig", .to = head ++ " pub const Front = @import(\"front.zig\").Front;", .why = "names Front other than as a pointer type" },
         .{ .path = "stdio.zig", .to = head ++ " pub const O = @FieldType(front_mod.Front, \"jobs\");", .why = "names the front's, the cable's or the setup's fields by @FieldType" },
         .{ .path = "describe.zig", .to = head ++ " pub fn mk(T: type) type { return @FieldType(T, \"cable\"); }", .why = "names the front's, the cable's or the setup's fields by @FieldType" },
+        // Fix round 1 (S1): a private function reached through another name for its file is
+        // read (`testOnly`), whatever the name.
+        .{ .path = "front.zig", .to = head ++ " const Me = @This(); fn hidden(c: anytype) void { c.openFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
+        .{ .path = "front.zig", .to = head ++ " fn hidden2(c: anytype) void { c.closeFn = undefined; } pub fn g2(c: anytype) void { @import(\"front.zig\").hidden2(c); }", .why = "builds a Cable or an Opener" },
+        .{ .path = "stdio.zig", .to = head ++ " const Stdio = @This(); fn hidden3(c: anytype) void { c.holdersFn = undefined; } pub fn g3(c: anytype) void { Stdio.hidden3(c); }", .why = "builds a Cable or an Opener" },
+        // Fix round 1 (S3, M2): Front in any other expression; @typeInfo; @FieldType's name;
+        // the known @field and @typeInfo reads bound to their whole line and file.
+        .{ .path = "stdio.zig", .to = head ++ " pub const F = (front_mod.Front);", .why = "names Front other than as a pointer type" },
+        .{ .path = "stdio.zig", .to = head ++ " pub const F = if (true) front_mod.Front else void;", .why = "names Front other than as a pointer type" },
+        .{ .path = "describe.zig", .to = head ++ " pub fn mk(T: type) usize { return @typeInfo(T).@\"struct\".fields.len; }", .why = "uses @typeInfo other than in the known read" },
+        .{ .path = "config.zig", .from = "@typeInfo(Raw)", .to = "@typeInfo(Other)", .why = "uses @typeInfo other than in the known read" },
+        .{ .path = "config.zig", .from = "@field(raw, field.name)", .to = "@field(other, field.name)", .why = "gives @field a name that is not one string literal" },
+        .{ .path = "describe.zig", .to = head ++ " pub fn mk(t: anytype) void { _ = @field(latch.Refusal.What, @tagName(t)); }", .why = "gives @field a name that is not one string literal" },
+        .{ .path = "describe.zig", .to = head ++ " pub fn mk(T: type) type { return @FieldType(T, \"ca\" ++ \"ble\"); }", .why = "gives @FieldType a name that is not one string literal" },
+        .{ .path = "describe.zig", .to = head ++ " pub fn mk(x: anytype) void { _ = @field(x); }", .why = "has a @field this test cannot read" },
+        .{ .path = "describe.zig", .to = head ++ " pub fn mk(T: type) type { return @FieldType(T, \"\\q\"); }", .why = "has a @FieldType this test cannot read" },
     }) |m| {
         imports_say_why = false;
         defer imports_say_why = true;
