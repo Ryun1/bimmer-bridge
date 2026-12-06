@@ -1,11 +1,13 @@
 // The telegram tool's parsing and comparison. Synthetic trace text in the format of the VM's
 // IFH.trc (docs/native/m0-results.md section 4; the VM's IFH.trc.m0run1), and synthetic
 // recordings in libkline's format (kline/src/recording.zig). No car data.
-import { linkSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bestStart, compareExchanges, compareSessions, gapStats, parseIfhTrace, parseSessions, startCandidates, parseRecording, stripChecksum, timing, type Exchange, type RecSession } from "../telegrams-lib.ts";
+import { startScript } from "../entry-mode.ts";
 import { main } from "../telegrams.ts";
 
 const CRLF = "\r\n";
@@ -691,5 +693,48 @@ describe("telegrams.ts recordings and timing", () => {
     expect(log).toHaveLength(2);
     expect(err).toHaveLength(1);
     expect(err[0]).toMatch(new RegExp(`^telegrams: ${early}: recording line 1: `));
+  });
+});
+
+// Final review Important 3: the tripwire's half (recordings) must not exit 0 having compared
+// nothing on a Node without import.meta.main (before 24.2). Each of trip E's three tools starts
+// through entry-mode.ts's startScript, which refuses there (ruling P6-R4). A test cannot run a
+// module as the script (vitest gives import.meta.main false), so the wiring is read from the
+// sources and startScript's refusal is run on its own.
+describe("trip E's tools start through startScript", () => {
+  it.each([
+    ["telegrams.ts", "../telegrams.ts"],
+    ["car-compare.ts", "../car-compare.ts"],
+    ["mcp-call.ts", "../mcp-call.ts"],
+  ])("%s ends with startScript and reads no import.meta.main of its own", (name, rel) => {
+    const text = readFileSync(new URL(rel, import.meta.url), "utf8");
+    expect(text).not.toMatch(/import\.meta\.main/);
+    expect(text.trimEnd().split("\n").at(-1)).toMatch(new RegExp(`^startScript\\(import\\.meta, "${name.replace(".", "\\.")}", `));
+  });
+
+  it("startScript run as the script on a Node without import.meta.main runs nothing and sets exit 1", () => {
+    const dir = mkdtempSync(join(tmpdir(), "entry-"));
+    const self = join(dir, "tool.ts");
+    writeFileSync(self, "");
+    const argv1 = process.argv[1];
+    const exitCode = process.exitCode;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    let ran = 0;
+    let seen: unknown;
+    let said: unknown[][] = [];
+    try {
+      process.argv[1] = self;
+      startScript({ url: pathToFileURL(self).href } as ImportMeta, "tool.ts", async () => (ran++, 0));
+      seen = process.exitCode;
+      said = err.mock.calls.map((c) => [...c]);
+    } finally {
+      process.argv[1] = argv1!;
+      process.exitCode = exitCode;
+      err.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(seen).toBe(1);
+    expect(ran).toBe(0);
+    expect(said).toEqual([["tool.ts needs Node 24.2 or later (import.meta.main); nothing was run"]]);
   });
 });

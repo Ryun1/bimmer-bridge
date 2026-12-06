@@ -188,6 +188,9 @@ before it printed a row or, for the last, stopped with a stack trace: an event b
 bytes (before, an odd digit was dropped); an `op` with a space in it; a line that is not JSON or
 not an event object; and a file it cannot read. A session cut short (no `close`) is still read.
 
+On a Node without `import.meta.main` (before 24.2) `telegrams.ts` refuses to run, exit 1, for every
+command: before, it exited 0 having compared nothing.
+
 ## One MCP tool call (`mcp-call.ts`)
 
 Trip E's roadmap step 4 as one command: one tool call through this checkout's built MCP server

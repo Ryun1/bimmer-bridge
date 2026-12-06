@@ -1,5 +1,5 @@
 /**
- * How a dev script that is also imported by its tests (car-compare.ts, mcp-call.ts) knows it is
+ * How a dev script that is also imported by its tests (car-compare.ts, mcp-call.ts, telegrams.ts) knows it is
  * the script. Shared so that neither does nothing and exits 0 when the check cannot be made.
  */
 import { realpathSync } from "node:fs";

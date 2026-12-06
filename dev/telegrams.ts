@@ -26,7 +26,9 @@
  *   node dev/telegrams.ts timing ~/m2/b/*.jsonl
  *
  * timing's last column is the gap from the last receive before a send to that send. A file whose
- * sessions cannot be read (an event before its first open) is an error on stderr, and exit 1.
+ * sessions cannot be read is an error on stderr, and exit 1 (the other rows still print): an event
+ * before its first open or after a close, a send or recv whose hex is not whole bytes, an op with
+ * a space, a line that is not an event, or a file that cannot be read.
  *   node dev/telegrams.ts split ~/m2/b/kline-….jsonl… --out DIR
  *
  * split writes each input's sessions (a session starts at each "open" event) to
@@ -41,6 +43,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
+import { startScript } from "./entry-mode.ts";
 import { bestStart, compareExchanges, compareSessions, gapStats, startCandidates, hex, parseIfhTrace, parseRecording, parseSessions, recordingLines, splitSessions, timing, type Exchange, type RecSession, type Stats } from "./telegrams-lib.ts";
 
 const USAGE = "usage: telegrams.ts compare IFH.trc RECORDING.jsonl… [--at N] | telegrams.ts recordings A.jsonl… --with B.jsonl… [--requests] [--labels a,b] | telegrams.ts timing RECORDING.jsonl… | telegrams.ts split RECORDING.jsonl… --out DIR";
@@ -300,4 +303,5 @@ export function main(argv: string[]): number {
   return 2;
 }
 
-if (import.meta.main) process.exitCode = main(process.argv.slice(2));
+// On a Node too old to tell whether this is the script, it refuses, exit 1 (ruling P6-R4).
+startScript(import.meta, "telegrams.ts", async (argv) => main(argv));
