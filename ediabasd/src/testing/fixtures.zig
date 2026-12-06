@@ -3129,7 +3129,8 @@ const raw_differs = [_]struct { file: []const u8, job: []const u8, raw: []const 
 };
 
 /// For each job of each .prg in `ecu_path`: what `Files` gives is the engine's `_JOBCOMMENTS`,
-/// or `absent`. Returns how many jobs were compared line by line; prints each difference.
+/// or `absent`. Returns how many jobs were compared line by line; prints each difference. A
+/// file `sgbd.parse` rejects is a difference: none of the set may leave the comparison unseen.
 fn sameDescriptions(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, ecu_path: []const u8, differences: *usize, raw_listed: *usize) !usize {
     var state = testing.tmpDir(.{});
     defer state.cleanup();
@@ -3169,7 +3170,12 @@ fn sameDescriptions(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, ecu_path:
         const ecu = entry.name[0 .. entry.name.len - ".prg".len];
         var diag: sgbd.Diagnostic = .{};
         const data = try dir.readFileAlloc(io, entry.name, a, .limited(sgbd.max_file_bytes));
-        const f = sgbd.parse(a, data, &diag) catch continue; // Files answers failed: refused
+        const f = sgbd.parse(a, data, &diag) catch |e| {
+            // Files would answer it failed (refused), but its jobs would go uncompared.
+            differences.* += 1;
+            std.debug.print("{s}: sgbd.parse rejects it ({s}), so none of its jobs is compared\n", .{ entry.name, @errorName(e) });
+            continue;
+        };
         for (f.jobs) |j| {
             const given = switch (try src.description(a, ecu, j.name)) {
                 .lines => |l| l,
@@ -3229,6 +3235,15 @@ test "P5-R14 (e): for every job of every fixture and upstream test SGBD, Files' 
     try writeJobFixtures(io, tmp.dir, a);
     const fixtures_path = try tmp.dir.realPathFileAlloc(io, ".", a);
     const in_fixtures = try sameDescriptions(a, io, tmp.dir, fixtures_path, &differences, &raw_listed);
+    // The fixtures' half is judged before upstream's set is opened: a run without the submodule
+    // (and without -Drequire_test_ecu) skips only the upstream half, never a difference found here.
+    std.debug.print("P5-R14 (e): {d} fixture jobs compared\n", .{in_fixtures});
+    try testing.expectEqual(0, differences);
+    // Every listed job (all in the fixtures) was met.
+    try testing.expectEqual(raw_differs.len, raw_listed);
+    // 128 today (the job fixtures and the DS2 fixtures); a margin of 8 for a fixture changed on
+    // purpose. A change that drops most jobs from the comparison fails here.
+    try testing.expect(in_fixtures >= 120);
 
     // Upstream's test SGBDs.
     var ecu_dir = try ediabasd.testing.ecu.openTestEcu(io);
@@ -3236,10 +3251,10 @@ test "P5-R14 (e): for every job of every fixture and upstream test SGBD, Files' 
     const ecu_path = try ecu_dir.realPathFileAlloc(io, ".", a);
     const in_upstream = try sameDescriptions(a, io, ecu_dir, ecu_path, &differences, &raw_listed);
 
-    std.debug.print("P5-R14 (e): {d} fixture jobs and {d} upstream test jobs compared\n", .{ in_fixtures, in_upstream });
+    std.debug.print("P5-R14 (e): {d} upstream test jobs compared\n", .{in_upstream});
     try testing.expectEqual(0, differences);
-    // Every listed job was met.
     try testing.expectEqual(raw_differs.len, raw_listed);
-    try testing.expect(in_fixtures >= 20);
-    try testing.expect(in_upstream >= 5);
+    // 289 today, from the five test SGBDs of the pinned submodule; a margin of 9 for an update
+    // of the submodule.
+    try testing.expect(in_upstream >= 280);
 }
