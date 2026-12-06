@@ -11,7 +11,10 @@ scrubber and their tests. What each file is and how to run it:
 alone and once, one JSON line per job (an empty list is an error: nothing is sent, exit 1). **It talks to the car**: only at the car, with Ryan's go
 for that session (M2 plan, tasks 8 and 9). Before the first job it checks the side: the VM agent
 answers and no BMW tool holds the cable, or `ediabasd`'s cable is `free`. An existing `--out` is
-never overwritten. `compare` pairs two runs job by job (the same `ecu`, `job`, `args` and
+never overwritten: before the side starts, nothing may be at `--out` (a dangling link included)
+and its folder must exist and be writable, as for `mcp-call.ts`. A job's line that still cannot
+be written (a full disk) is printed instead, with a line saying it is that job's only record, and
+the run stops after that job (exit 1; a refusal or a stop below keeps its own code). `compare` pairs two runs job by job (the same `ecu`, `job`, `args` and
 `results` at each index, else it stops with an error, exit 1: not the same job list): result sets per set by field name (type
 and value), system results and `durationMs` ignored, EdiabasLib's extra `GRUPPE`/`FAMILIE`
 ignored, `variant` and `jobStatus` compared, and a native `BIP-0007`/`BIP-0011` noted as the

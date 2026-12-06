@@ -42,12 +42,13 @@
  * call was made and an item of its answer did not read (do not repeat it), 5 the call was made and
  * its result printed, but --out could not be written (do not repeat it).
  */
-import { accessSync, constants, existsSync, lstatSync, statSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { startScript } from "./entry-mode.ts";
+import { outProblem } from "./out-path.ts";
 import { allowanceProblem, CallFailedError, callOnce, engineNameProblem, failedItems, serverParams, type CallOutcome } from "./mcp-call-lib.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -111,28 +112,6 @@ export function parseArgs(argv: string[]): McpCallArgs {
   }
   if (typeof args !== "object" || args === null || Array.isArray(args)) throw new Error("--args must be a JSON object");
   return { engine, tool, args: args as Record<string, unknown>, out, allowWarnings, mustPass };
-}
-
-/**
- * Why --out cannot take the result, or null: anything at the path (a dangling link included) is
- * refused, and its folder must exist and be writable. Checked before the server starts, so the
- * one call is never made into a file that cannot be written.
- */
-export function outProblem(out: string): string | null {
-  try {
-    lstatSync(out);
-    return `--out ${out} exists: it is never overwritten`;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return `--out ${out} cannot be checked (${(e as Error).message})`;
-  }
-  const folder = dirname(resolve(out));
-  try {
-    if (!statSync(folder).isDirectory()) return `--out ${out}: ${folder} is not a folder`;
-    accessSync(folder, constants.W_OK);
-  } catch (e) {
-    return `--out ${out}: its folder ${folder} does not exist or cannot be written (${(e as Error).message})`;
-  }
-  return null;
 }
 
 export function report(tool: string, o: CallOutcome): string {

@@ -377,7 +377,8 @@ export interface RunOptions {
  * Sends each job once, in order, after the side's check; one line per job, appended before the
  * next is sent. Exit 3: a refusal (STOP_CODES) stopped the run. Exit 4: on the native side the
  * engine was lost (ENGINE_LOST_CODES), whatever the flags; or, with `mustPass` or a `reference`,
- * a failure the reference did not have. Exit 1: the send threw (its line says send_failed).
+ * a failure the reference did not have. Exit 1: the send threw (its line says send_failed), or a
+ * job's line could not be written (it is printed instead, and the run stops after that job).
  * Nothing is sent after a stop, and nothing is ever sent again.
  */
 export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions): Promise<number> {
@@ -392,6 +393,18 @@ export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions):
     log(`STOPPED before job ${i + 1} of ${jobs.length}: the engine ended after the job before it.`);
     log(`The engine ended (${side.engineState?.().ended ?? "?"}) and was not started again (one engine process per run); nothing more was sent. ${jobs.length - i} jobs not sent. Do not run them again. Written to ${out}`);
     return 4;
+  };
+  // A job's line, appended; if that fails, printed instead, so the job's only record is not lost.
+  const write = (line: RunLine, n: number): boolean => {
+    const text = JSON.stringify(line);
+    try {
+      opts.append(`${text}\n`);
+      return true;
+    } catch (e) {
+      log(text);
+      log(`The line above was not written to ${out} (${e instanceof Error ? e.message : String(e)}): it is the only record of job ${n}.`);
+      return false;
+    }
   };
   for (const [i, j] of jobs.entries()) {
     if (side.engineState?.().ended) return engineEnded(i);
@@ -411,14 +424,14 @@ export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions):
     } catch (e) {
       // The job may have reached the engine: its line says so, and nothing more is sent.
       const message = e instanceof Error ? e.message : String(e);
-      opts.append(`${JSON.stringify(lineOf({ ok: false, code: "send_failed", message }))}\n`);
+      write(lineOf({ ok: false, code: "send_failed", message }), done);
       log(`STOPPED after job ${done} of ${jobs.length}: the send failed: ${message}`);
       log(`${jobs.length - done} jobs not sent. Do not run them again. Written to ${out}`);
       return 1;
     }
     // A request the guard refused to start an engine for was written nowhere: not a job sent, no line.
     if (!response.ok && side.engineState?.().restartRefused) return engineEnded(i);
-    opts.append(`${JSON.stringify(lineOf(response))}\n`);
+    const written = write(lineOf(response), done);
     log(`${j.ecu} ${j.job}: ${response.ok ? "ok" : `[${response.code}]`} (${Date.now() - t0} ms)`);
     // stopsRun narrows `response` to a result when false; `failed` keeps the error for the next check.
     const failed = response.ok ? null : response;
@@ -438,6 +451,11 @@ export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions):
       const why = reference !== undefined ? "This read failed where the reference did not." : "This job failed, and --must-pass stops at the first failure.";
       log(`${why} ${jobs.length - done} jobs not sent. Do not run them again. Written to ${out}`);
       return 4;
+    }
+    if (!written) {
+      log(`STOPPED after job ${done} of ${jobs.length}: its line could not be written.`);
+      log(`${jobs.length - done} jobs not sent. Do not run them again.`);
+      return 1;
     }
   }
   log(`${jobs.length} jobs in ${Math.round((Date.now() - started) / 1000)} s; written to ${out}`);

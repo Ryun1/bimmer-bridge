@@ -50,7 +50,9 @@
  * The VM side finds the agent as the MCP server does (config.local.json, Keychain token). The
  * native side starts ediabasd serve (default: this repo's Release build) with DOTNET_ROOT from
  * the environment, else Homebrew's dotnet@10. Outputs stay local under ~/m2/: a C_FA_LESEN
- * reply holds the VIN. An existing --out is never overwritten.
+ * reply holds the VIN. An existing --out is never overwritten: nothing may be at --out (a
+ * dangling link included) and its folder must be writable, checked before the side starts. A
+ * job's line that cannot be written is printed instead and the run stops after that job, exit 1.
  */
 import { execFile as execFileCb, spawn as nodeSpawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -67,6 +69,7 @@ import type * as ErrorsModule from "../mac-mcp/src/errors.ts";
 import type * as NativeModule from "../mac-mcp/src/nativeClient.ts";
 import type * as TokenModule from "../mac-mcp/src/token.ts";
 import type { ExecFileFn } from "../mac-mcp/src/vmAddress.ts";
+import { outProblem } from "./out-path.ts";
 import { bridgeSend, checkExpected, compareRuns, nativeRunSide, oneEngineProcess, readJobList, runJobs, type RunLine, type RunSide } from "./car-compare-lib.ts";
 import { entryMode, startScript } from "./entry-mode.ts";
 
@@ -242,7 +245,9 @@ const REAL_DEPS: RunDeps = { startSide, log: (line) => console.log(line) };
 
 /** In order: --out is new, the job list, the reference against it, then the side starts, its check, the jobs. */
 export async function run(args: RunArgs, deps: RunDeps = REAL_DEPS): Promise<number> {
-  if (existsSync(args.out)) throw new Error(`${args.out} exists; choose another --out (a run is never repeated into the same file)`);
+  // Before anything starts: nothing at --out (a dangling link included), and a folder it can be written in.
+  const problem = outProblem(args.out);
+  if (problem !== null) throw new Error(`${problem}; choose another --out (a run is never repeated into the same file)`);
   const jobs = readJobList(readFileSync(args.jobs, "utf8"));
   // Before the side is started: the reference is a run of this job list, entry for entry.
   const reference = args.expect !== undefined ? readRun(args.expect) : undefined;

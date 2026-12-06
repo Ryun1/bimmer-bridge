@@ -271,6 +271,47 @@ describe("trip E: runJobs, the stop rule", () => {
     expect(t.log.slice(-2)).toEqual(["STOPPED after job 3 of 3: [job_timeout] t", "This job failed, and --must-pass stops at the first failure. 0 jobs not sent. Do not run them again. Written to OUT.jsonl"]);
   });
 
+  // Final review Minor 4: a line that cannot be written after its job was sent is printed, and the
+  // run stops there; nothing is lost and nothing more is sent.
+  it("a line that cannot be written is printed, and the run stops with exit 1 before the next job", async () => {
+    const answers = [ok([{ X: 1 }]), ok([{ X: 2 }]), ok([{ X: 3 }])];
+    const sent: string[] = [];
+    const log: string[] = [];
+    let appends = 0;
+    const side = { name: "native" as const, check: async () => "fake 1.0", send: async (j: JobSpec) => (sent.push(j.job), answers[sent.length - 1]!) };
+    const append = () => {
+      if (++appends === 2) throw new Error("ENOSPC: no space left on device");
+    };
+    expect(await runJobs(side, jobs, { out: "OUT.jsonl", append, log: (l) => log.push(l), mustPass: true })).toBe(1);
+    expect(sent).toEqual(["J1", "J2"]);
+    const printed = log.find((l) => l.startsWith("{"));
+    expect(JSON.parse(printed!)).toMatchObject({ ecu: "B", job: "J2", response: ok([{ X: 2 }]) });
+    expect(log).toContain("The line above was not written to OUT.jsonl (ENOSPC: no space left on device): it is the only record of job 2.");
+    expect(log.slice(-2)).toEqual(["STOPPED after job 2 of 3: its line could not be written.", "1 jobs not sent. Do not run them again."]);
+  });
+
+  it("a refusal whose line cannot be written still stops with exit 3, and the line is printed", async () => {
+    const log: string[] = [];
+    const side = { name: "native" as const, check: async () => "fake 1.0", send: async () => err("frame_refused", "refused 0x30") };
+    const append = () => {
+      throw new Error("ENOENT: no such file or directory");
+    };
+    expect(await runJobs(side, jobs, { out: "OUT.jsonl", append, log: (l) => log.push(l) })).toBe(3);
+    expect(JSON.parse(log.find((l) => l.startsWith("{"))!)).toMatchObject({ job: "J1", response: { ok: false, code: "frame_refused" } });
+    expect(log).toContain("STOPPED after job 1 of 3: [frame_refused] refused 0x30");
+  });
+
+  it("a send that throws, whose send_failed line cannot be written, prints the line and exits 1", async () => {
+    const log: string[] = [];
+    const side = { name: "native" as const, check: async () => "fake 1.0", send: async (): Promise<Response> => { throw new Error("pipe closed"); } };
+    const append = () => {
+      throw new Error("EIO");
+    };
+    expect(await runJobs(side, jobs, { out: "OUT.jsonl", append, log: (l) => log.push(l) })).toBe(1);
+    expect(JSON.parse(log.find((l) => l.startsWith("{"))!)).toMatchObject({ job: "J1", response: { ok: false, code: "send_failed", message: "pipe closed" } });
+    expect(log).toContain("STOPPED after job 1 of 3: the send failed: pipe closed");
+  });
+
   it("--expect: a failure the reference also had at the same index goes on", async () => {
     // The reference's failure is at index 1 only: a reference taken one job early or late would stop here.
     const t = harness([ok([{}]), err("ediabas_error", "x"), ok([{}])]);
@@ -746,6 +787,16 @@ describe("trip E fix 1: run() checks the reference before the engine starts, and
     writeFileSync(t.args.out, "");
     await expect(runCommand(t.args, t.deps)).rejects.toThrow(/exists/);
     expect(t.events).toEqual([]);
+  });
+
+  // Final review Minor 4: --out is checked as mcp-call checks it, before the engine starts.
+  it("a dangling link at --out, or a folder that does not exist, starts nothing", async () => {
+    const t = setup(null, async () => "ready");
+    symlinkSync(join(dir, "nowhere.jsonl"), t.args.out);
+    await expect(runCommand(t.args, t.deps)).rejects.toThrow(/exists/);
+    const u = setup(null, async () => "ready");
+    await expect(runCommand({ ...u.args, out: join(dir, "missing", "out.jsonl") }, u.deps)).rejects.toThrow(/does not exist or cannot be written/);
+    expect([...t.events, ...u.events]).toEqual([]);
   });
 });
 
