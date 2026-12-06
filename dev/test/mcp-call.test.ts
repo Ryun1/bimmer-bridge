@@ -59,6 +59,8 @@ interface StubOpts {
   healthContent?: unknown[];
   /** Runs when the tool is called, before it answers. */
   onCall?: () => void;
+  /** Runs when bridge_health is called, before it answers. */
+  onHealth?: () => void;
 }
 
 async function stub(o: StubOpts) {
@@ -72,6 +74,7 @@ async function stub(o: StubOpts) {
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     if (req.params.name === "bridge_health") {
       health++;
+      o.onHealth?.();
       if (o.healthThrows) throw new Error("the health stub broke");
       if (o.healthContent) return { content: o.healthContent };
       return { content: [{ type: "text", text: o.health }], ...(o.healthError ? { isError: true } : {}) };
@@ -550,6 +553,18 @@ describe("main", () => {
     expect(stdout.join("")).toBe(text);
     expect(stderr.join("\n")).toMatch(/not written .*ENOENT.*the call was made: do not repeat it/);
     expect(gone.calls).toHaveLength(1);
+  });
+
+  // Deferred minor N1 (ruling P6-R10): 5 means only "the call was made, the file is missing"; a
+  // blocked call is 3 whatever became of its file.
+  it("exit 3, not 5: a blocked call whose file could not be written", async () => {
+    const sub = join(dir, "sub");
+    mkdirSync(sub);
+    const s = await stub({ health: `${ENGINE}\nWARNING: LATCHED`, onHealth: () => rmSync(sub, { recursive: true }) });
+    expect(await runMain(["--engine", "ediabasd-zig", "--tool", "ediabas_read_faults", "--args", "{}", "--out", join(sub, "r.txt")], s)).toEqual({ code: 3, connects: 1, closes: 1 });
+    expect(stdout.join("")).toBe(`## bridge_health\n${ENGINE}\nWARNING: LATCHED\n## ediabas_read_faults\n(not called: WARNING: LATCHED)\n`);
+    expect(stderr.join("\n")).toMatch(/not written .*ENOENT.*the tool was not called/);
+    expect(s.calls).toEqual([]);
   });
 
   it("exit 2: a usage error, and an --out that exists, before the server starts", async () => {

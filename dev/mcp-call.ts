@@ -32,8 +32,8 @@
  * Exit codes: 0 the tool answered a result, 1 it answered an error result or anything was thrown
  * (a missing tool, a server that does not start, a health that failed to answer, a timeout),
  * 2 a usage error (an --out that exists or cannot be written included; nothing was started),
- * 3 the health blocked the call, 5 the result was printed but --out could not be written (the
- * call was made if the tool's section holds a result: do not repeat it).
+ * 3 the health blocked the call (whether or not --out could be written), 5 the call was made and
+ * its result printed, but --out could not be written (do not repeat it).
  */
 import { accessSync, constants, existsSync, lstatSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -49,7 +49,7 @@ const USAGE =
   '  --engine (required) must be the one engine bridge_health names: exactly one line starting "Engine: NAME ".\n' +
   '  --args is a JSON object; --allow-warning (starting "WARNING:") matches the start of a health line exactly, e.g. "WARNING: this engine is a replay build".\n' +
   "  Exit 0 a result, 1 an error result or a failure, 2 a usage error, 3 the health blocked the call,\n" +
-  "  5 the result was printed but --out could not be written.";
+  "  5 the call was made and its result printed, but --out could not be written (a blocked call is 3).";
 
 export interface McpCallArgs {
   /** The engine bridge_health must name (ruling P6-R10). */
@@ -178,7 +178,8 @@ export async function main(argv: string[], deps: McpCallDeps = defaultDeps): Pro
   } catch (e) {
     const called = outcome.result === null ? "the tool was not called" : "the call was made: do not repeat it";
     deps.err(`the result above was not written to ${a.out} (${e instanceof Error ? e.message : String(e)}); ${called}`);
-    return 5;
+    // 5 means only "the call was made, the file is missing" (ruling P6-R10): a blocked call is 3.
+    return outcome.blockedBy.length > 0 ? 3 : 5;
   }
   if (outcome.blockedBy.length > 0) return 3;
   return outcome.isError ? 1 : 0;

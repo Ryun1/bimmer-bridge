@@ -246,8 +246,9 @@ the server's own log lines go to stderr too. A script that pipes the output (`| 
 
 Exit codes: 0 the tool answered a result, 1 it answered an error result or the run failed, 2 a
 usage error (no `--engine`, an `--out` that exists or cannot be written included; nothing was
-started), 3 a `bridge_health` warning, error, silence or other engine blocked the call, 5 the result was printed but `--out`
-could not be written (if the tool's section holds a result, the call was made: do not repeat it).
+started), 3 a `bridge_health` warning, error, silence or other engine blocked the call (whether or not `--out`
+could be written), 5 the call was made and its result printed, but `--out` could not be written
+(do not repeat it).
 On a Node without `import.meta.main` (before 24.2) it refuses to run, exit 1.
 
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
