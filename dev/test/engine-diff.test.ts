@@ -940,6 +940,24 @@ describe("engine-diff.ts jobs and screen against two fake engines", () => {
     expect(j.stdout).toContain("latched, NOT compared: 1");
   }, 60_000);
 
+  // Final fix wave (P5-R42, final-review-D2.md I-2): screen compares recording lines as jobs does.
+  it("screen: unequal recording lines make a row different; equal ones keep it the same", () => {
+    const out = join(dir, "screen.jsonl");
+    const net = fake("net", { FAKE_ENGINE_RECORDING: JSON.stringify({ READ_B: ["event 2 (send): synthetic mismatch"], READ_C: ["shared line"] }) });
+    const zig = fake("zig", { FAKE_ENGINE_RECORDING: JSON.stringify({ READ_C: ["shared line"] }) });
+    const r = runMode("screen", net, zig, out, ["--only", "syn"]);
+    expect(r.status, r.stderr).toBe(1);
+    const rows = lines<ScreenRow>(out);
+    expect(rows.map((x) => [x.job, x.class])).toEqual([
+      ["INFO", "same"],
+      ["READ_A", "same"],
+      ["READ_A", "same"],
+      ["READ_B", "different"],
+      ["READ_C", "same"],
+    ]);
+    expect(rows.find((x) => x.job === "READ_B")!.differences).toEqual([{ path: "recording[0]", a: "ediabasd: recording: event 2 (send): synthetic mismatch", b: "(missing)" }]);
+  }, 60_000);
+
   it("the read-only mode still has no way to send job or jobs", async () => {
     // A type test: no JobMethod is a ReadOnlyMethod, and Engine.request takes only those. The
     // lines marked @ts-expect-error fail `npm run typecheck:dev` the day either changes.

@@ -406,7 +406,8 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   for every job either engine lists, `describe ECU JOB` (both `descriptionHash` values and the
   `review`), then `job` with no `args` and, when either `describe` shows an argument, `job` again
   with `args` `"0"`. One row per `job` request: `{ ecu, job, args, hash: { net, zig }, net, zig,
-  class, differences }`. A file whose `describe` list fails on either side also gets a row with
+  class, differences }`. Each engine's recording lines for the request are compared as in
+  `jobs` (ruling P5-R42): their differences (`recording[N]`) follow the answer's. A file whose `describe` list fails on either side also gets a row with
   `job` `""`: the two list answers compared (two equal failures are `same`, as two group files
   with an empty variant cache are). Rows are written as they are made.
 - Classes (`classifyScreen`; ruling P5-R23): the two sides are judged by different sets.

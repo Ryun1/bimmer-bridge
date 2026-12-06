@@ -47,7 +47,8 @@
  * `describe` list; per job `describe ECU JOB` (both descriptionHash values and the review), then
  * `job` with no args and, when either engine's `describe` shows an argument, `job` with args "0":
  * one ScreenRow per job request, classed by classifyScreen (engine-diff-lib.ts) and `different`
- * when the hashes or reviews differ. --state DIR makes DIR/net and DIR/zig the engines'
+ * when the hashes, the reviews or the recording lines differ (P5-R42; the lines are compared as
+ * in `jobs`, and their differences listed after the answer's). --state DIR makes DIR/net and DIR/zig the engines'
  * XDG_STATE_HOME (default: a fresh temp folder each, removed after), so a variant cache can be
  * seeded; a folder under the owner's ~/.local/state (or $XDG_STATE_HOME) is refused. A file whose
  * `describe` list fails on either side gets a row of its own (job ""). Rows are written as they
@@ -603,9 +604,11 @@ async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string, out:
     if (na.argumentCount > 0 || nb.argumentCount > 0) variants.push({ args: true, params: { ecu, job, args: "0" } });
     for (const v of variants) {
       if (done.has(rowKey({ ecu, job, args: v.args }))) continue;
-      const a = (await net.ask("job", v.params)).answer;
-      const b = (await zig.ask("job", v.params)).answer;
-      const cls = withOther(classifyScreen(a, b), described.length > 0);
+      const [ra, rb] = [await net.ask("job", v.params), await zig.ask("job", v.params)];
+      const [a, b] = [ra.answer, rb.answer];
+      // Each engine's recording lines for the request are compared as `jobs` compares them (P5-R42).
+      const recording = diffValues(ra.recording, rb.recording, "recording");
+      const cls = withOther(classifyScreen(a, b), described.length > 0 || recording.length > 0);
       noteLatch(`${ecu} ${job}${v.args ? " (args 0)" : ""}`, a, b, cls);
       add({
         ecu,
@@ -615,7 +618,7 @@ async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string, out:
         net: codeOf(a),
         zig: codeOf(b),
         class: cls,
-        differences: shownDifferences([...described, ...compareAnswers(stripDurations(a), stripDurations(b)).differences]),
+        differences: shownDifferences([...described, ...compareAnswers(stripDurations(a), stripDurations(b)).differences, ...recording]),
       });
     }
   }

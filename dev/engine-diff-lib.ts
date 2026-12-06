@@ -314,7 +314,8 @@ export function classifyScreen(net: Answer, zig: Answer): ScreenClass {
 
 /** One `job` request of the screen: the file and job, whether `args` "0" was sent, both engines'
  * `descriptionHash` from `describe`, both error codes (null for an answer), the class, and the
- * differences (`describe.` paths for the description, then the job answer's). */
+ * differences (`describe.` paths for the description, then the job answer's, then `recording[N]`
+ * for each engine's recording lines, compared as `jobs` compares them: P5-R42). */
 export interface ScreenRow {
   ecu: string;
   job: string;
