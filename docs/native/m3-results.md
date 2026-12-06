@@ -1005,8 +1005,8 @@ merged, and the whole-branch review has not run yet.
 - The tail and the fixtures: identical, but for the one planned difference (`FILE_OUTSIDE`,
   decision C).
 - Corpus c: 1,246 of 1,251 rows identical. The other 5 differ by one class: names this engine
-  refuses (section 24). The roadmap's P2 pass line asks for corpus c "identical for every file",
-  so those 5 rows wait for Ryan's ruling (section 27).
+  refuses (README D32, section 24). The roadmap's P2 pass line asks for corpus c "identical for
+  every file", so those 5 rows wait for Ryan's ruling (section 27).
 - Corpus b: identical again.
 
 Reviews: each of the 14 tasks passed an independent review. Tasks 1, 4, 7 and 14 passed the
@@ -1023,38 +1023,45 @@ closed. The Minor findings left open are listed in section 28.
 | .NET | SDK 10.0.404, EdiabasLib at `third_party/ediabaslib` `5e9efc532` |
 | Node | v24.16.0 |
 
-The suites run for this write-up (task 15), on the tree after `main`'s second merge, on
-2026-12-06, one at a time, in the foreground, each through the load gate
-(`.superpowers/sdd-common/gated.sh`):
+Every suite of the house rules' list was run on 2026-12-06 on the merged tree (the branch
+holding `main` `1b498c0`), at `9e30e7c` with task 15's fix round in the working tree (docs, and
+one comment in `ediabasd/src/dev/run_main.zig`). They ran one at a time, in the foreground, each
+through the load gate (`.superpowers/sdd-common/gated.sh`), with the Zig build caches in temp
+space. Each passed on its only run; nothing was re-run.
 
-| Suite | Result |
+| Suite (command) | Result |
 |---|---|
-| `ediabasd` on the Mac (`zig build test -Drequire_test_ecu=true`) | 622 passed, 11 skipped, of 633. The 11 are the tests that need a case-sensitive folder |
+| `kline`: `zig build test --summary all` | 128 of 131 passed, 3 skipped (platform skips) |
+| `gate`: `zig build test --summary all` | 47 of 47 |
+| `ediabasd`: `zig build test -Drequire_test_ecu=true --summary all` (Mac) | 622 of 633 passed, 11 skipped: the tests that need a case-sensitive folder |
+| `ediabasd`: `zig build check-linux` | 8 of 8 steps |
+| `dev/linux-suite.sh all` (Docker, Linux 6.6 aarch64, as uid 1000) | kline 127 of 131 (4 skipped); gate 47 of 47; ediabasd 633 of 633, none skipped |
+| `zig fmt --check ediabasd` | clean |
+| `dotnet test engine/EdiabasLib.Native.Tests` | 44 of 44 |
+| `dotnet test engine/ediabasd-net.Tests` | 199 of 199 |
+| `dotnet test vm-agent/EdiabasAgent.Tests` | 2,045 of 2,045 |
+| `dotnet test dev/coverage.Tests` | 89 of 89 |
+| `dotnet test dev/census.Tests` | 36 of 36 |
+| `npm --prefix mac-mcp run typecheck` | exit 0 |
 | `npm --prefix mac-mcp run typecheck:dev` | exit 0 |
-| `npm --prefix mac-mcp run test:dev` | 251 passed in 14 files |
+| `npm --prefix mac-mcp test` | 2,110 in 49 files |
+| `npm --prefix mac-mcp run test:dev` | 251 in 14 files |
+| `npm --prefix vm-watch run typecheck` | exit 0 |
+| `npm --prefix vm-watch test` | 194 in 7 files |
 | `python3 -m unittest dev/test_serve.py` | 81 tests, OK |
 | `dev/check-no-bmw-files.sh` | exit 0 |
 
-The last counts of the other suites, each from the task report that ran it, were all taken
-before `main`'s second merge. They have not been run again on this tree:
-
-| Suite | Last count | Where |
-|---|---|---|
-| `dev/linux-suite.sh ediabasd` (Linux in a container, no test may skip) | 630 of 630 | task 14 (the 3 tests `main`'s second merge brought are not in it) |
-| `dev/coverage.Tests` | 89 of 89 | tasks 12 and 13 |
-| `dev/census.Tests` | 36 of 36 | tasks 13 (fix round) and 14 |
-| `engine/EdiabasLib.Native.Tests` | 44 of 44 | task 2 (fix round, which added the test of `CaptureInterface.LastCommAnswerLen`) |
-| `engine/ediabasd-net.Tests`, `vm-agent/EdiabasAgent.Tests` | 192, 2,045 | task 2 (fix round) |
-| `kline`, `gate` (Zig) | 122 of 125 (3 platform skips), 47 of 47 | task 2 (fix round) |
-| `mac-mcp`: `npx vitest run` | 1,924 | task 2 (fix round) |
+`zig fmt --check` on `kline` and `gate` names three files (`kline/src/recording.zig`,
+`kline/src/sys/linux.zig`, `gate/src/ini_cases_test.zig`). They are identical to `main`'s, and
+this plan does not touch them.
 
 `ediabasd` had 379 tests when the plan began (task 1's run). It has 633 now, a number that
 includes the tests `main`'s two merges brought. The Mac skips 11 of them, and the Linux suite
 skips none.
 
 `test:dev` failed two timing tests in `dev/test/engine-diff.test.ts` under load in tasks 2, 9
-and 13. Each passed when run again alone, and no task touched those files. This is the
-load-sensitive class that PR #67 addressed on `main`, which this branch now holds.
+and 13, before the branch held `main`'s PR #67, which fixed that class. Each passed when run
+again alone. On the merged tree it passed on every run of this task (three).
 
 ## 21. The golden files
 
@@ -1197,9 +1204,9 @@ after the runs equalled the one before: 1,604 entries, so the folder was unchang
   parentheses. This engine finds no such file, and its row is `error`/`failed`. The .NET engine
   runs these files.
 - The rule is the one `ediabasd` has used for SGBD names since its Zig SGBD front (2026-12-01,
-  `src/ecu_folder.zig`). `ediabasd/README.md` states it under D30 (which applies it to a
-  group's variant) and D20 (`tabsetex`), and gives it no number of its own as a difference for a
-  name a caller gives. Whether to widen it is in section 27.
+  `src/ecu_folder.zig`). It is README D32, proposed for Ryan in task 15's fix round (ruling
+  R-namerule); D30 applies it to a group's variant and D20 to `tabsetex`. Whether to widen it is
+  in section 27.
 - Task 13's fix round ran both tools again. Each wrote rows byte-identical to its own first run,
   the same 5 rows differed, and the folder held no symbolic link.
 
@@ -1293,8 +1300,9 @@ is `EdiabasNet.cs`.
 **Written as numbered README differences** (section 26): the result caps (D17, D18), the config
 cap (D19), `tabsetex`'s names (D20), the wait cap (D21), user files (D22), the capture call cap
 (D23), the one Ecu folder (D24), `step_limit` (D25), a failed open (D26), a cancelled base job or
-`ENDE` (D27), one listing per open (D28), the virtual jobs (D29), a variant's name (D30) and
-symbolic links (D31). Two of them were corrected after review:
+`ENDE` (D27), one listing per open (D28), the virtual jobs (D29), a variant's name (D30),
+symbolic links (D31) and, numbered in task 15, the SGBD name rule a caller's name follows (D32).
+Two of them were corrected after review:
 
 - D29 first said the four unported virtual jobs fail as upstream would. Upstream runs
   `INITIALISIERUNG` first (`Net:5887`) and this engine does not. Ruling R-vjobnoinit; the test
@@ -1323,21 +1331,22 @@ failing.
 
 **Names that differ only by case** (task 13's review) give the two census tools different rows on
 a case-sensitive folder (Linux): this engine refuses both names (D16), EdiabasLib runs the
-lower-cased file when there is one. This is documented in `dev/golden/README.md`, with a Zig test that runs on Linux.
+lower-cased file when there is one. This is documented in `dev/golden/README.md`, with a Zig
+test that runs on Linux.
 
 ## 26. The bounds and differences added
 
 [ediabasd/README.md](../../ediabasd/README.md#how-it-differs-from-the-net-engine) holds each one
-in full. Tasks 3 to 13 added D17 to D31. D16, two SGBD names that differ only by case, came from
-`main` (plan 9).
+in full. Tasks 3 to 13 added D17 to D31, and task 15 numbered D32. D16, two SGBD names that
+differ only by case, came from `main` (plan 9).
 
 - The bounds on memory and time (D17, D18, D19, D21, D23, D25) are reached only by tests. No
   reference run comes near them.
 - D22 is reached twice:
   - by the fixtures' `FILE_OUTSIDE`, the one planned difference;
   - by corpus a's `TEST_FILES` (`<ECU>\test_file1.txt`), which the reference fails the same way.
-- The 5 rows of corpus c (section 24) are refused by the SGBD name rule, which D30 states for a
-  variant, not by one of the caps.
+- The 5 rows of corpus c (section 24) are refused by the SGBD name rule (D32), not by one of the
+  caps.
 
 | | What | Why |
 |---|---|---|
@@ -1355,14 +1364,15 @@ in full. Tasks 3 to 13 added D17 to D31. D16, two SGBD names that differ only by
 | D29 | `_JOBS`, `_JOBCOMMENTS`, `_VERSIONINFO` ported; the other four answer SYS-0008 without `INITIALISIERUNG` | decision D; a job this engine cannot run causes no SGBD code and no cable traffic |
 | D30 | a group's variant opens only by the SGBD name rule | upstream opens whatever path the variant names |
 | D31 | no SGBD or group file is loaded through a symbolic link | a link is the one way a name in the folder reaches a file outside it |
+| D32 | an SGBD name a caller gives is 1 to 64 ASCII letters, digits and `_` | upstream takes any name, a path included |
 
 ## 27. For Ryan: what to decide
 
 Nothing below has been confirmed by Ryan. Each item is a proposal, built so that it can be
 changed alone.
 
-**The differences proposed for confirmation**, as `ediabasd/README.md` states them. Each line
-says what rejecting it costs.
+**The differences proposed for confirmation** (D17 to D32), as `ediabasd/README.md` states
+them. Each line says what rejecting it costs.
 
 - **D17** (65,536 result sets per job). Rejected: another value is one constant. With no cap, a
   job that calls `enewset` in a loop takes all the memory there is.
@@ -1399,16 +1409,18 @@ says what rejecting it costs.
 - **D29** (decision D, and ruling R-vjobnoinit). Rejected: port `_ARGUMENTS`, `_RESULTS`,
   `_TABLES` and `_TABLE`, and run `INITIALISIERUNG` before them. That init can talk to the
   cable. `describe` already answers what those four answer, from the file.
-- **D30** (a variant's name rule). Rejected: a variant from `IDENTIFIKATION` could name a path
-  (`../x`, an absolute path) and open a file outside the folder. The same rule refuses a name
-  with a hyphen, a space or parentheses: corpus c has 5 such files, which the .NET engine runs
-  and this engine does not find when a caller names them (section 24). To run them, the SGBD name
-  rule must allow those characters (it has no README number of its own). That is the one
-  decision corpus c's pass line waits on.
+- **D30** (a variant's name rule, D32's). Rejected: a variant from `IDENTIFIKATION` could name
+  a path (`../x`, an absolute path) and open a file outside the folder.
 - **D31** (no SGBD through a link). Rejected: the engine follows a link wherever it points,
   outside the folder included. Kept, an Ecu folder built of links must be copied. `describe` and
   `ecus` in the installed binary still follow a link to a file. Task 13's reviewer recommends the
   same rule there, at low urgency.
+- **D32** (ruling R-namerule: an SGBD name a caller gives is 1 to 64 ASCII letters, digits and
+  `_`). It decides which files run: corpus c has 5 files whose names hold a hyphen, a space or
+  parentheses, which the .NET engine runs and this engine does not find (section 24). That is
+  the one decision corpus c's pass line waits on. Rejected: the rule widens to what upstream
+  accepts (hyphens, spaces, parentheses), with separators, `..`, an absolute path and NUL still
+  kept out of the folder lookup; D30's variants and D20's `tabsetex` follow the same rule.
 
 **The controller's rulings in this plan that decide behaviour**, one line each (the full text is
 in the plan's working notes, `rulings.md`):
@@ -1445,7 +1457,21 @@ in the plan's working notes, `rulings.md`):
 - R-vjobnoinit: the four unported virtual jobs run no `INITIALISIERUNG` (D29).
 - R-vjobsys: a virtual job's carried system results are engine-wide, as upstream's.
 - R-sgbdlink: no SGBD or group file is loaded through a symbolic link (D31).
+- R-namerule: the SGBD name rule a caller's name follows is numbered D32 and proposed.
 - R-outreal: the dev tools create their outputs at the real path they checked.
+- R-failmsg: a failure message kept past its job (by the job host, the engine or the runner) is
+  a copy, since the machine's message buffer is reused by the next failure.
+- F7: the capture fixtures comparison carries the same single `FILE_OUTSIDE` exception as the
+  offline one; everything else is exact.
+- F11: the census row format carries all four statuses, `job_error` included.
+- R-dispose: the calls of the `ENDE` run at dispose are on no job's calls line.
+
+The other rulings decide process or structure, not behaviour: F2 to F6, F8 (`JobResult` keeps
+its shape), F9, F10, F12, F13, F15, R-upper (one shared upper-case table, the same bytes),
+R-merge-main, R-enginehost, R-f9home, R-ownerfolder (corpus c read on capture, outputs only
+under `~/m3/c`, totals only in the repo) and R-ownercopy (50 of the owner's SGBDs were copied to
+a scratch folder for timing and deleted; the controller's search found none left; no owner file
+is copied anywhere but `~/m3`).
 - The table quirk: a row count of `0xFFFFFFFF` is ported as upstream's wrap, not refused (task
   5).
 
@@ -1481,7 +1507,6 @@ in the plan's working notes, `rulings.md`):
 - **A cancel from the engine's own flag does not end a wait.** The flag is checked between
   instructions. An `std.Io` cancel does end a wait early. Plan 5 decides whether a wait sleeps in
   slices.
-- **The Linux suite was not re-run** on the tree after `main`'s second merge (section 20).
 
 The Minor findings the reviews left open, from the plan's ledger. They are the whole-branch
 review's input.
@@ -1522,7 +1547,10 @@ review's input.
   - The D24 route-1 test does not start the identification job with EcuPath already wrong.
   - `Engine.Call.of` takes `anytype`.
 - Task 12: the poisoned-memory tests end in a segfault, not a failed assertion (judged
-  acceptable).
+  acceptable). Its two other deferred minors were closed in task 13: the clash between outputs
+  is checked before the trace folder is made, so no empty folder is left
+  (`ediabasd/src/dev/run_jobs.zig:147-149`), and an exit-2 error prints the usage text
+  (`run_main.zig`'s `withUsage`).
 - Task 13:
   - A check-to-create window remains for an attacker with write access beside the output.
   - `run` truncates its outputs in place, as `coverage run` does.
@@ -1531,9 +1559,8 @@ review's input.
   - `describe` and `ecus` follow links (for Ryan, section 27).
 - Task 14: the RED check of the scratch-aliasing test proved only `setRaw`'s case. The
   `setString` cases would crash the test runner rather than fail an assertion.
-- `ediabasd/src/dev/run_main.zig`'s module comment lists `follow` without `--jobs` and
-  `--interface` (its usage text has them).
-
 Closed in this write-up's first commit (task 14's review): D31's sentence about Windows (no test
 shows it), `TestRig`'s comment (it names `testing/fixtures.zig`, its one user outside `interp/`),
-and `operand.zig`'s `run` import (now with the test section's imports).
+and `operand.zig`'s `run` import (now with the test section's imports). Closed in its fix round:
+`ediabasd/src/dev/run_main.zig`'s module comment now lists `follow` with `--jobs` and
+`--interface`, as its usage text does.

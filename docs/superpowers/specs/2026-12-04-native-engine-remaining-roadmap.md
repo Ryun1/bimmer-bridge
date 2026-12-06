@@ -649,8 +649,8 @@ the picture above:
 
 Each is spelled out in the plan named. None blocks plans 3 and 4.
 
-- **Plan 3:** built. What it leaves for Ryan (README D17 to D31, among them the result caps and
-  the four virtual jobs that answer `SYS-0008`, and the SGBD name rule corpus c's five
+- **Plan 3:** built. What it leaves for Ryan (README D17 to D32, among them the result caps,
+  the four virtual jobs that answer `SYS-0008`, and D32, the SGBD name rule corpus c's five
   differing rows wait on) is listed in
   [m3-results.md, section 27](../../native/m3-results.md#27-for-ryan-what-to-decide).
 - **Plan 5:** keep the replay-build store refusal or warn only; what `traceDir` holds on Zig.
@@ -756,10 +756,11 @@ these hold. Each is recorded as built. The counts and the findings are in
   opcodes, and the fixtures trace added 7 file opcodes. That left 38 without a reference: the 23
   interface opcodes, `date time ticks wait etag ergsysi`, and the 9 plugin opcodes. I6's "10
   plugin ops" is 9 host opcodes plus `pcall`, which upstream leaves unimplemented. Plan 3 gave
-  each of the 38 a reference: `tail-jobs.json` and the fixtures `fix_host`, `fix_iface` (one job
-  per interface opcode that ends its job) and `fix_clock`. Of the 168 implemented opcodes, 165
-  now run under comparison with a .NET trace. The other three are `date`, `time` and `ticks`: a
-  golden trace holds no clock value.
+  35 of the 38 a trace reference, through `tail-jobs.json` and the fixtures `fix_host` and
+  `fix_iface` (one job per interface opcode that ends its job), so 165 of the 168 implemented
+  opcodes now run under comparison with a .NET trace. The other three, `date`, `time` and
+  `ticks`, cannot have one (a golden trace holds no clock value); their reference is
+  `numeric-cases.json`, Zig tests on a fixed clock, and `fix_clock`'s record.
 - **The capture interface is a second reference interface**, beside offline. It is the "scripted
   fake" I8 asks for. `coverage run` gained `--interface capture` and `--calls FILE`. The calls
   line carries what `CaptureInterface` exposes: the calls, a count of parameter sets, the last
@@ -780,8 +781,8 @@ these hold. Each is recorded as built. The counts and the findings are in
 - **Corpus c has result sets.** `census concepts --rows` and `ediabasd-run init-census` write one
   row format (with no .NET exception text) for every `.prg`. On the owner's folder, 1,246 of
   1,251 rows are identical. The other 5 are files whose names the engine's SGBD name rule refuses
-  (a hyphen, a space, parentheses). The P2 pass line's "c identical for every file" waits on
-  Ryan's ruling there.
+  (a hyphen, a space, parentheses; README D32). The P2 pass line's "c identical for every file"
+  waits on Ryan's ruling there.
 - **Three virtual jobs are ported** (`_JOBS`, `_JOBCOMMENTS`, `_VERSIONINFO`). The other four
   answer `SYS-0008` without running `INITIALISIERUNG` (decision D; README D29).
 - **Bounds and differences EdiabasLib does not have**, each numbered in `ediabasd/README.md` and
@@ -800,6 +801,7 @@ these hold. Each is recorded as built. The counts and the findings are in
   - D29: the virtual jobs.
   - D30: a variant's name.
   - D31: no SGBD through a symbolic link.
+  - D32: the SGBD name rule a caller's name follows (numbered in task 15's fix round).
 - **One shared memory per process**, as upstream keeps it, in the runner and the follower. It is
   emptied when the last engine is disposed, as upstream's is. Corpus c found that.
 - **`ediabasd-run run`** writes `coverage run`'s records. Corpus a gives 217 of 217
@@ -833,7 +835,7 @@ these hold. Each is recorded as built. The counts and the findings are in
 
 ### Follow-ups for plan 5
 
-- The result caps (D17, D18) and every other difference D17 to D31 await Ryan.
+- The result caps (D17, D18) and every other difference D17 to D32 await Ryan.
 - Cancel:
   - The engine's cancel is a flag checked before each instruction, and it does not end a wait.
   - An `std.Io` cancel does end `clock.System.sleep` early.

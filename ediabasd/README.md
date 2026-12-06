@@ -156,12 +156,13 @@ interpreter reachable:
   either fails the job and changes nothing; writing a name already there reuses its room, so a
   job that writes one name in a loop does not grow. EdiabasLib's dictionary grows without end.
 - D20 (proposed, to be confirmed by Ryan): `tabsetex` opens only a file of the Ecu folder whose name
-  is letters, digits and `_` (at most 64), `.prg` or `.grp`, matched without letter case; any other
-  name (`..`, a path separator, an absolute path, a dot) is not found, SYS-0002. EdiabasLib joins
-  the name to the Ecu path, so such a name opens a file outside the folder. A file found but too
-  large or ambiguous (D16) is SYS-0002 too, as an open that fails inside `tabsetex`'s `try`. Each
-  file is read once per open SGBD (`src/interp/ops_tables.zig`'s `Cache`), where EdiabasLib opens it
-  again at each `tabsetex`; the answers differ only if the file changes on disk meanwhile.
+  is letters, digits and `_` (at most 64; D32's rule), `.prg` or `.grp`, matched without letter
+  case; any other name (`..`, a path separator, an absolute path, a dot) is not found, SYS-0002.
+  EdiabasLib joins the name to the Ecu path, so such a name opens a file outside the folder. A file
+  found but too large or ambiguous (D16) is SYS-0002 too, as an open that fails inside `tabsetex`'s
+  `try`. Each file is read once per open SGBD (`src/interp/ops_tables.zig`'s `Cache`), where
+  EdiabasLib opens it again at each `tabsetex`; the answers differ only if the file changes on disk
+  meanwhile.
 - D21 (proposed, to be confirmed by Ryan): a single `wait` or `waitex` sleeps at most 60 s, the most
   a job is ever given (`maxJobTimeoutSeconds`' limit). A longer one, or `waitex $FFFFFFFF` (which
   EdiabasLib passes to `Thread.Sleep` as -1, a sleep without end), fails the job and sleeps
@@ -248,17 +249,17 @@ interpreter reachable:
   that runs (a job of the SGBD, or one of the three virtual jobs above). Second, they fail
   `EDIABAS_SYS_0008` where upstream answers them from the SGBD's info section and tables; the
   bridge describes SGBDs with `src/describe.zig` instead.
-- D30 (proposed, to be confirmed by Ryan): a group's variant (IDENTIFIKATION's `VARIANTE`, an
-  SGBD's result, lower-cased, with `.prg` appended) is looked up in the Ecu folder by the rule an
-  SGBD name a caller gives follows too, D20's: 1 to 64 ASCII letters, digits and `_`, then the
-  one extension (letter case as D16; at most 32 MiB). Upstream opens `Path.Combine(EcuPath,
-  variant + ".prg")` at the next job, whatever it names. So a variant that holds a path separator
-  or `..` (`sub/x`, `../x`), an absolute path (which Path.Combine keeps as it is), a hyphen, a
-  space, a non-ASCII letter, a second dot (`x.grp` becomes `x.grp.prg`) or more than 64
-  characters opens nothing here ("ExecuteJobPrivate: Open SGBD failed"), where upstream opens the
-  file it names. A NUL ends the text, as it ends upstream's string, so the rest never reaches the
-  name. As upstream, the variant is never resolved again: a variant that names a group (itself
-  included) fails at its open, and nothing recurses.
+- D30 (proposed, to be confirmed by Ryan): a group's variant (IDENTIFIKATION's `VARIANTE`, an SGBD's
+  result, lower-cased, with `.prg` appended) is looked up in the Ecu folder by the rule an SGBD name
+  a caller gives follows too, D32's (and D20's): 1 to 64 ASCII letters, digits and `_`, then the one
+  extension (letter case as D16; at most 32 MiB). Upstream opens `Path.Combine(EcuPath, variant +
+  ".prg")` at the next job, whatever it names. So a variant that holds a path separator or `..`
+  (`sub/x`, `../x`), an absolute path (which Path.Combine keeps as it is), a hyphen, a space, a
+  non-ASCII letter, a second dot (`x.grp` becomes `x.grp.prg`) or more than 64 characters opens
+  nothing here ("ExecuteJobPrivate: Open SGBD failed"), where upstream opens the file it names. A
+  NUL ends the text, as it ends upstream's string, so the rest never reaches the name. As upstream,
+  the variant is never resolved again: a variant that names a group (itself included) fails at its
+  open, and nothing recurses.
 - D31 (ruling R-sgbdlink, proposed, to be confirmed by Ryan): the engine does not load an SGBD or
   group file whose entry in the Ecu folder is a symbolic link, wherever the link points: to a file
   of the folder, to a file outside it, to a folder, to a device such as `/dev/null`, or to nothing.
@@ -278,3 +279,16 @@ interpreter reachable:
   refused only when it resolves outside the folder. `describe` and `ecus` (`src/describe.zig`, the
   agent's `EcuFolder.cs` port) still list and read a link to a file. The cost: an Ecu folder built
   of links must be copied.
+- D32 (ruling R-namerule, proposed, to be confirmed by Ryan): an SGBD name a caller gives is 1 to
+  64 ASCII letters, digits and `_` (`src/ecu_folder.zig`'s `plainName`, since 2026-12-01), then
+  `.prg` or `.grp` found in the Ecu folder without letter case (D16). Any other name is not
+  there: `describe` and `describeFile` answer as for a missing SGBD, and the engine's resolve
+  fails "GetFileType: File not found". The same rule applies to a group's variant (D30) and to
+  `tabsetex` (D20). Upstream takes any name: it reads the file type through `Path.Combine(EcuPath,
+  name)` as given (`EdiabasNet.cs:5336`, so `..` or an absolute path leaves the folder) and opens
+  the lower-cased name without its extension, so a name with a hyphen, a space, parentheses or a
+  non-ASCII letter runs there. The rule decides which files run: on the owner's Ecu folder it
+  alone accounts for the 5 of 1,251 `INITIALISIERUNG` census rows that differ between the two
+  engines, files whose names hold a hyphen, a space or parentheses (`docs/native/m3-results.md`,
+  section 24). The cost if rejected: a wider matcher that admits those characters while still
+  keeping separators, `..`, an absolute path and NUL out of the folder lookup.

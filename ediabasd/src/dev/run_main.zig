@@ -4,9 +4,11 @@
 //!     ediabasd-run listing FILE                    BESTDIS's listing of one SGBD to stdout
 //!     ediabasd-run listing-hashes DIR --out FILE   one line per .prg/.grp of DIR, as
 //!                                                  `census listing-hashes` writes them
-//!     ediabasd-run follow STEPS.gz --ecu DIR [--trace DIR]
-//!                                                  the interpreter core held to a steps file
-//!                                                  (dev/golden/trace-*.txt.gz), step by step
+//!     ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture]
+//!                         [--trace DIR]
+//!                                                  the interpreter held to a steps file
+//!                                                  (dev/golden/trace-*.txt.gz), step by step;
+//!                                                  with --jobs, the engine runs the job list
 //!     ediabasd-run run --out FILE [--jobs FILE] [--ecu DIR] [--interface offline|capture]
 //!                      [--calls FILE] [--trace DIR]
 //!                                                  a job list through the engine, one record
