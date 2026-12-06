@@ -43,6 +43,10 @@ pub const trans_buffer_size = 0x800;
 pub const add_rec_timeout = 20;
 /// EchoTimeout, Obd:164: how long the transmit waits for the cable's echo of a request.
 pub const echo_timeout = 100;
+/// The longest parameter block the setter takes (ruling P4-R14, README D40): a longer one is
+/// IFH-0041 before anything else. Upstream has no bound; its setter reads at most index 33
+/// (concept 0x010C) and ignores the rest.
+pub const max_comm_parameters = 1024;
 
 /// BatteryVoltageValue, Obd:161: what BatteryVoltage answers (in mV) while the DSR line is high
 /// (Obd:1128; 0 while it is low). A fixed answer, not a reading: nothing in this engine measures
@@ -335,7 +339,12 @@ pub const Obd = struct {
     /// an inter-byte time of 0 (Obd:869-905), each failure IFH-0041. The block is copied.
     /// StopCommThread and StartCommThread (Obd:398, :867) have nothing to do here: there is no
     /// comm thread (CommThreadFunc, Obd:3074, adds nothing for these concepts).
+    ///
+    /// One check is this engine's (ruling P4-R14, README D40): a block longer than
+    /// `max_comm_parameters` is IFH-0041 before anything else, with nothing reset, declared or
+    /// copied. Upstream takes a block of any length and reads at most index 33 of it.
     pub fn setCommParameter(self: *Obd, block: []const u32) error{OutOfMemory}!SetResult {
+        if (block.len > max_comm_parameters) return .{ .raise = errors.ifh_0041 };
         // The block may be the one stored here (`commParameter()`, or a part of it): a block
         // inside the buffer is no longer than its capacity, so the resize moves nothing, and the
         // copy runs forwards to the buffer's start.
@@ -1184,6 +1193,55 @@ test "setCommParameter: raise and failed hold upstream's state after its reset a
     try b.expectAllUsed();
     try testing.expectEqual(Reason.ok, o.lastReason());
     try testing.expectEqualSlices(u32, &.{ 0x0110, 0 }, o.commParameter().?);
+}
+
+test "setCommParameter: a block of more than 1,024 elements is IFH-0041, nothing reset, declared or copied (ruling P4-R14, D40)" {
+    // A BMW-FAST block padded to 1,024 elements passes as before (upstream reads at most index
+    // 33 of any block and ignores the rest); one more element is refused before the reset and
+    // before the concept is declared, and the link's state is the one the last setter left.
+    const max = max_comm_parameters;
+    try testing.expectEqual(1024, max);
+    var big = [_]u32{0} ** (max + 1);
+    @memcpy(big[0..fast_block.len], &fast_block);
+    var events: std.ArrayList(u8) = .empty;
+    defer events.deinit(testing.allocator);
+    try events.appendSlice(testing.allocator, "[{\"op\": \"concept\", \"params\": [");
+    for (big[0..max], 0..) |v, i| {
+        if (i > 0) try events.appendSlice(testing.allocator, ", ");
+        try events.print(testing.allocator, "{d}", .{v});
+    }
+    try events.appendSlice(testing.allocator,
+        \\]},
+        \\ {"op": "line", "baud": 115200, "bits": 8, "parity": "none"},
+        \\ {"op": "dtr", "on": true}, {"op": "rts", "on": false}, {"op": "interbyte", "ms": 0},
+    );
+    // The next valid block after the refusal.
+    try events.appendSlice(testing.allocator, fast_setter[1..]);
+    try events.appendSlice(testing.allocator, "]");
+    var b: Bench = undefined;
+    try b.init(events.items, true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(big[0..max]));
+    try testing.expectEqual(max, o.commParameter().?.len);
+    const par_before = o.par();
+    const remaining_before = b.rig.replay.remaining();
+    o.last_response_ms = 1234;
+    try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try o.setCommParameter(&big));
+    // Nothing declared (the strict replay's next event is still the valid block's concept),
+    // nothing reset, nothing copied.
+    try testing.expectEqual(remaining_before, b.rig.replay.remaining());
+    try testing.expectEqual(null, b.rig.replay.mismatch());
+    try testing.expectEqual(par_before, o.par());
+    try testing.expectEqual(1234, o.last_response_ms);
+    try testing.expectEqual(max, o.commParameter().?.len);
+    try testing.expectEqualSlices(u32, big[0..max], o.commParameter().?);
+    try testing.expectEqual(Reason.ok, o.lastReason());
+    try testing.expect(!o.isLatched());
+    // The next valid block works.
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    try testing.expectEqualSlices(u32, &fast_block, o.commParameter().?);
+    try b.expectAllUsed();
 }
 
 test "setCommParameter keeps its own copy of the block" {

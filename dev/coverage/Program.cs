@@ -172,12 +172,7 @@ public static class Program
         if (kind == null || recordingOptions > 1) return Usage();
         if (kind != Interface.Replay && (recordingOptions > 0 || o.ContainsKey("--record"))) return Usage();
         if (callsPath != null && kind != Interface.Capture) return Usage();
-        // libkline refuses to open a replay it cannot record (kline.h, kline_open_replay_ex).
-        if (o.TryGetValue("--record", out var recordArg) && File.Exists(recordArg))
-        {
-            Console.Error.WriteLine($"coverage: could not record to {recordArg}: it is a file, not a folder");
-            return Usage();
-        }
+        o.TryGetValue("--record", out var recordArg);
 
         var upstream = UpstreamTestEcu();
         var ecu = FullDir(o.GetValueOrDefault("--ecu")
@@ -191,16 +186,25 @@ public static class Program
         o.TryGetValue("--trace", out var traceArg);
         // A link to nothing resolves to its own folder, and writing it would make its target, a
         // path never checked: refused, as ediabasd-run refuses it.
-        foreach (var path in new[] { outPath, callsPath })
+        // The record folder (ruling P4-R15) too: each run's recording is written into it.
+        foreach (var path in new[] { outPath, callsPath, recordArg })
         {
             if (path != null && RealPaths.IsLink(RealPaths.WouldBe(path))) return LinkToNothing(path);
         }
-        foreach (var (flag, path) in new[] { ("--out", outPath), ("--calls", callsPath), ("--trace", traceArg) })
+        foreach (var (flag, path) in new[] { ("--out", outPath), ("--calls", callsPath), ("--trace", traceArg), ("--record", recordArg) })
         {
             if (path != null && RealPaths.IsInside(ecuReal, RealPaths.WouldBe(path)))
             {
                 return Inside(flag, RealPaths.WouldBe(path));
             }
+        }
+
+        // libkline refuses to open a replay it cannot record (kline.h, kline_open_replay_ex).
+        // After the link check: File.Exists is true for a link to nothing.
+        if (recordArg != null && File.Exists(recordArg))
+        {
+            Console.Error.WriteLine($"coverage: could not record to {recordArg}: it is a file, not a folder");
+            return Usage();
         }
 
         // Upstream's folder holds BMW-derived SGBDs beside its own test SGBDs: only those may run.

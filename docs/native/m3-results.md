@@ -1558,13 +1558,19 @@ is copied anywhere but `~/m3`).
     those two helpers. Import paths are resolved against the file's folder, so
     `../dev/run_jobs.zig` from a helper counts. Since plan 4 merged this plan in (its ruling
     P4-R13), two more rules: (d) no import of `link/live.zig`, `link/obd.zig` or
-    `link/params.zig`, the link files that name the interpreter, and no `.link` declaration;
-    (e) no import path that leaves `src/` (`../src/dev/run_jobs.zig` from `main.zig` resolved
-    to `../src/dev/run_jobs.zig`, which no rule matched, until then), and from a file that is
-    neither a listed helper nor a listed link file no `..` segment at all. The three link files
-    are scanned too, exempt from (a) and (d) only, and may also import `testing/link_cases.zig`
-    and `testing/replay.zig`, their own tests' helpers; the scan counts them, so one renamed
-    or moved fails it. That an installed file importing one of them is refused is also held by
+    `link/params.zig`, the link files that name the interpreter, and no `.link` declaration or
+    `@field(x, "link")`; (e) no import path that leaves `src/`, an absolute one included
+    (`../src/dev/run_jobs.zig` from `main.zig` resolved to `../src/dev/run_jobs.zig`, which
+    R-nointerp did not match until then; D1's import reader, plan 4's, already refused it), and
+    from a file that is neither a listed helper nor a listed link file no `..` segment at all.
+    The three link files, and the two helpers their tests import (`testing/link_cases.zig`,
+    `testing/replay.zig`; plan 4's ruling P4-R15), are scanned too, with one waiver: (d) does not
+    apply, they may import those two helpers, and of the interpreter they may import only
+    `errors.zig`, `clock.zig`, `iface.zig`, `machine.zig` and `props.zig` and name no
+    declaration; the scan counts them, so one renamed or moved fails it. The scan reads each
+    file as the compiler does in two ways: `@"…"` identifiers decoded (`ediabasd.@"link"` is
+    `.link`), and import paths with their escapes decoded (`"link/l\x69ve.zig"`). That an
+    installed file importing a link file is refused is also held by
     plan 4's "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp or dev"
     (`root.zig`: the import closure from `main.zig` reaches nothing under `link/`) and, on the
     binary, by `main.zig`'s symbol test (no `obd.`, `Obd`, `params.`, `live.Live`, `iface.`,

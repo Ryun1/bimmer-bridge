@@ -208,8 +208,10 @@ At most one of `--replay`, `--strict-replay`, `--replay-dir` and `--strict-repla
 given. None of them, nor `--record`, goes with `--interface offline` or `capture`. `--calls` with
 any interface but `capture` is a usage error (exit 2), as are these. So is an output inside the Ecu
 folder (ruling R-outreal, as `ediabasd-run run` refuses it): `--out`, `--calls`, the `--trace`
-folder or a traced run's trace file whose real path (links resolved, ASCII case folded;
-`dev/coverage/RealPaths.cs`) is the folder or under it, checked before anything is made.
+folder, a traced run's trace file or the `--record` folder (ruling P4-R15) whose real path
+(links resolved, ASCII case folded; `dev/coverage/RealPaths.cs`) is the folder or under it,
+checked before anything is made. `--out`, `--calls` and `--record` that are a link to nothing are
+refused too (exit 1).
 
 A lenient replay (`--replay`, `--replay-dir`) that mismatched in a run prints a warning to stderr
 and leaves the exit code as it was: `coverage: <run>: the lenient replay mismatched: <text>`

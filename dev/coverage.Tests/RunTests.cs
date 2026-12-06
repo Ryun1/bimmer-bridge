@@ -124,7 +124,7 @@ public sealed class RunTests : IDisposable
     public void An_output_inside_the_Ecu_folder_is_a_usage_error_before_anything_is_made()
     {
         // Ruling R-outreal, extended, as ediabasd-run run refuses the same: --out, --calls, the
-        // trace folder and a run's trace file, by their real paths (links resolved, ASCII case
+        // trace folder, a run's trace file and (P4-R15) the record folder, by their real paths (links resolved, ASCII case
         // folded).
         var ecu = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
         var jobs = Jobs("one", "_JOBS");
@@ -146,6 +146,9 @@ public sealed class RunTests : IDisposable
             ("--trace", ["--out", outside, "--interface", "offline", "--trace", Path.Combine(ecu, "trc")]),
             ("--trace", ["--out", outside, "--interface", "offline", "--trace", ecu]),
             ("--trace: the trace file of run one", ["--out", outside, "--interface", "offline", "--trace", trc]),
+            // Ruling P4-R15: the record folder too (each run's recording is written into it).
+            ("--record", ["--out", outside, "--record", Path.Combine(ecu, "rec")]),
+            ("--record", ["--out", outside, "--record", ecu]),
         };
         foreach (var (flag, args) in cases)
         {
@@ -170,6 +173,8 @@ public sealed class RunTests : IDisposable
         var outside = Path.Combine(_dir, "x.jsonl");
         var dangling = Path.Combine(_dir, "dangling.jsonl");
         File.CreateSymbolicLink(dangling, Path.Combine(ecu, "new.jsonl"));
+        var danglingDir = Path.Combine(_dir, "dangling-rec");
+        Directory.CreateSymbolicLink(danglingDir, Path.Combine(ecu, "rec"));
         var trc = Directory.CreateDirectory(Path.Combine(_dir, "trc")).FullName;
         File.CreateSymbolicLink(Path.Combine(trc, "one.trc"), Path.Combine(ecu, "new.trc"));
         var before = Directory.GetFileSystemEntries(ecu).Order().ToList();
@@ -178,6 +183,7 @@ public sealed class RunTests : IDisposable
             (dangling, ["--out", dangling]),
             (dangling, ["--out", outside, "--interface", "capture", "--calls", dangling]),
             ($"{Path.Combine(trc, "one.trc")}, the trace file of run one,", ["--out", outside, "--interface", "offline", "--trace", trc]),
+            (danglingDir, ["--out", outside, "--record", danglingDir]),
         };
         foreach (var (what, args) in cases)
         {

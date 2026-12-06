@@ -234,9 +234,12 @@ fn transmitCancel(ctx: *anyopaque, cancel: bool) bool {
 /// `block` as the job hands it (valid only during the call: the Obd copies it). CommAnswerLen
 /// becomes 0 0 (Obd:415). The setter's EDIABAS error is set on the machine; .NET's exception (the
 /// 7-value KWP2000* block) fails the job with its text. The block is read only by params.parse
-/// and the Obd, which bound every index by its length.
+/// and the Obd, which bound every index by its length. A block longer than
+/// `obd.max_comm_parameters` is IFH-0041 before upstream's reset, CommAnswerLen's included
+/// (ruling P4-R14, README D40): the interface's state stays as it was.
 fn setCommParameter(ctx: *anyopaque, m: *Machine, block: []const u32) Error!void {
     const self = live(ctx);
+    if (block.len > obd.max_comm_parameters) return m.setError(errors.ifh_0041);
     self.comm_answer_len = .{ 0, 0 };
     self.frequent_without_transport = params.parse(block) == .upstream_only;
     switch (try self.link.setCommParameter(block)) {
@@ -721,6 +724,31 @@ test "a refused concept latches: the job gets IFH-0041 and the calls are the ref
     // A job's start forgets the first failure, never the latch.
     b.live.clearReason();
     try testing.expectEqual(kline.session.Reason.gate_refused, b.live.lastReason());
+}
+
+test "a parameter block of more than 1,024 elements is IFH-0041 with the interface's state unchanged (ruling P4-R14, D40)" {
+    // Refused before upstream's reset, CommAnswerLen's included (Obd:415): nothing declared, the
+    // stored block, the answer lengths and the transmit kept, and the next valid block works.
+    var b: Bench = undefined;
+    try b.initJson("[" ++ fast_setter ++ ", " ++ ident_calls ++ "]", true);
+    defer b.deinit();
+    const i = b.i();
+    try testing.expect(try i.connect(&b.m));
+    try i.setCommParameter(&b.m, &fast_block);
+    try i.setCommAnswerLen(&b.m, &.{ 5, 6 });
+    var big = [_]u32{0} ** (obd.max_comm_parameters + 1);
+    // A block upstream would take as BMW-FAST's, and as upstream_only's if parsed as concept 6.
+    @memcpy(big[0..fast_block.len], &fast_block);
+    try expectRaised(&b.m, errors.ifh_0041, i.setCommParameter(&b.m, &big));
+    big[0] = 6;
+    try expectRaised(&b.m, errors.ifh_0041, i.setCommParameter(&b.m, &big));
+    try testing.expectEqual([2]i16{ 5, 6 }, b.live.comm_answer_len);
+    try testing.expect(!b.live.frequent_without_transport);
+    try testing.expectEqualSlices(u32, &fast_block, b.live.link.commParameter().?);
+    try testing.expect(!b.live.link.isLatched());
+    // The transmit the first block set up still runs, on the recording's calls.
+    try testing.expectEqualSlices(u8, &ident_answer, (try i.transmitData(&b.m, &ident)).?);
+    try b.expectAllUsed();
 }
 
 test "D-CAN: IFH-0014, no line call, no latch, and a later BMW-FAST block still works" {

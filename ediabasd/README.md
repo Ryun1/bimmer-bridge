@@ -80,12 +80,16 @@ first, by reading the source text: a file outside `src/interp/`, `src/dev/`, `sr
 `dev/` import, `.dev` declaration or `"dev"` string; no `.testing` declaration or `"testing"` string
 (`std.testing` aside); from `src/testing/` it imports only `ecu.zig` and `sgbd_builder.zig`,
 which are held to the same rules; it imports none of the three link files that name the
-interpreter (`link/live.zig`, `link/obd.zig`, `link/params.zig`) and names no `.link` declaration;
-and it imports no path that leaves `src/`, and, if it is not one of those helpers or link files,
-no path with a `..` segment at all (so `../src/dev/run_jobs.zig` from `main.zig` is refused, not
-resolved back into `src/`). The three link files are scanned with one waiver (plan 4, ruling
-P4-R13): they may name the interpreter, and import the two helpers their own tests use
-(`testing/link_cases.zig`, `testing/replay.zig`); every other rule holds for them. So no import
+interpreter (`link/live.zig`, `link/obd.zig`, `link/params.zig`) and names no `.link` declaration
+(`@"link"` and `@field(x, "link")` included);
+and it imports no path that leaves `src/` (an absolute one included), and, if it is not one of
+those helpers or link files, no path with a `..` segment at all (so `../src/dev/run_jobs.zig`
+from `main.zig` is refused, not resolved back into `src/`); import paths are read with their
+escapes decoded. The three link files, and the two helpers their own tests use
+(`testing/link_cases.zig`, `testing/replay.zig`; ruling P4-R15), are scanned with one waiver
+(plan 4, ruling P4-R13): they may import the link files, those two helpers and, of the
+interpreter, only `errors.zig`, `clock.zig`, `iface.zig`, `machine.zig` and `props.zig`; every
+other rule holds for them. So no import
 path or declaration reference written in `main.zig`, `front.zig` or another file so scanned leads
 to the interpreter, directly or through the dev runner, a test helper or the link. What a text scan
 cannot see (a name built at comptime, a new name in `root.zig`, a
@@ -337,3 +341,18 @@ interpreter reachable:
   capture nothing differs: their C# classes decline both loads. The cost if rejected: the
   interface table gains the two members, and plan 4's interface reads a simulation file from
   outside the Ecu folder at each open.
+- D40 (ruling P4-R14, proposed, to be confirmed by Ryan): the live interface's parameter setter
+  (`src/link/obd.zig`'s `setCommParameter`, the `xsetpar` opcode) refuses a block of more than
+  1,024 elements with `IFH-0041`, before upstream's reset and before the concept is declared to
+  libkline: nothing is copied, declared or reset, and the interface keeps the block, the answer
+  lengths and the transmit the last setter left. Upstream takes a block of any length at least its
+  concept's minimum; its setter (EdInterfaceObd.cs:390-850) reads at most index 33 (concept
+  0x010C; BMW-FAST at most 7) and ignores the rest, and the .NET binding clones the whole block and
+  declares it to libkline at every setter and connect. Without the bound one `xsetpar` on a full
+  register hands the link 1,048,576 elements (4 MiB), each time copied, declared and, when
+  recording, written to the recording, whose writer keeps only 1,024 bytes of it. 1,024 is above
+  every index upstream reads anywhere (89, the EDIC simulation's, which is off here). With the
+  bound, `src/interp/iface.zig`'s sentence that no implementation allocates to a size it was handed
+  unchecked holds for the live interface as written. The cost if rejected: an SGBD that sets more
+  than 1,024 parameter elements fails its job where the reference runs it (plan 4's census counts
+  the longest block the owner's SGBDs set).
