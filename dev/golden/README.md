@@ -91,19 +91,20 @@ engines are judged against it.
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
   header 0x94 or 0x7C, and the fixture writer leaves both at -1. Written by
   `dev/census.Tests/ListingTests.cs`.
-- `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the gate
-  fixtures `fix_gate.prg` (a BMW-FAST SGBD), `fix_gate_dcan.prg` (the same jobs, D-CAN),
-  `fix_gate_grp.grp` (a group whose identification sends) and `fix_gate_grp_dcan.grp` (a group
-  whose identification sends, then sets D-CAN and sends again) over an empty recording:
+- `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the gate fixtures
+  `fix_gate.prg` (a BMW-FAST SGBD), `fix_gate_dcan.prg` (the same jobs, D-CAN), `fix_gate_grp.grp`
+  (a group whose identification sends), `fix_gate_grp_dcan.grp` (a group whose identification sends,
+  then sets D-CAN and sends again), `fix_gate_sends.prg` (its `INITIALISIERUNG` sends) and
+  `fix_gate_trap.prg` (its `INITIALISIERUNG` masks IFH-0041 and sets DS2) over an empty recording:
   `{"policyVersion":N}`, then one row per probe sorted by the bytes of the SGBD, then of the job:
-  `{"sgbd","job","outcome","frame","service","refusal","error"}` (outcome `refused`,
-  `let_through` or `nothing_sent`; job `<init>` for `INITIALISIERUNG`, `<ident>` for a
-  group's identification; error null, the EDIABAS error's name or `"failed"`). `ediabasd-run
-  gate-screen` (`ediabasd/src/dev/gate_screen.zig`) must write `fix_gate`'s and `fix_gate_grp`'s
-  rows byte for byte; the D-CAN fixtures' differ (decision J, `ediabasd/README.md` D41: this
-  engine answers a D-CAN block with IFH-0014): each of `fix_gate_dcan`'s rows is `nothing_sent` with error
-  `EDIABAS_IFH_0014`, and `fix_gate_grp_dcan`'s `<ident>` keeps its outcome, frame and service
-  with error `EDIABAS_IFH_0014`. Written by
+  `{"sgbd","job","outcome","frame","service","refusal","error"}` (outcome `refused`, `let_through`
+  or `nothing_sent`; job `<init>` for `INITIALISIERUNG`, `<ident>` for a group's identification;
+  error null, the EDIABAS error's name or `"failed"`). `ediabasd-run gate-screen`
+  (`ediabasd/src/dev/gate_screen.zig`) must write `fix_gate`'s, `fix_gate_grp`'s, `fix_gate_sends`'
+  and `fix_gate_trap`'s rows byte for byte; the D-CAN fixtures' differ (decision J,
+  `ediabasd/README.md` D41: this engine answers a D-CAN block with IFH-0014): each of
+  `fix_gate_dcan`'s rows is `nothing_sent` with error `EDIABAS_IFH_0014`, and `fix_gate_grp_dcan`'s
+  `<ident>` keeps its outcome, frame and service with error `EDIABAS_IFH_0014`. Written by
   `dev/coverage.Tests/GateRowsTests.cs`.
 - `init-rows.jsonl`: `census concepts DIR --rows FILE` (`dev/census/ConceptCensus.cs`) on a copy
   of upstream's five test SGBDs: each `.prg`'s `INITIALISIERUNG` run on the capture interface,
@@ -151,10 +152,12 @@ engines are judged against it.
   expressions: day, month, year % 100, .NET's week of the year (`GetWeekOfYear`,
   `FirstFourDayWeek`, Monday: 2007-12-31 is week 53, where ISO 8601 says week 1) and the weekday
   with Sunday 7. No golden trace can hold a clock value, so `date`'s arithmetic is held here.
-- `link-cases.json`: 25 hand-written link scenarios, 20 on BMW-FAST (`0x010F`) and 5 on KWP2000\*
+- `link-cases.json`: 28 hand-written link scenarios, 23 on BMW-FAST (`0x010F`) and 5 on KWP2000\*
   (`0x010D`, parameters `[269, 9600, 1200, 20, 10, 5, 2, 5000]`: answered, no answer, wrong echo,
-  bad checksum, response pending then the answer). Each case's `given` (the
-  parameters, a libkline recording, the calls) is written by hand; `expect` is what the engine
+  bad checksum, response pending then the answer). Three BMW-FAST cases hold what no other does:
+  checksum flags 0 (the request sent as given) and 2 (a wrong checksum taken), and a second block,
+  refused, set after the case's own (a `params` call; no transmit follows). Each case's `given`
+  (the parameters, a libkline recording, the calls) is written by hand; `expect` is what the engine
   gives on a lenient replay of the recording: the results, the transport's last reason, and
   `strict`, every cable call it made (the replay's own recording, `open` and `close` dropped,
   `t_us` and `start_us` removed), which replays strictly with the same results. Written by
@@ -162,16 +165,16 @@ engines are judged against it.
   engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"`), which keeps
   each `given` byte for byte, replaces only `expect`, and builds the text twice in separate temp
   folders to prove it the same.
-- `concept-cases.json`: 41 hand-written communication parameter blocks (`given.params`, what an
+- `concept-cases.json`: 42 hand-written communication parameter blocks (`given.params`, what an
   SGBD's `xsetpar` hands the interface) and what the engine answers when `CommParameter` is set to
   each on an interface connected to an empty lenient replay: `error` (`ErrorCodeLast`), `failed`
   (the setter threw: an EDIABAS error, or the `IndexOutOfRangeException` of the 7-value KWP2000\*
   block upstream reads past its end), `lastReason` (the transport's), `refusal` (the reason
   libkline's gate gave when the transport latched, else null) and `strict`, every cable call the
   setter made, as in `link-cases.json`. The blocks cover the length checks, BMW-FAST and KWP2000\*
-  at their lengths and checksum flags 0 to 4, D-CAN, every other concept EdiabasLib names short and
-  long enough, four concepts of the default branch, one above `0xFFFF` (`0x0001010F`), a baud of 0
-  and a TimeoutStd of `0xFFFFFFFF`.
+  at their lengths and checksum flags 0 to 4, D-CAN short and full, every other concept EdiabasLib
+  names short and long enough, four concepts of the default branch, one above `0xFFFF`
+  (`0x0001010F`), a baud of 0 and a TimeoutStd of `0xFFFFFFFF`.
   Written by `engine/EdiabasLib.Native.Tests/ConceptCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1
   dotnet test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~ConceptCasesTests"`),
   which keeps each `given` byte for byte, replays each case's `strict` strictly to the same

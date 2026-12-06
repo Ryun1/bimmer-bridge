@@ -1744,8 +1744,9 @@ their outputs were written under `~/m3/d` and `~/m3/e`, outside the repo. Only t
 are written here: no SGBD or job name of the owner's, no telegram, no result.
 
 Status: built (2026-12-05 to 2026-12-06), on branch `native/zig-6-bmw-fast-link`, with `main`
-merged in once (after plan 3 landed as PR #72). It is not yet merged, and the whole-branch
-review has not run yet.
+merged in once (after plan 3 landed as PR #72). It is not yet merged. The whole-branch review
+ran after the plan's twelve tasks, as four area reviews (ruling P4-R21), and its findings were
+fixed in one wave (section 38).
 
 - Corpus a on an empty replay: `ediabasd-run run` writes the .NET engine's record for all 217
   jobs (`coverage compare --exact` 217 of 217, and the files byte-identical).
@@ -1755,12 +1756,14 @@ review has not run yet.
 - Corpus e, M2's recordings: 26 sessions from 14 files. On recordings the .NET engine derived
   from them, 26 of 26 records are identical between the two engines. Of trip D's 4 sessions, 3
   also replay strictly as recorded at the car, in both engines; the fourth cannot (section 33).
-- Corpus f: the 25 link cases and the 41 concept cases, each on a strict replay of the .NET
+- Corpus f: the 28 link cases and the 42 concept cases, each on a strict replay of the .NET
   engine's own calls, through the link and through the interface table; the tail and the
   fixtures on an empty replay, followed step by step and compared record by record.
 
 Reviews: the 11 tasks and the merge of `main` each passed an independent review. Tasks 5 and 7
-and the merge passed the first time; the other nine took one fix round each. Across the reviews
+and the merge passed the first time. Tasks 8, 10 and 11 were approved at their first review, with
+no Critical or Important finding, and were then given a short round by ruling, for runs they owed
+or for Minors. The other six (tasks 1, 2, 3, 4, 6 and 9) took one fix round each. Across the reviews
 that was 2 Critical findings (task 4, section 34) and 8 Important findings (task 1: 1, task 2: 2,
 task 3: 1, task 4: 2, task 6: 1, task 9: 1), all closed. The Minor findings left open are listed
 in section 37.
@@ -1800,9 +1803,12 @@ documents only) re-ran `test:dev` and `dev/check-no-bmw-files.sh`.
 | `dev/check-no-bmw-files.sh` | exit 0 | task 11's fix round, and this write-up |
 
 `ediabasd` had 532 tests passing and 9 skipped (541) when the plan began (`df90cd9`). It has 781
-passing and 11 skipped (792) now, a number that includes the 2 skip sites and the tests the merge
-of `main` brought (the merge report counts them: 657 declarations on this branch, 639 on `main`,
-540 shared). `kline/`, `gate/` and `third_party/ediabaslib` were not changed by this plan.
+passing and 11 skipped (792) at the plan's head. The 2 more skips came with the merge of `main`:
+plan 3 added two tests that skip where the temp folder is not case-sensitive, as on the Mac's
+volume, and run on Linux (792 of 792 there). The merge brought other tests too (the merge report
+counts them: 657 declarations on this branch, 639 on `main`, 540 shared). Section 38 has the counts
+after the final fix wave. `kline/`, `gate/` and `third_party/ediabaslib` were not changed by this
+plan.
 
 Two suite runs started with the 1-minute load just above the gate's 16 (task 6's fix round:
 `check-linux` at 18.07 and the Linux suite at 16.22, both reported). In task 8 the disk fell
@@ -1820,13 +1826,13 @@ temp name: none holds one.
 
 | File | What | Count | Written by |
 |---|---|---|---|
-| `link-cases.json` | gains 5 hand-written KWP2000\* cases, parameters `[269, 9600, 1200, 20, 10, 5, 2, 5000]`: answered, no answer, wrong echo, bad checksum, response pending then the answer | 25 cases (20 BMW-FAST, 5 KWP2000\*) | `LinkCasesTests.cs` |
-| `concept-cases.json` (new) | what the .NET engine answers when a parameter block is set on an interface connected to an empty replay: the error, whether the setter threw, the transport's last reason, the gate's refusal and every cable call | 41 blocks | `ConceptCasesTests.cs` |
+| `link-cases.json` | gains 5 hand-written KWP2000\* cases, parameters `[269, 9600, 1200, 20, 10, 5, 2, 5000]`: answered, no answer, wrong echo, bad checksum, response pending then the answer; and in the final fix wave 3 BMW-FAST cases: checksum flags 0 (the request sent as given), checksum flags 2 (a wrong checksum taken), and a refused block set after the case's block (no transmit) | 28 cases (23 BMW-FAST, 5 KWP2000\*) | `LinkCasesTests.cs` |
+| `concept-cases.json` (new) | what the .NET engine answers when a parameter block is set on an interface connected to an empty replay: the error, whether the setter threw, the transport's last reason, the gate's refusal and every cable call; since the final fix wave also D-CAN's short block | 42 blocks | `ConceptCasesTests.cs` |
 | `tail-replay.jsonl` (new) | `tail-jobs.json` on an empty replay | 24 records | `GoldenTests.cs` |
 | `fixtures-replay.jsonl` (new) | `fixture-jobs-replay.json` (new, below) on an empty replay | 53 records | `GoldenTests.cs` |
 | `trace-tail-replay.txt.gz` (new) | the tail's level-3 trace as a steps file | 2 runs, 37 job lines (24 own, 8 init, 4 exit, 1 ident), 37 end lines (all ok), 30,179 `>` lines (`TEST_IFACE_FLAGS` 19,822), 9 `SetError:` lines | `TraceGoldenTests.cs` |
 | `trace-fixtures-replay.txt.gz` (new) | the fixtures' | 4 runs, 56 job lines (52 own, 4 init), 56 end lines (46 ok, 7 error, 3 failed), 1,895 `>` lines (`fix_iface` 315 in 29 jobs), 38 `SetError:` lines | `TraceGoldenTests.cs` |
-| `gate-rows.jsonl` (new) | `gate-screen --rows` on the four gate fixtures | 11 lines: the policy version and 10 rows | `GateRowsTests.cs` |
+| `gate-rows.jsonl` (new) | `gate-screen --rows` on the gate fixtures: four, and six since the final fix wave | 11 lines: the policy version and 10 rows; 13 since the final fix wave | `GateRowsTests.cs` |
 
 `dev/coverage/fixture-jobs-replay.json` is a job list for the replay only (ruling P4-R6). On a
 replay a concept the gate refuses latches the transport for the rest of the run, and in plan 3's
@@ -1847,7 +1853,8 @@ The gate fixtures (`ediabasd/src/testing/fixtures.zig`): `fix_gate.prg` (BMW-FAS
 `fix_gate_dcan.prg` (the same jobs, D-CAN, a 30-value block), each with `INITIALISIERUNG`, an
 identification, a status job, a write, a job that takes an argument and a job the policy refuses
 by name; `fix_gate_grp.grp` (a group whose identification sends) and `fix_gate_grp_dcan.grp` (a
-group whose identification sends, then sets D-CAN and sends again). Test-only beside them:
+group whose identification sends, then sets D-CAN and sends again). Until the final fix wave two
+more were test-only; `fixtures` now writes them, so the reference screens them too:
 `fix_gate_sends` (its `INITIALISIERUNG` sends) and `fix_gate_trap` (masks IFH-0041 and sets DS2).
 
 ## 31. What was built
@@ -1874,30 +1881,34 @@ Not ported, and nothing observable is lost (task 4's review): KlineTransport's `
 callback, upstream's `IncResponseCount` (a counter nothing reads on this path), the comm thread
 (`CommThreadFunc`, `Obd:3074`) and the logging. `AddRecTimeout` is the constant 20 ms, as the .NET
 engine never sets `ObdAddRecTimeout`. The `ClearReason` the runner calls before each job is the
-.NET service's (`NativeEdiabasApi.cs:302`); `coverage run` never calls it, and on a fresh `Live` per
-run it changes no record.
+.NET service's (`NativeEdiabasApi.cs:302`); `coverage run` never calls it. It changes no record:
+the transport's last reason is in no record (in the service it feeds only `frame_refused`), as
+the byte-identical comparisons of corpus a, the tail, the fixtures and corpus e show.
 
 ## 32. The pins, as measured
 
 Each pin is a test's.
 
-**The link cases** (`link-cases.json`, 25): each case runs on a strict replay of its
+**The link cases** (`link-cases.json`, 28): each case runs on a strict replay of its
 `expect.strict` and on a lenient replay of its `given.recording`, and must give the reference's
-results, its last reason, no mismatch and no event left over. By layer: L2 1 (the refused write),
-L3 15, L4 4, L5 5 (test "link cases: on a strict replay of each case's calls the setter makes its
-first five; the layer that makes the rest is named per case"). Through `Obd` ("link cases: all
-25", 20 BMW-FAST and 5 KWP2000\*, the concept read from each case's block) and through the
-interface table ("link cases: all 25 through the interface table, strict and lenient").
+results, its last reason, no mismatch and no event left over. By layer: L2 2 (the refused write,
+and a refused block set after the case's block), L3 17 (the two checksum-flags cases among them),
+L4 4, L5 5 (test "link cases: on a strict replay of each case's calls the setter makes its first
+five; the layer that makes the rest is named per case"). Through `Obd` ("link cases: all 28", 23
+BMW-FAST and 5 KWP2000\*, the concept read from each case's block) and through the interface
+table ("link cases: all 28 through the interface table, strict and lenient").
 
-**The concept cases** (`concept-cases.json`, 41): `params.parse` places every block (14 params,
-1 failed, 3 upstream only, 23 raise; test "parse: every block of concept-cases.json answers what
-the .NET engine answers"). Five blocks are answered by another layer than the parse, each named
-with its owner: the baud of 0 (the binding's guard: IFH-0041, last reason Ok, no refusal, no line
-call), the three blocks the gate refuses although their own checks pass (DS1, DS2 and `0x010C`
-long enough: IFH-0041, latched), and the full D-CAN block (decision J). Every block makes the
-reference's cable calls and gives its error through `Obd` ("setCommParameter: every block of
-concept-cases.json makes the reference's calls and gives its error") and through the interface
-table ("concept cases: every one through the interface table").
+**The concept cases** (`concept-cases.json`, 42): `params.parse` places every block (14 params, 1
+failed, 3 upstream only, 24 raise; test "parse: every block of concept-cases.json answers what the
+.NET engine answers"). Six blocks are answered by another layer than the parse, each named with its
+owner: the baud of 0 (the binding's guard: IFH-0041, last reason Ok, no refusal, no line call), the
+three blocks the gate refuses although their own checks pass (DS1, DS2 and `0x010C` long enough:
+IFH-0041, latched), and the two D-CAN blocks (decision J: the full one, which the reference accepts,
+and the short one, which it answers IFH-0041; here IFH-0014 for both). Where the gate refuses, the
+refusal's reason, `what` and concept are the reference's. Every block makes the reference's cable
+calls and gives its error through `Obd` ("setCommParameter: every block of concept-cases.json makes
+the reference's calls and gives its error") and through the interface table ("concept cases: every
+one through the interface table").
 
 **The follower on an empty replay** (`follow --interface replay`, and the same through the
 engine with `--jobs`):
@@ -1924,8 +1935,9 @@ trace, with its job list, interface and folder: exit 0, each pin".
 XIGNIT 0, XSTATE 0030, XSEND error 13". Every record matched on the first run; no port fix came
 out of the comparison.
 
-**The gate screen on the fixtures** (`gate-rows.jsonl`): `fix_gate`'s and `fix_gate_grp`'s rows
-byte for byte; each of `fix_gate_dcan`'s rows `nothing_sent` with IFH-0014; `fix_gate_grp_dcan`'s
+**The gate screen on the fixtures** (`gate-rows.jsonl`): `fix_gate`'s, `fix_gate_grp`'s,
+`fix_gate_sends`' and `fix_gate_trap`'s rows byte for byte (the last two since the final fix
+wave); each of `fix_gate_dcan`'s rows `nothing_sent` with IFH-0014; `fix_gate_grp_dcan`'s
 identification row with the reference's outcome, frame and service and the error IFH-0014, where
 the reference has IFH-0003 (test "ediabasd-run gate-screen on the fixtures: the rows are
 gate-rows.jsonl's but the D-CAN ones, which end in IFH-0014").
@@ -2008,9 +2020,12 @@ replayed the derived recordings strictly:
 - The strict Zig runs on the derived recordings: exit 0 on every trip. `coverage compare --exact`:
   26 of 26 records match (b 2, c 20, d first 1, d second 1, d warm 2). The one job that did not
   succeed fails the same way in both engines.
-- The pass line's KWP2000\* attempt: the trip C session that declares KWP2000\* (`0x010D`)
-  declares it in the derived recording as in the car's, and its record is among the 26 that
-  match.
+- The pass line's KWP2000\* attempt: the trip C session that declares KWP2000\* (`0x010D`) declares
+  it in the derived recording as in the car's, and its record is among the 26 that match. It is also
+  the one job of the 26 that did not succeed, failing the same way in both engines. So the two
+  engines' records match on a failure: corpus e holds no KWP2000\* exchange that succeeded, and L5
+  is held to a successful answer only by the 5 hand-written link cases. Whether the job also failed
+  at the car is for M2's results to say.
 
 Trip D was also replayed strictly as recorded at the car, by both engines. 3 of its 4 sessions go
 as recorded, and the two engines' records match on them. The fourth does not go as recorded in
@@ -2019,12 +2034,13 @@ line, and its recording predates libkline recording DSR reads (`ce481fa`, after 
 engines end it identically, and they match on its derived recording. Ruling P4-R20 accepts this:
 one session of trip D has no as-recorded strict proof.
 
-**Corpus f.** The 25 link cases and the 41 concept cases, on a strict replay of the reference's
+**Corpus f.** The 28 link cases and the 42 concept cases, on a strict replay of the reference's
 own calls, through `Obd` and through the interface table; the tail and the fixtures on an empty
 replay, followed to their end and compared record by record (section 32).
 
 So the pass line is met but for one item that waits on Ryan: corpus d's one D-CAN row, which is
-decision J's planned difference (README D41). Decision J is still in the roadmap's "Proposed"
+decision J's planned difference (README D41). Its KWP2000\* item is met on matching failure
+records only, as said above. Decision J is still in the roadmap's "Proposed"
 column.
 
 ## 34. Differences found, and how each ended
@@ -2108,15 +2124,17 @@ test:**
 **Written as numbered README differences** (section 35): the parameter block bound (D40, added
 before task 9), D-CAN (D41), what follows a refused concept with no transport (D42), a request
 the send buffer cannot hold (D43), the attempt cap (D44), the recording opener (D45), a job name
-the SGBD reader refuses (D46) and the dev runner's departures from `coverage run` (D47).
+the SGBD reader refuses (D46), the dev runner's departures from `coverage run` (D47) and, from
+the final review, the response-pending cap (D48).
 
 **Not differences, after checking:**
 
 - The lenient-mismatch warning's text is the same in both runners (ruling P4-R7).
 - `--record` inside the Ecu folder is refused by both runners (ruling P4-R15).
-- The answers of every concept other than BMW-FAST, KWP2000\*, D-CAN and the three the gate
-  refuses (`0x0000` to `0x0003`, `0x010B`, the default branch, a concept above `0xFFFF`) are
-  upstream's on this cable, block for block (`concept-cases.json`).
+- The answers of every concept other than BMW-FAST, KWP2000\* and D-CAN (`0x0000` to `0x0003`,
+  DS1, DS2, `0x010B`, `0x010C`, the default branch, a concept above `0xFFFF`) are upstream's on
+  this cable, block for block (`concept-cases.json`). The gate refuses and latches every one of
+  them when it is declared; DS1, DS2 and `0x010C` are the three whose own checks pass.
 - The 7-value KWP2000\* quirk above is ported as upstream, not changed.
 - The cancel checks the link adds (before each cable call and each repeat, ruling P4-F2) change
   nothing on the wire; a cancel is never an EDIABAS error, as plan 3's R-cancelcable says.
@@ -2130,29 +2148,33 @@ job-service plan uses D60 and up). D35 to D39 are unused.
 | | What | Why | Reached by |
 |---|---|---|---|
 | D40 | `xsetpar` refuses a block of more than 1,024 elements, IFH-0041, before the reset and the declare | otherwise a job can hand the link the operand's 4 MiB at every `xsetpar`, copied, declared and recorded | tests only; corpus d's longest block is 30 |
-| D41 | D-CAN (`0x0110`) answers IFH-0014 at every block length; nothing sent, no latch | decision J: no D-CAN transport | corpus d (1 row), the D-CAN gate fixtures |
+| D41 | D-CAN (`0x0110`) answers IFH-0014 at every block length; nothing sent, no latch | decision J: D-CAN's parameter table is not ported (upstream runs the BMW-FAST transact at 115200 for it) | corpus d (1 row), the D-CAN gate fixtures, two concept cases |
 | D42 | after a refused `xsetpar` of DS1, DS2 or `0x010C`, `xsend`, `xsendf` and `xrequf` answer IFH-0006 with no cable call | this engine has no transport for them, so the link holds the reset | tests only; corpus d: 0 SGBDs mask the error |
 | D43 | a BMW-FAST request whose length fills the 0x800 send buffer fails the job with .NET's text | upstream's comm thread throws uncaught, and the .NET process ends | tests only |
 | D44 | one transmit makes at most 256 attempts | upstream's loop has no end from `0x7FFFFFFF` repeats | tests only |
 | D45 | the recording opener opens a regular file only | opening a device node moves DTR and RTS | tests only |
 | D46 | an SGBD with a job name that is not 1 to 64 ASCII letters, digits and `_` is unreadable to `describe` and to the gate screen | the reader takes such a name as a sign its offsets are wrong (since plan 1) | none of the 49 screened; no test pins it |
 | D47 | `ediabasd-run run`'s default interface is offline (`coverage run`'s is replay), and a few smaller departures | plan 3's runner had no replay | the dev runner only |
+| D48 | one transmit takes at most 4,096 response-pending answers, across addresses and attempts | upstream's pending loop has no end once two addresses answer pending in turn, or at `RetryNr78` `0x7FFFFFFF` (final review, ruling P4-R22) | tests only |
 
 ## 36. For Ryan: what to decide
 
 Nothing below has been confirmed by Ryan. Each item is a proposal, built so that it can be
 changed alone.
 
-**The differences proposed for confirmation** (D40 to D47), as `ediabasd/README.md` states them.
+**The differences proposed for confirmation** (D40 to D48), as `ediabasd/README.md` states them.
 Each line says what rejecting it costs.
 
 - **D40** (ruling P4-R14, safety: 1,024 parameter elements). Rejected: the link copies and
   declares whatever length a job hands it, up to 4 MiB per `xsetpar`. Kept wrongly: an SGBD that
   sets more than 1,024 elements fails a job the reference runs; on the owner's folder the longest
   block reached was 30.
-- **D41** (decision J, ruling P4-R8 d: D-CAN answers IFH-0014). Rejected: port D-CAN's transport,
-  with its own link cases and no recording to hold it to; or keep IFH-0014 but answer IFH-0041 to a
-  block shorter than 30, as upstream does (one check). Corpus d's one differing row waits on this.
+- **D41** (decision J, ruling P4-R8 d: D-CAN answers IFH-0014). Upstream's D-CAN is the BMW-FAST
+  transact this plan ported, at 115200 baud with its timeouts read from indices 7 to 10
+  (`EdInterfaceObd.cs:828-845`). Rejected: a `0x0110` branch in the parameter table that hands the
+  ported transact those values, with upstream's 30-value check and link cases of its own, but no
+  new transport and no recording to hold it to; or keep IFH-0014 but answer IFH-0041 to a block
+  shorter than 30, as upstream does (one check). Corpus d's one differing row waits on this.
 - **D42** (ruling P4-R9: after a refused concept with no transport). Rejected: port the DS1, DS2
   and `0x010C` transmit functions far enough to make the one call each makes on a latched
   transport. Nothing differs on the wire: both engines are latched and send nothing.
@@ -2169,6 +2191,10 @@ Each line says what rejecting it costs.
   it fails closed: fewer jobs described and screened, never more.
 - **D47** (task 9's review: the dev runner's departures). Rejected: `run` defaults to replay as
   `coverage run` does, and a plain `run --out X` then runs on an empty replay rather than offline.
+- **D48** (ruling P4-R22, safety: 4,096 response-pending answers per transmit). Rejected: a module
+  that answers pending without end holds the job until its timeout, or for ever at this layer.
+  Kept wrongly: a job whose module answers pending more than 4,096 times in one transmit gets the
+  pending telegram as its answer where the reference would wait on.
 
 **The controller's rulings in this plan**, one line each with what it costs if wrong (the full
 text is in the plan's working notes, `rulings.md` and `preflight.md`). The ones marked safety
@@ -2237,6 +2263,18 @@ decide what reaches a cable.
   or screened here.
 - P4-R20: trip D's fourth session has no as-recorded strict proof, accepted. Wrong: one session
   of trip D is proven only on its derived recording.
+- P4-R21 (process): the whole-branch review ran as four area reviews (A1 the parameters and
+  `Obd`; A2 the live interface, the link cases and the replay; B the structure tests and the dev
+  runner; C the tools, the golden files and the documents), with no builds (the disk was at its
+  floor), and task 12's review joined the one fix wave. Wrong: four seats where the process names
+  one.
+- **P4-R22 (safety):** one transmit takes at most 4,096 response-pending answers (D48). Wrong: a
+  job whose module answers pending more than 4,096 times in one transmit ends where the reference
+  would go on.
+- P4-R23: one fix wave. The closure test's defeat through an options module and the C# replay
+  open's regular-file check are ruled safety and fixed; the lock a cross-thread cancel needs is
+  plan 5's (P5-R26), not added here. Wrong: a conflict in `obd.zig` and `live.zig` at plan 5's
+  second merge.
 
 ## 37. What this does not cover
 
@@ -2248,8 +2286,11 @@ decide what reaches a cable.
 - **Timing against a real module.** Every timeout, the echo time, the regeneration wait and the
   pending wait are held to the reference's values on a fixed clock or a replay, not to a module
   that answers late or early. Only trip E (P6) can measure that.
-- **D-CAN.** There is no D-CAN transport (decision J, D41). The .NET engine would run a D-CAN
-  SGBD; this engine answers IFH-0014.
+- **D-CAN.** D-CAN's parameter table is not ported (decision J, D41); upstream runs the BMW-FAST
+  transact at 115200 for it. The .NET engine would run a D-CAN SGBD; this engine answers IFH-0014.
+- **A KWP2000\* exchange that succeeded, on a recording from the car.** Corpus e's one session
+  that declares KWP2000\* is its one job that failed, in both engines (section 33). L5's
+  successful answers are held by the 5 hand-written link cases only.
 - **DS2** (P10, decision B), DS1 and `0x010C`: refused by the gate on both engines, with no
   transport here (D42).
 - **A recording of trip D's fourth session as made at the car** goes as recorded in neither engine
@@ -2257,6 +2298,13 @@ decide what reaches a cable.
 - **What the gate screen's tallies see.** The longest block (30) and the count of SGBDs that mask
   IFH-0041 at `xsetpar` (0) are counted only on the paths the probes reach on an empty recording
   (section 33).
+- **A job that does not end, in the dev runner.** `ediabasd-run run` and `gate-screen` put no
+  bound on a job's steps (`gate-screen` has no cancel either). On an empty replay every send
+  fails at once, so an SGBD job that polls `xsend` with its traps masked never ends, and the
+  command never finishes. The .NET tools hang the same way. The owner's 49 SGBDs all finished.
+- **A recording event whose reason is `cancelled`** replays as a cancelled job here and as a
+  failed call on the .NET engine (ruling P4-F2; README, "The link"). No recording of corpus e holds
+  one.
 - **Failure messages are not compared**, as in part 4: a failed job's record is SYS-0000 on both
   sides.
 - **No step-level reference stores an answer from the live interface.** The replay traces run on
@@ -2289,14 +2337,10 @@ decide what reaches a cable.
 The Minor findings the reviews left open, from the plan's ledger. They are the whole-branch
 review's input.
 
-- Task 2: `RecordingNames.Stale` does not refuse a symbolic link at `OUT/R`; a move across volumes
-  can then leave a partial `OUT/R.jsonl`.
 - Task 4: a name built at compile time in test or dev code is caught only by review.
 - Task 5 (Minor 6) and P4-R12 c: the tests are not split out of `obd.zig` (3,255 lines).
 - Task 9 (Minor 1): the runner holds test hooks (`ReplaySeen`) in its own code.
 - Task 9 (Minor 6): up to 256 MiB of recording text per run is kept in the invocation's arena.
-- Task 9: under `--trace`, two run names that differ only by case share one `.trc` on a Mac
-  (plan 3's).
 - Task 9: the runner's stale, move and "no recording" messages show the resolved real path where
   `Program.cs` shows the path as given; a failed move reports the Zig error's name; without
   `--jobs`, a run-name refusal starts with the list's path where C# says "the job list".
@@ -2305,6 +2349,117 @@ review's input.
 - Task 11: a failed build can leave empty `OUT/sessions` folders.
 - Task 1: `coverage run`'s empty recording has one temp name per process (judged harmless:
   `dev/coverage.Tests` runs one at a time).
+- Final review A1 (Minor 4): a receive waits out its SGBD-given timeout; the job's cancel does not
+  reach it, only libkline's cancel (`transmitCancel`) does (a plan-5 follow-up).
+- Final review A1 (Minor 5): the concept cases' parse check holds the 7-value KWP2000\* block's
+  tag (`failed`), not the state it leaves; `params.zig`'s own test holds that.
+- Final review A2 (Minor 1): a cancel seen while the replay opener checks its path, or any opener
+  answering `cancelled`, becomes IFH-0018 rather than a cancelled job.
+- Final review A2 (Minor 3): libkline's recorder cuts a block's parameter list at 1,024 bytes
+  (README D40; `kline/` is not changed here).
+- Final review A2 (Minor 6): libkline's recording load has no size bound, and every connect that
+  finds no session reads and parses the whole file again.
+- Final review C (Minor 1): `m2-corpus.ts` and `telegrams split` read every `.jsonl` they are given
+  with no regular-file check; `coverage run` now has one (section 38).
+- Final review C (Minor 7): some prose lines over 100 columns remain in `dev/golden/README.md`,
+  `dev/README.md` and sections 28, 34 and 37.
 
 Closed in this write-up: `docs/development.md` named only the BMW-FAST link cases, and two lines
-of `dev/golden/README.md` were not wrapped.
+of `dev/golden/README.md` were not wrapped. Closed in the final fix wave (section 38): task 2's
+symbolic link at `OUT/R` (both runners) and task 9's two `--trace` run names that differ only by
+case.
+
+## 38. The final review and its fix wave
+
+The whole-branch review ran as four area reviews (ruling P4-R21: A1, A2, B and C, as section 36
+names them) beside task 12's own review. None of them built anything: the disk was at its floor.
+They found no Critical issue. What they ruled for this plan was fixed in one wave (ruling
+P4-R23), each change in behaviour with a test shown failing first (the comment and doc-line
+changes have none):
+
+- **The closure test followed no member of a module other than `ediabasd`** (B, Minor 1; ruled
+  safety). A module bound in `build.zig` under an options name let `const std =
+  @import("build_options")` reach `testing/` with every text test green, and `main.zig`'s symbol
+  scan missed it too, as the use was at compile time only. Now the closure test refuses a member
+  of `build_options` or `cli_options` that `build.zig` does not declare as an option, and a member
+  of `kline` that is not one of libkline's root names, and the `std.` exemption holds only where
+  `std` is bound to `@import("std")`.
+- **R-nointerp** (the merge's review, I1; B, Minor 2): an import whose path is not the token after
+  `@import(` (a comment between them, say) is a failure, not a pass, and import paths are compared
+  without regard to letter case, as a Mac's volume opens them.
+- **Response-pending had no end** (A1, Important 1; ruled safety): README D48, ruling P4-R22.
+- **The live interface's single-thread contract was written nowhere** (A2, Important 1). It is
+  now written in `link/live.zig` and at `transmitCancel` in `link/obd.zig`: every call is made on
+  the job's thread, and a cancel from another thread needs the lock that plan 5 adds with its
+  runner (the reference's `_handleLock`). `interp/iface.zig`'s comments on the implementations and
+  on where a cancel surfaces were corrected (A2, Minor 5).
+- **`coverage run` handed libkline any path as a recording** (B's seam with C; C, Minor 1; ruled
+  safety). A recording that is not a regular file (a device node, a pipe, a folder, or a link to
+  one) is now refused before libkline would open it, as the Zig opener refuses it (D45). The .NET
+  binding's own replay open still has no such check (`engine/` is not changed here).
+- **`gate-screen` (C#) wrote its outputs inside the Ecu folder if told to** (C, Minor 2). It now
+  refuses `--out`, `--rows` and `--refused` there, as `ediabasd-run gate-screen` and `coverage run`
+  do.
+- **A symbolic link at `DIR/R` passed the stale check of both runners** (B, Minor 3; task 2's
+  carried minor), so a session could be written at the link's target. Both refuse it now.
+- **`ediabasd-run run` checked run names only with a replay folder** (B; plan 3's carried minor).
+  It checks them with `--trace` too, as `coverage run` does (README D47, amended).
+- **The gate fixtures `fix_gate_sends` and `fix_gate_trap` had no reference row** (B, Minor 4).
+  `fixtures` writes them, `gate-rows.jsonl` was written again by its .NET test, and the branch
+  where an `INITIALISIERUNG` that sends ends an SGBD's screen is held to the reference.
+- **No golden case held the checksum flags or a setter after a setter** (A1, Minor 2), and none
+  held D-CAN's short block (C, Minor 5). `link-cases.json` gained 3 cases (28) and
+  `concept-cases.json` 1 (42), each `expect` written by its .NET test.
+- **Smaller ones.** The setter keeps no reason for a DS1, DS2 or `0x010C` block set before a
+  connect with a baud of 0 or below, as the binding's guard keeps none (A1, Minor 1); a doc line
+  left twice in `params.zig` (A1, Minor 3); the concept cases hold the refusal's `what` and concept
+  as well as its reason (A2, Minor 7); `moveSession` says a recording is larger than 256 MiB
+  rather than "not a file" (B, Minor 6); `telegrams split` answers a failed write with one line
+  and exit 1, removing what it wrote (C, Minor 3); a test comment counted three `xsend`s where
+  there are two (C, Minor 4).
+- **The documents**: D41's account of upstream's D-CAN (task 12's review, Important 1); which
+  concepts the gate refuses and latches (Important 2); the pass line's KWP2000\* item (Important
+  3); the roadmap's follow-ups for plan 5 (C, Important 1); D40, D46 and D47 amended, D48 added;
+  the review count, the skip sites and the `ClearReason` sentence of this part.
+
+The wave's checks. Each was shown failing first: on the tree before its fix, or, for item 3 and
+the concept cases' refusal check, by a mutation. Item 3's RED put back the old `std.`
+exemption, and the test that names `std.testing` from a module bound as `std` failed. The
+reviewer's recipe failed after the fix as well: `build.zig` binding the engine module as
+`build_options`, a file `const std = @import("build_options")` naming `std.testing`, and
+`main.zig` using it at compile time only. Two tests failed on it: the closure test
+(`build_options.testing is no option build.zig declares`) and R-nointerp. The refusal check
+failed both concept-case loops when the concept compared was off by one. The golden files were
+written by their .NET tests, twice each, with identical bytes:
+
+- `link-cases.json`: 25 to 28 cases;
+- `concept-cases.json`: 41 to 42 blocks;
+- `gate-rows.jsonl`: 11 to 13 lines.
+
+The new rows are `fix_gate_sends`' `<init>` (let through, the ident request, IFH-0003) and
+`fix_gate_trap`'s `<init>` (refused, `ds2`, no error: the trap is masked). The Zig rows match
+both byte for byte. Every reference answer was the one the tests were written to expect:
+"0x0110, short" is IFH-0041 with no line call, and a refused block after a block is IFH-0041
+and then IFH-0006. No port fix came out of them.
+
+The suites at the wave's last code commit (`bfd0bb6`), each run through the load gate, one at a
+time:
+
+| Suite | Result |
+|---|---|
+| `ediabasd`: `zig build test -Drequire_test_ecu=true --summary all` (Mac) | 787 of 798 passed, 11 skipped |
+| `ediabasd`: `zig build check-linux` | passed |
+| `dev/linux-suite.sh ediabasd` (Docker, Linux aarch64) | 798 of 798 |
+| `zig fmt --check ediabasd` | clean |
+| `dotnet test engine/EdiabasLib.Native.Tests` | 48 of 48 |
+| `dotnet test dev/coverage.Tests` | 112 of 112 |
+| `dotnet test dev/census.Tests` | 36 of 36 |
+| `npx vitest run` (mac-mcp) | 2,110 in 49 files |
+| `npm --prefix mac-mcp run test:dev` | 267 in 16 files |
+| `npm --prefix mac-mcp run typecheck:dev` | exit 0 |
+| `python3 -m unittest dev/test_serve.py` | 81 tests, OK |
+| `dev/check-no-bmw-files.sh` | exit 0 |
+
+`kline/`, `gate/`, `third_party/ediabaslib`, `engine/EdiabasLib.Native` and `engine/ediabasd-net`
+were not changed by the wave. The suites of `engine/ediabasd-net.Tests`, `vm-agent` and
+`vm-watch` were not rerun in the wave.

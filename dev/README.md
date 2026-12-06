@@ -42,9 +42,9 @@ SGBD...` (`ediabasd/src/dev/gate_screen.zig`) writes the same rows for the Zig e
 compares the two engines. Where they differ by design: a row whose job sets D-CAN (decision J,
 the Zig engine answers IFH-0014), `nothing_sent` when nothing was sent before, else with the
 first telegram's outcome. The Zig tool also prints, totals only, the longest parameter block
-an `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 trapped, counted on the
-paths the probes reached. Each writes only its own files; the Zig tool refuses a FILE
-inside DIR (exit 2).
+an `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked, counted on the
+paths the probes reached. Each writes only its own files, and each refuses an output inside
+DIR (exit 2).
 
 ```sh
 DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build dev/gate-screen

@@ -25,7 +25,7 @@ differ from the first.
 | M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
 | Native as default backend | PR #49 **open** against `main`; no conflict left (checked 2026-12-05). The owner's `config.local.json` needs `"backend": "vm"` before it merges, until the first full sweep has run (decision I) | one line of `mac-mcp/src/config.ts` plus docs |
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
-| M3.3 interpreter in Zig | **core built** (I1 to I5, plan 2, PR #61, on `main` 2026-12-05), I6 to I8 **not started** | `docs/native/m3-results.md` part 3: 97 opcodes, 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions followed with no mismatch. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig:186`). I6 to I8 are planned: [plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md) |
+| M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig`) until the job service (plan 5) |
 | M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md) on branch `native/zig-6-bmw-fast-link`, in review, not yet merged; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
 | Zig job service (the `job`/`jobs` path) | **not started**; parts exist for `describe` and `health`; planned: [plan 5](../plans/2026-12-05-zig-job-service.md) | table in phase 4 |
 | M4 publish | **not started**; planned: [plan 11](../plans/2026-12-05-publish.md) | CI exists since 2026-12-05 (`.github/workflows/ci.yml`); no native install docs; `release.sh` knows only the VM agent |
@@ -889,16 +889,20 @@ these hold. Each is recorded as built. The counts and the findings are in
   and decision J. As built (`ediabasd/src/link/params.zig`, `obd.zig`): every parameter block is
   declared to libkline first, as `KlineInterface.cs:27` does, then parsed. `0x010F` (BMW-FAST) and
   `0x010D` (KWP2000\*) have a transport. Every other concept answers what EdiabasLib answers on
-  this cable, held block by block by `dev/golden/concept-cases.json` (41 blocks): `0x0000`,
+  this cable, held block by block by `dev/golden/concept-cases.json` (42 blocks): `0x0000`,
   `0x010B` and any concept it does not name `IFH-0014`, `0x0001` to `0x0003` `IFH-0006`, and DS1,
-  DS2 and `0x010C` `IFH-0041`, refused and latched by the gate. D-CAN (`0x0110`) answers `IFH-0014`
-  at every block length, with nothing sent and no latch (decision J; README D41). What follows a
+  DS2 and `0x010C` `IFH-0041`. The gate refuses and latches every one of these concepts when it is
+  declared; DS1, DS2 and `0x010C` are the three whose own checks pass. D-CAN (`0x0110`) answers
+  `IFH-0014` at every block length, with nothing sent and no latch (decision J; README D41):
+  upstream runs the BMW-FAST transact for it, at 115200 baud with its timeouts at indices 7 to 10,
+  so taking it on would be a parameter-table branch, not a new transport. What follows a
   refused DS1, DS2 or `0x010C` block in the same job differs from upstream, with nothing on the
   wire (README D42).
 - **`xsetpar`'s element width is plan 3's** (`ops_iface.commParams`). L1 starts at the parsed
   block, and a block of more than 1,024 elements is refused (README D40).
 - **KWP2000\* has link cases.** `dev/golden/link-cases.json` gained 5, hand-written and answered
-  by the .NET engine (25 in all). Upstream reads a KWP2000\* block one element past the length it
+  by the .NET engine, and 3 BMW-FAST cases in the final fix wave (checksum flags 0 and 2, a refused
+  block after a block): 28 in all. Upstream reads a KWP2000\* block one element past the length it
   checks (`EdInterfaceObd.cs:775` checks 7, `:795` reads index 7): a block of exactly 7 fails the
   job with .NET's own exception, whatever its trap mask. Copied, with a test named for it.
 - **The interface opcodes have a step-level reference on the live interface**: the .NET engine's
@@ -935,9 +939,11 @@ these hold. Each is recorded as built. The counts and the findings are in
   them (their parameters are 0 for BMW-FAST).
 - **The P3 pass line:** corpus a on an empty replay 217 of 217, byte-identical; corpus d 947 of
   948 rows identical, the other the D-CAN difference decision J plans; corpus e 26 of 26 on the
-  derived recordings, the KWP2000\* attempt's session among them; corpus f, the 25 link cases and
-  41 concept cases on strict replay, the tail and the fixtures on an empty replay. Decision J
-  (D-CAN) is still proposed, so corpus d's one row waits on Ryan.
+  derived recordings, the KWP2000\* attempt's session among them, though that session's job is
+  the one of the 26 that failed, in both engines, so no KWP2000\* exchange that succeeded was
+  replayed; corpus f, the 28 link cases and 42 concept cases on strict replay, the tail and the
+  fixtures on an empty replay. Decision J (D-CAN) is still proposed, so corpus d's one row waits
+  on Ryan.
 - **The follow-ups for plan 4 above are done**, but where said. The live interface implements
   the interface table unchanged and copies what it keeps; a cancel from the cable is
   `error.Canceled`; `transmit_cancel` reaches the session; `run --interface replay` runs;
@@ -948,8 +954,9 @@ these hold. Each is recorded as built. The counts and the findings are in
 - **New differences, each numbered in `ediabasd/README.md` and proposed to Ryan, none
   confirmed:** D40 (1,024 parameter elements), D41 (D-CAN), D42 (after a refused concept with no
   transport), D43 (a request the send buffer cannot hold), D44 (256 attempts), D45 (the opener
-  opens a regular file only), D46 (a job name the SGBD reader refuses) and D47 (the dev runner's
-  departures from `coverage run`). D35 to D39 are unused.
+  opens a regular file only), D46 (a job name the SGBD reader refuses), D47 (the dev runner's
+  departures from `coverage run`) and, from the final review, D48 (4,096 response-pending answers
+  per transmit). D35 to D39 are unused.
 
 ### Follow-ups for plan 5, from plan 4
 
@@ -962,11 +969,42 @@ these hold. Each is recorded as built. The counts and the findings are in
 - **`Live.refusal` is what `frame_refused` is built from**, and `Live.firstSent` gives the first
   telegram handed to the send, a refused one too.
 - **A wait or a receive in progress is cancelled through `transmit_cancel`**: a blocked receive
-  on a device is interrupted only by `transmit_cancel(true)` from another thread (ruling P4-F2).
+  on a device is interrupted only by `transmit_cancel(true)` from another thread (ruling P4-F2),
+  and that call needs the lock in the next bullet first: as built, the link is not safe for it.
   The link looks at the job's `std.Io` cancel before each cable call, each repeat and each slice
   of the regeneration wait, so the job's timeout must cancel through `std.Io`: the regeneration
   wait can be up to `int.MaxValue` ms, and a silent module takes about 49 attempts a minute at a
   TimeoutStd of 1,200 ms (task 6's review), so 256 attempts take about five minutes.
+- **Threading: the link has no lock.** `Obd.transmitCancel` reads the session pointer that
+  `Obd.disconnect` (from `xhangup`, `close`, or a connect whose declaration is refused) sets to
+  null before the opener frees the session; a `transmit_cancel` from another thread can then use a
+  freed session. Either guard the pointer as the binding's `_handleLock` guards `_handle`
+  (`KlineTransport.cs:142-148`, `:255`, `:266-288`: connect, disconnect, cancel), which is plan 5's
+  (P5-R26), or call `kline.Session.cancel` on a session the cancelling thread holds itself, never
+  through `Obd` while `disconnect` can run. `link/live.zig` and `link/obd.zig` say so.
+- **A job's cancel does not reach a receive in progress** (final review A1, Minor 4). The link
+  looks at the `std.Io` cancel before each cable call, not during one, so a receive waits out its
+  SGBD-given timeout (TimeoutStd, TimeoutNr78 or TimeoutTelEnd plus 20 ms: up to about 24.8 days).
+  The job's timeout must also call `transmit_cancel(true)`, as EdiabasNet's abort does in the .NET
+  engine.
+- **The request's lifecycle, for whoever makes a `Live`** (task 8's review):
+  - no `Live` at all while the refusal latch file is set (the .NET service's rule);
+  - the `Live` is kept in stable storage: it must not move after `interface()`;
+  - the opener and its context outlive `close`, and nothing but the `Live` hands a session back
+    to the opener;
+  - `lastReason` and `refusal` are read after ENDE, for the latch file (both survive `close`);
+  - `close` once, from a `defer` that covers every path out;
+  - a counting-opener test over a whole request (INIT, two jobs, ENDE, close; and a request whose
+    job fails or is cancelled) showing opens equal closes.
+- **libkline's recording load has no size bound** (final review A2, Minor 6): it reads the whole
+  file and keeps every line's parsed tree, several times the file's size, and every connect that
+  finds no session reads and parses it again. And libkline records a block's parameter list
+  through a 1,024-byte buffer, so a block of roughly 90 to 1,024 elements is recorded cut (A2,
+  Minor 3; README D40). Both are `kline/src` changes, which plan 4 did not make.
+- **The .NET binding's replay open takes any path** (`KlineTransport`, under every .NET tool):
+  `coverage run` now refuses a recording that is not a regular file before handing it over (the
+  final fix wave), and the TS readers (`m2-corpus.ts`, `telegrams split`) do not check. A check in
+  the shared binding, or in libkline's own recording open, would cover every caller.
 - **Whether libkline should write one recording file per session** instead of one per second in
   which a session opened, which `telegrams split` and `m2-corpus.ts` work around. It is a
   device-path change (`kline/src`), which this plan did not make.
@@ -986,7 +1024,7 @@ these hold. Each is recorded as built. The counts and the findings are in
   always refused by the gate. If the rule ever let one through, the setter would record an I/O
   failure where upstream sets that concept's line (task 4's report); that path needs a transport
   first.
-- For Ryan: README D40 to D47 and decision J (corpus d's D-CAN row, listed under `~/m3/d`).
+- For Ryan: README D40 to D48 and decision J (corpus d's D-CAN row, listed under `~/m3/d`).
 
 ## Left to the builder
 
