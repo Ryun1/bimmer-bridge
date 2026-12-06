@@ -175,8 +175,9 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         return usageError(err, "--replay, --strict-replay, --replay-dir, --strict-replay-dir and --record need --interface replay", .{});
     if (setup.recording != null and setup.replay_dir != null) return usageError(err, "give one recording or one replay folder, not both", .{});
     // A run's name becomes a file name in the replay folder and, with --record, the record
-    // folder (RecordingNames.Problem).
-    if (setup.replay_dir != null) {
+    // folder, and in the trace folder (RecordingNames.Problem, as Program.cs runs it whenever
+    // --trace is given too).
+    if (setup.replay_dir != null or setup.trace_dir != null) {
         if (try recordingNamesProblem(arena, runs)) |why| return fail(err, "{s}: {s}", .{ setup.jobs_path, why });
     }
     // A run whose config sets EcuPath to anything but the folder's spelling the engine is given

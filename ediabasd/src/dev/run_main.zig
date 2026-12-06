@@ -1950,6 +1950,16 @@ test "ediabasd-run run --replay-dir: each run replays DIR/<run>.jsonl; a run wit
     try testing.expectEqual(@as(u8, 1), clash.code);
     try testing.expectEqualStrings("ediabasd-run: clash.json: runs \"a\" and \"A.jsonl\" would share the file name \"A.jsonl\"\n", clash.stderr);
     try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "n.jsonl", .{}));
+    // So are they under --trace alone, as coverage run refuses them (Program.cs: a run's name is
+    // a trace file's): on a Mac "a" and "A" would share one .trc (final review B, plan 3's item).
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "case.json", .data =
+        \\{"runs":[{"run":"a","sgbd":"fix_core","jobs":["CORE_MISC"]},{"run":"A","sgbd":"fix_core","jobs":["CORE_MISC"]}]}
+    });
+    const traced = try c.run(&.{ "run", "--out", "n.jsonl", "--ecu", s.ecu, "--jobs", "case.json", "--trace", "trc" });
+    try testing.expectEqual(@as(u8, 1), traced.code);
+    try testing.expectEqualStrings("ediabasd-run: case.json: runs \"a\" and \"A\" would share the file name \"A\"\n", traced.stderr);
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "n.jsonl", .{}));
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "trc", .{}));
 }
 
 /// The one file in `sub`, a recording libkline named kline-<time>-<pid>.jsonl.
