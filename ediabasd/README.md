@@ -5,11 +5,13 @@ describes SGBD files (their jobs, arguments, results, tables and verdicts under 
 and reports its health, on the same JSON lines and command line as the .NET engine in
 `engine/ediabasd-net` ([docs/api.md](../docs/api.md#ediabasd-stdio-native-engine)).
 
-It reads the SGBD files themselves and runs no job: its interpreter core exists but no command
-reaches it ([below](#the-interpreter-core-not-reachable-from-ediabasd)). It never opens the
-cable, sets a line, sends anything or writes a latch. `health` asks the cable layer (`kline`)
-only for the cable's state, its holders and the frame gate's identity, none of which opens the
-device. `unlatch` removes a latch the .NET engine wrote.
+It reads the SGBD files themselves and runs no job. Since plan 5, task 10 the binary links the
+job service, the interpreter core ([below](#the-interpreter-core)) and the link
+([below](#the-link)), but its front is given no cable, so `job` and `jobs` answer
+`no_interpreter` before their params are read (D1, and [the barrier](#what-keeps-the-installed-binary-from-the-cable)).
+It never opens the cable, sets a line, sends anything or writes a latch. `health` asks the cable
+layer (`kline`) only for the cable's state, its holders and the frame gate's identity, none of
+which opens the device. `unlatch` removes a latch the .NET engine wrote.
 
 ## Build and test
 
@@ -62,7 +64,7 @@ error. The config, the audit log and the state folder are the .NET engine's. Bot
 to the same audit log; this one writes `zig-stdio` (serve) or `zig-cli` (a command) as a line's
 origin where the .NET engine writes `stdio` or `cli`, so the two can be told apart.
 
-## The interpreter core (linked into `ediabasd`, which runs no job: D1)
+## The interpreter core
 
 `src/interp/` holds the BEST/2 interpreter, ported 1:1 from EdiabasLib at the submodule's
 commit, quirks included: the run-time view of an SGBD (`container.zig`), error codes and .NET's
@@ -72,31 +74,34 @@ upstream's 184 opcodes (`run.zig`, `ops_*.zig`; the other 16 upstream leaves uni
 The 71 that reach outside the machine run through the job host: results (`results.zig`), the
 config properties (`props.zig`), tables (`tables.zig`), the clock (`clock.zig`), user files
 (`files.zig`) and the interface table (`iface.zig`) with its offline and capture
-implementations; the live one is the link's ([below](#the-link-not-reachable-from-ediabasd)).
-Nothing in the installed `ediabasd` calls any of it: `job` and `jobs` still answer
-`no_interpreter` (D1), and nothing under `src/interp/` or `src/dev/` imports the cable layer:
-only `src/link/` and `src/testing/replay.zig` name libkline's session (and `health.zig` asks it
-for the cable's state). A structure test in `src/root.zig` (ruling R-nointerp) holds the
-first, by reading the source text: a file outside `src/interp/`, `src/dev/`, `src/testing/` and
-`root.zig` itself names no `interp/` import path, `.interp` declaration or `"interp"` string; no
-`dev/` import, `.dev` declaration or `"dev"` string; no `.testing` declaration or `"testing"` string
-(`std.testing` aside); from `src/testing/` it imports only `ecu.zig` and `sgbd_builder.zig`,
-which are held to the same rules; it imports none of the three link files that name the
-interpreter (`link/live.zig`, `link/obd.zig`, `link/params.zig`) and names no `.link` declaration
-(`@"link"` and `@field(x, "link")` included);
-and it imports no path that leaves `src/` (an absolute one included), and, if it is not one of
-those helpers or link files, no path with a `..` segment at all (so `../src/dev/run_jobs.zig`
-from `main.zig` is refused, not resolved back into `src/`); import paths are read with their
-escapes decoded. The three link files, and the two helpers their own tests use
-(`testing/link_cases.zig`, `testing/replay.zig`; ruling P4-R15), are scanned with one waiver
-(plan 4, ruling P4-R13): they may import the link files, those two helpers and, of the
-interpreter, only `errors.zig`, `clock.zig`, `iface.zig`, `machine.zig` and `props.zig`; every
-other rule holds for them. So no import
-path or declaration reference written in `main.zig`, `front.zig` or another file so scanned leads
-to the interpreter, directly or through the dev runner, a test helper or the link. What a text scan
-cannot see (a name built at comptime, a new name in `root.zig`, a
-module from `build.zig`) is in section 28. The D1 test holds the second. The tests that hold this
-are in
+implementations; the live one is the link's ([below](#the-link)).
+The installed `ediabasd` links it (the front builds the job service) but runs none of it: its
+front is given no cable, so `job` and `jobs` answer `no_interpreter` (D1;
+[the barrier](#what-keeps-the-installed-binary-from-the-cable)). Nothing under `src/interp/` or
+`src/dev/` imports the cable layer: only `src/link/` and `src/testing/replay.zig` name libkline's
+session (and `health.zig` asks it for the cable's state). A structure test in `src/root.zig`
+(ruling R-nointerp) holds who may import the interpreter, by reading the source text: a file
+outside `src/interp/`, `src/dev/`, `src/testing/` and `root.zig` itself names no `interp/` import
+path, `.interp` declaration or `"interp"` string; no `dev/` import, `.dev` declaration or `"dev"`
+string; no `.testing` declaration or `"testing"` string (`std.testing` aside); from
+`src/testing/` it imports only `ecu.zig` and `sgbd_builder.zig`, which are held to the same
+rules, but for the waivers below; it imports none of the three link files that name the
+interpreter (`link/live.zig`, `link/obd.zig`, `link/params.zig`) and names no `.link`
+declaration (`@"link"` and `@field(x, "link")` included); and it imports no path that leaves
+`src/` (an absolute one included), and, if it is not one of those helpers or link files, no
+path with a `..` segment at all (so `../src/dev/run_jobs.zig` from `main.zig` is refused, not
+resolved back into `src/`); import paths are read with their escapes decoded. The waivers, each
+a named list of files: the three link files and the two helpers their own tests use
+(`testing/link_cases.zig`, `testing/replay.zig`; ruling P4-R15) may import the link files, those
+two helpers and, of the interpreter, only `errors.zig`, `clock.zig`, `iface.zig`, `machine.zig`
+and `props.zig` (plan 4, ruling P4-R13); the job service's files that name the interpreter and
+the engine runner and its cable (`service/`) may import their own few interpreter files and
+their test helpers; `front.zig` may import the service files and the engine runner and its
+cable, and its tests `testing/scripted_runner.zig`; `stdio.zig`'s tests may import
+`testing/scripted_runner.zig` and `testing/cable_rig.zig`. Every other rule holds for them. What a
+text scan cannot see (a name built at comptime, a new name in `root.zig`, a module from
+`build.zig`) is in section 28, and the symbol check in `src/main.zig` reads what the compiler
+kept. The tests that hold this are in
 [m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
 
 It is reached from tests, from the job service's files under `src/service/` (which the front
@@ -119,7 +124,7 @@ c's rows. Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-t
 and [part 4](../docs/native/m3-results.md#part-4-jobs-and-the-outside). The runner:
 [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
 
-## The link (linked into `ediabasd`, which is given no cable: D1)
+## The link
 
 `src/link/` ports the external-transport path of EdiabasLib's `EdInterfaceObd` and the .NET
 binding over it (`engine/EdiabasLib.Native/KlineInterface.cs`, `KlineTransport.cs`), 1:1, quirks
@@ -145,22 +150,50 @@ and by none across a send or a receive.
 
 The link never opens a session: it is handed an `Opener`. Every opener that exists opens a
 libkline recording (`src/testing/replay.zig`'s, and `src/testing/cable_rig.zig`'s over it), so
-the link is only ever given a replay. It is reached only from tests, from the dev runner
+the link is only ever given a replay. It is reached from tests, from the dev runner
 (`ediabasd-run run --interface replay`, `follow --interface replay`, `gate-screen`) and from the
 job service's engine runner and its cable (`src/service/engine_runner.zig`, `cable.zig`), which
-nothing installed imports yet. The structure tests in `src/root.zig` hold
-this (plan 4 narrowed the D1 test to it): only `src/link/` and `src/testing/replay.zig` name the
-parts of libkline that open the cable, and they name only a stated list of its names, with no
-reflection; no source file names libkline's device open; the replay open is named only in
-`src/testing/replay.zig`; and the installed front reaches nothing of `link/`, `interp/` or `dev/`,
-nor the engine runner or its cable.
-The symbol checks read the compiled binaries: the installed `ediabasd`, `ediabasd-run` and every
-test binary hold no device open, and the installed `ediabasd` nothing of the link, the recording
-opener or the interpreter. What these cannot see, and each test, is in
-[m3-results.md, section 37](../docs/native/m3-results.md#37-what-this-does-not-cover). The device
-opener, the gate identity check and the holder lookup are plan 5's tasks still to come (the latch
-writer, `src/latch.zig`, and the runner's holder check over a `Cable` are built). Results:
+the front builds when it is given a cable; the installed binary links them and is given none.
+The structure tests in `src/root.zig` hold that (plan 4 narrowed the D1 test to it): only
+`src/link/` and `src/testing/replay.zig` name the parts of libkline that open the cable, and
+they name only a stated list of its names, with no reflection; no source file names libkline's
+device open; the replay open is named only in `src/testing/replay.zig`. The device opener and
+the holder lookup at the car are task 15's. Results:
 [m3-results.md, part 5](../docs/native/m3-results.md#part-5-the-bmw-fast-link).
+
+## What keeps the installed binary from the cable
+
+Since plan 5, task 10 the installed `ediabasd` links the job service, the engine runner, the
+interpreter, the link and libkline's session methods. It is given no cable, and holds no way
+to make one. Five checks hold that, each seeing what the others cannot:
+
+- "main.zig names nothing of link, interp, dev or testing" (`src/root.zig`) reads `main.zig`:
+  both `Front.init` calls pass `.{}` and `handle` passes no params text; it names of the engine
+  module only `config`, `front`, `health`, `latch` and `stdio`, and `Front` only in its
+  declaration and as `Front.init(`; it uses no `@call`, `@field` or `@FieldType` and names no
+  `jobs`, `Options`, `Cable` or `opener`; it sets no front option by name. Thirty-three
+  mutations, each with the reason it must be caught for, are in the test. It reads text: a
+  spelling it does not know is the next test's.
+- "front.zig, stdio.zig and health.zig name nothing of dev, reach interp and link only through
+  service, and name testing only inside their tests" (`src/root.zig`) walks the files `main.zig`
+  reaches by non-test imports: none reaches `dev/` or `testing/`; `interp/` and `link/` only
+  from the service files; and none, outside its tests, builds a `Cable` or an `Opener`, passes a
+  cable on (but `front.zig`, which hands the one it is given to the engine runner), or calls
+  `Front.init` (but `main.zig`). What is test code is read by a heuristic (`testOnly`): a test
+  block, or a top-level declaration nothing outside the tests names; it errs towards reached.
+- The front's test-only options (`runner`, `source`, `clock`, `gate`, `engine_clock`) are `void`
+  outside a test build (`src/front.zig`, `TestOnly`): the compiler, not a scan, keeps the
+  installed binary from overriding the gate or the runner. Only `cable` is a field there.
+- "serve: job and jobs answer no_interpreter, and nothing is left in the state folder"
+  (`src/main.zig`) runs the compiled binary: `job` and `jobs`, with and without params, answer
+  `no_interpreter`, and no latch or variant file is written. It sees what the binary does, not
+  what it could do with another input.
+- "the installed executable holds no opener of the cable or of a recording, and no test helper
+  or dev tool" (`src/main.zig`) reads the compiled binary's symbols: no libkline session or
+  port open, no recording loader or writer, no `Opener` implementation (`.openFn`), no test
+  helper and no dev tool. Each needle was shown to match by a build that linked its thing
+  (task 10, fix round 1). It cannot see a raw OS open of a device node written by hand, or a
+  call a release build inlines (the tests read Debug builds).
 
 ## How it differs from the .NET engine
 
