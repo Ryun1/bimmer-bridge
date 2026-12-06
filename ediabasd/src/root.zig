@@ -307,6 +307,9 @@ fn importsOf(a: std.mem.Allocator, f: Source) !Imports {
             const binding = try identName(a, tokenText(f.text, toks[i - 2]));
             for (toks, 0..) |t, j| {
                 if (j == i - 2 or t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(f.text, t)), binding)) continue;
+                // The same name bound to the same module again (one binding per test, as
+                // dev/run_main.zig's tests do): its uses are held all the same.
+                if (try bindsModule(a, f.text, toks, j, target)) continue;
                 if (j + 2 >= toks.len or toks[j + 1].tag != .period or toks[j + 2].tag != .identifier) {
                     std.debug.print("{s}: {s} (the module \"{s}\") is used other than as {s}.member\n", .{ f.path, binding, target, binding });
                     return error.TestUnexpectedResult;
@@ -322,6 +325,16 @@ fn importsOf(a: std.mem.Allocator, f: Source) !Imports {
     return .{ .files = files.items, .modules = mods.items };
 }
 
+/// Whether the identifier at `j` is the name declared by `const name = @import("module");` (or
+/// `var`), the module being `module`.
+fn bindsModule(a: std.mem.Allocator, text: [:0]const u8, toks: []const std.zig.Token, j: usize, module: []const u8) !bool {
+    if (j == 0 or j + 6 >= toks.len) return false;
+    if (toks[j - 1].tag != .keyword_const and toks[j - 1].tag != .keyword_var) return false;
+    if (toks[j + 1].tag != .equal or toks[j + 2].tag != .builtin or !std.mem.eql(u8, tokenText(text, toks[j + 2]), "@" ++ "import")) return false;
+    if (toks[j + 3].tag != .l_paren or toks[j + 4].tag != .string_literal or toks[j + 5].tag != .r_paren or toks[j + 6].tag != .semicolon) return false;
+    return std.mem.eql(u8, try literal(a, tokenText(text, toks[j + 4])), module);
+}
+
 fn named(list: []const []const u8, name: []const u8) bool {
     for (list) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
@@ -334,6 +347,23 @@ const cable_parts = [_][]const u8{ "port", "session", "Port", "Session", "record
 /// The files that may name `cable_parts`: the link, and the recording opener under testing/.
 fn mayNameCable(f: Source) bool {
     return f.under("link") or std.mem.eql(u8, f.path, "testing/" ++ "re" ++ "play.zig");
+}
+
+test "importsOf: a module bound to one name in several places is followed at each binding" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const twice: [:0]const u8 = "test { const k = @import(\"kline\"); _ = k.Session; }\ntest { const k = @import(\"kline\"); _ = k.port; }\n";
+    const got = try importsOf(a, .{ .path = "x.zig", .text = twice, .decoded = twice });
+    // Each of the two bindings follows every use of the name: both members, at each.
+    try std.testing.expectEqual(2, got.modules.len);
+    for (got.modules) |m| {
+        try std.testing.expectEqualStrings("kline", m.name);
+        try std.testing.expectEqual(2, m.members.len);
+        try std.testing.expectEqualStrings("Session", m.members[0]);
+        try std.testing.expectEqualStrings("port", m.members[1]);
+    }
+    // Any other use of the name is still refused, as before.
 }
 
 test "D1: only src/link/ and src/testing/replay.zig name the parts of libkline that open the cable" {
