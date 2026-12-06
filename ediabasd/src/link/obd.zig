@@ -374,7 +374,7 @@ pub const Obd = struct {
         return switch (parsed) {
             .raise => |code| .{ .raise = code },
             .failed => |f| .{ .failed = f },
-            .upstream_only => self.lineRefused(),
+            .upstream_only => self.lineRefused(block),
             .params => |p| self.setLine(p),
         };
     }
@@ -977,10 +977,17 @@ pub const Obd = struct {
     /// whose first check (KlineTransport.cs:292) refuses it on a latched transport with no libkline
     /// call. Every such concept is one the gate refuses, so the declaration has latched an open
     /// session; with none open, KlineTransport declares nothing and libkline's answer to the null
-    /// handle is Io (KlineTransport.cs:307, capi.zig). Either way IFH-0041 (Obd:883), and the line
-    /// this engine does not compute is never asked for.
-    fn lineRefused(self: *Obd) SetResult {
-        _ = self.check(if (self.latched) .gate_refused else .io);
+    /// handle is Io (KlineTransport.cs:307, capi.zig), unless the block's baud (index 1, as each
+    /// of these concepts reads it) is 0 or below: SetConfig's own guard refuses that first, a
+    /// config error that keeps no reason (KlineTransport.cs:297; final review A1, Minor 1). Every
+    /// way IFH-0041 (Obd:883), and the line this engine does not compute is never asked for.
+    fn lineRefused(self: *Obd, block: []const u32) SetResult {
+        const baud: i32 = if (block.len > 1) @bitCast(block[1]) else 0;
+        if (self.latched) {
+            _ = self.check(.gate_refused);
+        } else if (baud > 0) {
+            _ = self.check(.io);
+        }
         return .{ .raise = errors.ifh_0041 };
     }
 
@@ -1353,6 +1360,33 @@ test "connect declares a block set before it again, as KlineTransport does; with
     try testing.expect(r.obd.connect());
     try testing.expectEqual(1, r.replay.opens());
     // The first failure is kept.
+    try testing.expectEqual(Reason.io, r.obd.lastReason());
+}
+
+test "a concept with no transport here, set before a connect: a baud of 0 or below keeps no reason, as the binding's SetConfig" {
+    // Final review A1, Minor 1. Not connected, nothing is declared (KlineTransport.cs:155), so
+    // nothing latches; upstream's setter goes on to SetConfig, which refuses a baud <= 0 as a
+    // config error before libkline is called, keeping no reason (KlineTransport.cs:297), and
+    // calls libkline's null handle otherwise (Io). IFH-0041 either way (Obd:883).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_]u32{ 0, 0x80000000 }) |baud| {
+        const r = try link_cases.Rig.create(testing.allocator, a, testing.io, tmp.dir, if (baud == 0) "r0.jsonl" else "r1.jsonl", &.{}, true);
+        defer r.deinit();
+        for ([_]u32{ 5, 6 }) |concept| {
+            try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try r.obd.setCommParameter(&.{ concept, baud, 0, 0, 0, 1200, 20, 10 }));
+        }
+        try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try r.obd.setCommParameter(&([_]u32{ 0x010C, baud } ++ [_]u32{0} ** 31)));
+        try testing.expectEqual(Reason.ok, r.obd.lastReason());
+        try testing.expect(!r.obd.isLatched());
+        try testing.expectEqual(0, r.replay.opens());
+    }
+    const r = try link_cases.Rig.create(testing.allocator, a, testing.io, tmp.dir, "r2.jsonl", &.{}, true);
+    defer r.deinit();
+    try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try r.obd.setCommParameter(&.{ 6, 9600, 0, 0, 0, 1200, 20, 10 }));
     try testing.expectEqual(Reason.io, r.obd.lastReason());
 }
 
