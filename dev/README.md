@@ -76,6 +76,46 @@ node dev/telegrams.ts timing ~/m2/b/*.jsonl
 node dev/telegrams.ts split ~/m2/b/kline-….jsonl --out ~/m3/sessions
 ```
 
+`recordings` compares one engine's libkline recording with another's, call by call (trip E's
+tripwire: the next step is sent only on exit 0):
+
+```sh
+node dev/telegrams.ts recordings ~/m2/d/first/*.jsonl --with ~/m2/d/second/*.jsonl --labels first,second
+node dev/telegrams.ts recordings ~/m2/c/*.jsonl --with ~/m2/c/*.jsonl --requests --labels c,c
+```
+
+A session starts at each `open` and ends at its `close`; every event in between is a call. A
+call is compared as text without its time (`t_us`, `start_us`): `concept` and its parameters,
+`line` with baud, bits and parity, `dtr`/`rts`/`break` on or off, `interbyte` and its ms,
+`purge`, `send` and its bytes, `recv` with the length it asked for and its two timeouts, `dsr`,
+`refused` with all its fields, and an op this tool does not know with all its fields (so a newer
+recorder is compared, not skipped). What a `recv` received (and why it failed) and what a `dsr`
+read are compared too, separately: the same call that returned something else is a data
+difference. Each side's files are read one by one and their sessions joined in the order given (a
+run's file names sort by time); sessions are paired in order, and their calls in order. It prints
+each side's sessions and calls, then `All N calls are the same, and so is everything they
+returned.`, or the first call that differs (session and call index from 0, both sides' texts), or
+up to 20 data differences and their count. Labels default to `a,b`.
+
+Exit 0 only when both sides have as many sessions, at least one call was compared and nothing
+differs: two sides with no session, or with sessions holding no call, are not the same (exit 1,
+"Nothing was compared"). Exit 1 when they differ; exit 2 on a usage error (no file on a side,
+`--labels` not two names, an unknown flag) or a file it cannot read or parse (an event before the
+file's first `open` or after a `close`, a line that is not an event; the error names the file and
+the line).
+
+`--requests` drops every `recv` and `dsr` from both sides before comparing, and compares nothing
+they returned: what is left is what the engine did to the line and what it sent (`All N line
+changes and sends are the same; receives and what they returned were not compared.`). It is for
+recordings that cannot match receive for receive: one made before 2026-12-04 has no `want` or
+timeouts in its receives and no receive for one that got nothing, and one made before libkline's
+recording format 2 (P1) has no DSR reads.
+
+`timing`'s last column, `gap ms min/median/max`, is the time from the last receive before a send
+to that send, in the same session (`-` when no send follows a receive). Since trip E, `timing`
+reads each file's sessions as `recordings` does, so a file it cannot parse that way (one whose
+first event is not `open`) is an error on stderr and exit 1, where it printed a row before.
+
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
 
 Talks to nothing. `build` splits every `*.jsonl` of `--recordings` (but names starting with `.`,

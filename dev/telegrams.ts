@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Telegrams (M2): compare EDIABAS's IFH trace from the VM with a libkline recording of the same
- * read, measure echo and reply times, and split a recording into one file per session. Talks to
- * nothing; only split writes, and only new files.
+ * read, compare one recording with another call by call, measure echo, reply and gap times, and
+ * split a recording into one file per session. Talks to nothing; only split writes, and only new
+ * files.
  *
  *   node dev/telegrams.ts compare ~/m2/b-ifh.trc ~/m2/b/kline-….jsonl… [--at N]
  *
@@ -10,7 +11,19 @@
  * keeps earlier sessions, so compare starts at the trace exchange whose request is the recording's
  * first and from which the most exchanges match (or at exchange N with --at), and lists the
  * other candidates.
+ *   node dev/telegrams.ts recordings ~/m2/d/first/*.jsonl --with ~/m2/d/second/*.jsonl [--requests] [--labels a,b]
+ *
+ * recordings pairs the two sides' sessions in order, and their calls (every event but open and
+ * close, without its time) in order. Each side's files are parsed one by one and their sessions
+ * joined in the order given. It exits 0 only when both sides have as many sessions, at least one
+ * call was compared, every call is the same and so is everything it returned; 1 when they are not
+ * the same, or nothing was compared; 2 on a usage error or a file it cannot read or parse.
+ * --requests drops receives and DSR reads from both sides first: what is left is what the engine
+ * did to the line and what it sent.
  *   node dev/telegrams.ts timing ~/m2/b/*.jsonl
+ *
+ * timing's last column is the gap from the last receive before a send to that send. A file whose
+ * sessions cannot be read (an event before its first open) is an error on stderr, and exit 1.
  *   node dev/telegrams.ts split ~/m2/b/kline-….jsonl… --out DIR
  *
  * split writes each input's sessions (a session starts at each "open" event) to
@@ -25,9 +38,9 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
-import { bestStart, compareExchanges, startCandidates, hex, parseIfhTrace, parseRecording, recordingLines, splitSessions, timing, type Exchange, type Stats } from "./telegrams-lib.ts";
+import { bestStart, compareExchanges, compareSessions, gapStats, startCandidates, hex, parseIfhTrace, parseRecording, parseSessions, recordingLines, splitSessions, timing, type Exchange, type RecSession, type Stats } from "./telegrams-lib.ts";
 
-const USAGE = "usage: telegrams.ts compare IFH.trc RECORDING.jsonl… [--at N] | telegrams.ts timing RECORDING.jsonl… | telegrams.ts split RECORDING.jsonl… --out DIR";
+const USAGE = "usage: telegrams.ts compare IFH.trc RECORDING.jsonl… [--at N] | telegrams.ts recordings A.jsonl… --with B.jsonl… [--requests] [--labels a,b] | telegrams.ts timing RECORDING.jsonl… | telegrams.ts split RECORDING.jsonl… --out DIR";
 
 function side(name: string, x: Exchange | null): string[] {
   if (!x) return [`  ${name}: (none: this side ended)`];
@@ -60,13 +73,107 @@ function compare(tracePath: string, recordingPaths: string[], at: number | null)
 const ms = (s: Stats) => (s.n === 0 ? "-" : `${s.minMs.toFixed(1)} / ${s.medianMs.toFixed(1)} / ${s.maxMs.toFixed(1)}`);
 
 function timingTable(paths: string[]): number {
-  console.log(["recording", "latency", "echoes", "echo ms min/median/max", "replies", "reply ms min/median/max", "short reads", "empty receives", "refused"].join("\t"));
+  console.log(["recording", "latency", "echoes", "echo ms min/median/max", "replies", "reply ms min/median/max", "short reads", "empty receives", "refused", "gap ms min/median/max"].join("\t"));
+  let code = 0;
   for (const p of paths) {
-    const r = parseRecording(readFileSync(p, "utf8"));
-    const t = timing(r.exchanges);
-    console.log([basename(p), r.latency ?? "-", t.echo.n, ms(t.echo), t.reply.n, ms(t.reply), r.shortReads, r.emptyReceives, r.refused].join("\t"));
+    let row: (string | number)[];
+    try {
+      const text = readFileSync(p, "utf8");
+      const r = parseRecording(text);
+      const t = timing(r.exchanges);
+      row = [basename(p), r.latency ?? "-", t.echo.n, ms(t.echo), t.reply.n, ms(t.reply), r.shortReads, r.emptyReceives, r.refused, ms(gapStats(parseSessions(text)))];
+    } catch (e) {
+      // A file that cannot be read whole is an error, never a row of dashes.
+      console.error(`telegrams: ${p}: ${e instanceof Error ? e.message : String(e)}`);
+      code = 1;
+      continue;
+    }
+    console.log(row.join("\t"));
   }
-  return 0;
+  return code;
+}
+
+/** The recordings command line: A… --with B… [--requests] [--labels a,b], in any order; null on a usage error. */
+function parseRecordingsArgs(args: string[]): { a: string[]; b: string[]; requestsOnly: boolean; labels: [string, string] } | null {
+  const a: string[] = [];
+  const b: string[] = [];
+  let withSeen = false;
+  let requestsOnly = false;
+  let labels: [string, string] | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--with") {
+      if (withSeen) return null;
+      withSeen = true;
+    } else if (arg === "--requests") {
+      requestsOnly = true;
+    } else if (arg === "--labels") {
+      const names = args[i + 1]?.split(",");
+      if (labels !== null || names === undefined || names.length !== 2 || names.some((n) => n === "" || n.startsWith("--"))) return null;
+      labels = [names[0]!, names[1]!];
+      i++;
+    } else if (arg.startsWith("--")) {
+      return null;
+    } else {
+      (withSeen ? b : a).push(arg);
+    }
+  }
+  if (!withSeen || a.length === 0 || b.length === 0) return null;
+  return { a, b, requestsOnly, labels: labels ?? ["a", "b"] };
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** What a call returned, readable when it returned nothing. */
+const returned = (data: string) => (data === "" ? "(nothing)" : data.startsWith(" ") ? `(nothing)${data}` : data);
+const MAX_DATA_DIFFERENCES = 20;
+
+/** Exit 0 when the two sides are the same, 1 when not (or nothing was compared), 2 when a file cannot be read or parsed. */
+function recordings(aPaths: string[], bPaths: string[], requestsOnly: boolean, [la, lb]: [string, string]): number {
+  const read = (paths: string[]): RecSession[] | null => {
+    const out: RecSession[] = [];
+    for (const p of paths) {
+      try {
+        out.push(...parseSessions(readFileSync(p, "utf8")));
+      } catch (e) {
+        console.error(`telegrams: ${p}: ${e instanceof Error ? e.message : String(e)}`);
+        return null;
+      }
+    }
+    return out;
+  };
+  const a = read(aPaths);
+  const b = a === null ? null : read(bPaths);
+  if (a === null || b === null) return 2;
+
+  const count = (label: string, s: RecSession[]) => `${label}: ${plural(s.length, "session", "sessions")}, ${plural(s.reduce((n, x) => n + x.calls.length, 0), "call", "calls")}`;
+  console.log(`${count(la, a)}; ${count(lb, b)}.`);
+  const r = compareSessions(a, b, { requestsOnly });
+  if (r.same) {
+    console.log(requestsOnly ? `All ${r.callsCompared} line changes and sends are the same; receives and what they returned were not compared.` : `All ${r.callsCompared} calls are the same, and so is everything they returned.`);
+    return 0;
+  }
+  if (r.dataDifferences.length > 0) {
+    const n = r.dataDifferences.length;
+    console.log(`${n === 1 ? "1 call is" : `${n} calls are`} the same call but returned something else:`);
+    for (const d of r.dataDifferences.slice(0, MAX_DATA_DIFFERENCES)) {
+      console.log(`  session ${d.session}, call ${d.index}: ${d.call}`);
+      console.log(`    ${la}: ${returned(d.a)}`);
+      console.log(`    ${lb}: ${returned(d.b)}`);
+    }
+    if (n > MAX_DATA_DIFFERENCES) console.log(`  … and ${n - MAX_DATA_DIFFERENCES} more.`);
+  }
+  const d = r.firstCallDifference;
+  if (d !== null) {
+    console.log(`The calls differ at session ${d.session}, call ${d.index}:`);
+    console.log(`  ${la}: ${d.a ?? "(none: this side has no call here)"}`);
+    console.log(`  ${lb}: ${d.b ?? "(none: this side has no call here)"}`);
+  } else if (r.sessions.a !== r.sessions.b) {
+    console.log(`The sides have different numbers of sessions: ${la} ${r.sessions.a}, ${lb} ${r.sessions.b}.`);
+  } else if (r.callsCompared === 0) {
+    const what = requestsOnly ? "a line change or send" : "a call";
+    console.log(`Nothing was compared: ${r.sessions.a === 0 ? "neither side has a session" : `no session has ${what}`}.`);
+  }
+  return 1;
 }
 
 function split(paths: string[], outDir: string): number {
@@ -144,6 +251,10 @@ export function main(argv: string[]): number {
     const at = i >= 0 && /^\d+$/.test(rest[i + 1] ?? "") ? Number(rest[i + 1]) : null;
     const files = i >= 0 ? [...rest.slice(0, i), ...rest.slice(i + 2)] : rest;
     if ((i < 0 || at !== null) && files.length >= 2) return compare(files[0]!, files.slice(1), at);
+  }
+  if (cmd === "recordings") {
+    const o = parseRecordingsArgs(rest);
+    if (o !== null) return recordings(o.a, o.b, o.requestsOnly, o.labels);
   }
   if (cmd === "timing" && rest.length >= 1) return timingTable(rest);
   if (cmd === "split") {
