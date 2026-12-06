@@ -300,6 +300,24 @@ public class Ds2CensusTests
         Assert.Empty(Ds2Census.PossibleConflicts([new Ds2FileRow("a.prg", [6], [plain, same])]));
     }
 
+    // P10-R4: a run that ends normally with a JOB_STATUS that is not OKAY may have stopped early.
+
+    [Fact]
+    public void AJobThatEndsNotOkay_IsNotOkay()
+    {
+        var j = Job(ExtraFile(), "STATUS_NOT_OKAY");
+        Assert.Equal("not_okay", j.Status);
+        Assert.Equal(["12 04 0A"], j.Sends.Select(s => s.Hex));
+        Assert.All(j.Runs, run => Assert.Equal("ERROR_ECU_RESPONSE", run.JobStatus));
+        Assert.Equal(1, Tally(Extra.Value, "jobs that ended not OKAY"));
+        // A job with no JOB_STATUS result is unchanged.
+        Assert.All(Job(ExtraFile(), "IDENT").Runs, run => Assert.Null(run.JobStatus));
+        Assert.Equal("constant", Job(ExtraFile(), "IDENT").Status);
+        // After error and incomplete, before no_send.
+        Assert.Equal("incomplete", Ds2Census.StatusOf(false, false, true, true, true, false, notOkay: true));
+        Assert.Equal("not_okay", Ds2Census.StatusOf(false, false, true, false, false, false, notOkay: true));
+    }
+
     [Fact]
     public void ASendUnderAnotherConcept_IsNotADs2Telegram()
     {

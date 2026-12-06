@@ -17,12 +17,14 @@ public sealed record Ds2Send(string Hex, string Kind, uint? Concept, string Addr
 
 /// One run of a job: the fake's filler and default answer length, what the job's segment sent,
 /// every interface call in it, and how the segment ended (null, "aborted", an EDIABAS error's
-/// name, or "exception: TYPE").
-public sealed record Ds2Run(int Filler, int AnswerLength, Ds2Send[] Sends, string[] Calls, string Error);
+/// name, or "exception: TYPE"). JobStatus: the job's JOB_STATUS result when it ended normally
+/// (the first that is not OKAY if a result set has one), null when it has none (ruling P10-R4);
+/// always null on INITIALISIERUNG's and ENDE's rows.
+public sealed record Ds2Run(int Filler, int AnswerLength, Ds2Send[] Sends, string[] Calls, string Error, string JobStatus = null);
 
 /// One job of a DS2 file. Class: init, exit, read (IDENT, FS_LESEN, STATUS_*, as written) or
-/// other. Status, the first that holds: args, reaches, unlisted, error, incomplete, no_send,
-/// variable, constant (Ds2Census.StatusOf). Sends: the first run's. AnswerLens: the first run's
+/// other. Status, the first that holds: args, reaches, unlisted, error, incomplete, not_okay,
+/// no_send, variable, constant (Ds2Census.StatusOf). Sends: the first run's. AnswerLens: the first run's
 /// xawlen values. OtherConcepts: concepts other than 6 any run set. Ds2Params: every concept-6
 /// block any run set (INITIALISIERUNG's first is the file's Params). Reaches: the reaching calls
 /// any run made and the reaching mnemonics of the job's listing. Listed: BESTDIS listed the job.
@@ -143,7 +145,7 @@ public static partial class Ds2Census
         {
             var runs = RunPlan.Select(p => Carrier(ecuPath, sgbd, job, p, limit)).ToList();
             carriers.AddRange(runs);
-            jobs.Add(Row(job, ClassOf(job), runs.Select(r => (r.Plan, r.Job, r.JobError)).ToList(), listing, meta, inherited: !meta.Own.Contains(job)));
+            jobs.Add(Row(job, ClassOf(job), runs.Select(r => (r.Plan, r.Job, r.JobError, r.JobStatus)).ToList(), listing, meta, inherited: !meta.Own.Contains(job)));
         }
         // A file with no other job carries its INITIALISIERUNG and ENDE on explicit runs of
         // INITIALISIERUNG, whose own job segment is dropped.
@@ -151,12 +153,12 @@ public static partial class Ds2Census
             carriers.AddRange(RunPlan.Select(p => Carrier(ecuPath, sgbd, Init, p, limit)));
 
         var initName = meta.Jobs.FirstOrDefault(IsInit) ?? Init;
-        var initRow = Row(initName, "init", carriers.Select(c => (c.Plan, c.Init, c.InitError)).ToList(), listing, meta, inherited: !meta.Own.Contains(initName));
+        var initRow = Row(initName, "init", carriers.Select(c => (c.Plan, c.Init, c.InitError, (string)null)).ToList(), listing, meta, inherited: !meta.Own.Contains(initName));
         var all = new List<Ds2JobRow> { initRow };
         all.AddRange(jobs);
         var exitName = meta.Jobs.FirstOrDefault(IsExit);
         if (exitName != null)
-            all.Add(Row(exitName, "exit", carriers.Select(c => (c.Plan, c.Exit, c.ExitError)).ToList(), listing, meta, inherited: !meta.Own.Contains(exitName)));
+            all.Add(Row(exitName, "exit", carriers.Select(c => (c.Plan, c.Exit, c.ExitError, (string)null)).ToList(), listing, meta, inherited: !meta.Own.Contains(exitName)));
 
         row = new Ds2FileRow(name, initSets[0], all.ToArray());
         return null;
@@ -271,7 +273,8 @@ public static partial class Ds2Census
     /// A run's two limits: the clock (InfiniteTimeSpan: none) and the opcodes.
     sealed record Limits(TimeSpan Clock, long Opcodes);
 
-    sealed record Carried((byte Filler, int Length) Plan, Ds2Segment Init, string InitError, Ds2Segment Job, string JobError, Ds2Segment Exit, string ExitError);
+    sealed record Carried((byte Filler, int Length) Plan, Ds2Segment Init, string InitError, Ds2Segment Job, string JobError,
+        Ds2Segment Exit, string ExitError, string JobStatus);
 
     static Carried Carrier(string ecuPath, string sgbd, string job, (byte Filler, int Length) plan, Limits limit)
     {
@@ -279,7 +282,7 @@ public static partial class Ds2Census
         var watch = new Stopwatch();
         long opcodes = 0;
         bool aborted = false;
-        string runError = null, exitError = null;
+        string runError = null, exitError = null, jobStatus = null;
         int exitAt;
         EdiabasNet ed = null;
         try
@@ -299,6 +302,7 @@ public static partial class Ds2Census
                 watch.Restart();
                 opcodes = 0;
                 ed.ExecuteJob(job);
+                jobStatus = JobStatusOf(ed); // before ENDE runs a job of its own
             }
             catch (Exception ex) { runError = ErrorName(ex, ed, aborted); }
             exitAt = fake.Segments.Count;
@@ -329,7 +333,17 @@ public static partial class Ds2Census
         // An error before the job's own start is INITIALISIERUNG's (or the file's).
         bool jobStarted = exitAt > 2;
         // An error before it is the job's too: the job did not run to its end.
-        return new Carried(plan, init, jobStarted ? null : runError, jobSeg, runError, exit, exitError);
+        return new Carried(plan, init, jobStarted ? null : runError, jobSeg, runError, exit, exitError, jobStatus);
+    }
+
+    /// The job's JOB_STATUS: the first value that is not OKAY in its result sets, else OKAY if one
+    /// has it, else null.
+    static string JobStatusOf(EdiabasNet ed)
+    {
+        var values = (ed.ResultSets ?? []).Skip(1)
+            .Select(set => set.TryGetValue("JOB_STATUS", out var v) ? v.OpData?.ToString() ?? "" : null)
+            .Where(v => v != null).ToList();
+        return values.FirstOrDefault(v => v != "OKAY") ?? values.FirstOrDefault();
     }
 
     static Ds2Segment Merge(IEnumerable<Ds2Segment> parts)
@@ -362,7 +376,7 @@ public static partial class Ds2Census
 
     // A row.
 
-    static Ds2JobRow Row(string job, string cls, List<((byte Filler, int Length) Plan, Ds2Segment Seg, string Error)> runs,
+    static Ds2JobRow Row(string job, string cls, List<((byte Filler, int Length) Plan, Ds2Segment Seg, string Error, string JobStatus)> runs,
         Dictionary<string, HashSet<string>> listing, Meta meta, bool inherited)
     {
         HashSet<string> section = null;
@@ -373,11 +387,12 @@ public static partial class Ds2Census
         var reaches = runs.SelectMany(r => r.Seg.Reaching).Distinct(StringComparer.Ordinal).ToList();
         if (listed) reaches.AddRange(section.Where(ReachMnemonics.Contains).OrderBy(m => m, StringComparer.Ordinal));
 
-        var runRows = runs.Select(r => new Ds2Run(r.Plan.Filler, r.Plan.Length, r.Seg.Sends.ToArray(), r.Seg.Calls.ToArray(), r.Error)).ToArray();
+        var runRows = runs.Select(r => new Ds2Run(r.Plan.Filler, r.Plan.Length, r.Seg.Sends.ToArray(), r.Seg.Calls.ToArray(), r.Error, r.JobStatus)).ToArray();
         var errors = runs.Select(r => r.Error).Where(e => e != null).Distinct(StringComparer.Ordinal).ToList();
         bool anySent = runs.Any(r => r.Seg.Sends.Count > 0);
         bool differ = runs.Select(r => Signature(r.Seg.Sends)).Distinct(StringComparer.Ordinal).Count() > 1;
-        string status = StatusOf(readsArgs, reaches.Count > 0, listed, errors.Count > 0, anySent, differ);
+        bool notOkay = runs.Any(r => r.JobStatus != null && r.JobStatus != "OKAY");
+        string status = StatusOf(readsArgs, reaches.Count > 0, listed, errors.Count > 0, anySent, differ, notOkay);
 
         var sets = runs.SelectMany(r => r.Seg.ParameterSets).ToList();
         var other = sets.Where(s => s.Length > 0 && s[0] != 6).Select(s => s[0]).Distinct().ToArray();
@@ -387,13 +402,16 @@ public static partial class Ds2Census
             errors.Count > 0 ? string.Join("; ", errors) : null, ds2Params, reaches.ToArray(), listed, runRows);
     }
 
-    /// The status, in the order the plan sets (rulings P10-F2, F3, F4, F7): only `constant` can
-    /// make a job eligible, and each test before it is a doubt that keeps a job from it.
-    public static string StatusOf(bool readsArguments, bool reaches, bool listed, bool anyError, bool anySent, bool runsDiffer) =>
+    /// The status, in the order the plan sets (rulings P10-F2, F3, F4, F7, R4): only `constant` can
+    /// make a job eligible, and each test before it is a doubt that keeps a job from it. notOkay:
+    /// a run ended normally with a JOB_STATUS that is not OKAY, so later sends may be unseen.
+    public static string StatusOf(bool readsArguments, bool reaches, bool listed, bool anyError, bool anySent, bool runsDiffer,
+        bool notOkay = false) =>
         readsArguments ? "args"
         : reaches ? "reaches"
         : !listed ? "unlisted"
         : anyError ? (anySent ? "incomplete" : "error")
+        : notOkay ? "not_okay"
         : !anySent ? "no_send"
         : runsDiffer ? "variable"
         : "constant";
@@ -511,6 +529,7 @@ public static partial class Ds2Census
         t.Add(("jobs that set another concept", jobs.Count(j => j.OtherConcepts.Length > 0)));
         t.Add(("files whose init job sends", r.Files.Count(f => f.Jobs.Any(j => j.Class == "init" && j.Runs.Any(x => x.Sends.Length > 0)))));
         t.Add(("files whose exit job sends", r.Files.Count(f => f.Jobs.Any(j => j.Class == "exit" && j.Runs.Any(x => x.Sends.Length > 0)))));
+        t.Add(("jobs that ended not OKAY", jobs.Count(j => j.Status == "not_okay")));
         t.Add(("runs aborted at the limit", jobs.Sum(j => j.Runs.Count(x => x.Error == "aborted"))));
         t.Add(("read constant telegrams whose data starts with F1",
             jobs.Where(j => j.Class == "read" && j.Status == "constant").Sum(j => j.Sends.Count(s => s.Data != null && s.Data.StartsWith("F1", StringComparison.Ordinal)))));
