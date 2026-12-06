@@ -28,8 +28,8 @@ const runner_mod = @import("service/runner.zig");
 const job_screen = @import("service/job_screen.zig");
 const request = @import("service/request.zig");
 const engine_runner = @import("service/engine_runner.zig");
-/// The interpreter's clock module (Options.clock's), as the service names it.
-pub const clock = service.clock;
+const clock = service.clock;
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 
@@ -51,18 +51,35 @@ pub const Options = struct {
     /// The cable the engine runner opens its sessions on; it must outlive the Front.
     cable: ?cable_mod.Cable = null,
     /// A runner in place of the engine runner (the stuck test's scripted one); with it, `cable`
-    /// is not used.
-    runner: ?runner_mod.Runner = null,
+    /// is not used. Tests only: outside a test build this field is `void` (P5-F3).
+    runner: TestOnly(runner_mod.Runner) = unset(runner_mod.Runner),
     /// What the screen reads; null: the Ecu folder's files (P5-R16: a maker, one per request).
-    source: ?job_screen.Sources = null,
-    /// The service's clock; null: the system's.
-    clock: ?clock.Clock = null,
-    /// The frame gate's identity; null: the built engine's (health.gate).
-    gate: ?health.Gate = null,
-    /// For tests: the interpreter's clock in place of the system's, and no real-time bound on
-    /// ENDE (ruling P5-R28: no test's outcome hangs on real time).
-    engine_clock: ?clock.Clock = null,
+    /// Tests only.
+    source: TestOnly(job_screen.Sources) = unset(job_screen.Sources),
+    /// The service's clock; null: the system's. Tests only.
+    clock: TestOnly(clock.Clock) = unset(clock.Clock),
+    /// The frame gate's identity; null: the built engine's (health.gate). Tests only: an
+    /// installed binary has no way to override the gate (P5-F3).
+    gate: TestOnly(health.Gate) = unset(health.Gate),
+    /// The interpreter's clock in place of the system's, and no real-time bound on ENDE
+    /// (ruling P5-R28: no test's outcome hangs on real time). Tests only.
+    engine_clock: TestOnly(clock.Clock) = unset(clock.Clock),
 };
+
+/// An option only a test build has: `?T` there, `void` in every other build, so the installed
+/// binary has no such field to set (as engine_runner.zig's `box_probe`).
+fn TestOnly(comptime T: type) type {
+    return if (builtin.is_test) ?T else void;
+}
+
+fn unset(comptime T: type) TestOnly(T) {
+    return if (builtin.is_test) null else {};
+}
+
+/// A test-only option's value; null outside a test build.
+fn given(comptime T: type, v: TestOnly(T)) ?T {
+    return if (builtin.is_test) v else null;
+}
 
 /// What `job` and `jobs` need, at a fixed address (the Front is returned by value; the
 /// service, the latch and the engine runner hold pointers into this).
@@ -143,11 +160,12 @@ pub const Front = struct {
             .variants_path = try cfg.variantsPath(sa),
             .approvals_arena = undefined,
             .approvals = try screen.ApprovalList.init(approvals_arena.allocator(), cfg.reviewed_jobs),
-            .gate = options.gate orelse try health.gate(sa),
+            .gate = given(health.Gate, options.gate) orelse try health.gate(sa),
             .cable = options.cable,
             .jobs = jobs,
         };
-        const run: ?runner_mod.Runner = options.runner orelse if (options.cable) |c| blk: {
+        const engine_clock = given(clock.Clock, options.engine_clock);
+        const run: ?runner_mod.Runner = given(runner_mod.Runner, options.runner) orelse if (options.cable) |c| blk: {
             jobs.engine = .init(.{
                 .io = io,
                 .gpa = gpa,
@@ -156,9 +174,9 @@ pub const Front = struct {
                 .latch = &jobs.latch,
                 .variants_path = self.variants_path,
                 .trace_dir = cfg.trace_dir,
-                .clock = options.engine_clock orelse jobs.system.clock(),
+                .clock = engine_clock orelse jobs.system.clock(),
                 .log = &jobs.runner_view.writer,
-                .ende_grace_ms = if (options.engine_clock != null) null else 10_000,
+                .ende_grace_ms = if (engine_clock != null) null else 10_000,
             });
             break :blk jobs.engine.?.runner();
         } else null;
@@ -166,9 +184,9 @@ pub const Front = struct {
             // Set again before each request: the Front is moved once init returns.
             .policy = &self.policy,
             .approvals = &self.approvals,
-            .sources = options.source orelse jobs.files.sources(),
+            .sources = given(job_screen.Sources, options.source) orelse jobs.files.sources(),
             .runner = r,
-            .clock = options.clock orelse jobs.system.clock(),
+            .clock = given(clock.Clock, options.clock) orelse jobs.system.clock(),
             .job_timeout_seconds = std.math.cast(i32, cfg.job_timeout_seconds) orelse std.math.maxInt(i32),
             .max_job_timeout_seconds = std.math.cast(i32, cfg.max_job_timeout_seconds) orelse std.math.maxInt(i32),
             .log = &jobs.service_view.writer,

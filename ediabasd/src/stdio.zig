@@ -652,8 +652,8 @@ test "stdio-cases.json: every line gets the reference's id, ok, code and message
 /// clock: the service judges the request stuck after the timeout and the grace.
 fn stuckFixture(arena: *std.heap.ArenaAllocator) !struct { f: *Fixture, scripted: *scripted_runner.Scripted } {
     const a = arena.allocator();
-    const fixed = try a.create(front_mod.clock.Fixed);
-    fixed.* = .{ .gpa = a, .local = front_mod.clock.localAt(0, 0) };
+    const fixed = try a.create(scripted_runner.clock.Fixed);
+    fixed.* = .{ .gpa = a, .local = scripted_runner.clock.localAt(0, 0) };
     const sc = try a.create(scripted_runner.Scripted);
     sc.* = try .init(a, try std.json.parseFromSliceLeaky(Value, a, "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": null}}", .{ .parse_numbers = false }), try std.json.parseFromSliceLeaky(Value, a, "[\"E1\"]", .{}), fixed);
     // The front frees nothing once stuck: its allocations go to the arena.

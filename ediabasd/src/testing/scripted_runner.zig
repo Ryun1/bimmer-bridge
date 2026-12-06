@@ -36,7 +36,8 @@
 //! lives in the arena it is given, which outlives the service's requests.
 
 const std = @import("std");
-const clock = @import("../interp/clock.zig");
+/// The clock module this runner runs on (its callers build the `clock.Fixed` it is given).
+pub const clock = @import("../interp/clock.zig");
 const results = @import("../interp/results.zig");
 const describe = @import("../describe.zig");
 const seam = @import("../service/runner.zig");
