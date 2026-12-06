@@ -235,7 +235,7 @@ history and audit log in its own folders under `~/m2/e`:
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIG XDG_CONFIG_HOME=$E/xdg-mcp EDIABAS_DATA_DIR=$E/mcp-data \
   EDIABAS_HISTORY_FILE=$E/mcp-data/last-reads.json EDIABAS_AUDIT_LOG=$E/mcp-audit.log \
-  node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --engine ediabasd-zig \
+  node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --engine ediabasd-zig --must-pass \
   --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out $E/zig-faults.txt
 ```
 

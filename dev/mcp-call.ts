@@ -8,7 +8,7 @@
  *
  *   (cd mac-mcp && npm run build)
  *   EDIABAS_BACKEND=native EDIABASD_PATH=… node --import ./dev/ts-resolve.mjs dev/mcp-call.ts \
- *     --engine ediabasd-zig --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out ~/m2/e/zig-faults.txt
+ *     --engine ediabasd-zig --must-pass --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out ~/m2/e/zig-faults.txt
  *
  * It starts mac-mcp/dist/index.js with this Node over stdio, giving it this process's whole
  * environment (the caller chooses the backend, the engine and every folder the server writes).
