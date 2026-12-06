@@ -13,32 +13,39 @@
  * It starts mac-mcp/dist/index.js with this Node over stdio, giving it this process's whole
  * environment (the caller chooses the backend, the engine and every folder the server writes).
  * Then, once each and never again: lists the tools (a missing bridge_health or tool is an error
- * before anything is called), calls bridge_health, and calls the tool only if no health line
- * starts with WARNING (leading spaces ignored) other than those starting with an
- * --allow-warning text, and the health is not an error. The tool is given 120 s; a timeout or a
- * lost server is reported and the tool is not called again.
+ * before anything is called), calls bridge_health, and calls the tool only if the health is
+ * plainly fine: not an error, not empty, and no line that starts (after leading white space)
+ * with WARNING in any letter case, other than those starting exactly with an --allow-warning
+ * text (which must itself start "WARNING:" and name a warning). The tool is given 120 s; a
+ * timeout or a lost server is reported (the read may have reached the car), with what
+ * bridge_health said, and the tool is not called again.
  *
- * --out must not exist (checked before the server starts). It is written once, after the call,
- * and holds what stdout shows: "## bridge_health", its text, "## <tool>", then the tool's text
- * or "(not called: <the blocking lines>)". A run that throws writes no file.
+ * --out must not exist, not even as a dangling link, and its folder must exist and be writable:
+ * checked before the server starts. The result is printed to stdout first, then written to
+ * --out once (flag wx): "## bridge_health", its text, "## <tool>", then the tool's text or
+ * "(not called: <the blocking lines>)". A run that throws writes no file. Build mac-mcp first:
+ * the build in mac-mcp/dist is what runs, whatever src/ holds.
  *
  * Exit codes: 0 the tool answered a result, 1 it answered an error result or anything was thrown
- * (a missing tool, a server that does not start, a timeout), 2 a usage error (an --out that
- * exists included), 3 the health blocked the call.
+ * (a missing tool, a server that does not start, a health that failed to answer, a timeout),
+ * 2 a usage error (an --out that exists or cannot be written included; nothing was started),
+ * 3 the health blocked the call, 5 the result was printed but --out could not be written (the
+ * call was made if the tool's section holds a result: do not repeat it).
  */
-import { existsSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { accessSync, constants, existsSync, lstatSync, statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { startScript } from "./entry-mode.ts";
-import { callOnce, serverParams, type CallOutcome } from "./mcp-call-lib.ts";
+import { allowanceProblem, CallFailedError, callOnce, serverParams, type CallOutcome } from "./mcp-call-lib.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const USAGE =
   "usage: node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --tool NAME --args JSON --out FILE [--allow-warning TEXT]…\n" +
-  '  --args is a JSON object; --allow-warning matches the start of a health line, e.g. "WARNING: this engine is a replay build".\n' +
-  "  Exit 0 a result, 1 an error result or a failure, 2 a usage error, 3 a health warning or error blocked the call.";
+  '  --args is a JSON object; --allow-warning (starting "WARNING:") matches the start of a health line exactly, e.g. "WARNING: this engine is a replay build".\n' +
+  "  Exit 0 a result, 1 an error result or a failure, 2 a usage error, 3 the health blocked the call,\n" +
+  "  5 the result was printed but --out could not be written.";
 
 export interface McpCallArgs {
   tool: string;
@@ -57,7 +64,8 @@ export function parseArgs(argv: string[]): McpCallArgs {
     if (value === undefined) throw new Error(`${flag} needs a value`);
     i++;
     if (flag === "--allow-warning") {
-      if (value === "") throw new Error("--allow-warning needs a text");
+      const problem = allowanceProblem(value);
+      if (problem !== null) throw new Error(problem);
       allowWarnings.push(value);
     } else {
       if (one[flag] !== undefined) throw new Error(`${flag} is given twice`);
@@ -77,6 +85,28 @@ export function parseArgs(argv: string[]): McpCallArgs {
   }
   if (typeof args !== "object" || args === null || Array.isArray(args)) throw new Error("--args must be a JSON object");
   return { tool, args: args as Record<string, unknown>, out, allowWarnings };
+}
+
+/**
+ * Why --out cannot take the result, or null: anything at the path (a dangling link included) is
+ * refused, and its folder must exist and be writable. Checked before the server starts, so the
+ * one call is never made into a file that cannot be written.
+ */
+export function outProblem(out: string): string | null {
+  try {
+    lstatSync(out);
+    return `--out ${out} exists: it is never overwritten`;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return `--out ${out} cannot be checked (${(e as Error).message})`;
+  }
+  const folder = dirname(resolve(out));
+  try {
+    if (!statSync(folder).isDirectory()) return `--out ${out}: ${folder} is not a folder`;
+    accessSync(folder, constants.W_OK);
+  } catch (e) {
+    return `--out ${out}: its folder ${folder} does not exist or cannot be written (${(e as Error).message})`;
+  }
+  return null;
 }
 
 export function report(tool: string, o: CallOutcome): string {
@@ -110,7 +140,8 @@ export async function main(argv: string[], deps: McpCallDeps = defaultDeps): Pro
   let a: McpCallArgs;
   try {
     a = parseArgs(argv);
-    if (existsSync(a.out)) throw new Error(`${a.out} exists: it is never overwritten`);
+    const problem = outProblem(a.out);
+    if (problem !== null) throw new Error(problem);
   } catch (e) {
     deps.err(`${e instanceof Error ? e.message : String(e)}\n${USAGE}`);
     return 2;
@@ -122,15 +153,24 @@ export async function main(argv: string[], deps: McpCallDeps = defaultDeps): Pro
     session = await deps.connect();
     outcome = await callOnce(session.client, a.tool, a.args, { allowWarnings: a.allowWarnings });
   } catch (e) {
+    // What bridge_health said before a call that gave no result is the record of the engine then.
+    if (e instanceof CallFailedError) deps.err(`## bridge_health\n${e.health}\n`);
     deps.err(e instanceof Error ? e.message : String(e));
     return 1;
   } finally {
     await session?.close().catch(() => {});
   }
 
+  // Printed before it is filed: a write that fails must not lose the one read.
   const text = report(a.tool, outcome);
-  writeFileSync(a.out, text, { flag: "wx" });
   deps.out(text);
+  try {
+    writeFileSync(a.out, text, { flag: "wx" });
+  } catch (e) {
+    const called = outcome.result === null ? "the tool was not called" : "the call was made: do not repeat it";
+    deps.err(`the result above was not written to ${a.out} (${e instanceof Error ? e.message : String(e)}); ${called}`);
+    return 5;
+  }
   if (outcome.blockedBy.length > 0) return 3;
   return outcome.isError ? 1 : 0;
 }

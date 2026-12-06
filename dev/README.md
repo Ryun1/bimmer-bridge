@@ -193,20 +193,25 @@ not an event object; and a file it cannot read. A session cut short (no `close`)
 Trip E's roadmap step 4 as one command: one tool call through this checkout's built MCP server
 (`mac-mcp/dist/index.js`, started with the same Node over stdio). **The tool call may talk to the
 car**: run it only at the car, with Ryan's go for that session, or on a replay build. Needs
-`mac-mcp` built (`npm --prefix mac-mcp run build`).
+`mac-mcp` built (`npm --prefix mac-mcp run build`): the caller builds first, because what runs is
+the build in `mac-mcp/dist`, whatever `mac-mcp/src` holds, and the tool does not compare them.
 
 It does, once each and never again: list the server's tools (if `bridge_health` or the tool is
 missing, that is an error and nothing is called; `bridge_health` exists only on the native
-backend), call `bridge_health`, then call the tool, given 120 s, only when the health is clean.
-A health line that starts with `WARNING` (leading spaces ignored) blocks the call unless it
-starts with the text of an `--allow-warning`: the start of the line, never a word inside it, so
-a holder line naming a replay binary still blocks. A `bridge_health` that answers an error blocks
-the call too, with its first line. A tool that times out or a server that goes away is reported
-and the tool is not called again.
+backend), call `bridge_health`, then call the tool, given 120 s, only when the health plainly
+says all is well. A health line that starts with `WARNING` in any letter case (after leading
+white space) blocks the call unless it starts with the text of an `--allow-warning`, compared
+exactly: the start of the line, never a word inside it, so a holder line naming a replay binary
+still blocks. An `--allow-warning` must start with `WARNING:` and a word after it (`replay` or
+`WARNING:` alone is a usage error: it would lift every block). A `bridge_health` that answers an
+error blocks the call too, with its first line, and so does one with no text or only blank lines
+(`bridge_health said nothing`). A tool that times out or a server that goes away is reported on
+stderr with what `bridge_health` said before the call: the read may have reached the car, and the
+tool is not called again.
 
 The server gets this process's whole environment, so the caller chooses the backend, the engine
-and every place the server writes. The trip's step (`zig-faults`), with its own folders under
-`~/m2/e` so nothing goes to the owner's state, history or audit log:
+and every place the server writes. The trip's step (`zig-faults`), with the Mac server's data,
+history and audit log in its own folders under `~/m2/e`:
 
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIG XDG_CONFIG_HOME=$E/xdg-mcp EDIABAS_DATA_DIR=$E/mcp-data \
@@ -215,20 +220,30 @@ EDIABAS_BACKEND=native EDIABASD_PATH=$ZIG XDG_CONFIG_HOME=$E/xdg-mcp EDIABAS_DAT
   --out $E/zig-faults.txt
 ```
 
+It sets no `XDG_STATE_HOME`, by design: the engine the server starts (car mode) keeps its own
+audit lines and `variants.json` in the owner's state folder, where its latch is, so both engines
+share one latch. Only the Mac server's own data, history and audit log are the trip's.
+
 The trip's call is kept in `dev/m2/session-e-mcp.json` (`{ "tool": …, "args": { … } }`): a script
 passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. On a replay build (the
 rehearsals) add `--allow-warning "WARNING: this engine is a replay build"`; `--allow-warning` may
 be given more than once.
 
-`--args` must be a JSON object. `--out` must not exist (checked before the server starts); it is
-written once, after the call, and holds what stdout shows: `## bridge_health`, its text,
-`## <tool>`, then the tool's text or `(not called: <the blocking lines, joined by "; ">)`. A run
-that fails (a missing tool, a server that does not start, a timeout) writes no file and says why
-on stderr; the server's own log lines go to stderr too.
+`--args` must be a JSON object. Before the server starts, `--out` must not exist (not even as a
+dangling link) and its folder must exist and be writable. The result is printed to stdout first,
+then written to `--out` once: `## bridge_health`, its text, `## <tool>`, then the tool's text or
+`(not called: <the blocking lines, joined by "; ">)`. If that write still fails (a full disk, a
+file put there meanwhile), the printed text is the record and a line on stderr says the file was
+not written, why, and whether the call was made. A run that fails (a missing tool, a server that
+does not start, a health that does not answer, a timeout) writes no file and says why on stderr;
+the server's own log lines go to stderr too. A script that pipes the output (`| tee`) needs
+`set -o pipefail` (or zsh's `setopt pipefail`) for these exit codes to reach it.
 
 Exit codes: 0 the tool answered a result, 1 it answered an error result or the run failed, 2 a
-usage error (an `--out` that exists included), 3 a `bridge_health` warning or error blocked the
-call. On a Node without `import.meta.main` (before 24.2) it refuses to run, exit 1.
+usage error (an `--out` that exists or cannot be written included; nothing was started), 3 a
+`bridge_health` warning, error or silence blocked the call, 5 the result was printed but `--out`
+could not be written (if the tool's section holds a result, the call was made: do not repeat it).
+On a Node without `import.meta.main` (before 24.2) it refuses to run, exit 1.
 
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
 

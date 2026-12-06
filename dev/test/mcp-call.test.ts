@@ -1,7 +1,7 @@
 // mcp-call: one tool call through an MCP server, after a bridge_health with no warning (trip E,
 // task 3). The server here is a stub on the SDK's low-level Server, linked in memory (ruling
 // P6-F4): no process, no engine, no device. Health texts are synthetic (ruling P6-F19).
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -9,7 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CALL_TIMEOUT_MS, callOnce, serverParams } from "../mcp-call-lib.ts";
+import { CALL_TIMEOUT_MS, CallFailedError, callOnce, serverParams } from "../mcp-call-lib.ts";
 import { main, parseArgs } from "../mcp-call.ts";
 
 const REPLAY_WARNING = "WARNING: this engine is a replay build";
@@ -24,6 +24,12 @@ interface StubOpts {
   toolHangs?: boolean;
   /** Leave bridge_health out of the server's tools. */
   noHealth?: boolean;
+  /** bridge_health throws: the server answers with a JSON-RPC error. */
+  healthThrows?: boolean;
+  /** bridge_health answers with these content items instead of one text item. */
+  healthContent?: unknown[];
+  /** Runs when the tool is called, before it answers. */
+  onCall?: () => void;
 }
 
 async function stub(o: StubOpts) {
@@ -37,9 +43,12 @@ async function stub(o: StubOpts) {
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     if (req.params.name === "bridge_health") {
       health++;
+      if (o.healthThrows) throw new Error("the health stub broke");
+      if (o.healthContent) return { content: o.healthContent };
       return { content: [{ type: "text", text: o.health }], ...(o.healthError ? { isError: true } : {}) };
     }
     calls.push(req.params.arguments);
+    o.onCall?.();
     if (o.toolThrows) throw new Error("the stub broke");
     if (o.toolHangs) return new Promise<never>(() => {});
     return { content: [{ type: "text", text: "table" }], ...(o.toolError ? { isError: true } : {}) };
@@ -86,10 +95,15 @@ describe("callOnce", () => {
   // Ruling P6-F7: an allowance matches the start of the line, never a word inside it.
   it("an allowed warning matches only at the start of the line", async () => {
     const holder = "WARNING: ediabasd-replay (pid 7) has the cable open. Close it before a session.";
-    for (const allow of [[REPLAY_WARNING], ["replay"], ["ediabasd-replay"]]) {
-      const s = await stub({ health: holder });
-      expect(await callOnce(s.client, "ediabas_read_faults", {}, { allowWarnings: allow })).toMatchObject({ blockedBy: [holder], result: null });
-      expect(s.calls).toEqual([]);
+    const s = await stub({ health: holder });
+    expect(await callOnce(s.client, "ediabas_read_faults", {}, { allowWarnings: [REPLAY_WARNING] })).toMatchObject({ blockedBy: [holder], result: null });
+    expect(s.calls).toEqual([]);
+    // Ruling P6-R7 (Minor 3): an allowance that names no warning is refused before anything is called.
+    for (const allow of [["replay"], ["ediabasd-replay"], ["WARNING"], ["WARNING:"], ["WARNING: "], ["Warning: this engine is a replay build"]]) {
+      const r = await stub({ health: holder });
+      await expect(callOnce(r.client, "ediabas_read_faults", {}, { allowWarnings: allow })).rejects.toThrow(/--allow-warning/);
+      expect(r.healthCalls()).toBe(0);
+      expect(r.calls).toEqual([]);
     }
     // An indented WARNING is still a warning; a line that is not a WARNING never blocks.
     const c = await stub({ health: `engine: ediabasd-replay\n  WARNING: LATCHED\n  ${REPLAY_WARNING}` });
@@ -99,6 +113,36 @@ describe("callOnce", () => {
     });
     const d = await stub({ health: "engine: ediabasd-replay\ncable: replay" });
     expect((await callOnce(d.client, "ediabas_read_faults", {}, { allowWarnings: [] })).result).toBe("table");
+  });
+
+  // Ruling P6-R7 (Minor 2): WARNING in any letter case, after any leading white space.
+  it("a warning in another letter case, or after tabs, blocks the call", async () => {
+    const s = await stub({ health: "ok\n\tWarning: low battery\nwarning: x" });
+    expect(await callOnce(s.client, "ediabas_read_faults", {})).toMatchObject({ blockedBy: ["\tWarning: low battery", "warning: x"], result: null });
+    expect(s.calls).toEqual([]);
+    // The allowance is compared exactly: the replay text in upper case allows only the line as plan 5 writes it.
+    const t = await stub({ health: "warning: this engine is a replay build" });
+    expect((await callOnce(t.client, "ediabas_read_faults", {}, { allowWarnings: [REPLAY_WARNING] })).blockedBy).toEqual(["warning: this engine is a replay build"]);
+    expect(t.calls).toEqual([]);
+  });
+
+  // Ruling P6-R7 (Minor 1): a health that says nothing is not a health that says all is well.
+  it("a bridge_health with no text, or only blank lines, blocks the call", async () => {
+    for (const health of ["", "\n  \n\t"]) {
+      const s = await stub({ health });
+      expect(await callOnce(s.client, "ediabas_read_faults", {})).toEqual({ health, blockedBy: ["bridge_health said nothing"], result: null, isError: false });
+      expect(s.calls).toEqual([]);
+    }
+    const img = await stub({ health: "", healthContent: [{ type: "image", data: "AA==", mimeType: "image/png" }] });
+    expect((await callOnce(img.client, "ediabas_read_faults", {})).blockedBy).toEqual(["bridge_health said nothing"]);
+    expect(img.calls).toEqual([]);
+  });
+
+  it("a bridge_health that throws is an error, and the tool is not called", async () => {
+    const s = await stub({ health: "ok", healthThrows: true });
+    await expect(callOnce(s.client, "ediabas_read_faults", {})).rejects.toThrow(/the health stub broke/);
+    expect(s.healthCalls()).toBe(1);
+    expect(s.calls).toEqual([]);
   });
 
   // Ruling P6-F6: a health that failed is not a health with no warning.
@@ -134,8 +178,13 @@ describe("callOnce", () => {
   it("a protocol error is reported and the tool is not called again", async () => {
     const { client, calls, healthCalls } = await stub({ health: "ok", toolThrows: true });
     await expect(callOnce(client, "ediabas_read_faults", { ecus: ["X"] })).rejects.toThrow(
-      /ediabas_read_faults was called once and gave no result \(.*the stub broke.*\); it was not called again/,
+      /ediabas_read_faults was called once and gave no result \(.*the stub broke.*\); the read may have reached the car: do not repeat it\. It was not called again/,
     );
+    // Ruling P6-R7 (Minor 6): the error carries what bridge_health said before the call.
+    const again = await stub({ health: "Bridge 0.14.0\ncable: free", toolThrows: true });
+    const e = await callOnce(again.client, "ediabas_read_faults", {}).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(CallFailedError);
+    expect((e as CallFailedError).health).toBe("Bridge 0.14.0\ncable: free");
     expect(calls).toHaveLength(1);
     expect(healthCalls()).toBe(1);
   });
@@ -162,7 +211,9 @@ describe("callOnce", () => {
       await vi.advanceTimersByTimeAsync(1);
       await p;
       expect(settled).toBeInstanceOf(Error);
-      expect((settled as Error).message).toMatch(/ediabas_read_faults was called once and gave no result \(.*timed out.*\); it was not called again/i);
+      expect((settled as Error).message).toMatch(
+        /ediabas_read_faults was called once and gave no result \(.*timed out.*\); the read may have reached the car: do not repeat it\. It was not called again/i,
+      );
       // Nothing more is sent however long the clock runs on.
       await vi.advanceTimersByTimeAsync(10 * CALL_TIMEOUT_MS);
       expect(calls).toHaveLength(1);
@@ -202,11 +253,11 @@ describe("serverParams", () => {
 
 describe("parseArgs", () => {
   it("reads the flags; --allow-warning may repeat", () => {
-    expect(parseArgs(["--tool", "t", "--args", '{"a":1}', "--out", "o.txt", "--allow-warning", "W1", "--allow-warning", "W2"])).toEqual({
+    expect(parseArgs(["--tool", "t", "--args", '{"a":1}', "--out", "o.txt", "--allow-warning", "WARNING: one", "--allow-warning", "WARNING:two"])).toEqual({
       tool: "t",
       args: { a: 1 },
       out: "o.txt",
-      allowWarnings: ["W1", "W2"],
+      allowWarnings: ["WARNING: one", "WARNING:two"],
     });
   });
 
@@ -223,6 +274,13 @@ describe("parseArgs", () => {
     [["--tool", "t", "--args", "{}", "--out", "o", "extra"]],
     [["--tool", "t", "--tool", "u", "--args", "{}", "--out", "o"]],
     [["--tool", "", "--args", "{}", "--out", "o"]],
+    // Ruling P6-R7 (Minor 3): an allowance names a warning, else it would lift every block.
+    [["--tool", "t", "--args", "{}", "--out", "o", "--allow-warning", "replay"]],
+    [["--tool", "t", "--args", "{}", "--out", "o", "--allow-warning", "WARNING"]],
+    [["--tool", "t", "--args", "{}", "--out", "o", "--allow-warning", "WARNING:"]],
+    [["--tool", "t", "--args", "{}", "--out", "o", "--allow-warning", "WARNING:   "]],
+    [["--tool", "t", "--args", "{}", "--out", "o", "--allow-warning", "warning: replay"]],
+    [["--tool", "t", "--args", "{}", "--out", "o", "--allow-warning", " WARNING: replay"]],
   ])("refuses %j", (argv) => {
     expect(() => parseArgs(argv)).toThrow();
   });
@@ -309,9 +367,76 @@ describe("main", () => {
 
     const lost = await stub({ health: "ok", toolThrows: true });
     expect((await runMain(["--tool", "ediabas_read_faults", "--args", "{}", "--out", out], lost)).code).toBe(1);
-    expect(stderr.join("\n")).toMatch(/it was not called again/);
+    expect(stderr.join("\n")).toMatch(/the read may have reached the car: do not repeat it\. It was not called again/);
+    // Ruling P6-R7 (Minor 6): what bridge_health said before the call is on stderr.
+    expect(stderr.join("\n")).toContain("## bridge_health\nok\n");
     expect(existsSync(out)).toBe(false);
     expect(lost.calls).toHaveLength(1);
+
+    const sick = await stub({ health: "ok", healthThrows: true });
+    expect((await runMain(["--tool", "ediabas_read_faults", "--args", "{}", "--out", out], sick)).code).toBe(1);
+    expect(stderr.join("\n")).toMatch(/the health stub broke/);
+    expect(existsSync(out)).toBe(false);
+    expect(sick.calls).toEqual([]);
+  });
+
+  it("exit 3: a bridge_health that says nothing blocks the call", async () => {
+    const out = join(dir, "r.txt");
+    const s = await stub({ health: "" });
+    expect((await runMain(["--tool", "ediabas_read_faults", "--args", "{}", "--out", out], s)).code).toBe(3);
+    expect(readFileSync(out, "utf8")).toBe("## bridge_health\n\n## ediabas_read_faults\n(not called: bridge_health said nothing)\n");
+    expect(s.calls).toEqual([]);
+  });
+
+  // Fix round 1, Important 1: an --out that could not be written is refused before the server starts.
+  it("exit 2 before the server starts: a dangling link, a missing folder, a folder that is a file, one that cannot be written", async () => {
+    const dangling = join(dir, "link.txt");
+    symlinkSync(join(dir, "nowhere.txt"), dangling);
+    const file = join(dir, "file");
+    writeFileSync(file, "");
+    const locked = join(dir, "locked");
+    mkdirSync(locked);
+    chmodSync(locked, 0o555);
+    try {
+      for (const out of [dangling, join(dir, "missing", "r.txt"), join(file, "r.txt"), join(locked, "r.txt")]) {
+        const s = await stub({ health: "ok" });
+        stderr = [];
+        expect(await runMain(["--tool", "ediabas_read_faults", "--args", "{}", "--out", out], s)).toEqual({ code: 2, connects: 0, closes: 0 });
+        expect(stderr.join("\n")).toMatch(/--out/);
+        expect(s.healthCalls()).toBe(0);
+        expect(s.calls).toEqual([]);
+      }
+      expect(lstatSync(dangling).isSymbolicLink()).toBe(true);
+      expect(readdirSync(locked)).toEqual([]);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  // Fix round 1, Important 1: the one read is printed before it is filed; a write that fails after
+  // the call loses nothing that was printed, and says the call was made.
+  it("exit 5: the write fails after the call; the result was printed first and the call is not repeated", async () => {
+    const text = "## bridge_health\nok\n## ediabas_read_faults\ntable\n";
+    // A file put at --out between the check and the write.
+    const out = join(dir, "r.txt");
+    const raced = await stub({ health: "ok", onCall: () => writeFileSync(out, "someone else's") });
+    expect(await runMain(["--tool", "ediabas_read_faults", "--args", "{}", "--out", out], raced)).toEqual({ code: 5, connects: 1, closes: 1 });
+    expect(stdout.join("")).toBe(text);
+    expect(stderr.join("\n")).toMatch(/the result above was not written to .*r\.txt \(.*EEXIST.*\); the call was made: do not repeat it/);
+    expect(readFileSync(out, "utf8")).toBe("someone else's");
+    expect(raced.calls).toHaveLength(1);
+    expect(raced.healthCalls()).toBe(1);
+
+    // The folder removed between the check and the write.
+    stdout = [];
+    stderr = [];
+    const sub = join(dir, "sub");
+    mkdirSync(sub);
+    const gone = await stub({ health: "ok", onCall: () => rmSync(sub, { recursive: true }) });
+    expect((await runMain(["--tool", "ediabas_read_faults", "--args", "{}", "--out", join(sub, "r.txt")], gone)).code).toBe(5);
+    expect(stdout.join("")).toBe(text);
+    expect(stderr.join("\n")).toMatch(/not written .*ENOENT.*the call was made: do not repeat it/);
+    expect(gone.calls).toHaveLength(1);
   });
 
   it("exit 2: a usage error, and an --out that exists, before the server starts", async () => {

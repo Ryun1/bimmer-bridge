@@ -39,16 +39,38 @@ function textOf(r: ToolResult): string {
 }
 
 /**
- * Lines that block the call. A WARNING line (leading spaces ignored) blocks unless it starts with
- * one of `allowWarnings` (ruling P6-F7: the start of the line, never a word inside it). A health
- * that answered an error blocks with its first line (ruling P6-F6).
+ * Why an --allow-warning text is refused, or null when it names a warning: it starts with
+ * "WARNING:" and has a word after it (ruling P6-R7). A shorter one would lift every block.
+ */
+export function allowanceProblem(text: string): string | null {
+  return /^WARNING:\s*\S/.test(text) ? null : `--allow-warning "${text}" names no warning: it must start with "WARNING:" and a word after it`;
+}
+
+/**
+ * Lines that block the call, failing closed on anything health does not plainly say is fine:
+ * - a health that answered an error, with its first line (ruling P6-F6);
+ * - a health with no text, or only blank lines (ruling P6-R7);
+ * - a line that, after leading white space, starts with WARNING in any letter case (P6-R7),
+ *   unless it starts with one of `allowWarnings`, compared exactly (ruling P6-F7: the start of
+ *   the line, never a word inside it).
  */
 export function blockingLines(health: string, healthIsError: boolean, allowWarnings: string[]): string[] {
   if (healthIsError) return [health.split("\n")[0] || "bridge_health answered an error with no text"];
+  if (health.trim() === "") return ["bridge_health said nothing"];
   return health.split("\n").filter((line) => {
     const t = line.trimStart();
-    return t.startsWith("WARNING") && !allowWarnings.some((a) => a !== "" && t.startsWith(a));
+    return /^warning/i.test(t) && !allowWarnings.some((a) => t.startsWith(a));
   });
+}
+
+/** The one tool call gave no result; `health` is what bridge_health said before it. */
+export class CallFailedError extends Error {
+  health: string;
+  constructor(message: string, health: string) {
+    super(message);
+    this.name = "CallFailedError";
+    this.health = health;
+  }
 }
 
 export async function callOnce(
@@ -58,6 +80,11 @@ export async function callOnce(
   opts: { healthTool?: string; allowWarnings?: string[] } = {},
 ): Promise<CallOutcome> {
   const healthTool = opts.healthTool ?? "bridge_health";
+  const allowWarnings = opts.allowWarnings ?? [];
+  for (const a of allowWarnings) {
+    const problem = allowanceProblem(a);
+    if (problem !== null) throw new Error(problem);
+  }
   const names = new Set((await client.listTools()).tools.map((t) => t.name));
   for (const name of [healthTool, tool]) {
     if (!names.has(name)) throw new Error(`the server has no tool ${name}`);
@@ -65,7 +92,7 @@ export async function callOnce(
 
   const h = (await client.callTool({ name: healthTool, arguments: {} })) as ToolResult;
   const health = textOf(h);
-  const blockedBy = blockingLines(health, h.isError === true, opts.allowWarnings ?? []);
+  const blockedBy = blockingLines(health, h.isError === true, allowWarnings);
   if (blockedBy.length > 0) return { health, blockedBy, result: null, isError: false };
 
   let r: ToolResult;
@@ -73,7 +100,10 @@ export async function callOnce(
     r = (await client.callTool({ name: tool, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS })) as ToolResult;
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
-    throw new Error(`${tool} was called once and gave no result (${why}); it was not called again`);
+    throw new CallFailedError(
+      `${tool} was called once and gave no result (${why}); the read may have reached the car: do not repeat it. It was not called again`,
+      health,
+    );
   }
   return { health, blockedBy: [], result: textOf(r), isError: r.isError === true };
 }
