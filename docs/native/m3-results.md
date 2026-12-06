@@ -15,9 +15,10 @@ group file's `describe` is `needs_car` on both engines.
 Status: done (2026-12-01). `describeFile`: no difference. `describe`: one difference, in one
 file, one class (section 4), accepted as a documented difference (the ruling is in section 4).
 
-This file has three parts. Sections 1 to 5 are this comparison. Sections 6 to 10,
+This file has four parts. Sections 1 to 5 are this comparison. Sections 6 to 10,
 [part 2](#part-2-the-parity-harness), are the parity harness (2026-12-05). Sections 11 to 19,
-[part 3](#part-3-the-interpreter-core), are the interpreter core (2026-12-05).
+[part 3](#part-3-the-interpreter-core), are the interpreter core (2026-12-05). Sections 20 to 28,
+[part 4](#part-4-jobs-and-the-outside), are the interpreter's jobs and the outside (2026-12-06).
 
 ---
 
@@ -969,3 +970,722 @@ Decided by Ryan on 2026-12-05; these three were open until then.
 Found in the final review and fixed, so no longer open: changing `fix_core.prg` was a build loop.
 The build option `-Dfixtures_untested=true`, which the .NET tests pass only under
 `BIMMER_WRITE_FIXTURES=1`, breaks it (steps in `dev/golden/README.md`).
+
+---
+
+# Part 4: jobs and the outside
+
+Plan: [Zig interpreter: jobs and the outside](../superpowers/plans/2026-12-05-zig-interpreter-jobs-outside.md),
+the roadmap's phase P2, units I6 to I8
+([remaining roadmap](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md), with
+its [amendments from plan 3](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-plan-3-2026-12-06)).
+Plan 2 left 71 opcodes behind a `Host` seam. This plan ports them 1:1 from EdiabasLib at
+`5e9efc532`, quirks included: results, config, tables, the clock and waits, the plugin opcodes,
+user files and the interface. Above them it ports EdiabasNet's job level: open an SGBD, run
+`INITIALISIERUNG` and `ENDE`, resolve a group through `IDENTIFIKATION`, run a job of a used
+file, three virtual jobs, set 0. The dev runner `ediabasd-run` gains `run`, which writes the
+record `coverage run` writes for each job, and `init-census`, which writes corpus c's rows. How
+to run the tools: [dev/README.md](../../dev/README.md#ediabasd-run-the-zig-runner).
+
+The installed `ediabasd` does not change. `job` and `jobs` still answer `no_interpreter`, and
+section 28 says which tests hold that.
+
+**Nothing here talks to a car.** Every engine run used the offline interface or the capture
+interface, which connects in memory and stops a job at the first call that would reach a car. No
+device was opened, and the VM was not used. Corpora b and c (the owner's Ecu folder) were read at
+the desk on the capture interface, and their outputs were written outside the repo. Only totals
+and classes from them are written here.
+
+Status: built (2026-12-05 to 2026-12-06), on branch `native/zig-5-interp-jobs`. It is not yet
+merged, and the whole-branch review has not run yet.
+
+- Corpus a: `ediabasd-run run` writes the .NET engine's record for all 217 jobs (`coverage
+  compare --exact`, and byte-identical files). The engine-driven follower holds all 125 runs,
+  58,920 steps and 424 job lines to the .NET trace.
+- The tail and the fixtures: identical, but for the one planned difference (`FILE_OUTSIDE`,
+  decision C).
+- Corpus c: 1,246 of 1,251 rows identical. The other 5 differ by one class: names this engine
+  refuses (README D32, section 24). The roadmap's P2 pass line asks for corpus c "identical for
+  every file", so those 5 rows wait for Ryan's ruling (section 27).
+- Corpus b: identical again.
+
+Reviews: each of the 14 tasks passed an independent review. Tasks 1, 4, 7 and 14 passed the
+first time. The other ten took a fix round each (task 10 took two). Across the task reviews that
+was 19 Important findings, 1 Critical (task 10, section 25) and one spec divergence (task 5), all
+closed. The Minor findings left open are listed in section 28.
+
+## 20. Commands, versions and the suites
+
+| | |
+|---|---|
+| Repo | branch `native/zig-5-interp-jobs`, cut from `main` at `648739a`. `main` was merged in twice: at `9244d9a` (main `c52f73d`, before task 5) and at `356f930` (main `1b498c0`, before task 15) |
+| Zig | 0.16.0 |
+| .NET | SDK 10.0.404, EdiabasLib at `third_party/ediabaslib` `5e9efc532` |
+| Node | v24.16.0 |
+
+Every suite of the house rules' list was run on 2026-12-06 on the merged tree (the branch
+holding `main` `1b498c0`), at `9e30e7c` with task 15's fix round in the working tree (docs, and
+one comment in `ediabasd/src/dev/run_main.zig`). They ran one at a time, in the foreground, each
+through the load gate (`.superpowers/sdd-common/gated.sh`), with the Zig build caches in temp
+space. Each passed on its only run; nothing was re-run.
+
+The final fix wave (after the whole-branch review) ran again, on 2026-12-06, the suites its
+changes reach: `zig build fixtures`, the ediabasd suite on the Mac, `check-linux`,
+`dev/linux-suite.sh ediabasd`, `zig fmt --check ediabasd`, `dev/coverage.Tests`,
+`dev/census.Tests`, `typecheck:dev`, `test:dev`, `dev/test_serve.py` and
+`dev/check-no-bmw-files.sh`, the same way. Their rows below are the fix wave's counts (marked
+"fix wave"); the other rows are task 15's, for suites whose code the fix wave did not touch.
+Each passed on its only run.
+
+Its second round (after the fix wave's re-review: the R-nointerp test extended, a link to nothing
+refused by `follow --trace` and `coverage run`, the FIFO test's last assertion) ran, on
+2026-12-06, the ediabasd suite on the Mac, `check-linux`, `dev/linux-suite.sh ediabasd`,
+`zig fmt --check ediabasd`, `dev/coverage.Tests`, `dev/census.Tests`, `test:dev` and
+`dev/check-no-bmw-files.sh`, the same way; rows marked "second round". Each passed on its only
+run. The ediabasd count stays 640: the new cases are inside existing tests.
+
+| Suite (command) | Result |
+|---|---|
+| `kline`: `zig build test --summary all` | 128 of 131 passed, 3 skipped (platform skips) |
+| `gate`: `zig build test --summary all` | 47 of 47 |
+| `ediabasd`: `zig build test -Drequire_test_ecu=true --summary all` (Mac) | fix wave and second round: 629 of 640 passed, 11 skipped: the tests that need a case-sensitive folder (fix wave, `zig build fixtures` before it: 600 of 610, 10 skipped, the runner's CLI tests not among them) |
+| `ediabasd`: `zig build check-linux` | fix wave and second round: 8 of 8 steps |
+| `dev/linux-suite.sh all` (Docker, Linux 6.6 aarch64, as uid 1000) | kline 127 of 131 (4 skipped); gate 47 of 47; ediabasd 633 of 633, none skipped. Fix wave and second round, `dev/linux-suite.sh ediabasd`: 640 of 640, none skipped |
+| `zig fmt --check ediabasd` | fix wave and second round: clean |
+| `dotnet test engine/EdiabasLib.Native.Tests` | 44 of 44 |
+| `dotnet test engine/ediabasd-net.Tests` | 199 of 199 |
+| `dotnet test vm-agent/EdiabasAgent.Tests` | 2,045 of 2,045 |
+| `dotnet test dev/coverage.Tests` | fix wave: 90 of 90; second round: 91 of 91 (the link-to-nothing test) |
+| `dotnet test dev/census.Tests` | fix wave and second round: 36 of 36 |
+| `npm --prefix mac-mcp run typecheck` | exit 0 |
+| `npm --prefix mac-mcp run typecheck:dev` | fix wave: exit 0 |
+| `npm --prefix mac-mcp test` | 2,110 in 49 files |
+| `npm --prefix mac-mcp run test:dev` | fix wave and second round: 251 in 14 files |
+| `npm --prefix vm-watch run typecheck` | exit 0 |
+| `npm --prefix vm-watch test` | 194 in 7 files |
+| `python3 -m unittest dev/test_serve.py` | fix wave: 81 tests, OK |
+| `dev/check-no-bmw-files.sh` | fix wave: exit 0 |
+
+`zig fmt --check` on `kline` and `gate` names three files (`kline/src/recording.zig`,
+`kline/src/sys/linux.zig`, `gate/src/ini_cases_test.zig`). They are identical to `main`'s, and
+this plan does not touch them.
+
+`ediabasd` had 379 tests when the plan began (task 1's run). It has 640 now (633 at task 15,
+and 7 the fix wave added), a number that includes the tests `main`'s two merges brought. The Mac
+skips 11 of them, and the Linux suite skips none.
+
+`test:dev` failed two timing tests in `dev/test/engine-diff.test.ts` under load in tasks 2, 9
+and 13, before the branch held `main`'s PR #67, which fixed that class. Each passed when run
+again alone. On the merged tree it passed on every run of this task (three).
+
+## 21. The golden files
+
+New and changed in this plan. Each file is written by its .NET test under
+`BIMMER_WRITE_FIXTURES=1` and compared by the same test otherwise
+([dev/golden/README.md](../../dev/golden/README.md)). The counts were read from the files as
+committed. A "job line" is a steps file's `job FILE NAME KIND ARGS` line.
+
+| File | What | Count | Written by |
+|---|---|---|---|
+| `tail-offline.jsonl`, `tail-capture.jsonl` (new) | `dev/coverage/tail-jobs.json` on offline and on capture: `results11_tail` (`results11`'s 21 jobs after `TEST_CFG_FLAGS`, on a fresh engine) and `group_twice` (the group, another SGBD, the group again) | 24 records each | `GoldenTests.cs` |
+| `tail-capture-calls.jsonl` (new) | the capture interface's calls per job (`coverage run --calls`) | 24 lines | `GoldenTests.cs` |
+| `trace-tail-offline.txt.gz`, `trace-tail-capture.txt.gz` (new) | their level-3 traces as steps files | 2 runs and 37 job lines each (24 own, 8 init, 4 exit, 1 ident), 37 end lines (36 ok, 1 failed: `TEST_IFACE_FLAGS`). 10,991 and 20,390 `>` lines, 2 and 0 `SetError:` lines | `TraceGoldenTests.cs` |
+| `fixtures-offline.jsonl` | gains `fix_host`, `fix_iface` and `fix_clock` | 51 records (16 before) | `GoldenTests.cs` |
+| `fixtures-capture.jsonl`, `fixtures-capture-calls.jsonl` (new) | the fixtures on capture, and their calls | 51 records, 51 lines | `GoldenTests.cs` |
+| `trace-fixtures.txt.gz` | gains `fix_host` and `fix_iface` (`fix_clock` is `"trace": false`) | 4 runs, 54 job lines (50 own, 4 init), 54 end lines (39 ok, 3 error, 12 failed), 1,830 `>` lines (1,335 before), 43 `SetError:` lines. Its first 2,727 lines are the old file, unchanged | `TraceGoldenTests.cs` |
+| `trace-fixtures-capture.txt.gz` (new) | the same on capture | 4 runs, 54 job lines, 54 end lines (38 ok, 3 error, 13 failed), 1,843 `>` lines (`fix_iface` 263, where offline has 250), 24 `SetError:` lines | `TraceGoldenTests.cs` |
+| `trace-offline.txt.gz` | an `exit` job line now names the file the `ENDE` closes, which `TraceSteps` works out from the trace. Upstream's own line names the new file | 3 lines changed (`results17_5` to `_7`). Still 58,920 `>` lines and 424 job lines | `TraceGoldenTests.cs` |
+| `numeric-cases.json` | gains `date`: `OpDate`'s five bytes on 9 dates | 2007-12-31 is `1F0C073501`, week 53 (.NET's rule, where ISO 8601 says week 1) | `NumericCasesTests.cs` |
+| `json-escaping.txt` (new) | how `coverage run`'s two JSON writers escape a string. The calls file uses System.Text.Json's default encoder, the records `UnsafeRelaxedJsonEscaping` | 9 and 345 escaped BMP ranges, 145 cases | `JsonEscapingTests.cs` |
+| `init-rows.jsonl` (new) | `census concepts DIR --rows` on a copy of upstream's five test SGBDs: each `.prg`'s `INITIALISIERUNG` on capture | 4 rows (the four `.prg`, each `no_xsetpar`) | `dev/census.Tests/ConceptCensusTests.cs` (`InitRowsTests`) |
+
+The fixture SGBDs this plan adds (`ediabasd/src/testing/fixtures.zig`):
+
+- `fix_host.prg`, 7 jobs: `etag` with and without a results request, the 9 plugin opcodes,
+  `wait` and `waitex` 0, the config opcodes, `ergsysi`, and a result name stored twice.
+- `fix_iface.prg`, 18 jobs: one for each of the 15 interface opcodes that end a job on offline or
+  capture, plus `IFACE_CONNECT`, `IFACE_SETPAR` (8 parameter blocks) and `IFACE_AWLEN` (3).
+- `fix_clock.prg`: `date`, `time` and `ticks`, their values written `<volatile>`.
+
+Between them, the corpus a trace, the tail and the fixtures give every one of the 71 host
+opcodes a step-level reference on the interfaces it can run on.
+
+## 22. What was built
+
+| Unit | File (`ediabasd/src/`) | What |
+|---|---|---|
+| I6 | `interp/results.zig`, `interp/ops_results.zig` | result values, sets, set 0, the results request, progress. 15 opcodes |
+| I6 | `interp/props.zig` | EdiabasNet's config properties (not `config.zig`'s). `cfgig`, `cfgsg`, `cfgis` are in `ops_env.zig` |
+| I6 | `interp/tables.zig`, `interp/ops_tables.zig` | tables as EdiabasLib reads them at run time, and a cache per open SGBD. 8 opcodes |
+| I8 | `interp/clock.zig`, `interp/ops_env.zig` | local time and sleep through `std.Io` (a fixed clock for tests), the waits, the 9 plugin opcodes, the config opcodes. 17 opcodes |
+| I8 | `interp/files.zig`, `interp/ops_files.zig` | user files: read-only, only in the Ecu folder (decision C). 8 opcodes |
+| I8 | `interp/iface.zig`, `iface_offline.zig`, `iface_capture.zig`, `interp/ops_iface.zig` | the interface table, `OfflineInterface` and `CaptureInterface` in Zig. 23 opcodes |
+| I7 | `interp/host.zig` | `JobHost`: one job's state and the 71 opcodes dispatched. `runJob` is ExecuteJobPrivate's job sequence |
+| I7 | `interp/engine.zig` | EdiabasNet's job level: resolve and open, `INITIALISIERUNG`, `ENDE`, groups, base-file jobs, set 0, cancel, one shared memory per process. `Engine.call` is `Program.cs`'s per-job sequence, written once |
+| I7 | `interp/vjobs.zig` | `_JOBS`, `_JOBCOMMENTS`, `_VERSIONINFO` |
+| proof | `testing/trace_follow.zig` | the follower on the real job host (`follow`), and driven by the engine (`followJobs`) |
+| H1 | `dev/run_jobs.zig`, `dev/init_census.zig`, `dev/run_main.zig` | `ediabasd-run run` and `init-census` |
+| reference | `dev/coverage/Program.cs`, `TraceSteps.cs`, `CoverageModel.cs`, `tail-jobs.json`; `dev/census/ConceptCensus.cs`; `engine/EdiabasLib.Native/CaptureInterface.cs` | `coverage run --interface capture --calls`, the job-list key `trace`, `census concepts --rows`, and `CaptureInterface` keeping the last answer-length array |
+
+Of upstream's 184 opcodes, 168 are now implemented: the 97 of plan 2 and the 71 here. The 16
+that upstream leaves unimplemented fail as upstream's do. 165 of the 168 ran under comparison
+with a .NET trace. The other 3 are `date`, `time` and `ticks`: a golden trace holds no clock
+value. `date`'s arithmetic is held by `numeric-cases.json`'s vectors, and all three are held by
+Zig tests on a fixed clock (test "every one of the 168 implemented opcodes ran under comparison,
+but date, time and ticks").
+
+## 23. The pins, as measured
+
+Each pin is a test's.
+
+**The follower on the job host** (`follow`: each job the steps file names, in its order). Every
+run of every trace is followed to its end:
+
+| Trace | Runs | Steps compared | Test |
+|---|---|---|---|
+| corpus a (`trace-offline.txt.gz`) | 125 of 125 | 58,920 | "corpus a: 125 runs followed to their end, 58,920 steps, no mismatch" |
+| tail, offline / capture | 2 of 2 / 2 of 2 | 10,991 / 20,390 | "the tail on offline and on capture: every run to its end, the steps task 1 pinned, no mismatch" |
+| fixtures, offline / capture | 4 of 4 / 4 of 4 | 1,827 / 1,840 | "the fixtures on offline and on capture: every run to its end, the steps task 2 pinned, no mismatch" |
+
+In corpus a, `results11`'s trace ends inside `TEST_CFG_FLAGS`: its `cfgis "IfhTrace"` closes the
+.NET trace (`Net:3705`). That is the end of the run's reference, and the follower counts the run
+as followed to its end. Corpus a runs 118 opcodes under comparison, 92 core and 26 host (test
+"corpus a runs 118 opcodes under comparison"); plan 2 ran 75.
+
+The fixtures' steps are the file's 1,830 and 1,843 minus 3: decision C's `FILE_OUTSIDE`. The .NET
+engine opens `/etc/hosts` and runs on. This engine refuses the open, and the job ends there. Its
+last three steps (`ergi`, `fclose`, `eoj`) are not compared. Every follow replaces that job's
+lines by name, once (`trace_follow.withFileOutside`), and a test shows that without it the first
+mismatch is exactly that `fopen`. The replacement also rewrites one line of the next job,
+`FILE_PRESENT`: its first `fopen` line shows `I0` before the opcode writes it, and that register
+holds `$FFFF` here (left by `FILE_MISSING`, since the refused open wrote nothing) where the .NET
+engine's open had written `$0`. That line too must occur exactly once. Per run: `fix_core` 1,289, `fix_files` 43, `fix_host` 245,
+`fix_iface` 250 on offline and 263 on capture.
+
+**The follower driven by the engine** (`followJobs`, `follow --jobs`). The engine reads the job
+list and decides itself which jobs run: `INITIALISIERUNG`, `ENDE`, a group's `IDENTIFIKATION`,
+the virtual jobs. Every job line and end line it writes is compared, besides every step:
+
+| Trace | Job lines (own, init, exit, ident) | End lines | Steps | Test |
+|---|---|---|---|---|
+| corpus a | 424 (176, 128, 119, 1) | 423 | 58,920 | "followJobs, corpus a: 424 job lines (128 init, 176 own, 119 exit, 1 ident), 58,920 steps, every end line, no mismatch" |
+| tail, offline and capture | 37 (24, 8, 4, 1) each | 37 | 10,991 / 20,390 | "followJobs, the tail and the fixtures, on offline and on capture: no mismatch" |
+| fixtures, offline and capture | 54 (50, 4, 0, 0) each | 54 | 1,827 / 1,840 | the same test |
+
+Corpus a has 423 end lines, not 424, because `results11`'s `TEST_CFG_FLAGS` has none. Its trace
+closes inside that job, so the run's later 21 jobs are not run by the follower. `tail-jobs.json`
+holds them (the tail's pins above). The same pins are held for the CLI by the test "ediabasd-run
+follow on every committed golden trace, with its job list, interface and folder: exit 0, each
+pin".
+
+**`ediabasd-run run`'s records** against the golden files, by `coverage compare --exact` and by
+`cmp` (task 12, and the CLI tests in `ediabasd/src/dev/run_main.zig`):
+
+| Job list, interface | Records | Calls file |
+|---|---|---|
+| corpus a, offline (`coverage-offline.jsonl`) | 217 of 217, byte-identical | |
+| tail, offline | 24 of 24, byte-identical | |
+| tail, capture | 24 of 24, byte-identical | `tail-capture-calls.jsonl` byte-identical |
+| fixtures, offline | 50 of 51 | |
+| fixtures, capture | 50 of 51 | `fixtures-capture-calls.jsonl` byte-identical |
+
+The one fixture record that differs on each interface is `fix_files`' `FILE_OUTSIDE`. The .NET
+engine gives ok. This engine gives `66 BIP-0006: BEST FILE ERROR` with no sets: decision C
+(README D22), the one planned difference. The tests pin it to that one line, applied exactly once.
+Every record matched on the first run, so no port fix came out of the comparison. The JSON
+escaping fix of section 25 came from task 12's review, not from a differing record.
+
+The edge "calls made by `ENDE` at dispose appear on no job's calls line" is proven by a CLI test
+on two built SGBDs (ruling R-dispose).
+
+## 24. Corpus c and corpus b
+
+**Corpus c** is the `INITIALISIERUNG` of every `.prg` in the owner's Ecu folder
+(`~/ediabas-ecu/Ecu`), each on a fresh engine with a capture interface. Two tools ran it, one
+process at a time, at the desk (task 13): `census concepts --rows` (.NET) and `ediabasd-run
+init-census` (Zig). Their outputs were written under `~/m3/c`, outside the repo. Before the
+first run, both tools were checked to refuse an output inside the folder. The folder's listing
+after the runs equalled the one before: 1,604 entries, so the folder was unchanged.
+
+| | .NET (`census concepts --rows`) | Zig (`ediabasd-run init-census`) |
+|---|---|---|
+| rows | 1,251 | 1,251 |
+| `ok` | 1,233 | 1,228 |
+| `no_xsetpar` | 17 | 17 |
+| `job_error` | 0 | 0 |
+| `error` | 1 | 6 |
+| stopped by the capture interface (`"stopped: MEMBER"`) | 147 | 147 |
+
+- 1,246 rows are byte-identical and 5 differ, all of one class.
+- In each of the 5, the file's name holds a character outside the rule this engine uses for an
+  SGBD name: 1 to 64 ASCII letters, digits and `_`. The characters are a hyphen, a space and
+  parentheses. This engine finds no such file, and its row is `error`/`failed`. The .NET engine
+  runs these files.
+- The rule is the one `ediabasd` has used for SGBD names since its Zig SGBD front (2026-12-01,
+  `src/ecu_folder.zig`). It is README D32, proposed for Ryan in task 15's fix round (ruling
+  R-namerule); D30 applies it to a group's variant and D20 to `tabsetex`. Whether to widen it is
+  in section 27.
+- Task 13's fix round ran both tools again. Each wrote rows byte-identical to its own first run,
+  the same 5 rows differed, and the folder held no symbolic link.
+
+One difference was found by a first run of 50 files and fixed in the port before the full run:
+upstream empties the shared memory when its last engine is disposed (section 25). Before the
+fix, 2 of those 50 rows differed.
+
+**Corpus b** was re-run after this plan's changes (task 13). `ediabasd-run listing-hashes` and
+`census listing-hashes` gave byte-identical files: 1,604 lines each, 1 error line each.
+
+## 25. Differences found, and how each ended
+
+Each difference was found between the engines or by a review while this plan was built. "Net"
+is `EdiabasNet.cs`.
+
+**Fixed in the port, each with its test:**
+
+- **The shared memory is emptied when the last engine is disposed** (task 13, found by corpus
+  c). Upstream's static `SharedDataDict` is cleared when its instance count falls to zero
+  (`Net:3409`). In the Zig engine, an `INITIALISIERUNG` that reads `shmget` saw what earlier
+  files had left. `SharedMemory.attach` and `detach` are now called from `Engine.init` and
+  `deinit`. Test "the shared memory is emptied as the last engine on it is disposed, as
+  upstream's last EdiabasNet instance empties SharedDataDict (Net:3409)". It failed before the
+  fix.
+- **The JSON escaping of both writers** (task 12's review). The calls writer wrote a quote as
+  `\"` where System.Text.Json's default encoder writes `\u0022`. The record writer escaped fewer
+  ranges than `UnsafeRelaxedJsonEscaping`, so a job-list field (`run`, `sgbd`, `job`) holding
+  such a character would have been written raw. No committed job list holds one. Both writers
+  are now one function that takes its ranges from `dev/golden/json-escaping.txt`, which .NET
+  writes. Test "both JSON writers give .NET's text for every case of json-escaping.txt" (143
+  cases, both writers; the two lone surrogates cannot be UTF-8 input). Still open: a lone
+  surrogate written as `\uD800` in a job list cannot be written by the Zig writers, where .NET
+  writes U+FFFD.
+- **An input-driven stack overflow in the forced close** (task 10, fix round 1's re-review,
+  Critical). With an EcuPath that is not the folder (set by the API, or left by a job's `cfgis`)
+  and an open SGBD that has an `ENDE`, the forced close ran `ENDE` through a path that set the
+  close flag again: unbounded recursion. The forced close now happens only in the top-level
+  `executeJob`, and a nesting guard at 8 turns any re-entry into an ordinary failure. Test
+  "README D24: the close an EcuPath not the folder forces runs ENDE once and ends, by the API's
+  EcuPath or a job's cfgis".
+- **A cancelled job did not call `TransmitCancel(true)`** (task 9's review). Upstream calls it
+  on its abort path (`Net:5815` to `:5823`). Now every cancel route calls it. Test "R-canceltx:
+  every cancel route calls TransmitCancel(true) before the job's end, and the next job starts
+  clean".
+- **A cancel was lost** in a wait and in a file lookup.
+  - In a wait, task 6's review found that `clock.System.sleep` swallowed `error.Canceled`.
+  - In a file lookup, task 9's re-review found that `Files.open` turned a cancel into BIP-0006.
+    Task 10 fixed it there and in `tabsetex`'s lookup, which turned one into SYS-0002.
+  - Each now re-arms or hands on the cancel. Tests "System: a cancel that
+  arrives during a wait is not lost: the next cancelation point sees it", "files: a cancel
+  inside the open is handed on as Canceled, never a refusal, and nothing is opened", "fopen: a
+  cancel inside the open is handed on as Canceled: …" and "tabsetex: a cancel inside the file's
+  lookup or read is handed on as Canceled, never SYS-0002".
+- **`ExecuteExitJob`'s wrapper was not ported** (task 10's review). A failure of `ENDE` that is
+  not an EDIABAS error must read "ExecuteExitJob" (`Net:5523` to `:5527`). Test "ExecuteExitJob:
+  an ENDE that fails with an exception that is not an EDIABAS error fails the job as
+  ExecuteExitJob".
+- **`close()` with a close pending re-enters `CloseSgbdFs`** (task 10's review). This is a
+  copied quirk, and it had no test. In that re-entered close, the new file's `ENDE` raise now
+  keeps its own code (BIP-0008), as upstream's does (`Net:5536`), not SYS-0018. Test "quirk:
+  close() with a close pending re-enters CloseSgbdFs one level deep, as upstream's does".
+- **A table's row count of `0xFFFFFFFF` was refused as corrupt** (task 5's review). Upstream's
+  `Rows + 1` wraps to 0, so the table is found, empty. Ported as the quirk. Test "quirk: a row
+  count of $FFFFFFFF wraps Rows + 1 to 0: the table is found, with no rows walked and no
+  columns".
+- **A virtual job's carried system results were per job host** where upstream's
+  `_resultSysDict` is engine-wide (task 11's review). Test "R-vjobsys: with no_init_for_vjobs, a
+  virtual job first on a newly opened SGBD carries the last job's system results, as upstream's
+  engine-wide _resultSysDict".
+- **Opening an SGBD fell back between `.prg` and `.grp`** (task 11). OpenSgbdFs opens exactly
+  `SgbdFileName` (`Net:3932`), and so does the engine now.
+- **Results kept past the SGBD memory a reopen frees** were proven by no test (task 10's
+  review): removing the copy still passed. Tests "R-resultlife: the results of the last job
+  outlive the SGBD memory a reopen frees" and "R-resultlife: a group's variant and family outlive
+  the group SGBD's memory a reopen frees" free into poisoned memory and fail without the copy.
+- **Two upper-case tables** (task 3's review), one in `results.zig` and one in `machine.zig`, for
+  upstream's `ToUpper`. They matched on all 256 bytes and are now one, in `win1252.zig` (ruling
+  R-upper). 0x83 and 0xB5 have their upper case outside Windows-1252, and a test covers both.
+
+**Found to be upstream's behaviour where the plan assumed otherwise, and ported as upstream:**
+
+- **The results request filters nothing when a result is stored** (task 2). Only `etag` reads
+  it. Ruling R-request.
+- **A backslash in a file opcode's name** is part of the name on Linux and the Mac. The .NET
+  reference fails corpus a's `<ECU>\test_file1.txt` open the same way (task 7; ruling
+  R-backslash, README D22).
+- **The reference lacked a value**: `CaptureInterface` did not keep xawlen's answer lengths, so
+  task 8's port of that path had nothing to be held to (task 2's review). The class, which is
+  this repo's code, now keeps `LastCommAnswerLen`, and the calls files carry it.
+
+**Written as numbered README differences** (section 26): the result caps (D17, D18), the config
+cap (D19), `tabsetex`'s names (D20), the wait cap (D21), user files (D22), the capture call cap
+(D23), the one Ecu folder (D24), `step_limit` (D25), a failed open (D26), a cancelled base job or
+`ENDE` (D27), one listing per open (D28), the virtual jobs (D29), a variant's name (D30),
+symbolic links (D31) and, numbered in task 15, the SGBD name rule a caller's name follows (D32);
+in the final fix wave, the table cells indexed per file (D33) and no simulation file (D34).
+Two of them were corrected after review:
+
+- D29 first said the four unported virtual jobs fail as upstream would. Upstream runs
+  `INITIALISIERUNG` first (`Net:5887`) and this engine does not. Ruling R-vjobnoinit; the test
+  asserts there is no `init` line.
+- D30 first understated the name rule applied.
+
+**Found in the dev tools by task 13's review, and fixed** (ruling R-outreal):
+
+- `init-census`, `listing-hashes --out` and `run --out`/`--calls`/`--trace` checked the output's
+  real path but created and renamed at the path as typed. A link inside the folder pointing out
+  of it passed the check, and the temp file was made in the folder.
+- All three now create, write and rename at the real path checked. Tests "init-census refuses an
+  --out inside the folder it reads", "listing-hashes --out (R-outreal): a link outside the folder
+  to a file in it is refused; a link in it to a file outside is written at the target" and "run
+  (R-outreal): outputs are compared and opened at their real paths; a link to nothing is
+  refused".
+
+**Symbolic links in the Ecu folder** (task 13). The Zig engine followed a link when it loaded an
+SGBD, which could be out of the folder. The .NET reference fails on the link it was tested with
+(`MemoryStreamReader` reads the link's own length). Now this engine loads no SGBD or group file
+through a link, opened with `O_NOFOLLOW` (D31, ruling R-sgbdlink). Test "README D31: an SGBD or
+group file whose folder entry is a symbolic link is not there, wherever the link points". Both
+census tools write the same `error` row for a link. Each tool's test checks the shared row, and a
+.NET test, `The_reference_engine_cannot_load_an_SGBD_through_a_link_either`, shows the reference
+failing.
+
+**Names that differ only by case** (task 13's review) give the two census tools different rows on
+a case-sensitive folder (Linux): this engine refuses both names (D16), EdiabasLib runs the
+lower-cased file when there is one. This is documented in `dev/golden/README.md`, with a Zig
+test that runs on Linux.
+
+## 26. The bounds and differences added
+
+[ediabasd/README.md](../../ediabasd/README.md#how-it-differs-from-the-net-engine) holds each one
+in full. Tasks 3 to 13 added D17 to D31, task 15 numbered D32, and the final fix wave added D33
+and D34. D16, two SGBD names that differ only by case, came from `main` (plan 9).
+
+- The bounds on memory and time (D17, D18, D19, D21, D23, D25) are reached only by tests. No
+  reference run comes near them.
+- D22 is reached twice:
+  - by the fixtures' `FILE_OUTSIDE`, the one planned difference;
+  - by corpus a's `TEST_FILES` (`<ECU>\test_file1.txt`), which the reference fails the same way.
+- The 5 rows of corpus c (section 24) are refused by the SGBD name rule (D32), not by one of the
+  caps.
+
+| | What | Why |
+|---|---|---|
+| D17, D18 | at most 65,536 result sets and 64 MiB of results per job | `enewset` or `erg*` in a loop is otherwise unbounded memory |
+| D19 | at most 1,024 config names and 1 MiB | `cfgis` in a loop, the same |
+| D20 | `tabsetex` opens only a plain name in the Ecu folder | upstream joins any name to the Ecu path |
+| D21 | one `wait`/`waitex` sleeps at most 60 s | upstream sleeps up to 24.8 days, or for ever |
+| D22 | `fopen`: read-only, a plain name in the Ecu folder, at most 32 MiB | decision C; upstream opens any path |
+| D23 | the capture interface records at most 65,536 calls | a job looping on a status opcode |
+| D24 | the engine serves the one Ecu folder it is made with, byte-equal | upstream reads EcuPath at every open |
+| D25 | a caller may bound the instructions of a job (`step_limit`) | a job that loops for ever |
+| D26 | a failed open leaves nothing open | upstream may run the next job against the last SGBD's tables |
+| D27 | a cancelled base-file job or `ENDE` ends cancelled | upstream reports it as "SGBD not found" or "ExecuteExitJob" |
+| D28 | the Ecu folder is listed once per open SGBD | one scan per name for a hostile uses list |
+| D29 | `_JOBS`, `_JOBCOMMENTS`, `_VERSIONINFO` ported; the other four answer SYS-0008 without `INITIALISIERUNG` | decision D; a job this engine cannot run causes no SGBD code and no cable traffic |
+| D30 | a group's variant opens only by the SGBD name rule | upstream opens whatever path the variant names |
+| D31 | no SGBD or group file is loaded through a symbolic link | a link is the one way a name in the folder reaches a file outside it |
+| D32 | an SGBD name a caller gives is 1 to 64 ASCII letters, digits and `_` | upstream takes any name, a path included |
+| D33 | the cells indexed over all of one file's tables stay within the file's length in bytes | overlapping tables would index (number of tables) x the file's size |
+| D34 | no simulation file is loaded at an SGBD's open or unloaded at its close | upstream reads `<SimulationPath>/<sgbd>.sim`, outside the Ecu folder, when `Simulation` is set |
+
+## 27. For Ryan: what to decide
+
+Nothing below has been confirmed by Ryan. Each item is a proposal, built so that it can be
+changed alone.
+
+**The differences proposed for confirmation** (D17 to D34), as `ediabasd/README.md` states
+them. Each line says what rejecting it costs.
+
+- **D17** (65,536 result sets per job). Rejected: another value is one constant. With no cap, a
+  job that calls `enewset` in a loop takes all the memory there is.
+- **D18** (64 MiB of results per job). Rejected: one constant. With no cap, a job that stores
+  results in a loop grows without end. The count leaves out the maps' own storage, so real use is
+  about 2 to 3 times 64 MiB, still bounded.
+- **D19** (1,024 config names, 1 MiB). Rejected: one constant. With no cap, `cfgis` in a loop
+  grows the engine's memory for its whole life.
+- **D20** (`tabsetex`: a plain name in the Ecu folder). Rejected: an SGBD could make the engine
+  read a table file outside the folder (`..`, an absolute path). No known SGBD names a path.
+- **D21** (60 s per wait). Rejected: one opcode could hold the engine for up to 24.8 days, or for
+  ever (`waitex $FFFFFFFF`), and the engine's cancel flag cannot end a wait.
+- **D22**: the confinement itself is the roadmap's decision C. Proposed here are the name rule,
+  the 32 MiB cap and refusing a backslash (R-backslash).
+  - A wider name rule (a non-ASCII name, other characters) means a different matcher.
+  - No size cap means reading any file whole into memory, or mapping it as upstream does: a
+    rewrite of `files.zig`.
+  - Taking `\` as a separator would let an SGBD that builds `EcuPath\NAME` open its file, which
+    the .NET engine on the Mac cannot do either.
+- **D23** (65,536 calls recorded by the capture interface). Rejected: one constant. The capture
+  interface is used only by the dev tools and tests.
+- **D24** (one Ecu folder, byte-equal). Rejected: an EcuPath set by the API or by a job's `cfgis`
+  would make the engine open another folder's SGBDs and user files, as upstream does. Today a
+  trailing separator is refused.
+- **D25** (`step_limit`, set by a caller). Rejected: a job that loops for ever runs for ever. The
+  bound applies only when a caller sets it.
+- **D26** (a failed open leaves nothing open). Rejected: port upstream's half-open SGBD, whose
+  next job may run without `INITIALISIERUNG` against the last SGBD's tables.
+- **D27** (a cancelled base-file job or `ENDE` ends cancelled). Rejected: a cancel would be
+  reported with upstream's failure messages ("SGBD not found", "ExecuteExitJob"), so the caller
+  could not tell a cancel from a failure.
+- **D28** (one folder listing per open). Rejected: list on each lookup as upstream does. A file
+  added during an open is then seen, and a hostile uses list costs one folder scan per name.
+- **D29** (decision D, and ruling R-vjobnoinit). Rejected: port `_ARGUMENTS`, `_RESULTS`,
+  `_TABLES` and `_TABLE`, and run `INITIALISIERUNG` before them. That init can talk to the
+  cable. `describe` already answers what those four answer, from the file.
+- **D30** (a variant's name rule, D32's). Rejected: a variant from `IDENTIFIKATION` could name
+  a path (`../x`, an absolute path) and open a file outside the folder.
+- **D31** (no SGBD through a link). Rejected: the engine follows a link wherever it points,
+  outside the folder included. Kept, an Ecu folder built of links must be copied. `describe` and
+  `ecus` in the installed binary still follow a link to a file. Task 13's reviewer recommends the
+  same rule there, at low urgency.
+- **D32** (ruling R-namerule: an SGBD name a caller gives is 1 to 64 ASCII letters, digits and
+  `_`). It decides which files run: corpus c has 5 files whose names hold a hyphen, a space or
+  parentheses, which the .NET engine runs and this engine does not find (section 24). That is
+  the one decision corpus c's pass line waits on. Rejected: the rule widens to what upstream
+  accepts (hyphens, spaces, parentheses), with separators, `..`, an absolute path and NUL still
+  kept out of the folder lookup; D30's variants and D20's `tabsetex` follow the same rule.
+- **D33** (ruling R-tabtotal: the cells indexed over all of one file's tables, each table once,
+  stay within the file's length in bytes). Rejected: a file whose table list points many tables
+  at the same cells makes the engine index (number of tables) x its size, about 52 GB for a
+  1 MiB file. No file in upstream's test folder or the fixtures reaches more than 3% of the
+  bound. Kept wrongly, a file whose tables overlap by design fails a job the reference runs, and
+  the bound becomes a multiple of the length.
+- **D34** (ruling R-simfile: no simulation file). The engine takes `Simulation` and
+  `SimulationPath` through its config, as upstream does (a change closes the open SGBD), but
+  never loads `<SimulationPath>/<sgbd>.sim` at an open nor unloads it at a close; offline and
+  capture would decline the load anyway, as their C# classes do. Rejected: the interface table
+  gains the two members and the engine calls them at open and close, which reads a file outside
+  the Ecu folder; plan 4 is where that would land.
+
+**The controller's rulings in this plan that decide behaviour**, one line each (the full text is
+in the plan's working notes, `rulings.md`):
+
+- F1 (and extended): the Zig capture interface records what the C# class records (the calls,
+  the parameter-set count, the last parameter array, the last answer-length array), nothing more.
+- F14: a job list's config is applied only where a job list exists (`followJobs`, `run`), and
+  `max_steps` has its own failure, `step_limit` (D25).
+- F16 (amended): the Ecu folder is listed at most once per open SGBD for SGBD lookups (D28).
+  `fopen` looks on disk each time.
+- R-caps, R-cfgcap: the result caps (D17, D18) and the config cap (D19) are built as proposed.
+- R-request: the results request filters nothing at store time, as upstream.
+- R-jobstatus: set 0's `JOBSTATUS` is a copy of `eoj`'s operand.
+- R-endcap: a job that ends normally with the set cap reached fails with the cap's message.
+- R-compat: `CompatMode` set through the API takes effect at the next job, as one set by `cfgis`.
+- R-propflags: the engine acts on `close_sgbd` and `clear_groups`, then clears them.
+- R-tabsetex: `tabsetex` opens only a plain name in the Ecu folder (D20).
+- R-tabsel: the table selection is cleared at each job's start and end.
+- R-tabcache: the table cache is made when an SGBD opens, so a corrupt table list fails the open.
+- R-waitcap: one wait sleeps at most 60 s (D21).
+- R-backslash: a backslash in a file name is refused (BIP-0006) (D22).
+- R-fopenpath: `fopen` accepts only the exact Ecu path `cfgsg` gives the job.
+- R-clockhost, R-cancelcable, R-cancelhost, R-canceltx, R-fopencancel: a cancel is never an
+  EDIABAS error. A cancel during a wait, a cable call or a file call ends the job cancelled, and a
+  cancelled job calls `TransmitCancel(true)`.
+- R-seamlife: a slice passed into an interface member is valid only during the call.
+- R-resultlife: a job's results are valid until the next job begins on the same host.
+- R-hostgrowth: a host's and an engine's memory do not grow from job to job.
+- R-tabfail: a failed open leaves nothing open (D26).
+- R-ecupathone: EcuPath is one byte-equal comparison with one outcome (D24).
+- R-basecancel: a cancelled base-file job or `ENDE` ends cancelled (D27).
+- R-cfgisecupath: an EcuPath left by a job's refused `cfgis` stops SGBD opens until it is set
+  back. This fails closed; plan 5's service must not let it outlive the request.
+- R-vjobnoinit: the four unported virtual jobs run no `INITIALISIERUNG` (D29).
+- R-vjobsys: a virtual job's carried system results are engine-wide, as upstream's.
+- R-sgbdlink: no SGBD or group file is loaded through a symbolic link (D31).
+- R-namerule: the SGBD name rule a caller's name follows is numbered D32 and proposed.
+- R-outreal: the dev tools create their outputs at the real path they checked.
+- R-failmsg: a failure message kept past its job (by the job host, the engine or the runner) is
+  a copy, since the machine's message buffer is reused by the next failure.
+- F7: the capture fixtures comparison carries the same single `FILE_OUTSIDE` exception as the
+  offline one; everything else is exact.
+- F11: the census row format carries all four statuses, `job_error` included.
+- R-dispose: the calls of the `ENDE` run at dispose are on no job's calls line.
+- The table quirk: a row count of `0xFFFFFFFF` is ported as upstream's wrap, not refused (task
+  5).
+
+The final fix wave's rulings, each proposed like the rest:
+
+- R-hostarena: what a job host owns (the progress text, the `xsetpar` and `xawlen` arrays) grows
+  in the host's own memory, never the engine's, so an engine that opens SGBDs in turn does not
+  grow (held by an R-hostgrowth test on the capture interface).
+- R-tabtotal: the cells indexed over one file's tables are bounded by its length (D33).
+- R-nointerp (extended after the fix wave's re-review): a structure test fails when a file
+  outside `interp/`, `dev/`, `testing/` and `root.zig` names the interpreter, the dev runner or
+  the module's test helpers, or imports a `testing/` file other than `ecu.zig` and
+  `sgbd_builder.zig`, which are held to the same rules; the job-service plan widens its
+  allow-list on purpose.
+- R-sgbdkind: the SGBD loader opens without blocking and refuses what is not a regular file once
+  open, answering as for a missing file (in D31).
+- R-outreal, extended: `run`'s `--out`, `--calls` and `--trace`, `follow --trace`, and `coverage
+  run` refuse an output inside the Ecu folder, with the check `init-census` has.
+- R-simfile: no simulation file is loaded or unloaded (D34).
+
+The other rulings decide process or structure, not behaviour: F2 to F6, F8 (`JobResult` keeps
+its shape), F9, F10, F12, F13, F15, R-upper (one shared upper-case table, the same bytes),
+R-merge-main, R-enginehost, R-f9home, R-ownerfolder (corpus c read on capture, outputs only
+under `~/m3/c`, totals only in the repo) and R-ownercopy (50 of the owner's SGBDs were copied to
+a scratch folder for timing and deleted; the controller's search found none left; no owner file
+is copied anywhere but `~/m3`).
+
+## 28. What this does not cover
+
+- **The live interface and any cable.** Only offline and capture implement `interp/iface.zig`'s
+  table. Plan 4 adds the cable. `ediabasd-run run --interface replay` is a usage error until
+  then.
+- **Failure messages are not compared.**
+  - A job that ends `failed` is compared by its outcome: its steps file line is `end failed`
+    with no message.
+  - In the records, a failed or cancelled job's error is SYS-0000 on both sides, so `coverage
+    compare --exact` does not see the message either.
+  - A job that fails for another reason than upstream's would pass.
+- **The four unported virtual jobs** (`_ARGUMENTS`, `_RESULTS`, `_TABLES`, `_TABLE`, D29).
+  Neither corpus calls them.
+- **Anything at the car.** No job here ran on a cable, a replay or the car, and no interface
+  opcode has been held to a real ECU.
+- **The installed binary cannot reach the interpreter**, and nothing here changes that.
+  `front.zig`, `main.zig`, `sgbd.zig`, `describe.zig`, `screen.zig` and `policy.zig` have no
+  commit of this plan's own (their changes on the branch came from `main`). It is held by:
+  - the tests "job and jobs: this engine runs no job (D1)" (`front.zig`) and "job is a usage
+    error naming the .NET engine" (`main.zig`);
+  - "D1: no source file reaches the parts of libkline that open the cable" (`root.zig`), which
+    scans every source file;
+  - "R-nointerp: no source file outside the interpreter, the dev runner and the test helpers
+    reaches the interpreter" (`root.zig`, ruling R-nointerp, added in the final fix wave and
+    extended after its re-review). It reads, whole-line comments left out, every source file
+    outside `interp/`, `dev/`, `testing/` and `root.zig`, and the two test helpers those files
+    import (`testing/ecu.zig`, `testing/sgbd_builder.zig`). Each must name (a) no import path
+    into `interp/`, `.interp` declaration or `"interp"` string; (b) no import that resolves into
+    `dev/`, `.dev` declaration or `"dev"` string; (c) no `.testing` declaration or `"testing"`
+    string (`std.testing` and `@import("std").testing` aside), and import from `testing/` only
+    those two helpers. Import paths are resolved against the file's folder, so
+    `../dev/run_jobs.zig` from a helper counts. Each rule was broken once and reverted, and each
+    failed the test: `_ = ediabasd.interp.engine.Engine;` in `main.zig` ("main.zig reaches the
+    interpreter"); `@import("dev/run_jobs.zig")` in `main.zig` ("main.zig imports the dev runner
+    (dev/run_jobs.zig)"; the compiler also refuses it, the file being in two modules);
+    `ediabasd.dev.run_jobs` in `main.zig` and in `front.zig` ("names the module's dev runner
+    (.dev)"); `@import("testing/trace_follow.zig")` in `sgbd.zig` ("imports a test helper that is
+    not on the list"); an `interp/engine.zig` import in `testing/ecu.zig` ("testing/ecu.zig
+    reaches the interpreter");
+  - what that scan cannot hold: it reads text, not what the compiler resolves. It does not see
+    a declaration name built at comptime (`@field(ediabasd, "de" ++ "v")`, or one a comptime
+    function returns); a declaration `root.zig` adds under another name for something in
+    `interp/`, `dev/` or `testing/` (`root.zig` is not scanned, and only the names `interp`,
+    `dev` and `testing` are looked for); or a module `build.zig` gives the executable (`build.zig`
+    is not read). Only the import closure the compiler builds would hold those; review holds them
+    today;
+  - the build: the default install waits for the `core-tests` step and never compiles
+    `ediabasd-run`.
+- **`results11`'s 21 jobs after `TEST_CFG_FLAGS`** are followed from `tail-jobs.json` on a fresh
+  engine, not where `results11` leaves its registers. Both engines start the same, and
+  `results11`'s own tail is held at the result level by `coverage-offline.jsonl`.
+- **A cancel from the engine's own flag does not end a wait.** The flag is checked between
+  instructions. An `std.Io` cancel does end a wait early. Plan 5 decides whether a wait sleeps in
+  slices.
+- **What the comparison takes from the reference's side, not from upstream's log.**
+  - An `exit` job line's FILE is `TraceSteps.cs`' own inference (`dev/coverage/TraceSteps.cs:135`:
+    the file open before the job the ENDE ran inside, or at dispose the file open then, as
+    upstream's CloseSgbdFs order gives it). Upstream's log does not name the file, and
+    `cmd_test1`'s and `cmd_test2`'s ENDE code is the same, so which file's ENDE the Zig engine ran
+    is held only by that inference (task 1 changed three exit lines without moving a step).
+  - The Zig JSON writers take their escape sets from the golden file `dev/golden/json-escaping.txt`
+    at compile time (`coverage_model.zig`'s `escapingRanges`), so a record comparison cannot
+    catch an escaping difference. The file is written by the .NET writers `coverage run` uses,
+    and its `case` lines test the escaped form on both sides independently.
+  - `withFileOutside` replaces `FILE_OUTSIDE`'s lines and also rewrites one line of
+    `FILE_PRESENT` (section 23).
+- **Simulation files** (D34): no `<sgbd>.sim` is loaded or unloaded; neither interface here
+  would load one.
+
+The Minor findings the reviews left open, from the plan's ledger. They are the whole-branch
+review's input.
+
+- Task 1:
+  - `GoldenTests.cs`' `Group_twice` test reads the committed golden file, so it depends on test
+    order under `BIMMER_WRITE_FIXTURES=1`.
+  - In `Program.cs`, a summary paragraph wraps unevenly.
+  - `Program.cs`' `CallsLine` comment does not say that the calls of the `ENDE` at dispose are on
+    no line. The behaviour itself is tested (R-dispose).
+- Task 3:
+  - The result byte cap undercounts the maps' storage (real use about 2 to 3 times 64 MiB, still
+    bounded).
+  - `Progress.buf` would dangle if each job got its own arena. Closed in the final fix wave
+    (R-hostarena): it did not dangle, it leaked once per open into the engine's arena; it now
+    grows in the job host's own arena.
+  - `results.zig`'s failing (RED) run was never captured.
+- Task 4: the copy made when the API changes EcuPath or SimulationPath is not counted against
+  the config cap (`props.zig`).
+- Task 7:
+  - `lineByte` could be derived from `win1252.zig`.
+  - The file tests repeat their rig's setup.
+- Task 8:
+  - `Mark` and `callsSince` go slightly beyond F1.
+  - The store paths of `xsend`, `xraw`, `xrequf`, `xgetport` and `xloopt` are covered only by
+    `Script` tests.
+  - `Script` keeps argument slices without copying them.
+- Task 9:
+  - `follow --trace` writes `<ECU>` where a raw .NET trace has the path, so `trace-diff` differs
+    on those lines.
+  - `bytes1252` is not tested on a non-ASCII name.
+  - `EcuForms` uses UTF-8 bytes where .NET uses Windows-1252 (the same for an ASCII path).
+- Task 10:
+  - No engine test exercises the default `clock.System`.
+  - `fileType` reads a whole SGBD into scratch to read 4 bytes, and scratch keeps that room for
+    the engine's life.
+  - `JobSink`'s comment does not forbid a callback from calling back into the engine. Closed in
+    the final fix wave: it does now.
+- Task 11:
+  - The D24 route-1 test does not start the identification job with EcuPath already wrong.
+  - `Engine.Call.of` takes `anytype`.
+- Task 12: the poisoned-memory tests end in a segfault, not a failed assertion (judged
+  acceptable). Its two other deferred minors were closed in task 13: the clash between outputs
+  is checked before the trace folder is made, so no empty folder is left
+  (`ediabasd/src/dev/run_jobs.zig:147-149`), and an exit-2 error prints the usage text
+  (`run_main.zig`'s `withUsage`).
+- Task 13:
+  - A check-to-create window remains for an attacker with write access beside the output.
+  - `run` truncates its outputs in place, as `coverage run` does.
+  - `run` and `coverage run` have no rule against writing into the Ecu folder. Closed in the
+    final fix wave (R-outreal, extended): both refuse it, and so does `follow --trace`.
+  - `listing-hashes` reads through links.
+  - `describe` and `ecus` follow links (for Ryan, section 27).
+- Task 14: the RED check of the scratch-aliasing test proved only `setRaw`'s case. The
+  `setString` cases would crash the test runner rather than fail an assertion.
+- The whole-branch review (three reviewers, by area), left open by its fix wave:
+  - Per-open memory is capped by counts, not bytes: the `tabsetex` cache keeps every table file
+    read during an open (up to 32 MiB each), and the uses list reads up to 65,535 files; both
+    are bounded only by what is in the Ecu folder (area A, Minor 5).
+  - The Poisoning allocator covers only the SGBD arena's reset, not the per-job reset of the
+    job host's arena (area A, Minor 6).
+  - `Options.ecu_path` and the loader's and user files' folder handles are separate inputs that
+    nothing checks name the same folder; the dev runner keeps them in step (area A, Minor 7).
+  - The store paths of `xsend`, `xraw`, `xrequf`, `xgetport`, `xloopt`, `xkeyb`/`xstate` with an
+    answer, and `xbatt`/`xignit`'s missing voltage are held only by `Script` tests: neither
+    reference interface answers. Plan 4's first live reference should store an answer for each
+    (area B, Minor 6).
+  - `follow` and `listing-hashes` take an unknown `--flag` as their positional argument, where
+    `run` and `init-census` refuse it (area C, Minor 4).
+  - `follow --trace` makes its folder before the steps file's run names are checked, so an
+    invalid steps file leaves an empty or partial folder (area C, Minor 5).
+  - D28 has no test that shows its consequence directly (a file added after the listing goes
+    unseen until the next open); its test counts listings (area C, Minor 7).
+Closed in this write-up's first commit (task 14's review): D31's sentence about Windows (no test
+shows it), `TestRig`'s comment (it names `testing/fixtures.zig`, its one user outside `interp/`),
+and `operand.zig`'s `run` import (now with the test section's imports). Closed in its fix round:
+`ediabasd/src/dev/run_main.zig`'s module comment now lists `follow` with `--jobs` and
+`--interface`, as its usage text does.
+Closed in the final fix wave, besides its three Important findings (R-hostarena, R-tabtotal and
+R-nointerp, above): the SGBD loader opens without blocking and refuses a FIFO or device swapped
+in under an SGBD's name (R-sgbdkind, in D31); outputs inside the Ecu folder are refused by `run`,
+`follow --trace` and `coverage run` (R-outreal, extended); `iface.zig` states the sizes a member
+may be handed, what follows a masked SetError, that neither fake keeps CommRepeats and that the
+owner disconnects after `Engine.close`; the stale comments on the table cache and the interface
+buffers; `JobSink` forbids a call back into the engine; `keepSystemResults` keeps the old system
+results until its copy is whole (an OutOfMemory halfway left them pointing into reset memory); a
+failure message is documented valid until the next call into the engine; D29 is marked
+proposed; D32 has a direct test (a caller's name with a hyphen, a space or 65 characters, and no
+file opened); D34 (R-simfile); the three facts section 28 lacked; and `dev/golden/README.md`'s
+fixture counts.
+Closed in its second round (the re-review's findings): R-nointerp now also holds the hop through
+the dev runner and the test helpers (above); `follow --trace` and `coverage run` refuse an output
+that is a link to nothing, as `run` does, so such a link cannot make a file inside the Ecu folder
+(each with a test); and the FIFO test's last assertion, which `readFile`'s own listing answered
+before any open, now calls the open (`readSgbdEntry`) directly, which `readListed` and `readFile`
+share.

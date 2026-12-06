@@ -121,6 +121,76 @@ public sealed class RunTests : IDisposable
     }
 
     [Fact]
+    public void An_output_inside_the_Ecu_folder_is_a_usage_error_before_anything_is_made()
+    {
+        // Ruling R-outreal, extended, as ediabasd-run run refuses the same: --out, --calls, the
+        // trace folder and a run's trace file, by their real paths (links resolved, ASCII case
+        // folded).
+        var ecu = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        var jobs = Jobs("one", "_JOBS");
+        var sgbd = Path.Combine(ecu, "cmd_test1.prg");
+        var bytes = File.ReadAllBytes(sgbd);
+        var outside = Path.Combine(_dir, "x.jsonl");
+        var link = Path.Combine(_dir, "link.jsonl");
+        File.CreateSymbolicLink(link, sgbd);
+        var trc = Directory.CreateDirectory(Path.Combine(_dir, "trc")).FullName;
+        File.CreateSymbolicLink(Path.Combine(trc, "one.trc"), Path.Combine(ecu, "cmd_test2.prg"));
+        var before = Directory.GetFileSystemEntries(ecu).Order().ToList();
+        var cases = new (string Flag, string[] Args)[]
+        {
+            ("--out", ["--out", Path.Combine(ecu, "out.jsonl")]),
+            ("--out", ["--out", sgbd]),
+            ("--out", ["--out", Path.Combine(_dir, "elsewhere", "ECU", "new.jsonl")]),
+            ("--out", ["--out", link]),
+            ("--calls", ["--out", outside, "--interface", "capture", "--calls", Path.Combine(ecu, "calls.jsonl")]),
+            ("--trace", ["--out", outside, "--interface", "offline", "--trace", Path.Combine(ecu, "trc")]),
+            ("--trace", ["--out", outside, "--interface", "offline", "--trace", ecu]),
+            ("--trace: the trace file of run one", ["--out", outside, "--interface", "offline", "--trace", trc]),
+        };
+        foreach (var (flag, args) in cases)
+        {
+            var (code, err) = Cli(["run", "--ecu", ecu, "--jobs", jobs, .. args]);
+            Assert.True(code == 2, $"{string.Join(' ', args)}: exit {code}: {err}");
+            Assert.StartsWith($"coverage: {flag} must be outside the Ecu folder it reads: ", err);
+            Assert.False(File.Exists(outside));
+        }
+
+        Assert.Equal(before, Directory.GetFileSystemEntries(ecu).Order().ToList());
+        Assert.Equal(bytes, File.ReadAllBytes(sgbd));
+    }
+
+    [Fact]
+    public void An_output_that_is_a_link_to_nothing_is_refused_before_anything_is_made()
+    {
+        // A link to nothing resolves to its own folder, so the inside check passes it; writing it
+        // would make its target, here a new file in the Ecu folder. Refused, as ediabasd-run run
+        // and follow --trace refuse it (exit 1).
+        var ecu = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        var jobs = Jobs("one", "_JOBS");
+        var outside = Path.Combine(_dir, "x.jsonl");
+        var dangling = Path.Combine(_dir, "dangling.jsonl");
+        File.CreateSymbolicLink(dangling, Path.Combine(ecu, "new.jsonl"));
+        var trc = Directory.CreateDirectory(Path.Combine(_dir, "trc")).FullName;
+        File.CreateSymbolicLink(Path.Combine(trc, "one.trc"), Path.Combine(ecu, "new.trc"));
+        var before = Directory.GetFileSystemEntries(ecu).Order().ToList();
+        var cases = new (string What, string[] Args)[]
+        {
+            (dangling, ["--out", dangling]),
+            (dangling, ["--out", outside, "--interface", "capture", "--calls", dangling]),
+            ($"{Path.Combine(trc, "one.trc")}, the trace file of run one,", ["--out", outside, "--interface", "offline", "--trace", trc]),
+        };
+        foreach (var (what, args) in cases)
+        {
+            var (code, err) = Cli(["run", "--ecu", ecu, "--jobs", jobs, .. args]);
+            Assert.True(code == 1, $"{string.Join(' ', args)}: exit {code}: {err}");
+            Assert.Equal($"coverage: cannot write {what}: a link to nothing", err.TrimEnd());
+            Assert.False(File.Exists(outside));
+        }
+
+        Assert.Equal(before, Directory.GetFileSystemEntries(ecu).Order().ToList());
+    }
+
+    [Fact]
     public void Calls_without_the_capture_interface_is_a_usage_error()
     {
         var jobs = Jobs("r1", "TEST_MATH");

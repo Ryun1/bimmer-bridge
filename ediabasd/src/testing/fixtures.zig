@@ -1264,6 +1264,75 @@ fn followFixturesAs(a: std.mem.Allocator, interface: ediabasd.testing.trace_foll
     return trace_follow.follow(a, files.loader(), gz, .{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io, .requests = requests, .net_file_outside = !file_outside });
 }
 
+/// The fixtures followed with the engine deciding which jobs run: fixture-jobs.json's runs (but
+/// fix_clock, "trace": false) on fix_core, fix_files, fix_host and fix_iface, in a temp Ecu
+/// folder holding fixture.txt, FILE_OUTSIDE as trace_follow.withFileOutside says.
+fn followFixturesJobs(a: std.mem.Allocator, interface: ediabasd.testing.trace_follow.Interface) !ediabasd.testing.trace_follow.Followed {
+    const trace_follow = ediabasd.testing.trace_follow;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
+    const ecu_path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var files: trace_follow.FilesLoader = .{ .files = &.{
+        .{ .name = "fix_core.prg", .data = fixCore(a) },
+        .{ .name = "fix_files.prg", .data = fixFiles(a) },
+        .{ .name = "fix_host.prg", .data = fixHost(a) },
+        .{ .name = "fix_iface.prg", .data = fixIface(a) },
+    } };
+    const gz = switch (interface) {
+        .offline => @embedFile("trace_fixtures_gz"),
+        .capture => @embedFile("trace_fixtures_capture_gz"),
+    };
+    const jobs = try ediabasd.testing.coverage_model.readJobList(a, @embedFile("fixture_jobs"));
+    const f = try trace_follow.followJobs(a, files.loader(), gz, jobs, .{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io });
+    if (f.mismatch) |mm| {
+        std.debug.print("{t}: {s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ interface, mm.run, mm.job, mm.line, mm.expected, mm.got });
+        return error.TestUnexpectedResult;
+    }
+    return f;
+}
+
+test "followJobs, the tail and the fixtures, on offline and on capture: no mismatch" {
+    // The engine runs each job list (tail-jobs.json, fixture-jobs.json) as Program.cs does,
+    // and every job line, step and end line is the steps file's. The tail: 37 job lines (24
+    // own, 8 init, 4 exit, 1 ident: group_twice's first resolve of cmd_ident; its third job
+    // takes the variant from the group map and runs no IDENTIFIKATION), 37 end lines, the
+    // steps task 1 pinned. The fixtures: 54 job lines (50 own, 4 init), every end line, the
+    // steps task 2 pinned (FILE_OUTSIDE's last three not compared, decision C).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const trace_follow = ediabasd.testing.trace_follow;
+    const own = @intFromEnum(ediabasd.interp.machine.JobKind.own);
+    const init = @intFromEnum(ediabasd.interp.machine.JobKind.init);
+    const exit = @intFromEnum(ediabasd.interp.machine.JobKind.exit);
+    const ident = @intFromEnum(ediabasd.interp.machine.JobKind.ident);
+    for ([_]trace_follow.Interface{ .offline, .capture }, [_]u32{ 10991, 20390 }) |interface, steps| {
+        const t = try trace_follow.followTailJobs(a, interface);
+        try testing.expectEqual(2, t.runs);
+        try testing.expectEqual(2, t.runs_complete);
+        try testing.expectEqual(0, t.stopped_at.len);
+        try testing.expectEqual(steps, t.steps);
+        try testing.expectEqual(24, t.job_lines[own]);
+        try testing.expectEqual(8, t.job_lines[init]);
+        try testing.expectEqual(4, t.job_lines[exit]);
+        try testing.expectEqual(1, t.job_lines[ident]);
+        try testing.expectEqual(37, t.end_lines);
+    }
+    for ([_]trace_follow.Interface{ .offline, .capture }, [_]u32{ 1830 - 3, 1843 - 3 }) |interface, steps| {
+        const f = try followFixturesJobs(a, interface);
+        try testing.expectEqual(4, f.runs);
+        try testing.expectEqual(4, f.runs_complete);
+        try testing.expectEqual(0, f.stopped_at.len);
+        try testing.expectEqual(steps, f.steps);
+        try testing.expectEqual(50, f.job_lines[own]);
+        try testing.expectEqual(4, f.job_lines[init]);
+        try testing.expectEqual(0, f.job_lines[exit] + f.job_lines[ident]);
+        try testing.expectEqual(54, f.end_lines);
+    }
+}
+
 test "the fixtures on offline and on capture: every run to its end, the steps task 2 pinned, no mismatch" {
     // trace-fixtures.txt.gz: fix_core 1,289 `>` lines, fix_files 46, fix_host 245, fix_iface 250,
     // 1,830 in all; trace-fixtures-capture.txt.gz the same but fix_iface 263, 1,843 (task 2's

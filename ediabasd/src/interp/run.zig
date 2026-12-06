@@ -68,6 +68,10 @@ pub const Options = struct {
     /// checks AbortJobFunc (:5815), so a cancel re-armed during a wait (clock.System.sleep) ends
     /// the job as `cancelled` at the next instruction (ruling R-clockhost). Null: not checked.
     io: ?std.Io = null,
+    /// AbortJobFunc (:5815): when the flag is set before an instruction runs, the job ends as
+    /// `cancelled` there, after the decode and before the opcode and its lines. Another thread
+    /// may set it while the job runs. Null: not checked.
+    cancel: ?*const std.atomic.Value(bool) = null,
 };
 
 pub const Outcome = union(enum) {
@@ -81,9 +85,9 @@ pub const Outcome = union(enum) {
     not_ported: struct { opcode: u8, addr: u32 },
     /// Options.max_steps steps ran without the job ending.
     step_limit,
-    /// The job was cancelled: Options.io had a cancel request before an instruction, or the
-    /// host returned error.Canceled. Nothing is logged for the instruction it ended at but what
-    /// was written before the cancel was seen.
+    /// The job was cancelled: Options.io had a cancel request or Options.cancel was set before
+    /// an instruction, or the host returned error.Canceled. Nothing is logged for the
+    /// instruction it ended at but what was written before the cancel was seen.
     cancelled,
 };
 
@@ -127,6 +131,9 @@ fn step(m: *Machine, options: Options, code: *u8) HostError!void {
     m.pc = ins.next;
     // AbortJobFunc's place (:5815): after the decode, before the opcode and its lines.
     if (options.io) |io| try io.checkCancel();
+    if (options.cancel) |flag| {
+        if (flag.load(.acquire)) return error.Canceled;
+    }
     const not_implemented = "executeJob: Function not implemented";
     if (op.kind == .unimplemented) return m.fail(not_implemented);
     try trace.logStep(m, '>', addr, op.mnemonic, &ins.a0, &ins.a1);

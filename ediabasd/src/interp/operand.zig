@@ -208,9 +208,9 @@ pub const Operand = struct {
     /// SetStringData (:568): the bytes with a terminating zero added when they do not end in
     /// one (none added to an empty string), then SetArrayData.
     pub fn setString(self: *const Operand, m: *Machine, s: []const u8) OpError!void {
-        m.scratch.clearRetainingCapacity();
-        try m.scratch.appendSlice(m.arena, s);
-        if (s.len > 0 and s[s.len - 1] != 0) try m.scratch.append(m.arena, 0);
+        const terminate = s.len > 0 and s[s.len - 1] != 0;
+        try scratchHolding(m, s);
+        if (terminate) try m.scratch.append(m.arena, 0);
         return self.setArray(m, m.scratch.items);
     }
 
@@ -251,18 +251,28 @@ pub const Operand = struct {
                 if (index > std.math.maxInt(i32) or end > array_len) {
                     return m.fail("Destination array was not long enough. Check the destination index, length, and the array's lower bounds.");
                 }
-                // The new bytes are built apart: the source may be this register's own buffer.
-                m.scratch.clearRetainingCapacity();
+                // The new bytes are built apart, in the scratch buffer: the source first, then
+                // the register's bytes after it. The source may be this register's own buffer or
+                // the scratch buffer itself; it is moved before anything is written over it.
+                const staged: usize = switch (source) {
+                    .value => 0,
+                    .bytes => |b| b.len,
+                };
+                switch (source) {
+                    .value => m.scratch.clearRetainingCapacity(),
+                    .bytes => |b| try scratchHolding(m, b),
+                }
                 try m.scratch.appendSlice(m.arena, current);
                 try m.scratch.appendNTimes(m.arena, 0, array_len - current.len);
-                const dest = m.scratch.items[index..][0..source_len];
+                const out = m.scratch.items[staged..];
+                const dest = out[index..][0..source_len];
                 switch (source) {
                     .value => |v| for (dest, 0..) |*d, i| {
                         d.* = @truncate(v >> @intCast((i * 8) & 31));
                     },
-                    .bytes => |b| @memcpy(dest, b),
+                    .bytes => @memcpy(dest, m.scratch.items[0..staged]),
                 }
-                return r.setRaw(m, .{ .bytes = m.scratch.items });
+                return r.setRaw(m, .{ .bytes = out });
             },
             else => return m.fail("Operand.SetRawData: Invalid address mode"),
         }
@@ -294,6 +304,22 @@ pub const Operand = struct {
 };
 
 const Source = union(enum) { value: u32, bytes: []const u8 };
+
+/// Machine.scratch emptied, then holding a copy of `bytes` and nothing else. The setters above
+/// build in the scratch buffer, so they may be handed its own bytes (a slice of what a setter
+/// built last): those are moved to its start, which lies at or before them, instead of being
+/// copied over themselves; any other bytes are appended.
+fn scratchHolding(m: *Machine, bytes: []const u8) error{OutOfMemory}!void {
+    const room = m.scratch.allocatedSlice();
+    const start = @intFromPtr(bytes.ptr);
+    if (bytes.len > 0 and start >= @intFromPtr(room.ptr) and start + bytes.len <= @intFromPtr(room.ptr) + room.len) {
+        std.mem.copyForwards(u8, room[0..bytes.len], bytes);
+        m.scratch.items.len = bytes.len;
+        return;
+    }
+    m.scratch.clearRetainingCapacity();
+    try m.scratch.appendSlice(m.arena, bytes);
+}
 
 /// A slice's length as the uint upstream's arrays have: every slice here is a register's buffer,
 /// a string immediate (at most 32767 bytes) or a part of one, all below 2^31.
@@ -446,10 +472,14 @@ const Reader = struct {
 const testing = std.testing;
 const container = @import("container.zig");
 const best_asm = @import("../testing/best_asm.zig");
+const run = @import("run.zig");
 const reg = best_asm.reg;
 
-/// For tests (here and in trace.zig): a machine running a job whose code is `code` (plain
-/// bytes, XORed here as a file holds them), from offset 0.
+/// For tests (here, in trace.zig, the interfaces' and every ops_*.zig file's): a machine running
+/// a job whose code is `code` (plain bytes, XORed here as a file holds them), from offset 0, and
+/// the helpers those tests share. Public because those files are other files of interp/, and
+/// `testing/fixtures.zig` decodes the fixture SGBDs' jobs with it. It never reaches the installed
+/// binary: `create` takes `std.testing.allocator`, which compiles only in a test build.
 pub const TestRig = struct {
     arena: std.heap.ArenaAllocator,
     shared: machine.SharedMemory,
@@ -496,6 +526,54 @@ pub const TestRig = struct {
 
     pub fn content(t: *TestRig, r: u8) []const u8 {
         return t.m.strings[Reg.fromOpcode(r).?.index].content();
+    }
+
+    /// The code of `a`, in a rig with a 1024-byte string size.
+    pub fn of(a: *best_asm.Asm) !*TestRig {
+        return create(a.bytes(), 1024);
+    }
+
+    /// Runs the instruction at m.pc as the run loop does: decode, pc past it, the handler `h`
+    /// (a core opcode's: `fn (*Machine, *const Instruction) OpError!void`).
+    pub fn step(t: *TestRig, h: anytype) !void {
+        const i = try decode(&t.m, run.isNear);
+        t.m.pc = i.next;
+        try h(&t.m, &i);
+    }
+
+    /// Runs the instruction at m.pc as the run loop does: decode, pc past it, then a core
+    /// opcode's handler or, for a host opcode, `exec(ctx, m, op, ins)` (an ops_*.zig file's exec).
+    /// An opcode upstream leaves unimplemented is TestUnexpectedResult.
+    pub fn stepHost(t: *TestRig, exec: anytype, ctx: anytype) !void {
+        const m = &t.m;
+        const i = try decode(m, run.isNear);
+        m.pc = i.next;
+        const op = run.opcode(i.opcode) orelse return error.TestUnexpectedResult;
+        switch (op.kind) {
+            .core => |h| try h(m, &i),
+            .host => try exec(ctx, m, op, &i),
+            .unimplemented => return error.TestUnexpectedResult,
+        }
+    }
+
+    /// Flags with carry, zero, sign and overflow as given.
+    pub fn flagsOf(carry: bool, zero: bool, sign: bool, overflow: bool) machine.Flags {
+        return .{ .carry = carry, .zero = zero, .sign = sign, .overflow = overflow };
+    }
+
+    /// The value of the byte, int or long register numbered `r` (an opcode, as reg.L0).
+    pub fn value(t: *TestRig, r: u8) !u32 {
+        return Reg.fromOpcode(r).?.value(&t.m);
+    }
+
+    /// I register `i`'s value (I0 to IF), read from the byte file.
+    pub fn int(t: *TestRig, i: usize) u16 {
+        return std.mem.readInt(u16, t.m.ints[i * 2 ..][0..2], .little);
+    }
+
+    /// L register `l`'s value (L0 to L7), read from the byte file.
+    pub fn long(t: *TestRig, l: usize) u32 {
+        return std.mem.readInt(u32, t.m.ints[l * 4 ..][0..4], .little);
     }
 };
 
@@ -844,6 +922,52 @@ test "quirk: a value written through an index with more than four bytes repeats 
     const i = try t.next();
     try i.a0.setValueLen(m, 0x44332211, 6);
     try testing.expectEqualSlices(u8, &.{ 0x11, 0x22, 0x33, 0x44, 0x11, 0x22 }, t.content(reg.S1));
+}
+
+test "a setter given the scratch buffer's own bytes copies before it writes" {
+    // Machine.scratch is operand.zig's room (Zig cannot hide the field): a setter handed a slice
+    // of it must move those bytes before it builds over them.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a = assemble(arena.allocator());
+    _ = a.op("move", .{ .reg_s = reg.S0 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 8 } });
+    const t = try TestRig.create(a.bytes(), 1024);
+    defer t.destroy();
+    const m = &t.m;
+    const i = try t.next();
+    try t.s(reg.S1, "abcdefghijkl");
+    // setString builds "WXYZ0123" plus its zero in the scratch buffer.
+    try i.a0.setString(m, "WXYZ0123");
+    try testing.expectEqualStrings("WXYZ0123\x00", t.content(reg.S0));
+    // An indexed write of the scratch's "0123" into S1 at 8: S1's bytes, built in the scratch
+    // first, would overwrite them before they are copied ("abcdefghefgh"), were they not moved.
+    try i.a1.setRaw(m, .{ .bytes = m.scratch.items[4..8] }, 1);
+    try testing.expectEqualStrings("abcdefgh0123", t.content(reg.S1));
+    // setString of a slice of the scratch that starts at its first byte, and of one inside it
+    // (without the move, @memcpy over itself).
+    try i.a0.setString(m, "PQRSTUVW");
+    try i.a0.setString(m, m.scratch.items[0..3]);
+    try testing.expectEqualStrings("PQR\x00", t.content(reg.S0));
+    try i.a0.setString(m, "klmnop");
+    try i.a0.setString(m, m.scratch.items[2..5]);
+    try testing.expectEqualStrings("mno\x00", t.content(reg.S0));
+}
+
+test "a float written through an index is SetRawData IdxX's failure, and nothing is written" {
+    // Reachable from an SGBD's bytes: parr, fix2flt, a2flt or ppopflt with an indexed first
+    // operand (register() takes it: its OpData1 is a register).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a = assemble(arena.allocator());
+    _ = a.op("move", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .none);
+    const t = try TestRig.create(a.bytes(), 1024);
+    defer t.destroy();
+    const m = &t.m;
+    const i = try t.next();
+    try t.s(reg.S1, "abc");
+    try testing.expectError(error.Failed, i.a0.setFloat(m, 1.5));
+    try testing.expectEqualStrings("Operand.SetRawData IdxX: Invalid input data type", m.failure);
+    try testing.expectEqualStrings("abc", t.content(reg.S1));
 }
 
 test "an indexed write past ArrayMaxSize is BIP_0001; a wrapped end is upstream's Array.Copy failure" {

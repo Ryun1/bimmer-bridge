@@ -241,7 +241,8 @@ public sealed record JobRecord(string Run, int Index, string Sgbd, string Job, b
 
 public static class Jsonl
 {
-    static readonly JsonSerializerOptions Options = new()
+    /// The records' serializer settings; `census concepts --rows` writes its rows with them too.
+    internal static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.Never,

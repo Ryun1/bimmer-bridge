@@ -14,6 +14,8 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "require_test_ecu", b.option(bool, "require_test_ecu", "Fail, not skip, the tests that need upstream's test SGBDs when their folder is missing") orelse false);
     // This engine's own sources, scanned by the D1 test in src/root.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
+    // Corpus a's job list, the dev runner's default for `run --jobs` (src/dev/run_jobs.zig).
+    options.addOption([]const u8, "coverage_jobs", b.pathFromRoot("../dev/coverage/jobs.json"));
 
     // The C library: the interpreter's clock (src/interp/clock.zig) asks it for the local time
     // zone, as DateTime.Now is local time.
@@ -126,6 +128,16 @@ pub fn build(b: *std.Build) void {
     // test's. The runner's tests hold them to the symbol check (src/testing/symbols.zig).
     runner_options.addOptionPath("cli_tests_bin", cli_tests.getEmittedBin());
     runner_options.addOptionPath("fixtures_exe", fixtures_exe.getEmittedBin());
+    // The .NET engine's records (and calls) of each job list, which `run`'s are held to.
+    runner_options.addOptionPath("coverage_offline", b.path("../dev/golden/coverage-offline.jsonl"));
+    runner_options.addOptionPath("fixtures_offline", b.path("../dev/golden/fixtures-offline.jsonl"));
+    runner_options.addOptionPath("fixtures_capture", b.path("../dev/golden/fixtures-capture.jsonl"));
+    runner_options.addOptionPath("fixtures_capture_calls", b.path("../dev/golden/fixtures-capture-calls.jsonl"));
+    runner_options.addOptionPath("tail_offline", b.path("../dev/golden/tail-offline.jsonl"));
+    runner_options.addOptionPath("tail_capture", b.path("../dev/golden/tail-capture.jsonl"));
+    runner_options.addOptionPath("tail_capture_calls", b.path("../dev/golden/tail-capture-calls.jsonl"));
+    // `census concepts --rows` on upstream's five test SGBDs, which `init-census` is held to.
+    runner_options.addOptionPath("init_rows", b.path("../dev/golden/init-rows.jsonl"));
     const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/dev/run_main.zig"),
         .target = target,
@@ -184,6 +196,9 @@ fn addEngineImports(
     mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
     mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
     mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
+    // What `coverage run`'s two JSON writers escape (System.Text.Json's relaxed and default
+    // encoders), which the Zig record and calls writers take their tables from.
+    mod.addAnonymousImport("json_escaping", .{ .root_source_file = b.path("../dev/golden/json-escaping.txt") });
     // The fixtures' records, whose FILE_READ the file opcodes' test is held to
     // (src/interp/ops_files.zig).
     mod.addAnonymousImport("fixtures_offline", .{ .root_source_file = b.path("../dev/golden/fixtures-offline.jsonl") });
@@ -199,6 +214,8 @@ fn addEngineImports(
     // The BMW-FAST and KWP2000* link cases from the .NET engine, which the link is held to by
     // strict replay (src/testing/link_cases.zig, plan 4).
     mod.addAnonymousImport("link_cases", .{ .root_source_file = b.path("../dev/golden/link-cases.json") });
+    // The tail's job list, which followJobs runs on the engine (plan 3, task 11).
+    mod.addAnonymousImport("tail_jobs", .{ .root_source_file = b.path("../dev/coverage/tail-jobs.json") });
     // BESTDIS's listings of upstream's five test SGBDs (their hashes and lengths), which the Zig
     // listing (src/dev/listing.zig) is held to.
     mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });

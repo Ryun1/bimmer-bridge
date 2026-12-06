@@ -160,7 +160,7 @@ pub fn ppush(_: Ctx, _: *Machine, _: *const Instruction) OpError!void {}
 pub fn ppop(_: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
     try ins.a0.setValue(m, 0);
     m.flags.overflow = false;
-    return ops_core.updateFlags(m, 0, try ins.a0.dataLen(m, false));
+    return m.updateFlags(0, try ins.a0.dataLen(m, false));
 }
 
 /// OpPpushflt (EdOperations.cs:2004): logs "Ignoring"; nothing is read or changed.
@@ -212,26 +212,13 @@ const Rig = struct {
         testing.allocator.destroy(r);
     }
 
-    /// Runs the instruction at m.pc as the run loop does: decode, pc past it, then a core
-    /// opcode's handler or this file's exec.
+    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
     fn step(r: *Rig) !void {
-        const m = &r.t.m;
-        const i = try operand.decode(m, run.isNear);
-        m.pc = i.next;
-        const op = run.opcode(i.opcode).?;
-        switch (op.kind) {
-            .core => |h| try h(m, &i),
-            .host => try exec(r.ctx(), m, op, &i),
-            .unimplemented => return error.TestUnexpectedResult,
-        }
+        return r.t.stepHost(exec, r.ctx());
     }
 
     fn ctx(r: *Rig) Ctx {
         return .{ .props = &r.props, .clock = r.fixed.clock() };
-    }
-
-    fn long(r: *Rig, l: usize) u32 {
-        return std.mem.readInt(u32, r.t.m.ints[l * 4 ..][0..4], .little);
     }
 };
 
@@ -396,6 +383,21 @@ test "cfgis writes the value as {0} of the number" {
     try testing.expectEqualStrings("/ecu", r.props.ecu_path);
 }
 
+test "cfgis past the config cap fails the job with the cap's message (D19), and adds nothing" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("cfgis", str("OneMore"), .{ .imm8 = 1 });
+    const r = try Rig.create(&a);
+    defer r.destroy();
+    var name: [8]u8 = undefined;
+    var i: usize = r.props.entries.items.len;
+    while (i < props.Props.max_names) : (i += 1) try r.props.set(try std.fmt.bufPrint(&name, "N{d}", .{i}), "1", true);
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings(too_large_message, r.t.m.failure);
+    try testing.expectEqual(null, r.props.get("OneMore", .api));
+}
+
 test "cfgis CompatMode changes Machine.compat_mode for the instructions that follow" {
     // fix_host's HOST_CFG sets CompatMode 0 and reads it back. a2flt (EdOperations.cs:59) reads
     // the property at each call: with 0, text that is not a number raises BIP-0011; with 1 it
@@ -490,9 +492,9 @@ test "ticks is the local millisecond count truncated to 32 bits" {
     try r.t.setReg(reg.L1, 0xFFFFFFFF);
     const flags = m.flags;
     try r.step();
-    try testing.expectEqual(0x89ABCDEF, r.long(0));
+    try testing.expectEqual(0x89ABCDEF, r.t.long(0));
     try r.step();
-    try testing.expectEqual(0xFFFFCDEF, r.long(1));
+    try testing.expectEqual(0xFFFFCDEF, r.t.long(1));
     try testing.expectEqual(flags, m.flags);
     try testing.expectError(error.Failed, r.step());
     try testing.expectEqualStrings("OpTicks: Invalid type", m.failure);
@@ -677,7 +679,7 @@ test "ppop stores 0, clears overflow and updates the flags; ppopflt stores 0.0 a
     try r.t.s(reg.S1, "ABC\x00");
     m.flags.fromValue(0xC);
     try r.step();
-    try testing.expectEqual(0, r.long(4));
+    try testing.expectEqual(0, r.t.long(4));
     try testing.expectEqual(0x2, m.flags.toValue());
     m.flags.fromValue(0xC);
     try r.step();
@@ -690,7 +692,7 @@ test "ppop stores 0, clears overflow and updates the flags; ppopflt stores 0.0 a
     try r.t.setReg(reg.L0, 0x1FF);
     m.flags.fromValue(0xD);
     try r.step(); // B0: one byte written, the flags by one byte
-    try testing.expectEqual(0x100, r.long(0));
+    try testing.expectEqual(0x100, r.t.long(0));
     try testing.expectEqual(0x3, m.flags.toValue());
     m.flags.fromValue(0xC);
     try testing.expectError(error.Failed, r.step());

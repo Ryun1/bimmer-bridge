@@ -64,6 +64,10 @@ pub const Props = struct {
     simulation: bool = false,
     /// _simulationPath (:2487); null once SimulationPath is set to null.
     simulation_path: ?[]const u8 = "",
+    /// The rooms `ecu_path` and `simulation_path` are kept in, reused from one change to the
+    /// next, so a path the API changes back and forth takes no new memory.
+    ecu_path_room: std.ArrayList(u8) = .empty,
+    simulation_path_room: std.ArrayList(u8) = .empty,
     /// _unloading (:2459): EDIABASUnload set to a value that is not 0.
     unloading: bool = false,
     /// _closeSgbdFs = true: the engine closes the open SGBD before the next job (:5634).
@@ -89,7 +93,7 @@ pub const Props = struct {
         var p: Props = .{ .arena = arena };
         for (defaults) |d| try p.setDefault(d[0], d[1]);
         try p.setDefault("EcuPath", ecu_path);
-        p.ecu_path_default = p.ecu_path;
+        p.ecu_path_default = try arena.dupe(u8, p.ecu_path);
         return p;
     }
 
@@ -153,7 +157,7 @@ pub const Props = struct {
             if (job_running) return error.JobRunning;
             const path = if (value) |v| (if (v.len == 0) self.ecu_path_default else v) else self.ecu_path_default;
             if (!eqlIgnoreCase(self.ecu_path, path)) {
-                self.ecu_path = try self.arena.dupe(u8, path);
+                self.ecu_path = try self.fill(&self.ecu_path_room, path);
                 self.close_sgbd = true;
                 self.clear_groups = true;
             }
@@ -172,7 +176,7 @@ pub const Props = struct {
             // string.Compare(a, b, OrdinalIgnoreCase): null equals only null.
             const changed = if (self.simulation_path) |old| (if (value) |v| !eqlIgnoreCase(old, v) else true) else value != null;
             if (changed) {
-                self.simulation_path = if (value) |v| try self.arena.dupe(u8, v) else null;
+                self.simulation_path = if (value) |v| try self.fill(&self.simulation_path_room, v) else null;
                 self.close_sgbd = true;
             }
         }
@@ -201,6 +205,16 @@ pub const Props = struct {
     pub fn retryComm(self: *const Props) bool {
         const v = self.get("RetryComm", .api) orelse return true;
         return numbers.stringToValue(v).value != 0;
+    }
+
+    /// `room` holding `text` (which may be a part of it: an API caller handing back a slice of
+    /// what it read), its memory reused.
+    fn fill(self: *Props, room: *std.ArrayList(u8), text: []const u8) error{OutOfMemory}![]const u8 {
+        try room.ensureTotalCapacity(self.arena, text.len);
+        // A text inside the room starts at or after its start: copied forwards, it is intact.
+        room.items.len = text.len;
+        std.mem.copyForwards(u8, room.items, text);
+        return room.items;
     }
 
     /// The dictionary's part of SetConfigProperty (:3593 to :3611).
@@ -456,6 +470,27 @@ test "set: EcuPath, Simulation and SimulationPath during a job are refused as up
     try p.set("SimulationPath", null, false);
     try testing.expectEqual(null, p.simulation_path);
     try testing.expect(p.close_sgbd);
+}
+
+test "set: EcuPath and SimulationPath changed over and over reuse their room" {
+    // Ruling R-hostgrowth: the config lives as long as the engine, so a path the API changes
+    // back and forth must not take new memory each time (the dictionary's values already reuse
+    // theirs). The constructor's EcuPath stays what it was.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var p = try Props.init(arena.allocator(), "/ecu");
+    var after_20: usize = 0;
+    for (0..200) |i| {
+        try p.set("EcuPath", if (i % 2 == 0) "/somewhere/else" else "/ecu", false);
+        try p.set("SimulationPath", if (i % 2 == 0) "/sim/one" else "/sim/two", false);
+        if (i == 19) after_20 = arena.queryCapacity();
+    }
+    try testing.expectEqual(after_20, arena.queryCapacity());
+    try testing.expectEqualStrings("/ecu", p.ecu_path);
+    try testing.expectEqualStrings("/sim/two", p.simulation_path.?);
+    try p.set("EcuPath", "", false);
+    try testing.expectEqualStrings("/ecu", p.ecu_path);
+    try testing.expectEqualStrings("/ecu", p.ecu_path_default);
 }
 
 test "set: the name cap and the byte cap (D19) refuse a new name and change nothing" {
