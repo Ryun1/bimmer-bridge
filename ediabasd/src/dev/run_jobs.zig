@@ -253,7 +253,7 @@ fn outputAt(io: std.Io, arena: Allocator, path: []const u8) !?[]const u8 {
 
 /// Whether `path` is itself a symbolic link (not followed). On a path wouldBe gave, one that did
 /// not resolve: a link to nothing, or a loop.
-fn isLink(io: std.Io, path: []const u8) bool {
+pub fn isLink(io: std.Io, path: []const u8) bool {
     const st = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return false;
     return st.kind == .sym_link;
 }

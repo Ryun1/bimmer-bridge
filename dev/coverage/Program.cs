@@ -70,6 +70,12 @@ public static class Program
         return 2;
     }
 
+    static int LinkToNothing(string what)
+    {
+        Console.Error.WriteLine($"coverage: cannot write {what}: a link to nothing");
+        return 1;
+    }
+
     static readonly string[] RunOptions = ["--out", "--jobs", "--ecu", "--interface", "--replay", "--strict-replay", "--record", "--trace", "--calls"];
 
     /// Each option once, each with a value; null when that is not so or an option is unknown.
@@ -151,6 +157,12 @@ public static class Program
         // before anything is made. A mistyped path there would truncate an SGBD.
         var ecuReal = RealPaths.Of(ecu) ?? ecu;
         o.TryGetValue("--trace", out var traceArg);
+        // A link to nothing resolves to its own folder, and writing it would make its target, a
+        // path never checked: refused, as ediabasd-run refuses it.
+        foreach (var path in new[] { outPath, callsPath })
+        {
+            if (path != null && RealPaths.IsLink(RealPaths.WouldBe(path))) return LinkToNothing(path);
+        }
         foreach (var (flag, path) in new[] { ("--out", outPath), ("--calls", callsPath), ("--trace", traceArg) })
         {
             if (path != null && RealPaths.IsInside(ecuReal, RealPaths.WouldBe(path)))
@@ -168,6 +180,7 @@ public static class Program
             {
                 var at = RealPaths.WouldBe(Path.Combine(traceArg, run.Run + ".trc"));
                 if (RealPaths.IsInside(ecuReal, at)) return Inside($"--trace: the trace file of run {run.Run}", at);
+                if (RealPaths.IsLink(at)) return LinkToNothing($"{Path.Combine(traceArg, run.Run + ".trc")}, the trace file of run {run.Run},");
             }
         }
 

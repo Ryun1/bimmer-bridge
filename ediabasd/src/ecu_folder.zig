@@ -620,7 +620,11 @@ test "README D31: a FIFO swapped in under an SGBD's name after the listing is a 
     thread.join();
     try testing.expect(!w.waited.load(.acquire));
     try testing.expectEqual(null, try got);
-    try testing.expectEqual(null, try readFile(testing.io, a, f.tmp.dir, "x.prg"));
+    // readFile lists the folder again, and its listing (sgbdEntry) already leaves the FIFO out,
+    // so it never opens it: its NotRegular branch is reached only when the swap falls between
+    // its own listing and its open, which no test times. That open is readSgbdEntry, the one
+    // readListed took above; called directly, it refuses the FIFO without waiting.
+    try testing.expectError(error.NotRegular, readSgbdEntry(testing.io, a, f.tmp.dir, "x.prg"));
 }
 
 extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;

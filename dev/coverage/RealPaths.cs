@@ -42,6 +42,10 @@ public static class RealPaths
         };
     }
 
+    /// Whether `path` is itself a symbolic link (not followed). On a path WouldBe gave, one that
+    /// did not resolve: a link to nothing, or a loop.
+    public static bool IsLink(string path) => new FileInfo(path).LinkTarget != null;
+
     /// Whether `path` is `dir` or inside it, both real paths, compared without ASCII case only,
     /// as the Zig tool compares them (a Mac's default volume ignores case; on Linux this refuses
     /// more, never less).

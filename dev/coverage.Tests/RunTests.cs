@@ -160,6 +160,37 @@ public sealed class RunTests : IDisposable
     }
 
     [Fact]
+    public void An_output_that_is_a_link_to_nothing_is_refused_before_anything_is_made()
+    {
+        // A link to nothing resolves to its own folder, so the inside check passes it; writing it
+        // would make its target, here a new file in the Ecu folder. Refused, as ediabasd-run run
+        // and follow --trace refuse it (exit 1).
+        var ecu = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        var jobs = Jobs("one", "_JOBS");
+        var outside = Path.Combine(_dir, "x.jsonl");
+        var dangling = Path.Combine(_dir, "dangling.jsonl");
+        File.CreateSymbolicLink(dangling, Path.Combine(ecu, "new.jsonl"));
+        var trc = Directory.CreateDirectory(Path.Combine(_dir, "trc")).FullName;
+        File.CreateSymbolicLink(Path.Combine(trc, "one.trc"), Path.Combine(ecu, "new.trc"));
+        var before = Directory.GetFileSystemEntries(ecu).Order().ToList();
+        var cases = new (string What, string[] Args)[]
+        {
+            (dangling, ["--out", dangling]),
+            (dangling, ["--out", outside, "--interface", "capture", "--calls", dangling]),
+            ($"{Path.Combine(trc, "one.trc")}, the trace file of run one,", ["--out", outside, "--interface", "offline", "--trace", trc]),
+        };
+        foreach (var (what, args) in cases)
+        {
+            var (code, err) = Cli(["run", "--ecu", ecu, "--jobs", jobs, .. args]);
+            Assert.True(code == 1, $"{string.Join(' ', args)}: exit {code}: {err}");
+            Assert.Equal($"coverage: cannot write {what}: a link to nothing", err.TrimEnd());
+            Assert.False(File.Exists(outside));
+        }
+
+        Assert.Equal(before, Directory.GetFileSystemEntries(ecu).Order().ToList());
+    }
+
+    [Fact]
     public void Calls_without_the_capture_interface_is_a_usage_error()
     {
         var jobs = Jobs("r1", "TEST_MATH");

@@ -505,6 +505,7 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
             error.InvalidSteps => "not a steps file",
             error.BadRunName => "a run name that is not a file name",
             error.TraceInsideEcu => "a trace file that would be in the Ecu folder (a link in the trace folder)",
+            error.TraceLinkToNothing => "a trace file that is a link to nothing",
             else => @errorName(e),
         };
         try err.print("ediabasd-run: {s}: {s}\n", .{ steps_path, what });
@@ -561,6 +562,9 @@ const TraceFiles = struct {
         const joined = try std.fs.path.join(t.arena, &.{ t.dir_real, name });
         const at = try run_jobs.wouldBe(t.io, t.arena, joined) orelse joined;
         if (run_jobs.isInside(t.ecu_real, at)) return error.TraceInsideEcu;
+        // A link to nothing resolves to the trace folder above, and making the file would follow
+        // it to wherever it points: refused, as `run` refuses it.
+        if (run_jobs.isLink(t.io, at)) return error.TraceLinkToNothing;
         t.file = try std.Io.Dir.cwd().createFile(t.io, at, .{});
         t.writer = t.file.?.writerStreaming(t.io, &t.buf);
         return &t.writer.interface;
@@ -1544,6 +1548,14 @@ test "run and follow (R-outreal, extended): an output inside the Ecu folder is r
     const linked = try c.run(&.{ "follow", @import("cli_options").trace_offline_gz, "--ecu", "ecu", "--trace", "trc" });
     try testing.expectEqual(@as(u8, 1), linked.code);
     try testing.expect(std.mem.endsWith(u8, linked.stderr, ": a trace file that would be in the Ecu folder (a link in the trace folder)\n"));
+    // follow --trace: a run's trace file that is a link to nothing in the folder; making it would
+    // make the file the link points at (ecu/new.prg), so it is refused, as `run` refuses it.
+    try c.tmp.dir.deleteFile(testing.io, "trc/results10.trc");
+    try c.tmp.dir.symLink(testing.io, "../ecu/new.prg", "trc/results10.trc", .{});
+    const dangling = try c.run(&.{ "follow", @import("cli_options").trace_offline_gz, "--ecu", "ecu", "--trace", "trc" });
+    try testing.expectEqual(@as(u8, 1), dangling.code);
+    try testing.expect(std.mem.endsWith(u8, dangling.stderr, ": a trace file that is a link to nothing\n"));
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "ecu/new.prg", .{}));
     // Nothing in the folder written, made or removed.
     try testing.expectEqualStrings(listing_before, try folderEntries(a, c.tmp.dir, "ecu"));
     try testing.expectEqualStrings(before, try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test1.prg", a, .unlimited));
