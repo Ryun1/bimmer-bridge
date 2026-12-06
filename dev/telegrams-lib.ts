@@ -12,6 +12,10 @@
  * Recording (kline/src/recording.zig): JSON lines `{"t_us","op",…}`; a `send` starts an
  * exchange, the K-line echoes it back (the first bytes received after it), and what follows up
  * to the next send is the reply.
+ *
+ * Recordings against recordings (parseSessions, compareSessions): every event but open and close
+ * is a cable call, written as text without its time, so two engines doing the same thing on the
+ * line give the same texts.
  */
 
 export interface Exchange {
@@ -312,4 +316,213 @@ export function recordingLines(text: string): string[] {
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
   return lines;
+}
+
+/** One cable call of a session, as an engine made it. */
+export interface RecCall {
+  /** The call without its time or what it returned; two engines doing the same thing give the same text. */
+  text: string;
+  /** What the call returned: a recv's bytes as spaced hex, then " (reason)" when it failed; a dsr's "on"/"off"; else "". */
+  data: string;
+  tUs: number;
+}
+
+export interface RecSession {
+  latency: string | null;
+  calls: RecCall[];
+  /** Whether the session ended at its close (not at the next open or the end of the file). */
+  closed: boolean;
+}
+
+/** The fields each op's text is written from; any other field (but op, t_us, start_us) is added as JSON. */
+const CALL_FIELDS: Record<string, string[]> = {
+  concept: ["params"],
+  line: ["baud", "bits", "parity"],
+  dtr: ["on"],
+  rts: ["on"],
+  break: ["on"],
+  dsr: ["on"],
+  interbyte: ["ms"],
+  purge: [],
+  send: ["hex"],
+  recv: ["hex", "want", "timeout_ms", "tel_end_ms", "reason"],
+};
+/** Never part of a call's text: when it happened. */
+const TIME_FIELDS = new Set(["op", "t_us", "start_us"]);
+
+/** A field as text: `?` when the event lacks it. */
+function field(v: unknown): string {
+  if (v === undefined) return "?";
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return JSON.stringify(v);
+}
+
+const onOff = (v: unknown) => (v === true ? "on" : v === false ? "off" : field(v));
+
+/** Fields other than the time and those named, in the order recorded, as JSON. */
+function otherFields(e: Record<string, unknown>, skip: string[]): Record<string, unknown> {
+  // fromEntries defines each key as its own, a "__proto__" field included.
+  return Object.fromEntries(Object.entries(e).filter(([k]) => !TIME_FIELDS.has(k) && !skip.includes(k)));
+}
+
+/** Spaced upper-case hex of a recorded `hex` field; throws when it is not hex. */
+function spacedHex(v: unknown): string {
+  if (v === undefined) return "?";
+  if (typeof v !== "string" || !/^(?:[0-9A-Fa-f]{2})*$/.test(v)) throw new Error(`hex is not bytes: ${JSON.stringify(v)}`);
+  return hex(fromHex(v));
+}
+
+function call(e: Record<string, unknown> & { op: string; t_us: number }): RecCall {
+  const known = Object.hasOwn(CALL_FIELDS, e.op) ? CALL_FIELDS[e.op] : undefined;
+  if (known === undefined) {
+    // refused, and any op newer than this tool: compared by all it carries.
+    return { text: `${e.op} ${JSON.stringify(otherFields(e, []))}`, data: "", tUs: e.t_us };
+  }
+  let text: string;
+  let data = "";
+  switch (e.op) {
+    case "concept":
+      text = `concept ${Array.isArray(e.params) ? e.params.map(field).join(",") : field(e.params)}`;
+      break;
+    case "line":
+      text = `line ${field(e.baud)} ${field(e.bits)} ${field(e.parity)}`;
+      break;
+    case "dsr":
+      text = "dsr";
+      data = onOff(e.on);
+      break;
+    case "dtr":
+    case "rts":
+    case "break":
+      text = `${e.op} ${onOff(e.on)}`;
+      break;
+    case "interbyte":
+      text = `interbyte ${field(e.ms)}`;
+      break;
+    case "send":
+      text = `send ${spacedHex(e.hex)}`;
+      break;
+    case "recv":
+      text = `recv want ${field(e.want)} timeout ${field(e.timeout_ms)} telEnd ${field(e.tel_end_ms)}`;
+      data = (e.hex === undefined ? "" : spacedHex(e.hex)) + (e.reason === undefined ? "" : ` (${field(e.reason)})`);
+      break;
+    default:
+      text = e.op;
+  }
+  const extra = otherFields(e, known);
+  if (Object.keys(extra).length > 0) text += ` ${JSON.stringify(extra)}`;
+  return { text, data, tUs: e.t_us };
+}
+
+/**
+ * A recording's sessions: each starts at an "open" (its latency is the session's) and ends at a
+ * "close" (closed) or at the next open or the end of the file (not closed: a recording cut short
+ * still parses); every other event is a call. An event before the first open, or after
+ * a close and before the next open, is an error naming its line, as is a line that is not an event.
+ */
+export function parseSessions(jsonl: string): RecSession[] {
+  const sessions: RecSession[] = [];
+  let current: RecSession | null = null;
+  jsonl.split("\n").forEach((line, i) => {
+    if (!line.trim()) return;
+    let e: unknown;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      throw new Error(`recording line ${i + 1} is not JSON`);
+    }
+    if (typeof e !== "object" || e === null || Array.isArray(e)) throw new Error(`recording line ${i + 1} is not an event`);
+    const ev = e as Record<string, unknown>;
+    // An op is one word: one with a space could pass for a recv or a dsr in a call's text.
+    if (typeof ev.t_us !== "number" || typeof ev.op !== "string" || !/^\S+$/.test(ev.op)) throw new Error(`recording line ${i + 1} is not an event`);
+    const op = ev.op;
+    if (op === "open") {
+      current = { latency: typeof ev.latency === "string" ? ev.latency : null, calls: [], closed: false };
+      sessions.push(current);
+      return;
+    }
+    if (current === null) throw new Error(`recording line ${i + 1}: ${op} ${sessions.length === 0 ? "before any open" : "after a close, before the next open"}`);
+    if (op === "close") {
+      current.closed = true;
+      current = null;
+      return;
+    }
+    try {
+      current.calls.push(call(ev as Record<string, unknown> & { op: string; t_us: number }));
+    } catch (err) {
+      throw new Error(`recording line ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+  return sessions;
+}
+
+export interface RecordingComparison {
+  sessions: { a: number; b: number };
+  callsCompared: number;
+  /** The first call that differs, sessions paired in order; a side that has no such call is null. */
+  firstCallDifference: null | { session: number; index: number; a: string | null; b: string | null };
+  /** Calls that are the same call but returned something else. Empty with requestsOnly. */
+  dataDifferences: { session: number; index: number; call: string; a: string; b: string }[];
+  /** The first session, of those both sides have, that reached its close on one side only. */
+  firstCloseDifference: null | { session: number; a: boolean; b: boolean };
+  /** Sessions, of those compared, that reached their close on neither side: both recordings are incomplete. */
+  unclosedOnBoth: number;
+  same: boolean;
+}
+
+/** What --requests leaves out: what the line returned, not what the engine did to it. */
+const isReceive = (c: RecCall) => c.text.startsWith("recv ") || c.text === "dsr" || c.text.startsWith("dsr ");
+
+/**
+ * Sessions paired by index, and their calls by index, up to the first call that differs. With
+ * requestsOnly, recv and dsr calls are dropped from both sides first and no data is compared.
+ * Same only when both sides have as many sessions, at least one call was compared, no call
+ * differs, every session reached its close on both sides or on neither, and (without
+ * requestsOnly) nothing returned differs: two sides with nothing to compare are not the same.
+ */
+export function compareSessions(a: RecSession[], b: RecSession[], opts: { requestsOnly: boolean }): RecordingComparison {
+  const calls = (s: RecSession | undefined) => (s === undefined ? [] : opts.requestsOnly ? s.calls.filter((c) => !isReceive(c)) : s.calls);
+  let callsCompared = 0;
+  let firstCallDifference: RecordingComparison["firstCallDifference"] = null;
+  const dataDifferences: RecordingComparison["dataDifferences"] = [];
+  let firstCloseDifference: RecordingComparison["firstCloseDifference"] = null;
+  let unclosedOnBoth = 0;
+  outer: for (let s = 0; s < Math.max(a.length, b.length); s++) {
+    const x = calls(a[s]);
+    const y = calls(b[s]);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+      const p = x[i];
+      const q = y[i];
+      if (p === undefined || q === undefined || p.text !== q.text) {
+        firstCallDifference = { session: s, index: i, a: p?.text ?? null, b: q?.text ?? null };
+        break outer;
+      }
+      callsCompared++;
+      if (!opts.requestsOnly && p.data !== q.data) dataDifferences.push({ session: s, index: i, call: p.text, a: p.data, b: q.data });
+    }
+    const sa = a[s];
+    const sb = b[s];
+    if (sa === undefined || sb === undefined) continue;
+    if (sa.closed !== sb.closed) firstCloseDifference ??= { session: s, a: sa.closed, b: sb.closed };
+    else if (!sa.closed) unclosedOnBoth++;
+  }
+  const same = a.length === b.length && callsCompared > 0 && firstCallDifference === null && firstCloseDifference === null && dataDifferences.length === 0;
+  return { sessions: { a: a.length, b: b.length }, callsCompared, firstCallDifference, dataDifferences, firstCloseDifference, unclosedOnBoth, same };
+}
+
+/** For every send with a recv before it in the same session since the previous send: the time from that last recv to the send. */
+export function gapStats(sessions: RecSession[]): Stats {
+  const gaps: number[] = [];
+  for (const s of sessions) {
+    let lastRecv: number | null = null;
+    for (const c of s.calls) {
+      if (c.text.startsWith("recv ")) lastRecv = c.tUs;
+      else if (c.text.startsWith("send ")) {
+        if (lastRecv !== null) gaps.push(c.tUs - lastRecv);
+        lastRecv = null;
+      }
+    }
+  }
+  return stats(gaps);
 }
