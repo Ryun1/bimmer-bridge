@@ -34,6 +34,9 @@ public static class TestFiles
         return dir;
     }
 
+    /// A fresh empty temp directory, deleted when the test process exits like the others.
+    public static string EmptyDir() => NewDir();
+
     static string NewDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "census-test-" + Guid.NewGuid().ToString("N"));

@@ -6,6 +6,11 @@
 //                                              `ediabasd-run init-census` writes too
 //   census opcodes  <ecuPath> [--json <out>]   opcode counts over every .prg/.grp, flagging the
 //                                              ones EdiabasLib does not implement
+//   census ds2      <ecuPath> [--json <out>] [--only a.prg,b.prg]
+//                                              what each DS2 file's jobs send, run without arguments
+//                                              against a fake module (the DS2 plan, task 1); counts
+//                                              only on stdout and stderr, names and telegrams in
+//                                              --json only
 //   census listing FILE                        BESTDIS's listing of one SGBD to stdout, its bytes
 //                                              unchanged (Windows-1252)
 //   census listing-hashes DIR --out FILE       one line per .prg/.grp of DIR: the sha256 of its
@@ -21,6 +26,7 @@ namespace Census;
 public static class Program
 {
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    static readonly JsonSerializerOptions Ds2Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     public static int Main(string[] args) => Run(args, Console.OpenStandardOutput);
 
@@ -30,7 +36,7 @@ public static class Program
         if (args.Length > 0 && args[0] == "listing") return ListingCommand(args, stdout);
         if (args.Length > 0 && args[0] == "listing-hashes") return ListingHashes(args);
         if (args.Length < 2) return Usage();
-        string json = null, rows = null;
+        string json = null, rows = null, only = null;
         var pos = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -41,19 +47,28 @@ public static class Program
                 rows = ExpandHome(args[++i]);
                 continue;
             }
+            if (args[i] == "--only")
+            {
+                if (i + 1 >= args.Length || only != null) return Usage();
+                only = args[++i];
+                continue;
+            }
             pos.Add(args[i]);
         }
         if (pos.Count != 2) return Usage();
         if (rows != null && pos[0] != "concepts") return Usage();
+        if (only != null && pos[0] != "ds2") return Usage();
         var ecuPath = Path.GetFullPath(ExpandHome(pos[1]));
         if (!Directory.Exists(ecuPath))
         {
-            Console.Error.WriteLine("census: no such folder: " + ecuPath);
+            // ds2 prints no path or name of the owner's (ruling P10-F9).
+            Console.Error.WriteLine(pos[0] == "ds2" ? "census: no such folder" : "census: no such folder: " + ecuPath);
             return 1;
         }
         switch (pos[0])
         {
             case "concepts": return Concepts(ecuPath, json, rows);
+            case "ds2": return Ds2(ecuPath, json, only);
             case "opcodes": return Opcodes(ecuPath, json);
             default: return Usage();
         }
@@ -63,6 +78,7 @@ public static class Program
     {
         Console.Error.WriteLine("usage: census concepts <ecuPath> [--json <out>] [--rows FILE]");
         Console.Error.WriteLine("       census opcodes  <ecuPath> [--json <out>]");
+        Console.Error.WriteLine("       census ds2      <ecuPath> [--json <out>] [--only a.prg,b.prg]");
         Console.Error.WriteLine("       census listing FILE");
         Console.Error.WriteLine("       census listing-hashes DIR --out FILE");
         Console.Error.WriteLine();
@@ -83,6 +99,11 @@ public static class Program
         Console.Error.WriteLine("  links resolved, without ASCII case; exit 2 otherwise) and its folder must exist (exit 1); it is");
         Console.Error.WriteLine("  written whole to a new file beside its real path, then renamed over it (a link is replaced at");
         Console.Error.WriteLine("  its target), so nothing in the folder is written, renamed or deleted, through any link.");
+        Console.Error.WriteLine("ds2: each .prg whose INITIALISIERUNG first sets concept 6 (DS2): every job run four times without");
+        Console.Error.WriteLine("  arguments against a fake module that answers every request and opens nothing. stdout and");
+        Console.Error.WriteLine("  stderr carry counts only, never a file name, job name or telegram; the rows go to --json, which");
+        Console.Error.WriteLine("  must be outside the folder and outside any git work tree (exit 2), and is written whole beside");
+        Console.Error.WriteLine("  its real path, then renamed over it. --only: the .prg names to read, comma-separated.");
         return 2;
     }
 
@@ -197,6 +218,63 @@ public static class Program
             Console.Error.WriteLine($"census: {rows.Count} rows written to {rowsFile}");
         }
         return 0;
+    }
+
+    /// `census ds2` (the DS2 plan, task 1; ruling P10-F9): the tally, counts only, on stdout; the
+    /// report to --json, refused inside the Ecu folder and inside any git work tree.
+    static int Ds2(string ecuPath, string json, string only)
+    {
+        ecuPath = RealPaths.Of(ecuPath) ?? ecuPath;
+        string jsonPath = null;
+        if (json != null)
+        {
+            jsonPath = RealPaths.WouldBe(json);
+            if (RealPaths.IsInside(ecuPath, jsonPath) || InGitWorkTree(jsonPath) || InGitWorkTree(Path.GetFullPath(json)))
+            {
+                Console.Error.WriteLine("census: --json must be outside the folder it reads and outside any git work tree");
+                return 2;
+            }
+            if (Directory.Exists(jsonPath))
+            {
+                Console.Error.WriteLine("census: --json is a folder");
+                return 1;
+            }
+            if (!Directory.Exists(Path.GetDirectoryName(jsonPath) ?? "/"))
+            {
+                Console.Error.WriteLine("census: no folder for --json");
+                return 1;
+            }
+        }
+        var onlyList = only?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Ds2Report report;
+        try { report = Ds2Census.Run(ecuPath, onlyList); }
+        catch (Exception ex)
+        {
+            // The type only: a message could name a file.
+            Console.Error.WriteLine("census: the DS2 census failed: " + ex.GetType().Name);
+            return 1;
+        }
+        Console.WriteLine("DS2 CENSUS (counts only)");
+        foreach (var (name, count) in Ds2Census.Tally(report))
+            Console.WriteLine($"{count,7}  {name}");
+        if (jsonPath != null)
+        {
+            WriteBeside(jsonPath, JsonSerializer.Serialize(report, Ds2Json));
+            Console.Error.WriteLine("census: the report is written to --json");
+        }
+        return 0;
+    }
+
+    /// Whether path's folder or any folder above it holds a `.git` entry (a folder, a file, or a
+    /// link, as a work tree or a worktree has): no git process is started.
+    static bool InGitWorkTree(string path)
+    {
+        for (var dir = Path.GetDirectoryName(path); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
+        {
+            var git = Path.Combine(dir, ".git");
+            if (Path.Exists(git) || new FileInfo(git).LinkTarget != null) return true;
+        }
+        return false;
     }
 
     /// Writes text to a new file in path's folder, then renames it over path: an existing file at

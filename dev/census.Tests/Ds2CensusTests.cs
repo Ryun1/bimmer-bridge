@@ -1,0 +1,378 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Census.Tests;
+
+/// `census ds2` (the DS2 plan, task 1) on the fixture SGBDs fix_ds2, fix_ds2i and fix_ds2x
+/// (ediabasd/src/testing/fixtures.zig) and upstream's test SGBDs, in temporary folders. The one
+/// rule over the census: only status `constant` can ever make a job eligible for an entry, and
+/// every doubt moves a job away from it. Each test of a safety ruling (P10-F1 to F10) fails if
+/// the census went the unsafe way.
+public class Ds2CensusTests
+{
+    /// fix_ds2x's STATUS_LOOP runs until the limit: 3 s keeps its four runs short, and every
+    /// other job of these files ends in milliseconds.
+    static readonly TimeSpan ExtraLimit = TimeSpan.FromSeconds(3);
+
+    static readonly Lazy<Ds2Report> Ds2 = new(() => Ds2Census.Run(FixtureEcu(), only: ["fix_ds2.prg"]));
+    static readonly Lazy<Ds2Report> Extra = new(() => Ds2Census.Run(FixtureEcu(), only: ["fix_ds2i.prg", "fix_ds2x.prg"], runLimit: ExtraLimit));
+
+    /// ediabasd/zig-out/fixtures/Ecu, written by `zig build fixtures` (Census.Tests.csproj runs it).
+    static string FixtureEcu()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            var ecu = Path.Combine(dir.FullName, "ediabasd", "zig-out", "fixtures", "Ecu");
+            if (Directory.Exists(ecu)) return ecu;
+        }
+        throw new DirectoryNotFoundException("ediabasd/zig-out/fixtures/Ecu not found above " + AppContext.BaseDirectory + "; run zig build fixtures in ediabasd/");
+    }
+
+    static Ds2FileRow Fixture() => Assert.Single(Ds2.Value.Files);
+    static Ds2FileRow File(Ds2Report r, string name) => Assert.Single(r.Files, f => f.File == name);
+    static Ds2FileRow ExtraFile() => File(Extra.Value, "fix_ds2x.prg");
+    static Ds2JobRow Job(Ds2FileRow f, string name) => Assert.Single(f.Jobs, j => j.Job == name);
+    static int Tally(Ds2Report r, string name) => Ds2Census.Tally(r).Single(t => t.Name == name).Count;
+
+    /// A temporary folder holding copies of the named fixtures.
+    static string FixtureCopy(params string[] names)
+    {
+        var dir = TestFiles.EmptyDir();
+        foreach (var n in names) System.IO.File.Copy(Path.Combine(FixtureEcu(), n), Path.Combine(dir, n));
+        return dir;
+    }
+
+    // The plan's tests.
+
+    [Fact]
+    public void TheFixture_GivesItsParametersAndEachJobsTelegrams()
+    {
+        var r = Ds2Census.Run(FixtureEcu(), only: ["fix_ds2.prg"]);
+        var f = Assert.Single(r.Files);
+        Assert.Equal(new uint[] { 6, 9600, 0x12, 0, 0, 500, 25, 20, 0 }, f.Params);
+        Assert.Equal(("init", "no_send"), (Job(f, "INITIALISIERUNG").Class, Job(f, "INITIALISIERUNG").Status));
+        Assert.Equal(("read", "constant"), (Job(f, "IDENT").Class, Job(f, "IDENT").Status));
+        Assert.Equal(["12 04 00"], Job(f, "IDENT").Sends.Select(s => s.Hex));
+        Assert.Equal("other", Job(f, "STEUERN_OTHER").Class);
+    }
+
+    [Fact]
+    public void AnAnswerDependentTelegram_IsVariable() =>
+        Assert.Equal("variable", Job(Fixture(), "STATUS_NEXT").Status);
+
+    [Fact]
+    public void AJobThatReadsAnArgument_IsNeverConstant() =>
+        Assert.Equal("args", Job(Fixture(), "STATUS_ARG").Status);
+
+    [Fact]
+    public void AnswerLengthsAndFrequentUseAreRecorded()
+    {
+        Assert.Equal(new short[][] { [7, 0] }, Job(Fixture(), "STATUS_FIX").AnswerLens);
+        Assert.Equal(new short[][] { [-1, 1] }, Job(Fixture(), "STATUS_OFFSET").AnswerLens);
+        Assert.True(Job(Fixture(), "STATUS_FREQ").UsesFrequent);
+        Assert.False(Job(Fixture(), "IDENT").UsesFrequent);
+    }
+
+    [Fact]
+    public void ASecondConcept_IsRecorded() =>
+        Assert.Equal(new uint[] { 0x010D }, Job(Fixture(), "STATUS_KWP").OtherConcepts);
+
+    [Fact]
+    public void TheSameBytesFromAReadAndAnotherJob_AreAConflict()
+    {
+        var c = Assert.Single(Ds2Census.Run(FixtureEcu(), only: ["fix_ds2.prg"]).Conflicts);
+        Assert.Equal(("12", "0B 03"), (c.Address, c.Data));
+        Assert.Equal(["fix_ds2.prg:STATUS_FIX"], c.ReadJobs);
+        Assert.Equal(["fix_ds2.prg:STEUERN_FIX"], c.OtherJobs);
+    }
+
+    [Fact] // Review Focus 4
+    public void ASendInInitialisierung_AndAnSgbdChecksum_AreSeen()
+    {
+        var f = Assert.Single(Ds2Census.Run(FixtureEcu(), only: ["fix_ds2i.prg"]).Files);
+        Assert.Equal(10, f.Params.Length);
+        Assert.Equal(("init", "constant"), (Job(f, "INITIALISIERUNG").Class, Job(f, "INITIALISIERUNG").Status));
+        Assert.Equal(["12 04 00 16"], Job(f, "INITIALISIERUNG").Sends.Select(s => s.Hex));
+    }
+
+    [Fact] // upstream's test SGBDs set no concept
+    public void AFileThatIsNotDs2_IsLeftOut()
+    {
+        var r = Ds2Census.Run(TestFiles.TempCopy("cmd_test1.prg", "base1.prg"));
+        Assert.Empty(r.Files);
+        Assert.Equal(2, r.LeftOut.Count);
+    }
+
+    [Fact] // P10-F11: a 2-byte .prg, as the owner's folder has
+    public void AFileThatCannotBeRead_IsCountedNotACrash()
+    {
+        var dir = FixtureCopy("fix_ds2.prg");
+        System.IO.File.WriteAllBytes(Path.Combine(dir, "bad.prg"), [0x40, 0x45]);
+        var r = Ds2Census.Run(dir);
+        Assert.Equal("fix_ds2.prg", Assert.Single(r.Files).File);
+        Assert.Equal(new Ds2LeftOut("bad.prg", "unreadable"), Assert.Single(r.LeftOut));
+        Assert.Equal(1, Tally(r, "left out: unreadable"));
+    }
+
+    // P10-F1: the listing is the real BESTDIS path, and declared arguments are added to it.
+
+    [Fact]
+    public void AnArgumentOnlyTheListingShows_IsArgs()
+    {
+        var j = Job(ExtraFile(), "STATUS_UNDECLARED");
+        Assert.True(j.Listed);
+        Assert.True(j.ReadsArguments);
+        Assert.Equal("args", j.Status);
+        Assert.True(Job(Fixture(), "IDENT").Listed);
+    }
+
+    // P10-F2: a job BESTDIS cannot list is never constant, and its sends still conflict.
+
+    [Fact]
+    public void AFileBestdisCannotList_HasNoConstantJob_AndItsSendsStillConflict()
+    {
+        var dir = FixtureCopy("fix_ds2.prg");
+        var bytes = System.IO.File.ReadAllBytes(Path.Combine(FixtureEcu(), "fix_ds2.prg"));
+        BitConverter.GetBytes(-1).CopyTo(bytes, 0x94); // no version info: BESTDIS throws
+        System.IO.File.WriteAllBytes(Path.Combine(dir, "fix_ds2u.prg"), bytes);
+        var r = Ds2Census.Run(dir);
+
+        var u = File(r, "fix_ds2u.prg");
+        Assert.All(u.Jobs, j => Assert.False(j.Listed));
+        Assert.All(u.Jobs, j => Assert.True(j.UsesFrequent));
+        Assert.DoesNotContain(u.Jobs, j => j.Status == "constant");
+        Assert.Equal("unlisted", Job(u, "IDENT").Status);
+        Assert.Equal("args", Job(u, "STATUS_ARG").Status); // its ARG: line, without the listing
+        Assert.Equal(["12 04 00"], Job(u, "IDENT").Sends.Select(s => s.Hex));
+
+        var c = Assert.Single(r.Conflicts);
+        Assert.Equal(("12", "0B 03"), (c.Address, c.Data));
+        Assert.Equal(["fix_ds2.prg:STATUS_FIX"], c.ReadJobs);
+        Assert.Equal(["fix_ds2.prg:STEUERN_FIX", "fix_ds2u.prg:STEUERN_FIX"], c.OtherJobs);
+        Assert.Equal(u.Jobs.Length, Tally(r, "jobs unlisted"));
+    }
+
+    // P10-F3: a run that sent and then failed does not make a job constant.
+
+    [Fact]
+    public void AJobThatSendsThenFails_IsIncomplete()
+    {
+        var j = Job(ExtraFile(), "STATUS_SEND_ERR");
+        Assert.Equal("incomplete", j.Status);
+        Assert.Equal(["12 04 0B"], j.Sends.Select(s => s.Hex));
+        Assert.Contains("BIP_0001", j.Error);
+        Assert.All(j.Runs, run => Assert.NotNull(run.Error));
+    }
+
+    // P10-F4: every call that would reach the car is recorded; a raw send is a send.
+
+    [Fact]
+    public void ARawSend_Reaches_AndIsInTheConflictSearch()
+    {
+        var j = Job(ExtraFile(), "STEUERN_RAW");
+        Assert.Equal("reaches", j.Status);
+        var s = Assert.Single(j.Sends);
+        Assert.Equal(("raw", "12 04 0D", "12", "0D"), (s.Kind, s.Hex, s.Address, s.Data));
+        var c = Assert.Single(Extra.Value.Conflicts, c => c.Data == "0D");
+        Assert.Equal(["fix_ds2x.prg:IDENT"], c.ReadJobs);
+        Assert.Equal(["fix_ds2x.prg:STEUERN_RAW"], c.OtherJobs);
+    }
+
+    [Fact]
+    public void APortRead_Reaches_EvenWhereNoRunMakesIt()
+    {
+        var port = Job(ExtraFile(), "STATUS_PORT");
+        Assert.Equal("reaches", port.Status);
+        Assert.Contains("GetPort", port.Reaches);
+        Assert.All(port.Runs, run => Assert.Contains("GetPort", run.Calls));
+
+        var skipped = Job(ExtraFile(), "STATUS_PORT_SKIPPED");
+        Assert.Equal("reaches", skipped.Status);
+        Assert.Contains("xgetport", skipped.Reaches);
+        Assert.All(skipped.Runs, run => Assert.DoesNotContain("GetPort", run.Calls));
+        Assert.Equal(["12 04 0B"], skipped.Sends.Select(s => s.Hex));
+    }
+
+    // P10-F5: INITIALISIERUNG's and ENDE's sends are theirs, never a job's.
+
+    [Fact]
+    public void InitAndEndeSends_AreTheirOwnRows()
+    {
+        var i = File(Extra.Value, "fix_ds2i.prg");
+        Assert.Equal(["12 04 00 16"], Job(i, "IDENT").Sends.Select(s => s.Hex)); // not INITIALISIERUNG's too
+        Assert.All(Job(i, "IDENT").Runs, run => Assert.Single(run.Sends));
+
+        var x = ExtraFile();
+        var ende = Job(x, "ENDE");
+        Assert.Equal(("exit", "constant"), (ende.Class, ende.Status));
+        Assert.Equal(["12 04 0E"], ende.Sends.Select(s => s.Hex));
+        Assert.Equal("no_send", Job(x, "INITIALISIERUNG").Status);
+        foreach (var j in x.Jobs.Where(j => j.Class != "exit"))
+            Assert.All(j.Runs, run => Assert.DoesNotContain(run.Sends, s => s.Hex == "12 04 0E"));
+        Assert.Equal(1, Tally(Extra.Value, "files whose init job sends"));
+        Assert.Equal(1, Tally(Extra.Value, "files whose exit job sends"));
+    }
+
+    // P10-F6: sends are compared as the wire sees them, under DS2 only.
+
+    [Fact]
+    public void AnSgbdChecksum_ConflictsWithTheInterfacesChecksum()
+    {
+        var i = File(Extra.Value, "fix_ds2i.prg");
+        var ident = Assert.Single(Job(i, "IDENT").Sends);
+        Assert.Equal(("transmit", (uint?)6, "12", "00", false), (ident.Kind, ident.Concept, ident.Address, ident.Data, ident.Malformed));
+        var bad = Assert.Single(Job(i, "STATUS_BADSUM").Sends);
+        Assert.True(bad.Malformed);
+        Assert.Null(bad.Data);
+
+        var c = Assert.Single(Extra.Value.Conflicts, c => c.Data == "00");
+        Assert.Equal(["fix_ds2i.prg:IDENT", "fix_ds2i.prg:INITIALISIERUNG"], c.ReadJobs);
+        Assert.Equal(["fix_ds2x.prg:STEUERN_IDENT"], c.OtherJobs);
+    }
+
+    [Fact]
+    public void ASendUnderAnotherConcept_IsNotADs2Telegram()
+    {
+        var j = Job(ExtraFile(), "STEUERN_KWP");
+        var s = Assert.Single(j.Sends);
+        Assert.Equal(((uint?)0x010D, (string)null, false), (s.Concept, s.Address, s.Malformed));
+        Assert.Equal(new uint[] { 0x010D }, j.OtherConcepts);
+        Assert.Equal(new uint[][] { [6, 9600, 0x12, 0, 0, 500, 25, 20, 0] }, j.Ds2Params);
+        Assert.DoesNotContain(Extra.Value.Conflicts, c => c.OtherJobs.Contains("fix_ds2x.prg:STEUERN_KWP"));
+    }
+
+    [Fact]
+    public void AFrequentSend_IsASendOfItsKind() =>
+        Assert.Equal(("frequent", "12", "0B"), Job(Fixture(), "STATUS_FREQ").Sends.Select(s => (s.Kind, s.Address, s.Data)).Single());
+
+    // P10-F7: a fourth run answers with another length.
+
+    [Fact]
+    public void ATelegramThatDependsOnTheAnswersLength_IsVariable()
+    {
+        var j = Job(ExtraFile(), "STATUS_LEN");
+        Assert.Equal("variable", j.Status);
+        Assert.Equal(4, j.Runs.Length);
+        Assert.Equal([8, 8, 8, 12], j.Runs.Select(r => r.AnswerLength));
+        Assert.Equal("12 05 0B 08", j.Runs[0].Sends[1].Hex);
+        Assert.Equal("12 05 0B 0C", j.Runs[3].Sends[1].Hex);
+    }
+
+    // P10-F8: each run has a limit; a run that hits it is an abort, counted.
+
+    [Fact]
+    public void AJobThatNeverEnds_IsAbortedAtTheLimit_AndTallied()
+    {
+        var j = Job(ExtraFile(), "STATUS_LOOP");
+        Assert.Equal("error", j.Status);
+        Assert.All(j.Runs, run => Assert.Equal("aborted", run.Error));
+        Assert.Equal(4, Tally(Extra.Value, "runs aborted at the limit"));
+        Assert.Equal(("exit", "constant"), (Job(ExtraFile(), "ENDE").Class, Job(ExtraFile(), "ENDE").Status)); // ENDE still ran
+    }
+
+    // P10-F18 and G4: the counts the decisions need.
+
+    [Fact]
+    public void TheTally_CountsWhatTheDecisionsNeed()
+    {
+        Assert.Equal(1, Tally(Extra.Value, "read constant telegrams whose data starts with F1"));
+        Assert.Equal(1, Tally(Extra.Value, "files that set par[9] with bit 0 clear or bit 1 set"));
+        Assert.Equal(1, Tally(Ds2.Value, "files"));
+        Assert.Equal(1, Tally(Ds2.Value, "conflicts"));
+        Assert.Equal(2, Tally(Ds2.Value, "jobs with a non-default answer length"));
+        Assert.Equal(1, Tally(Ds2.Value, "jobs with UsesFrequent"));
+        Assert.Equal(1, Tally(Ds2.Value, "jobs read variable"));
+        Assert.Equal(1, Tally(Ds2.Value, "jobs init no_send"));
+    }
+
+    [Fact] // P10-F14: a fixed length below 4 gives that many bytes
+    public void TheFakeAnswer_IsTheFixturesRule()
+    {
+        Assert.Equal([0x12, 0x08, 0xA0, 0x55, 0x55, 0x55, 0x55, 0x12 ^ 0x08 ^ 0xA0], Ds2FakeModule.Answer(0x12, 0x55, 8));
+        Assert.Equal([0x12, 0x02], Ds2FakeModule.Answer(0x12, 0x55, 2));
+        Assert.Empty(Ds2FakeModule.Answer(0x12, 0x55, 0));
+    }
+
+    // P10-F9: counts only on stdout and stderr; --json never inside the Ecu folder or a git work tree.
+
+    static (int Code, string Out, string Err) Command(params string[] args)
+    {
+        var (oldOut, oldErr) = (Console.Out, Console.Error);
+        var (o, e) = (new StringWriter(), new StringWriter());
+        Console.SetOut(o);
+        Console.SetError(e);
+        try { return (Program.Run(args, () => Stream.Null), o.ToString(), e.ToString()); }
+        finally { Console.SetOut(oldOut); Console.SetError(oldErr); }
+    }
+
+    static readonly string[] Names = ["fix_ds2", "FIX_DS2", "IDENT", "STATUS", "STEUERN", "INITIALISIERUNG", "FS_LESEN"];
+
+    static void AssertCountsOnly(string text)
+    {
+        foreach (var n in Names) Assert.DoesNotContain(n, text);
+        Assert.DoesNotMatch(new Regex(@"\b12 0[45]\b|\b0B 03\b"), text);
+    }
+
+    [Fact]
+    public void TheCommand_PrintsCountsOnly_AndWritesTheJsonBesideItsTarget()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg", "fix_ds2i.prg");
+        System.IO.File.WriteAllBytes(Path.Combine(ecu, "bad.prg"), [0x40, 0x45]);
+        var outDir = TestFiles.EmptyDir();
+        var json = Path.Combine(outDir, "ds2.json");
+
+        var (code, stdout, stderr) = Command("ds2", ecu, "--json", json);
+        Assert.Equal(0, code);
+        AssertCountsOnly(stdout + stderr);
+        Assert.Contains("files", stdout);
+        Assert.Equal(["ds2.json"], Directory.GetFiles(outDir).Select(Path.GetFileName)); // no temp file left
+        var doc = JsonDocument.Parse(System.IO.File.ReadAllText(json));
+        Assert.Equal(2, doc.RootElement.GetProperty("files").GetArrayLength());
+        Assert.Contains("fix_ds2.prg", System.IO.File.ReadAllText(json)); // names go in the JSON only
+
+        (code, stdout, stderr) = Command("ds2", ecu);
+        Assert.Equal(0, code);
+        AssertCountsOnly(stdout + stderr);
+    }
+
+    [Fact]
+    public void TheJson_IsRefusedInsideTheEcuFolder()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg");
+        var (code, stdout, stderr) = Command("ds2", ecu, "--json", Path.Combine(ecu, "sub", "..", "ds2.json"));
+        Assert.Equal(2, code);
+        AssertCountsOnly(stdout + stderr);
+        Assert.Equal(["fix_ds2.prg"], Directory.GetFiles(ecu).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void TheJson_IsRefusedInsideAGitWorkTree()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg");
+        foreach (var asFile in new[] { false, true })
+        {
+            var tree = TestFiles.EmptyDir();
+            if (asFile) System.IO.File.WriteAllText(Path.Combine(tree, ".git"), "gitdir: elsewhere\n");
+            else Directory.CreateDirectory(Path.Combine(tree, ".git"));
+            var deep = Path.Combine(tree, "a", "b");
+            Directory.CreateDirectory(deep);
+            var (code, stdout, stderr) = Command("ds2", ecu, "--json", Path.Combine(deep, "ds2.json"));
+            Assert.Equal(2, code);
+            AssertCountsOnly(stdout + stderr);
+            Assert.Empty(Directory.GetFiles(deep));
+        }
+    }
+
+    // P10-F10: the file walk opens no link and no empty file.
+
+    [Fact]
+    public void ALinkOrAnEmptyFile_IsLeftOutNotOpened()
+    {
+        var dir = FixtureCopy("fix_ds2.prg");
+        System.IO.File.CreateSymbolicLink(Path.Combine(dir, "link.prg"), Path.Combine(FixtureEcu(), "fix_ds2i.prg"));
+        System.IO.File.WriteAllBytes(Path.Combine(dir, "empty.prg"), []);
+        var r = Ds2Census.Run(dir);
+        Assert.Equal("fix_ds2.prg", Assert.Single(r.Files).File);
+        Assert.Equal([new Ds2LeftOut("empty.prg", "not_a_file"), new Ds2LeftOut("link.prg", "not_a_file")], r.LeftOut);
+    }
+}
