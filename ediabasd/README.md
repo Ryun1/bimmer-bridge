@@ -74,10 +74,16 @@ config properties (`props.zig`), tables (`tables.zig`), the clock (`clock.zig`),
 (`files.zig`) and the interface table (`iface.zig`) with its offline and capture
 implementations; the live one is plan 4's. Nothing in the installed `ediabasd` calls any of it:
 `job` and `jobs` still answer `no_interpreter` (D1), and nothing under `src/interp/` or
-`src/dev/` imports the cable layer. A structure test in `src/root.zig` (ruling R-nointerp) holds
-the first: it fails on any reference to the interpreter from a source file outside `src/interp/`,
-`src/dev/`, `src/testing/` and `root.zig` itself, so `main.zig`, `front.zig` and the files they
-import cannot reach it; the D1 test holds the second. The tests that hold this are in
+`src/dev/` imports the cable layer. A structure test in `src/root.zig` (ruling R-nointerp) holds the
+first, by reading the source text: a file outside `src/interp/`, `src/dev/`, `src/testing/` and
+`root.zig` itself names no `interp/` import path, `.interp` declaration or `"interp"` string; no
+`dev/` import, `.dev` declaration or `"dev"` string; no `.testing` declaration or `"testing"` string
+(`std.testing` aside); and from `src/testing/` it imports only `ecu.zig` and `sgbd_builder.zig`,
+which are held to the same rules. So no import path or declaration reference written in `main.zig`,
+`front.zig` or another file so scanned leads to the interpreter, directly or through the dev runner
+or a test helper. What a text scan cannot see (a name built at comptime, a new name in `root.zig`, a
+module from `build.zig`) is in section 28. The D1 test holds the second. The tests that hold this
+are in
 [m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
 
 It is reached only from tests and from the dev runner `ediabasd-run` (`src/dev/run_main.zig`),

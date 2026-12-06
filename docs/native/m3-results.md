@@ -1037,23 +1037,30 @@ changes reach: `zig build fixtures`, the ediabasd suite on the Mac, `check-linux
 "fix wave"); the other rows are task 15's, for suites whose code the fix wave did not touch.
 Each passed on its only run.
 
+Its second round (after the fix wave's re-review: the R-nointerp test extended, a link to nothing
+refused by `follow --trace` and `coverage run`, the FIFO test's last assertion) ran, on
+2026-12-06, the ediabasd suite on the Mac, `check-linux`, `dev/linux-suite.sh ediabasd`,
+`zig fmt --check ediabasd`, `dev/coverage.Tests`, `dev/census.Tests`, `test:dev` and
+`dev/check-no-bmw-files.sh`, the same way; rows marked "second round". Each passed on its only
+run. The ediabasd count stays 640: the new cases are inside existing tests.
+
 | Suite (command) | Result |
 |---|---|
 | `kline`: `zig build test --summary all` | 128 of 131 passed, 3 skipped (platform skips) |
 | `gate`: `zig build test --summary all` | 47 of 47 |
-| `ediabasd`: `zig build test -Drequire_test_ecu=true --summary all` (Mac) | fix wave: 629 of 640 passed, 11 skipped: the tests that need a case-sensitive folder (`zig build fixtures` before it: 600 of 610, 10 skipped, the runner's CLI tests not among them) |
-| `ediabasd`: `zig build check-linux` | fix wave: 8 of 8 steps |
-| `dev/linux-suite.sh all` (Docker, Linux 6.6 aarch64, as uid 1000) | kline 127 of 131 (4 skipped); gate 47 of 47; ediabasd 633 of 633, none skipped. Fix wave, `dev/linux-suite.sh ediabasd`: 640 of 640, none skipped |
-| `zig fmt --check ediabasd` | fix wave: clean |
+| `ediabasd`: `zig build test -Drequire_test_ecu=true --summary all` (Mac) | fix wave and second round: 629 of 640 passed, 11 skipped: the tests that need a case-sensitive folder (fix wave, `zig build fixtures` before it: 600 of 610, 10 skipped, the runner's CLI tests not among them) |
+| `ediabasd`: `zig build check-linux` | fix wave and second round: 8 of 8 steps |
+| `dev/linux-suite.sh all` (Docker, Linux 6.6 aarch64, as uid 1000) | kline 127 of 131 (4 skipped); gate 47 of 47; ediabasd 633 of 633, none skipped. Fix wave and second round, `dev/linux-suite.sh ediabasd`: 640 of 640, none skipped |
+| `zig fmt --check ediabasd` | fix wave and second round: clean |
 | `dotnet test engine/EdiabasLib.Native.Tests` | 44 of 44 |
 | `dotnet test engine/ediabasd-net.Tests` | 199 of 199 |
 | `dotnet test vm-agent/EdiabasAgent.Tests` | 2,045 of 2,045 |
-| `dotnet test dev/coverage.Tests` | fix wave: 90 of 90 |
-| `dotnet test dev/census.Tests` | fix wave: 36 of 36 |
+| `dotnet test dev/coverage.Tests` | fix wave: 90 of 90; second round: 91 of 91 (the link-to-nothing test) |
+| `dotnet test dev/census.Tests` | fix wave and second round: 36 of 36 |
 | `npm --prefix mac-mcp run typecheck` | exit 0 |
 | `npm --prefix mac-mcp run typecheck:dev` | fix wave: exit 0 |
 | `npm --prefix mac-mcp test` | 2,110 in 49 files |
-| `npm --prefix mac-mcp run test:dev` | fix wave: 251 in 14 files |
+| `npm --prefix mac-mcp run test:dev` | fix wave and second round: 251 in 14 files |
 | `npm --prefix vm-watch run typecheck` | exit 0 |
 | `npm --prefix vm-watch test` | 194 in 7 files |
 | `python3 -m unittest dev/test_serve.py` | fix wave: 81 tests, OK |
@@ -1500,8 +1507,11 @@ The final fix wave's rulings, each proposed like the rest:
   in the host's own memory, never the engine's, so an engine that opens SGBDs in turn does not
   grow (held by an R-hostgrowth test on the capture interface).
 - R-tabtotal: the cells indexed over one file's tables are bounded by its length (D33).
-- R-nointerp: a structure test fails when a file outside `interp/`, `dev/`, `testing/` and
-  `root.zig` reaches the interpreter; the job-service plan widens its allow-list on purpose.
+- R-nointerp (extended after the fix wave's re-review): a structure test fails when a file
+  outside `interp/`, `dev/`, `testing/` and `root.zig` names the interpreter, the dev runner or
+  the module's test helpers, or imports a `testing/` file other than `ecu.zig` and
+  `sgbd_builder.zig`, which are held to the same rules; the job-service plan widens its
+  allow-list on purpose.
 - R-sgbdkind: the SGBD loader opens without blocking and refuses what is not a regular file once
   open, answering as for a missing file (in D31).
 - R-outreal, extended: `run`'s `--out`, `--calls` and `--trace`, `follow --trace`, and `coverage
@@ -1538,11 +1548,29 @@ is copied anywhere but `~/m3`).
   - "D1: no source file reaches the parts of libkline that open the cable" (`root.zig`), which
     scans every source file;
   - "R-nointerp: no source file outside the interpreter, the dev runner and the test helpers
-    reaches the interpreter" (`root.zig`, ruling R-nointerp, added in the final fix wave), which
-    scans every source file outside `interp/`, `dev/`, `testing/` and `root.zig` for an import
-    path into `interp/`, a `.interp` declaration or the name as a string, whole-line comments
-    left out. A reference added to `main.zig` (`_ = ediabasd.interp.engine.Engine;`) fails it
-    with "main.zig reaches the interpreter"; that mutation was run once and reverted;
+    reaches the interpreter" (`root.zig`, ruling R-nointerp, added in the final fix wave and
+    extended after its re-review). It reads, whole-line comments left out, every source file
+    outside `interp/`, `dev/`, `testing/` and `root.zig`, and the two test helpers those files
+    import (`testing/ecu.zig`, `testing/sgbd_builder.zig`). Each must name (a) no import path
+    into `interp/`, `.interp` declaration or `"interp"` string; (b) no import that resolves into
+    `dev/`, `.dev` declaration or `"dev"` string; (c) no `.testing` declaration or `"testing"`
+    string (`std.testing` and `@import("std").testing` aside), and import from `testing/` only
+    those two helpers. Import paths are resolved against the file's folder, so
+    `../dev/run_jobs.zig` from a helper counts. Each rule was broken once and reverted, and each
+    failed the test: `_ = ediabasd.interp.engine.Engine;` in `main.zig` ("main.zig reaches the
+    interpreter"); `@import("dev/run_jobs.zig")` in `main.zig` ("main.zig imports the dev runner
+    (dev/run_jobs.zig)"; the compiler also refuses it, the file being in two modules);
+    `ediabasd.dev.run_jobs` in `main.zig` and in `front.zig` ("names the module's dev runner
+    (.dev)"); `@import("testing/trace_follow.zig")` in `sgbd.zig` ("imports a test helper that is
+    not on the list"); an `interp/engine.zig` import in `testing/ecu.zig` ("testing/ecu.zig
+    reaches the interpreter");
+  - what that scan cannot hold: it reads text, not what the compiler resolves. It does not see
+    a declaration name built at comptime (`@field(ediabasd, "de" ++ "v")`, or one a comptime
+    function returns); a declaration `root.zig` adds under another name for something in
+    `interp/`, `dev/` or `testing/` (`root.zig` is not scanned, and only the names `interp`,
+    `dev` and `testing` are looked for); or a module `build.zig` gives the executable (`build.zig`
+    is not read). Only the import closure the compiler builds would hold those; review holds them
+    today;
   - the build: the default install waits for the `core-tests` step and never compiles
     `ediabasd-run`.
 - **`results11`'s 21 jobs after `TEST_CFG_FLAGS`** are followed from `tail-jobs.json` on a fresh
@@ -1655,3 +1683,9 @@ failure message is documented valid until the next call into the engine; D29 is 
 proposed; D32 has a direct test (a caller's name with a hyphen, a space or 65 characters, and no
 file opened); D34 (R-simfile); the three facts section 28 lacked; and `dev/golden/README.md`'s
 fixture counts.
+Closed in its second round (the re-review's findings): R-nointerp now also holds the hop through
+the dev runner and the test helpers (above); `follow --trace` and `coverage run` refuse an output
+that is a link to nothing, as `run` does, so such a link cannot make a file inside the Ecu folder
+(each with a test); and the FIFO test's last assertion, which `readFile`'s own listing answered
+before any open, now calls the open (`readSgbdEntry`) directly, which `readListed` and `readFile`
+share.

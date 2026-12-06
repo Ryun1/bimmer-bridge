@@ -848,7 +848,9 @@ these hold. Each is recorded as built. The counts and the findings are in
 
 - The result caps (D17, D18) and every other difference D17 to D34 await Ryan.
 - The structure test "R-nointerp" (`ediabasd/src/root.zig`) fails on any reference to the
-  interpreter from a file outside `interp/`, `dev/`, `testing/` and `root.zig`. The job service
+  interpreter, the dev runner (`dev/`, `.dev`) or the module's test helpers (`.testing`, a
+  `testing/` import other than `ecu.zig` and `sgbd_builder.zig`) from a file outside `interp/`,
+  `dev/`, `testing/` and `root.zig`, and holds those two helpers to the same. The job service
   widens its allow-list (`interp_allowed`) on purpose, in the commit that gives the installed
   binary `job`, and names there which files may reach the interpreter.
 - Cancel:
