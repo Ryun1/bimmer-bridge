@@ -104,3 +104,73 @@ test "D1: no source file reaches the parts of libkline that open the cable" {
     try std.testing.expect(files >= 15);
     try std.testing.expectEqual(0, found);
 }
+
+/// Where the interpreter may be named from: itself, the dev runner, the test helpers and this
+/// file. The job-service plan widens it on purpose, in the commit that gives the installed
+/// binary `job` (ruling R-nointerp).
+const interp_allowed = [_][]const u8{ "interp/", "dev/", "testing/", "root.zig" };
+
+/// Whether `code` (a source file with its whole-line comments left out) names the interpreter:
+/// an import path into its folder, a declaration `.interp` (ediabasd.interp, root.interp,
+/// @This().interp), or the name as a string (@field). Built from pieces so that this file does
+/// not name it itself.
+fn namesInterp(code: []const u8) bool {
+    const name = "inter" ++ "p";
+    if (std.mem.indexOf(u8, code, name ++ "/") != null) return true;
+    if (std.mem.indexOf(u8, code, "\"" ++ name ++ "\"") != null) return true;
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, code, at, "." ++ name)) |i| : (at = i + 1) {
+        const after = i + 1 + name.len;
+        if (after >= code.len) return true;
+        const c = code[after];
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return true;
+    }
+    return false;
+}
+
+test "R-nointerp: no source file outside the interpreter, the dev runner and the test helpers reaches the interpreter" {
+    // The installed ediabasd (main.zig, front.zig and the files they import) runs no job until
+    // the job-service plan: this holds that by a test, not by lazy compilation alone.
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dir = try std.Io.Dir.cwd().openDir(io, @import("build_options").src_dir, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(a);
+    defer walker.deinit();
+    var files: usize = 0;
+    var found: usize = 0;
+    next: while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        for (interp_allowed) |allowed| {
+            if (std.mem.startsWith(u8, entry.path, allowed) and (allowed[allowed.len - 1] == '/' or entry.path.len == allowed.len)) continue :next;
+        }
+        files += 1;
+        const text = try entry.dir.readFileAlloc(io, entry.basename, a, .unlimited);
+        var code: std.ArrayList(u8) = .empty;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " \t"), "//")) continue;
+            try code.appendSlice(a, line);
+            try code.append(a, '\n');
+        }
+        if (namesInterp(code.items)) {
+            found += 1;
+            std.debug.print("{s} reaches the interpreter\n", .{entry.path});
+        }
+    }
+    // The scan saw main.zig, front.zig and the rest of this folder's own files.
+    try std.testing.expect(files >= 15);
+    try std.testing.expectEqual(0, found);
+}
+
+test "R-nointerp: what counts as naming the interpreter" {
+    const name = "inter" ++ "p";
+    for ([_][]const u8{ "const e = @import(\"" ++ name ++ "/engine.zig\");", "_ = ediabasd." ++ name ++ ".engine.Engine;", "const i = root." ++ name ++ ";", "@field(root, \"" ++ name ++ "\")", "x." ++ name }) |code| {
+        try std.testing.expect(namesInterp(code));
+    }
+    for ([_][]const u8{ "\"no_" ++ name ++ "reter\"", "the " ++ name ++ "reter", "x." ++ name ++ "reter" }) |code| {
+        try std.testing.expect(!namesInterp(code));
+    }
+}
