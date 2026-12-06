@@ -6,9 +6,9 @@
 //! The config gains two keys only this build reads (config.loadWith): `"replay"` (required: a
 //! recording file, which every open replays from its first event; a file of no bytes is the
 //! empty replay, on which every open succeeds and nothing answers; or a folder whose `*.jsonl`
-//! files the opens take in name order, one each, every open past the last failing as no device)
-//! and `"replayStrict"` (optional, true or false). "An open" is one Live: one per request that
-//! runs a live job (preflight P5-F6). Health's cable is `{"state": "replay", "port": <the
+//! files the Lives take in name order, one each, every Live past the last failing as no device)
+//! and `"replayStrict"` (optional, true or false). A Live is one per request that runs a live
+//! job (preflight P5-F6). Health's cable is `{"state": "replay", "port": <the
 //! source>, "latency": null, "holders": []}`, and no holder is ever looked up.
 //!
 //! What it refuses before anything is opened, each a config error (exit 78):
@@ -21,8 +21,16 @@
 //!   files, and folders, are skipped);
 //! - a recording larger than `max_recording_bytes`;
 //! - a `recordDir` inside the Ecu folder or the source folder (each by its real path).
-//! Each open looks again: a recording that is no longer a regular file within the bound fails
-//! that open as no device, said on stderr.
+//! Each Live looks again when it begins: a recording that is no longer a regular file within
+//! the bound fails that Live's opens as no device, said on stderr. Each Live has one replay,
+//! whatever number of sessions it opens (a job that hangs up and connects again), and says once,
+//! when it ends (Cable.end), how the replay went: as the .NET build's ReplayCable.Dispose
+//! (ruling P5-R37).
+//!
+//! Not defended: the file changing between the look and libkline's open of it by path (a swap
+//! for a link or a device node, or a file that grows past the bound, which libkline then reads
+//! whole). Closing that needs libkline to take an open file; the path comes from a developer's
+//! config, as testing/replay.zig says.
 
 const std = @import("std");
 const ediabasd = @import("ediabasd");
@@ -79,9 +87,8 @@ pub const ReplayCable = struct {
     err: *std.Io.Writer,
     /// How many Lives have begun (Cable.next).
     lives: usize = 0,
-    /// The recording the Live now replays; null past a folder's last file.
-    path: ?[]const u8 = null,
-    /// The replay of the session open now, made at its open and dropped at its close.
+    /// The Live's replay, made when it begins and dropped when it ends; null for a Live with
+    /// no recording to play.
     inner: ?replay.Replay = null,
 
     /// Checks `source` as `ReplaySource.FromConfig` does, and more (this file's head): NoSource
@@ -93,20 +100,23 @@ pub const ReplayCable = struct {
         const la = lists.allocator();
         var file: ?[]const u8 = null;
         var files: std.ArrayList([]const u8) = .empty;
-        const stat = std.Io.Dir.cwd().statFile(io, source, .{ .follow_symlinks = false }) catch return error.NoSource;
+        // A trailing slash would make the look below follow a link (POSIX), so it is left off.
+        const trimmed = std.mem.trimEnd(u8, source, "/");
+        const looked = if (trimmed.len == 0) source else trimmed;
+        const stat = std.Io.Dir.cwd().statFile(io, looked, .{ .follow_symlinks = false }) catch return error.NoSource;
         switch (stat.kind) {
             .file => {
                 if (stat.size > max_recording_bytes) return error.TooLarge;
-                file = source;
+                file = looked;
             },
             .directory => {
-                var dir = std.Io.Dir.cwd().openDir(io, source, .{ .iterate = true, .follow_symlinks = false }) catch return error.NoSource;
+                var dir = std.Io.Dir.cwd().openDir(io, looked, .{ .iterate = true, .follow_symlinks = false }) catch return error.NoSource;
                 defer dir.close(io);
                 var it = dir.iterate();
                 while (it.next(io) catch return error.NoSource) |entry| {
                     if (!std.mem.endsWith(u8, entry.name, ".jsonl") or entry.name[0] == '.') continue;
                     if (entry.kind == .directory) continue;
-                    try files.append(la, try std.fs.path.join(la, &.{ source, entry.name }));
+                    try files.append(la, try std.fs.path.join(la, &.{ looked, entry.name }));
                 }
                 std.mem.sort([]const u8, files.items, {}, nameOrder);
                 for (files.items) |f| try check(io, f);
@@ -140,45 +150,62 @@ pub const ReplayCable = struct {
             .holdersFn = holdersFn,
             .healthFn = healthFn,
             .nextFn = nextFn,
+            .endFn = endFn,
         };
     }
 
-    /// ReplaySource.Next: each Live takes the next recording (a file source: the file again).
+    /// ReplaySource.Next: each Live takes the next recording (a file source: the file again),
+    /// looked at once more, and gets a replay of its own: every session the Live opens replays
+    /// the recording from its first event, with the first mismatch of any of them kept
+    /// (testing/replay.zig, KlineTransport.Replay). A recording that is no longer a regular file
+    /// within the bound, and every Live past a folder's last file, get no replay: their opens
+    /// fail as no device and open nothing.
     fn nextFn(ctx: *anyopaque) void {
         const self: *ReplayCable = @ptrCast(@alignCast(ctx));
+        self.endLive(false);
         const n = self.lives;
         self.lives += 1;
-        self.path = self.file orelse if (n < self.files.len) self.files[n] else null;
-    }
-
-    fn openFn(ctx: *anyopaque) OpenResult {
-        const self: *ReplayCable = @ptrCast(@alignCast(ctx));
-        const path = self.path orelse return .{ .failed = .no_device };
+        const path = self.file orelse if (n < self.files.len) self.files[n] else return;
         check(self.io, path) catch |e| {
             // ReplaySource.Next's line, and this build's for its bound.
             switch (e) {
                 error.NoSource => self.say("{s} is not a regular file now; this open fails as no device", .{path}),
                 error.TooLarge => self.say("{s} is larger than {d} bytes now; this open fails as no device", .{ path, max_recording_bytes }),
             }
-            return .{ .failed = .no_device };
+            return;
         };
-        if (self.inner == null) self.inner = .init(self.gpa, self.io, path, .{ .strict = self.strict, .record_dir = self.record_dir });
-        return self.inner.?.openSession();
+        self.inner = .init(self.gpa, self.io, path, .{ .strict = self.strict, .record_dir = self.record_dir });
     }
 
-    /// Closes the session and says how its replay went, as ReplayCable.Dispose says it: the
-    /// first mismatch (and, lenient and recorded, what the recording written lacks), and under
-    /// replayStrict the events left. The next open replays the recording from its start.
+    fn openFn(ctx: *anyopaque) OpenResult {
+        const self: *ReplayCable = @ptrCast(@alignCast(ctx));
+        const r = if (self.inner) |*x| x else return .{ .failed = .no_device };
+        return r.openSession();
+    }
+
     fn closeFn(ctx: *anyopaque, session: SessionPtr) void {
         const self: *ReplayCable = @ptrCast(@alignCast(ctx));
+        if (self.inner) |*r| r.close(session);
+    }
+
+    /// ReplayCable.Dispose: the Live is done (Cable.end), and says once how its replay went.
+    fn endFn(ctx: *anyopaque) void {
+        const self: *ReplayCable = @ptrCast(@alignCast(ctx));
+        self.endLive(true);
+    }
+
+    /// Drops the Live's replay, first saying (when `say_how`) its first mismatch (and, lenient
+    /// and recorded, what the recording written lacks) and under replayStrict the events left.
+    fn endLive(self: *ReplayCable, say_how: bool) void {
         const r = if (self.inner) |*x| x else return;
-        r.close(session);
-        if (r.mismatch()) |m| {
-            self.say("{s}", .{m});
-            if (!self.strict and self.record_dir != null) self.say("{s}", .{lacks_sends});
+        if (say_how) {
+            if (r.mismatch()) |m| {
+                self.say("{s}", .{m});
+                if (!self.strict and self.record_dir != null) self.say("{s}", .{lacks_sends});
+            }
+            const left = r.remaining();
+            if (self.strict and left > 0) self.say("{d} events left in {s}", .{ left, std.fs.path.basename(r.path) });
         }
-        const left = r.remaining();
-        if (self.strict and left > 0) self.say("{d} events left in {s}", .{ left, std.fs.path.basename(r.path) });
         r.deinit();
         self.inner = null;
     }
@@ -373,7 +400,7 @@ test "isInside: the folder itself and what is under it, not a sibling whose name
     try testing.expect(isInside("/", "/x"));
 }
 
-test "each open looks again: a recording that is a link now fails that open as no device, and says so" {
+test "each Live looks again: a recording that is a link now fails that Live's open as no device, and says so" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

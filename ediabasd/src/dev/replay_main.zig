@@ -419,6 +419,64 @@ test "ediabasd-replay serve: an empty folder answers every open with cable_not_f
     }
 }
 
+test "ediabasd-replay serve: a folder recording libkline refuses at open fails its own open only; the next request takes the next file" {
+    // As the .NET build, whose every Live gets a cable of its own (Program.cs, ReplaySource.Next).
+    const r = try Rig.init();
+    defer r.deinit();
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "src");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "src/a.jsonl", .data = "not a recording\n" });
+    _ = try r.recording("src/b.jsonl", try caseRecording(a, "cable: answered"));
+    try r.replayConfig(try r.path("src"), "");
+    const got = try r.serve(lesen ++ "\n" ++ lesen ++ "\n" ++ lesen ++ "\n");
+    try testing.expectEqual(@as(u8, 0), got.code);
+    try testing.expectEqual(3, got.lines.len);
+    try testing.expect(got.lines[0].object.get("error") != null);
+    try testing.expectEqualStrings("82F1125A805F", try antwort(got.lines[1]));
+    try testing.expectEqualStrings("cable_not_found", try errorCode(got.lines[2]));
+}
+
+test "ediabasd-replay: one replay per Live: its sessions say nothing when they close, and the Live says it once when it ends" {
+    // P5-R37: the .NET build writes its lines in ReplayCable.Dispose, once per Live
+    // (Program.cs), however often a job hangs up and connects again inside it. Two Lives of two
+    // sessions each, strict, each session mismatching at its first call: per Live, when it
+    // ends, the first mismatch and the events left, once.
+    const r = try Rig.init();
+    defer r.deinit();
+    const path = try r.recording("lines.jsonl",
+        \\[{"op": "purge"}, {"op": "dtr", "on": true}]
+    );
+    var log: std.Io.Writer.Allocating = .init(r.arena.allocator());
+    var rc = try replay_cable.ReplayCable.init(testing.io, testing.allocator, path, true, null, &log.writer);
+    defer rc.deinit();
+    const c = rc.cable();
+    for (0..2) |live_n| {
+        c.next();
+        for (0..2) |_| {
+            const got = c.opener.openFn(c.opener.ctx);
+            try testing.expect(got == .session);
+            _ = got.session.setDtr(false);
+            c.opener.closeFn(c.opener.ctx, got.session);
+            try testing.expectEqual(2 * live_n, std.mem.count(u8, log.written(), "\n"));
+        }
+        c.end();
+        try testing.expectEqual(2 * (live_n + 1), std.mem.count(u8, log.written(), "ediabasd: recording: "));
+        try testing.expect(std.mem.endsWith(u8, log.written(), "ediabasd: recording: 2 events left in lines.jsonl\n"));
+    }
+}
+
+test "ediabasd-replay: on the empty replay a job that sends opens, and fails for want of an answer, not for want of a cable" {
+    const r = try Rig.init();
+    defer r.deinit();
+    const a = r.arena.allocator();
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "none.jsonl", .data = "" });
+    try r.replayConfig(try r.path("none.jsonl"), "");
+    const got = try r.run(&.{ "job", "FIX_JOB", "STATUS_LESEN_TEL" });
+    try testing.expectEqual(@as(u8, 1), got.code);
+    const code = try errorCode(try std.json.parseFromSliceLeaky(Value, a, got.stdout, .{}));
+    try testing.expect(!std.mem.eql(u8, code, "cable_not_found"));
+}
+
 test "ediabasd-replay: a mismatch is said on stderr when the session closes; replayStrict says what was left" {
     const r = try Rig.init();
     defer r.deinit();
@@ -493,12 +551,21 @@ test "ediabasd-replay: recordDir inside the Ecu folder or the recording folder i
     const r = try Rig.init();
     defer r.deinit();
     const a = r.arena.allocator();
+    // An Ecu folder of this test's own (FIX_JOB's file copied in), so that a refusal that
+    // regressed would write here, not into the fixtures every other test reads.
+    try r.tmp.dir.createDirPath(testing.io, "ecu");
+    const fix_job = try std.Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(a, &.{ r.ecu, "fix_job.prg" }), a, .unlimited);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/fix_job.prg", .data = fix_job });
+    r.ecu = try r.path("ecu");
+    try r.tmp.dir.symLink(testing.io, r.ecu, "ecu-link", .{});
     _ = try r.recording("src/a.jsonl", try caseRecording(a, "cable: answered"));
     for ([_][]const u8{
         try std.fs.path.join(a, &.{ r.ecu, "rec" }),
         r.ecu,
         try r.path("src"),
         try r.path("src/rec"),
+        // A link into the Ecu folder is judged by where it leads.
+        try r.path("ecu-link"),
     }) |rec| {
         try r.replayConfig(try r.path("src"), try std.fmt.allocPrint(a, ", \"recordDir\": {f}", .{std.json.fmt(rec, .{})}));
         const got = try r.run(&.{ "job", "FIX_JOB", "STATUS_LESEN_TEL" });
@@ -554,7 +621,8 @@ test "ediabasd-replay: a source that is not a regular file or a folder is refuse
     try r.tmp.dir.symLink(testing.io, good, "linked/a.jsonl", .{});
     const fifo = try std.process.run(a, testing.io, .{ .argv = &.{ "mkfifo", try r.path("fifo.jsonl") } });
     try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, fifo.term);
-    for ([_][]const u8{ try r.path("link.jsonl"), try r.path("folder-link"), "/dev/null", try r.path("fifo.jsonl"), try r.path("missing.jsonl"), try r.path("linked") }) |source| {
+    // A link written with a trailing slash too (POSIX would follow it).
+    for ([_][]const u8{ try r.path("link.jsonl"), try r.path("folder-link"), try r.path("folder-link/"), try r.path("folder-link//"), "/dev/null", try r.path("fifo.jsonl"), try r.path("missing.jsonl"), try r.path("linked") }) |source| {
         try r.replayConfig(source, "");
         const got = try r.run(&.{ "job", "FIX_JOB", "STATUS_LESEN_TEL" });
         try testing.expectEqual(@as(u8, 78), got.code);
