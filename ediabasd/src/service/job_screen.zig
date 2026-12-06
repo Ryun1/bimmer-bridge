@@ -234,18 +234,24 @@ fn needsReview(arena: Allocator, message: []const u8, ecu: []const u8, job: []co
 /// as an SGBD (the caller gives a group's variant). The file is read and parsed on each call,
 /// within sgbd.zig's caps: at most sgbd.max_file_bytes, so no description or argument text is
 /// longer, and nothing here is more than linear in it.
+/// The screen's reading of the Ecu folder's files for one request. Lifetime (P5-R15): made per
+/// request with that request's arena, it dies with that arena and is never kept for another.
 pub const Files = struct {
     io: std.Io,
     ecu_path: []const u8,
+    /// The request's arena: every file read and parsed, and the cache, live in it.
+    arena: Allocator,
     /// How many files this Files has parsed.
     parses: usize = 0,
-    /// What reading each file gave, by its name in upper case, so a request parses each file
+    /// What reading each file gave, by its name in upper case, so the request parses each file
     /// it screens once however many of its items name it: at most one parse per distinct file
-    /// (a batch has at most max_batch_items), each of at most sgbd.max_file_bytes, all held in
-    /// the request's arena until the request ends. Kept in the arena of the read that filled
-    /// it; a read with another arena starts again.
+    /// (a batch has at most max_batch_items), each of at most sgbd.max_file_bytes, held until
+    /// the request ends.
     cache: std.StringHashMapUnmanaged(describe.Outcome(sgbd.File)) = .empty,
-    cache_arena: ?Allocator = null,
+
+    pub fn init(arena: Allocator, io: std.Io, ecu_path: []const u8) Files {
+        return .{ .io = io, .ecu_path = ecu_path, .arena = arena };
+    }
 
     pub fn source(self: *Files) Source {
         return .{ .ctx = self, .existsFn = exists, .descriptionFn = description, .argumentsFn = arguments };
@@ -260,9 +266,11 @@ pub const Files = struct {
     /// The job's JOBCOMMENT lines; none for a job the file does not hold, and none for a job
     /// whose description EdiabasLib reads otherwise than sgbd.zig (P5-R14: refused as having
     /// no description).
-    fn description(ctx: *anyopaque, arena: Allocator, file: []const u8, job: []const u8) Allocator.Error!Text {
+    // Source passes the caller's arena; a Files allocates only in the request's arena it was
+    // made with, so it ignores that one.
+    fn description(ctx: *anyopaque, _: Allocator, file: []const u8, job: []const u8) Allocator.Error!Text {
         const self: *Files = @ptrCast(@alignCast(ctx));
-        const f = switch (try self.open(arena, file)) {
+        const f = switch (try self.open(file)) {
             .ok => |f| f,
             .failure => |x| return .{ .failed = x },
         };
@@ -273,30 +281,25 @@ pub const Files = struct {
 
     /// The job's argument rows; none for a job the file does not hold or one sgbd.zig flags
     /// (P5-R14).
-    fn arguments(ctx: *anyopaque, arena: Allocator, file: []const u8, job: []const u8) Allocator.Error!Arguments {
+    fn arguments(ctx: *anyopaque, _: Allocator, file: []const u8, job: []const u8) Allocator.Error!Arguments {
         const self: *Files = @ptrCast(@alignCast(ctx));
-        const f = switch (try self.open(arena, file)) {
+        const f = switch (try self.open(file)) {
             .ok => |f| f,
             .failure => |x| return .{ .failed = x },
         };
         const found = f.job(job) orelse return .{ .rows = &.{} };
         if (found.screen_differs) return .{ .rows = &.{} };
-        const rows = try arena.alloc(Argument, found.arguments.len);
-        for (rows, found.arguments) |*row, a| row.* = .{ .name = a.name, .comment = try describe.joinedOrNull(arena, a.comment) };
+        const rows = try self.arena.alloc(Argument, found.arguments.len);
+        for (rows, found.arguments) |*row, a| row.* = .{ .name = a.name, .comment = try describe.joinedOrNull(self.arena, a.comment) };
         return .{ .rows = rows };
     }
 
     /// `file`.prg parsed, as describeFile opens one: a file that cannot be read or parsed, or
     /// two whose names differ only by case, is sgbd_unreadable; none is ecu_not_found; a .grp
-    /// is sgbd_unreadable. Read and parsed once per file (the cache).
-    fn open(self: *Files, arena: Allocator, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
-        const same = if (self.cache_arena) |c| c.ptr == arena.ptr and c.vtable == arena.vtable else false;
-        if (!same) {
-            self.cache = .empty;
-            self.cache_arena = arena;
-        }
-        const slot = try self.cache.getOrPut(arena, try std.ascii.allocUpperString(arena, file));
-        if (!slot.found_existing) slot.value_ptr.* = try self.read(arena, file);
+    /// is sgbd_unreadable. Read and parsed once per file (the cache), in the request's arena.
+    fn open(self: *Files, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
+        const slot = try self.cache.getOrPut(self.arena, try std.ascii.allocUpperString(self.arena, file));
+        if (!slot.found_existing) slot.value_ptr.* = try self.read(self.arena, file);
         return slot.value_ptr.*;
     }
 
@@ -767,7 +770,7 @@ test "Files: a job's comment and argument rows are what describe gives for it" {
     // and no argument rows.
     const ecu_path = @import("build_options").test_ecu_dir;
     const svc: describe.Service = .{ .io = io, .policy = &p, .approvals = &none, .ecu_path = ecu_path, .variants_path = "" };
-    var files: Files = .{ .io = io, .ecu_path = ecu_path };
+    var files: Files = .init(a, io, ecu_path);
     try testing.expect(files.source().exists("CMD_TEST2"));
     try testing.expect(files.source().exists("cmd_ident"));
     try testing.expect(!files.source().exists("CMD_NONE"));
@@ -786,7 +789,7 @@ test "Files: a job's comment and argument rows are what describe gives for it" {
         .info("JOBNAME:status_c\nJOBCOMMENT:klein\nARG:X\nARGCOMMENT:  \n")
         .build());
     const built_svc: describe.Service = .{ .io = io, .policy = &p, .approvals = &none, .ecu_path = folder.path, .variants_path = "" };
-    var built: Files = .{ .io = io, .ecu_path = folder.path };
+    var built: Files = .init(a, io, folder.path);
     const own = try expectSameAsDescribe(a, &p, &built_svc, built.source(), "ARGS");
     try testing.expectEqual(2, own.described);
     try testing.expectEqual(2, own.with_arguments);
@@ -804,7 +807,7 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
     try folder.file("G1.grp", "a group");
     const p = try policy.embedded(a);
     const none = try screen.ApprovalList.init(a, &.{});
-    var files: Files = .{ .io = testing.io, .ecu_path = folder.path };
+    var files: Files = .init(a, testing.io, folder.path);
     const src = files.source();
 
     try testing.expect(try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_X", "1") == .pass);
@@ -824,7 +827,7 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
     try testing.expectEqualStrings("sgbd_unreadable", (try src.arguments(a, "BAD", "STATUS_X")).failed.code);
 
     // A folder that cannot be listed: the read fails closed.
-    var gone: Files = .{ .io = testing.io, .ecu_path = try std.fmt.allocPrint(a, "{s}/missing", .{folder.path}) };
+    var gone: Files = .init(a, testing.io, try std.fmt.allocPrint(a, "{s}/missing", .{folder.path}));
     _ = try expectRefused("sgbd_unreadable", "E1's SGBD file could not be read as one (the file could not be read). Nothing was sent.", try screenJob(a, &p, &none, gone.source(), "E1", "E1", "STATUS_X", null));
     try testing.expect(!gone.source().exists("E1"));
 }
@@ -854,12 +857,12 @@ test "Files: a job with very many argument rows and a long comment is screened w
 
     const p = try policy.embedded(a);
     const none = try screen.ApprovalList.init(a, &.{});
-    var files: Files = .{ .io = testing.io, .ecu_path = folder.path };
     // The work is bounded by what it allocates: a step that copied the text so far for each
     // line or row (quadratic) would allocate terabytes here; reading, parsing and screening
-    // the file allocate a fixed multiple of it.
+    // the file allocate a fixed multiple of it. The request's arena is the counted one.
     var counting = std.testing.FailingAllocator.init(a, .{});
     const ca = counting.allocator();
+    var files: Files = .init(ca, testing.io, folder.path);
     try testing.expect(try screenJob(ca, &p, &none, files.source(), "BIG", "BIG", "STATUS_X", null) == .pass);
     const f = try expectRefused(job_needs_review, "The argument description of STATUS_X mentions: setz. The user can approve it in the agent config.", try screenJob(ca, &p, &none, files.source(), "BIG", "BIG", "STATUS_X", "1"));
     try testing.expect(std.mem.endsWith(u8, (try detailString(f, "description")).?, "\nLETZTER\nWert setzen"));
@@ -885,7 +888,7 @@ test "Files: a job sgbd.zig flags has no description and no argument rows for th
         .build());
     const p = try policy.embedded(a);
     const none = try screen.ApprovalList.init(a, &.{});
-    var files: Files = .{ .io = testing.io, .ecu_path = folder.path };
+    var files: Files = .init(a, testing.io, folder.path);
     const src = files.source();
 
     // sgbd.zig's own answers are unchanged: describe still shows them.
@@ -913,7 +916,7 @@ test "Files: whitespace-only args are screened, as IsNullOrEmpty lets them throu
         .build());
     const p = try policy.embedded(a);
     const none = try screen.ApprovalList.init(a, &.{});
-    var files: Files = .{ .io = testing.io, .ecu_path = folder.path };
+    var files: Files = .init(a, testing.io, folder.path);
     const src = files.source();
     for ([_][]const u8{ " ", "\t", "  \n " }) |args| {
         _ = try expectRefused(job_needs_review, "STATUS_OHNE takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_OHNE", args));
@@ -922,4 +925,39 @@ test "Files: whitespace-only args are screened, as IsNullOrEmpty lets them throu
     // Empty and none are not screened.
     try testing.expect(try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_OHNE", "") == .pass);
     try testing.expect(try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_OHNE", null) == .pass);
+}
+
+test "Files: each request has its own Files, so a file replaced between two requests is read anew (P5-R15)" {
+    var setup = std.heap.ArenaAllocator.init(testing.allocator);
+    defer setup.deinit();
+    const sa = setup.allocator();
+    var folder = try Folder.init(sa);
+    defer folder.tmp.cleanup();
+    const p = try policy.embedded(sa);
+    const none = try screen.ApprovalList.init(sa, &.{});
+    var b1: SgbdBuilder = .init(sa);
+    try folder.file("E1.prg", b1.info("ECU:E1\n").job("STATUS_X", "JOBCOMMENT:Status lesen\n", null).build());
+
+    // One arena for both requests, reset between them, under the testing allocator: a read
+    // of the first request's memory in the second would be a read of freed memory.
+    var request = std.heap.ArenaAllocator.init(testing.allocator);
+    defer request.deinit();
+    {
+        const ra = request.allocator();
+        var files: Files = .init(ra, testing.io, folder.path);
+        try testing.expect(try screenJob(ra, &p, &none, files.source(), "E1", "E1", "STATUS_X", null) == .pass);
+        try testing.expect(try screenJob(ra, &p, &none, files.source(), "E1", "E1", "STATUS_X", "") == .pass);
+        try testing.expectEqual(1, files.parses);
+    }
+    _ = request.reset(.free_all);
+
+    // The owner replaces the SGBD between the requests.
+    var b2: SgbdBuilder = .init(sa);
+    try folder.file("E1.prg", b2.info("ECU:E1\n").job("STATUS_X", "JOBCOMMENT:Wert schreiben\n", null).build());
+    {
+        const ra = request.allocator();
+        var files: Files = .init(ra, testing.io, folder.path);
+        _ = try expectRefused(job_needs_review, "The description of STATUS_X mentions: schreib. The user can approve it in the agent config.", try screenJob(ra, &p, &none, files.source(), "E1", "E1", "STATUS_X", null));
+        try testing.expectEqual(1, files.parses);
+    }
 }

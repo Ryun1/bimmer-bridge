@@ -2115,7 +2115,7 @@ test "every case on the refused-with-another-message list is refused by the refe
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try writeJobFixtures(io, tmp.dir, a);
-    var files: ediabasd.service.job_screen.Files = .{ .io = io, .ecu_path = try tmp.dir.realPathFileAlloc(io, ".", a) };
+    var files: ediabasd.service.job_screen.Files = .init(a, io, try tmp.dir.realPathFileAlloc(io, ".", a));
     const p = try ediabasd.policy.embedded(a);
     const root = try std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("job_cases"), .{ .parse_numbers = false });
     for (refused_with_another_message) |r| {
@@ -2146,7 +2146,7 @@ test "job-cases.json's screen: cases, through the job service's screen reading t
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try writeJobFixtures(io, tmp.dir, a);
-    var files: job_screen.Files = .{ .io = io, .ecu_path = try tmp.dir.realPathFileAlloc(io, ".", a) };
+    var files: job_screen.Files = .init(a, io, try tmp.dir.realPathFileAlloc(io, ".", a));
     const p = try ediabasd.policy.embedded(a);
 
     const root = try std.json.parseFromSliceLeaky(Value, a, @embedFile("job_cases"), .{ .parse_numbers = false });
