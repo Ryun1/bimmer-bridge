@@ -93,9 +93,22 @@ const names = [_][]const u8{
     "timeout: STATUS_ENDLOS with timeoutSeconds 1",
 };
 
-/// The cases whose answer here differs from the reference's, each with its reason. A case is
-/// named only when the difference is EdiabasLib's own wording, which this engine does not copy.
-const differs = [_]struct { name: []const u8, reason: []const u8 }{
+/// How far a named case may differ (ruling P5-R14 c; anti-goal 3: never a job the reference
+/// refused).
+const Allowed = enum {
+    /// Both refuse every request, with the same code, ECU, job, audit, latch, variants and opens;
+    /// only each error's message, and the description and matches it reports, differ
+    /// (P5-R14 b: the two screens read the description differently).
+    message_only,
+    /// D29: the reference answers `_ARGUMENTS` with rows, this engine fails it SYS-0008 before
+    /// any SGBD code runs. Each answer here is that failure; the latch, the variants and the
+    /// opens are the reference's.
+    d29,
+};
+
+/// The cases whose answer here differs from the reference's, each with its reason and how far
+/// it may differ (`Allowed`, which `differenceAllowed` checks).
+const differs = [_]struct { name: []const u8, reason: []const u8, allowed: Allowed = .message_only }{
     // P5-R14 b: the Zig screen refuses each as having no description (sgbd.zig flags the job);
     // the reference refuses it with another message, as testing/fixtures.zig's
     // refused_with_another_message lists with the same reasons.
@@ -109,8 +122,8 @@ const differs = [_]struct { name: []const u8, reason: []const u8 }{
     .{ .name = "screen: shape: an info section that ends without a newline", .reason = "P5-R14 b: the reference never reads the last line, so the job has no argument rows" },
     // D29 (ediabasd/README.md): the interpreter does not port EdiabasLib's virtual _ARGUMENTS
     // job, so it answers SYS-0008 as for any job the SGBD lacks; the reference answers rows.
-    .{ .name = "results: _ARGUMENTS with no job named", .reason = "D29: _ARGUMENTS is not a virtual job here (SYS-0008)" },
-    .{ .name = "results: _ARGUMENTS of STATUS_ARGS", .reason = "D29: _ARGUMENTS is not a virtual job here (SYS-0008)" },
+    .{ .name = "results: _ARGUMENTS with no job named", .reason = "D29: _ARGUMENTS is not a virtual job here (SYS-0008)", .allowed = .d29 },
+    .{ .name = "results: _ARGUMENTS of STATUS_ARGS", .reason = "D29: _ARGUMENTS is not a virtual job here (SYS-0008)", .allowed = .d29 },
 };
 
 /// JobCasesTests.GroupHashToken and LatchTime.
@@ -501,6 +514,68 @@ fn named(name: []const u8) ?[]const u8 {
     return null;
 }
 
+fn allowedFor(name: []const u8) ?Allowed {
+    for (differs) |d| if (std.mem.eql(u8, d.name, name)) return d.allowed;
+    return null;
+}
+
+/// `expect` with each response's `error.message` removed, and of its details the description
+/// the screen read and what in it matched: the reading P5-R14 b names, which the message says.
+/// The code, the ECU, the job, the audit line, the latch, the variants and the opens stay.
+fn withoutMessages(a: Allocator, expect: Value) !Value {
+    const copy = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, expect, .{}), .{});
+    const responses = copy.object.get("responses") orelse return error.NoResponses;
+    if (responses != .array) return error.NoResponses;
+    for (responses.array.items) |*r| {
+        if (r.* != .object) continue;
+        if (r.object.getPtr("error")) |e| if (e.* == .object) {
+            _ = e.object.orderedRemove("message");
+            if (e.object.getPtr("details")) |d| if (d.* == .object) {
+                _ = d.object.orderedRemove("description");
+                _ = d.object.orderedRemove("matched");
+            };
+        };
+    }
+    return copy;
+}
+
+/// Whether every response of `expect` is a refusal (`ok: false`).
+fn allRefused(expect: Value) bool {
+    const responses = expect.object.get("responses") orelse return false;
+    if (responses != .array or responses.array.items.len == 0) return false;
+    for (responses.array.items) |r| {
+        if (r != .object) return false;
+        const ok = r.object.get("ok") orelse return false;
+        if (ok != .bool or ok.bool) return false;
+    }
+    return true;
+}
+
+/// Whether `got` differs from `want` no further than `allowed` lets it; the reason if not.
+fn differenceAllowed(a: Allocator, allowed: Allowed, want: Value, got: Value) !?[]const u8 {
+    for ([_][]const u8{ "latch", "variants", "opens" }) |key| {
+        const w = try render(a, want.object.get(key) orelse .null);
+        const g = try render(a, got.object.get(key) orelse .null);
+        if (!std.mem.eql(u8, w, g)) return try std.fmt.allocPrint(a, "its {s} differs", .{key});
+    }
+    if (!allRefused(got)) return "this engine answers ok where only a refusal is allowed";
+    switch (allowed) {
+        .message_only => {
+            if (!allRefused(want)) return "the reference does not refuse it";
+            const w = try render(a, try withoutMessages(a, want));
+            const g = try render(a, try withoutMessages(a, got));
+            if (!std.mem.eql(u8, w, g)) return "it differs in more than the messages";
+        },
+        .d29 => {
+            for (got.object.get("responses").?.array.items) |r| {
+                const text = try std.json.Stringify.valueAlloc(a, r, .{});
+                if (std.mem.indexOf(u8, text, "SYS-0008") == null) return "an answer is not D29's SYS-0008";
+            }
+        },
+    }
+    return null;
+}
+
 /// Each case's own answer and the reference's, rendered alike; the names of those that differ.
 fn differing(a: Allocator, report: bool) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
@@ -511,6 +586,11 @@ fn differing(a: Allocator, report: bool) ![]const []const u8 {
         const got_text = try render(a, got.expect);
         if (!std.mem.eql(u8, want_text, got_text)) {
             try out.append(a, c.name);
+            // A named case is held to what its name allows.
+            if (allowedFor(c.name)) |allowed| if (try differenceAllowed(a, allowed, c.expect, got.expect)) |why| {
+                if (report) std.debug.print("case \"{s}\" is named, but {s}:\n--- reference\n{s}\n--- zig\n{s}\n", .{ c.name, why, try std.json.Stringify.valueAlloc(a, c.expect, .{}), try std.json.Stringify.valueAlloc(a, got.expect, .{}) });
+                return error.NamedCaseDiffersTooFar;
+            };
             if (report and named(c.name) == null) std.debug.print("case \"{s}\" differs:\n--- reference\n{s}\n--- zig\n{s}\n", .{ c.name, try std.json.Stringify.valueAlloc(a, c.expect, .{}), try std.json.Stringify.valueAlloc(a, got.expect, .{}) });
         }
     }
@@ -548,6 +628,42 @@ test "every case of job-cases.json through the front: the responses, the audit l
             try testing.expectEqual(0, got.replay_errors.len);
         }
     }
+}
+
+test "a named case may differ only as its name allows: a job run, an open or a code is never named away" {
+    // The comparer itself (fix round 1, B2), on a P5-R14 b case and a D29 case of the file,
+    // each answered as the reference does with only the message changed, then as a run job,
+    // then with an open, then with another code.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = try parseCases(a);
+    const shape = for (cases) |c| {
+        if (std.mem.eql(u8, c.name, differs[0].name)) break c;
+    } else return error.NoSuchCase;
+    const reworded = try std.json.parseFromSliceLeaky(Value, a, try std.mem.replaceOwned(u8, a, try std.json.Stringify.valueAlloc(a, shape.expect, .{}), "\"message\":\"", "\"message\":\"reworded: "), .{});
+    try testing.expectEqual(null, try differenceAllowed(a, .message_only, shape.expect, reworded));
+    // Answered ok: a job the reference refused.
+    const ran = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, reworded, .{}), .{});
+    try ran.object.get("responses").?.array.items[0].object.put(a, "ok", .{ .bool = true });
+    try testing.expectEqualStrings("this engine answers ok where only a refusal is allowed", (try differenceAllowed(a, .message_only, shape.expect, ran)).?);
+    // An open the reference did not make.
+    var opened = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, reworded, .{}), .{});
+    try opened.object.put(a, "opens", .{ .integer = 1 });
+    try testing.expectEqualStrings("its opens differs", (try differenceAllowed(a, .message_only, shape.expect, opened)).?);
+    // Another code.
+    const recoded = try std.json.parseFromSliceLeaky(Value, a, try std.mem.replaceOwned(u8, a, try std.json.Stringify.valueAlloc(a, reworded, .{}), "\"code\":\"", "\"code\":\"other_"), .{});
+    try testing.expectEqualStrings("it differs in more than the messages", (try differenceAllowed(a, .message_only, shape.expect, recoded)).?);
+    // D29: this engine's own answer passes; an ok answer or an open does not.
+    const d29 = for (cases) |c| {
+        if (std.mem.eql(u8, c.name, differs[differs.len - 1].name)) break c;
+    } else return error.NoSuchCase;
+    const own = try runCase(a, d29);
+    try testing.expectEqual(null, try differenceAllowed(a, .d29, d29.expect, own.expect));
+    try testing.expectEqualStrings("this engine answers ok where only a refusal is allowed", (try differenceAllowed(a, .d29, d29.expect, d29.expect)).?);
+    var d29_opened = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, own.expect, .{}), .{});
+    try d29_opened.object.put(a, "opens", .{ .integer = 1 });
+    try testing.expectEqualStrings("its opens differs", (try differenceAllowed(a, .d29, d29.expect, d29_opened)).?);
 }
 
 test "the cases that differ from the reference are exactly the named ones" {
