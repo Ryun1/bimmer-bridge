@@ -78,14 +78,14 @@ engines are judged against it.
   KWP2000\* block, which upstream reads past its end (the job fails whatever its trap mask), then
   `xsend` again (its `xconnect` has cleared the parameters: IFH-0006), and last the three refused
   blocks of the fixture list: DS1 latches, and the two jobs after it get IFH-0018 at `xconnect`.
-  Written by `GoldenTests.cs`. The Zig runner on a replay (plan 4, task 9) is to be compared
-  against them record by record.
+  Written by `GoldenTests.cs`. `ediabasd-run run --interface replay` is compared with them record
+  by record (below).
 - `trace-tail-replay.txt.gz` and `trace-fixtures-replay.txt.gz`: the steps files of the same two
   runs (as `trace-offline.txt.gz`): 2 runs and 30,179 `>` lines (`TEST_IFACE_FLAGS` 19,822), and
   4 runs and 1,895 (`fix_iface` 315 in 29 jobs). `TraceGoldenTests.cs` writes them, pins both
   counts, and checks that each of the 23 interface opcodes has a `>` line on a connected interface
   in fix_iface's run before the first refused block, and that two IFH-0018 follow it. The Zig live
-  interface (plan 4) is to be followed against them.
+  interface is followed against them (below).
 - `bestdis-listings.json`: for each of upstream's five test SGBDs, the SHA-256 and length of
   upstream BESTDIS's listing of it (`census listing`). The Zig listing (`ediabasd/src/dev/listing.zig`)
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
@@ -94,13 +94,14 @@ engines are judged against it.
 - `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the gate
   fixtures `fix_gate.prg` (a BMW-FAST SGBD), `fix_gate_dcan.prg` (the same jobs, D-CAN),
   `fix_gate_grp.grp` (a group whose identification sends) and `fix_gate_grp_dcan.grp` (a group
-  whose identification sends, then sets D-CAN and sends again) over an empty recording: `{"policyVersion":N}`, then one row per probe sorted by the bytes of the SGBD,
-  then of the job: `{"sgbd","job","outcome","frame","service","refusal","error"}` (outcome
-  `refused`, `let_through` or `nothing_sent`; job `<init>` for `INITIALISIERUNG`, `<ident>` for a
+  whose identification sends, then sets D-CAN and sends again) over an empty recording:
+  `{"policyVersion":N}`, then one row per probe sorted by the bytes of the SGBD, then of the job:
+  `{"sgbd","job","outcome","frame","service","refusal","error"}` (outcome `refused`,
+  `let_through` or `nothing_sent`; job `<init>` for `INITIALISIERUNG`, `<ident>` for a
   group's identification; error null, the EDIABAS error's name or `"failed"`). `ediabasd-run
   gate-screen` (`ediabasd/src/dev/gate_screen.zig`) must write `fix_gate`'s and `fix_gate_grp`'s
-  rows byte for byte; the D-CAN fixtures' differ (README decision J: this engine answers a D-CAN
-  block with IFH-0014): each of `fix_gate_dcan`'s rows is `nothing_sent` with error
+  rows byte for byte; the D-CAN fixtures' differ (decision J, `ediabasd/README.md` D41: this
+  engine answers a D-CAN block with IFH-0014): each of `fix_gate_dcan`'s rows is `nothing_sent` with error
   `EDIABAS_IFH_0014`, and `fix_gate_grp_dcan`'s `<ident>` keeps its outcome, frame and service
   with error `EDIABAS_IFH_0014`. Written by
   `dev/coverage.Tests/GateRowsTests.cs`.
@@ -169,12 +170,12 @@ engines are judged against it.
   libkline's gate gave when the transport latched, else null) and `strict`, every cable call the
   setter made, as in `link-cases.json`. The blocks cover the length checks, BMW-FAST and KWP2000\*
   at their lengths and checksum flags 0 to 4, D-CAN, every other concept EdiabasLib names short and
-  long enough, four concepts of the default branch, one above `0xFFFF` (`0x0001010F`), a baud of 0 and a TimeoutStd of `0xFFFFFFFF`.
+  long enough, four concepts of the default branch, one above `0xFFFF` (`0x0001010F`), a baud of 0
+  and a TimeoutStd of `0xFFFFFFFF`.
   Written by `engine/EdiabasLib.Native.Tests/ConceptCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1
   dotnet test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~ConceptCasesTests"`),
   which keeps each `given` byte for byte, replays each case's `strict` strictly to the same
-  answers, and builds the text twice to prove it the same. The Zig link layer's parameter tests
-  (plan 4, `ediabasd/src/testing/link_cases.zig`) are to read it.
+  answers, and builds the text twice to prove it the same. The Zig link reads it (below).
 - `request-cases.json`: 46 job and jobs request bodies and what the agent's parser
   (`RequestParsing.ParseJob`, `ParseJobs`) gives for each. Each case's `given` is written by hand:
   `body`, the body as text (parsed as its UTF-8 bytes), or `bodyHex`, the bytes as hex for a body
@@ -209,6 +210,18 @@ runs in the job list). They read the rest of plan 3's files as well:
   `fixtures-*.jsonl` and both calls files, byte for byte. `FILE_OUTSIDE` is the one record
   allowed to differ (decision C).
 - `init-census`'s test compares its rows with `init-rows.jsonl`.
+- The link (`ediabasd/src/testing/link_cases.zig`) reads `link-cases.json` and
+  `concept-cases.json`. Each link case runs on a strict replay of its `expect.strict` and on a
+  lenient replay of its `given.recording`, through `link/obd.zig` and through the live interface's
+  table, and must give `expect`'s results and last reason with no mismatch and no event left over.
+  Each concept case must give its `error` and make exactly its `strict` calls, through both as
+  well; five of them are answered by another layer than the parameter parse (the
+  binding's baud guard, the gate's refusal of DS1, DS2 and `0x010C`, and D-CAN, decision J), each
+  named in the test.
+- On an empty replay, `ediabasd-run run` compares its records with `coverage-replay.jsonl` and
+  `tail-replay.jsonl` byte for byte, and with `fixtures-replay.jsonl` but `FILE_OUTSIDE`; the
+  follower (`trace_follow.zig`, `fixtures.zig` and `ediabasd-run follow --interface replay`)
+  follows `trace-tail-replay.txt.gz` and `trace-fixtures-replay.txt.gz` with their job lists.
 - The gate screen's tests (`src/testing/fixtures.zig` and `run_main.zig`) compare its rows with
   `gate-rows.jsonl`: `fix_gate`'s and `fix_gate_grp`'s byte for byte, the D-CAN fixtures' as the
   D-CAN difference.
