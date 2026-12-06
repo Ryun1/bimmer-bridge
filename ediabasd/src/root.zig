@@ -1028,14 +1028,15 @@ const service_names_interp = [_][]const u8{ "service/job_screen.zig", "service/r
 const service_test_helpers = [_][]const u8{"testing/scripted_runner.zig"};
 
 /// The interpreter's files a listed service file or its helper may import, and no other of
-/// them: three leaf files, which import nothing of the interpreter but each other.
+/// them: three leaf files, which import nothing of the interpreter but each other (held by
+/// "the service's three interpreter files import …", so a second hop is seen).
 const service_interp_files = [_][]const u8{ "inter" ++ "p/clock.zig", "inter" ++ "p/numbers.zig", "inter" ++ "p/results.zig" };
 
-/// The folders of installed files that reach src/'s other files as `../NAME.zig` (plan 5's
-/// service/; merge-p4-report.md). From a file directly in one of them, an import path may have
-/// one `..` segment, as its first segment: such a path cannot leave src/ and come back, and
-/// where it lands is held to every other rule as any path is. Any other `..` is refused there as
-/// from any installed file (ruling P4-R13 c).
+/// The folders whose files reach src/'s other files as `../NAME.zig` (plan 5's service/, both
+/// the files on `service_names_interp` and the others; merge-p4-report.md). From a file directly
+/// in one of them, an import path may have one `..` segment, as its first segment: such a path
+/// cannot leave src/ and come back, and where it lands is held to every other rule as any path
+/// is. Any other `..` from such a file is refused, as from an installed file (ruling P4-R13 c).
 const parent_once_folders = [_][]const u8{"service/"};
 
 /// Whether `path` is a file directly in one of `parent_once_folders` and `target` has one `..`
@@ -1270,6 +1271,42 @@ test "R-nointerp: no source file outside the interpreter, the dev runner and the
     try std.testing.expectEqual(0, found);
 }
 
+test "the service's three interpreter files import nothing of the interpreter but each other, and nothing of the link, the dev runner, the test helpers or the root" {
+    // R-nointerp lets the listed service files import service_interp_files and no other file of
+    // the interpreter, but it does not scan interp/: an import of the engine from one of the
+    // three would be a second hop it never sees (merge review of plan 4 into plan 5, m2). Each
+    // of them, read with the tokenizer (an import it cannot read fails), may import the other
+    // two, and any other file only outside interp/, link/, dev/ and testing/ and other than
+    // root.zig: such files are scanned by R-nointerp themselves. Of modules, std and builtin.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var seen: usize = 0;
+    var bad: usize = 0;
+    for (try readSources(a)) |f| {
+        if (!named(&service_interp_files, f.path)) continue;
+        seen += 1;
+        const imports = try importsOf(a, f);
+        for (imports.files) |imported| {
+            const held = for ([_][]const u8{ "inter" ++ "p/", "link/", "dev/", "testing/" }) |folder| {
+                if (std.mem.startsWith(u8, imported, folder)) break true;
+            } else std.mem.eql(u8, imported, "root.zig");
+            if (held and !named(&service_interp_files, imported)) {
+                std.debug.print("{s} imports {s}\n", .{ f.path, imported });
+                bad += 1;
+            }
+        }
+        for (imports.modules) |m| {
+            if (!std.mem.eql(u8, m.name, "std") and !std.mem.eql(u8, m.name, "builtin")) {
+                std.debug.print("{s} imports the module {s}\n", .{ f.path, m.name });
+                bad += 1;
+            }
+        }
+    }
+    try std.testing.expectEqual(service_interp_files.len, seen);
+    try std.testing.expectEqual(0, bad);
+}
+
 test "R-nointerp: what counts as naming the interpreter, the dev runner or a test helper" {
     const name = "inter" ++ "p";
     for ([_][]const u8{ "const e = @import(\"" ++ name ++ "/engine.zig\");", "_ = ediabasd." ++ name ++ ".engine.Engine;", "const i = root." ++ name ++ ";", "@field(root, \"" ++ name ++ "\")", "x." ++ name }) |code| {
@@ -1336,6 +1373,8 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "front.zig", .code = "const s = @import( // why\n    \"service/service.zig\");", .why = "has an import this test cannot read" },
         .{ .path = "service/service.zig", .code = "const r = @import( // why\n    \"../dev/run_jobs.zig\");", .why = "has an import this test cannot read" },
         .{ .path = "testing/scripted_runner.zig", .code = "const r = @import( // why\n    \"../dev/run_jobs.zig\");", .why = "has an import this test cannot read" },
+        .{ .path = "service/service.zig", .code = "const e = @import( // why\n    \"../" ++ name ++ "/engine.zig\");", .why = "has an import this test cannot read" },
+        .{ .path = "testing/scripted_runner.zig", .code = "const e = @import( // why\n    \"../" ++ name ++ "/engine.zig\");", .why = "has an import this test cannot read" },
         .{ .path = "main.zig", .code = "const r = @import(\n    \\\\dev/run_jobs.zig\n);", .why = "has an import this test cannot read" },
         .{ .path = "main.zig", .code = "const r = @import(\"dev/run_jobs.zig", .why = "has an import this test cannot read" },
         .{ .path = "main.zig", .code = "const r = @import (\"dev/run_jobs.zig\");", .why = "imports the dev runner" },

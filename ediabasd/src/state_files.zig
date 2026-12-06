@@ -182,9 +182,14 @@ fn makeDirs(buf: *[std.fs.max_path_bytes + 1]u8, len: usize) ?Failure {
 /// U+FFFF (dev/golden/json-escaping.txt's `calls` writer, on main since c130acd; the texts of
 /// dev/golden/state-files.json are written by the reference itself). A byte that
 /// is not part of UTF-8 is written as \uFFFD, one per byte (a .NET string cannot hold one; its
-/// UTF-8 decoder would have given U+FFFD). Until this branch meets main, this is a copy of that
-/// rule; the shared writer there (testing/coverage_model.zig's writeJsonString, default_encoder)
-/// should then take its place.
+/// UTF-8 decoder would have given U+FFFD). It is a copy of the rule of the shared writer
+/// (testing/coverage_model.zig's writeJsonString with default_encoder), which this branch has
+/// since the merge of plan 4, and it stays one: that writer is a test helper, which an installed
+/// file may not import (R-nointerp); its escaping table is the golden file json-escaping.txt,
+/// embedded only into the test and dev builds; and it refuses bytes that are not UTF-8, where
+/// this one writes U+FFFD. Sharing it means moving it out of testing/ into an installed file
+/// with a choice for such bytes: a task of its own, not yet one of plan 5's (merge-p4-report.md,
+/// concern 3). dev/golden/state-files.json holds this copy to the reference's own texts.
 pub fn writeJsonString(w: *std.Io.Writer, s: []const u8) std.Io.Writer.Error!void {
     try w.writeByte('"');
     var i: usize = 0;
