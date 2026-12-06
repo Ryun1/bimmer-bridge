@@ -8,7 +8,7 @@
  *
  *   (cd mac-mcp && npm run build)
  *   EDIABAS_BACKEND=native EDIABASD_PATH=… node --import ./dev/ts-resolve.mjs dev/mcp-call.ts \
- *     --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out ~/m2/e/zig-faults.txt
+ *     --engine ediabasd-zig --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out ~/m2/e/zig-faults.txt
  *
  * It starts mac-mcp/dist/index.js with this Node over stdio, giving it this process's whole
  * environment (the caller chooses the backend, the engine and every folder the server writes).
@@ -16,7 +16,10 @@
  * before anything is called), calls bridge_health, and calls the tool only if the health is
  * plainly fine: not an error, not empty, and no line that starts (after leading white space)
  * with WARNING in any letter case, other than those starting exactly with an --allow-warning
- * text (which must itself start "WARNING:" and name a warning). The tool is given 120 s; a
+ * text (which must itself start "WARNING:" and name a warning), and that names exactly the
+ * --engine asked for: exactly one line, after leading white space, starts "Engine:", and it
+ * starts "Engine: NAME " (the server's line, mac-mcp/src/format.ts formatBridgeHealth; with
+ * EDIABASD_PATH unset the server falls back to the .NET build, ruling P6-R10). The tool is given 120 s; a
  * timeout or a lost server is reported (the read may have reached the car), with what
  * bridge_health said, and the tool is not called again.
  *
@@ -38,16 +41,19 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { startScript } from "./entry-mode.ts";
-import { allowanceProblem, CallFailedError, callOnce, serverParams, type CallOutcome } from "./mcp-call-lib.ts";
+import { allowanceProblem, CallFailedError, callOnce, engineNameProblem, serverParams, type CallOutcome } from "./mcp-call-lib.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const USAGE =
-  "usage: node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --tool NAME --args JSON --out FILE [--allow-warning TEXT]…\n" +
+  "usage: node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --engine NAME --tool NAME --args JSON --out FILE [--allow-warning TEXT]…\n" +
+  '  --engine (required) must be the one engine bridge_health names: exactly one line starting "Engine: NAME ".\n' +
   '  --args is a JSON object; --allow-warning (starting "WARNING:") matches the start of a health line exactly, e.g. "WARNING: this engine is a replay build".\n' +
   "  Exit 0 a result, 1 an error result or a failure, 2 a usage error, 3 the health blocked the call,\n" +
   "  5 the result was printed but --out could not be written.";
 
 export interface McpCallArgs {
+  /** The engine bridge_health must name (ruling P6-R10). */
+  engine: string;
   tool: string;
   args: Record<string, unknown>;
   out: string;
@@ -60,7 +66,7 @@ export function parseArgs(argv: string[]): McpCallArgs {
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = argv[i + 1];
-    if (flag !== "--tool" && flag !== "--args" && flag !== "--out" && flag !== "--allow-warning") throw new Error(`unknown argument ${flag}`);
+    if (flag !== "--engine" && flag !== "--tool" && flag !== "--args" && flag !== "--out" && flag !== "--allow-warning") throw new Error(`unknown argument ${flag}`);
     if (value === undefined) throw new Error(`${flag} needs a value`);
     i++;
     if (flag === "--allow-warning") {
@@ -73,10 +79,13 @@ export function parseArgs(argv: string[]): McpCallArgs {
       one[flag] = value;
     }
   }
+  const engine = one["--engine"];
   const tool = one["--tool"];
   const argsText = one["--args"];
   const out = one["--out"];
-  if (tool === undefined || argsText === undefined || out === undefined) throw new Error("--tool, --args and --out are required");
+  if (engine === undefined || tool === undefined || argsText === undefined || out === undefined) throw new Error("--engine, --tool, --args and --out are required");
+  const nameProblem = engineNameProblem(engine);
+  if (nameProblem !== null) throw new Error(nameProblem);
   let args: unknown;
   try {
     args = JSON.parse(argsText);
@@ -84,7 +93,7 @@ export function parseArgs(argv: string[]): McpCallArgs {
     throw new Error("--args is not JSON");
   }
   if (typeof args !== "object" || args === null || Array.isArray(args)) throw new Error("--args must be a JSON object");
-  return { tool, args: args as Record<string, unknown>, out, allowWarnings };
+  return { engine, tool, args: args as Record<string, unknown>, out, allowWarnings };
 }
 
 /**
@@ -151,7 +160,7 @@ export async function main(argv: string[], deps: McpCallDeps = defaultDeps): Pro
   let session: Awaited<ReturnType<McpCallDeps["connect"]>> | undefined;
   try {
     session = await deps.connect();
-    outcome = await callOnce(session.client, a.tool, a.args, { allowWarnings: a.allowWarnings });
+    outcome = await callOnce(session.client, a.tool, a.args, { engine: a.engine, allowWarnings: a.allowWarnings });
   } catch (e) {
     // What bridge_health said before a call that gave no result is the record of the engine then.
     if (e instanceof CallFailedError) deps.err(`## bridge_health\n${e.health}\n`);

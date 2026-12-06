@@ -15,8 +15,9 @@ export interface CallOutcome {
   health: string;
   /**
    * What blocked the call: the health lines that start with WARNING and with none of the allowed
-   * texts, or the first line of a health that answered an error. When there are any, the tool
-   * was not called.
+   * texts, and a line saying the health does not name exactly the engine asked for (with what it
+   * does name); or the first line of a health that answered an error. When there are any, the
+   * tool was not called.
    */
   blockedBy: string[];
   /** The tool's text; null when it was not called. */
@@ -46,21 +47,46 @@ export function allowanceProblem(text: string): string | null {
   return /^WARNING:\s*\S/.test(text) ? null : `--allow-warning "${text}" names no warning: it must start with "WARNING:" and a word after it`;
 }
 
+/** Why an --engine name is refused, or null: one name, not empty, with no white space (ruling P6-R10). */
+export function engineNameProblem(engine: string): string | null {
+  return /^\S+$/.test(engine) ? null : `--engine "${engine}" is not an engine name: one word with no white space, e.g. ediabasd-zig`;
+}
+
+/**
+ * Why bridge_health does not name exactly `engine`, or null when it does (ruling P6-R10): exactly
+ * one line, after leading white space, starts with "Engine:" in any letter case, and it starts
+ * `Engine: <engine> ` exactly. The server prints `Engine: NAME VERSION, libkline …`
+ * (mac-mcp/src/format.ts, formatBridgeHealth). Another engine, two Engine lines or none block.
+ */
+export function engineProblem(health: string, engine: string): string | null {
+  const lines = health
+    .split("\n")
+    .map((l) => l.trimStart())
+    .filter((l) => /^engine:/i.test(l));
+  if (lines.length === 0) return `bridge_health names no engine (no "Engine:" line); --engine ${engine} was asked for`;
+  if (lines.length > 1) return `bridge_health names ${lines.length} engines (${lines.join("; ")}); --engine ${engine} was asked for`;
+  if (!lines[0]!.startsWith(`Engine: ${engine} `)) return `bridge_health's engine is not ${engine}: ${lines[0]}`;
+  return null;
+}
+
 /**
  * Lines that block the call, failing closed on anything health does not plainly say is fine:
  * - a health that answered an error, with its first line (ruling P6-F6);
  * - a health with no text, or only blank lines (ruling P6-R7);
  * - a line that, after leading white space, starts with WARNING in any letter case (P6-R7),
  *   unless it starts with one of `allowWarnings`, compared exactly (ruling P6-F7: the start of
- *   the line, never a word inside it).
+ *   the line, never a word inside it);
+ * - a health that does not name exactly `engine` (engineProblem, ruling P6-R10), after the warnings.
  */
-export function blockingLines(health: string, healthIsError: boolean, allowWarnings: string[]): string[] {
+export function blockingLines(health: string, healthIsError: boolean, allowWarnings: string[], engine: string): string[] {
   if (healthIsError) return [health.split("\n")[0] || "bridge_health answered an error with no text"];
   if (health.trim() === "") return ["bridge_health said nothing"];
-  return health.split("\n").filter((line) => {
+  const lines = health.split("\n").filter((line) => {
     const t = line.trimStart();
     return /^warning/i.test(t) && !allowWarnings.some((a) => t.startsWith(a));
   });
+  const wrongEngine = engineProblem(health, engine);
+  return wrongEngine === null ? lines : [...lines, wrongEngine];
 }
 
 /** The one tool call gave no result; `health` is what bridge_health said before it. */
@@ -77,10 +103,12 @@ export async function callOnce(
   client: Pick<Client, "listTools" | "callTool">,
   tool: string,
   args: Record<string, unknown>,
-  opts: { healthTool?: string; allowWarnings?: string[] } = {},
+  opts: { engine: string; healthTool?: string; allowWarnings?: string[] },
 ): Promise<CallOutcome> {
   const healthTool = opts.healthTool ?? "bridge_health";
   const allowWarnings = opts.allowWarnings ?? [];
+  const nameProblem = engineNameProblem(opts.engine);
+  if (nameProblem !== null) throw new Error(nameProblem);
   for (const a of allowWarnings) {
     const problem = allowanceProblem(a);
     if (problem !== null) throw new Error(problem);
@@ -92,7 +120,7 @@ export async function callOnce(
 
   const h = (await client.callTool({ name: healthTool, arguments: {} })) as ToolResult;
   const health = textOf(h);
-  const blockedBy = blockingLines(health, h.isError === true, allowWarnings);
+  const blockedBy = blockingLines(health, h.isError === true, allowWarnings, opts.engine);
   if (blockedBy.length > 0) return { health, blockedBy, result: null, isError: false };
 
   let r: ToolResult;

@@ -199,7 +199,12 @@ the build in `mac-mcp/dist`, whatever `mac-mcp/src` holds, and the tool does not
 It does, once each and never again: list the server's tools (if `bridge_health` or the tool is
 missing, that is an error and nothing is called; `bridge_health` exists only on the native
 backend), call `bridge_health`, then call the tool, given 120 s, only when the health plainly
-says all is well. A health line that starts with `WARNING` in any letter case (after leading
+says all is well. `--engine NAME` is required: the health must name exactly that engine, in
+exactly one line that starts (after leading white space) `Engine: NAME ` (the server's `Engine:
+NAME VERSION, libkline …` line); another engine, two `Engine:` lines or none block the call, with
+what the health named. With `EDIABASD_PATH` unset or misspelt the server falls back to the .NET
+build, and without this check the trip's "Zig MCP read" would pass on the wrong engine (ruling
+P6-R10). A health line that starts with `WARNING` in any letter case (after leading
 white space) blocks the call unless it starts with the text of an `--allow-warning`, compared
 exactly: the start of the line, never a word inside it, so a holder line naming a replay binary
 still blocks. An `--allow-warning` must start with `WARNING:` and a word after it (`replay` or
@@ -216,8 +221,8 @@ history and audit log in its own folders under `~/m2/e`:
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIG XDG_CONFIG_HOME=$E/xdg-mcp EDIABAS_DATA_DIR=$E/mcp-data \
   EDIABAS_HISTORY_FILE=$E/mcp-data/last-reads.json EDIABAS_AUDIT_LOG=$E/mcp-audit.log \
-  node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' \
-  --out $E/zig-faults.txt
+  node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --engine ediabasd-zig \
+  --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out $E/zig-faults.txt
 ```
 
 It sets no `XDG_STATE_HOME`, by design: the engine the server starts (car mode) keeps its own
@@ -240,8 +245,8 @@ the server's own log lines go to stderr too. A script that pipes the output (`| 
 `set -o pipefail` (or zsh's `setopt pipefail`) for these exit codes to reach it.
 
 Exit codes: 0 the tool answered a result, 1 it answered an error result or the run failed, 2 a
-usage error (an `--out` that exists or cannot be written included; nothing was started), 3 a
-`bridge_health` warning, error or silence blocked the call, 5 the result was printed but `--out`
+usage error (no `--engine`, an `--out` that exists or cannot be written included; nothing was
+started), 3 a `bridge_health` warning, error, silence or other engine blocked the call, 5 the result was printed but `--out`
 could not be written (if the tool's section holds a result, the call was made: do not repeat it).
 On a Node without `import.meta.main` (before 24.2) it refuses to run, exit 1.
 
