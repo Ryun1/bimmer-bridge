@@ -79,6 +79,9 @@ pub fn build(b: *std.Build) void {
     fixtures_mod.addAnonymousImport("fixtures_capture_calls", .{ .root_source_file = b.path("../dev/golden/fixtures-capture-calls.jsonl") });
     // The fixtures' job list, for the results requests a steps file does not carry (plan 3, task 9).
     fixtures_mod.addAnonymousImport("fixture_jobs", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs.json") });
+    // The .NET front's answers on the job fixtures: its screen cases, through the job service's
+    // file-reading screen (plan 5, task 6).
+    fixtures_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
     const fixtures_tests = b.addRunArtifact(b.addTest(.{ .root_module = fixtures_mod }));
     test_step.dependOn(&fixtures_tests.step);
     core_tests.dependOn(&fixtures_tests.step);
@@ -200,6 +203,9 @@ fn addEngineImports(
     // The reference's failure for every EDIABAS error code and the native ones (by
     // src/service/error_map.zig).
     mod.addAnonymousImport("error_cases", .{ .root_source_file = b.path("../dev/golden/error-cases.json") });
+    // The reference's service over a scripted engine: its shaping and screen cases, by
+    // src/service/shaping.zig and job_screen.zig.
+    mod.addAnonymousImport("service_cases", .{ .root_source_file = b.path("../dev/golden/service-cases.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.

@@ -15,11 +15,14 @@ pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");
 
-/// The job service: what a job or jobs request is turned into before it runs, and what an
-/// engine error is answered with.
+/// The job service: what a job or jobs request is turned into before it runs, the screen it
+/// passes before it runs, what an engine error is answered with, and how its results are
+/// answered.
 pub const service = struct {
     pub const request = @import("service/request.zig");
     pub const error_map = @import("service/error_map.zig");
+    pub const job_screen = @import("service/job_screen.zig");
+    pub const shaping = @import("service/shaping.zig");
 };
 
 /// The BEST/2 interpreter: reached only from tests and the dev runner.

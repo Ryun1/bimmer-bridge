@@ -1948,3 +1948,80 @@ test "fix_job.prg's job names are allowed by the built-in policy, and STATUS_ jo
     try testing.expect(!(try ediabasd.screen.screen(a, &p, try commentText(a, job.job("IDENT").?))).passed);
     try testing.expect(!(try p.evaluate(a, "FIX_JOB", "IDENT", null, null)).screen);
 }
+
+test "job-cases.json's screen: cases, through the job service's screen reading these fixtures' files" {
+    // P5-R11 a: the reference reads a job's description and argument rows from the file itself,
+    // so a job inherited from fix_job.prg by fix_job_uses.prg has none and is refused; the Zig
+    // screen reads the same (job_screen.Files) and must refuse exactly where the reference did.
+    const io = testing.io;
+    const job_screen = ediabasd.service.job_screen;
+    const Value = std.json.Value;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try writeJobFixtures(io, tmp.dir, a);
+    var files: job_screen.Files = .{ .io = io, .ecu_path = try tmp.dir.realPathFileAlloc(io, ".", a) };
+    const p = try ediabasd.policy.embedded(a);
+
+    const root = try std.json.parseFromSliceLeaky(Value, a, @embedFile("job_cases"), .{ .parse_numbers = false });
+    var screened: usize = 0;
+    var passed: usize = 0;
+    var cases: usize = 0;
+    for (root.object.get("cases").?.array.items) |c| {
+        const case_name = c.object.get("name").?.string;
+        if (!std.mem.startsWith(u8, case_name, "screen:")) continue;
+        cases += 1;
+        const given = c.object.get("given").?;
+        var reviewed: std.ArrayList([]const u8) = .empty;
+        for (given.object.get("config").?.object.get("reviewedJobs").?.array.items) |r| try reviewed.append(a, r.string);
+        const approvals = try ediabasd.screen.ApprovalList.init(a, reviewed.items);
+        const requests = given.object.get("requests").?.array.items;
+        const responses = c.object.get("expect").?.object.get("responses").?.array.items;
+        try testing.expectEqual(requests.len, responses.len);
+        for (requests, responses) |r, response| {
+            try testing.expectEqualStrings("job", r.object.get("method").?.string);
+            const params = r.object.get("params").?;
+            const args: ?[]const u8 = if (params.object.get("args")) |x| x.string else null;
+            const verdict = try p.evaluate(a, params.object.get("ecu").?.string, params.object.get("job").?.string, args, null);
+            const ok = response.object.get("ok").?.bool;
+            try testing.expect(verdict.allowed);
+            if (!verdict.screen) {
+                // An exact name: the screen is not asked, and the reference ran it.
+                try testing.expect(ok);
+                continue;
+            }
+            screened += 1;
+            try testing.expect(files.source().exists(verdict.ecu.?));
+            const got = try job_screen.screenJob(a, &p, &approvals, files.source(), verdict.ecu.?, verdict.ecu.?, verdict.job.?, args);
+            switch (got) {
+                .pass => {
+                    testing.expect(ok) catch |e| {
+                        std.debug.print("case {s}: the screen passed a job the reference refused\n", .{case_name});
+                        return e;
+                    };
+                    passed += 1;
+                },
+                .refuse => |f| {
+                    testing.expect(!ok) catch |e| {
+                        std.debug.print("case {s}: the screen refused a job the reference ran: {s}\n", .{ case_name, f.message });
+                        return e;
+                    };
+                    const want = response.object.get("error").?;
+                    try testing.expectEqualStrings(want.object.get("code").?.string, f.code);
+                    try testing.expectEqualStrings(want.object.get("message").?.string, f.message);
+                    ediabasd.service.shaping.expectSameJson(want.object.get("details").?, f.details) catch |e| {
+                        std.debug.print("case {s}: details differ\n", .{case_name});
+                        return e;
+                    };
+                },
+            }
+        }
+    }
+    // Eleven screen: cases; one is an exact name, two pass (a matching pin, a description
+    // written in lower case), eight are refused, the two used-file cases among them.
+    try testing.expectEqual(11, cases);
+    try testing.expectEqual(10, screened);
+    try testing.expectEqual(2, passed);
+}
