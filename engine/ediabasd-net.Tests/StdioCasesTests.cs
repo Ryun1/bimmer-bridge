@@ -24,8 +24,9 @@ public sealed class StdioCasesTests : IDisposable
         "Request lines and what the .NET stdio front (engine/ediabasd-net StdioServer over Front) answers to each. given is written by hand: line is the line as text (sent as its UTF-8 bytes and a line end), " +
         "lineHex the line as hex bytes (for a line that is not valid UTF-8 or holds a line end of its own). The cases are those of request-cases.json, in its order and under its names, each sent as " +
         "{\"id\":7,\"method\":<method>,\"params\":<the case's body, as its bytes>}, then four lines at the limit, each {\"ecu\":\"A\",\"job\":\"B\",\"args\":<padding>} as params: 65,536 and 65,537 bytes of ASCII, 40,000 é in args (80,064 bytes, fewer UTF-16 units than the limit), " +
-        "and params of exactly 65,536 bytes, mostly é (65,569 bytes, fewer UTF-16 units than the limit); last, a line with a bare \\r inside params, which the reader splits into two lines. The line is read as the engine's stdin is read (UTF-8, an ill-formed sequence becomes U+FFFD, " +
-        "a line ends at \\n, \\r or \\r\\n) and its length is measured in UTF-16 units. expect is every line the front wrote for it, in order, as JSON, with each durationMs (a batch item's run time) written as null. The front's host has an empty Ecu folder, a latch in memory, " +
+        "and params of exactly 65,536 bytes, mostly é (65,569 bytes, fewer UTF-16 units than the limit); a line with a bare \\r inside params, which the reader splits into two lines; then a job whose args hold C0 AF, " +
+        "and four lines with a lone surrogate escape (in method, in id, in a root key, in describe's ecu). The line is read as the engine's stdin is read (UTF-8, an ill-formed sequence becomes U+FFFD, " +
+        "a line ends at \\n, \\r or \\r\\n) and its length is measured in UTF-16 units. expect is every line the front wrote for it, in order, as JSON, with each durationMs (a batch item's run time) written as null; when the server throws out of its loop (the process would end), last {\"unhandled\": <the exception's type>}. The front's host has an empty Ecu folder, a latch in memory, " +
         "this engine's own frame gate, and a cable and holder lookup that are never asked for. Written and checked by engine/ediabasd-net.Tests/StdioCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).";
 
     /// The cases after those of request-cases.json, in file order.
@@ -36,6 +37,15 @@ public sealed class StdioCasesTests : IDisposable
         "line: 40,000 é in args (80,000 bytes)",
         "line: params of 65,536 bytes, mostly é (65,569 bytes)",
         "line: a bare carriage return inside params",
+        // A well-formed job whose args hold an ill-formed UTF-8 sequence (ruling P5-R8): read
+        // as U+FFFD, the line is a request, and the front judges it.
+        "line: C0 AF (ill-formed UTF-8) in the args of a well-formed job",
+        // A lone surrogate escape outside a job's params: what the reference does with each
+        // (task 10, fix round 1, B5 b).
+        "line: lone surrogate escape in method",
+        "line: lone surrogate escape in id",
+        "line: lone surrogate escape in a root key",
+        "line: lone surrogate escape in describe's ecu",
     ];
 
     /// Cases the line reader refuses before the front sees a method: the first line written has
@@ -143,7 +153,7 @@ public sealed class StdioCasesTests : IDisposable
         var lineLevel = doc.RootElement.GetProperty("cases").EnumerateArray().Count(c =>
         {
             var first = c.GetProperty("expect")[0];
-            return first.GetProperty("id").ValueKind == JsonValueKind.Null
+            return first.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Null
                 && first.GetProperty("error").GetProperty("details").GetProperty("parameter").GetString() == "request";
         });
         Assert.Equal(LineLevelRefusals, lineLevel);
@@ -207,8 +217,24 @@ public sealed class StdioCasesTests : IDisposable
         var server = new StdioServer(new Front(_host, new AuditLog(Path.Combine(_dir, "audit.log"))), _host);
         using var input = new StreamReader(new MemoryStream([.. line, (byte)'\n']), StdinUtf8);
         var output = new StringWriter();
-        Assert.Equal(0, server.Run(input, output));
-        return output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!).ToList();
+        string? unhandled = null;
+        try
+        {
+            Assert.Equal(0, server.Run(input, output));
+        }
+        catch (Exception e) when (e is not Xunit.Sdk.XunitException)
+        {
+            // Nothing in StdioServer or Program catches it: the process ends here.
+            unhandled = e.GetType().Name;
+        }
+
+        var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!).ToList();
+        if (unhandled != null)
+        {
+            lines.Add(new JsonObject { ["unhandled"] = unhandled });
+        }
+
+        return lines;
     }
 
     /// `node` with the value of every durationMs (a batch item's run time) replaced by null: the

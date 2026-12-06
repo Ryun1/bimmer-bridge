@@ -1,5 +1,5 @@
 {
-  "comment": "Request lines and what the .NET stdio front (engine/ediabasd-net StdioServer over Front) answers to each. given is written by hand: line is the line as text (sent as its UTF-8 bytes and a line end), lineHex the line as hex bytes (for a line that is not valid UTF-8 or holds a line end of its own). The cases are those of request-cases.json, in its order and under its names, each sent as {\"id\":7,\"method\":<method>,\"params\":<the case's body, as its bytes>}, then four lines at the limit, each {\"ecu\":\"A\",\"job\":\"B\",\"args\":<padding>} as params: 65,536 and 65,537 bytes of ASCII, 40,000 é in args (80,064 bytes, fewer UTF-16 units than the limit), and params of exactly 65,536 bytes, mostly é (65,569 bytes, fewer UTF-16 units than the limit); last, a line with a bare \\r inside params, which the reader splits into two lines. The line is read as the engine's stdin is read (UTF-8, an ill-formed sequence becomes U+FFFD, a line ends at \\n, \\r or \\r\\n) and its length is measured in UTF-16 units. expect is every line the front wrote for it, in order, as JSON, with each durationMs (a batch item's run time) written as null. The front's host has an empty Ecu folder, a latch in memory, this engine's own frame gate, and a cable and holder lookup that are never asked for. Written and checked by engine/ediabasd-net.Tests/StdioCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).",
+  "comment": "Request lines and what the .NET stdio front (engine/ediabasd-net StdioServer over Front) answers to each. given is written by hand: line is the line as text (sent as its UTF-8 bytes and a line end), lineHex the line as hex bytes (for a line that is not valid UTF-8 or holds a line end of its own). The cases are those of request-cases.json, in its order and under its names, each sent as {\"id\":7,\"method\":<method>,\"params\":<the case's body, as its bytes>}, then four lines at the limit, each {\"ecu\":\"A\",\"job\":\"B\",\"args\":<padding>} as params: 65,536 and 65,537 bytes of ASCII, 40,000 é in args (80,064 bytes, fewer UTF-16 units than the limit), and params of exactly 65,536 bytes, mostly é (65,569 bytes, fewer UTF-16 units than the limit); a line with a bare \\r inside params, which the reader splits into two lines; then a job whose args hold C0 AF, and four lines with a lone surrogate escape (in method, in id, in a root key, in describe's ecu). The line is read as the engine's stdin is read (UTF-8, an ill-formed sequence becomes U+FFFD, a line ends at \\n, \\r or \\r\\n) and its length is measured in UTF-16 units. expect is every line the front wrote for it, in order, as JSON, with each durationMs (a batch item's run time) written as null; when the server throws out of its loop (the process would end), last {\"unhandled\": <the exception's type>}. The front's host has an empty Ecu folder, a latch in memory, this engine's own frame gate, and a cable and holder lookup that are never asked for. Written and checked by engine/ediabasd-net.Tests/StdioCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).",
   "cases": [
     {
       "name": "job: Job_Minimal",
@@ -810,6 +810,31 @@
       "name": "line: a bare carriage return inside params",
       "lineHex": "7B226964223A372C226D6574686F64223A226A6F62222C22706172616D73223A7B22656375223A2241222C0D226A6F62223A2242227D7D",
       "expect": [{"id":null,"ok":false,"error":{"code":"bad_request","message":"each line must be one JSON object: {\"id\", \"method\", \"params\"}.","details":{"parameter":"request"}}},{"id":null,"ok":false,"error":{"code":"bad_request","message":"each line must be one JSON object: {\"id\", \"method\", \"params\"}.","details":{"parameter":"request"}}}]
+    },
+    {
+      "name": "line: C0 AF (ill-formed UTF-8) in the args of a well-formed job",
+      "lineHex": "7B226964223A372C226D6574686F64223A226A6F62222C22706172616D73223A7B22656375223A224E56455F3635222C226A6F62223A2246535F4C4553454E222C2261726773223A22C0AF227D7D",
+      "expect": [{"id":7,"ok":false,"error":{"code":"job_not_allowed","message":"The job policy refuses this job (rule shape.args).","details":{"ecu":"NVE_65","job":"FS_LESEN","rule":"shape.args"}}}]
+    },
+    {
+      "name": "line: lone surrogate escape in method",
+      "line": "{\"id\":7,\"method\":\"\\ud800\",\"params\":{}}",
+      "expect": [{"unhandled":"InvalidOperationException"}]
+    },
+    {
+      "name": "line: lone surrogate escape in id",
+      "line": "{\"id\":\"\\ud800\",\"method\":\"ecus\"}",
+      "expect": [{"unhandled":"InvalidOperationException"}]
+    },
+    {
+      "name": "line: lone surrogate escape in a root key",
+      "line": "{\"id\":7,\"method\":\"ecus\",\"\\ud800\":1}",
+      "expect": [{"unhandled":"InvalidOperationException"}]
+    },
+    {
+      "name": "line: lone surrogate escape in describe's ecu",
+      "line": "{\"id\":7,\"method\":\"describe\",\"params\":{\"ecu\":\"\\ud800\"}}",
+      "expect": [{"id":7,"ok":false,"error":{"code":"internal_error","message":"ediabasd failed while handling the request; see its stderr.","details":null}}]
     }
   ]
 }

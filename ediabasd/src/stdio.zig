@@ -111,9 +111,10 @@ fn handleLine(arena: Allocator, front: *front_mod.Front, line: []const u8) Alloc
     if (tooDeep(arena, line)) return .{ .id = .null, .response = try bad(arena, not_a_request) };
     // Numbers are kept as written, so the id is echoed exactly; a key given twice is read as
     // its last value, as JsonElement.TryGetProperty reads it.
-    // A lone surrogate escape is text to the reference's reader (JsonDocument reads the line;
-    // the parser of job and jobs judges the params' own text): read here as U+FFFD, at the same
-    // offsets, so the line is a request and its params' text is the line's own.
+    // A lone surrogate escape is read here as U+FFFD, at the same offsets, so the line is a
+    // request and job's and jobs' parser is given the line's own text, which it judges as the
+    // reference's does. Elsewhere (method, id, a root key, other methods' params) this is not
+    // the reference's reading: its process ends, or it answers internal_error (README D64).
     const readable = try withoutLoneSurrogates(arena, line);
     const root = std.json.parseFromSliceLeaky(Value, arena, readable, .{ .duplicate_field_behavior = .use_last, .parse_numbers = false }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -591,6 +592,14 @@ const stdio_differs = [_]struct { name: []const u8, reason: []const u8 }{
     // P5-F18 (README D60): the line limit is in bytes, the reference's in UTF-16 units.
     .{ .name = "line: 40,000 \u{E9} in args (80,000 bytes)", .reason = "D60: the line is over 65,536 bytes" },
     .{ .name = "line: params of 65,536 bytes, mostly \u{E9} (65,569 bytes)", .reason = "D60: the line is over 65,536 bytes" },
+    .{ .name = "line: C0 AF (ill-formed UTF-8) in the args of a well-formed job", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed, shape.args)" },
+    // README D64: a lone surrogate escape outside a job's params. The reference's process ends
+    // on the first three (an unhandled InvalidOperationException) and answers internal_error to
+    // the fourth; this engine reads U+FFFD there and answers.
+    .{ .name = "line: lone surrogate escape in method", .reason = "D64: the reference's process ends" },
+    .{ .name = "line: lone surrogate escape in id", .reason = "D64: the reference's process ends" },
+    .{ .name = "line: lone surrogate escape in a root key", .reason = "D64: the reference's process ends" },
+    .{ .name = "line: lone surrogate escape in describe's ecu", .reason = "D64: the reference answers internal_error" },
 };
 
 test "stdio-cases.json: every line gets the reference's id, ok, code and message" {
@@ -604,14 +613,16 @@ test "stdio-cases.json: every line gets the reference's id, ok, code and message
     const cases = (try get(root, "cases")).array.items;
     // Task 1's count, and StdioCasesTests.LineLevelRefusals: the cases the reader or the line
     // parse refuses (the first answer's id null and details.parameter "request").
-    try testing.expectEqual(162, cases.len);
+    // 162, and fix round 1's five (P5-R8's C0 AF case; four lone surrogate escapes, B5 b).
+    try testing.expectEqual(167, cases.len);
     var line_level: usize = 0;
     var differing: std.ArrayList([]const u8) = .empty;
     for (cases) |c| {
         const name = (try get(c, "name")).string;
         const expect = (try get(c, "expect")).array.items;
         const first_error = expect[0].object.get("error");
-        if (expect[0].object.get("id").? == .null and first_error != null and first_error.? == .object) {
+        const first_id = expect[0].object.get("id");
+        if (first_id != null and first_id.? == .null and first_error != null and first_error.? == .object) {
             if (first_error.?.object.get("details")) |d| if (d == .object) if (d.object.get("parameter")) |p| if (p == .string and std.mem.eql(u8, p.string, "request")) {
                 line_level += 1;
             };
@@ -625,7 +636,9 @@ test "stdio-cases.json: every line gets the reference's id, ok, code and message
         var in: std.Io.Reader = .fixed(input);
         const got = (try f.serveFrom(&in)).lines;
         const same = got.len == expect.len and for (expect, got) |w, g| {
-            const wid = try std.json.Stringify.valueAlloc(a, w.object.get("id").?, .{});
+            // {"unhandled": …}: the reference's process ended there; this engine answers.
+            const w_id = w.object.get("id") orelse break false;
+            const wid = try std.json.Stringify.valueAlloc(a, w_id, .{});
             const gid = try std.json.Stringify.valueAlloc(a, g.object.get("id") orelse .null, .{});
             if (!std.mem.eql(u8, wid, gid)) break false;
             if (w.object.get("ok").?.bool != (g.object.get("ok") orelse Value{ .bool = true }).bool) break false;

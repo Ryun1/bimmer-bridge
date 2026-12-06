@@ -612,13 +612,32 @@ The job service (plan 5) adds these:
   differ only by a CR the pin's trim removes). The installed `describe` reads these shapes as
   the VM agent's static reader does, so it can show "passed" for a job the run-time screen
   refuses; its review is advisory.
-- D63 (P5-R8, P5-R9 c): a stdio line that holds ill-formed UTF-8 is not a request here: it is
-  answered `bad_request` ("each line must be one JSON object …", `"id": null`). The .NET
-  engine reads stdin as UTF-8 with each bad sequence replaced by U+FFFD and answers the request
-  (`job is required and must be a string.`, or `job_not_allowed` by shape when the sequence is
-  inside a string). `dev/golden/stdio-cases.json` holds six such lines (`job: invalid UTF-8:
-  …`); `src/stdio.zig`'s cases test names each. Both refuse; nothing runs. A lone surrogate
-  escape (`\ud800`) is valid UTF-8 text and is read as the reference reads it.
+- D63 (proposed, to be confirmed by Ryan; P5-R8, P5-R9 c): a stdio line that holds ill-formed
+  UTF-8 is not a request here: it is answered `bad_request` ("each line must be one JSON object
+  …", `"id": null`). The .NET engine reads stdin as UTF-8 with each bad sequence replaced by
+  U+FFFD and answers the line as a request. `dev/golden/stdio-cases.json` holds seven such
+  lines, each named in `src/stdio.zig`'s cases test: three outside any string or with no `job`
+  (the reference: "job is required and must be a string."), three inside `ecu` and one inside
+  the `args` of an otherwise well-formed `job` (`line: C0 AF (ill-formed UTF-8) in the args of a
+  well-formed job`; the reference: `job_not_allowed` by the shape rule, `shape.ecu` or
+  `shape.args`, which no U+FFFD passes). On every line on file both refuse and nothing runs;
+  the reference refuses by its shape rule after reading the line, this engine before. The cost
+  if rejected: the line reader would read ill-formed UTF-8 as U+FFFD, and the shape rule alone
+  would keep such a job from running. Kept wrongly: a caller that sends Latin-1 bytes gets a
+  line-level refusal where the reference names the parameter.
+- D64 (proposed, to be confirmed by Ryan; task 10, fix round 1): a lone surrogate escape
+  (`\ud800`) is read as U+FFFD before the line is parsed (`src/stdio.zig`,
+  `withoutLoneSurrogates`). Inside `job` and `jobs` params this is the reference's reading: their
+  parser is given the line's own text and judges the escape as the reference's does, and the 12
+  such cases on file match. Elsewhere it is not: the reference's process ends with an unhandled
+  InvalidOperationException on a lone surrogate in `method`, in `id` or in a root key (nothing in
+  `StdioServer` or `Program` catches it), and answers `internal_error` to one in `describe`'s
+  `ecu` (the front's catch). This engine answers each line: an unknown method, the id as U+FFFD
+  with the method's answer, an unknown key, and `job_not_allowed` (`shape.ecu`) for describe's
+  U+FFFD ecu. `dev/golden/stdio-cases.json` holds the four (`line: lone surrogate escape in …`),
+  each named. Nothing runs on any of them. The cost if rejected: the stdio front would have to
+  end the process, or answer `internal_error`, where it now answers. Kept wrongly: a caller that
+  relies on the process ending sees an answer instead.
 - D62: two answers of the screen's file reading (`src/service/job_screen.zig` `Files`) are not
   the reference's. A group file given as the file to read is `sgbd_unreadable` ("a group file
   is not an SGBD; the screen reads its variant"): the reference's screen runs `_JOBCOMMENTS` on
