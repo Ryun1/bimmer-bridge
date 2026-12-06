@@ -86,7 +86,10 @@ Exit codes: `run` 0 every job sent, 3 a refusal, 4 the engine lost or ended, or 
 reference did not have, 1 any other error **including a usage error** (an unknown flag, `--engine`/`--rehearsal`
 with `--side vm`, `--must-pass` with `--expect`, `--must-pass`/`--expect` on the native side
 without `--engine`). On a Node without `import.meta.main` (before 24.2) the tool refuses to run,
-exit 1. `compare` 0 a pass, 1 not, **2 a usage error**.
+exit 1. Exit 1 is a stop either way, but read the lines: with no `STOPPED after job N` line
+(a usage error, `--out`, the job list, the reference, the side's start or its check) nothing was
+sent; after one (a send that threw, a line that could not be written) job N may have reached the
+car. `compare` 0 a pass, 1 not, **2 a usage error**.
 
 ## Gate screen (`gate-screen/`, M2)
 
@@ -268,7 +271,10 @@ started), 3 a `bridge_health` warning, error, silence or other engine blocked th
 could be written), 4 (`--must-pass` only) the call was made and an item of its answer did not
 read (do not repeat it), 5 the call was made and its result printed, but `--out` could not be written
 (do not repeat it).
-On a Node without `import.meta.main` (before 24.2) it refuses to run, exit 1.
+On a Node without `import.meta.main` (before 24.2) it refuses to run, exit 1. Exit 1 is a stop
+either way, but it says two things: an error result, or a timeout or lost server (stderr says the
+read may have reached the car), means the call was made; a missing tool, a server that did not
+start or a health that did not answer means nothing was called.
 
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
 

@@ -44,8 +44,9 @@
  * when both runs have jobs, the same number, and every job is a match; else 1.
  *
  * Exit codes. run: 0 every job sent, 3 a refusal stopped it, 4 the engine was lost or a failure
- * the reference did not have stopped it, 1 any other error, a usage error included. compare: 0 a match, 1 not, 2 a
- * usage error.
+ * the reference did not have stopped it, 1 any other error, a usage error included (with no
+ * "STOPPED after job N" line nothing was sent; after one, job N may have reached the car).
+ * compare: 0 a match, 1 not, 2 a usage error.
  *
  * The VM side finds the agent as the MCP server does (config.local.json, Keychain token). The
  * native side starts ediabasd serve (default: this repo's Release build) with DOTNET_ROOT from

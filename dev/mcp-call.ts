@@ -36,7 +36,8 @@
  * (ruling P6-R10).
  *
  * Exit codes: 0 the tool answered a result, 1 it answered an error result or anything was thrown
- * (a missing tool, a server that does not start, a health that failed to answer, a timeout),
+ * (a missing tool, a server that does not start, a health that failed to answer: nothing was
+ * called; a timeout or a lost server: the read may have reached the car),
  * 2 a usage error (an --out that exists or cannot be written included; nothing was started),
  * 3 the health blocked the call (whether or not --out could be written), 4 (--must-pass only) the
  * call was made and an item of its answer did not read (do not repeat it), 5 the call was made and
