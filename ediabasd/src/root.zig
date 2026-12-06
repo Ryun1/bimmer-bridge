@@ -851,6 +851,22 @@ fn sourceAt(files: []const Source, path: []const u8) ?Source {
 /// is part of its struct. Used so that an import a file makes only for its tests is not counted
 /// as the installed binary's.
 fn testOnly(a: std.mem.Allocator, path: []const u8, text: [:0]const u8, toks: []const std.zig.Token) ![]bool {
+    return testOnlyAs(a, path, text, toks, .narrow);
+}
+
+/// The mask of the readers that refuse what could make or hand on a cable (`cableBreaks`,
+/// `cliBreaks`, `frontFileBreaks`): when in doubt, not test-only. Any `name` outside the test
+/// blocks reached, a member's too (`x.name`, `Me.name`, `me().name`), counts as a use of this
+/// file's declaration `name`, whatever names the file (task 11 fix round 2, S1). Its cost: a
+/// private helper only tests call is read when some live code has a member of that name.
+fn testOnlyWide(a: std.mem.Allocator, path: []const u8, text: [:0]const u8, toks: []const std.zig.Token) ![]bool {
+    return testOnlyAs(a, path, text, toks, .wide);
+}
+
+/// `narrow`: a member counts only on the file's known names for itself (`ownMember`), for the
+/// import walks, where a wider reading reaches test helpers (`testing/best_asm.zig` from
+/// interp/). `wide`: every member counts (`testOnlyWide`).
+fn testOnlyAs(a: std.mem.Allocator, path: []const u8, text: [:0]const u8, toks: []const std.zig.Token, how: enum { narrow, wide }) ![]bool {
     const Item = struct { start: usize, end: usize, name: ?[]const u8, is_test: bool, root: bool };
     var items: std.ArrayList(Item) = .empty;
     var i: usize = 0;
@@ -948,7 +964,8 @@ fn testOnly(a: std.mem.Allocator, path: []const u8, text: [:0]const u8, toks: []
                 // another name (`ownMember`); `name:` is a field, a parameter or a label (none of
                 // which may shadow a declaration). A name defined (`fn name`, `const name`,
                 // `var name`) is not one used.
-                .identifier => if ((ti == 0 or (toks[ti - 1].tag != .period and toks[ti - 1].tag != .keyword_fn and toks[ti - 1].tag != .keyword_const and toks[ti - 1].tag != .keyword_var) or
+                .identifier => if ((ti == 0 or (toks[ti - 1].tag != .keyword_fn and toks[ti - 1].tag != .keyword_const and toks[ti - 1].tag != .keyword_var and
+                    (toks[ti - 1].tag != .period or how == .wide)) or
                     try ownMember(a, path, text, toks, ti, self_names.items)) and
                     !(ti + 1 < toks.len and toks[ti + 1].tag == .colon))
                     try names.put(a, try identName(a, tokenText(text, tok)), {}),
@@ -1358,7 +1375,7 @@ test "main.zig names nothing of link, interp, dev or testing" {
 /// link/; an `ediabasd.` member naming a folder.
 fn frontFileBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
     const toks = try tokensOf(a, f.text);
-    const mask = try testOnly(a, f.path, f.text, toks);
+    const mask = try testOnlyWide(a, f.path, f.text, toks);
     const all = importsOf(a, f) catch return "has an import these tests cannot follow";
     for (all.files) |p| if (std.ascii.startsWithIgnoreCase(p, "dev/")) return "imports the dev runner";
     for (all.members("ediabasd")) |m| if (std.ascii.eqlIgnoreCase(m, "dev")) return "names ediabasd.dev";
@@ -1388,7 +1405,7 @@ fn frontFileBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
 /// cli.zig; names the front's, the cable's or the setup's types or fields in `@FieldType`.
 fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
     const toks = try tokensOf(a, f.text);
-    const mask = try testOnly(a, f.path, f.text, toks);
+    const mask = try testOnlyWide(a, f.path, f.text, toks);
     const is_cli = std.mem.eql(u8, f.path, "cli.zig");
     const is_front = std.mem.eql(u8, f.path, "front.zig");
     // An Opener is built by its `openFn` and `closeFn`, a Cable by its `holdersFn` (cable.zig:
@@ -1520,7 +1537,7 @@ const cli_builtins = [_][]const u8{ "@import", "@errorName", "@as" };
 fn cliBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const f: Source = .{ .path = "cli.zig", .text = text, .decoded = text };
     const toks = try tokensOf(a, text);
-    const mask = try testOnly(a, f.path, text, toks);
+    const mask = try testOnlyWide(a, f.path, text, toks);
     const imports = importsOfMasked(a, f, mask) catch return "has an import these tests cannot follow";
     for (imports.files) |p| if (!named(&cli_files, p)) return "imports a file other than the front's and service/cable.zig";
     for (imports.modules) |m| if (!std.mem.eql(u8, m.name, "std")) return "imports a module other than std";
@@ -1838,6 +1855,16 @@ test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach in
         .{ .path = "front.zig", .to = head ++ " const Me = @This(); fn hidden(c: anytype) void { c.openFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
         .{ .path = "front.zig", .to = head ++ " fn hidden2(c: anytype) void { c.closeFn = undefined; } pub fn g2(c: anytype) void { @import(\"front.zig\").hidden2(c); }", .why = "builds a Cable or an Opener" },
         .{ .path = "stdio.zig", .to = head ++ " const Stdio = @This(); fn hidden3(c: anytype) void { c.holdersFn = undefined; } pub fn g3(c: anytype) void { Stdio.hidden3(c); }", .why = "builds a Cable or an Opener" },
+        // Fix round 2 (S1): every other name for the file, in front.zig and in another closure
+        // file; the review's mutation first. The wide mask reads every member's name.
+        .{ .path = "front.zig", .to = head ++ " const Me = @import(\"front.zig\"); fn hidden(c: anytype) void { c.openFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
+        .{ .path = "front.zig", .to = head ++ " const Me: type = @This(); fn hidden(c: anytype) void { c.openFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
+        .{ .path = "front.zig", .to = head ++ " const Me = (@This()); fn hidden(c: anytype) void { c.openFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
+        .{ .path = "front.zig", .to = head ++ " fn me() type { return @This(); } fn hidden(c: anytype) void { c.openFn = undefined; } pub fn g(c: anytype) void { me().hidden(c); }", .why = "builds a Cable or an Opener" },
+        .{ .path = "health.zig", .to = head ++ " const Me = @import(\"health.zig\"); fn hidden(c: anytype) void { c.holdersFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
+        .{ .path = "health.zig", .to = head ++ " const Me: type = @This(); fn hidden(c: anytype) void { c.holdersFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
+        .{ .path = "health.zig", .to = head ++ " const Me = (@This()); fn hidden(c: anytype) void { c.holdersFn = undefined; } pub fn g(c: anytype) void { Me.hidden(c); }", .why = "builds a Cable or an Opener" },
+        .{ .path = "health.zig", .to = head ++ " fn me() type { return @This(); } fn hidden(c: anytype) void { c.holdersFn = undefined; } pub fn g(c: anytype) void { me().hidden(c); }", .why = "builds a Cable or an Opener" },
         // Fix round 1 (S3, M2): Front in any other expression; @typeInfo; @FieldType's name;
         // the known @field and @typeInfo reads bound to their whole line and file.
         .{ .path = "stdio.zig", .to = head ++ " pub const F = (front_mod.Front);", .why = "names Front other than as a pointer type" },

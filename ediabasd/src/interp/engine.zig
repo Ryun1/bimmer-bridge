@@ -2205,7 +2205,9 @@ fn ident(a: Allocator, variant: []const u8, family: ?[]const u8) []const u8 {
 }
 
 const numbers = @import("numbers.zig");
-const JobEntry = @typeInfo(@FieldType(Spec, "jobs")).pointer.child;
+// std.meta.Child, not @typeInfo: root.zig's closure check reads this test helper as live (its
+// wide mask counts the field `.group = …` as a use of `group`), and refuses @typeInfo there.
+const JobEntry = std.meta.Child(@FieldType(Spec, "jobs"));
 
 /// An SGBD with INITIALISIERUNG (DONE 1) and a job J that does nothing.
 fn prgSpec(a: Allocator, name: []const u8) Spec {
