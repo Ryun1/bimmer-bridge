@@ -48,11 +48,13 @@ public sealed record Ds2Conflict(string Address, string Data, string[] ReadJobs,
 /// concept is not 6).
 public sealed record Ds2LeftOut(string File, string Reason);
 
-/// Ruling P10-R3: a job of class other that takes arguments is run only without them, so a send
-/// it would make with some argument is unseen. What the census can see: a read-side telegram (as
-/// Ds2Conflict's) and a send of such a job (status args, or ReadsArguments) with the same address
+/// Rulings P10-R3 and P10-R8: a job of class other whose sends the fake could not show in full
+/// (any status but constant: it takes arguments, its bytes varied, it stopped, it ended not OKAY,
+/// it reaches, it is unlisted) may send on the car what it never sent here. What the census can
+/// see: a read-side telegram (as Ds2Conflict's) and a send of such a job with the same address
 /// and the same first data byte, whatever the length. Evidence for the person deciding the list;
 /// it changes no status. An exact conflict between the same two jobs is listed here too.
+/// ArgumentJobs keeps its name from P10-R3: it holds every such job.
 public sealed record Ds2PossibleConflict(string Address, string FirstByte, string[] ReadJobs, string[] ArgumentJobs);
 
 public sealed record Ds2Report(IReadOnlyList<Ds2FileRow> Files, IReadOnlyList<Ds2Conflict> Conflicts,
@@ -560,8 +562,8 @@ public static partial class Ds2Census
             .ToList();
     }
 
-    /// The read side of Conflicts against every send of every job of class other that takes
-    /// arguments, compared on the address and the first data byte (P10-R3).
+    /// The read side of Conflicts against every send of every run of every job of class other that
+    /// is not constant, compared on the address and the first data byte (P10-R3, P10-R8).
     public static IReadOnlyList<Ds2PossibleConflict> PossibleConflicts(IReadOnlyList<Ds2FileRow> files)
     {
         var reads = new Dictionary<(string, string), SortedSet<string>>();
@@ -579,7 +581,7 @@ public static partial class Ds2Census
                 var who = f.File + ":" + j.Job;
                 if (j.Status == "constant" && j.Class != "other")
                     foreach (var s in j.Sends) Add(reads, s, who);
-                if (j.Class == "other" && (j.Status == "args" || j.ReadsArguments))
+                if (j.Class == "other" && j.Status != "constant")
                     foreach (var s in j.Runs.SelectMany(r => r.Sends)) Add(writes, s, who);
             }
         return reads.Keys.Where(writes.ContainsKey)
@@ -618,7 +620,7 @@ public static partial class Ds2Census
         t.Add(("files that set par[9] with bit 0 clear or bit 1 set", r.Files.Count(f => ChecksumFlags(f.Params))));
         t.Add(("jobs that set par[9] with bit 0 clear or bit 1 set", jobs.Count(j => j.Class != "init" && j.Ds2Params.Any(ChecksumFlags))));
         t.Add(("conflicts", r.Conflicts.Count));
-        t.Add(("possible conflicts with an argument-taking job", r.PossibleConflicts.Count));
+        t.Add(("possible conflicts with an other job that is not constant", r.PossibleConflicts.Count));
         return t;
     }
 }

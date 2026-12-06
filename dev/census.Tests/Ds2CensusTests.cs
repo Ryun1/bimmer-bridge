@@ -273,14 +273,17 @@ public class Ds2CensusTests
     public void AnArgumentTakingWrite_WithAReadsAddressAndFirstByte_IsAPossibleConflict()
     {
         Assert.Equal("args", Job(ExtraFile(), "STEUERN_ARG").Status);
-        var p = Assert.Single(Extra.Value.PossibleConflicts);
+        var p = Assert.Single(Extra.Value.PossibleConflicts, p => p.FirstByte == "F1");
         Assert.Equal(("12", "F1"), (p.Address, p.FirstByte));
         Assert.Equal(["fix_ds2x.prg:STATUS_F1"], p.ReadJobs);
         Assert.Equal(["fix_ds2x.prg:STEUERN_ARG"], p.ArgumentJobs);
         // Not an exact conflict (F1 against F1 00), and no status moves.
         Assert.DoesNotContain(Extra.Value.Conflicts, c => c.OtherJobs.Contains("fix_ds2x.prg:STEUERN_ARG"));
         Assert.Equal("constant", Job(ExtraFile(), "STATUS_F1").Status);
-        Assert.Equal(1, Tally(Extra.Value, "possible conflicts with an argument-taking job"));
+        // And STEUERN_RAW (reaches) with IDENT's 0D (P10-R8).
+        var raw = Assert.Single(Extra.Value.PossibleConflicts, p => p.FirstByte == "0D");
+        Assert.Equal(["fix_ds2x.prg:STEUERN_RAW"], raw.ArgumentJobs);
+        Assert.Equal(2, Tally(Extra.Value, "possible conflicts with an other job that is not constant"));
     }
 
     [Fact]
@@ -298,6 +301,26 @@ public class Ds2CensusTests
         // An other job that reads no argument is not on that side.
         var plain = Sent("STEUERN_X", "other", "constant", "12 05 0C 00");
         Assert.Empty(Ds2Census.PossibleConflicts([new Ds2FileRow("a.prg", [6], [plain, same])]));
+    }
+
+    // P10-R8: every other job that is not constant may send a read's telegram on the car.
+
+    [Theory]
+    [InlineData("unlisted")]
+    [InlineData("variable")]
+    [InlineData("incomplete")]
+    [InlineData("error")]
+    [InlineData("not_okay")]
+    [InlineData("reaches")]
+    public void AnOtherJobThatIsNotConstant_IsAPossibleConflict(string status)
+    {
+        // A read-modify-write: 12 05 0C and a byte from the answer, variable on the fake.
+        var write = Sent("STEUERN_X", "other", status, "12 05 0C 00");
+        var read = Sent("STATUS_Y", "read", "constant", "12 05 0C 03");
+        var p = Assert.Single(Ds2Census.PossibleConflicts([new Ds2FileRow("a.prg", [6], [write, read])]));
+        Assert.Equal(("12", "0C"), (p.Address, p.FirstByte));
+        Assert.Equal(["a.prg:STATUS_Y"], p.ReadJobs);
+        Assert.Equal(["a.prg:STEUERN_X"], p.ArgumentJobs);
     }
 
     // P10-R4: a run that ends normally with a JOB_STATUS that is not OKAY may have stopped early.
