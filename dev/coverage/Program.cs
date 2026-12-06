@@ -26,7 +26,11 @@ namespace Coverage;
 /// send fails). --replay-dir and --strict-replay-dir give each run its own recording,
 /// DIR/&lt;run&gt;.jsonl, and with --record each run's session is moved to OUT/&lt;run&gt;.jsonl
 /// (RecordingNames says which run names may name a file). A named lenient replay that mismatched
-/// is a warning on stderr, never an exit code. Nothing it can be told opens a device. Its output
+/// is a warning on stderr, never an exit code. A recording (--replay, --strict-replay, each run's
+/// DIR/&lt;run&gt;.jsonl) that is not a regular file, links followed, is refused before libkline
+/// would open it: a device node, a FIFO or a folder is never opened as a recording (libkline's
+/// open of a tty would move DTR and RTS). What is left: the moment between that check and the
+/// open, in which the path could be changed (as the Zig opener, README D45). Its output
 /// holds no path and no time (--trace traces every run but those with "trace": false, whose
 /// steps would hold the clock): the Ecu folder is written "&lt;ECU&gt;", a run's volatile results
 /// "&lt;volatile&gt;". Exit codes: 0 written, 1 error (also a run whose recording --replay-dir
@@ -75,6 +79,9 @@ public static class Program
         Console.Error.WriteLine($"coverage: {what} must be outside the Ecu folder it reads: {path}");
         return 2;
     }
+
+    /// Why a recording that is not a regular file is refused.
+    const string NotRegular = "not a regular file: a recording is never opened from a device, a pipe or a folder";
 
     static int LinkToNothing(string what)
     {
@@ -221,7 +228,8 @@ public static class Program
         }
 
         var recording = strictReplay ?? replay;
-        if (recording != null && !File.Exists(recording)) throw new FileNotFoundException($"{recording}: no such recording");
+        if (recording != null && !File.Exists(recording) && !Directory.Exists(recording)) throw new FileNotFoundException($"{recording}: no such recording");
+        if (recording != null && !RealPaths.IsRegularFile(recording)) throw new IOException($"{recording}: {NotRegular}");
         var replayDirName = strictReplayDirArg ?? replayDirArg;
         var replayDir = replayDirName != null ? FullDir(replayDirName) : null;
         if (replayDir != null && !Directory.Exists(replayDir)) throw new IOException($"{replayDirName}: no such folder");
@@ -264,10 +272,17 @@ public static class Program
             foreach (var run in runs)
             {
                 var own = setup.RecordingFor(run);
-                if (setup.ReplayDir != null && !File.Exists(own))
+                if (setup.ReplayDir != null && !File.Exists(own) && !Directory.Exists(own))
                 {
                     // Its jobs are not run and not written; the other runs still run.
                     verdicts.Errors.Add($"{run.Run}: no recording {own}: the run was not run");
+                    continue;
+                }
+
+                if (setup.ReplayDir != null && !RealPaths.IsRegularFile(own!))
+                {
+                    // A device node, a FIFO or a folder, or a link to one: never opened.
+                    verdicts.Errors.Add($"{run.Run}: {own}: not a regular file: the run was not run");
                     continue;
                 }
 

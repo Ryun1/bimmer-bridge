@@ -279,6 +279,62 @@ public sealed class RunTests : IDisposable
         Assert.False(File.Exists(output));
     }
 
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    static extern int MkFifo([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, uint mode);
+
+    /// A FIFO at path (mode 0600): a file that is not a regular file and needs no device.
+    static void Fifo(string path) => Assert.True(MkFifo(path, 0x180) == 0, $"mkfifo {path}");
+
+    [Fact]
+    public void A_recording_that_is_not_a_regular_file_is_refused_before_libkline_opens_it()
+    {
+        // Final review B's seam and C Minor 1 (ruled SAFETY, P4-R23): File.Exists is true for a
+        // device node or a FIFO, and libkline's replay open of a tty moves DTR and RTS. As the Zig
+        // opener refuses it (P4-R10 b): only a regular file, links followed and judged, before
+        // anything is run. /dev/null and a FIFO stand in for a device; TEST_MATH never connects,
+        // so nothing would open either even unrefused.
+        var fifo = Path.Combine(_dir, "pipe.jsonl");
+        Fifo(fifo);
+        var toNull = Path.Combine(_dir, "to-null.jsonl");
+        File.CreateSymbolicLink(toNull, "/dev/null");
+        var toFifo = Path.Combine(_dir, "to-pipe.jsonl");
+        File.CreateSymbolicLink(toFifo, fifo);
+        var toFolder = Path.Combine(_dir, "to-folder.jsonl");
+        File.CreateSymbolicLink(toFolder, Folder("a-folder"));
+        var output = Path.Combine(_dir, "out.jsonl");
+        var jobs = Jobs("r1", "TEST_MATH");
+        foreach (var flag in new[] { "--replay", "--strict-replay" })
+        {
+            foreach (var path in new[] { "/dev/null", toNull, fifo, toFifo, toFolder })
+            {
+                var (code, err) = Cli("run", flag, path, "--jobs", jobs, "--out", output);
+                Assert.True(code == 1, $"{flag} {path}: exit {code}: {err}");
+                Assert.Equal($"coverage: {path}: not a regular file: a recording is never opened from a device, a pipe or a folder", err.TrimEnd());
+                Assert.False(File.Exists(output));
+            }
+        }
+
+        // Each run's own recording, DIR/R.jsonl: that run is not run, the others are.
+        var dir = Folder("sessions");
+        File.CreateSymbolicLink(Path.Combine(dir, "r1.jsonl"), "/dev/null");
+        Fifo(Path.Combine(dir, "r2.jsonl"));
+        File.WriteAllText(Path.Combine(dir, "r3.jsonl"), OpenOnly);
+        Directory.CreateDirectory(Path.Combine(dir, "r4.jsonl"));
+        var runs = RunList(("r1", "cmd_test1", ["TEST_MATH"]), ("r2", "cmd_test1", ["TEST_MATH"]),
+            ("r3", "cmd_test1", ["TEST_MATH"]), ("r4", "cmd_test1", ["TEST_MATH"]));
+        foreach (var flag in new[] { "--replay-dir", "--strict-replay-dir" })
+        {
+            var (code, err) = Cli("run", flag, dir, "--out", output, "--jobs", runs);
+            Assert.True(code == 1, $"{flag}: exit {code}: {err}");
+            foreach (var run in new[] { "r1", "r2", "r4" })
+            {
+                Assert.Contains($"coverage: {run}: {Path.Combine(dir, run + ".jsonl")}: not a regular file: the run was not run", err);
+            }
+
+            Assert.Equal(["r3"], Jsonl.ReadFile(output).Select(r => r.Run));
+        }
+    }
+
     /// A job list of several runs, each one SGBD and its jobs.
     string RunList(params (string Run, string Sgbd, string[] Jobs)[] runs) =>
         Write("runs.json", JsonSerializer.Serialize(new { runs = runs.Select(r => new { run = r.Run, sgbd = r.Sgbd, jobs = r.Jobs }) }));
