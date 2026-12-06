@@ -472,12 +472,14 @@ const Reader = struct {
 const testing = std.testing;
 const container = @import("container.zig");
 const best_asm = @import("../testing/best_asm.zig");
+const run = @import("run.zig");
 const reg = best_asm.reg;
 
 /// For tests (here, in trace.zig, the interfaces' and every ops_*.zig file's): a machine running
 /// a job whose code is `code` (plain bytes, XORed here as a file holds them), from offset 0, and
-/// the helpers those tests share. Public because those files are other files of interp/; no
-/// file outside interp/ uses it, and root.zig does not export it.
+/// the helpers those tests share. Public because those files are other files of interp/, and
+/// `testing/fixtures.zig` decodes the fixture SGBDs' jobs with it. It never reaches the installed
+/// binary: `create` takes `std.testing.allocator`, which compiles only in a test build.
 pub const TestRig = struct {
     arena: std.heap.ArenaAllocator,
     shared: machine.SharedMemory,
@@ -574,8 +576,6 @@ pub const TestRig = struct {
         return std.mem.readInt(u32, t.m.ints[l * 4 ..][0..4], .little);
     }
 };
-
-const run = @import("run.zig");
 
 /// The near opcodes of upstream's table the tests use (jump 0x0B, jt 0x47).
 fn isJump(op: u8) bool {

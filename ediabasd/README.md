@@ -266,7 +266,7 @@ interpreter reachable:
   the link's own length (`FileInfo.Length`), not the file's. What a test shows (`dev/census.Tests`,
   a short link to a file in the same folder) is that resolving the name then fails with an
   `ArgumentOutOfRangeException`, no EDIABAS error and nothing sent; other links (longer, or pointing
-  elsewhere) are not tested. On Windows, the reference's own system, it would follow the link. A
+  elsewhere) are not tested, and no test shows what it does on Windows, its own system. A
   link is the one way a name inside the Ecu folder reaches a file outside it, and it needs write
   access to the folder. User files (`fopen`, D22) are unchanged: a link there is followed and
   refused only when it resolves outside the folder. `describe` and `ecus` (`src/describe.zig`, the
