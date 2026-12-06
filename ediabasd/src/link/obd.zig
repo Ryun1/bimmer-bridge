@@ -282,6 +282,9 @@ pub const Obd = struct {
     /// `first_sent_len` bytes of `first_sent`, or none while null.
     first_sent: [trans_buffer_size]u8 = @splat(0),
     first_sent_len: ?usize = null,
+    /// The response-pending answers the current transmit has taken, across its attempts: set to
+    /// 0 by each transmit (`obdTrans`), bounded by `max_pending` (ruling P4-R22).
+    pending_taken: u32 = 0,
 
     /// `arena` holds the copy of the parameter block; it must outlive the Obd. Nothing is
     /// connected: `connect` asks `opener` for a session.
@@ -536,12 +539,19 @@ pub const Obd = struct {
     fn obdTrans(self: *Obd, send_len: usize, retry_comm: bool) Transmit {
         const concept = self.par_state.transmit orelse return .{ .raise = errors.ifh_0006 };
         const retries: u32 = if (retry_comm) self.comm_repeats else 0;
+        self.pending_taken = 0;
         return self.retryLoop(concept, send_len, retries, transOnce);
     }
 
     /// The most attempts one transmit makes (ruling P4-R12 a): 1 + CommRepeats, but never more
     /// than this. A bound upstream lacks (see `retryLoop`).
     pub const max_attempts = 256;
+
+    /// The most response-pending (`7F xx 78`) answers one transmit takes, across its source
+    /// addresses and its attempts (ruling P4-R22, README D48): the one that reaches it ends the
+    /// transmit as a pending answer past its limit does, as the response. A bound upstream lacks:
+    /// its loop has no end once two addresses alternate, nor at RetryNr78 0x7FFFFFFF.
+    pub const max_pending = 4096;
 
     /// One attempt of a transmit, as `retryLoop` calls it (`transOnce`; tests give their own).
     const Attempt = *const fn (self: *Obd, concept: params.Concept, send_len: usize) Transmit;
@@ -592,6 +602,13 @@ pub const Obd = struct {
         // answers with an empty response.
         const code = last orelse return .{ .response = self.rec_buffer[0..0] };
         return .{ .raise = if (code == errors.ifh_0011) errors.ifh_0010 else code };
+    }
+
+    /// Counts one response-pending answer taken by the current transmit; true when it is the
+    /// `max_pending`-th, which ends the transmit as the response (ruling P4-R22). Not upstream's.
+    fn pendingCapped(self: *Obd) bool {
+        self.pending_taken +|= 1;
+        return self.pending_taken >= max_pending;
     }
 
     /// One attempt, without retries: ParTransmitFunc (Obd:3664), `concept`'s transmit, on the
@@ -656,7 +673,9 @@ pub const Obd = struct {
     ///   (unless the block says no-check), is IFH-0009 after a drain read.
     /// - A pending answer counts per source address (byte 2): the first is 0; past RetryNr78 the
     ///   address is dropped, and with no address left the pending telegram itself is the
-    ///   response (upstream's quirk: "pending four times (RetryNr78 2)" answers ok).
+    ///   response (upstream's quirk: "pending four times (RetryNr78 2)" answers ok). The
+    ///   `max_pending`-th pending answer of one transmit is the response too, whatever address
+    ///   is left (ruling P4-R22: a bound upstream lacks).
     ///
     /// Every read goes through the binding's bounds check (`receiveAt`): a telegram whose length
     /// reaches the receive buffer's end is refused before any byte is read into it, as upstream's
@@ -751,7 +770,7 @@ pub const Obd = struct {
                     self.nr78.remove(b[2]);
                     break :restart;
                 }
-                if (!self.nr78.any()) break :restart;
+                if (!self.nr78.any() or self.pendingCapped()) break :restart;
             }
         }
         self.last_response_ms = self.clock.monotonicMs();
@@ -784,7 +803,8 @@ pub const Obd = struct {
     ///   no counterpart). Response pending is byte 3 = 3 with `7F xx 78` from index 4
     ///   (Obd:4838-4840); it counts per source address (byte 2) as in TransKwp2000 (Nr78DictAdd,
     ///   Obd:3719): past RetryNr78 the address is dropped, and with none left the pending
-    ///   telegram is the response.
+    ///   telegram is the response; so is the `max_pending`-th pending answer of one transmit
+    ///   (ruling P4-R22, not upstream's).
     /// - A response sets the last response's time (Obd:4855) and is byte 3 + 5 bytes of the
     ///   last telegram read (Obd:4856).
     ///
@@ -829,7 +849,7 @@ pub const Obd = struct {
                 self.nr78.remove(b[2]);
                 break;
             }
-            if (!self.nr78.any()) break;
+            if (!self.nr78.any() or self.pendingCapped()) break;
         }
         self.last_response_ms = self.clock.monotonicMs();
         return .{ .response = b[0 .. telLengthKwp2000S(b) + 1] };
@@ -1994,10 +2014,11 @@ test "a first byte whose top two bits are not 10 is IFH-0009" {
     try b.expectAllUsed();
 }
 
-test "nr78: pending past the limit ends the transmit; the count is per source address" {
+test "nr78: an address pending past RetryNr78 is dropped, and with none left the pending telegram is the response; the count is per source address" {
     // Nr78DictAdd, Obd:3719: an address's first pending answer counts 0; each later one adds 1;
     // past RetryNr78 the address is dropped. With none left the pending telegram is the
-    // response (the quirk "response pending four times (RetryNr78 2)" shows).
+    // response (the quirk "response pending four times (RetryNr78 2)" shows). While another
+    // address is still pending the transmit goes on: the next test.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2067,6 +2088,107 @@ test "nr78: pending past the limit ends the transmit; the count is per source ad
         try expectResponse("82F1F15A803E", b.rig.obd.transmit(&ident5, true));
         try b.expectAllUsed();
         try testing.expectEqual(255, b.rig.obd.nr78.present.count());
+    }
+}
+
+test "nr78: with a second address pending, one address's pending answers do not end the transmit, at any RetryNr78 (upstream's loop)" {
+    // Final review A1, I1: upstream's behaviour, kept below the cap. RetryNr78 2: 0x13 pending
+    // once (count 0), then 0x12 pending 1,000 times: 0x12 goes 0, 1, 2, is dropped, and since
+    // 0x13 is still pending the loop goes on; 0x12's next pending answer adds it again at 0. So
+    // 1,001 pending answers in one attempt, then silence: IFH-0009, every event used.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer("83F1137F1A7898", 1220);
+    for (0..1000) |_| try s.answer("83F1127F1A7897", 5020);
+    try s.miss(4, 5020, 30);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+    try expectRaise(errors.ifh_0009, b.rig.obd.transmit(&ident5, false));
+    try b.expectAllUsed();
+}
+
+test "nr78: one transmit takes at most max_pending response-pending answers, across addresses and attempts; the last is the response" {
+    // Ruling P4-R22 (README D48): upstream has no end once two addresses alternate, nor at
+    // RetryNr78 0x7FFFFFFF with one. Here the max_pending-th pending answer of one transmit
+    // ends it as a pending answer past its limit ends: it is the response. Nothing more is read.
+    try testing.expectEqual(4096, Obd.max_pending);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    {
+        // Two addresses, BMW-FAST, RetryNr78 2.
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1137F1A7898", 1220);
+        for (0..Obd.max_pending - 1) |_| try s.answer("83F1127F1A7897", 5020);
+        // A second transmit starts its own count: one pending answer, then an answer.
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1127F1A7897", 1220);
+        try s.answer(ident_answer, 5020);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        try expectResponse("83F1127F1A7897", b.rig.obd.transmit(&ident5, false));
+        try expectResponse(ident_answer, b.rig.obd.transmit(&ident5, false));
+        try b.expectAllUsed();
+    }
+    {
+        // One address at RetryNr78 0x7FFFFFFF (its count never passes the limit), BMW-FAST.
+        var block = fast_block;
+        block[5] = 0x7FFFFFFF;
+        var s: Script = .init(a);
+        try s.setter(&block);
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1127F1A7897", 1220);
+        for (0..Obd.max_pending - 1) |_| try s.answer("83F1127F1A7897", 5020);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&block));
+        try expectResponse("83F1127F1A7897", b.rig.obd.transmit(&ident5, false));
+        try b.expectAllUsed();
+    }
+    {
+        // Across attempts: CommRepeats 1, the first attempt takes 100 pending answers and then
+        // silence (IFH-0009, repeated); the second takes the rest of the transmit's 4,096.
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1137F1A7898", 1220);
+        for (0..99) |_| try s.answer("83F1127F1A7897", 5020);
+        try s.miss(4, 5020, 30);
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1137F1A7898", 1220);
+        for (0..Obd.max_pending - 101) |_| try s.answer("83F1127F1A7897", 5020);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        b.rig.obd.setCommRepeats(1);
+        try expectResponse("83F1127F1A7897", b.rig.obd.transmit(&ident5, true));
+        try b.expectAllUsed();
+    }
+    {
+        // KWP2000*, two addresses.
+        var s: Script = .init(a);
+        try s.setterStar(&star_block);
+        try s.sendEchoedStar(star_request_sent);
+        try s.answer(star_pending13, 1220);
+        for (0..Obd.max_pending - 1) |_| try s.answer(star_pending12, 5020);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&star_block));
+        try expectResponse(star_pending12, b.rig.obd.transmit(&star_request, false));
+        try b.expectAllUsed();
     }
 }
 
