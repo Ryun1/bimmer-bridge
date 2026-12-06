@@ -271,6 +271,19 @@
       }
     },
     {
+      "name": "0x0110, short",
+      "given": { "params": [272, 0, 0, 0, 0, 0, 0, 1200, 20, 5000, 2] },
+      "expect": {
+        "error": "EDIABAS_IFH_0041",
+        "failed": true,
+        "lastReason": "Ok",
+        "refusal": null,
+        "strict": [
+          { "op": "concept", "params": [272, 0, 0, 0, 0, 0, 0, 1200, 20, 5000, 2] }
+        ]
+      }
+    },
+    {
       "name": "0x0110, full block",
       "given": { "params": [272, 0, 0, 0, 0, 0, 0, 1200, 20, 5000, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
       "expect": {
