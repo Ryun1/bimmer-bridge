@@ -665,7 +665,9 @@ test "tabsetex: a file found but too large to read closes the table file, then S
 test "tabsetex: a cancel inside the file's lookup or read is handed on as Canceled, never SYS-0002" {
     // Ruling R-fopencancel, for the other opcode that reaches the Ecu folder in a job: a cancel
     // delivered to the loader's Io calls comes back as error.Canceled (the job ends cancelled),
-    // with nothing selected and nothing cached, so the same name is looked for again.
+    // with nothing selected and nothing cached, so the same name is looked for again. The SGBD
+    // loader opens the file without blocking, outside the Io (README D31), so the first Io call
+    // after the listing is the stat of the open file.
     const test_ecu = @import("../testing/ecu.zig");
     const io = testing.io;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -676,7 +678,7 @@ test "tabsetex: a cancel inside the file's lookup or read is handed on as Cancel
     var b1: SgbdBuilder = .init(a);
     try tmp.dir.writeFile(io, .{ .sub_path = "ok.prg", .data = b1.table("T", &.{ &.{"V"}, &.{"ok"} }).build() });
     var vtable: std.Io.VTable = undefined;
-    for ([_]test_ecu.CancelAt{ .dir_read, .dir_open_file, .file_length, .file_read_positional }) |at| {
+    for ([_]test_ecu.CancelAt{ .dir_read, .file_stat, .file_length, .file_read_positional }) |at| {
         errdefer std.debug.print("cancel at {s}\n", .{@tagName(at)});
         var d: container.DirLoader = .{ .io = test_ecu.cancelingIo(&vtable, at), .dir = tmp.dir };
         var code: best_asm.Asm = .init(a);

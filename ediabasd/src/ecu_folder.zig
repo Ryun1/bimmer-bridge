@@ -84,7 +84,10 @@ pub fn readFile(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []cons
     const want = ecuFile(file_name) orelse return null;
     if (!plainName(want.name)) return null;
     const entry = try findWith(io, dir, file_name, try arena.alloc(u8, file_name.len), sgbdEntry) orelse return null;
-    return try readSgbdEntry(io, arena, dir, entry);
+    return readSgbdEntry(io, arena, dir, entry) catch |e| switch (e) {
+        error.NotRegular => null,
+        else => |other| other,
+    };
 }
 
 /// Canceled: the task's cancel request was delivered to one of findFile's Io calls; it is
@@ -147,7 +150,10 @@ pub fn readListed(io: std.Io, arena: Allocator, dir: std.Io.Dir, names: []const 
     const want = ecuFile(file_name) orelse return null;
     if (!plainName(want.name)) return null;
     const entry = try findListed(names, file_name) orelse return null;
-    return try readSgbdEntry(io, arena, dir, entry);
+    return readSgbdEntry(io, arena, dir, entry) catch |e| switch (e) {
+        error.NotRegular => null,
+        else => |other| other,
+    };
 }
 
 /// The entries of a listing that match one name and type without case: the first, kept, and
@@ -178,10 +184,19 @@ fn readEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) R
 
 /// The bytes of the SGBD or group file `entry` names in `dir`, opened without following a
 /// symbolic link (O_NOFOLLOW on Linux and macOS alike: a link swapped in after the listing fails
-/// the open, ELOOP, Unreadable; it is never followed). README D31.
-fn readSgbdEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) FileReadError![]u8 {
-    var file = dir.openFile(io, entry, .{ .follow_symlinks = false }) catch |e| return canceledOr(e, error.Unreadable);
+/// the open, ELOOP, Unreadable; it is never followed) and without blocking (O_NONBLOCK: a FIFO
+/// swapped in opens at once instead of waiting for a writer). NotRegular when what was opened is
+/// not a regular file (a FIFO or a device swapped in after the listing): the callers answer it as
+/// a missing file. README D31. The open is a plain openat, not an Io call, so a cancel is not
+/// delivered to it (it does not wait); the stat right after it is the first cancelation point.
+fn readSgbdEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) (FileReadError || error{NotRegular})![]u8 {
+    const fd = std.posix.openat(dir.handle, entry, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true }, 0) catch
+        return error.Unreadable;
+    // O_NONBLOCK stays set, which changes nothing for the regular file that alone is read.
+    var file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
     defer file.close(io);
+    const st = file.stat(io) catch |e| return canceledOr(e, error.Unreadable);
+    if (st.kind != .file) return error.NotRegular;
     return readOpen(io, arena, file);
 }
 
@@ -582,6 +597,53 @@ test "README D31: the SGBD loader takes no symbolic link, wherever it points; us
     try testing.expectEqualStrings("inside.prg", (try findFile(testing.io, ecu, "INSIDE.PRG", &buf)).?);
     try testing.expectEqualStrings("out.prg", (try findFile(testing.io, ecu, "out.prg", &buf)).?);
 }
+
+test "README D31: a FIFO swapped in under an SGBD's name after the listing is a missing file, and its open does not wait for a writer" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    try f.file("x.prg", &.{1});
+    const names = try listFiles(testing.io, a, f.tmp.dir);
+    try testing.expectEqual(@as(usize, 1), names.len);
+    try f.tmp.dir.deleteFile(testing.io, "x.prg");
+    const fifo = try std.fmt.allocPrintSentinel(a, "{s}/x.prg", .{f.path}, 0);
+    try testing.expectEqual(@as(c_int, 0), mkfifo(fifo, 0o600));
+    // A loader that waits in open (no O_NONBLOCK) for a writer would hang the test: after a
+    // second the watchdog opens the FIFO for writing, which only succeeds while a reader has it
+    // open, and closes it again, which ends that reader's wait; then the test fails on `waited`.
+    var w: Watchdog = .{ .path = fifo };
+    const thread = try std.Thread.spawn(.{}, Watchdog.run, .{&w});
+    const got = readListed(testing.io, a, f.tmp.dir, names, "x.prg");
+    w.done.store(true, .release);
+    thread.join();
+    try testing.expect(!w.waited.load(.acquire));
+    try testing.expectEqual(null, try got);
+    try testing.expectEqual(null, try readFile(testing.io, a, f.tmp.dir, "x.prg"));
+}
+
+extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+
+/// Ends a reader's wait in a FIFO's open: after about a second, and every 20 ms after that
+/// until `done`, it opens the FIFO for writing without blocking (which succeeds only while a
+/// reader holds it open) and closes it at once, setting `waited`.
+const Watchdog = struct {
+    path: [:0]const u8,
+    done: std.atomic.Value(bool) = .init(false),
+    waited: std.atomic.Value(bool) = .init(false),
+
+    fn run(w: *Watchdog) void {
+        var ticks: usize = 0;
+        while (!w.done.load(.acquire)) : (ticks += 1) {
+            testing.io.sleep(.fromMilliseconds(20), .awake) catch {};
+            if (ticks < 50 or w.done.load(.acquire)) continue;
+            const fd = std.posix.openatZ(std.posix.AT.FDCWD, w.path, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true }, 0) catch continue;
+            w.waited.store(true, .release);
+            _ = std.c.close(fd);
+        }
+    }
+};
 
 test "README D31: a link beside a regular file of the same name in another case does not make it Ambiguous" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

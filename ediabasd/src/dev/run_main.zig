@@ -63,7 +63,9 @@ const usage_text =
     \\  each job the steps file names runs on the job host, with no results request.
     \\  --interface: the interface each run gets, fresh, as the trace's (default offline).
     \\  --trace DIR: each run's lines as the Zig engine wrote them, to DIR/<run>.trc, for
-    \\  `node dev/trace-diff.ts` against the .NET engine's (dev/coverage run --trace).
+    \\  `node dev/trace-diff.ts` against the .NET engine's (dev/coverage run --trace). DIR, and each
+    \\  trace file, must be outside --ecu DIR (real paths, links resolved, without ASCII case): exit 2
+    \\  for DIR, before it is made; exit 1 for a trace file (a link in DIR into the Ecu folder).
     \\run: runs a job list (default dev/coverage/jobs.json) on the Zig engine over the SGBDs of --ecu DIR
     \\  (default upstream's test folder, where only its five test SGBDs may be named), a fresh engine
     \\  per run, and writes one JSON line per job to FILE, byte for byte as `dev/coverage run` writes
@@ -76,6 +78,8 @@ const usage_text =
     \\  --calls FILE (capture only): one line per job, what the interface recorded, as `coverage run`'s.
     \\  --trace DIR: as `coverage run --trace` sets the tracing (but for runs with "trace": false),
     \\  each run's lines as the Zig engine wrote them, to DIR/<run>.trc, as `follow --trace` writes them.
+    \\  FILE, --calls, the trace folder and each run's trace file must be outside --ecu DIR (real
+    \\  paths, links resolved, without ASCII case; exit 2 before anything is made), as `coverage run`.
     \\  Exit 0 when every job ran (whatever its result), 1 on an I/O or job-list error or a refused run.
     \\  An error after the runs began leaves FILE INCOMPLETE (stderr says so and how many records it
     \\  holds): whole records of the jobs before the failure, as `coverage run` leaves its runs.
@@ -163,7 +167,7 @@ pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Wr
             std.meta.stringToEnum(trace_follow.Interface, name) orelse return usage(err, "--interface is offline or capture, not {s}", .{name})
         else
             .offline;
-        return followCommand(io, gpa, .{ .steps = steps.?, .ecu = ecu.?, .trace = trace, .jobs = jobs, .interface = kind }, trace_follow.max_steps_text, out, err);
+        return withUsage(err, try followCommand(io, gpa, .{ .steps = steps.?, .ecu = ecu.?, .trace = trace, .jobs = jobs, .interface = kind }, trace_follow.max_steps_text, out, err));
     }
     if (std.mem.eql(u8, command, "run")) {
         var out_path: ?[]const u8 = null;
@@ -315,7 +319,7 @@ fn listingHashes(io: std.Io, gpa: Allocator, dir_arg: []const u8, out_arg: []con
         try err.flush();
         return exit_error;
     };
-    if (init_census.isInside(dir_path, out_path)) {
+    if (run_jobs.isInside(dir_path, out_path)) {
         try err.print("ediabasd-run: --out must not be inside the folder it reads: {s}\n", .{out_path});
         try err.flush();
         return exit_usage;
@@ -439,13 +443,35 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
         return exit_error;
     };
     defer ecu.close(io);
+    // The folder's real path is the EcuPath: the steps file's <ECU> stands for it, and fopen
+    // opens files under it (decision C).
+    const real = ecu.realPathFileAlloc(io, ".", arena) catch |e| {
+        try err.print("ediabasd-run: {s}: {s}\n", .{ ecu_path, @errorName(e) });
+        try err.flush();
+        return exit_error;
+    };
     var traces: ?TraceFiles = null;
     if (trace_path) |p| {
-        traces = .{ .io = io, .dir = cwd.createDirPathOpen(io, p, .{}) catch |e| {
+        // Not in the Ecu folder (ruling R-outreal, extended), by the real path it has or will
+        // have, before it is made; each trace file is checked again as it is made (a link there).
+        const would = try run_jobs.wouldBe(io, arena, p) orelse p;
+        if (run_jobs.isInside(real, would)) {
+            try err.print("ediabasd-run: --trace must be outside the Ecu folder it reads: {s}\n", .{would});
+            try err.flush();
+            return exit_usage;
+        }
+        var dir = cwd.createDirPathOpen(io, p, .{}) catch |e| {
             try err.print("ediabasd-run: cannot make the folder {s}: {s}\n", .{ p, @errorName(e) });
             try err.flush();
             return exit_error;
-        } };
+        };
+        const dir_real = dir.realPathFileAlloc(io, ".", arena) catch |e| {
+            dir.close(io);
+            try err.print("ediabasd-run: {s}: {s}\n", .{ p, @errorName(e) });
+            try err.flush();
+            return exit_error;
+        };
+        traces = .{ .io = io, .dir = dir, .arena = arena, .dir_real = dir_real, .ecu_real = real };
     }
     defer if (traces) |*t| t.dir.close(io);
     // A run still open when following ends in an error keeps the lines written so far. The follower
@@ -454,13 +480,6 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
 
     var loader: container.DirLoader = .{ .io = io, .dir = ecu };
     const sink: ?trace_follow.TraceSink = if (traces) |*t| t.sink() else null;
-    // The folder's real path is the EcuPath: the steps file's <ECU> stands for it, and fopen
-    // opens files under it (decision C).
-    const real = ecu.realPathFileAlloc(io, ".", arena) catch |e| {
-        try err.print("ediabasd-run: {s}: {s}\n", .{ ecu_path, @errorName(e) });
-        try err.flush();
-        return exit_error;
-    };
     var list: ?[]const ediabasd.testing.coverage_model.CoverageRun = null;
     if (args.jobs) |p| {
         const json = cwd.readFileAlloc(io, p, arena, .limited(max_file_bytes)) catch |e| {
@@ -485,6 +504,7 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
         const what = switch (e) {
             error.InvalidSteps => "not a steps file",
             error.BadRunName => "a run name that is not a file name",
+            error.TraceInsideEcu => "a trace file that would be in the Ecu folder (a link in the trace folder)",
             else => @errorName(e),
         };
         try err.print("ediabasd-run: {s}: {s}\n", .{ steps_path, what });
@@ -518,6 +538,11 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
 const TraceFiles = struct {
     io: std.Io,
     dir: std.Io.Dir,
+    arena: Allocator,
+    /// The trace folder's real path, and the Ecu folder's: a trace file is made at its real path
+    /// (links resolved), which must be outside the Ecu folder (ruling R-outreal).
+    dir_real: []const u8,
+    ecu_real: []const u8,
     file: ?std.Io.File = null,
     writer: std.Io.File.Writer = undefined,
     buf: [64 * 1024]u8 = undefined,
@@ -533,7 +558,10 @@ const TraceFiles = struct {
             std.mem.indexOfAny(u8, run_name, "/\\\x00") != null) return error.BadRunName;
         var name_buf: [256]u8 = undefined;
         const name = try std.fmt.bufPrint(&name_buf, "{s}.trc", .{run_name});
-        t.file = try t.dir.createFile(t.io, name, .{});
+        const joined = try std.fs.path.join(t.arena, &.{ t.dir_real, name });
+        const at = try run_jobs.wouldBe(t.io, t.arena, joined) orelse joined;
+        if (run_jobs.isInside(t.ecu_real, at)) return error.TraceInsideEcu;
+        t.file = try std.Io.Dir.cwd().createFile(t.io, at, .{});
         t.writer = t.file.?.writerStreaming(t.io, &t.buf);
         return &t.writer.interface;
     }
@@ -1466,6 +1494,60 @@ test "listing-hashes --out (R-outreal): a link outside the folder to a file in i
     try testing.expect(std.mem.endsWith(u8, try c.tmp.dir.readFileAlloc(testing.io, "out/target.txt", a, .unlimited), "  cmd_test2.prg\n"));
     try testing.expectEqualStrings(listing_before, try folderEntries(a, c.tmp.dir, "ecu"));
     try testing.expectEqual(std.Io.File.Kind.sym_link, (try c.tmp.dir.statFile(testing.io, "ecu/l.txt", .{ .follow_symlinks = false })).kind);
+}
+
+test "run and follow (R-outreal, extended): an output inside the Ecu folder is refused before anything is made" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.copyUpstreamFive("ecu");
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "one.json", .data =
+        \\{"runs":[{"run":"one","sgbd":"cmd_test1","jobs":["_JOBS"]}]}
+    });
+    try c.tmp.dir.createDirPath(testing.io, "out");
+    // A link outside the folder to an SGBD in it, and a trace folder outside whose run file is a
+    // link into the folder.
+    try c.tmp.dir.symLink(testing.io, "../ecu/cmd_test1.prg", "out/link.jsonl", .{});
+    try c.tmp.dir.createDirPath(testing.io, "trc");
+    try c.tmp.dir.symLink(testing.io, "../ecu/cmd_test2.prg", "trc/one.trc", .{});
+    const before = try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test1.prg", a, .unlimited);
+    const before2 = try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test2.prg", a, .unlimited);
+    const listing_before = try folderEntries(a, c.tmp.dir, "ecu");
+    const Case = struct { args: []const []const u8, flag: []const u8 };
+    for ([_]Case{
+        .{ .args = &.{ "--out", "ecu/out.jsonl" }, .flag = "--out" },
+        .{ .args = &.{ "--out", "ecu/cmd_test1.prg" }, .flag = "--out" },
+        .{ .args = &.{ "--out", "ECU/new.jsonl" }, .flag = "--out" },
+        .{ .args = &.{ "--out", "out/link.jsonl" }, .flag = "--out" },
+        .{ .args = &.{ "--out", "out/x.jsonl", "--interface", "capture", "--calls", "ecu/calls.jsonl" }, .flag = "--calls" },
+        .{ .args = &.{ "--out", "out/x.jsonl", "--trace", "ecu/trc" }, .flag = "--trace" },
+        .{ .args = &.{ "--out", "out/x.jsonl", "--trace", "ecu" }, .flag = "--trace" },
+        .{ .args = &.{ "--out", "out/x.jsonl", "--trace", "trc" }, .flag = "--trace: the trace file of run one" },
+    }) |case| {
+        const r = try c.run(try std.mem.concat(a, []const u8, &.{ &.{ "run", "--ecu", "ecu", "--jobs", "one.json" }, case.args }));
+        errdefer std.debug.print("{s}\n", .{r.stderr});
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try testing.expect(std.mem.startsWith(u8, r.stderr, try std.fmt.allocPrint(a, "ediabasd-run: {s} must be outside the Ecu folder it reads: ", .{case.flag})));
+        try testing.expect(std.mem.endsWith(u8, r.stderr, usage_text));
+        try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "out/x.jsonl", .{}));
+    }
+    // follow --trace: the folder, before it is made.
+    for ([_][]const u8{ "ecu/trc", "ecu" }) |dir| {
+        const r = try c.run(&.{ "follow", @import("cli_options").trace_offline_gz, "--ecu", "ecu", "--trace", dir });
+        errdefer std.debug.print("{s}\n", .{r.stderr});
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd-run: --trace must be outside the Ecu folder it reads: "));
+        try testing.expect(std.mem.endsWith(u8, r.stderr, usage_text));
+    }
+    // follow --trace: a run's trace file that is a link into the folder, when the run begins.
+    try c.tmp.dir.symLink(testing.io, "../ecu/cmd_test2.prg", "trc/results10.trc", .{});
+    const linked = try c.run(&.{ "follow", @import("cli_options").trace_offline_gz, "--ecu", "ecu", "--trace", "trc" });
+    try testing.expectEqual(@as(u8, 1), linked.code);
+    try testing.expect(std.mem.endsWith(u8, linked.stderr, ": a trace file that would be in the Ecu folder (a link in the trace folder)\n"));
+    // Nothing in the folder written, made or removed.
+    try testing.expectEqualStrings(listing_before, try folderEntries(a, c.tmp.dir, "ecu"));
+    try testing.expectEqualStrings(before, try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test1.prg", a, .unlimited));
+    try testing.expectEqualStrings(before2, try c.tmp.dir.readFileAlloc(testing.io, "ecu/cmd_test2.prg", a, .unlimited));
 }
 
 test "run (R-outreal): outputs are compared and opened at their real paths; a link to nothing is refused" {

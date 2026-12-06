@@ -30,9 +30,10 @@
 //! next job begins on that host. The engine reads INITIALISIERUNG's DONE before it runs the own
 //! job, and when the open SGBD's memory is reused (the next open) it first copies the result
 //! sets resultSets() still gives into memory of its own, so they stay what upstream's
-//! ResultSets would give: the last job's, whatever ran since. A failure message the engine
-//! returns is its own copy (ruling R-failmsg). Both are valid until the next call that runs a
-//! job (call, executeJob, close, resolveSgbd of a group file, which runs IDENTIFIKATION).
+//! ResultSets would give: the last job's, whatever ran since. They are valid until the next call
+//! that runs a job (call, executeJob, close, resolveSgbd of a group file, which runs
+//! IDENTIFIKATION). A failure message the engine returns is its own copy (ruling R-failmsg),
+//! valid until the next call into the engine.
 //!
 //! The Ecu folder (README D24): the engine serves the folder it is made with
 //! (Options.ecu_path: the loader's and the user files' folder). Upstream reads EcuPath at each
@@ -65,8 +66,8 @@ const Machine = machine.Machine;
 pub const Args = union(enum) { text: []const u8, binary: []const u8 };
 
 /// How a job failed. `raised`: an EDIABAS error ended it (errorLast() names it too). `failed`:
-/// any other exception, with a message (the engine's copy, valid until the next call that runs
-/// a job). `cancelled`: Options.cancel was set, or the task's cancel request arrived, before an
+/// any other exception, with a message (the engine's copy, valid until the next call into the
+/// engine). `cancelled`: Options.cancel was set, or the task's cancel request arrived, before an
 /// instruction or inside an opcode that waits (AbortJobFunc's "executeJob aborted"). `step_limit`:
 /// Options.max_steps instructions ran without the job ending (a bound upstream lacks; ruling
 /// F14 gives it its own variant; README D25).
@@ -89,7 +90,8 @@ pub const JobResult = union(enum) { ok: []const results.Set, failure: Failure };
 /// begun and ended with no line written: the steps file has no line for it. A job the engine
 /// never hands over (INITIALISIERUNG missing, a version too new, an open that fails) is not
 /// begun. An error from either function ends the call: OutOfMemory as it is, any other as
-/// WriteFailed.
+/// WriteFailed. Neither function, nor the writer, may call back into the engine: a job is
+/// running, and a call from inside it could reset the open SGBD's memory the running job uses.
 pub const JobSink = struct {
     ctx: *anyopaque,
     beginFn: *const fn (ctx: *anyopaque, file: []const u8, job: []const u8, kind: machine.JobKind, args: []const u8) anyerror!?*std.Io.Writer,
@@ -421,8 +423,8 @@ pub const Engine = struct {
     /// every runner of a job list (ruling F9: trace_follow.followJobs and the dev runner's
     /// `run`). The first exception ends it, as Program.cs's catch takes it: a word the request
     /// names twice (`failed`, duplicate_request_message, the setter's ArgumentException), the
-    /// resolve's failure, or the job's. What the result holds is valid until the next call
-    /// that runs a job.
+    /// resolve's failure, or the job's. Its sets are valid until the next call that runs a job,
+    /// a failure message until the next call into the engine.
     pub fn call(self: *Engine, c: Call) Error!JobResult {
         self.args.clearRetainingCapacity();
         self.std_args.clearRetainingCapacity();
@@ -911,11 +913,14 @@ pub const Engine = struct {
     /// live there, copied into sys_arena (R-vjobsys, R-resultlife).
     fn keepSystemResults(self: *Engine) error{OutOfMemory}!void {
         const h = self.sys_host orelse return;
-        self.sys_host = null;
         // A host's store holds its own copies (beginVirtualJob copies what it carries), never
-        // sys_arena's: the reset frees nothing the copy reads.
+        // sys_arena's: the reset frees nothing the copy reads. Nothing points into sys_arena
+        // while it is rewritten, and the host stays the source until its copy is whole, so an
+        // OutOfMemory halfway leaves the system results as they were.
+        self.sys_kept = &.{};
         _ = self.sys_arena.reset(.retain_capacity);
         self.sys_kept = try host.copyEntries(self.sys_arena.allocator(), h.store.system.values());
+        self.sys_host = null;
     }
 
     /// _resultSysDict as it stands (R-vjobsys).
@@ -2804,6 +2809,28 @@ test "R-hostgrowth: groups, the group map and the virtual jobs: the engine's mem
         if (i == 19) after_20 = t.engine_arena.queryCapacity();
     }
     try testing.expectEqual(after_20, t.engine_arena.queryCapacity());
+}
+
+test "README D32: a caller's name with a hyphen, a space or 65 characters is not there (GetFileType: File not found), and no file is opened for it" {
+    // Each file is in the folder, a valid SGBD under the name given. Upstream reads its type
+    // through Path.Combine(EcuPath, name) and runs it. Here the name rule (ecu_folder's
+    // plainName) refuses the name before any file is opened: every SGBD opened is stat'ed through
+    // the loader's Io, which here cancels, so a name that reached a file would end cancelled,
+    // as the control "t" does.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const long = "a" ** 65;
+    const t = try DiskRig.create(&.{ prgSpec(a, "t.prg"), prgSpec(a, "t-x.prg"), prgSpec(a, "t x.prg"), prgSpec(a, long ++ ".prg") });
+    defer t.destroy();
+    var vtable: std.Io.VTable = undefined;
+    t.dir_loader.io = @import("../testing/ecu.zig").cancelingIo(&vtable, .file_stat);
+    for ([_][]const u8{ "t-x", "t x", long, "T-X.PRG", long ++ ".prg" }) |name| {
+        errdefer std.debug.print("name {s}\n", .{name});
+        const f = (try t.e.resolveSgbd(name)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings(file_not_found_message, f.failed);
+    }
+    try testing.expectEqual(Failure.cancelled, (try t.e.resolveSgbd("t")).?);
 }
 
 test "README D30: a variant opens only by the folder's name rule (D20's): an absolute path, a hyphen, a space, a non-ASCII letter or more than 64 bytes opens nothing; a NUL ends the text" {

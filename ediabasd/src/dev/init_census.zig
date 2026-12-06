@@ -157,15 +157,8 @@ fn fail(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 {
     return exit_error;
 }
 
-/// Whether the real path `path` is the folder `dir` or inside it, without ASCII case (a Mac's
-/// default volume ignores case; on Linux this refuses more, never less). `dir` ends in a
-/// separator only when it is the root, which holds every path.
-pub fn isInside(dir: []const u8, path: []const u8) bool {
-    if (path.len < dir.len or !std.ascii.eqlIgnoreCase(path[0..dir.len], dir)) return false;
-    if (path.len == dir.len) return true;
-    if (dir.len > 0 and dir[dir.len - 1] == '/') return true;
-    return path[dir.len] == '/';
-}
+/// run_jobs.isInside: the one check, shared by every dev tool (ruling R-outreal).
+pub const isInside = run_jobs.isInside;
 
 /// A folder entry the census has a row for: its name as on disk, and as the row writes it.
 pub const Name = struct { raw: []const u8, text: []const u8 };

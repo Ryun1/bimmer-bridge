@@ -121,6 +121,45 @@ public sealed class RunTests : IDisposable
     }
 
     [Fact]
+    public void An_output_inside_the_Ecu_folder_is_a_usage_error_before_anything_is_made()
+    {
+        // Ruling R-outreal, extended, as ediabasd-run run refuses the same: --out, --calls, the
+        // trace folder and a run's trace file, by their real paths (links resolved, ASCII case
+        // folded).
+        var ecu = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        var jobs = Jobs("one", "_JOBS");
+        var sgbd = Path.Combine(ecu, "cmd_test1.prg");
+        var bytes = File.ReadAllBytes(sgbd);
+        var outside = Path.Combine(_dir, "x.jsonl");
+        var link = Path.Combine(_dir, "link.jsonl");
+        File.CreateSymbolicLink(link, sgbd);
+        var trc = Directory.CreateDirectory(Path.Combine(_dir, "trc")).FullName;
+        File.CreateSymbolicLink(Path.Combine(trc, "one.trc"), Path.Combine(ecu, "cmd_test2.prg"));
+        var before = Directory.GetFileSystemEntries(ecu).Order().ToList();
+        var cases = new (string Flag, string[] Args)[]
+        {
+            ("--out", ["--out", Path.Combine(ecu, "out.jsonl")]),
+            ("--out", ["--out", sgbd]),
+            ("--out", ["--out", Path.Combine(_dir, "elsewhere", "ECU", "new.jsonl")]),
+            ("--out", ["--out", link]),
+            ("--calls", ["--out", outside, "--interface", "capture", "--calls", Path.Combine(ecu, "calls.jsonl")]),
+            ("--trace", ["--out", outside, "--interface", "offline", "--trace", Path.Combine(ecu, "trc")]),
+            ("--trace", ["--out", outside, "--interface", "offline", "--trace", ecu]),
+            ("--trace: the trace file of run one", ["--out", outside, "--interface", "offline", "--trace", trc]),
+        };
+        foreach (var (flag, args) in cases)
+        {
+            var (code, err) = Cli(["run", "--ecu", ecu, "--jobs", jobs, .. args]);
+            Assert.True(code == 2, $"{string.Join(' ', args)}: exit {code}: {err}");
+            Assert.StartsWith($"coverage: {flag} must be outside the Ecu folder it reads: ", err);
+            Assert.False(File.Exists(outside));
+        }
+
+        Assert.Equal(before, Directory.GetFileSystemEntries(ecu).Order().ToList());
+        Assert.Equal(bytes, File.ReadAllBytes(sgbd));
+    }
+
+    [Fact]
     public void Calls_without_the_capture_interface_is_a_usage_error()
     {
         var jobs = Jobs("r1", "TEST_MATH");

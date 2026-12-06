@@ -144,12 +144,24 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
     for ([_]?[]const u8{ out_at, calls_at }, [_]?[]const u8{ setup.out_path, setup.calls_path }) |at, given| {
         if (at != null and isLink(io, at.?)) return fail(err, "cannot write {s}: a link to nothing", .{given.?});
     }
+    // No output in the Ecu folder (ruling R-outreal, extended): --out, --calls, the trace folder
+    // and each run's trace file, by the real path each has or will have, as init-census checks
+    // its --out. A mistyped path there would truncate an SGBD.
+    const trace_would = if (setup.trace_dir) |p| try wouldBe(io, arena, p) else null;
+    for ([_]?[]const u8{ out_at, calls_at, trace_would }, [_][]const u8{ "--out", "--calls", "--trace" }) |at, flag| {
+        if (at) |p| if (isInside(ecu_real, p)) return usageError(err, "{s} must be outside the Ecu folder it reads: {s}", .{ flag, p });
+    }
+    if (trace_would) |tw| for (runs) |r| {
+        if (!r.trace) continue;
+        const joined = try std.fs.path.join(arena, &.{ tw, try std.fmt.allocPrint(arena, "{s}.trc", .{r.run}) });
+        const t = try wouldBe(io, arena, joined) orelse joined;
+        if (isInside(ecu_real, t)) return usageError(err, "--trace: the trace file of run {s} must be outside the Ecu folder it reads: {s}", .{ r.run, t });
+    };
     // No two outputs on one file: --out, --calls, and the trace files of the runs traced. Checked
     // before the trace folder is made, on the paths each will have, so that a clash leaves no
     // folder behind.
     if (out_at) |o| {
         if (calls_at) |c| if (samePath(o, c)) return usageError(err, "--out and --calls name the same file", .{});
-        const trace_would = if (setup.trace_dir) |p| try wouldBe(io, arena, p) else null;
         if (trace_would) |tw| for (runs) |r| {
             if (!r.trace) continue;
             const joined = try std.fs.path.join(arena, &.{ tw, try std.fmt.allocPrint(arena, "{s}.trc", .{r.run}) });
@@ -267,6 +279,18 @@ pub fn wouldBe(io: std.Io, arena: Allocator, path: []const u8) error{OutOfMemory
     if (std.mem.eql(u8, base, ".")) return parent;
     if (std.mem.eql(u8, base, "..")) return std.fs.path.dirname(parent) orelse parent;
     return try std.fs.path.join(arena, &.{ parent, base });
+}
+
+/// Whether the real path `path` is the folder `dir` or inside it, without ASCII case (a Mac's
+/// default volume ignores case; on Linux this refuses more, never less). `dir` ends in a
+/// separator only when it is the root, which holds every path. The one check of ruling R-outreal
+/// for every dev tool that writes beside a folder it reads (`run`, `follow`, `init-census`,
+/// `listing-hashes`); `coverage run` and `census` have its C# twin (dev/coverage/RealPaths.cs).
+pub fn isInside(dir: []const u8, path: []const u8) bool {
+    if (path.len < dir.len or !std.ascii.eqlIgnoreCase(path[0..dir.len], dir)) return false;
+    if (path.len == dir.len) return true;
+    if (dir.len > 0 and dir[dir.len - 1] == '/') return true;
+    return path[dir.len] == '/';
 }
 
 /// Two resolved paths that may be one file: equal but for ASCII case (a Mac's default volume

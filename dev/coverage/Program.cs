@@ -63,6 +63,13 @@ public static class Program
         return 2;
     }
 
+    /// An output inside the Ecu folder: exit 2, as ediabasd-run's.
+    static int Inside(string what, string path)
+    {
+        Console.Error.WriteLine($"coverage: {what} must be outside the Ecu folder it reads: {path}");
+        return 2;
+    }
+
     static readonly string[] RunOptions = ["--out", "--jobs", "--ecu", "--interface", "--replay", "--strict-replay", "--record", "--trace", "--calls"];
 
     /// Each option once, each with a value; null when that is not so or an option is unknown.
@@ -139,9 +146,30 @@ public static class Program
                           ?? upstream
                           ?? throw new IOException("third_party/ediabaslib/EdiabasLib/Test/Ecu not found; run git submodule update --init"));
         if (!Directory.Exists(ecu)) throw new IOException($"{ecu}: no such folder");
+        // Ruling R-outreal, extended, as ediabasd-run run: no output in the Ecu folder, by the
+        // real path each output has or will have (links resolved, ASCII case folded), checked
+        // before anything is made. A mistyped path there would truncate an SGBD.
+        var ecuReal = RealPaths.Of(ecu) ?? ecu;
+        o.TryGetValue("--trace", out var traceArg);
+        foreach (var (flag, path) in new[] { ("--out", outPath), ("--calls", callsPath), ("--trace", traceArg) })
+        {
+            if (path != null && RealPaths.IsInside(ecuReal, RealPaths.WouldBe(path)))
+            {
+                return Inside(flag, RealPaths.WouldBe(path));
+            }
+        }
+
         // Upstream's folder holds BMW-derived SGBDs beside its own test SGBDs: only those may run.
         var guarded = upstream != null && string.Equals(ecu, FullDir(upstream), StringComparison.OrdinalIgnoreCase);
         var runs = JobList.Load(o.GetValueOrDefault("--jobs") ?? JobList.DefaultPath(), checkSgbds: guarded);
+        if (traceArg != null)
+        {
+            foreach (var run in runs.Where(r => r.Trace))
+            {
+                var at = RealPaths.WouldBe(Path.Combine(traceArg, run.Run + ".trc"));
+                if (RealPaths.IsInside(ecuReal, at)) return Inside($"--trace: the trace file of run {run.Run}", at);
+            }
+        }
 
         var recording = strictReplay ?? replay;
         if (recording != null && !File.Exists(recording)) throw new FileNotFoundException($"{recording}: no such recording");
