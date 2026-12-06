@@ -9,3 +9,5 @@
 {"sgbd":"fix_gate_dcan","job":"STATUS_LEER","outcome":"nothing_sent","frame":null,"service":null,"refusal":null,"error":null}
 {"sgbd":"fix_gate_grp","job":"<ident>","outcome":"let_through","frame":"8212F11A801F","service":"1A","refusal":null,"error":"EDIABAS_IFH_0003"}
 {"sgbd":"fix_gate_grp_dcan","job":"<ident>","outcome":"let_through","frame":"8212F11A801F","service":"1A","refusal":null,"error":"EDIABAS_IFH_0003"}
+{"sgbd":"fix_gate_sends","job":"<init>","outcome":"let_through","frame":"8212F11A801F","service":"1A","refusal":null,"error":"EDIABAS_IFH_0003"}
+{"sgbd":"fix_gate_trap","job":"<init>","outcome":"refused","frame":null,"service":null,"refusal":"ds2","error":null}

@@ -2265,10 +2265,12 @@ test "ediabasd-run gate-screen on the fixtures: the rows are gate-rows.jsonl's b
     const a = c.arena.allocator();
     const o = @import("cli_options");
     const ecu = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.fixtures_ecu, a);
-    const r = try c.run(&.{ "gate-screen", "--ecu", ecu, "--rows", "rows.jsonl", "fix_gate", "fix_gate_dcan", "fix_gate_grp", "fix_gate_grp_dcan" });
+    const r = try c.run(&.{ "gate-screen", "--ecu", ecu, "--rows", "rows.jsonl", "fix_gate", "fix_gate_dcan", "fix_gate_grp", "fix_gate_grp_dcan", "fix_gate_sends", "fix_gate_trap" });
     try testing.expectEqual(@as(u8, 0), r.code);
-    try testing.expectEqualStrings("ediabasd-run: 10 rows of 4 SGBDs written to rows.jsonl: refused 1, let_through 3, nothing_sent 6\n" ++
-        "ediabasd-run: parameter blocks: 4 SGBDs set one, the longest 30 elements; 0 SGBDs ran xsetpar with IFH-0041 trapped, 0 of them for a concept with no transport here\n", r.stderr);
+    // fix_gate_sends: its <init> sends (let through); fix_gate_trap: its <init> sets DS2 with
+    // IFH-0041 masked, which the gate refuses: one SGBD trapping, for a concept with no transport.
+    try testing.expectEqualStrings("ediabasd-run: 12 rows of 6 SGBDs written to rows.jsonl: refused 2, let_through 4, nothing_sent 6\n" ++
+        "ediabasd-run: parameter blocks: 6 SGBDs set one, the longest 30 elements; 1 SGBDs ran xsetpar with IFH-0041 trapped, 1 of them for a concept with no transport here\n", r.stderr);
     const golden = try readAbs(a, o.gate_rows);
     const got = try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited);
     var want_lines: usize = 0;
@@ -2284,8 +2286,9 @@ test "ediabasd-run gate-screen on the fixtures: the rows are gate-rows.jsonl's b
             want_lines += 1;
         }
     }
-    // {"policyVersion":N}, fix_gate's four and fix_gate_grp's one.
-    try testing.expectEqual(6, want_lines);
+    // {"policyVersion":N}, fix_gate's four, fix_gate_grp's one, fix_gate_sends' and fix_gate_trap's
+    // <init>.
+    try testing.expectEqual(8, want_lines);
     try testing.expectEqual(std.mem.count(u8, golden, "\n"), std.mem.count(u8, got, "\n"));
 }
 

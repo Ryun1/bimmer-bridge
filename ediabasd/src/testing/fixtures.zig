@@ -5,7 +5,8 @@
 //! capture interface); the Zig engine is judged against what it gives.
 //!
 //! `fixtures OUT_DIR` writes `fix_core.prg`, `fix_files.prg`, `fix_host.prg`, `fix_iface.prg`,
-//! `fix_clock.prg`, `fix_gate.prg`, `fix_gate_dcan.prg` and `fixture.txt` into OUT_DIR.
+//! `fix_clock.prg`, `fix_gate.prg`, `fix_gate_dcan.prg`, `fix_gate_sends.prg`, `fix_gate_trap.prg`,
+//! `fix_gate_grp.grp`, `fix_gate_grp_dcan.grp` and `fixture.txt` into OUT_DIR.
 //! `zig build fixtures` runs it into zig-out/fixtures/Ecu. The files are never tracked.
 //!
 //! fix_core.prg is for the Zig interpreter core (plan 2): its jobs run the ported opcodes upstream's
@@ -1233,6 +1234,8 @@ pub fn main(init: std.process.Init) !u8 {
     try dir.writeFile(io, .{ .sub_path = "fix_gate_grp.grp", .data = fixGateGrp(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_gate_grp_dcan.grp", .data = fixGateGrpDcan(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_gate_dcan.prg", .data = fixGateDcan(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_gate_sends.prg", .data = fixGateInitSends(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_gate_trap.prg", .data = fixGateTrap(arena) });
     try dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
     return 0;
 }
@@ -1803,7 +1806,7 @@ test "the fixtures' test binary holds no device open" {
 
 const gate_screen = ediabasd.dev.gate_screen;
 
-/// fix_gate with an INITIALISIERUNG that sends the ident request (not written by `fixtures`).
+/// fix_gate_sends.prg: fix_gate with an INITIALISIERUNG that sends the ident request.
 fn fixGateInitSends(arena: std.mem.Allocator) []u8 {
     return gateSgbd(arena, "FIX_GATE_SENDS", gateInit(arena, &gate_fast_block, true));
 }
@@ -1820,7 +1823,7 @@ fn wordBlock(comptime values: []const u16) best_asm.Arg {
     return bytesArg(&bytes);
 }
 
-/// An SGBD whose INITIALISIERUNG masks IFH-0041's trap and sets a DS2 block (a concept upstream has
+/// fix_gate_trap.prg: an SGBD whose INITIALISIERUNG masks IFH-0041's trap and sets a DS2 block (a concept upstream has
 /// a transport for and this engine has not): what ruling P4-R9's tally counts.
 fn fixGateTrap(arena: std.mem.Allocator) []u8 {
     const bit = ediabasd.interp.errors.trapBit(ediabasd.interp.errors.ifh_0041);
@@ -1975,10 +1978,12 @@ test "gate-screen: an SGBD that sets D-CAN is nothing_sent with IFH-0014" {
     }
 }
 
-test "gate-screen rows of fix_gate and fix_gate_grp are gate-rows.jsonl's, byte for byte; the D-CAN fixtures' differ only as their tests say" {
+test "gate-screen rows of fix_gate, fix_gate_grp, fix_gate_sends and fix_gate_trap are gate-rows.jsonl's, byte for byte; the D-CAN fixtures' differ only as their tests say" {
     const golden = @embedFile("gate_rows");
-    // The .NET tool's order; the rows are sorted all the same.
-    const g = try GateRun.init(&.{ "fix_gate_grp_dcan", "fix_gate_dcan", "fix_gate_grp", "fix_gate" }, &.{});
+    // The .NET tool's order; the rows are sorted all the same. fix_gate_sends and fix_gate_trap
+    // too (final review B, Minor 4): the INITIALISIERUNG-sends branch and a refused concept under
+    // a masked trap, each held to the reference's row.
+    const g = try GateRun.init(&.{ "fix_gate_grp_dcan", "fix_gate_dcan", "fix_gate_grp", "fix_gate", "fix_gate_sends", "fix_gate_trap" }, &.{});
     defer g.deinit();
     const a = g.arena.allocator();
     // What the golden file's D-CAN rows become here. fix_gate_dcan's: nothing_sent with IFH-0014
@@ -2004,15 +2009,21 @@ test "gate-screen rows of fix_gate and fix_gate_grp are gate-rows.jsonl's, byte 
     try testing.expectEqual(4, dcan);
     try testing.expectEqual(1, dcan_group);
     try testing.expectEqualStrings(want.items, g.text);
-    // fix_gate's and fix_gate_grp's rows are the golden file's own lines.
+    // fix_gate's, fix_gate_grp's, fix_gate_sends' and fix_gate_trap's rows are the golden file's
+    // own lines: fix_gate's four, fix_gate_grp's one, and one <init> each for the other two (an
+    // INITIALISIERUNG that sends, or whose concept the gate refuses, ends the SGBD's screen).
     var same: usize = 0;
     var got = std.mem.splitScalar(u8, g.text, '\n');
     while (got.next()) |line| {
-        if (!std.mem.startsWith(u8, line, "{\"sgbd\":\"fix_gate\",") and !std.mem.startsWith(u8, line, "{\"sgbd\":\"fix_gate_grp\",")) continue;
+        const own = for ([_][]const u8{ "fix_gate", "fix_gate_grp", "fix_gate_sends", "fix_gate_trap" }) |sgbd_name| {
+            if (std.mem.startsWith(u8, line, "{\"sgbd\":\"") and std.mem.startsWith(u8, line["{\"sgbd\":\"".len..], sgbd_name) and
+                std.mem.startsWith(u8, line["{\"sgbd\":\"".len + sgbd_name.len ..], "\",")) break true;
+        } else false;
+        if (!own) continue;
         try testing.expect(std.mem.indexOf(u8, golden, line) != null);
         same += 1;
     }
-    try testing.expectEqual(5, same);
+    try testing.expectEqual(7, same);
 }
 
 test "gate-screen tallies the parameter blocks and the IFH-0041 traps around xsetpar (rulings P4-R9, P4-R14)" {
