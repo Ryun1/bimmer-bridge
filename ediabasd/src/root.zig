@@ -927,6 +927,14 @@ fn testOnly(a: std.mem.Allocator, path: []const u8, text: [:0]const u8, toks: []
         i = end + 1;
     }
     // The fixed point: names reached from reached items.
+    // The names this file binds to itself (`const Me = @This();`), anywhere in it.
+    var self_names: std.ArrayList([]const u8) = .empty;
+    for (toks, 0..) |t, ti| {
+        if (t.tag == .keyword_const and ti + 6 < toks.len and toks[ti + 1].tag == .identifier and toks[ti + 2].tag == .equal and
+            toks[ti + 3].tag == .builtin and std.mem.eql(u8, tokenText(text, toks[ti + 3]), "@This") and
+            toks[ti + 4].tag == .l_paren and toks[ti + 5].tag == .r_paren)
+            try self_names.append(a, try identName(a, tokenText(text, toks[ti + 1])));
+    }
     const live = try a.alloc(bool, items.items.len);
     for (items.items, live) |it, *l| l.* = it.root;
     var changed = true;
@@ -936,11 +944,12 @@ fn testOnly(a: std.mem.Allocator, path: []const u8, text: [:0]const u8, toks: []
         for (items.items, live) |it, l| {
             if (!l) continue;
             for (toks[it.start .. it.end + 1], it.start..) |tok, ti| switch (tok.tag) {
-                // `x.name` is a member of x, and `name:` a field, a parameter or a label (none
-                // of which may shadow a declaration), not this file's `name`.
-                // A name defined (`fn name`, `const name`, `var name`) is not one used.
+                // `x.name` is a member of x, not this file's `name`, unless x is this file under
+                // another name (`ownMember`); `name:` is a field, a parameter or a label (none of
+                // which may shadow a declaration). A name defined (`fn name`, `const name`,
+                // `var name`) is not one used.
                 .identifier => if ((ti == 0 or (toks[ti - 1].tag != .period and toks[ti - 1].tag != .keyword_fn and toks[ti - 1].tag != .keyword_const and toks[ti - 1].tag != .keyword_var) or
-                    ownMember(text, toks, ti)) and
+                    try ownMember(a, path, text, toks, ti, self_names.items)) and
                     !(ti + 1 < toks.len and toks[ti + 1].tag == .colon))
                     try names.put(a, try identName(a, tokenText(text, tok)), {}),
                 // A string names a declaration only as @field's name.
@@ -966,17 +975,25 @@ fn testOnly(a: std.mem.Allocator, path: []const u8, text: [:0]const u8, toks: []
 }
 
 /// Whether the identifier at `ti`, after a `.`, names a declaration of the file it is in: a
-/// member of `self`, `Self` or `@This()`, or a decl literal called with no left operand
-/// (`.helper()`). Fix round 1 (S6): such a reference reaches the declaration.
-fn ownMember(text: []const u8, toks: []const std.zig.Token, ti: usize) bool {
+/// member of `self`, `Self`, `@This()`, any name the file binds to `@This()` (`self_names`) or
+/// the file's import of itself, or a decl literal called with no left operand (`.helper()`).
+/// Fix round 1 of task 10 (S6) and of task 11 (S1): such a reference reaches the declaration.
+fn ownMember(a: std.mem.Allocator, path: []const u8, text: []const u8, toks: []const std.zig.Token, ti: usize, self_names: []const []const u8) !bool {
     if (ti < 2 or toks[ti - 1].tag != .period) return false;
     const left = toks[ti - 2];
     if (left.tag == .identifier) {
-        const l = tokenText(text, left);
-        return std.mem.eql(u8, l, "self") or std.mem.eql(u8, l, "Self");
+        const l = try identName(a, tokenText(text, left));
+        return std.mem.eql(u8, l, "self") or std.mem.eql(u8, l, "Self") or named(self_names, l);
     }
     if (left.tag == .r_paren and ti >= 4 and toks[ti - 3].tag == .l_paren and toks[ti - 4].tag == .builtin) {
         return std.mem.eql(u8, tokenText(text, toks[ti - 4]), "@This");
+    }
+    // `@import("<this file>").name`, the path read as Zig reads it, without letter case.
+    if (left.tag == .r_paren and ti >= 5 and toks[ti - 3].tag == .string_literal and toks[ti - 4].tag == .l_paren and
+        toks[ti - 5].tag == .builtin and std.mem.eql(u8, tokenText(text, toks[ti - 5]), "@import"))
+    {
+        const target = literal(a, tokenText(text, toks[ti - 3])) catch return true;
+        return std.ascii.eqlIgnoreCase(try importedPath(a, path, target), path);
     }
     const operand_end = switch (left.tag) {
         .r_paren, .r_bracket, .r_brace, .question_mark, .string_literal, .number_literal, .char_literal, .period_asterisk => true,
@@ -1768,16 +1785,28 @@ test "testOnly: a test block and what only tests name are test-only; what the co
         \\fn helper(_: Self) void { _ = e; }
         \\fn other() void { _ = fe; }
         \\fn third() void { _ = ge; }
+        \\const he = @import("he.zig");
+        \\const ie = @import("ie.zig");
+        \\const je = @import("je.zig");
+        \\const Me = @This();
+        \\pub fn n(x: anytype) void { Me.fourth(); @import("x.zig").fifth(); x.sixth(); @import("y.zig").seventh(); }
+        \\fn fourth() void { _ = he; }
+        \\fn fifth() void { _ = ie; }
+        \\fn sixth() void { _ = je; }
+        \\const ke = @import("ke.zig");
+        \\fn seventh() void { _ = ke; }
     ;
     const got = try importsOfMasked(a, .{ .path = "x.zig", .text = text, .decoded = text }, try testOnly(a, "x.zig", text, try tokensOf(a, text)));
     // Fix round 1 (S6): `self.helper()`, `Self.other()` and `@This().third()` reach their
     // declarations, and so the imports only they name.
-    try std.testing.expectEqual(5, got.files.len);
-    try std.testing.expectEqualStrings("a.zig", got.files[0]);
-    try std.testing.expectEqualStrings("c.zig", got.files[1]);
-    try std.testing.expectEqualStrings("e.zig", got.files[2]);
-    try std.testing.expectEqualStrings("fe.zig", got.files[3]);
-    try std.testing.expectEqualStrings("ge.zig", got.files[4]);
+    // Task 11 fix round 1 (S1): so do `Me.fourth()` for `const Me = @This()` and the file's
+    // import of itself (`@import("x.zig").fifth()`); a member of another value (`x.sixth()`) or
+    // of another file (`@import("y.zig").seventh()`) does not.
+    // (`x.zig` and `y.zig` are the imports `n` itself makes.)
+    try std.testing.expectEqual(9, got.files.len);
+    for ([_][]const u8{ "a.zig", "c.zig", "e.zig", "fe.zig", "ge.zig", "he.zig", "ie.zig", "x.zig", "y.zig" }, got.files) |want, f| {
+        try std.testing.expectEqualStrings(want, f);
+    }
 }
 
 /// The option names build.zig declares: the first string given to each `addOption(…)` or
