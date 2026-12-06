@@ -785,13 +785,18 @@ const not_installed = [_][]const u8{ "link", "interp", "dev", "testing" };
 const front_test_helpers = [_][]const u8{ "testing/sgbd_builder.zig", "testing/ecu.zig" };
 
 fn inNotInstalled(path: []const u8) bool {
-    // The engine runner and its cable (plan 5, task 9) run the interpreter on the link: the
-    // installed front reaches neither until the job service is wired in.
-    if (named(&engine_files, path)) return true;
     for (not_installed) |d| {
         if (std.mem.startsWith(u8, path, d) and path.len > d.len and path[d.len] == '/') return true;
     }
     return false;
+}
+
+/// What the installed front may not reach: the folders above, and the engine runner and its
+/// cable (plan 5, task 9), which run the interpreter on the link, until the job service is
+/// wired in. Not what the word scan below skips: that is `inNotInstalled` alone, so the two
+/// engine files are scanned for the word as every other service file is.
+fn unreachableFromFront(path: []const u8) bool {
+    return inNotInstalled(path) or named(&engine_files, path);
 }
 
 /// root.zig's file declarations, `pub const name = @import("path");`, by name; a namespace
@@ -842,7 +847,7 @@ test "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp
     for ([_][]const u8{ "front.zig", "main.zig", "stdio.zig", "health.zig" }) |path| {
         const imports = try importsOf(a, sourceAt(files, path) orelse return error.TestUnexpectedResult);
         for (imports.files) |target| {
-            if (inNotInstalled(target) and !std.mem.eql(u8, target, front_test_helpers[0])) {
+            if (unreachableFromFront(target) and !std.mem.eql(u8, target, front_test_helpers[0])) {
                 found += 1;
                 std.debug.print("{s} imports {s}\n", .{ path, target });
             }
@@ -862,7 +867,7 @@ test "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp
     try queue.append(a, "main.zig");
     try seen.put(a, "main.zig", {});
     while (queue.pop()) |path| {
-        if (inNotInstalled(path) and !named(&front_test_helpers, path)) {
+        if (unreachableFromFront(path) and !named(&front_test_helpers, path)) {
             found += 1;
             std.debug.print("the installed front reaches {s}\n", .{path});
             continue;
@@ -939,9 +944,11 @@ test "outside link/, interp/, dev/ and testing/, no source file holds the word r
     var scanned: usize = 0;
     var found: usize = 0;
     var in_root: usize = 0;
+    var engine_scanned: usize = 0;
     for (try readSources(a)) |f| {
         if (inNotInstalled(f.path)) continue;
         scanned += 1;
+        if (named(&engine_files, f.path)) engine_scanned += 1;
         const lower = try std.ascii.allocLowerString(a, f.text);
         var at: usize = 0;
         while (std.mem.indexOfPos(u8, lower, at, word)) |pos| : (at = pos + 1) {
@@ -956,6 +963,9 @@ test "outside link/, interp/, dev/ and testing/, no source file holds the word r
     }
     try std.testing.expectEqual(0, found);
     try std.testing.expect(scanned >= 15);
+    // The engine runner and its cable are scanned as the other service files are (task 9 review,
+    // Important 2).
+    try std.testing.expectEqual(engine_files.len, engine_scanned);
     // The `testing` namespace declares the replay opener.
     try std.testing.expect(in_root >= 2);
 }
@@ -1043,12 +1053,15 @@ const service_test_helpers = [_][]const u8{"testing/scripted_runner.zig"};
 const service_interp_files = [_][]const u8{ "inter" ++ "p/clock.zig", "inter" ++ "p/numbers.zig", "inter" ++ "p/results.zig" };
 
 /// The engine runner and the cable it is given (plan 5, task 9): the one place of service/ that
-/// runs the interpreter on the link. Each is scanned with the service files' waiver and more:
-/// of the interpreter it may import `engine_interp_files` (the engine and what building one
-/// takes) and name no declaration; of the link, `engine_link_files`; of the test helpers,
-/// `engine_test_helpers` beside the service's. Rule (d) keeps every other scanned file from
-/// importing one of them, and the closure test keeps the installed front from reaching them.
+/// runs the interpreter on the link. Both may import `engine_link_files` of the link. The
+/// runner alone (`engine_runner_files`) is scanned with the service files' waiver and more: of
+/// the interpreter it may import `engine_interp_files` (the engine and what building one takes)
+/// and name no declaration; of the test helpers, `engine_test_helpers` beside the service's. The
+/// cable has no other waiver: it is scanned as a plain file. Rule (d) keeps every other scanned
+/// file from importing one of them, and the closure test keeps the installed front from
+/// reaching them.
 const engine_files = [_][]const u8{ "service/cable.zig", "service/engine_runner.zig" };
+const engine_runner_files = [_][]const u8{"service/engine_runner.zig"};
 const engine_interp_files = [_][]const u8{
     "inter" ++ "p/engine.zig",        "inter" ++ "p/clock.zig",   "inter" ++ "p/container.zig", "inter" ++ "p/iface.zig",
     "inter" ++ "p/iface_offline.zig", "inter" ++ "p/machine.zig", "inter" ++ "p/errors.zig",    "inter" ++ "p/props.zig",
@@ -1197,7 +1210,8 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
     const link_file = named(&link_names_interp, path) or named(&link_test_helpers, path);
     const service_helper = named(&service_test_helpers, path);
     const engine_file = named(&engine_files, path);
-    const service_file = named(&service_names_interp, path) or service_helper or engine_file;
+    const engine_runner_file = named(&engine_runner_files, path);
+    const service_file = named(&service_names_interp, path) or service_helper or engine_runner_file;
     const helper = named(&testing_allowed, path);
     if (if (link_file or service_file) namesDecl(code, "inter" ++ "p") else namesInterp(code)) return "reaches the interpreter";
     if (namesDecl(code, "dev")) return "names the module's dev runner (.dev)";
@@ -1221,10 +1235,10 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
         const imported = try importedPath(a, path, target);
         if (std.mem.eql(u8, imported, "..") or std.mem.startsWith(u8, imported, "../")) return try std.fmt.allocPrint(a, "imports a path outside the source folder ({s})", .{target});
         if (!link_file and !helper and !service_helper and hasParentSegment(target) and !parentOnce(path, target)) return try std.fmt.allocPrint(a, "imports a path with a .. segment ({s})", .{target});
-        if (std.mem.startsWith(u8, imported, "inter" ++ "p/") and !(link_file and named(&link_interp_files, imported)) and !(service_file and named(&service_interp_files, imported)) and !(engine_file and named(&engine_interp_files, imported))) return try std.fmt.allocPrint(a, "reaches the interpreter ({s})", .{imported});
+        if (std.mem.startsWith(u8, imported, "inter" ++ "p/") and !(link_file and named(&link_interp_files, imported)) and !(service_file and named(&service_interp_files, imported)) and !(engine_runner_file and named(&engine_interp_files, imported))) return try std.fmt.allocPrint(a, "reaches the interpreter ({s})", .{imported});
         if (std.mem.startsWith(u8, imported, "dev/")) return try std.fmt.allocPrint(a, "imports the dev runner ({s})", .{imported});
         if (std.mem.startsWith(u8, imported, "testing/")) {
-            if (!named(&testing_allowed, imported) and !(link_file and named(&link_test_helpers, imported)) and !(service_file and named(&service_test_helpers, imported)) and !(engine_file and named(&engine_test_helpers, imported))) {
+            if (!named(&testing_allowed, imported) and !(link_file and named(&link_test_helpers, imported)) and !(service_file and named(&service_test_helpers, imported)) and !(engine_runner_file and named(&engine_test_helpers, imported))) {
                 return try std.fmt.allocPrint(a, "imports a test helper that is not on the list ({s})", .{imported});
             }
         }
@@ -1361,6 +1375,12 @@ test "R-nointerp: the engine runner's waiver and no more (plan 5, task 9)" {
         // What the waiver allows.
         .{ .path = "service/engine_runner.zig", .code = "const e = @import(\"../" ++ name ++ "/engine.zig\"); const l = @import(\"../link/live.zig\"); const r = @import(\"runner.zig\"); const c = @import(\"../testing/cable_rig.zig\");", .why = null },
         .{ .path = "service/cable.zig", .code = "const l = @import(\"../link/live.zig\");", .why = null },
+        // The cable's waiver is the link's Live and no more (task 9 review, Minor 4).
+        .{ .path = "service/cable.zig", .code = "const e = @import(\"../" ++ name ++ "/engine.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "service/cable.zig", .code = "const e = @import(\"../" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "service/cable.zig", .code = "_ = @import(\"root\")." ++ name ++ ".engine;", .why = "reaches the interpreter" },
+        .{ .path = "service/cable.zig", .code = "const c = @import(\"../testing/cable_rig.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "service/cable.zig", .code = "const r = @import(\"runner.zig\");", .why = "imports a service file that names the interpreter" },
     }) |c| {
         const got = try breaksNoInterp(a, c.path, c.code);
         if (c.why) |w| {
@@ -1370,9 +1390,12 @@ test "R-nointerp: the engine runner's waiver and no more (plan 5, task 9)" {
             };
         } else try std.testing.expectEqual(null, got);
     }
-    try std.testing.expect(inNotInstalled("service/engine_runner.zig"));
-    try std.testing.expect(inNotInstalled("service/cable.zig"));
-    try std.testing.expect(!inNotInstalled("service/service.zig"));
+    try std.testing.expect(unreachableFromFront("service/engine_runner.zig"));
+    try std.testing.expect(unreachableFromFront("service/cable.zig"));
+    try std.testing.expect(!unreachableFromFront("service/service.zig"));
+    // The replay-word scan skips neither (task 9 review, Important 2).
+    try std.testing.expect(!inNotInstalled("service/engine_runner.zig"));
+    try std.testing.expect(!inNotInstalled("service/cable.zig"));
 }
 
 test "R-nointerp: what counts as naming the interpreter, the dev runner or a test helper" {
