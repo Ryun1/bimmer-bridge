@@ -109,13 +109,16 @@ const Allowed = enum {
 /// The cases whose answer here differs from the reference's, each with its reason and how far
 /// it may differ (`Allowed`, which `differenceAllowed` checks).
 const differs = [_]struct { name: []const u8, reason: []const u8, allowed: Allowed = .message_only }{
-    // P5-R14 b: the Zig screen refuses each as having no description (sgbd.zig flags the job);
-    // the reference refuses it with another message, as testing/fixtures.zig's
-    // refused_with_another_message lists with the same reasons.
+    // P5-R14 b, P5-R41: the Zig screen refuses each flagged job with a message of its own (no
+    // approval can let it run); the reference refuses it with another message, as
+    // testing/fixtures.zig's refused_with_another_message lists with the same reasons.
     .{ .name = "screen: shape: a lower-case jobname: line before the job's own block", .reason = "P5-R14 b: the reference reads the first block's term (schreib)" },
     .{ .name = "screen: shape: a lower-case arg: line as the first argument", .reason = "P5-R14 b: the reference reads the argument comment of the row the lower-case arg: starts (setz)" },
     .{ .name = "screen: shape: an ARGCOMMENT after a RESULT line", .reason = "P5-R14 b: the reference adds the comment to the last ARG row (setz)" },
     .{ .name = "screen: shape: two blocks whose names differ only in case", .reason = "P5-R14 b: the reference reads the upper-case block's term (schreib)" },
+    .{ .name = "screen: shape: a JOBNAME line ending in CR", .reason = "P5-R41: the reference refuses it as having no description; here no approval can let it run, and the message says so" },
+    .{ .name = "screen: shape: a JOBNAME line ending in NUL", .reason = "P5-R41: the reference refuses it as having no description; here no approval can let it run, and the message says so" },
+    .{ .name = "screen: shape: a JOBNAME line ending in a space", .reason = "P5-R41: the reference refuses it as having no description; here no approval can let it run, and the message says so" },
     .{ .name = "screen: shape: a JOBNAME line with a leading space, then the name's own block", .reason = "P5-R14 b: the reference reads only the second block (schreib)" },
     .{ .name = "screen: shape: a line past 1,097 bytes", .reason = "P5-R14 b: the reference reads the line's rest as a JOBCOMMENT (schreib)" },
     .{ .name = "screen: shape: a pinned description whose line ends in CR", .reason = "P5-R14 b: the reference's text keeps the CR, so its hash is not the pin's" },

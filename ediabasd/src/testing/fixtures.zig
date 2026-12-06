@@ -2626,15 +2626,18 @@ test "fix_shapes.prg: sgbd.zig flags each job whose description EdiabasLib reads
     }
 }
 
-/// The "screen: shape:" cases in which the reference refuses with another message than "has no
-/// description": the Zig screen refuses each as having no description (P5-R14 b: the job is
-/// flagged), so the two differ in message and details only. A case may be on this list only
-/// if both refuse (the test below and the cases test check it).
+/// The "screen: shape:" cases in which the reference refuses with another message than the Zig
+/// screen's: the Zig screen refuses each flagged job with a message of its own (P5-R14 b,
+/// P5-R41: no approval can let it run), so the two differ in message and details only. A case
+/// may be on this list only if both refuse (the test below and the cases test check it).
 const refused_with_another_message = [_]struct { name: []const u8, why: []const u8 }{
     .{ .name = "screen: shape: a lower-case jobname: line before the job's own block", .why = "the reference reads the first block's term (schreib)" },
     .{ .name = "screen: shape: a lower-case arg: line as the first argument", .why = "the reference reads the argument comment of the row the lower-case arg: starts (setz)" },
     .{ .name = "screen: shape: an ARGCOMMENT after a RESULT line", .why = "the reference adds the comment to the last ARG row (setz)" },
     .{ .name = "screen: shape: two blocks whose names differ only in case", .why = "the reference reads the upper-case block's term (schreib)" },
+    .{ .name = "screen: shape: a JOBNAME line ending in CR", .why = "the reference finds no description (has no description); P5-R41's message here" },
+    .{ .name = "screen: shape: a JOBNAME line ending in NUL", .why = "the reference finds no description (has no description); P5-R41's message here" },
+    .{ .name = "screen: shape: a JOBNAME line ending in a space", .why = "the reference finds no description (has no description); P5-R41's message here" },
     .{ .name = "screen: shape: a JOBNAME line with a leading space, then the name's own block", .why = "the reference reads only the second block (schreib)" },
     .{ .name = "screen: shape: a line past 1,097 bytes", .why = "the reference reads the line's rest as a JOBCOMMENT (schreib)" },
     .{ .name = "screen: shape: a pinned description whose line ends in CR", .why = "the reference's text keeps the CR, so its hash is not the pin's" },
@@ -2777,8 +2780,8 @@ test "job-cases.json's screen: cases, through the job service's screen reading t
     // 24 screen: cases. The first eleven: one is an exact name, two pass (a matching pin, a
     // description written in lower case), eight are refused, the two used-file cases among
     // them. P5-R14's thirteen shape cases: two controls pass (a lower-case key neither
-    // reading sees), eleven are refused, eight of them with another message (the list above)
-    // and three, as the reference does, as having no description.
+    // reading sees), eleven are refused, each with another message (the list above): eight
+    // the reference refuses for what its reading finds, three as having no description.
     try testing.expectEqual(24, cases);
     try testing.expectEqual(23, screened);
     try testing.expectEqual(4, passed);
@@ -3170,7 +3173,7 @@ fn sameDescriptions(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, ecu_path:
         for (f.jobs) |j| {
             const given = switch (try src.description(a, ecu, j.name)) {
                 .lines => |l| l,
-                .absent, .failed => continue,
+                .absent, .differs, .failed => continue,
             };
             compared += 1;
             const ran = runJobComments(&r, &published, ecu, j.name);
