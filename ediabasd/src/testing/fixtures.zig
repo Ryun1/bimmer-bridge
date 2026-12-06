@@ -6,7 +6,8 @@
 //!
 //! `fixtures OUT_DIR` writes `fix_core.prg`, `fix_files.prg`, `fix_host.prg`, `fix_iface.prg`,
 //! `fix_clock.prg`, `fix_gate.prg`, `fix_gate_dcan.prg`, `fix_gate_sends.prg`, `fix_gate_trap.prg`,
-//! `fix_gate_grp.grp`, `fix_gate_grp_dcan.grp` and `fixture.txt` into OUT_DIR.
+//! `fix_gate_grp.grp`, `fix_gate_grp_dcan.grp`, `fix_ds2.prg`, `fix_ds2i.prg`, `fix_ds2x.prg` and
+//! `fixture.txt` into OUT_DIR.
 //! `zig build fixtures` runs it into zig-out/fixtures/Ecu. The files are never tracked.
 //!
 //! fix_core.prg is for the Zig interpreter core (plan 2): its jobs run the ported opcodes upstream's
@@ -15,6 +16,9 @@
 //! the Core group, the result-storing opcodes and the group it is about, in that order, and sets
 //! every register (and the float precision and token separator, which also survive from job to
 //! job) before it reads it.
+//!
+//! fix_ds2.prg, fix_ds2i.prg and fix_ds2x.prg are the DS2 plan's (task 1): what the DS2 census
+//! (dev/census/Ds2Census.cs) is tested on, and the first two what the DS2 tasks after it run.
 //!
 //! fix_host.prg, fix_iface.prg and fix_clock.prg are for plan 3: the host opcodes corpus a's trace
 //! never runs (etag, ergsysi, the plugin, wait and config opcodes; the 23 interface opcodes,
@@ -1210,6 +1214,206 @@ pub fn fixGateDcan(arena: std.mem.Allocator) []u8 {
     return gateSgbd(arena, "FIX_GATE_DCAN", gateInit(arena, &gate_dcan_block, false));
 }
 
+// fix_ds2.prg, fix_ds2i.prg and fix_ds2x.prg (the DS2 plan, task 1): synthetic DS2 SGBDs for the
+// DS2 census (dev/census/Ds2Census.cs) and the DS2 tasks after it. The address and commands follow
+// the DS2 example in policy/telegram-cases.json (12 05 0B 03 1F). Each telegram is as the SGBD
+// hands it to the interface: the interface adds the XOR (in brackets) unless the parameter block's
+// tenth value says the SGBD supplies it, as fix_ds2i's does. All three are built listable(), so
+// BESTDIS lists them (ruling P10-F1). The plan's "The fixtures' telegrams" is their contract.
+
+/// The DS2 parameter block, nine words: concept 6, 9600 baud, address 0x12, then the timeouts.
+const ds2_block = [_]u16{ 0x0006, 9600, 0x12, 0, 0, 500, 25, 20, 0 };
+/// The same with a tenth value 0: the SGBD supplies the checksum and the interface checks none.
+const ds2_block_own_sum = ds2_block ++ [_]u16{0};
+/// KWP2000* (0x010D), eight longs, as the link cases set it.
+const ds2_kwp_block = [_]u32{ 0x010D, 9600, 500, 25, 20, 0, 2, 5000 };
+
+/// INITIALISIERUNG: xconnect (xsetpar on an unconnected interface is IFH-0056, ruling P10-F12),
+/// xsetpar of `block`, `sends` too when given, DONE 1.
+fn ds2Init(arena: std.mem.Allocator, block: best_asm.Arg, comptime sends: ?[]const u8) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xconnect", .none, .none) // xconnect
+        .op("xsetpar", block, .none); // xsetpar {block}
+    if (sends) |t| _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg(t)); // xsend   S1, {t}
+    _ = a.op("ergi", str("DONE"), .{ .imm16 = 1 }); // ergi    "DONE", #1
+    return end(&a);
+}
+
+/// A job that sends `telegram` and stores the answer as ANSWER.
+fn ds2Send(arena: std.mem.Allocator, comptime telegram: []const u8) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg(telegram)) // xsend   S1, {telegram}
+        .op("ergy", str("ANSWER"), .{ .reg_s = reg.S1 }); // ergy    "ANSWER", S1
+    return end(&a);
+}
+
+/// xawlen `lens` (two words), then ds2Send.
+fn ds2Awlen(arena: std.mem.Allocator, comptime lens: []const u8, comptime telegram: []const u8) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xawlen", bytesArg(lens), .none) // xawlen  {lens}
+        .op("xsend", .{ .reg_s = reg.S1 }, bytesArg(telegram)) // xsend   S1, {telegram}
+        .op("ergy", str("ANSWER"), .{ .reg_s = reg.S1 }); // ergy    "ANSWER", S1
+    return end(&a);
+}
+
+/// Sends 12 05 0B and the first argument as one byte (parb: 0 when there is none).
+fn ds2Arg(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("parb", .{ .reg_ab = reg.B0 }, .{ .imm8 = 1 }) // parb    B0, #1
+        .op("move", .{ .reg_s = reg.S2 }, bytesArg("\x12\x05\x0B\x00")) // move    S2, {12 05 0B 00}
+        .op("move", .{ .idx_imm = .{ .r = reg.S2, .idx = 3 } }, .{ .reg_ab = reg.B0 }) // move    S2[#3], B0
+        .op("xsend", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S2 }) // xsend   S1, S2
+        .op("ergy", str("ANSWER"), .{ .reg_s = reg.S1 }); // ergy    "ANSWER", S1
+    return end(&a);
+}
+
+/// Sends 12 04 0B (1D), then 12 05 0B and byte 3 of that answer.
+fn ds2Next(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg("\x12\x04\x0B")) // xsend   S1, {12 04 0B}
+        .op("move", .{ .reg_s = reg.S2 }, bytesArg("\x12\x05\x0B\x00")) // move    S2, {12 05 0B 00}
+        // One byte: an indexed source without a length is the rest of S1, which S2 has no room for (BIP-0001).
+        .op("move", .{ .idx_imm = .{ .r = reg.S2, .idx = 3 } }, .{ .idx_imm_len_imm = .{ .r = reg.S1, .idx = 3, .len = 1 } }) // move S2[#3], S1[#3]#1
+        .op("xsend", .{ .reg_s = reg.S3 }, .{ .reg_s = reg.S2 }) // xsend   S3, S2
+        .op("ergy", str("ANSWER"), .{ .reg_s = reg.S3 }); // ergy    "ANSWER", S3
+    return end(&a);
+}
+
+/// Frequent mode: xsendf 12 04 0B, xrequf into ANSWER, xstopf.
+fn ds2Freq(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsendf", bytesArg("\x12\x04\x0B"), .none) // xsendf  {12 04 0B}
+        .op("xrequf", .{ .reg_s = reg.S1 }, .none) // xrequf  S1
+        .op("ergy", str("ANSWER"), .{ .reg_s = reg.S1 }) // ergy    "ANSWER", S1
+        .op("xstopf", .none, .none); // xstopf
+    return end(&a);
+}
+
+/// KWP2000*, then DS2 again, then `telegram`; with `kwp_send`, `telegram` goes out under KWP2000*
+/// instead, before DS2 is set again.
+fn ds2Kwp(arena: std.mem.Allocator, comptime telegram: []const u8, kwp_send: bool) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsetpar", longBlock(&ds2_kwp_block), .none); // xsetpar {KWP2000*}
+    if (kwp_send) _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg(telegram)); // xsend   S1, {telegram}
+    _ = a.op("xsetpar", wordBlock(&ds2_block), .none); // xsetpar {DS2}
+    if (!kwp_send) _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg(telegram)); // xsend   S1, {telegram}
+    _ = a.op("ergy", str("ANSWER"), .{ .reg_s = reg.S1 }); // ergy    "ANSWER", S1
+    return end(&a);
+}
+
+/// fix_ds2.prg: the DS2 fixture of the plan's table, the interface adding the checksum.
+pub fn fixDs2(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_DS2\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Connects and sets the DS2 parameter block\n", ds2Init(arena, wordBlock(&ds2_block), null))
+        .job("IDENT", "JOBCOMMENT:Sends 12 04 00\n", ds2Send(arena, "\x12\x04\x00"))
+        .job("FS_LESEN", "JOBCOMMENT:Sends 12 04 04\n", ds2Send(arena, "\x12\x04\x04"))
+        .job("STATUS_FIX", "JOBCOMMENT:Answer length 7, 0, then sends 12 05 0B 03\n", ds2Awlen(arena, "\x07\x00\x00\x00", "\x12\x05\x0B\x03"))
+        .job("STATUS_OFFSET", "JOBCOMMENT:Answer length -1, 1, then sends 12 05 0B 04\n", ds2Awlen(arena, "\xFF\xFF\x01\x00", "\x12\x05\x0B\x04"))
+        .job("STATUS_ARG", "JOBCOMMENT:Sends 12 05 0B and its argument\nARG:WERT\nARGTYPE:int\nARGCOMMENT:the byte sent after 12 05 0B\n", ds2Arg(arena))
+        .job("STATUS_NEXT", "JOBCOMMENT:Sends 12 04 0B, then 12 05 0B and byte 3 of its answer\n", ds2Next(arena))
+        .job("STATUS_FREQ", "JOBCOMMENT:Frequent mode: sends 12 04 0B, reads one answer, stops\n", ds2Freq(arena))
+        .job("STATUS_KWP", "JOBCOMMENT:Sets KWP2000*, then DS2 again, then sends 12 04 00\n", ds2Kwp(arena, "\x12\x04\x00", false))
+        .job("STEUERN_FIX", "JOBCOMMENT:Sends 12 05 0B 03, the bytes STATUS_FIX sends\n", ds2Send(arena, "\x12\x05\x0B\x03"))
+        .job("STEUERN_OTHER", "JOBCOMMENT:Sends 12 05 0C 03\n", ds2Send(arena, "\x12\x05\x0C\x03"))
+        .listable()
+        .build();
+}
+
+/// fix_ds2i.prg: a tenth parameter 0 (the SGBD supplies the checksum), and an INITIALISIERUNG that
+/// sends.
+pub fn fixDs2Init(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_DS2I\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Connects, sets DS2 with the SGBD's own checksum, sends 12 04 00 16\n", ds2Init(arena, wordBlock(&ds2_block_own_sum), "\x12\x04\x00\x16"))
+        .job("IDENT", "JOBCOMMENT:Sends 12 04 00 16\n", ds2Send(arena, "\x12\x04\x00\x16"))
+        .job("STATUS_BADSUM", "JOBCOMMENT:Sends 12 04 0B 00, a wrong checksum\n", ds2Send(arena, "\x12\x04\x0B\x00"))
+        .listable()
+        .build();
+}
+
+/// Reads its first argument with parb, which no ARG: line declares, and sends 12 05 0B and it.
+fn ds2Undeclared(arena: std.mem.Allocator) []const u8 {
+    return ds2Arg(arena);
+}
+
+/// Sends 12 04 0B, then raises an EDIABAS error: generr #0 is out of range, BIP-0001 (Ops:1265).
+fn ds2SendErr(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg("\x12\x04\x0B")) // xsend   S1, {12 04 0B}
+        .op("generr", .{ .imm16 = 0 }, .none); // generr  #0
+    return end(&a);
+}
+
+/// Sends 12 04 0B, then 12 05 0B and the length of that answer.
+fn ds2Len(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg("\x12\x04\x0B")) // xsend   S1, {12 04 0B}
+        .op("slen", .{ .reg_ab = reg.B0 }, .{ .reg_s = reg.S1 }) // slen    B0, S1
+        .op("move", .{ .reg_s = reg.S2 }, bytesArg("\x12\x05\x0B\x00")) // move    S2, {12 05 0B 00}
+        .op("move", .{ .idx_imm = .{ .r = reg.S2, .idx = 3 } }, .{ .reg_ab = reg.B0 }) // move    S2[#3], B0
+        .op("xsend", .{ .reg_s = reg.S3 }, .{ .reg_s = reg.S2 }) // xsend   S3, S2
+        .op("ergy", str("ANSWER"), .{ .reg_s = reg.S3 }); // ergy    "ANSWER", S3
+    return end(&a);
+}
+
+/// Reads port 3 (xgetport), sends nothing.
+fn ds2Port(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xgetport", .{ .reg_l = reg.L4 }, .{ .imm8 = 3 }) // xgetport L4, #3
+        .op("ergl", str("PORT"), .{ .reg_l = reg.L4 }); // ergl    "PORT", L4
+    return end(&a);
+}
+
+/// Jumps over an xgetport no run reaches, then sends 12 04 0B.
+fn ds2PortSkipped(arena: std.mem.Allocator) []const u8 {
+    var skipped: Asm = .init(arena);
+    const port = skipped.op("xgetport", .{ .reg_l = reg.L4 }, .{ .imm8 = 3 }).bytes();
+    var a: Asm = .init(arena);
+    _ = a.op("jump", .{ .imm32 = @intCast(port.len) }, .none) // jump    over
+        .op("xgetport", .{ .reg_l = reg.L4 }, .{ .imm8 = 3 }) // xgetport L4, #3
+        .op("xsend", .{ .reg_s = reg.S1 }, bytesArg("\x12\x04\x0B")) // over: xsend S1, {12 04 0B}
+        .op("ergy", str("ANSWER"), .{ .reg_s = reg.S1 }); // ergy    "ANSWER", S1
+    return end(&a);
+}
+
+/// A jump to itself (6 bytes back from the end of the jump): runs until the census's limit.
+fn ds2Loop(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none); // here: jump here
+    return end(&a);
+}
+
+/// xraw of 12 04 0D (IDENT's bytes), the answer as ANSWER.
+fn ds2Raw(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xraw", .{ .reg_s = reg.S1 }, bytesArg("\x12\x04\x0D")) // xraw    S1, {12 04 0D}
+        .op("ergy", str("ANSWER"), .{ .reg_s = reg.S1 }); // ergy    "ANSWER", S1
+    return end(&a);
+}
+
+/// fix_ds2x.prg: the census's own cases, one job for each safety ruling a census test holds
+/// (P10-F3 to P10-F8, P10-F13, P10-F18). No task after the census uses it.
+pub fn fixDs2Extra(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_DS2X\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Connects and sets the DS2 parameter block\n", ds2Init(arena, wordBlock(&ds2_block), null))
+        .job("IDENT", "JOBCOMMENT:Sends 12 04 0D\n", ds2Send(arena, "\x12\x04\x0D"))
+        .job("STATUS_UNDECLARED", "JOBCOMMENT:Reads an argument it does not declare, sends 12 05 0B and it\n", ds2Undeclared(arena))
+        .job("STATUS_SEND_ERR", "JOBCOMMENT:Sends 12 04 0B, then raises BIP-0001\n", ds2SendErr(arena))
+        .job("STATUS_LEN", "JOBCOMMENT:Sends 12 04 0B, then 12 05 0B and the length of its answer\n", ds2Len(arena))
+        .job("STATUS_PORT", "JOBCOMMENT:Reads port 3\n", ds2Port(arena))
+        .job("STATUS_PORT_SKIPPED", "JOBCOMMENT:Jumps over a port read, sends 12 04 0B\n", ds2PortSkipped(arena))
+        .job("STATUS_LOOP", "JOBCOMMENT:Never ends\n", ds2Loop(arena))
+        .job("STATUS_F1", "JOBCOMMENT:Sends 12 04 F1\n", ds2Send(arena, "\x12\x04\xF1"))
+        .job("STEUERN_RAW", "JOBCOMMENT:Raw data 12 04 0D, IDENT's bytes\n", ds2Raw(arena))
+        .job("STEUERN_KWP", "JOBCOMMENT:Sets KWP2000*, sends 12 04 0D under it, sets DS2 again\n", ds2Kwp(arena, "\x12\x04\x0D", true))
+        .job("STEUERN_IDENT", "JOBCOMMENT:Sends 12 04 00, fix_ds2i's IDENT without its checksum\n", ds2Send(arena, "\x12\x04\x00"))
+        .job("ENDE", "JOBCOMMENT:Sends 12 04 0E\n", ds2Send(arena, "\x12\x04\x0E"))
+        .listable()
+        .build();
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
@@ -1236,6 +1440,9 @@ pub fn main(init: std.process.Init) !u8 {
     try dir.writeFile(io, .{ .sub_path = "fix_gate_dcan.prg", .data = fixGateDcan(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_gate_sends.prg", .data = fixGateInitSends(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_gate_trap.prg", .data = fixGateTrap(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_ds2.prg", .data = fixDs2(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_ds2i.prg", .data = fixDs2Init(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_ds2x.prg", .data = fixDs2Extra(arena) });
     try dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
     return 0;
 }
@@ -1327,6 +1534,34 @@ test "fix_host.prg, fix_iface.prg and fix_clock.prg read back: their jobs, each 
             try testing.expectEqualStrings(e, j.name);
             try testing.expect(std.mem.endsWith(u8, try f.jobCode(a, e), &.{ 0x1D, 0x00, 0x1D, 0x00 }));
         }
+    }
+}
+
+test "fix_ds2.prg, fix_ds2i.prg and fix_ds2x.prg read back: their jobs, each ending in eoj, and the listing lists them" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ds2 = [_][]const u8{
+        "INITIALISIERUNG", "IDENT",       "FS_LESEN",   "STATUS_FIX",  "STATUS_OFFSET", "STATUS_ARG",
+        "STATUS_NEXT",     "STATUS_FREQ", "STATUS_KWP", "STEUERN_FIX", "STEUERN_OTHER",
+    };
+    const ds2i = [_][]const u8{ "INITIALISIERUNG", "IDENT", "STATUS_BADSUM" };
+    const ds2x = [_][]const u8{
+        "INITIALISIERUNG",     "IDENT",       "STATUS_UNDECLARED", "STATUS_SEND_ERR", "STATUS_LEN",  "STATUS_PORT",
+        "STATUS_PORT_SKIPPED", "STATUS_LOOP", "STATUS_F1",         "STEUERN_RAW",     "STEUERN_KWP", "STEUERN_IDENT",
+        "ENDE",
+    };
+    for ([_][]u8{ fixDs2(a), fixDs2Init(a), fixDs2Extra(a) }, [_][]const []const u8{ &ds2, &ds2i, &ds2x }) |data, names| {
+        var diag: sgbd.Diagnostic = .{};
+        const f = try sgbd.parse(a, data, &diag);
+        try testing.expectEqual(names.len, f.jobs.len);
+        for (names, f.jobs) |e, j| {
+            try testing.expectEqualStrings(e, j.name);
+            try testing.expect(std.mem.endsWith(u8, try f.jobCode(a, e), &.{ 0x1D, 0x00, 0x1D, 0x00 }));
+        }
+        // listable(): BESTDIS, and the Zig listing held to it, list these files (ruling P10-F1).
+        var ldiag: listing.Diagnostic = .{};
+        try testing.expectEqual(null, listingError(a, data, &ldiag));
     }
 }
 
