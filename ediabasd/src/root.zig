@@ -815,6 +815,10 @@ test "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp
     // than the four: every file the installed front reaches from main.zig, by path or through the
     // engine module, transitively, is held to the same (the test helpers front.zig and
     // describe.zig import for their own tests, sgbd_builder.zig and ecu.zig, are followed too).
+    // A module build.zig binds under another known name (the engine module as `build_options`,
+    // say) is held by what the files write of it: of `build_options` and `cli_options` only an
+    // option build.zig declares, of `kline` only a declaration of libkline's root (final review
+    // B, Minor 1).
     // Cannot see: an import made only in a test is followed though the executable never holds it
     // (a false alarm, not a miss); a file wired into the executable by build.zig without an import
     // (the build.zig test below); what the compiler keeps (the symbol check in src/main.zig).
@@ -823,6 +827,8 @@ test "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp
     const a = arena.allocator();
     const files = try readSources(a);
     const decls = try rootDecls(a, sourceAt(files, "root.zig") orelse return error.TestUnexpectedResult);
+    const options = try optionNames(a, (try readPackageZig(a))[0]);
+    const kline_decls = try klineRootDecls(a);
     var found: usize = 0;
     for ([_][]const u8{ "front.zig", "main.zig", "stdio.zig", "health.zig" }) |path| {
         const imports = try importsOf(a, sourceAt(files, path) orelse return error.TestUnexpectedResult);
@@ -857,6 +863,16 @@ test "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp
             return error.TestUnexpectedResult;
         };
         const imports = try importsOf(a, f);
+        for ([_][]const u8{ "build_options", "cli_options" }) |module| {
+            for (imports.members(module)) |m| if (!named(options, m)) {
+                found += 1;
+                std.debug.print("{s}: {s}.{s} is no option build.zig declares\n", .{ path, module, m });
+            };
+        }
+        for (imports.members("kline")) |m| if (!named(kline_decls, m)) {
+            found += 1;
+            std.debug.print("{s}: kline.{s} is no declaration of libkline's root\n", .{ path, m });
+        };
         var next: std.ArrayList([]const u8) = .empty;
         try next.appendSlice(a, imports.files);
         for (imports.members("ediabasd")) |m| {
@@ -882,6 +898,74 @@ test "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp
     for ([_][]const u8{ "front.zig", "stdio.zig", "health.zig", "config.zig", "describe.zig", "latch.zig" }) |p| {
         try std.testing.expect(seen.contains(p));
     }
+    // And the names it holds modules to were read: the options main.zig and the D1 test use, and
+    // what health.zig names of libkline.
+    for ([_][]const u8{ "exe_path", "src_dir", "test_ecu_dir" }) |o| try std.testing.expect(named(options, o));
+    for ([_][]const u8{ "cable_state", "holders", "identity", "Session" }) |d| try std.testing.expect(named(kline_decls, d));
+}
+
+/// The option names build.zig declares: the first string given to each `addOption(…)` or
+/// `addOptionPath(…)`. A call whose name this cannot read fails the test.
+fn optionNames(a: std.mem.Allocator, build: Source) ![]const []const u8 {
+    const toks = try tokensOf(a, build.text);
+    var names: std.ArrayList([]const u8) = .empty;
+    for (toks, 0..) |tok, i| {
+        if (tok.tag != .identifier) continue;
+        const t = tokenText(build.text, tok);
+        if (!std.mem.eql(u8, t, "addOption") and !std.mem.eql(u8, t, "addOptionPath")) continue;
+        if (i + 1 >= toks.len or toks[i + 1].tag != .l_paren) return error.TestUnexpectedResult;
+        var depth: usize = 0;
+        const name = for (toks[i + 1 ..]) |u| {
+            switch (u.tag) {
+                .l_paren, .l_bracket, .l_brace => depth += 1,
+                .r_paren, .r_bracket, .r_brace => {
+                    depth -= 1;
+                    if (depth == 0) break null;
+                },
+                .string_literal => if (depth == 1) break u,
+                else => {},
+            }
+        } else null;
+        try names.append(a, try literal(a, tokenText(build.text, name orelse return error.TestUnexpectedResult)));
+    }
+    return names.items;
+}
+
+/// The names libkline's root (kline/src/root.zig) declares `pub`, at its top level.
+fn klineRootDecls(a: std.mem.Allocator) ![]const []const u8 {
+    const path = try std.fs.path.join(a, &.{ try packageDir(), "..", "kline", "src", "root.zig" });
+    const text = try std.Io.Dir.cwd().readFileAllocOptions(std.testing.io, path, a, .unlimited, .of(u8), 0);
+    const toks = try tokensOf(a, text);
+    var names: std.ArrayList([]const u8) = .empty;
+    var depth: usize = 0;
+    for (toks, 0..) |tok, i| {
+        switch (tok.tag) {
+            .l_brace => depth += 1,
+            .r_brace => depth -|= 1,
+            else => {},
+        }
+        if (depth != 0 or tok.tag != .keyword_pub or i + 2 >= toks.len) continue;
+        if (toks[i + 1].tag != .keyword_const and toks[i + 1].tag != .keyword_fn) continue;
+        if (toks[i + 2].tag != .identifier) continue;
+        try names.append(a, try identName(a, tokenText(text, toks[i + 2])));
+    }
+    return names.items;
+}
+
+test "optionNames reads each option's name, whatever its type or value" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text: [:0]const u8 =
+        \\o.addOption([]const u8, "dir", b.option([]const u8, "other", "help") orelse "x");
+        \\o.addOption(bool, "flag", false);
+        \\p.addOptionPath("exe_path", exe.getEmittedBin());
+    ;
+    const names = try optionNames(a, .{ .path = "build.zig", .text = text, .decoded = text });
+    try std.testing.expectEqual(3, names.len);
+    try std.testing.expectEqualStrings("dir", names[0]);
+    try std.testing.expectEqualStrings("flag", names[1]);
+    try std.testing.expectEqualStrings("exe_path", names[2]);
 }
 
 test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig and dev/run_main.zig only" {
@@ -1009,33 +1093,52 @@ const link_interp_files = [_][]const u8{
 /// an import path into its folder, a declaration `.interp` (ediabasd.interp, root.interp,
 /// @This().interp), or the name as a string (@field). Built from pieces so that this file does
 /// not name it itself.
-fn namesInterp(code: []const u8) bool {
+fn namesInterp(code: []const u8, std_is_std: bool) bool {
     const name = "inter" ++ "p";
     if (std.mem.indexOf(u8, code, name ++ "/") != null) return true;
-    return namesDecl(code, name);
+    return namesDecl(code, name, std_is_std);
 }
 
 /// Whether `code` names the declaration `name` of some namespace (`.name` not followed by more
-/// of an identifier) or the name as a string (`"name"`, for @field). `std.testing` and
-/// `@import("std").testing` are the standard library's, not this module's, and do not count.
-fn namesDecl(code: []const u8, comptime name: []const u8) bool {
+/// of an identifier) or the name as a string (`"name"`, for @field). `@import("std").testing`
+/// is the standard library's, not this module's, and does not count; nor does `std.testing`
+/// when `std_is_std` (the file's `std` is the standard library: `stdIsStd`).
+fn namesDecl(code: []const u8, comptime name: []const u8, std_is_std: bool) bool {
     if (std.mem.indexOf(u8, code, "\"" ++ name ++ "\"") != null) return true;
-    return namesMember(code, name);
+    return namesMember(code, name, std_is_std);
 }
 
 /// `namesDecl` without the string: `.name` not followed by more of an identifier, the standard
 /// library's aside. For `link`, whose name main.zig's symbol needles hold as a string piece.
-fn namesMember(code: []const u8, comptime name: []const u8) bool {
+fn namesMember(code: []const u8, comptime name: []const u8, std_is_std: bool) bool {
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, code, at, "." ++ name)) |i| : (at = i + 1) {
         const after = i + 1 + name.len;
         if (after < code.len and (std.ascii.isAlphanumeric(code[after]) or code[after] == '_')) continue;
         const before = code[0..i];
         if (std.mem.endsWith(u8, before, "@import(\"std\")")) continue;
-        if (std.mem.endsWith(u8, before, "std") and (before.len == 3 or !isIdent(before[before.len - 4]))) continue;
+        if (std_is_std and std.mem.endsWith(u8, before, "std") and
+            (before.len == 3 or !(isIdent(before[before.len - 4]) or before[before.len - 4] == '.'))) continue;
         return true;
     }
     return false;
+}
+
+/// Whether every `std` in `code` is the standard library: each is the name bound by
+/// `const std = @import("std");` or is written `std.member`, never `x.std`. A file that binds
+/// `std` to anything else (`const std = @import("build_options");`, a parameter, a capture)
+/// gets no exemption for `std.testing` (final review B, Minor 1).
+fn stdIsStd(a: std.mem.Allocator, code: []const u8) !bool {
+    const text = try a.dupeZ(u8, code);
+    const toks = try tokensOf(a, text);
+    for (toks, 0..) |t, j| {
+        if (t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(text, t)), "std")) continue;
+        if (try bindsModule(a, text, toks, j, "std")) continue;
+        if (j > 0 and toks[j - 1].tag == .period) return false;
+        if (j + 1 < toks.len and toks[j + 1].tag == .period) continue;
+        return false;
+    }
+    return true;
 }
 
 fn isIdent(c: u8) bool {
@@ -1121,10 +1224,11 @@ fn hasParentSegment(target: []const u8) bool {
 fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]const u8 {
     const link_file = named(&link_names_interp, path) or named(&link_test_helpers, path);
     const helper = named(&testing_allowed, path);
-    if (if (link_file) namesDecl(code, "inter" ++ "p") else namesInterp(code)) return "reaches the interpreter";
-    if (namesDecl(code, "dev")) return "names the module's dev runner (.dev)";
-    if (namesDecl(code, "testing")) return "names the module's test helpers (.testing)";
-    if (!link_file and (namesMember(code, "link") or fieldNamed(code, "link"))) return "names the link (.link), whose files name the interpreter";
+    const std_is_std = try stdIsStd(a, code);
+    if (if (link_file) namesDecl(code, "inter" ++ "p", std_is_std) else namesInterp(code, std_is_std)) return "reaches the interpreter";
+    if (namesDecl(code, "dev", std_is_std)) return "names the module's dev runner (.dev)";
+    if (namesDecl(code, "testing", std_is_std)) return "names the module's test helpers (.testing)";
+    if (!link_file and (namesMember(code, "link", std_is_std) or fieldNamed(code, "link"))) return "names the link (.link), whose files name the interpreter";
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, code, at, "@import")) |i| {
         at = i + 1;
@@ -1216,10 +1320,10 @@ test "R-nointerp: no source file outside the interpreter, the dev runner and the
 test "R-nointerp: what counts as naming the interpreter, the dev runner or a test helper" {
     const name = "inter" ++ "p";
     for ([_][]const u8{ "const e = @import(\"" ++ name ++ "/engine.zig\");", "_ = ediabasd." ++ name ++ ".engine.Engine;", "const i = root." ++ name ++ ";", "@field(root, \"" ++ name ++ "\")", "x." ++ name }) |code| {
-        try std.testing.expect(namesInterp(code));
+        try std.testing.expect(namesInterp(code, true));
     }
     for ([_][]const u8{ "\"no_" ++ name ++ "reter\"", "the " ++ name ++ "reter", "x." ++ name ++ "reter" }) |code| {
-        try std.testing.expect(!namesInterp(code));
+        try std.testing.expect(!namesInterp(code, true));
     }
     const a = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(a);
@@ -1238,6 +1342,10 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "sgbd.zig", .code = "const t = @import(\"testing/../testing/coverage_model.zig\");", .why = "imports a path with a .. segment" },
         .{ .path = "front.zig", .code = "_ = ediabasd.testing.ecu;", .why = "names the module's test helpers" },
         .{ .path = "front.zig", .code = "_ = @import(\"root\").testing;", .why = "names the module's test helpers" },
+        // `std.testing` is the standard library's only where `std` is (final review B, Minor 1:
+        // build.zig can bind the engine module under an options name).
+        .{ .path = "x.zig", .code = "const std = @import(\"build_options\");\npub const C = std.testing.link_cases;", .why = "names the module's test helpers" },
+        .{ .path = "x.zig", .code = "const std = @import(\"std\");\n_ = ediabasd.std.testing;", .why = "names the module's test helpers" },
         // (d): a file off the list reaches a listed link file, by path or through the module.
         .{ .path = "front.zig", .code = "const l = @import(\"link/live.zig\");", .why = "imports a link file that names the interpreter" },
         .{ .path = "testing/ecu.zig", .code = "const o = @import(\"../link/obd.zig\");", .why = "imports a link file that names the interpreter" },
@@ -1313,7 +1421,7 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
     }
     // None breaks a rule: the standard library's testing, a device path, the helpers on the list.
     for ([_]Case{
-        .{ .path = "front.zig", .code = "const testing = std.testing; _ = @import(\"std\").testing;" },
+        .{ .path = "front.zig", .code = "const std = @import(\"std\");\nconst testing = std.testing; _ = @import(\"std\").testing;" },
         .{ .path = "config.zig", .code = "const p = \"/dev/cu.usbserial-X\"; _ = x.device; _ = y.devices;" },
         .{ .path = "sgbd.zig", .code = "const e = @import(\"testing/ecu.zig\"); const b = @import(\"testing/sgbd_builder.zig\");" },
         .{ .path = "testing/sgbd_builder.zig", .code = "const sgbd = @import(\"../sgbd.zig\"); const e = @import(\"ecu.zig\");" },
