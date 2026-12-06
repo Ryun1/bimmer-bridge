@@ -64,14 +64,18 @@ origin where the .NET engine writes `stdio` or `cli`, so the two can be told apa
 
 ## The interpreter core (not reachable from `ediabasd`)
 
-`src/interp/` holds the BEST/2 interpreter's core, ported 1:1 from EdiabasLib at the submodule's
+`src/interp/` holds the BEST/2 interpreter, ported 1:1 from EdiabasLib at the submodule's
 commit, quirks included: the run-time view of an SGBD (`container.zig`), error codes and .NET's
 number parsing and formatting (`errors.zig`, `numbers.zig`), the machine, its 16 addressing modes
-and the trace line (`machine.zig`, `operand.zig`, `trace.zig`), and the run loop with 97 of
-upstream's 184 opcodes (`run.zig`, `ops_*.zig`). Results, tables, config, files, the interface and
-the clock go through a `Host` seam that plan 3 fills. Nothing in the installed `ediabasd` calls
-it: `job` and `jobs` still answer `no_interpreter` (D1), and nothing under `src/interp/` or
-`src/dev/` imports the cable layer.
+and the trace line (`machine.zig`, `operand.zig`, `trace.zig`), and the run loop with 168 of
+upstream's 184 opcodes (`run.zig`, `ops_*.zig`; the other 16 upstream leaves unimplemented).
+The 71 that reach outside the machine run through the job host: results (`results.zig`), the
+config properties (`props.zig`), tables (`tables.zig`), the clock (`clock.zig`), user files
+(`files.zig`) and the interface table (`iface.zig`) with its offline and capture
+implementations; the live one is plan 4's. Nothing in the installed `ediabasd` calls any of it:
+`job` and `jobs` still answer `no_interpreter` (D1), and nothing under `src/interp/` or
+`src/dev/` imports the cable layer. The tests that hold this are in
+[m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
 
 It is reached only from tests and from the dev runner `ediabasd-run` (`src/dev/run_main.zig`),
 which `zig build` does not build: `zig build runner` runs every test and installs
@@ -86,8 +90,10 @@ the first job and ENDE when the SGBD closes, and runs a job of the SGBD or of a 
 one of the virtual jobs `_JOBS`, `_JOBCOMMENTS` and `_VERSIONINFO` (D29); it too is reached only
 from tests and the runner, whose `follow --jobs` holds the order of the jobs it runs, their job
 lines and their end lines to the .NET engine's trace.
-Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-the-interpreter-core). The
-runner: [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
+The runner's `run` writes a job list's records as `coverage run` does, and `init-census` corpus
+c's rows. Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-the-interpreter-core)
+and [part 4](../docs/native/m3-results.md#part-4-jobs-and-the-outside). The runner:
+[dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
 
 ## How it differs from the .NET engine
 
@@ -105,7 +111,7 @@ runner: [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
   owner's 46,681 tables has no columns.
 
 The interpreter core adds bounds EdiabasLib does not have, where their absence would be a crash or
-unbounded memory in Zig. No reference run reaches one. They hold once plan 3 makes the
+unbounded memory in Zig. No reference run reaches one. They hold once plan 5 makes the
 interpreter reachable:
 
 - D9: the stack holds at most 65,536 bytes. A push past it fails the job, where EdiabasLib's

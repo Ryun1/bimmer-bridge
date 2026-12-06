@@ -147,10 +147,26 @@ engines are judged against it.
 The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and
 `dev/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
 write back byte for byte, and each pins its own count (217 records in each file; 217 jobs in 125
-runs in the job list). `dev/coverage.Tests` builds through `zig build fixtures`, which runs those
-tests first, so a failing Zig test stops the .NET tests from building.
+runs in the job list). They read the rest of plan 3's files as well:
 
-Changing the job list, in this order:
+- Every trace file is followed by `trace_follow.zig` and `fixtures.zig`, and by `ediabasd-run
+  follow`'s CLI test, each with its job list.
+- `ediabasd-run run`'s CLI tests (`ediabasd/src/dev/run_main.zig`) run corpus a, the tail and
+  the fixtures and compare the output with `coverage-offline.jsonl`, `tail-*.jsonl`,
+  `fixtures-*.jsonl` and both calls files, byte for byte. `FILE_OUTSIDE` is the one record
+  allowed to differ (decision C).
+- `init-census`'s test compares its rows with `init-rows.jsonl`.
+- The two Zig JSON writers take their escaping from `json-escaping.txt` at compile time, and a
+  test holds them to its every case.
+
+`dev/coverage.Tests` builds through `zig build fixtures`, which runs those tests first, so a
+failing Zig test stops the .NET tests from building.
+
+Changing the job list, in this order. The same order holds for the other two job lists:
+`tail-jobs.json`, whose counts are `GoldenTests.cs`' 24 records and calls lines,
+`TraceGoldenTests.cs`' `The_tail_*_trace_holds_*` and the Zig follower's tail pins; and
+`fixture-jobs.json`, for which "Changing a fixture SGBD's code" below gives the steps, since a new
+fixture run is usually a fixture change too.
 
 1. Edit `dev/coverage/jobs.json`; in the same change update the job-list count in
    `coverage_model.zig` ("the job list names ...") and the counts `GoldenTests.cs` asserts before it
@@ -176,8 +192,9 @@ which does not run the Zig tests first, so either order works. An ordinary build
 until the count and the files agree.
 
 The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs`,
-`TraceGoldenTests.cs` and `NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
-dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests"`,
+`TraceGoldenTests.cs`, `NumericCasesTests.cs` and `JsonEscapingTests.cs` (`BIMMER_WRITE_FIXTURES=1
+dotnet test dev/coverage.Tests --filter
+"FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests|FullyQualifiedName~JsonEscapingTests"`,
 whose `~GoldenTests` also matches `TraceGoldenTests`), `bestdis-listings.json` by
 `dev/census.Tests/ListingTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests --filter
 "FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by `dev/census.Tests/ConceptCensusTests.cs`
