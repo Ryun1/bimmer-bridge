@@ -1,6 +1,9 @@
 //! The refusal latch the .NET engine keeps in `<state>/latch.json`, read and written as
 //! engine/ediabasd-net/RefusalLatch.cs reads and writes it. While the file exists every job is
-//! refused.
+//! refused. A refusal reaches it as `Refusal`, a plain struct in the shape of the binding's
+//! KlineRefusal (what LatchInfo.From takes), which the link fills from a session's refusal: this
+//! file names no session type and nothing of `link/`, because the installed front reaches it
+//! (main, health) and may reach neither (ruling P5-R19).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -43,6 +46,90 @@ pub fn clear(io: std.Io, path: []const u8) error{Unremovable}!bool {
 }
 
 // ---- writing: RefusalLatch.Set, MemoryLatch, LatchInfo.Failure -----------------------------
+
+/// What the frame gate refused, in the reference's own shape: the binding's plain KlineRefusal
+/// (engine/EdiabasLib.Native/KlineTransport.cs:12, filled at :194-200), which LatchInfo.From
+/// takes. The link fills it from a session's refusal (task 9); this file names nothing of
+/// libkline's session module or of `link/`, so the installed front reaches no session type
+/// through it and the structure tests (D1 here, R-nointerp on the fast-link branch) hold.
+/// `what` and `reason` are enums whose tag names are the reference's words (libkline's C ABI
+/// writes `@tagName` of the session's kind and of the telegram rule's refusal into the strings
+/// KlineTransport reads), so no other word can be written.
+pub const Refusal = struct {
+    what: What,
+    reason: Reason,
+    /// The concept declared (or, for a refused concept, the one asked for).
+    concept: ?u32,
+    /// The refused frame's bytes as the link has them (libkline keeps the first 64).
+    frame: []const u8,
+    /// The frame's whole length; 0 for a concept or a break.
+    frame_length: usize,
+
+    /// The session's RefusalInfo.what in libkline.
+    pub const What = enum { send, concept, @"break" };
+    /// The telegram rule's refusal (gate/src/rule.zig Refusal).
+    pub const Reason = enum { no_concept, unknown_concept, ds2, malformed, adapter, service, ambiguous };
+};
+
+/// LatchInfo.From: `at` is UTC to the second; a missing refusal is a send for the reason "unknown".
+/// `concept` as "X4" (four upper-case hex digits, more for a value above 0xFFFF); `frame` as
+/// KlineTransport.ReadRefusal writes it: the first min(length, 64) bytes as upper-case hex pairs
+/// joined by single spaces (never more than the slice holds); `frameLength` the whole length.
+pub fn fromRefusal(arena: Allocator, r: ?Refusal, ecu: ?[]const u8, job: ?[]const u8, unix_seconds: i64) Allocator.Error!Info {
+    const at = try utcText(arena, unix_seconds);
+    const refusal = r orelse return .{ .at = at, .ecu = ecu, .job = job, .what = "send", .reason = "unknown", .frame = "" };
+    const kept = @min(refusal.frame_length, refusal.frame.len, 64);
+    return .{
+        .at = at,
+        .ecu = ecu,
+        .job = job,
+        .what = @tagName(refusal.what),
+        .reason = @tagName(refusal.reason),
+        .concept = if (refusal.concept) |c| try std.fmt.allocPrint(arena, "{X:0>4}", .{c}) else null,
+        .frame = try spacedHex(arena, refusal.frame[0..kept]),
+        .frameLength = std.math.cast(i64, refusal.frame_length) orelse std.math.maxInt(i64),
+    };
+}
+
+/// Upper-case hex pairs joined by single spaces (string.Join(" ", b.ToString("X2"))).
+fn spacedHex(arena: Allocator, bytes: []const u8) Allocator.Error![]const u8 {
+    if (bytes.len == 0) return "";
+    const out = try arena.alloc(u8, bytes.len * 3 - 1);
+    for (bytes, 0..) |b, i| {
+        const pair = std.fmt.bytesToHex([1]u8{b}, .upper);
+        out[i * 3] = pair[0];
+        out[i * 3 + 1] = pair[1];
+        if (i + 1 < bytes.len) out[i * 3 + 2] = ' ';
+    }
+    return out;
+}
+
+/// DateTime's first and last second as Unix seconds (0001-01-01T00:00:00Z, 9999-12-31T23:59:59Z).
+const first_second: i64 = -62135596800;
+const last_second: i64 = 253402300799;
+
+/// DateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") of a UTC time given in Unix seconds, on the
+/// proleptic Gregorian calendar (H. Hinnant's civil_from_days, valid before 1970 and after
+/// 2100). A time outside DateTime's range writes the nearer end of it; after that clamp every
+/// value below stays within a few times 10^12, so no arithmetic can overflow an i64.
+fn utcText(arena: Allocator, unix_seconds: i64) Allocator.Error![]const u8 {
+    const t = std.math.clamp(unix_seconds, first_second, last_second);
+    const days = @divFloor(t, 86400);
+    const secs = @mod(t, 86400);
+    const z = days + 719468; // days since 0000-03-01
+    const era = @divFloor(z, 146097);
+    const doe = z - era * 146097; // [0, 146096]
+    const yoe = @divFloor(doe - @divFloor(doe, 1460) + @divFloor(doe, 36524) - @divFloor(doe, 146096), 365); // [0, 399]
+    const doy = doe - (365 * yoe + @divFloor(yoe, 4) - @divFloor(yoe, 100)); // [0, 365], from March 1
+    const mp = @divFloor(5 * doy + 2, 153); // [0, 11], March = 0
+    const day = doy - @divFloor(153 * mp + 2, 5) + 1;
+    const month = if (mp < 10) mp + 3 else mp - 9;
+    const year = yoe + era * 400 + @as(i64, if (month <= 2) 1 else 0);
+    return std.fmt.allocPrint(arena, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
+        @as(u64, @intCast(year)),                  @as(u64, @intCast(month)),                         @as(u64, @intCast(day)),
+        @as(u64, @intCast(@divFloor(secs, 3600))), @as(u64, @intCast(@mod(@divFloor(secs, 60), 60))), @as(u64, @intCast(@mod(secs, 60))),
+    });
+}
 
 /// RefusalLatch (a path) and MemoryLatch (no path): what the frame gate refused first. Set keeps
 /// the first refusal: it never clears, shortens or replaces a latch, and never fails. Rule for
@@ -967,4 +1054,87 @@ test "failure: the reference's sentence, with and without at, ecu and job; detai
     neither.what = "break";
     neither.reason = "break";
     try testing.expectEqualStrings("The bridge stopped using the cable at 2026-11-30T21:05:09Z: the frame gate refused a break (break)." ++ tail, (try failure(a, neither)).message);
+}
+
+test "fromRefusal: a send, a concept and a break; concept as four hex digits; the frame's first 64 bytes as spaced hex" {
+    // job-cases.json 'refused: a frame the gate refuses fails the job and latches' and
+    // 'refused: during ENDE': the latch's text but its time (which the golden file leaves out).
+    const s = try State.init();
+    defer s.deinit();
+    const a = s.a();
+    const frame = [_]u8{ 0x83, 0x12, 0xF1, 0x14, 0xFF, 0xFF, 0x98 };
+    const send: Refusal = .{ .what = .send, .reason = .service, .concept = 0x010F, .frame = &frame, .frame_length = frame.len };
+    try testing.expectEqualDeep(Info{ .at = "2026-11-30T21:05:09Z", .ecu = "FIX_JOB", .job = "STATUS_VERBOTEN", .what = "send", .reason = "service", .concept = "010F", .frame = "83 12 F1 14 FF FF 98", .frameLength = 7 }, try fromRefusal(a, send, "FIX_JOB", "STATUS_VERBOTEN", 1796072709));
+    try testing.expectEqualDeep(Info{ .at = "2026-11-30T21:05:09Z", .ecu = "FIX_ENDE", .job = "ENDE", .what = "send", .reason = "service", .concept = "010F", .frame = "83 12 F1 14 FF FF 98", .frameLength = 7 }, try fromRefusal(a, send, "FIX_ENDE", "ENDE", 1796072709));
+
+    // RefusalLatchTests.From_ACableRefusal_TakesItsDetails_AndAMissingOneIsAnUnknownSend.
+    const concept = try fromRefusal(a, .{ .what = .concept, .reason = .ds2, .concept = 0x0006, .frame = "", .frame_length = 0 }, "CMD_TEST1", "TEST_MATH", 0);
+    try testing.expectEqualDeep(Info{ .at = "1970-01-01T00:00:00Z", .ecu = "CMD_TEST1", .job = "TEST_MATH", .what = "concept", .reason = "ds2", .concept = "0006", .frame = "", .frameLength = 0 }, concept);
+    try testing.expectEqualDeep(Info{ .at = "1970-01-01T00:00:00Z", .ecu = "CMD_TEST1", .job = "TEST_MATH", .what = "send", .reason = "unknown", .frame = "" }, try fromRefusal(a, null, "CMD_TEST1", "TEST_MATH", 0));
+
+    // A break, with no concept; ecu and job absent.
+    try testing.expectEqualDeep(Info{ .at = "1970-01-01T00:00:00Z", .what = "break", .reason = "no_concept", .frame = "" }, try fromRefusal(a, .{ .what = .@"break", .reason = .no_concept, .concept = null, .frame = "", .frame_length = 0 }, null, null, 0));
+
+    // Concept as "X4": at least four upper-case digits, more for a larger value (a refused
+    // concept above 16 bits is unknown_concept).
+    try testing.expectEqualStrings("ABCD", (try fromRefusal(a, .{ .what = .concept, .reason = .ds2, .concept = 0xABCD, .frame = "", .frame_length = 0 }, null, null, 0)).concept.?);
+    try testing.expectEqualStrings("10000", (try fromRefusal(a, .{ .what = .concept, .reason = .unknown_concept, .concept = 0x10000, .frame = "", .frame_length = 0 }, null, null, 0)).concept.?);
+    try testing.expectEqualStrings("FFFFFFFF", (try fromRefusal(a, .{ .what = .concept, .reason = .unknown_concept, .concept = 0xFFFFFFFF, .frame = "", .frame_length = 0 }, null, null, 0)).concept.?);
+
+    // Every reason is written as its own word.
+    inline for (@typeInfo(Refusal.Reason).@"enum".fields) |f| {
+        const info = try fromRefusal(a, .{ .what = .send, .reason = @enumFromInt(f.value), .concept = null, .frame = "", .frame_length = 0 }, null, null, 0);
+        try testing.expectEqualStrings(f.name, info.reason);
+    }
+
+    // The frame: 64, 65 and 200 bytes keep the first 64 and the whole length; a slice shorter
+    // than the length stated gives what is there, and one longer gives no more than the length.
+    var long: [200]u8 = undefined;
+    for (&long, 0..) |*b, i| b.* = @truncate(i);
+    const pairs64 = try spacedHex(a, long[0..64]);
+    try testing.expectEqual(64 * 3 - 1, pairs64.len);
+    try testing.expect(std.mem.endsWith(u8, pairs64, " 3E 3F"));
+    for ([_]usize{ 64, 65, 200 }) |n| {
+        const info = try fromRefusal(a, .{ .what = .send, .reason = .service, .concept = 0x010F, .frame = long[0..n], .frame_length = n }, null, null, 0);
+        try testing.expectEqualStrings(pairs64, info.frame);
+        try testing.expectEqual(@as(i64, @intCast(n)), info.frameLength);
+    }
+    const short = try fromRefusal(a, .{ .what = .send, .reason = .service, .concept = 0x010F, .frame = frame[0..3], .frame_length = 100 }, null, null, 0);
+    try testing.expectEqualStrings("83 12 F1", short.frame);
+    try testing.expectEqual(100, short.frameLength);
+    const longer = try fromRefusal(a, .{ .what = .send, .reason = .service, .concept = 0x010F, .frame = &frame, .frame_length = 2 }, null, null, 0);
+    try testing.expectEqualStrings("83 12", longer.frame);
+    // A length of 0 with a concept: no frame, the concept kept.
+    const none = try fromRefusal(a, .{ .what = .send, .reason = .malformed, .concept = 0x0100, .frame = &frame, .frame_length = 0 }, null, null, 0);
+    try testing.expectEqualStrings("", none.frame);
+    try testing.expectEqualStrings("0100", none.concept.?);
+    try testing.expectEqual(0, none.frameLength);
+
+    // `at`: UTC to the second over DateTime's range, the leap days of the Gregorian calendar
+    // included; a time outside 0001-01-01T00:00:00Z .. 9999-12-31T23:59:59Z writes the nearer end.
+    for ([_]struct { i64, []const u8 }{
+        .{ 0, "1970-01-01T00:00:00Z" },
+        .{ -1, "1969-12-31T23:59:59Z" },
+        .{ 5097599, "1970-02-28T23:59:59Z" },
+        .{ 5097600, "1970-03-01T00:00:00Z" },
+        .{ 951782400, "2000-02-29T00:00:00Z" },
+        .{ 951868800, "2000-03-01T00:00:00Z" },
+        .{ 4102444800, "2100-01-01T00:00:00Z" },
+        .{ 4107542399, "2100-02-28T23:59:59Z" },
+        .{ 4107542400, "2100-03-01T00:00:00Z" },
+        .{ -2208988800, "1900-01-01T00:00:00Z" },
+        .{ -5359564800, "1800-03-01T00:00:00Z" },
+        .{ -11644473600, "1601-01-01T00:00:00Z" },
+        .{ -62135596800, "0001-01-01T00:00:00Z" },
+        .{ 253402300799, "9999-12-31T23:59:59Z" },
+        .{ -62135596801, "0001-01-01T00:00:00Z" },
+        .{ 253402300800, "9999-12-31T23:59:59Z" },
+        .{ std.math.minInt(i64), "0001-01-01T00:00:00Z" },
+        .{ std.math.maxInt(i64), "9999-12-31T23:59:59Z" },
+    }) |c| {
+        testing.expectEqualStrings(c[1], (try fromRefusal(a, null, null, null, c[0])).at) catch |e| {
+            std.debug.print("unix seconds {d}\n", .{c[0]});
+            return e;
+        };
+    }
 }
