@@ -23,6 +23,16 @@
 //! folder as `<ECU>`, as `follow --trace` writes them, for `node dev/trace-diff.ts` against the
 //! .NET engine's file of the same run; after a job that changed TracePath, IfhTrace or
 //! IfhTraceName (which closes upstream's trace, Net:3697) nothing more is written.
+//!
+//! The replay interface (plan 4): each run gets, as RunOne gives it a KlineInterface over its own
+//! KlineTransport.Replay, a fresh `Replay` of its recording (testing/replay.zig: only a regular
+//! file, opened afresh at each connect, strict or lenient, recorded or not) and a fresh `Live`
+//! over it (link/live.zig, the interface the cable will have), and a fresh engine on that.
+//! Without a recording named, every run replays an empty one. After the run's engine has
+//! closed, the Live is closed (Dispose), so each session the run opened goes back to the
+//! Replay once, whichever way the run ends; then the replay is judged as Program.cs judges it:
+//! a strict one by StrictReplay.Problem (exit 3), a lenient named one that mismatched with a
+//! warning. Nothing here opens a device.
 
 const std = @import("std");
 const build_options = @import("build_options");
@@ -36,13 +46,16 @@ const iface = @import("../interp/iface.zig");
 const iface_offline = @import("../interp/iface_offline.zig");
 const iface_capture = @import("../interp/iface_capture.zig");
 const props_mod = @import("../interp/props.zig");
+const clock = @import("../interp/clock.zig");
 const run = @import("../interp/run.zig");
+const live_mod = @import("../link/live.zig");
+const replay_mod = @import("../testing/replay.zig");
 const coverage_model = @import("../testing/coverage_model.zig");
 const EcuForms = @import("../testing/trace_follow.zig").EcuForms;
 const win1252 = @import("../win1252.zig");
 const Allocator = std.mem.Allocator;
 
-pub const Interface = enum { offline, capture };
+pub const Interface = enum { offline, capture, replay };
 
 /// One invocation: the paths as given.
 pub const Setup = struct {
@@ -53,7 +66,37 @@ pub const Setup = struct {
     /// Capture only.
     calls_path: ?[]const u8 = null,
     trace_dir: ?[]const u8 = null,
+    /// Replay only, and at most one of the two: the one recording every run replays (--replay,
+    /// --strict-replay), or the folder where run R replays R.jsonl (--replay-dir,
+    /// --strict-replay-dir). With neither, every run replays an empty recording.
+    recording: ?[]const u8 = null,
+    replay_dir: ?[]const u8 = null,
+    /// Every cable call must be the recording's next event, and the run must use it up.
+    strict: bool = false,
+    /// Replay only: each session is recorded in this folder (--record), run R's under DIR/R/ and
+    /// then moved to DIR/R.jsonl when the runs each have their recording.
+    record_dir: ?[]const u8 = null,
+    /// For tests: what every run's recording saw, summed.
+    replay_seen: ?*ReplaySeen = null,
 };
+
+/// For tests: the sessions the runs' recordings opened and closed (Replay.opens and
+/// Replay.closed), and how many were still open when their Replay was freed (none: the Live
+/// closes each). `stop_after` ends a run's way otherwise than at its end, after that many of
+/// its jobs: as an output that fails (the run's error), or as a cancel (AbortJobFunc) that the
+/// run's later jobs end with.
+pub const ReplaySeen = struct {
+    runs: u32 = 0,
+    opens: u32 = 0,
+    closes: u32 = 0,
+    left_open: u32 = 0,
+    stop_after: ?struct { jobs: u32, as: enum { output_error, cancel } } = null,
+    cancel: std.atomic.Value(bool) = .init(false),
+};
+
+/// RecordingNames.LacksSends (Program.cs; ruling P4-R7): what a lenient replay's recording
+/// lacks after a mismatch.
+pub const lacks_sends = "the recording written lacks this send and every later send of the session (the other calls are written): do not replay it strictly";
 
 /// Upstream's test folder (the build's `-Dtest_ecu_dir`, by default the submodule's).
 pub const default_ecu: []const u8 = build_options.test_ecu_dir;
@@ -72,6 +115,11 @@ pub const volatile_mark = "<volatile>";
 const exit_ok = 0;
 const exit_error = 1;
 const exit_usage = 2;
+/// A run's replay or recording is not as it must be (Program.cs's Problems).
+const exit_problem = 3;
+
+/// The largest recording read, for a strict verdict's first unused event.
+const max_recording = 256 << 20;
 
 /// The largest job list read.
 const max_job_list = 32 << 20;
@@ -119,6 +167,16 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
             if (r.trace and !isFileName(r.run)) return fail(err, "{s}: a run name that is not a file name, for the trace", .{r.run});
         }
     }
+    // The recording options (the command line checks them too): the replay interface only, at
+    // most one recording or folder.
+    if (setup.interface != .replay and (setup.recording != null or setup.replay_dir != null or setup.record_dir != null or setup.strict))
+        return usageError(err, "--replay, --strict-replay, --replay-dir, --strict-replay-dir and --record need --interface replay", .{});
+    if (setup.recording != null and setup.replay_dir != null) return usageError(err, "give one recording or one replay folder, not both", .{});
+    // A run's name becomes a file name in the replay folder and, with --record, the record
+    // folder (RecordingNames.Problem).
+    if (setup.replay_dir != null) {
+        if (try recordingNamesProblem(arena, runs)) |why| return fail(err, "{s}: {s}", .{ setup.jobs_path, why });
+    }
     // A run whose config sets EcuPath to anything but the folder's spelling the engine is given
     // (its real path, byte for byte; "" is the default, the folder) would open nothing (README
     // D24): it is refused before anything runs, and the others run.
@@ -141,15 +199,23 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
     // checked.
     const out_at = try outputAt(io, arena, setup.out_path);
     const calls_at = if (setup.calls_path) |cp| try outputAt(io, arena, cp) else null;
-    for ([_]?[]const u8{ out_at, calls_at }, [_]?[]const u8{ setup.out_path, setup.calls_path }) |at, given| {
+    // The record folder is an output too (ruling P4-R15): libkline writes each session into it.
+    const record_at = if (setup.record_dir) |rp| try outputAt(io, arena, rp) else null;
+    for ([_]?[]const u8{ out_at, calls_at, record_at }, [_]?[]const u8{ setup.out_path, setup.calls_path, setup.record_dir }) |at, given| {
         if (at != null and isLink(io, at.?)) return fail(err, "cannot write {s}: a link to nothing", .{given.?});
     }
-    // No output in the Ecu folder (ruling R-outreal, extended): --out, --calls, the trace folder
-    // and each run's trace file, by the real path each has or will have, as init-census checks
-    // its --out. A mistyped path there would truncate an SGBD.
+    // No output in the Ecu folder (ruling R-outreal, extended): --out, --calls, the trace folder,
+    // each run's trace file and the record folder, by the real path each has or will have, as
+    // init-census checks its --out. A mistyped path there would truncate an SGBD.
     const trace_would = if (setup.trace_dir) |p| try wouldBe(io, arena, p) else null;
-    for ([_]?[]const u8{ out_at, calls_at, trace_would }, [_][]const u8{ "--out", "--calls", "--trace" }) |at, flag| {
+    for ([_]?[]const u8{ out_at, calls_at, trace_would, record_at }, [_][]const u8{ "--out", "--calls", "--trace", "--record" }) |at, flag| {
         if (at) |p| if (isInside(ecu_real, p)) return usageError(err, "{s} must be outside the Ecu folder it reads: {s}", .{ flag, p });
+    }
+    // libkline refuses to open a replay it cannot record into (kline.h), so say so first.
+    if (record_at) |p| {
+        if (cwd.statFile(io, p, .{})) |st| {
+            if (st.kind != .directory) return usageError(err, "could not record to {s}: it is a file, not a folder", .{setup.record_dir.?});
+        } else |_| {}
     }
     if (trace_would) |tw| for (runs) |r| {
         if (!r.trace) continue;
@@ -173,6 +239,38 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         };
     }
 
+    // The recording, or the replay folder, before anything is made. A recording is a regular file
+    // only (testing/replay.zig's check, the one its open makes: ruling P4-R10 b).
+    if (setup.recording) |p| switch (replay_mod.kindOf(io, p)) {
+        .file => {},
+        .missing => return fail(err, "{s}: no such recording", .{p}),
+        .other => return fail(err, "{s}: not a regular file, and only a regular file is a recording", .{p}),
+    };
+    var replay_dir_real: ?[]const u8 = null;
+    if (setup.replay_dir) |p| {
+        var d = cwd.openDir(io, p, .{}) catch return fail(err, "no such folder: {s}", .{p});
+        defer d.close(io);
+        replay_dir_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}", .{ p, @errorName(e) });
+    }
+    // A run is only ever given a recording this invocation wrote (RecordingNames.Stale).
+    if (setup.replay_dir != null and record_at != null) {
+        const stale = try staleRecordings(io, arena, record_at.?, runs);
+        if (stale.len > 0) return fail(err, "{s} holds recordings from an earlier run; use an empty folder, or move them away: {s}", .{ setup.record_dir.?, try std.mem.join(arena, "; ", stale) });
+    }
+
+    var record_real: ?[]const u8 = null;
+    if (setup.record_dir) |p| {
+        var d = cwd.createDirPathOpen(io, p, .{}) catch |e| return fail(err, "cannot make the folder {s}: {s}", .{ p, @errorName(e) });
+        defer d.close(io);
+        record_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}", .{ p, @errorName(e) });
+    }
+    // With no recording named, the replay is an empty one (Program.cs writes it to a temp file).
+    var empty: ?EmptyRecording = null;
+    if (setup.interface == .replay and setup.recording == null and setup.replay_dir == null) {
+        empty = EmptyRecording.make(io, arena) catch |e| return fail(err, "cannot make an empty recording: {s}", .{@errorName(e)});
+    }
+    defer if (empty) |*e| e.remove(io);
+
     var trace_dir: ?std.Io.Dir = null;
     var trace_real: []const u8 = "";
     if (setup.trace_dir) |p| {
@@ -195,6 +293,7 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
     var shared: machine.SharedMemory = .init(gpa);
     defer shared.deinit();
     var written: usize = 0;
+    var verdicts: Verdicts = .{ .arena = arena };
     const ctx: Ctx = .{
         .io = io,
         .gpa = gpa,
@@ -207,22 +306,49 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         .trace_dir = trace_dir,
         .trace_path = trace_real,
         .written = &written,
+        .strict = setup.strict,
+        .named = setup.recording != null or setup.replay_dir != null,
+        .verdicts = &verdicts,
+        .seen = setup.replay_seen,
     };
     var jobs: usize = 0;
     var done_runs: usize = 0;
     for (runs, specs, refused) |r, list, no| {
         if (no) continue;
-        runOne(ctx, r, list) catch |e| {
+        // The run's recording (Setup.RecordingFor) and where its session is recorded
+        // (Setup.RecordDirFor).
+        var rec: ?RunRecording = null;
+        if (setup.interface == .replay) {
+            const own = if (replay_dir_real) |d| try std.fs.path.join(arena, &.{ d, try std.fmt.allocPrint(arena, "{s}.jsonl", .{r.run}) }) else setup.recording orelse empty.?.path;
+            if (replay_dir_real != null) switch (replay_mod.kindOf(io, own)) {
+                .file => {},
+                // Its jobs are not run and not written; the other runs still run.
+                .missing => {
+                    try verdicts.add(.errors, "{s}: no recording {s}: the run was not run", .{ r.run, own });
+                    continue;
+                },
+                .other => {
+                    try verdicts.add(.errors, "{s}: {s} is not a regular file, so not a recording: the run was not run", .{ r.run, own });
+                    continue;
+                },
+            };
+            const record_for = if (record_real) |d| (if (replay_dir_real != null) try std.fs.path.join(arena, &.{ d, r.run }) else d) else null;
+            rec = .{ .path = own, .record_dir = record_for, .per_run = replay_dir_real != null and record_real != null, .record_root = record_real };
+        }
+        runOne(ctx, r, list, rec) catch |e| {
             // What was written stays, flushed: whole records of the jobs before the failure
-            // (coverage run, too, leaves the runs before an exception in its file).
+            // (coverage run, too, leaves the runs before an exception in its file). What the runs
+            // before it found is still said, then the error.
             out.writer.interface.flush() catch {};
             if (calls) |c| c.writer.interface.flush() catch {};
+            try verdicts.print(err);
             const why: []const u8 = switch (e) {
                 error.OutWriteFailed => "cannot write the records",
                 error.CallsWriteFailed => "cannot write the calls",
                 error.TraceWriteFailed => "cannot write its trace",
                 error.BadRunName => "a run name that is not a file name, for the trace",
                 error.ConfigRefused => "its config was refused",
+                error.RecordFolderFailed => "cannot make its record folder",
                 error.OutOfMemory => "out of memory",
             };
             return fail(err, "{s}: {s}; {s} is INCOMPLETE: it holds {d} records, the jobs before the failure", .{ r.run, why, setup.out_path, written });
@@ -233,9 +359,227 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
     out.writer.interface.flush() catch return fail(err, "cannot write {s}; it is INCOMPLETE", .{setup.out_path});
     if (calls) |c| c.writer.interface.flush() catch return fail(err, "cannot write {s}; it is INCOMPLETE", .{setup.calls_path.?});
     try err.print("ediabasd-run: {d} jobs in {d} runs written to {s}\n", .{ jobs, done_runs, setup.out_path });
+    try verdicts.print(err);
     if (refused_runs > 0) return fail(err, "{d} runs refused (above): {s} lacks their jobs", .{ refused_runs, setup.out_path });
     try err.flush();
+    if (verdicts.errors.items.len > 0) return exit_error;
+    if (verdicts.problems.items.len > 0) return exit_problem;
     return exit_ok;
+}
+
+/// What ended the runs beside their records (Program.cs's Verdicts): an error (exit 1), a
+/// problem (exit 3), a warning (no change to the exit). Printed in that file's order: warnings,
+/// errors, problems.
+const Verdicts = struct {
+    arena: Allocator,
+    warnings: std.ArrayList([]const u8) = .empty,
+    errors: std.ArrayList([]const u8) = .empty,
+    problems: std.ArrayList([]const u8) = .empty,
+
+    fn add(self: *Verdicts, comptime which: enum { warnings, errors, problems }, comptime fmt: []const u8, args: anytype) !void {
+        try @field(self, @tagName(which)).append(self.arena, try std.fmt.allocPrint(self.arena, fmt, args));
+    }
+
+    fn print(self: *const Verdicts, err: *std.Io.Writer) !void {
+        for ([_][]const []const u8{ self.warnings.items, self.errors.items, self.problems.items }) |list| {
+            for (list) |line| try err.print("ediabasd-run: {s}\n", .{line});
+        }
+        try err.flush();
+    }
+};
+
+/// A run's recording on the replay interface: the file it replays, the folder its session is
+/// recorded in, and, recording one file per run, the record folder its session moves to.
+const RunRecording = struct {
+    path: []const u8,
+    record_dir: ?[]const u8,
+    per_run: bool,
+    record_root: ?[]const u8,
+};
+
+/// The empty recording every run replays when none is named: a new file in the temp folder,
+/// made exclusively (so no other runner's), removed at the end.
+pub const EmptyRecording = struct {
+    path: []const u8,
+
+    pub fn make(io: std.Io, arena: Allocator) !EmptyRecording {
+        var n: u32 = 0;
+        while (true) : (n += 1) {
+            var rnd: [8]u8 = undefined;
+            io.random(&rnd);
+            const path = try std.fmt.allocPrint(arena, "/tmp/ediabasd-run-empty-{x}.jsonl", .{std.mem.readInt(u64, &rnd, .little)});
+            const f = std.Io.Dir.cwd().createFile(io, path, .{ .exclusive = true }) catch |e| switch (e) {
+                error.PathAlreadyExists => if (n < 16) continue else return e,
+                else => return e,
+            };
+            f.close(io);
+            return .{ .path = path };
+        }
+    }
+
+    pub fn remove(self: *const EmptyRecording, io: std.Io) void {
+        std.Io.Dir.cwd().deleteFile(io, self.path) catch {};
+    }
+};
+
+/// RecordingNames.Problem (Program.cs): null when every run name may name a file in the replay
+/// and record folders, else why not. A name is a plain file name: not empty, not `.` or `..`, no
+/// `/`, `\\`, NUL or control character; run R claims R and R.jsonl, and no two runs may claim one
+/// name, compared without ASCII case (a Mac's folders ignore case). This runner takes ASCII
+/// names only: the .NET tool compares names in Unicode form C ignoring case, which this one
+/// cannot, so it refuses more, never less.
+fn recordingNamesProblem(arena: Allocator, runs: []const coverage_model.CoverageRun) !?[]const u8 {
+    var claimed: std.StringHashMapUnmanaged([]const u8) = .empty;
+    for (runs) |r| {
+        const plain = r.run.len > 0 and !std.mem.eql(u8, r.run, ".") and !std.mem.eql(u8, r.run, "..") and
+            for (r.run) |c| {
+                if (c == '/' or c == '\\' or c < 0x20 or c == 0x7F) break false;
+            } else true;
+        if (!plain) return try std.fmt.allocPrint(arena, "run \"{s}\" cannot name a file: a run name must be a plain file name", .{try printable(arena, r.run)});
+        for (r.run) |c| if (c >= 0x80) return try std.fmt.allocPrint(arena, "run \"{s}\" cannot name a file here: this runner takes run names of ASCII characters only", .{r.run});
+        // As given, for the message; without ASCII case, for the claim.
+        const names = [_][]const u8{ r.run, try std.fmt.allocPrint(arena, "{s}.jsonl", .{r.run}) };
+        var keys: [2][]const u8 = undefined;
+        for (names, &keys) |n, *k| {
+            k.* = try std.ascii.allocLowerString(arena, n);
+            if (claimed.get(k.*)) |other| return try std.fmt.allocPrint(arena, "runs \"{s}\" and \"{s}\" would share the file name \"{s}\"", .{ other, r.run, n });
+        }
+        for (keys) |k| try claimed.put(arena, k, r.run);
+    }
+    return null;
+}
+
+/// A name as one line: each control character as \uXXXX.
+fn printable(arena: Allocator, name: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (name) |c| {
+        if (c < 0x20 or c == 0x7F) try out.print(arena, "\\u{X:0>4}", .{c}) else try out.append(arena, c);
+    }
+    return out.items;
+}
+
+/// RecordingNames.Stale (Program.cs): what in the record folder a run could take for its own
+/// recording: anything at R.jsonl, a file at R, a folder at R that is not empty.
+fn staleRecordings(io: std.Io, arena: Allocator, record_dir: []const u8, runs: []const coverage_model.CoverageRun) ![]const []const u8 {
+    var stale: std.ArrayList([]const u8) = .empty;
+    const cwd = std.Io.Dir.cwd();
+    for (runs) |r| {
+        const folder = try std.fs.path.join(arena, &.{ record_dir, r.run });
+        const target = try std.fmt.allocPrint(arena, "{s}.jsonl", .{folder});
+        if (cwd.statFile(io, target, .{ .follow_symlinks = false })) |_| {
+            try stale.append(arena, try std.fmt.allocPrint(arena, "{s} already exists", .{target}));
+        } else |_| {}
+        const st = cwd.statFile(io, folder, .{}) catch continue;
+        if (st.kind != .directory) {
+            try stale.append(arena, try std.fmt.allocPrint(arena, "{s} is a file", .{folder}));
+            continue;
+        }
+        var d = cwd.openDir(io, folder, .{ .iterate = true }) catch continue;
+        defer d.close(io);
+        var it = d.iterate();
+        if (it.next(io) catch null) |_| try stale.append(arena, try std.fmt.allocPrint(arena, "{s} is not empty", .{folder}));
+    }
+    return stale.items;
+}
+
+/// RecordingNames.MoveSession (Program.cs): moves run's recording from DIR/R/ to DIR/R.jsonl
+/// when that folder holds exactly one file with exactly one "open" event, and removes the
+/// folder; null then. Else nothing moves, nothing is deleted or overwritten (the move refuses an
+/// existing target itself), and the answer says why.
+fn moveSession(io: std.Io, arena: Allocator, record_dir: []const u8, run_name: []const u8) !?[]const u8 {
+    const cwd = std.Io.Dir.cwd();
+    const folder = try std.fs.path.join(arena, &.{ record_dir, run_name });
+    const target = try std.fmt.allocPrint(arena, "{s}.jsonl", .{folder});
+    var files: std.ArrayList([]const u8) = .empty;
+    if (cwd.openDir(io, folder, .{ .iterate = true })) |d_| {
+        var d = d_;
+        defer d.close(io);
+        var it = d.iterate();
+        while (it.next(io) catch null) |e| try files.append(arena, try std.fs.path.join(arena, &.{ folder, e.name }));
+    } else |_| {}
+    const why: ?[]const u8 = why: {
+        if (files.items.len != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} files, not one", .{ folder, files.items.len });
+        const only = files.items[0];
+        const text = replay_mod.readText(io, arena, only, max_recording) orelse break :why try std.fmt.allocPrint(arena, "{s} is not a file", .{only});
+        const n = openEvents(arena, text);
+        if (n != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} sessions (\"open\" events), not one: split it with node dev/telegrams.ts split", .{ only, n });
+        cwd.renamePreserve(only, cwd, target, io) catch |e| break :why switch (e) {
+            error.PathAlreadyExists => try std.fmt.allocPrint(arena, "{s} already exists", .{target}),
+            else => @errorName(e),
+        };
+        break :why null;
+    };
+    if (why) |w| return try std.fmt.allocPrint(arena, "{s}: its recording was not moved to {s}: {s}; the files stay where they are", .{ run_name, target, w });
+    cwd.deleteDir(io, folder) catch {};
+    return null;
+}
+
+/// One line of a recording as Program.cs reads it: trimmed of spaces, tabs and \r; its "op" if
+/// it is a JSON object with a string "op", else null (not an event).
+fn eventOp(arena: Allocator, raw: []const u8) ?[]const u8 {
+    const line = std.mem.trim(u8, raw, " \r\t");
+    const v = std.json.parseFromSliceLeaky(std.json.Value, arena, line, .{}) catch return null;
+    if (v != .object) return null;
+    const op = v.object.get("op") orelse return null;
+    return if (op == .string) op.string else null;
+}
+
+/// How many lines of a recording are an "open" event (RecordingNames.Opens).
+fn openEvents(arena: Allocator, text: []const u8) usize {
+    var n: usize = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        if (std.mem.trim(u8, raw, " \r\t").len == 0) continue;
+        if (eventOp(arena, raw)) |op| {
+            if (std.mem.eql(u8, op, "open")) n += 1;
+        }
+    }
+    return n;
+}
+
+/// StrictReplay.Problem (dev/coverage/CoverageModel.cs:123): null when the strict replay went
+/// as recorded, else the message for exit 3. `opens` is how many times the recording was opened;
+/// `first_unused`, firstUnused's answer for the events left over.
+pub fn strictProblem(arena: Allocator, run_name: []const u8, was_opened: bool, mismatch: ?[]const u8, remaining: usize, opens: u32, first_unused: ?[]const u8) !?[]const u8 {
+    if (!was_opened) return try std.fmt.allocPrint(arena, "{s}: the strict replay was never opened: no job connected, or libkline refused the recording. " ++
+        "If the recording's receives have no \"want\" (it was made before 2026-12-04), a strict replay refuses it: " ++
+        "re-record it through a replay (coverage run --replay OLD --record DIR) and use the recording that writes.", .{run_name});
+    if (mismatch) |m| return try std.fmt.allocPrint(arena, "{s}: the strict replay did not go as recorded: {s}", .{ run_name, m });
+    if (opens > 1) return try std.fmt.allocPrint(arena, "{s}: the strict replay opened the recording {d} times: a strict replay is one session, and each open " ++
+        "starts the recording again from its first event, so every session after the first was compared with the first one's events. " ++
+        "A recording that holds several sessions (several \"open\" events) must be split into one file per session first.", .{ run_name, opens });
+    if (remaining > 0) {
+        const first = if (first_unused) |f| try std.fmt.allocPrint(arena, ", the first unused is {s}", .{f}) else "";
+        return try std.fmt.allocPrint(arena, "{s}: the strict replay has {d} {s} left over{s}: the engine stopped before the recording did", .{ run_name, remaining, if (remaining == 1) "event" else "events", first });
+    }
+    return null;
+}
+
+/// StrictReplay.FirstUnused (CoverageModel.cs): the first event a strict replay left unused, as
+/// "event 7 (send)", numbered as libkline numbers a mismatch: the event's 1-based position among
+/// the file's events (a line trimmed of spaces, tabs and \r; a blank line is no event).
+/// `remaining` counts the events after the cursor other than open, close and refused. Null when
+/// nothing is left, when the text holds fewer such events, or when a line is not an event with a
+/// known op (libkline refuses that recording whole).
+pub fn firstUnused(arena: Allocator, text: []const u8, remaining: usize) !?[]const u8 {
+    if (remaining == 0) return null;
+    const ops = [_][]const u8{ "open", "line", "dtr", "rts", "break", "concept", "interbyte", "send", "recv", "purge", "refused", "close", "dsr" };
+    const Counted = struct { index: usize, op: []const u8 };
+    var counted: std.ArrayList(Counted) = .empty;
+    var index: usize = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        if (std.mem.trim(u8, raw, " \r\t").len == 0) continue;
+        index += 1;
+        const op = eventOp(arena, raw) orelse return null;
+        for (ops) |known| {
+            if (std.mem.eql(u8, known, op)) break;
+        } else return null;
+        if (!std.mem.eql(u8, op, "open") and !std.mem.eql(u8, op, "close") and !std.mem.eql(u8, op, "refused")) try counted.append(arena, .{ .index = index, .op = op });
+    }
+    if (remaining > counted.items.len) return null;
+    const c = counted.items[counted.items.len - remaining];
+    return try std.fmt.allocPrint(arena, "event {d} ({s})", .{ c.index, c.op });
 }
 
 fn usageError(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 {
@@ -364,15 +708,44 @@ const Ctx = struct {
     trace_path: []const u8,
     /// Records written so far.
     written: *usize,
+    /// The replay is strict; a recording (or a replay folder) was named, not the empty one.
+    strict: bool,
+    named: bool,
+    verdicts: *Verdicts,
+    seen: ?*ReplaySeen,
 };
 
-const RunError = error{ OutOfMemory, OutWriteFailed, CallsWriteFailed, TraceWriteFailed, BadRunName, ConfigRefused };
+const RunError = error{ OutOfMemory, OutWriteFailed, CallsWriteFailed, TraceWriteFailed, BadRunName, ConfigRefused, RecordFolderFailed };
 
-/// RunOne: one run on a fresh engine.
-fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model.JobSpec) RunError!void {
+/// RunOne: one run on a fresh engine (and, on the replay interface, `recording`'s fresh Replay and
+/// Live).
+fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model.JobSpec, recording: ?RunRecording) RunError!void {
     var run_arena = std.heap.ArenaAllocator.init(ctx.gpa);
     defer run_arena.deinit();
     const ra = run_arena.allocator();
+
+    // The engine's clock (what Options.clock null makes), which the live interface times its
+    // transmits by too.
+    const system = try ra.create(clock.System);
+    system.* = .{ .io = ctx.io };
+    const clk = system.clock();
+
+    // The live interface over the run's own replay. Both are closed after the engine on every
+    // way out of the run (Dispose: ENDE first, then the interface): the Live first, which hands
+    // the session it holds back to the Replay, then the Replay. These defers come before the
+    // engine's, so they run after it.
+    var replay: ?*replay_mod.Replay = null;
+    var live: ?*live_mod.Live = null;
+    defer if (replay) |p| {
+        if (ctx.seen) |s| {
+            s.runs += 1;
+            s.opens += p.opens();
+            s.closes += p.closed;
+            if (p.current != null) s.left_open += 1;
+        }
+        p.deinit();
+    };
+    defer if (live) |l| l.close();
 
     var capture: ?*iface_capture.Capture = null;
     const interface: iface.Interface = switch (ctx.interface) {
@@ -386,6 +759,21 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
             c.* = .init(ra);
             capture = c;
             break :cap c.interface();
+        },
+        .replay => on_replay: {
+            // runJobs gives every run on the replay interface its recording.
+            const own = recording.?;
+            if (own.record_dir) |d| std.Io.Dir.cwd().createDirPath(ctx.io, d) catch return error.RecordFolderFailed;
+            const p = try ra.create(replay_mod.Replay);
+            p.* = .init(ctx.gpa, ctx.io, own.path, .{ .strict = ctx.strict, .record_dir = own.record_dir });
+            replay = p;
+            // The config the Live reads (RetryComm) is the engine's, named once it exists.
+            const no_props = try ra.create(props_mod.Props);
+            no_props.* = try .init(ra, ctx.ecu_path);
+            const l = try ra.create(live_mod.Live);
+            l.* = .init(ra, p.opener(), clk, no_props);
+            live = l;
+            break :on_replay l.interface();
         },
     };
 
@@ -408,10 +796,13 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
         .files_io = ctx.io,
         .files_dir = ctx.ecu,
         .interface = interface,
+        .clock = clk,
         .shared = ctx.shared,
         .sink = if (trace) |t| t.sink() else null,
+        .cancel = if (ctx.seen) |s| &s.cancel else null,
     });
     defer e.deinit();
+    if (live) |l| l.props = e.props();
     for (r.config) |c| e.props().set(c.name, c.value, false) catch |x| return if (x == error.OutOfMemory) error.OutOfMemory else error.ConfigRefused;
     const trace_name = try std.fmt.allocPrint(ra, "{s}.trc", .{r.run});
     if (trace != null) {
@@ -426,6 +817,9 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
         // A job list of at most max_job_list bytes holds far fewer than 2^32 jobs.
         const index: u32 = @truncate(i);
         const mark = if (capture) |c| c.mark() else null;
+        // The job's reason is its own (KlineTransport.ClearReason, as the .NET service clears it
+        // before each job, NativeEdiabasApi.cs:302); the latch and the refusal stay.
+        if (live) |l| l.clearReason();
         const result = e.call(.of(spec, r.sgbd)) catch |x| return switch (x) {
             error.OutOfMemory => error.OutOfMemory,
             error.WriteFailed => error.TraceWriteFailed,
@@ -440,13 +834,37 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
         if (trace) |t| {
             if (t.on and tracingChanged(e.props(), ctx.trace_path, trace_name)) t.on = false;
         }
+        if (ctx.seen) |s| if (s.stop_after) |stop| if (index + 1 == stop.jobs) switch (stop.as) {
+            .output_error => return error.OutWriteFailed,
+            .cancel => s.cancel.store(true, .monotonic),
+        };
     }
-    // Dispose: ENDE of the SGBD still open; its calls are on no line.
+    // Dispose: ENDE of the SGBD still open; its calls are on no line. Then the interface: the
+    // replay session goes back, its mismatch and remaining count kept, its recording closed.
     e.close() catch |x| return switch (x) {
         error.OutOfMemory => error.OutOfMemory,
         error.WriteFailed => error.TraceWriteFailed,
     };
+    if (live) |l| l.close();
+    if (replay) |p| try judgeReplay(ctx, r.run, p, recording.?);
     if (trace) |t| t.finish() catch return error.TraceWriteFailed;
+}
+
+/// RunOne's end on the replay interface: a strict replay judged (a problem, exit 3), a lenient
+/// one that mismatched a warning, and a run's own recording moved to DIR/R.jsonl.
+fn judgeReplay(ctx: Ctx, run_name: []const u8, p: *const replay_mod.Replay, rec: RunRecording) error{OutOfMemory}!void {
+    const v = ctx.verdicts;
+    if (ctx.strict) {
+        const remaining = p.remaining();
+        const first = if (remaining > 0) if (replay_mod.readText(ctx.io, v.arena, rec.path, max_recording)) |text| try firstUnused(v.arena, text, remaining) else null else null;
+        if (try strictProblem(v.arena, run_name, p.opens() > 0, p.mismatch(), remaining, p.opens(), first)) |why| try v.problems.append(v.arena, why);
+    } else if (ctx.named) {
+        // Lenient: the run went on, but the recording did not cover what the engine did.
+        if (p.mismatch()) |m| try v.add(.warnings, "{s}: the lenient replay mismatched: {s}{s}{s}", .{ run_name, m, if (rec.record_dir != null) "; " else "", if (rec.record_dir != null) lacks_sends else "" });
+    }
+    if (rec.per_run) {
+        if (try moveSession(ctx.io, v.arena, rec.record_root.?, run_name)) |why| try v.problems.append(v.arena, why);
+    }
 }
 
 fn writeLine(w: *std.Io.Writer, rec: coverage_model.JobRecord) !void {

@@ -79,6 +79,10 @@ pub fn build(b: *std.Build) void {
     // held to both (plan 3, task 8).
     fixtures_mod.addAnonymousImport("trace_fixtures_capture_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures-capture.txt.gz") });
     fixtures_mod.addAnonymousImport("fixtures_capture_calls", .{ .root_source_file = b.path("../dev/golden/fixtures-capture-calls.jsonl") });
+    // The same on an empty replay, from the fixtures' replay list: the live interface is held to
+    // it (plan 4, task 9).
+    fixtures_mod.addAnonymousImport("trace_fixtures_replay_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures-replay.txt.gz") });
+    fixtures_mod.addAnonymousImport("fixture_jobs_replay", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs-replay.json") });
     // The fixtures' job list, for the results requests a steps file does not carry (plan 3, task 9).
     fixtures_mod.addAnonymousImport("fixture_jobs", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs.json") });
     const fixtures_tests = b.addRunArtifact(b.addTest(.{ .root_module = fixtures_mod }));
@@ -119,9 +123,12 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("trace_tail_capture_gz", b.path("../dev/golden/trace-tail-capture.txt.gz"));
     runner_options.addOptionPath("trace_fixtures_gz", b.path("../dev/golden/trace-fixtures.txt.gz"));
     runner_options.addOptionPath("trace_fixtures_capture_gz", b.path("../dev/golden/trace-fixtures-capture.txt.gz"));
+    runner_options.addOptionPath("trace_tail_replay_gz", b.path("../dev/golden/trace-tail-replay.txt.gz"));
+    runner_options.addOptionPath("trace_fixtures_replay_gz", b.path("../dev/golden/trace-fixtures-replay.txt.gz"));
     runner_options.addOptionPath("coverage_jobs", b.path("../dev/coverage/jobs.json"));
     runner_options.addOptionPath("tail_jobs", b.path("../dev/coverage/tail-jobs.json"));
     runner_options.addOptionPath("fixture_jobs", b.path("../dev/coverage/fixture-jobs.json"));
+    runner_options.addOptionPath("fixture_jobs_replay", b.path("../dev/coverage/fixture-jobs-replay.json"));
     runner_options.addOptionPath("fixtures_ecu", fixtures_dir);
     // The two artifacts no test of their own can read by symbol: the CLI's test binary (its
     // main.zig cannot import the symbol check) and the fixtures executable, whose module is its
@@ -136,6 +143,10 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("tail_offline", b.path("../dev/golden/tail-offline.jsonl"));
     runner_options.addOptionPath("tail_capture", b.path("../dev/golden/tail-capture.jsonl"));
     runner_options.addOptionPath("tail_capture_calls", b.path("../dev/golden/tail-capture-calls.jsonl"));
+    // The same on an empty replay (plan 4, task 9).
+    runner_options.addOptionPath("coverage_replay", b.path("../dev/golden/coverage-replay.jsonl"));
+    runner_options.addOptionPath("tail_replay", b.path("../dev/golden/tail-replay.jsonl"));
+    runner_options.addOptionPath("fixtures_replay", b.path("../dev/golden/fixtures-replay.jsonl"));
     // `census concepts --rows` on upstream's five test SGBDs, which `init-census` is held to.
     runner_options.addOptionPath("init_rows", b.path("../dev/golden/init-rows.jsonl"));
     const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
@@ -208,6 +219,8 @@ fn addEngineImports(
     // The same of the tail (dev/coverage/tail-jobs.json), on offline and on capture (plan 3).
     mod.addAnonymousImport("trace_tail_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-tail-offline.txt.gz") });
     mod.addAnonymousImport("trace_tail_capture_gz", .{ .root_source_file = b.path("../dev/golden/trace-tail-capture.txt.gz") });
+    // And on an empty replay, the live interface's (plan 4, task 9).
+    mod.addAnonymousImport("trace_tail_replay_gz", .{ .root_source_file = b.path("../dev/golden/trace-tail-replay.txt.gz") });
     // Every communication concept's answer from the .NET engine, which the link's parameter
     // tables are held to (src/testing/link_cases.zig, plan 4).
     mod.addAnonymousImport("concept_cases", .{ .root_source_file = b.path("../dev/golden/concept-cases.json") });

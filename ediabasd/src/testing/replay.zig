@@ -27,6 +27,8 @@ pub const Replay = struct {
     /// The session open now; null between a close and the next open.
     current: ?*kline.Session = null,
     opened: u32 = 0,
+    /// How many sessions `close` has closed (for the dev runner's tests: one per open).
+    closed: u32 = 0,
     /// The first mismatch of a session already closed (owned): a later session never replaces it.
     kept_mismatch: ?[]u8 = null,
     /// The last closed session's events not yet used.
@@ -54,11 +56,11 @@ pub const Replay = struct {
     /// to run the developer's commands; libkline's own check is listed for plan 5.
     pub fn openSession(self: *Replay) obd.OpenResult {
         if (self.current != null) return .{ .failed = .locked };
-        const stat = std.Io.Dir.cwd().statFile(self.io, self.path, .{ .follow_symlinks = true }) catch |e| return .{ .failed = switch (e) {
-            error.FileNotFound => .no_device,
-            else => .io,
-        } };
-        if (stat.kind != .file) return .{ .failed = .io };
+        switch (kindOf(self.io, self.path)) {
+            .file => {},
+            .missing => return .{ .failed = .no_device },
+            .other => return .{ .failed = .io },
+        }
         const s = kline.Session.openReplayOpts(self.gpa, self.path, .{
             .strict = self.options.strict,
             .record_dir = self.options.record_dir,
@@ -78,6 +80,7 @@ pub const Replay = struct {
         }
         self.kept_remaining = session.replayRemaining();
         if (self.current == session) self.current = null;
+        self.closed += 1;
         session.close();
     }
 
@@ -125,6 +128,34 @@ pub const Replay = struct {
         self.* = undefined;
     }
 };
+
+/// What a path names, for a recording: a regular file (a symbolic link followed), nothing, or
+/// something else (a folder, a device, a pipe), which is never a recording (ruling P4-R10 b).
+pub const Kind = enum { file, missing, other };
+
+/// The one check of a recording's path, made before anything opens it: `openSession`'s, and the
+/// dev runner's before it reads a recording's text or names one it cannot replay.
+pub fn kindOf(io: std.Io, path: []const u8) Kind {
+    const stat = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = true }) catch |e| return switch (e) {
+        error.FileNotFound => .missing,
+        // A cancel request is the job's, not this path's: re-armed for the next cancelation
+        // point (as link/obd.zig's cancelRequested does), and nothing is opened.
+        error.Canceled => {
+            io.recancel();
+            return .other;
+        },
+        else => .other,
+    };
+    return if (stat.kind == .file) .file else .other;
+}
+
+/// A recording's text, at most `max` bytes, for a message about it (the dev runner's strict
+/// verdict names the first event left unused). Only a regular file is read (`kindOf`); null
+/// for anything else or a read that fails.
+pub fn readText(io: std.Io, arena: std.mem.Allocator, path: []const u8, max: usize) ?[]const u8 {
+    if (kindOf(io, path) != .file) return null;
+    return std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max)) catch null;
+}
 
 // Tests
 

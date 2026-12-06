@@ -1256,12 +1256,10 @@ fn followFixturesAs(a: std.mem.Allocator, interface: ediabasd.testing.trace_foll
         .{ .name = "fix_host.prg", .data = fixHost(a) },
         .{ .name = "fix_iface.prg", .data = fixIface(a) },
     } };
-    const gz = switch (interface) {
-        .offline => @embedFile("trace_fixtures_gz"),
-        .capture => @embedFile("trace_fixtures_capture_gz"),
-    };
-    const requests = try trace_follow.requestsOf(a, try ediabasd.testing.coverage_model.readJobList(a, @embedFile("fixture_jobs")));
-    return trace_follow.follow(a, files.loader(), gz, .{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io, .requests = requests, .net_file_outside = !file_outside });
+    var empty: trace_follow.EmptyRecording = try .init(a);
+    defer empty.deinit();
+    const requests = try trace_follow.requestsOf(a, try ediabasd.testing.coverage_model.readJobList(a, fixtureJobs(interface)));
+    return trace_follow.follow(a, files.loader(), fixtureSteps(interface), empty.setup(.{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io, .requests = requests, .net_file_outside = !file_outside }));
 }
 
 /// The fixtures followed with the engine deciding which jobs run: fixture-jobs.json's runs (but
@@ -1280,17 +1278,68 @@ fn followFixturesJobs(a: std.mem.Allocator, interface: ediabasd.testing.trace_fo
         .{ .name = "fix_host.prg", .data = fixHost(a) },
         .{ .name = "fix_iface.prg", .data = fixIface(a) },
     } };
-    const gz = switch (interface) {
-        .offline => @embedFile("trace_fixtures_gz"),
-        .capture => @embedFile("trace_fixtures_capture_gz"),
-    };
-    const jobs = try ediabasd.testing.coverage_model.readJobList(a, @embedFile("fixture_jobs"));
-    const f = try trace_follow.followJobs(a, files.loader(), gz, jobs, .{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io });
+    var empty: trace_follow.EmptyRecording = try .init(a);
+    defer empty.deinit();
+    const jobs = try ediabasd.testing.coverage_model.readJobList(a, fixtureJobs(interface));
+    const f = try trace_follow.followJobs(a, files.loader(), fixtureSteps(interface), jobs, empty.setup(.{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io }));
     if (f.mismatch) |mm| {
         std.debug.print("{t}: {s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ interface, mm.run, mm.job, mm.line, mm.expected, mm.got });
         return error.TestUnexpectedResult;
     }
     return f;
+}
+
+/// The fixtures' steps file on `interface`, as the .NET engine traced it.
+fn fixtureSteps(interface: ediabasd.testing.trace_follow.Interface) []const u8 {
+    return switch (interface) {
+        .offline => @embedFile("trace_fixtures_gz"),
+        .capture => @embedFile("trace_fixtures_capture_gz"),
+        .replay => @embedFile("trace_fixtures_replay_gz"),
+    };
+}
+
+/// The fixtures' job list on `interface`: on the replay its own (ruling P4-R6: fix_iface's jobs
+/// reordered so that every interface opcode runs connected before the latch).
+fn fixtureJobs(interface: ediabasd.testing.trace_follow.Interface) []const u8 {
+    return switch (interface) {
+        .offline, .capture => @embedFile("fixture_jobs"),
+        .replay => @embedFile("fixture_jobs_replay"),
+    };
+}
+
+test "followJobs, the tail and the fixtures on an empty replay: the steps task 1 pinned, no mismatch" {
+    // The live interface (link/live.zig) over an empty recording, a fresh one per run, as
+    // `coverage run --interface replay` gives KlineInterface. The tail: 37 job lines (8 init, 24
+    // own, 4 exit, 1 ident), 37 end lines, 30,179 steps (dev/coverage.Tests pins
+    // trace-tail-replay.txt.gz so). The fixtures, from fixture-jobs-replay.json: 56 job lines (4
+    // init, 52 own), 56 end lines, 1,895 steps less FILE_OUTSIDE's last three (decision C).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const trace_follow = ediabasd.testing.trace_follow;
+    const own = @intFromEnum(ediabasd.interp.machine.JobKind.own);
+    const init = @intFromEnum(ediabasd.interp.machine.JobKind.init);
+    const exit = @intFromEnum(ediabasd.interp.machine.JobKind.exit);
+    const ident = @intFromEnum(ediabasd.interp.machine.JobKind.ident);
+    const t = try trace_follow.followTailJobs(a, .replay);
+    try testing.expectEqual(2, t.runs);
+    try testing.expectEqual(2, t.runs_complete);
+    try testing.expectEqual(0, t.stopped_at.len);
+    try testing.expectEqual(30179, t.steps);
+    try testing.expectEqual(24, t.job_lines[own]);
+    try testing.expectEqual(8, t.job_lines[init]);
+    try testing.expectEqual(4, t.job_lines[exit]);
+    try testing.expectEqual(1, t.job_lines[ident]);
+    try testing.expectEqual(37, t.end_lines);
+    const f = try followFixturesJobs(a, .replay);
+    try testing.expectEqual(4, f.runs);
+    try testing.expectEqual(4, f.runs_complete);
+    try testing.expectEqual(0, f.stopped_at.len);
+    try testing.expectEqual(1895 - 3, f.steps);
+    try testing.expectEqual(52, f.job_lines[own]);
+    try testing.expectEqual(4, f.job_lines[init]);
+    try testing.expectEqual(0, f.job_lines[exit] + f.job_lines[ident]);
+    try testing.expectEqual(56, f.end_lines);
 }
 
 test "followJobs, the tail and the fixtures, on offline and on capture: no mismatch" {
