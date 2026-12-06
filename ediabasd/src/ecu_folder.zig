@@ -51,6 +51,20 @@ pub fn list(io: std.Io, arena: Allocator, ecu_path: []const u8, filter: ?[]const
 /// the type chosen match (a .prg still wins over two .grp files). One listing, so the file
 /// chosen is the file opened. Allocated in `arena`.
 pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8) ReadError!?SgbdBytes {
+    return readSgbdLinks(io, arena, ecu_path, ecu, .follow);
+}
+
+/// How a symbolic link in the Ecu folder is judged. `follow`: as the file it points to (the
+/// listing and describe, as EcuFolder.cs reads the folder). `missing`: it is not there, wherever
+/// it points, as the interpreter's loader judges it (README D31, sgbdEntry): the job service's
+/// screen and the engine runner's group check use this, so that what is screened is the file
+/// the engine runs (ruling P5-R25).
+pub const Links = enum { follow, missing };
+
+/// readSgbd, with symbolic links judged as `links` says. With `missing` the chosen file is
+/// opened as the loader opens it (O_NOFOLLOW, O_NONBLOCK; anything but a regular file is
+/// Unreadable).
+pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8, links: Links) ReadError!?SgbdBytes {
     if (!plainName(ecu)) return null;
     var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return error.FolderUnreadable;
     defer dir.close(io);
@@ -61,13 +75,21 @@ pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const
     var it = dir.iterate();
     while (it.next(io) catch return error.FolderUnreadable) |entry| {
         const f = ecuFile(entry.name) orelse continue;
-        if (!std.ascii.eqlIgnoreCase(f.name, ecu) or !isFile(io, dir, entry)) continue;
+        if (!std.ascii.eqlIgnoreCase(f.name, ecu) or !isThere(io, dir, entry, links)) continue;
         try (if (std.mem.eql(u8, f.type, "prg")) &prg else &grp).add(arena, entry.name);
     }
     // A .prg wins over a .grp of the same name, as when EDIABAS loads it.
     const chosen, const kind: []const u8 = if (prg.count > 0) .{ prg, "prg" } else if (grp.count > 0) .{ grp, "grp" } else return null;
     const entry = try chosen.only();
-    return .{ .name = entry[0 .. entry.len - ".prg".len], .type = kind, .data = try readEntry(io, arena, dir, entry) };
+    const data = switch (links) {
+        .follow => try readEntry(io, arena, dir, entry),
+        .missing => readSgbdEntry(io, arena, dir, entry) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.TooLarge => return error.TooLarge,
+            else => return error.Unreadable,
+        },
+    };
+    return .{ .name = entry[0 .. entry.len - ".prg".len], .type = kind, .data = data };
 }
 
 /// EcuFolder.Exists: whether the folder holds `ecu`.prg or `ecu`.grp, matched without ASCII
@@ -75,15 +97,29 @@ pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const
 /// only by case count: reading one then refuses them as Ambiguous. False for a name readSgbd
 /// would not take, or a folder that cannot be listed.
 pub fn exists(io: std.Io, ecu_path: []const u8, ecu: []const u8) bool {
+    return existsLinks(io, ecu_path, ecu, .follow);
+}
+
+/// exists, with symbolic links judged as `links` says (readSgbdLinks).
+pub fn existsLinks(io: std.Io, ecu_path: []const u8, ecu: []const u8, links: Links) bool {
     if (!plainName(ecu)) return false;
     var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return false;
     defer dir.close(io);
     var it = dir.iterate();
     while (it.next(io) catch return false) |entry| {
         const f = ecuFile(entry.name) orelse continue;
-        if (std.ascii.eqlIgnoreCase(f.name, ecu) and isFile(io, dir, entry)) return true;
+        if (std.ascii.eqlIgnoreCase(f.name, ecu) and isThere(io, dir, entry, links)) return true;
     }
     return false;
+}
+
+/// Whether `entry` counts as a file: isFile when links are followed, sgbdEntry when a link is
+/// missing. A cancel is an entry that is not there.
+fn isThere(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry, links: Links) bool {
+    return switch (links) {
+        .follow => isFile(io, dir, entry),
+        .missing => sgbdEntry(io, dir, entry) catch false,
+    };
 }
 
 /// readFile's errors: ReadError's, and Canceled, the task's cancel request delivered to one of

@@ -353,6 +353,16 @@ pub const Engine = struct {
         return check.setRequests(self.request.items);
     }
 
+    /// Path.GetFileNameWithoutExtension(SgbdFileName) (NativeEdiabasApi.StoreVariant): the file
+    /// resolveSgbd settled on, lower case without its extension: the name asked for, or a group's
+    /// variant. Null before any resolve, and after one failed. Valid until the next resolve.
+    pub fn sgbdName(self: *const Engine) ?[]const u8 {
+        const name = self.sgbd_file_name.items;
+        if (name.len == 0) return null;
+        const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return name;
+        return name[0..dot];
+    }
+
     /// ErrorCodeLast (Net:3093).
     pub fn errorLast(self: *const Engine) errors.Code {
         return self.m.error_last;
@@ -2256,6 +2266,24 @@ test "resolve: a group runs IDENTIFIKATION with the standard arguments and takes
     try u.resolve("h");
     try testing.expectEqualStrings("", u.e.family_name.items);
     try testing.expectEqualStrings("h", u.e.group_name.items);
+}
+
+test "sgbdName is the resolved file's name without its extension: the .prg asked for, or a group's variant" {
+    // NativeEdiabasApi.StoreVariant (:433): Path.GetFileNameWithoutExtension(SgbdFileName), the
+    // variant the job service stores for a group, lower case as SgbdFileName is.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{ group(a, "g.grp", ident(a, "V_One", null)), prgSpec(a, "v_one.prg"), prgSpec(a, "t.prg") });
+    defer t.destroy();
+    try testing.expectEqual(null, t.e.sgbdName());
+    try t.resolve("T.PRG");
+    try testing.expectEqualStrings("t", t.e.sgbdName().?);
+    try t.resolve("G");
+    try testing.expectEqualStrings("v_one", t.e.sgbdName().?);
+    // A resolve that fails empties SgbdFileName: no name.
+    try testing.expect(try t.e.resolveSgbd("nothere") != null);
+    try testing.expectEqual(null, t.e.sgbdName());
 }
 
 test "resolve: the same name again runs nothing" {

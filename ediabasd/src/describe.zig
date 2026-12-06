@@ -359,7 +359,13 @@ pub const FolderUnreadable = enum { not_found, unreadable };
 /// describe service's reading, shared with the job service's run-time screen
 /// (service/job_screen.zig), so both read a file by one rule.
 pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, name: []const u8, shown: []const u8, folder: FolderUnreadable) !Outcome(?ecu_folder.SgbdBytes) {
-    const bytes = ecu_folder.readSgbd(io, arena, ecu_path, name) catch |e| switch (e) {
+    return readSgbdLinks(io, arena, ecu_path, name, shown, folder, .follow);
+}
+
+/// readSgbd, with symbolic links judged as `links` says (ecu_folder.readSgbdLinks): the job
+/// service's screen judges them as the interpreter's loader does (ruling P5-R25).
+pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, name: []const u8, shown: []const u8, folder: FolderUnreadable, links: ecu_folder.Links) !Outcome(?ecu_folder.SgbdBytes) {
+    const bytes = ecu_folder.readSgbdLinks(io, arena, ecu_path, name, links) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.TooLarge => return .{ .failure = try unreadable(arena, shown, std.fmt.comptimePrint("the file is larger than {d} bytes", .{sgbd.max_file_bytes})) },
         error.Unreadable => return .{ .failure = try unreadable(arena, shown, "the file could not be read") },

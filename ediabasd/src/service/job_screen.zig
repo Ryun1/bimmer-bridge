@@ -305,10 +305,12 @@ pub const Files = struct {
         return .{ .ctx = self, .existsFn = exists, .descriptionFn = description, .argumentsFn = arguments };
     }
 
-    /// EcuFolder.Exists, as ecu_folder.exists reads it.
+    /// EcuFolder.Exists, with a symbolic link not there, as the interpreter's loader judges it
+    /// (ruling P5-R25: the screen and the engine judge the same file; the reference follows
+    /// links).
     fn exists(ctx: *anyopaque, ecu: []const u8) bool {
         const self: *Files = @ptrCast(@alignCast(ctx));
-        return ecu_folder.exists(self.io, self.ecu_path, ecu);
+        return ecu_folder.existsLinks(self.io, self.ecu_path, ecu, .missing);
     }
 
     /// The job's JOBCOMMENT lines; none for a job the file does not hold, and none for a job
@@ -370,7 +372,7 @@ pub const Files = struct {
     };
 
     fn read(self: *Files, arena: Allocator, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
-        const bytes = switch (try describe.readSgbd(self.io, arena, self.ecu_path, file, file, .unreadable)) {
+        const bytes = switch (try describe.readSgbdLinks(self.io, arena, self.ecu_path, file, file, .unreadable, .missing)) {
             .ok => |b| b orelse return .{ .failure = try describe.ecuNotFound(arena, file) },
             .failure => |x| return .{ .failure = x },
         };
