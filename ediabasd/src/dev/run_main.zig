@@ -1999,6 +1999,20 @@ test "ediabasd-run run --record: the recording written replays strictly with the
     try testing.expectEqual(@as(u8, 1), stale.code);
     try testing.expect(std.mem.startsWith(u8, stale.stderr, "ediabasd-run: rec2 holds recordings from an earlier run; use an empty folder, or move them away: "));
     try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "o5.jsonl", .{}));
+    // A link at DIR/R, even to an empty folder, is refused the same way (final review B, Minor
+    // 3): followed, the run's session would be written at the link's target, which may lie
+    // inside the Ecu folder that --record may not name.
+    try c.tmp.dir.createDirPath(testing.io, "target");
+    try c.tmp.dir.createDirPath(testing.io, "rec4");
+    try c.tmp.dir.symLink(testing.io, "../target", "rec4/fast", .{ .is_directory = true });
+    const linked = try c.run(&.{ "run", "--out", "o7.jsonl", "--ecu", s.ecu, "--jobs", "both.json", "--replay-dir", "rd", "--record", "rec4" });
+    try testing.expectEqual(@as(u8, 1), linked.code);
+    try testing.expect(std.mem.indexOf(u8, linked.stderr, "fast is a symbolic link") != null);
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "o7.jsonl", .{}));
+    var target = try c.tmp.dir.openDir(testing.io, "target", .{ .iterate = true });
+    defer target.close(testing.io);
+    var target_it = target.iterate();
+    try testing.expectEqual(null, try target_it.next(testing.io));
 
     // A lenient replay that mismatched (a lenient replay compares sends only: cmd_test2's
     // TEST_IFACE_FLAGS sends, and this recording's one send is another), recorded: a warning

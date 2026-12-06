@@ -598,7 +598,8 @@ public static class RecordingNames
         string.Concat(name.Select(c => char.IsControl(c) ? $"\\u{(int)c:X4}" : c.ToString()));
 
     /// What in recordDir a run of runs could take for its own recording: an R.jsonl (or anything
-    /// at that name), anything at R but an empty folder. Empty when there is nothing.
+    /// at that name), anything at R but an empty folder; a symbolic link at R too, whatever it
+    /// leads to (followed, the session would be written at its target). Empty when there is nothing.
     public static List<string> Stale(string recordDir, IReadOnlyList<string> runs)
     {
         var stale = new List<string>();
@@ -607,7 +608,8 @@ public static class RecordingNames
             var folder = Path.Combine(recordDir, run);
             var target = Path.Combine(recordDir, run + ".jsonl");
             if (Path.Exists(target)) stale.Add($"{target} already exists");
-            if (File.Exists(folder)) stale.Add($"{folder} is a file");
+            if (new FileInfo(folder).LinkTarget != null) stale.Add($"{folder} is a symbolic link");
+            else if (File.Exists(folder)) stale.Add($"{folder} is a file");
             else if (Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any()) stale.Add($"{folder} is not empty");
         }
 

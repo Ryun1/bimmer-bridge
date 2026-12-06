@@ -442,7 +442,9 @@ fn printable(arena: Allocator, name: []const u8) ![]const u8 {
 }
 
 /// RecordingNames.Stale (Program.cs): what in the record folder a run could take for its own
-/// recording: anything at R.jsonl, a file at R, a folder at R that is not empty.
+/// recording: anything at R.jsonl, a file or a symbolic link at R (a link is never followed: the
+/// session would be written at its target, final review B Minor 3), a folder at R that is not
+/// empty.
 fn staleRecordings(io: std.Io, arena: Allocator, record_dir: []const u8, runs: []const coverage_model.CoverageRun) ![]const []const u8 {
     var stale: std.ArrayList([]const u8) = .empty;
     const cwd = std.Io.Dir.cwd();
@@ -452,7 +454,11 @@ fn staleRecordings(io: std.Io, arena: Allocator, record_dir: []const u8, runs: [
         if (cwd.statFile(io, target, .{ .follow_symlinks = false })) |_| {
             try stale.append(arena, try std.fmt.allocPrint(arena, "{s} already exists", .{target}));
         } else |_| {}
-        const st = cwd.statFile(io, folder, .{}) catch continue;
+        const st = cwd.statFile(io, folder, .{ .follow_symlinks = false }) catch continue;
+        if (st.kind == .sym_link) {
+            try stale.append(arena, try std.fmt.allocPrint(arena, "{s} is a symbolic link", .{folder}));
+            continue;
+        }
         if (st.kind != .directory) {
             try stale.append(arena, try std.fmt.allocPrint(arena, "{s} is a file", .{folder}));
             continue;

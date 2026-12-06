@@ -509,6 +509,25 @@ public sealed class RunTests : IDisposable
     }
 
     [Fact]
+    public void Record_under_replay_dir_refuses_a_link_at_a_runs_folder()
+    {
+        // Final review B, Minor 3, and task 2's carried minor: a link at OUT/R, even to an empty
+        // folder, would have the run's session written at the link's target, which may lie inside
+        // the Ecu folder --record may not name. Refused as an earlier run's leftover is.
+        var sessions = Folder("sessions");
+        File.WriteAllText(Path.Combine(sessions, "r1.jsonl"), OpenOnly);
+        var target = Folder("target");
+        var record = Folder("derived");
+        Directory.CreateSymbolicLink(Path.Combine(record, "r1"), target);
+        var output = Path.Combine(_dir, "out.jsonl");
+        var (code, err) = Cli("run", "--replay-dir", sessions, "--record", record, "--jobs", JobsOn("cmd_test2", "r1", "TEST_IFACE_FLAGS"), "--out", output);
+        Assert.True(code == 1, $"exit {code}: {err}");
+        Assert.Contains(Path.Combine(record, "r1") + " is a symbolic link", err);
+        Assert.False(File.Exists(output));
+        Assert.Empty(Directory.GetFileSystemEntries(target));
+    }
+
+    [Fact]
     public void Verdicts_already_made_are_printed_when_a_later_run_fails()
     {
         if (OperatingSystem.IsWindows()) return;
