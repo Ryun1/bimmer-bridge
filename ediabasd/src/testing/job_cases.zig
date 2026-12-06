@@ -693,3 +693,182 @@ test "after every case the state folder holds only audit.log, latch.json and var
         try testing.expect(got.modes_private);
     }
 }
+
+// ---- the stuck exit on a cable that refused a frame (task 10, fix round 1, B3) ----
+
+const best_asm = ediabasd.testing.best_asm;
+const SgbdBuilder = ediabasd.testing.sgbd_builder.SgbdBuilder;
+const latch_mod = ediabasd.latch;
+
+/// The stuck job's wait.
+const hold_ms = 60_000;
+
+/// The engine's clock: the first slice of a job's wait (the engine runner sleeps a wait in
+/// slices of `sleep_slice_ms`; the link's own sleeps are shorter) blocks for ever (the job does
+/// not stop after its break), and says so first; other sleeps take no real time.
+const HoldingClock = struct {
+    mono_ms: std.atomic.Value(u64) = .init(0),
+    holding: std.atomic.Value(bool) = .init(false),
+    never: std.Io.Event = .unset,
+
+    fn clk(self: *HoldingClock) clock.Clock {
+        return .{ .ctx = self, .nowFn = now, .sleepFn = sleep, .monotonicMsFn = mono };
+    }
+
+    fn of(ctx: *anyopaque) *HoldingClock {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn now(ctx: *anyopaque) clock.Local {
+        return clock.localAt(std.math.cast(i64, of(ctx).mono_ms.load(.acquire)) orelse std.math.maxInt(i64), 0);
+    }
+
+    fn mono(ctx: *anyopaque) u64 {
+        return of(ctx).mono_ms.load(.acquire);
+    }
+
+    fn sleep(ctx: *anyopaque, ms: u64) void {
+        const self = of(ctx);
+        if (ms == engine_runner.sleep_slice_ms) {
+            self.holding.store(true, .release);
+            self.never.waitUncancelable(testing.io);
+        }
+        _ = self.mono_ms.fetchAdd(ms, .acq_rel);
+    }
+};
+
+/// The service's clock: its first poll waits until the job holds (its refused send is behind
+/// it, and the refusal wrote the latch), then removes the latch file, as if that write had
+/// failed, so only the stuck exit's backstop can write it again; then time passes a poll at a
+/// time, through the timeout and the grace.
+const BackstopClock = struct {
+    engine: *HoldingClock,
+    runner: ?*engine_runner.EngineRunner = null,
+    latch_path: []const u8,
+    removed: ?bool = null,
+    mono_ms: u64 = 0,
+
+    fn clk(self: *BackstopClock) clock.Clock {
+        return .{ .ctx = self, .nowFn = now, .sleepFn = sleep, .monotonicMsFn = mono };
+    }
+
+    fn of(ctx: *anyopaque) *BackstopClock {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn now(ctx: *anyopaque) clock.Local {
+        return clock.localAt(std.math.cast(i64, of(ctx).mono_ms) orelse std.math.maxInt(i64), 0);
+    }
+
+    fn mono(ctx: *anyopaque) u64 {
+        return of(ctx).mono_ms;
+    }
+
+    fn sleep(ctx: *anyopaque, ms: u64) void {
+        const self = of(ctx);
+        if (self.removed == null) {
+            // Until the job holds, or (a failure of this test) its outcome is published.
+            const r = self.runner orelse @panic("no runner");
+            while (!self.engine.holding.load(.acquire) and !r.published.load(.acquire)) std.Thread.yield() catch {};
+            self.removed = if (std.Io.Dir.cwd().deleteFile(testing.io, self.latch_path)) |_| true else |_| false;
+        }
+        self.mono_ms += ms;
+    }
+};
+
+fn longBlock(a: Allocator, values: []const u32) best_asm.Arg {
+    const bytes = a.alloc(u8, values.len * 4) catch @panic("out of memory");
+    for (values, 0..) |v, i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], v, .little);
+    return .{ .imm_str = bytes };
+}
+
+/// fix_stuck.prg: STATUS_HAENGT sets BMW-FAST, traps every error, sends a frame the gate
+/// refuses, then waits `hold_ms` (for ever, on HoldingClock).
+fn fixStuck(a: Allocator) []const u8 {
+    const reg = best_asm.reg;
+    var init: best_asm.Asm = .init(a);
+    _ = init.op("ergi", .{ .imm_str = "DONE\x00" }, .{ .imm16 = 1 }).op("eoj", .none, .none).op("eoj", .none, .none);
+    var nothing: best_asm.Asm = .init(a);
+    _ = nothing.op("eoj", .none, .none).op("eoj", .none, .none);
+    var job: best_asm.Asm = .init(a);
+    _ = job.op("xconnect", .none, .none)
+        .op("xsetpar", longBlock(a, &.{ 0x010F, 115200, 1200, 20, 10, 2, 5000 }), .none)
+        .op("settmr", .{ .imm32 = @bitCast(@as(i32, -1)) }, .none)
+        .op("xsend", .{ .reg_s = reg.S2 }, .{ .imm_str = "\x83\x12\xF1\x14\xFF\xFF" })
+        .op("waitex", .{ .imm32 = hold_ms }, .none)
+        .op("eoj", .none, .none)
+        .op("eoj", .none, .none);
+    var b: SgbdBuilder = .init(a);
+    return b.info("ECU:FIX_STUCK\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", init.bytes())
+        .job("ENDE", "JOBCOMMENT:Does nothing\n", nothing.bytes())
+        .job("STATUS_HAENGT", "JOBCOMMENT:Status lesen\n", job.bytes())
+        .build();
+}
+
+test "stdio: a stuck job whose cable refused a write frame leaves the latch set when run returns 3, and a fresh front answers frame_refused" {
+    // The front, its engine runner and the job's worker are left as they are: the worker never
+    // returns (P5-F4, ruling P5-R28 c), so their memory is an arena never freed.
+    const io = testing.io;
+    var leaked: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    const a = leaked.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, "ecu");
+    try tmp.dir.writeFile(io, .{ .sub_path = "ecu/fix_stuck.prg", .data = fixStuck(a) });
+    const config_path = try std.fs.path.join(a, &.{ root, "config.json" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try std.fmt.allocPrint(a, "{{\"ecuPath\": \"{s}/ecu\", \"port\": \"/dev/does-not-exist-ediabasd\", \"reviewedJobs\": [], \"jobTimeoutSeconds\": 30, \"maxJobTimeoutSeconds\": 60}}", .{root}) });
+    const env: config.Env = .{ .home = root, .xdg_state_home = try std.fs.path.join(a, &.{ root, "state" }) };
+    const cfg = switch (try config.load(io, a, config_path, env)) {
+        .ok => |x| x,
+        .errors => return error.ConfigError,
+    };
+    try std.Io.Dir.cwd().createDirPath(io, cfg.state_dir);
+    const latch_path = try cfg.latchPath(a);
+
+    const open_only = try std.json.parseFromSliceLeaky(Value, a, "[{\"op\": \"open\", \"v\": 2}]", .{});
+    const replays = try a.alloc(replay.Replay, 1);
+    replays[0] = .init(a, io, try link_cases.writeRecording(a, io, tmp.dir, "00.jsonl", open_only.array.items), .{ .strict = false });
+    var cab: CaseCable = .{ .replays = replays, .holders = .null };
+    const engine_clock = try a.create(HoldingClock);
+    engine_clock.* = .{};
+    const service_clock = try a.create(BackstopClock);
+    service_clock.* = .{ .engine = engine_clock, .latch_path = latch_path };
+    var log: std.Io.Writer.Allocating = .init(a);
+    const front = try a.create(front_mod.Front);
+    front.* = try front_mod.Front.init(io, a, cfg, env, "zig-stdio", .{ .cable = cab.cable(), .clock = service_clock.clk(), .engine_clock = engine_clock.clk() });
+    front.logTo(&log.writer);
+    service_clock.runner = &front.jobs.engine.?;
+
+    var in: std.Io.Reader = .fixed("{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"FIX_STUCK\", \"job\": \"STATUS_HAENGT\", \"timeoutSeconds\": 1}}\n");
+    var out: std.Io.Writer.Allocating = .init(a);
+    const code = try stdio.run(a, front, &in, &out.writer);
+    if (code != stdio.exit_stuck) std.debug.print("answer: {s}\nlog: {s}\n", .{ out.written(), log.written() });
+    try testing.expectEqual(stdio.exit_stuck, code);
+    // The refusal wrote the latch while the job ran; the test removed it; the backstop wrote it
+    // again before run returned.
+    try testing.expectEqual(@as(?bool, true), service_clock.removed);
+    try testing.expectEqual(@as(?u32, 1), front.latch_backstops);
+    const held = (try latch_mod.read(io, a, latch_path)) orelse return error.NotLatched;
+    try testing.expectEqualStrings("FIX_STUCK", held.ecu.?);
+    try testing.expectEqualStrings("STATUS_HAENGT", held.job.?);
+    try testing.expect(std.mem.indexOf(u8, log.written(), "ediabasd: warning: a job did not stop after Break; exiting so a fresh ediabasd is started\n") != null);
+    try testing.expectEqual(1, std.mem.count(u8, out.written(), "\n"));
+    try testing.expect(front.stuck());
+    front.deinit();
+
+    // A fresh ediabasd on the same state folder refuses the next job at the latch.
+    var fresh_cab: CaseCable = .{ .replays = &.{}, .holders = .null };
+    var fresh_clock: EngineClock = .{};
+    var fresh_log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer fresh_log.deinit();
+    var fresh = try front_mod.Front.init(io, testing.allocator, cfg, env, "zig-stdio", .{ .cable = fresh_cab.cable(), .engine_clock = fresh_clock.clk() });
+    defer fresh.deinit();
+    fresh.logTo(&fresh_log.writer);
+    var ra: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ra.deinit();
+    const r = try fresh.handle(ra.allocator(), "job", null, "{\"ecu\": \"FIX_STUCK\", \"job\": \"STATUS_HAENGT\"}");
+    try testing.expectEqualStrings("frame_refused", r.failure.code);
+    try testing.expectEqual(0, fresh_cab.lives);
+}

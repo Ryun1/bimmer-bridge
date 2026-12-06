@@ -690,6 +690,9 @@ test "stdio: a job that does not stop is answered, any refusal is latched, and r
     try testing.expectEqual(1, t.scripted.begun);
     try testing.expectEqual(0, t.scripted.ended);
     try testing.expect(std.mem.indexOf(u8, t.f.log.written(), "ediabasd: warning: a job did not stop after Break; exiting so a fresh ediabasd is started\n") != null);
+    // The backstop ran once, before run returned (StdioServer.cs:34). Its effect on a refused
+    // frame: testing/job_cases.zig's "stdio: a stuck job whose cable refused …".
+    try testing.expectEqual(@as(?u32, 1), t.f.front.latch_backstops);
 }
 
 test "stdio: after a stuck request nothing more is read" {

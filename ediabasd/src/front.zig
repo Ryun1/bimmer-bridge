@@ -126,6 +126,8 @@ pub const Front = struct {
     /// The cable health describes, when it describes itself.
     cable: ?cable_mod.Cable,
     jobs: *Jobs,
+    /// Tests only: how many times `latchIfRefused` ran (the stuck exit's backstop).
+    latch_backstops: TestOnly(u32) = unset(u32),
 
     /// Loads the built-in policy, saying on stderr once when it did not load (every verdict is
     /// then `policy_unavailable`), and builds the job service when `options` gives a runner or
@@ -207,6 +209,7 @@ pub const Front = struct {
 
     /// NativeEdiabasApi.LatchIfRefused, before a stuck exit.
     pub fn latchIfRefused(self: *Front) void {
+        if (builtin.is_test) self.latch_backstops = (self.latch_backstops orelse 0) + 1;
         if (self.jobs.engine) |*e| e.latchIfRefused();
     }
 
@@ -769,6 +772,40 @@ fn callRaw(f: *Fixture, method: []const u8, raw: []const u8) !Response {
     return f.front.handle(f.a(), method, null, raw);
 }
 
+test "latched: an allocation failing at any step of a job request runs no job (ruled P5-R34)" {
+    // Reading the latch (Latch.current) can run out of memory; the front then answers
+    // internal_error (or, when the audit line cannot be allocated either, handle returns the
+    // error), as the reference's catch does, and no job runs. Every allocation of the request
+    // is failed in turn, that one among them.
+    const f = try Fixture.initWith(.{ .script = ident_script });
+    defer f.deinit();
+    try writeLatch(f);
+    const body = "{\"ecu\": \"E1\", \"job\": \"IDENT\"}";
+    var index: usize = 0;
+    var failed_steps: usize = 0;
+    const last = while (index < 1000) : (index += 1) {
+        var backing = std.heap.ArenaAllocator.init(testing.allocator);
+        defer backing.deinit();
+        var failing = std.testing.FailingAllocator.init(backing.allocator(), .{ .fail_index = index });
+        const r = f.front.handle(failing.allocator(), "job", null, body) catch |e| switch (e) {
+            error.OutOfMemory => {
+                try testing.expectEqual(0, f.scripted.?.begun);
+                failed_steps += 1;
+                continue;
+            },
+        };
+        try testing.expectEqual(0, f.scripted.?.begun);
+        if (!failing.has_induced_failure) break r;
+        failed_steps += 1;
+        const code = r.failure.code;
+        if (!std.mem.eql(u8, code, "internal_error")) try testing.expectEqualStrings("frame_refused", code);
+    } else return error.TestUnexpectedResult;
+    try testing.expectEqualStrings("frame_refused", last.failure.code);
+    // The latch's read is among the steps failed: with it it takes more than a few.
+    try testing.expect(failed_steps >= 3);
+    try testing.expectEqual(0, f.scripted.?.begun);
+}
+
 test "latched: job and jobs are frame_refused before their params are read; ecus, describe and health still answer" {
     const f = try Fixture.initWith(.{ .script = ident_script });
     defer f.deinit();
@@ -897,6 +934,12 @@ test "audit: one line for a job; for jobs one line and one per item named jobs[i
     const after = try f.auditLines();
     try testing.expectEqual(5, after.len);
     try testing.expect(std.mem.indexOf(u8, after[4], "\tjobs\tjobs\t403\tframe_refused\t") != null);
+    // Every request that began was ended before handle flushed the runner's lines (the
+    // service's Session.dispose, a defer of runJob and runJobs; fix round 1, B5 a).
+    const sc = f.scripted.?;
+    try testing.expect(sc.begun > 0);
+    try testing.expectEqual(sc.begun, sc.ended);
+    try testing.expectEqual(0, sc.ended_busy);
 }
 
 test "reviewedJobs are re-read before a job: an approval removed since the last request is not applied" {
