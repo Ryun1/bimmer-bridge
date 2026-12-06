@@ -1116,12 +1116,17 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
     if (namesDecl(code, "testing")) return "names the module's test helpers (.testing)";
     if (!link_file and (namesMember(code, "link") or fieldNamed(code, "link"))) return "names the link (.link), whose files name the interpreter";
     var at: usize = 0;
-    while (std.mem.indexOfPos(u8, code, at, "@import(")) |i| {
+    while (std.mem.indexOfPos(u8, code, at, "@import")) |i| {
         at = i + 1;
-        const open = i + "@import(".len;
-        const start = std.mem.indexOfNonePos(u8, code, open, " \t\r\n") orelse continue;
-        if (code[start] != '"') continue;
-        const end = stringEnd(code, start) orelse continue;
+        // `@import`, `(` and a string literal, whitespace between as Zig allows it. Anything else
+        // (a comment before the path, a multi-line string, a string that does not end) compiles
+        // or not, but this scan cannot read it: a break, never a skip (as importsOf).
+        const unreadable = "has an import this test cannot read";
+        const paren = std.mem.indexOfNonePos(u8, code, i + "@import".len, " \t\r\n") orelse return unreadable;
+        if (code[paren] != '(') return unreadable;
+        const start = std.mem.indexOfNonePos(u8, code, paren + 1, " \t\r\n") orelse return unreadable;
+        if (code[start] != '"') return unreadable;
+        const end = stringEnd(code, start) orelse return unreadable;
         const target = try literal(a, code[start .. end + 1]);
         if (!std.mem.endsWith(u8, target, ".zig")) continue;
         if (std.mem.startsWith(u8, target, "/")) return try std.fmt.allocPrint(a, "imports a path outside the source folder ({s})", .{target});
@@ -1252,6 +1257,20 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "main.zig", .code = "const r = @import(\"\\x2e\\x2e/src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
         .{ .path = "main.zig", .code = "const l = @import(\"/x/src/link/live.zig\");", .why = "imports a path outside the source folder" },
         .{ .path = "link/obd.zig", .code = "const l = @import(\"/x/src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
+        // An import whose path is not the next token (a comment between, a multi-line string)
+        // compiles, but the scan cannot read it, so it is a break; that the next token is read
+        // past whitespace, and a space before the parenthesis, as Zig reads them (merge review
+        // of plan 4 into plan 5, I1).
+        .{ .path = "link/live.zig", .code = "const e = @import( // why\n    \"../" ++ name ++ "/engine.zig\");", .why = "has an import this test cannot read" },
+        .{ .path = "front.zig", .code = "const l = @import( // why\n    \"link/live.zig\");", .why = "has an import this test cannot read" },
+        .{ .path = "testing/ecu.zig", .code = "const r = @import( // why\n    \"../dev/run_jobs.zig\");", .why = "has an import this test cannot read" },
+        .{ .path = "front.zig", .code = "const s = @import( // why\n    \"service/service.zig\");", .why = "has an import this test cannot read" },
+        .{ .path = "service/service.zig", .code = "const r = @import( // why\n    \"../dev/run_jobs.zig\");", .why = "has an import this test cannot read" },
+        .{ .path = "testing/scripted_runner.zig", .code = "const r = @import( // why\n    \"../dev/run_jobs.zig\");", .why = "has an import this test cannot read" },
+        .{ .path = "main.zig", .code = "const r = @import(\n    \\\\dev/run_jobs.zig\n);", .why = "has an import this test cannot read" },
+        .{ .path = "main.zig", .code = "const r = @import(\"dev/run_jobs.zig", .why = "has an import this test cannot read" },
+        .{ .path = "main.zig", .code = "const r = @import (\"dev/run_jobs.zig\");", .why = "imports the dev runner" },
+        .{ .path = "main.zig", .code = "const r = @import\n(\n    \"dev/run_jobs.zig\",\n);", .why = "imports the dev runner" },
         // (e): out of the source folder and back (ruling P4-R13 c), from an installed file, a
         // helper or a link file.
         .{ .path = "main.zig", .code = "const r = @import(\"../src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
