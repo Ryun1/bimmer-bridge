@@ -30,12 +30,18 @@
  * FAKE_ENGINE_EXIT: a method on which this engine exits (code 3) without answering.
  * FAKE_ENGINE_EXIT_AT_START: when set, the engine exits (code 78) before reading anything.
  * FAKE_ENGINE_TRUNCATED: when set, `ecus` says its listing is truncated.
+ * FAKE_ENGINE_LATCH_ON: a job name whose run the gate refuses (`frame_refused`, errorCode 9005)
+ *   and which latches the engine, as a DS2 concept does: a file `fake-latch.json` in its
+ *   XDG_STATE_HOME then names the job, every later job and batch item is answered as a latched
+ *   engine answers (`frame_refused`, `details.latched` true), and `health`'s `latch` names it
+ *   (also in a later process on the same state folder).
  * Every value here is synthetic.
  *
  * Output goes out with writeSync, stderr and stdout alike, so a client that reads both from one
  * pipe sees them in the order they were written.
  */
-import { appendFileSync, existsSync, writeSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const review1 = process.env.FAKE_ENGINE_REVIEW ?? "not_required";
@@ -60,12 +66,21 @@ type Answer = { ok: true; result: unknown } | { ok: false; error: { code: string
 
 const fail = (code: string, message: string, details: unknown = null): Answer => ({ ok: false, error: { code, message, details } });
 
+const latchFile = join(process.env.XDG_STATE_HOME ?? "/nonexistent", "fake-latch.json");
+const latchOf = (): { ecu: string; job: string } | null => (existsSync(latchFile) ? (JSON.parse(readFileSync(latchFile, "utf8")) as { ecu: string; job: string }) : null);
+
 function runJob(p: Record<string, unknown>): Answer {
   const ecu = String(p.ecu ?? "").toUpperCase();
   if (ecu !== "SYN") return fail("ecu_not_found", "no such file");
   const j = jobs.find((x) => x.name === p.job);
   if (!j) return fail("ediabas_error", "EDIABAS reported error 98: SYS-0008: JOB NOT FOUND", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" });
   if (j.name === process.env.FAKE_ENGINE_EXIT_ON_JOB) process.exit(3);
+  const latch = latchOf();
+  if (latch !== null) return fail("frame_refused", `synthetic latch since ${latch.ecu} ${latch.job}`, { what: "concept", reason: "ds2", concept: "0006", frame: "", latched: true });
+  if (j.name === process.env.FAKE_ENGINE_LATCH_ON) {
+    writeFileSync(latchFile, JSON.stringify({ ecu, job: j.name }));
+    return fail("frame_refused", "synthetic gate refusal", { errorCode: 9005, errorText: "IFH-0041: ILLEGAL PARAMETERS (libkline: gate_refused)" });
+  }
   const code = refuse[j.name];
   if (code !== undefined) return fail(code, "synthetic refusal", { ecu, job: j.name });
   writeSync(2, "ediabasd: synthetic note, not a recording line\n");
@@ -79,7 +94,7 @@ function answer(method: string, p: Record<string, unknown>): Answer {
   if (method === "health") {
     if (process.env.FAKE_ENGINE_NO_HEALTH) return fail("bad_request", "unknown method health");
     const state = laterLife ? "closed" : (process.env.FAKE_ENGINE_CABLE ?? "replay");
-    return { ok: true, result: { engine: process.env.FAKE_ENGINE_NAME ?? "fake-engine", cable: { state, port: "/synthetic/none", latency: null, holders: [] } } };
+    return { ok: true, result: { engine: process.env.FAKE_ENGINE_NAME ?? "fake-engine", cable: { state, port: "/synthetic/none", latency: null, holders: [] }, latch: latchOf() } };
   }
   if (method === "job") return runJob(p);
   if (method === "jobs") {

@@ -287,13 +287,24 @@ export function notStarted(x: Answer): boolean {
  * `message_only`): the Zig engine stopped where the reference stopped, as both do at an absent
  * cable (`cable_not_found` from INITIALISIERUNG's xconnect) or at the latch. Any other pair stays
  * the stopping class.
+ * Ruling P5-R39: when BOTH answers are refusals from a latch already set (`latchedRefusal`), the
+ * row is `latched`: nothing was compared (the message differs only by the latch's time). A latch
+ * on one side only keeps the class above: a difference, or the stopping class.
  */
-export type ScreenClass = "same" | "message_only" | "both_refuse" | "zig_refuses_more" | "ZIG_STARTED_WHAT_NET_REFUSED" | "different";
+export type ScreenClass = "same" | "message_only" | "latched" | "both_refuse" | "zig_refuses_more" | "ZIG_STARTED_WHAT_NET_REFUSED" | "different";
+
+/** An engine's answer from a latch that was already set (`frame_refused` with `details.latched`
+ * true): the job was refused before it ran. The refusal that sets the latch is not one: it is
+ * `frame_refused` with the gate's `errorCode` (9005) and no `latched`. */
+export function latchedRefusal(x: Answer): boolean {
+  return !x.ok && x.error.code === "frame_refused" && isObject(x.error.details) && x.error.details.latched === true;
+}
 
 /** Classifies one job request's two answers; `durationMs` at any depth is not compared, and the
  * tool's own failure on either side is never `same` or `message_only`. */
 export function classifyScreen(net: Answer, zig: Answer): ScreenClass {
   const [rn, rz] = [notStarted(net), !zig.ok && REFUSALS.has(zig.error.code)];
+  if (latchedRefusal(net) && latchedRefusal(zig)) return "latched";
   const kind = compareAnswers(stripDurations(net), stripDurations(zig)).kind;
   if (rn && !rz) return kind === "same" && !toolError(zig) ? "same" : "ZIG_STARTED_WHAT_NET_REFUSED";
   if (rz && !rn) return "zig_refuses_more";
@@ -437,24 +448,27 @@ const REPLAY_METHODS: ReadonlySet<string> = new Set(["ecus", "describe", "descri
  */
 export class ReplayEngine {
   readonly engineName: string;
+  /** Where the latch was set, when this engine's first `health` said it is latched ("ECU JOB"; "?" for a latch that names neither); else null. */
+  readonly latchAtStart: string | null;
   private child: ServeChild;
   private readonly binary: string;
   private readonly config: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly timeoutMs: number;
 
-  private constructor(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number, child: ServeChild, engineName: string) {
+  private constructor(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number, child: ServeChild, engineName: string, latchAtStart: string | null) {
     this.binary = binary;
     this.config = config;
     this.env = env;
     this.timeoutMs = timeoutMs;
     this.child = child;
     this.engineName = engineName;
+    this.latchAtStart = latchAtStart;
   }
 
   /** Starts a child and asks it `health`; rejects (the child stopped, nothing else sent) unless
    * its cable state is "replay". */
-  private static async open(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ child: ServeChild; name: string }> {
+  private static async open(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ child: ServeChild; name: string; latch: string | null }> {
     const child = new ServeChild(binary, config, env);
     const { answer } = await child.send("health", {}, timeoutMs);
     const result = answer.ok && isObject(answer.result) ? answer.result : undefined;
@@ -464,13 +478,15 @@ export class ReplayEngine {
       const said = answer.ok ? `its cable state is ${JSON.stringify(cable?.state ?? null)}` : `health failed: ${answer.error.code}`;
       throw new Error(`${binary} is not a replay build (${said}); no job is sent to it`);
     }
-    return { child, name: typeof result?.engine === "string" ? result.engine : "(unnamed)" };
+    const latch = result !== undefined && isObject(result.latch) ? result.latch : undefined;
+    const at = latch === undefined ? null : [latch.ecu, latch.job].filter((v): v is string => typeof v === "string").join(" ") || "?";
+    return { child, name: typeof result?.engine === "string" ? result.engine : "(unnamed)", latch: at };
   }
 
   /** Starts the binary, asks health, and rejects unless cable.state is "replay". Nothing else was sent if it rejects. */
   static async start(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ReplayEngine> {
-    const { child, name } = await ReplayEngine.open(binary, config, env, timeoutMs);
-    return new ReplayEngine(binary, config, env, timeoutMs, child, name);
+    const { child, name, latch } = await ReplayEngine.open(binary, config, env, timeoutMs);
+    return new ReplayEngine(binary, config, env, timeoutMs, child, name, latch);
   }
 
   /** One request and its answer, with the recording lines the engine wrote for it. A child that

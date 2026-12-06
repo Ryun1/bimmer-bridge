@@ -59,7 +59,11 @@
  * identical to the .NET not-started answer is `same`, P5-R38), 2 on a usage
  * error, a refused state folder or --out, an engine that is not a replay build, or listings that
  * differ. Listings that differ, or an error during a run, still tally --out: 3 when a stopping
- * row is there, else 2. Engine-supplied text is printed with control characters escaped.
+ * row is there, else 2. A row both engines answer from a latch already set (`frame_refused`,
+ * details.latched) is `latched` (P5-R39): it compared nothing, has a tally line of its own, is
+ * said once on stderr where it first appears, and makes the exit 1 at least; a run whose engines
+ * start latched (their health says so: a kept --state) says so before it asks anything.
+ * Engine-supplied text is printed with control characters escaped.
  */
 import { existsSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -81,6 +85,7 @@ import {
   type ScreenClass,
   type ScreenRow,
   type ValueDifference,
+  latchedRefusal,
 } from "./engine-diff-lib.ts";
 
 interface Args {
@@ -292,7 +297,8 @@ interface ReplayArgs {
 }
 
 const REPLAY_USAGE = `usage: engine-diff.ts jobs --net BIN --zig BIN --config-net FILE --config-zig FILE --requests FILE.jsonl --out FILE.jsonl [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
-       engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl [--only NAME]… [--limit N] [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]`;
+       engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl [--only NAME]… [--limit N] [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
+exit: 0 every row the same; 1 a difference, a latched row (both engines refused it from a latch already set: not compared) or nothing asked; 3 a row of the stopping class; 2 usage, refused --state or --out, not a replay build, listings that differ`;
 
 function parseReplayArgs(mode: "jobs" | "screen", argv: string[]): ReplayArgs {
   const a: Partial<ReplayArgs> & { only: string[] } = { only: [] };
@@ -446,8 +452,25 @@ const codeOf = (x: Answer): string | null => (x.ok ? null : x.error.code);
 /** Differences as a row holds them: values cut as `shown` does, at most MAX_DIFFERENCES. */
 const shownDifferences = (ds: ValueDifference[]): ValueDifference[] => ds.slice(0, MAX_DIFFERENCES).map((d) => ({ path: d.path, a: shown(d.a), b: shown(d.b) }));
 
-const RANK: ScreenClass[] = ["same", "message_only", "different", "both_refuse", "zig_refuses_more", "ZIG_STARTED_WHAT_NET_REFUSED"];
+const RANK: ScreenClass[] = ["same", "message_only", "latched", "different", "both_refuse", "zig_refuses_more", "ZIG_STARTED_WHAT_NET_REFUSED"];
 const worse = (x: ScreenClass, y: ScreenClass): ScreenClass => (RANK.indexOf(y) > RANK.indexOf(x) ? y : x);
+
+/**
+ * P5-R39: the first `latched` row of a run is said once on stderr, with the last row whose answer
+ * was the refusal that sets a latch (`frame_refused` without `details.latched`), if this run saw it.
+ */
+const latchNote = { said: false, setAt: null as string | null };
+
+/** Notes one compared row for the latch line; `where` is the row as the tool names it on stderr. */
+function noteLatch(where: string, a: Answer, b: Answer, cls: ScreenClass): void {
+  const setsLatch = (x: Answer) => !x.ok && x.error.code === "frame_refused" && !latchedRefusal(x);
+  if (setsLatch(a) || setsLatch(b)) latchNote.setAt = where;
+  if (cls !== "latched" || latchNote.said) return;
+  latchNote.said = true;
+  say(
+    `both engines are latched from ${where} on (the latch was set at ${latchNote.setAt ?? "a request before this run"}): this row and every later one is refused by the latch and NOT compared. Screen the rest apart: --only for the files after it, a fresh --state folder for each part, the DS2 files in a run of their own.`,
+  );
+}
 
 /** A class that says the answers agree becomes `different` when something else differed. */
 const withOther = (c: ScreenClass, otherDiffers: boolean): ScreenClass => (otherDiffers && (c === "same" || c === "message_only") ? "different" : c);
@@ -519,6 +542,7 @@ async function runJobs(net: ReplayEngine, zig: ReplayEngine, args: ReplayArgs, r
       zig: codeOf(b.answer),
       recording: { net: a.recording, zig: b.recording },
     };
+    noteLatch(`request ${index}`, a.answer, b.answer, cls);
     appendRow(args.out, row);
     say(`${index}: ${cls}`);
   }
@@ -581,6 +605,8 @@ async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string, out:
       if (done.has(rowKey({ ecu, job, args: v.args }))) continue;
       const a = (await net.ask("job", v.params)).answer;
       const b = (await zig.ask("job", v.params)).answer;
+      const cls = withOther(classifyScreen(a, b), described.length > 0);
+      noteLatch(`${ecu} ${job}${v.args ? " (args 0)" : ""}`, a, b, cls);
       add({
         ecu,
         job,
@@ -588,7 +614,7 @@ async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string, out:
         hash: { net: na.descriptionHash, zig: nb.descriptionHash },
         net: codeOf(a),
         zig: codeOf(b),
-        class: withOther(classifyScreen(a, b), described.length > 0),
+        class: cls,
         differences: shownDifferences([...described, ...compareAnswers(stripDurations(a), stripDurations(b)).differences]),
       });
     }
@@ -626,7 +652,7 @@ function printClasses(what: string, classes: ScreenClass[]): void {
   print(`${what}: ${classes.length}`);
   for (const c of RANK) {
     const n = classes.filter((x) => x === c).length;
-    if (n > 0) print(`  ${c}: ${n}`);
+    if (n > 0) print(c === "latched" ? `  latched, NOT compared: ${n} (both engines were already latched: each job was refused by the latch before it ran)` : `  ${c}: ${n}`);
   }
 }
 
@@ -699,6 +725,11 @@ async function replayMain(mode: "jobs" | "screen", argv: string[]): Promise<numb
     }
     const [net, zig] = engines as [ReplayEngine, ReplayEngine];
     say(`net: ${net.engineName}, zig: ${zig.engineName}; both replay builds`);
+    if (net.latchAtStart !== null || zig.latchAtStart !== null) {
+      const at = (x: string | null) => (x === null ? "not latched" : `already latched since ${x}`);
+      latchNote.setAt = net.latchAtStart ?? zig.latchAtStart;
+      say(`warning: the engines start latched (net: ${at(net.latchAtStart)}; zig: ${at(zig.latchAtStart)}): their state folders under ${state} hold the latch, so every job is refused and NOT compared; use a fresh --state folder`);
+    }
     try {
       if (mode === "jobs") await runJobs(net, zig, args, requests);
       else if (!(await runScreen(net, zig, args))) return tallyOut(mode, args.out) === 3 ? 3 : 2; // the listings differ: --out is still tallied

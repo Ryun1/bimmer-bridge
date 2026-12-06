@@ -517,7 +517,9 @@ describe("classifyScreen: P5-R23 (b)", () => {
     for (const net of wide) {
       for (const zig of zigCodes) {
         const identical = JSON.stringify(net) === JSON.stringify(zig);
-        expect(classifyScreen(net, zig), `${JSON.stringify(net)} / ${JSON.stringify(zig)}`).toBe(identical ? "same" : "ZIG_STARTED_WHAT_NET_REFUSED");
+        // P5-R39: two answers from a latch already set are `latched` (nothing compared), not `same`.
+        const bothLatched = !net.ok && !zig.ok && (net.error.details as { latched?: unknown } | null)?.latched === true && (zig.error.details as { latched?: unknown } | null)?.latched === true;
+        expect(classifyScreen(net, zig), `${JSON.stringify(net)} / ${JSON.stringify(zig)}`).toBe(bothLatched ? "latched" : identical ? "same" : "ZIG_STARTED_WHAT_NET_REFUSED");
       }
     }
     // Both sides refusing: both_refuse with different codes, as the answers compare with one code.
@@ -540,10 +542,11 @@ describe("classifyScreen: P5-R23 (b)", () => {
     expect(classifyScreen(cable(), cable("No cable."))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
     expect(classifyScreen(cable(), cable(undefined, { ...notFound, errorCode: 9002 }))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
     expect(classifyScreen(cable(), cable(undefined, null))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
-    // The latch, identical on both: same.
+    // The latch on both: P5-R38 made it same; P5-R39 makes it latched (nothing compared), whatever
+    // the two messages or details say.
     const latched = (job: string): Answer => err("frame_refused", "latched", { latched: true, what: "send", ecu: "FIX_DS2", job });
-    expect(classifyScreen(latched("IDENT"), latched("IDENT"))).toBe("same");
-    expect(classifyScreen(latched("IDENT"), latched("FS_LESEN"))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(latched("IDENT"), latched("IDENT"))).toBe("latched");
+    expect(classifyScreen(latched("IDENT"), latched("FS_LESEN"))).toBe("latched");
     // A Zig ok, a Zig not_run, the tool's own failure, against .NET not started: still stop.
     expect(classifyScreen(cable(), ok({ sets: [] }))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
     expect(classifyScreen(cable(), err("not_run", "No K+DCAN cable was found.", notFound))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
@@ -864,6 +867,77 @@ describe("engine-diff.ts jobs and screen against two fake engines", () => {
     expect(r.stderr).toContain("listings differ");
     expect(r.stderr).toContain("torn");
     expect(r.stdout).toContain("ZIG_STARTED_WHAT_NET_REFUSED: 1");
+  }, 60_000);
+
+  // P5-R39 (SAFETY): a pass must have measured what it says. A row both engines answer from a
+  // latch already set compared nothing: it is `latched`, counted apart, and never exit 0.
+  it("classifyScreen: P5-R39: both answers from a latch already set are latched; the latching row and a one-sided latch keep their class", () => {
+    const latched = (message = "latched since FIX_DS2 IDENT"): Answer => err("frame_refused", message, { what: "concept", reason: "ds2", concept: "0006", frame: "", latched: true });
+    const refusal = err("frame_refused", "gate", { errorCode: 9005, errorText: "IFH-0041" });
+    expect(classifyScreen(latched(), latched())).toBe("latched");
+    // The latch's time is in its message: two engines that latched a second apart are still latched rows.
+    expect(classifyScreen(latched("at :13"), latched("at :14"))).toBe("latched");
+    // The refusal that sets the latch is a real comparison.
+    expect(classifyScreen(refusal, refusal)).toBe("same");
+    // Only one engine latched: a difference, and with the .NET side latched the stopping class.
+    expect(classifyScreen(latched(), ok({ sets: [] }))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(latched(), refusal)).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(ok({ sets: [] }), latched())).toBe("different");
+    expect(classifyScreen(err("job_not_allowed"), latched())).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+  });
+
+  it("screen: P5-R39: rows after both engines latch are latched, counted apart, said once on stderr, and exit 1", () => {
+    const out = join(dir, "screen.jsonl");
+    const latchOn = { FAKE_ENGINE_LATCH_ON: "READ_A" };
+    const r = runMode("screen", fake("net", latchOn), fake("zig", latchOn), out, ["--only", "syn"]);
+    expect(r.status, r.stderr).toBe(1);
+    const rows = lines<ScreenRow>(out);
+    expect(rows.map((x) => [x.job, x.args, x.net, x.zig, x.class])).toEqual([
+      ["INFO", false, null, null, "same"],
+      ["READ_A", false, "frame_refused", "frame_refused", "same"],
+      ["READ_A", true, "frame_refused", "frame_refused", "latched"],
+      ["READ_B", false, "frame_refused", "frame_refused", "latched"],
+      ["READ_C", false, "frame_refused", "frame_refused", "latched"],
+    ]);
+    expect(r.stdout).toContain("same: 2");
+    expect(r.stdout).toContain("latched, NOT compared: 3");
+    expect(r.stdout).not.toMatch(/^\s*latched: /m);
+    const said = r.stderr.split("\n").filter((l) => l.includes("both engines are latched"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain("SYN READ_A");
+    expect(said[0]).toContain("--only");
+    expect(said[0]).toContain("--state");
+  }, 60_000);
+
+  it("screen: P5-R39: one engine latched is a difference, never latched", () => {
+    const out = join(dir, "screen.jsonl");
+    const r = runMode("screen", fake("net", {}), fake("zig", { FAKE_ENGINE_LATCH_ON: "READ_A" }), out, ["--only", "syn"]);
+    expect(r.status, r.stderr).toBe(1);
+    const rows = lines<ScreenRow>(out);
+    expect(rows.map((x) => x.class)).toEqual(["same", "different", "different", "different", "different"]);
+    expect(r.stderr).not.toContain("both engines are latched");
+  }, 60_000);
+
+  it("screen and jobs: P5-R39: a run whose --state is already latched says so before it asks anything", () => {
+    const state = join(dir, "kept-state");
+    const latchOn = { FAKE_ENGINE_LATCH_ON: "READ_A" };
+    expect(runMode("screen", fake("net", latchOn), fake("zig", latchOn), join(dir, "first.jsonl"), ["--only", "syn", "--state", state]).status).toBe(1);
+    const log = join(dir, "zig.jsonl");
+    const r = runMode("screen", fake("net2", latchOn), fake("zig2", { ...latchOn, FAKE_ENGINE_LOG: log }), join(dir, "second.jsonl"), ["--only", "syn", "--state", state]);
+    expect(r.status, r.stderr).toBe(1);
+    const first = r.stderr.split("\n").find((l) => l.includes("latched"));
+    expect(first).toContain("already latched");
+    expect(first).toContain("SYN READ_A");
+    // Said before the first request after health.
+    expect(r.stderr.indexOf("already latched")).toBeLessThan(r.stderr.indexOf("SYN: "));
+    expect(lines<ScreenRow>(join(dir, "second.jsonl")).every((x) => x.class === "latched")).toBe(true);
+    // jobs: the same latch, the same line, and a latched row is never exit 0.
+    const requests = join(dir, "requests.jsonl");
+    writeFileSync(requests, `${JSON.stringify({ method: "job", params: { ecu: "SYN", job: "INFO" } })}\n`);
+    const j = runMode("jobs", fake("net3", latchOn), fake("zig3", latchOn), join(dir, "jobs.jsonl"), ["--requests", requests, "--state", state]);
+    expect(j.status, j.stderr).toBe(1);
+    expect(j.stderr).toContain("already latched");
+    expect(j.stdout).toContain("latched, NOT compared: 1");
   }, 60_000);
 
   it("the read-only mode still has no way to send job or jobs", async () => {

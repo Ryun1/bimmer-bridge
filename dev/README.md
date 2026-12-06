@@ -429,6 +429,16 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   after a refusal. Otherwise `same`, `message_only` or `different` as the answers compare (the tool's own
   `engine_timeout` or `engine_exited` is never `same`). Unequal hashes, reviews or recording lines
   make a row `different`. A `jobs` request's class is the worst of its answers' and its items'.
+- `latched` (ruling P5-R39): both engines answered the row from a latch that was already set
+  (`frame_refused` with `details.latched`: every job is refused before it runs), so **the row
+  compared nothing**. The refusal that sets the latch (`frame_refused` with the gate's
+  `errorCode` 9005, no `latched`) is a real comparison and keeps its class; a latch on one side
+  only is a difference (with the .NET side latched, the stopping class). The tally counts these
+  rows on a line of their own (`latched, NOT compared: N`), the first one is said once on stderr
+  with the row that set the latch, and a run with any latched row never exits 0. A run whose
+  engines start latched (a kept `--state` whose state folders hold a latch: their `health` says
+  so) says so before it asks anything. The latch stays in `--state DIR` across runs: screen
+  what is left with `--only` and a fresh `--state` folder for each part.
 - `--state DIR`: `DIR/net` and `DIR/zig` are the engines' `XDG_STATE_HOME`, kept after the run,
   so a variant cache can be seeded; without it each engine gets a fresh temp folder, removed
   after. A folder under the owner's `~/.local/state` (or `$XDG_STATE_HOME`) is refused, compared
@@ -441,7 +451,7 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   asked again (it is cut off before the next row is written); a line that does not parse with a
   line after it is an error.
 - Both end with a tally by class of the whole `--out` (in `screen`, job requests and failed file
-  lists counted apart) and exit 1 when anything differed or when
+  lists counted apart) and exit 1 when anything differed, any row is `latched`, or when
   nothing was asked (no request run; no job request screened), **3 when any row is
   `ZIG_STARTED_WHAT_NET_REFUSED`** (the stopping class: the Zig engine started a job the .NET
   engine did not; 3 wins over 1), 2 on a usage error, a refused `--state`, an `--out` of other
@@ -449,6 +459,19 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   differ, or an error stops the run (a replacement engine that is not a replay build, a failed
   write), `--out` is still tallied, and the exit is 3 when a stopping row is there, else 2. At most 20 differences are
   kept per row.
+- Before the owner's run (task 13's step 4 on the fixtures, `task-13-step4-report.md`):
+  - DS2 files (the gate refuses the DS2 concept) latch BOTH engines on a source that opens (a
+    recording file, a folder that still has files, an empty file): the first DS2 job that passes
+    the screen runs INITIALISIERUNG, its DS2 `xsetpar` reaches the gate, and every later row is
+    `latched`. Screen the DS2 files in a run of their own (`--only`), after the rest, each part
+    with a fresh `--state` folder.
+  - On an empty-folder source (no recording: every open fails as no device) they do not latch:
+    INITIALISIERUNG stops at `xconnect` before the concept reaches the gate, and both engines
+    answer `cable_not_found`, which is `same` when the answers are identical (P5-R38). Such a row
+    compares the screen and where the job stopped, not a result.
+  - A job that runs offline and never ends (as `fix_job.prg`'s `STATUS_ENDLOS`) costs each engine
+    its own job timeout (`jobTimeoutSeconds`, 30 s by default), one engine after the other;
+    `--timeout` must be longer, or the tool's own `engine_timeout` makes the row `different`.
 - A bare `--net`/`--zig` name is the file in the working folder (never looked up on `PATH`).
   Whatever an engine supplies (a code, a message, a name) reaches the terminal with control
   characters shown as `\uXXXX`.
