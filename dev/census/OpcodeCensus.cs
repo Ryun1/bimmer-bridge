@@ -69,13 +69,14 @@ public static partial class OpcodeCensus
     /// BESTDIS's listing (Listing.Text: layout-checked, made in a temporary folder) as text.
     static string Disassemble(string sgbd) => Encoding.GetEncoding(1252).GetString(Listing.Text(sgbd));
 
+    // Internal: the DS2 census matches a job's mnemonics the same way (ruling P10-F14).
     // disassembleJob writes each instruction as 20 spaces then the line, or, at a jump
     // target, "__XXXXXXXX: " plus 8 spaces then the line. Nothing else BESTDIS writes starts
     // that way: job names end in '#', comments start with ';', tables with TBEG/HEAD/LINE/TEND.
     [GeneratedRegex(@"^(?: {20}|__[0-9A-F]{8}: {8})([a-z0-9_]+)", RegexOptions.Multiline)]
-    private static partial Regex InstructionLine();
+    internal static partial Regex InstructionLine();
 
-    static IEnumerable<string> Mnemonics(string text) =>
+    internal static IEnumerable<string> Mnemonics(string text) =>
         InstructionLine().Matches(text).Select(m => m.Groups[1].Value);
 
     static void RegisterEncodings() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);

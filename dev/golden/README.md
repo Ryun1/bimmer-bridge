@@ -89,7 +89,8 @@ engines are judged against it.
 - `bestdis-listings.json`: for each of upstream's five test SGBDs, the SHA-256 and length of
   upstream BESTDIS's listing of it (`census listing`). The Zig listing (`ediabasd/src/dev/listing.zig`)
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
-  header 0x94 or 0x7C, and the fixture writer leaves both at -1. Written by
+  header 0x94 or 0x7C, and the fixture writer leaves both at -1 (but in the DS2 census's fixtures,
+  which `SgbdBuilder.listable()` makes listable and this file does not cover). Written by
   `dev/census.Tests/ListingTests.cs`.
 - `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the gate fixtures
   `fix_gate.prg` (a BMW-FAST SGBD), `fix_gate_dcan.prg` (the same jobs, D-CAN), `fix_gate_grp.grp`

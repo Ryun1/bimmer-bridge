@@ -199,7 +199,7 @@ public static class InitEntries
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    sealed class Utf8Order : IComparer<string>
+    internal sealed class Utf8Order : IComparer<string>
     {
         public static readonly Utf8Order Instance = new();
 
