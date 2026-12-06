@@ -153,22 +153,39 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   for every job either engine lists, `describe ECU JOB` (both `descriptionHash` values and the
   `review`), then `job` with no `args` and, when either `describe` shows an argument, `job` again
   with `args` `"0"`. One row per `job` request: `{ ecu, job, args, hash: { net, zig }, net, zig,
-  class, differences }`.
-- Classes (`classifyScreen`): `ZIG_STARTED_WHAT_NET_REFUSED` when the .NET answer is a refusal
-  (`job_not_allowed`, `job_needs_review`, `ecu_not_found`, `bad_request`, `policy_unavailable`)
-  and the Zig answer is not; `zig_refuses_more` the other way round; `both_refuse` with different
-  codes; then `same`, `message_only` or `different` as the answers compare (the tool's own
+  class, differences }`. A file whose `describe` list fails on either side also gets a row with
+  `job` `""`: the two list answers compared (two equal failures are `same`, as two group files
+  with an empty variant cache are). Rows are written as they are made.
+- Classes (`classifyScreen`): `ZIG_STARTED_WHAT_NET_REFUSED` when the .NET answer says the job
+  was not started and the Zig answer does not; `zig_refuses_more` the other way round;
+  `both_refuse` when both say so with different codes. "Not started" (`notStarted`, ruling P5-R23)
+  is every answer the .NET engine gives before a job runs: the refusals (`REFUSALS`:
+  `job_not_allowed`, `job_needs_review`, `ecu_not_found`, `bad_request`, `policy_unavailable`),
+  `not_run`, `variant_changed`, `ediabas_unavailable`, the cable-open failures (`cable_not_found`,
+  `cable_in_use`, `cable_unsupported`, `cable_permission`), `job_not_found`, `sgbd_unreadable`,
+  `ediabas_error` with `errorCode` 98 (SYS-0008, its answer to a job its file does not list), and
+  `frame_refused` from the latch (`details.latched`). So a job only the Zig engine lists and runs
+  is the stopping class; then `same`, `message_only` or `different` as the answers compare (the tool's own
   `engine_timeout` or `engine_exited` is never `same`). Unequal hashes, reviews or recording lines
   make a row `different`. A `jobs` request's class is the worst of its answers' and its items'.
 - `--state DIR`: `DIR/net` and `DIR/zig` are the engines' `XDG_STATE_HOME`, kept after the run,
   so a variant cache can be seeded; without it each engine gets a fresh temp folder, removed
   after. A folder under the owner's `~/.local/state` (or `$XDG_STATE_HOME`) is refused, compared
   as resolved paths.
-- Both resume past what `--out` holds (request indexes; files, whose rows are written together),
-  end with a tally by class of the whole file, and exit 1 when anything differed, **3 when any row
-  is `ZIG_STARTED_WHAT_NET_REFUSED`** (the stopping class: the Zig engine started a job the .NET
-  engine refused; 3 wins over 1), 2 on a usage error, a refused `--state`, an engine that is not
-  a replay build, or listings that differ. At most 20 differences are kept per row.
+- Both resume past what `--out` holds. `jobs` matches each row by its index and its request, and
+  refuses an `--out` made from other requests (exit 2, no engine started). `screen` skips every
+  file in `--out` but the last, and finishes the last past the rows it already has.
+- Both end with a tally by class of the whole `--out` and exit 1 when anything differed or when
+  nothing was asked (no request run; no job request screened), **3 when any row is
+  `ZIG_STARTED_WHAT_NET_REFUSED`** (the stopping class: the Zig engine started a job the .NET
+  engine did not; 3 wins over 1), 2 on a usage error, a refused `--state`, an `--out` of other
+  requests, an engine that is not a replay build, or listings that differ. An error during the
+  run (a replacement engine that is not a replay build, a failed write) is printed, `--out` is
+  still tallied, and the exit is 3 when a stopping row is there, else 2. At most 20 differences are
+  kept per row.
+- A bare `--net`/`--zig` name is the file in the working folder (never looked up on `PATH`).
+  Whatever an engine supplies (a code, a message, a name) reaches the terminal with control
+  characters shown as `\uXXXX`.
 
 ## Parity harness (M3)
 

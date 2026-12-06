@@ -5,6 +5,7 @@
  * (`ReplayEngine`).
  */
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 export interface ValueDifference {
@@ -232,18 +233,57 @@ export function stripDurations<T>(value: T): T {
 export const REFUSALS: ReadonlySet<string> = new Set(["job_not_allowed", "job_needs_review", "ecu_not_found", "bad_request", "policy_unavailable"]);
 
 /**
+ * Ruling P5-R23: every error code the .NET engine (`EdiabasService.RunItem` and what it calls)
+ * gives for a job before that job runs: the five REFUSALS; `not_run` (the request abandoned, out
+ * of time, poisoned, or a BMW tool started); `variant_changed` ("the job was not run");
+ * `ediabas_unavailable` (EDIABAS could not be set up); the cable-open failures `cable_not_found`,
+ * `cable_in_use`, `cable_unsupported`, `cable_permission`; and, by what they say, `job_not_found`
+ * and `sgbd_unreadable` ("Nothing was sent"). `notStarted` adds the two that share a code with
+ * failures after a job started.
+ */
+export const NOT_STARTED: ReadonlySet<string> = new Set([
+  ...REFUSALS,
+  "not_run",
+  "variant_changed",
+  "ediabas_unavailable",
+  "cable_not_found",
+  "cable_in_use",
+  "cable_unsupported",
+  "cable_permission",
+  "job_not_found",
+  "sgbd_unreadable",
+]);
+
+/** EDIABAS error 98, SYS-0008 JOB NOT FOUND: the .NET engine's answer to a job allowed by its
+ * exact name that its file does not list (job-cases.json, "error: a job the file does not hold,
+ * by exact name"). */
+const EDIABAS_JOB_NOT_FOUND = 98;
+
+/** Whether an answer says the job was not started (P5-R23): a code in NOT_STARTED;
+ * `ediabas_error` with errorCode 98; or `frame_refused` from the latch (`details.latched`),
+ * which refuses every job before its params are read. A frame refused during a job, or any
+ * other EDIABAS error, came after the job started. */
+export function notStarted(x: Answer): boolean {
+  if (x.ok) return false;
+  if (NOT_STARTED.has(x.error.code)) return true;
+  const d = isObject(x.error.details) ? x.error.details : {};
+  if (x.error.code === "ediabas_error") return d.errorCode === EDIABAS_JOB_NOT_FOUND;
+  if (x.error.code === "frame_refused") return d.latched === true;
+  return false;
+}
+
+/**
  * How the Zig engine's answer to a job request stands against the .NET engine's (the reference).
- * `ZIG_STARTED_WHAT_NET_REFUSED` is the stopping class: the reference refused and the Zig engine
- * did not (any other error, the tool's own included, may mean the job was started).
+ * `ZIG_STARTED_WHAT_NET_REFUSED` is the stopping class: the reference did not start the job
+ * (`notStarted`) and the Zig engine's answer does not say so (any other error, the tool's own
+ * included, may mean the job was started).
  */
 export type ScreenClass = "same" | "message_only" | "both_refuse" | "zig_refuses_more" | "ZIG_STARTED_WHAT_NET_REFUSED" | "different";
-
-const refused = (x: Answer): boolean => !x.ok && REFUSALS.has(x.error.code);
 
 /** Classifies one job request's two answers; `durationMs` at any depth is not compared, and the
  * tool's own failure on either side is never `same` or `message_only`. */
 export function classifyScreen(net: Answer, zig: Answer): ScreenClass {
-  const [rn, rz] = [refused(net), refused(zig)];
+  const [rn, rz] = [notStarted(net), notStarted(zig)];
   if (rn && !rz) return "ZIG_STARTED_WHAT_NET_REFUSED";
   if (rz && !rn) return "zig_refuses_more";
   if (rn && rz && !net.ok && !zig.ok && net.error.code !== zig.error.code) return "both_refuse";
@@ -288,7 +328,9 @@ class ServeChild {
   private readonly exit: Promise<void>;
 
   constructor(binary: string, config: string, env: NodeJS.ProcessEnv) {
-    this.child = spawn("/bin/sh", ["-c", 'exec 2>&1; exec "$0" serve --config "$1"', binary, config], { env, stdio: ["pipe", "pipe", "ignore"] });
+    // resolve: a bare name is the file in the working folder, as existsSync sees it, never a
+    // lookup on PATH by the shell's exec.
+    this.child = spawn("/bin/sh", ["-c", 'exec 2>&1; exec "$0" serve --config "$1"', resolve(binary), config], { env, stdio: ["pipe", "pipe", "ignore"] });
     this.exit = new Promise((resolve) => {
       this.child.once("exit", () => resolve());
       this.child.once("error", () => resolve());

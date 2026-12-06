@@ -14,6 +14,15 @@
  * FAKE_ENGINE_RECORDING: JSON, job name to the lines this engine writes to stderr, each after
  *   `ediabasd: recording: `, while running that job (beside one stderr line that is not a
  *   recording line, which a client must not take for one).
+ * FAKE_ENGINE_NAME: the engine name `health` gives (default `fake-engine`).
+ * FAKE_ENGINE_EXTRA_JOB: a job only this engine lists (and runs). A `job` this engine does not
+ *   list is answered as the .NET engine answers a job allowed by its exact name that its file
+ *   does not hold: `ediabas_error`, errorCode 98, SYS-0008.
+ * FAKE_ENGINE_EXIT_ON_JOB: a job name on which this engine exits (code 3) without answering.
+ * FAKE_ENGINE_ONE_LIFE: a file; every start appends a line to it, and a start that finds a line
+ *   there already answers `health` with the cable state `closed` (a replacement that is not a
+ *   replay build).
+ * FAKE_ENGINE_LIST_FAIL: an error code SYN's `describe` list (no job) is answered with.
  * FAKE_ENGINE_DETAIL_ARG_TYPE: the type of job 1's first argument in `describeFile` with
  *   `detail: true` (default `string`); the plain list is the same either way.
  * FAKE_ENGINE_LOG: a file; each request is appended as {"method", "params", "stateHome", "dotnetRoot", "pid"}.
@@ -26,7 +35,7 @@
  * Output goes out with writeSync, stderr and stdout alike, so a client that reads both from one
  * pipe sees them in the order they were written.
  */
-import { appendFileSync, writeSync } from "node:fs";
+import { appendFileSync, existsSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const review1 = process.env.FAKE_ENGINE_REVIEW ?? "not_required";
@@ -37,7 +46,11 @@ const refuse = JSON.parse(process.env.FAKE_ENGINE_REFUSE ?? "{}") as Record<stri
 const recording = JSON.parse(process.env.FAKE_ENGINE_RECORDING ?? "{}") as Record<string, string[]>;
 if (process.env.FAKE_ENGINE_EXIT_AT_START) process.exit(78);
 
-const jobs = ["INFO", "READ_A", "READ_B", "READ_C"].map((name, i) => ({
+const oneLife = process.env.FAKE_ENGINE_ONE_LIFE ?? "";
+const laterLife = oneLife !== "" && existsSync(oneLife);
+if (oneLife) appendFileSync(oneLife, `${process.pid}\n`);
+const extraJob = process.env.FAKE_ENGINE_EXTRA_JOB;
+const jobs = ["INFO", "READ_A", "READ_B", "READ_C", ...(extraJob ? [extraJob] : [])].map((name, i) => ({
   name,
   comment: `synthetic job ${i}`,
   verdict: { allowed: true, rule: "allow.global", review: i === 1 ? review1 : "not_required" },
@@ -51,7 +64,8 @@ function runJob(p: Record<string, unknown>): Answer {
   const ecu = String(p.ecu ?? "").toUpperCase();
   if (ecu !== "SYN") return fail("ecu_not_found", "no such file");
   const j = jobs.find((x) => x.name === p.job);
-  if (!j) return fail("job_not_found", "no such job", { ecu, job: p.job });
+  if (!j) return fail("ediabas_error", "EDIABAS reported error 98: SYS-0008: JOB NOT FOUND", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" });
+  if (j.name === process.env.FAKE_ENGINE_EXIT_ON_JOB) process.exit(3);
   const code = refuse[j.name];
   if (code !== undefined) return fail(code, "synthetic refusal", { ecu, job: j.name });
   writeSync(2, "ediabasd: synthetic note, not a recording line\n");
@@ -64,7 +78,8 @@ function answer(method: string, p: Record<string, unknown>): Answer {
   const ecu = String(p.ecu ?? "").toUpperCase();
   if (method === "health") {
     if (process.env.FAKE_ENGINE_NO_HEALTH) return fail("bad_request", "unknown method health");
-    return { ok: true, result: { engine: "fake-engine", cable: { state: process.env.FAKE_ENGINE_CABLE ?? "replay", port: "/synthetic/none", latency: null, holders: [] } } };
+    const state = laterLife ? "closed" : (process.env.FAKE_ENGINE_CABLE ?? "replay");
+    return { ok: true, result: { engine: process.env.FAKE_ENGINE_NAME ?? "fake-engine", cable: { state, port: "/synthetic/none", latency: null, holders: [] } } };
   }
   if (method === "job") return runJob(p);
   if (method === "jobs") {
@@ -91,6 +106,7 @@ function answer(method: string, p: Record<string, unknown>): Answer {
     const args = i === 1 ? [{ name: "ARG", type: "string", comment: "synthetic argument" }] : [];
     return { ok: true, result: { ecu, variant: ecu, ...file, job: j.name, comment: j.comment, descriptionHash: hash, verdict: j.verdict, arguments: args, results: [], durationMs: Math.random() } };
   }
+  if (method === "describe" && process.env.FAKE_ENGINE_LIST_FAIL) return fail(process.env.FAKE_ENGINE_LIST_FAIL, "synthetic list failure", { ecu });
   const extra = method === "describeFile" ? { tables: ["T1", "T2"] } : {};
   const listed =
     method === "describeFile" && p.detail === true

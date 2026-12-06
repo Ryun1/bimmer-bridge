@@ -49,11 +49,16 @@
  * one ScreenRow per job request, classed by classifyScreen (engine-diff-lib.ts) and `different`
  * when the hashes or reviews differ. --state DIR makes DIR/net and DIR/zig the engines'
  * XDG_STATE_HOME (default: a fresh temp folder each, removed after), so a variant cache can be
- * seeded; a folder under the owner's ~/.local/state (or $XDG_STATE_HOME) is refused. Both resume
- * past what --out holds (request indexes; ECUs), end with a tally by class, and exit 1 when
- * anything differed, 3 when any row is ZIG_STARTED_WHAT_NET_REFUSED (the plan's stopping class:
- * the Zig engine started a job the .NET engine refused), 2 on a usage error, a refused state
- * folder, an engine that is not a replay build, or listings that differ.
+ * seeded; a folder under the owner's ~/.local/state (or $XDG_STATE_HOME) is refused. A file whose
+ * `describe` list fails on either side gets a row of its own (job ""). Rows are written as they
+ * are made. Both resume past what --out holds (`jobs`: by index and request, refusing an --out
+ * made from other requests; `screen`: every file but the last, and the last past its rows), end
+ * with a tally by class, and exit 1 when anything differed or nothing was asked, 3 when any row
+ * is ZIG_STARTED_WHAT_NET_REFUSED (the plan's stopping class: the Zig engine started a job the
+ * .NET engine did not, P5-R23), 2 on a usage error, a refused state folder or --out, an engine
+ * that is not a replay build, or listings that differ. An error during a run still tallies
+ * --out: 3 when a stopping row is there, else 2. Engine-supplied text is printed with control
+ * characters escaped.
  */
 import { existsSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -316,6 +321,9 @@ function parseReplayArgs(mode: "jobs" | "screen", argv: string[]): ReplayArgs {
     else throw new Error(`unknown argument ${k}`);
   }
   if (!a.net || !a.zig || !a.configNet || !a.configZig || !a.out || (mode === "jobs" && !a.requests)) throw new Error(REPLAY_USAGE);
+  // A bare name is the file in the working folder, for the check and the spawn alike.
+  a.net = resolve(a.net);
+  a.zig = resolve(a.zig);
   for (const p of [a.net, a.zig, a.configNet, a.configZig, ...(a.requests ? [a.requests] : [])]) if (!existsSync(p)) throw new Error(`${p} not found`);
   return {
     net: a.net,
@@ -427,6 +435,26 @@ function classifyRequest(method: JobMethod, a: Answer, b: Answer): ScreenClass {
   return c;
 }
 
+/** Text an engine supplied (a code, a message, a name), made safe for a terminal: every control
+ * character (C0, DEL, C1) and the line and paragraph separators as a \uXXXX escape. */
+const visible = (text: string): string =>
+  text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/** One line to stderr or stdout in the two replay modes; every line goes through `visible`. */
+const say = (line: string): void => console.error(visible(line));
+const print = (line: string): void => console.log(visible(line));
+
+/** Why --out cannot be resumed with these requests (a row made from another request, or past the
+ * end of the file), or null. */
+function staleJobsOut(out: string, requests: JobRequest[]): string | null {
+  for (const row of readLines<JobsRow>(out)) {
+    const q = requests[row.index];
+    if (q === undefined) return `row ${row.index} has no request in --requests`;
+    if (diffValues(row.request, q).length > 0) return `row ${row.index} was made from another request`;
+  }
+  return null;
+}
+
 async function runJobs(net: ReplayEngine, zig: ReplayEngine, args: ReplayArgs, requests: JobRequest[]): Promise<void> {
   const done = new Set(readLines<JobsRow>(args.out).map((r) => r.index));
   for (const [index, request] of requests.entries()) {
@@ -447,7 +475,7 @@ async function runJobs(net: ReplayEngine, zig: ReplayEngine, args: ReplayArgs, r
       recording: { net: a.recording, zig: b.recording },
     };
     appendFileSync(args.out, `${JSON.stringify(row)}\n`);
-    console.error(`${index}: ${cls}`);
+    say(`${index}: ${cls}`);
   }
 }
 
@@ -464,14 +492,37 @@ const jobNames = (x: Answer): string[] => {
   return Array.isArray(jobs) ? jobs.map((j) => (j as { name?: unknown } | null)?.name).filter((n): n is string => typeof n === "string") : [];
 };
 
-async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string): Promise<ScreenRow[]> {
+/** The job of the row for a file's `describe` list that failed on either side (no job asked by it). */
+const LIST_ROW = "";
+
+/** A row's place in a file, for resuming inside the file a run stopped in. */
+const rowKey = (r: { job: string; args: boolean }) => `${r.job}\u0000${r.args}`;
+
+/**
+ * Screens one file; each row is appended to --out as it is made, so a row of the stopping class
+ * is on disk before anything that can throw. `skip` holds the rows of this file already there (a
+ * run that stopped inside it), whose requests are not sent again.
+ */
+async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string, out: string, skip: Set<string>): Promise<ScreenRow[]> {
+  const rows: ScreenRow[] = [];
+  const add = (row: ScreenRow) => {
+    if (skip.has(rowKey(row))) return;
+    appendFileSync(out, `${JSON.stringify(row)}\n`);
+    rows.push(row);
+  };
   const [ln, lz] = [(await net.ask("describe", { ecu })).answer, (await zig.ask("describe", { ecu })).answer];
+  if (!ln.ok || !lz.ok) {
+    // The list failed on one side or both: a row of its own, the two answers compared as any
+    // other pair (the tool's own failure is never the same).
+    const c = compareAnswers(stripDurations(ln), stripDurations(lz));
+    const cls: ScreenClass = c.kind !== "different" && (toolError(ln) || toolError(lz)) ? "different" : c.kind;
+    add({ ecu, job: LIST_ROW, args: false, hash: { net: null, zig: null }, net: codeOf(ln), zig: codeOf(lz), class: cls, differences: shownDifferences(c.differences) });
+    say(`${ecu}: describe: net ${codeOf(ln) ?? "ok"}, zig ${codeOf(lz) ?? "ok"}`);
+  }
   const [nn, nz] = [jobNames(ln), jobNames(lz)];
-  if (!ln.ok || !lz.ok) console.error(`${ecu}: describe: net ${codeOf(ln) ?? "ok"}, zig ${codeOf(lz) ?? "ok"}`);
   // Every job either engine lists is screened, the reference's order first.
   const jobs = [...nn, ...nz.filter((n) => !nn.includes(n))];
-  if (jobs.length !== nn.length || nz.length !== nn.length) console.error(`${ecu}: the engines' describe lists differ; every job either lists is screened`);
-  const rows: ScreenRow[] = [];
+  if (ln.ok && lz.ok && (jobs.length !== nn.length || nz.length !== nn.length)) say(`${ecu}: the engines' describe lists differ; every job either lists is screened`);
   for (const job of jobs) {
     const [da, db] = [(await net.ask("describe", { ecu, job })).answer, (await zig.ask("describe", { ecu, job })).answer];
     const [na, nb] = [description(da), description(db)];
@@ -479,17 +530,17 @@ async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string): Pro
     const variants: { args: boolean; params: Record<string, unknown> }[] = [{ args: false, params: { ecu, job } }];
     if (na.argumentCount > 0 || nb.argumentCount > 0) variants.push({ args: true, params: { ecu, job, args: "0" } });
     for (const v of variants) {
+      if (skip.has(rowKey({ job, args: v.args }))) continue;
       const a = (await net.ask("job", v.params)).answer;
       const b = (await zig.ask("job", v.params)).answer;
-      const cls = withOther(classifyScreen(a, b), described.length > 0);
-      rows.push({
+      add({
         ecu,
         job,
         args: v.args,
         hash: { net: na.descriptionHash, zig: nb.descriptionHash },
         net: codeOf(a),
         zig: codeOf(b),
-        class: cls,
+        class: withOther(classifyScreen(a, b), described.length > 0),
         differences: shownDifferences([...described, ...compareAnswers(stripDurations(a), stripDurations(b)).differences]),
       });
     }
@@ -501,38 +552,58 @@ async function runScreen(net: ReplayEngine, zig: ReplayEngine, args: ReplayArgs)
   const [la, lb] = [(await net.ask("ecus", {})).answer, (await zig.ask("ecus", {})).answer];
   const listing = compareAnswers(la, lb);
   if (!la.ok || listing.kind !== "same") {
-    console.error(`the engines' ecus listings differ or failed; nothing screened: ${JSON.stringify(listing.differences.slice(0, 5).map((d) => ({ path: d.path, net: shown(d.a), zig: shown(d.b) })))}`);
+    say(`the engines' ecus listings differ or failed; nothing screened: ${JSON.stringify(listing.differences.slice(0, 5).map((d) => ({ path: d.path, net: shown(d.a), zig: shown(d.b) })))}`);
     return false;
   }
   const list = la.result as { truncated?: boolean; files?: { name: string; type: string }[] };
-  if (list.truncated) console.error(`warning: ecus lists only the first ${list.files?.length ?? 0} files of the Ecu folder; the rest are not screened`);
+  if (list.truncated) say(`warning: ecus lists only the first ${list.files?.length ?? 0} files of the Ecu folder; the rest are not screened`);
   const listed = uniqueEcus((list.files ?? []).map((f) => ({ ecu: f.name.toUpperCase(), type: f.type })));
-  for (const name of args.only) if (!listed.some((f) => f.ecu === name)) console.error(`warning: --only ${name}: no such file in the listing`);
-  const done = new Set(readLines<ScreenRow>(args.out).map((r) => r.ecu));
+  for (const name of args.only) if (!listed.some((f) => f.ecu === name)) say(`warning: --only ${name}: no such file in the listing`);
+  // Files are screened in order and rows written as they are made, so every file in --out but the
+  // last is whole; the last may have been stopped inside, and is screened again past its rows.
+  const previous = readLines<ScreenRow>(args.out);
+  const last = previous.at(-1)?.ecu;
+  const done = new Set(previous.map((r) => r.ecu).filter((e) => e !== last));
+  const partial = new Set(previous.filter((r) => r.ecu === last).map(rowKey));
   let count = 0;
   for (const f of listed.filter((x) => args.only.length === 0 || args.only.includes(x.ecu))) {
     if (done.has(f.ecu)) continue;
     if (args.limit !== undefined && count >= args.limit) break;
     count++;
-    const rows = await screenEcu(net, zig, f.ecu);
-    // One write per file, so a run stopped inside a file screens all of it again on resume.
-    if (rows.length > 0) appendFileSync(args.out, rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
-    console.error(`${f.ecu}: ${rows.length} job requests, ${rows.filter((r) => r.class !== "same").length} not the same`);
+    const rows = await screenEcu(net, zig, f.ecu, args.out, f.ecu === last ? partial : new Set());
+    say(`${f.ecu}: ${rows.length} rows, ${rows.filter((r) => r.class !== "same").length} not the same`);
   }
   return true;
 }
 
-/** Prints the tally by class of the whole --out file and returns the exit code: 3 on the stopping class, 1 on any other difference. */
-function tallyByClass(classes: ScreenClass[], what: string): number {
+/**
+ * Prints the tally by class of the whole --out file and returns the exit code: 3 on the stopping
+ * class; else 1 on any other difference, or when there is nothing to tally (`rows` counts the
+ * rows that asked a job: a run that asked none never exits 0); else 0.
+ */
+function tallyByClass(classes: ScreenClass[], what: string, rows: number): number {
   const counts = new Map<ScreenClass, number>();
   for (const c of classes) counts.set(c, (counts.get(c) ?? 0) + 1);
-  console.log(`${what}: ${classes.length}`);
-  for (const c of RANK) if (counts.has(c)) console.log(`  ${c}: ${counts.get(c)}`);
+  print(`${what}: ${rows}`);
+  for (const c of RANK) if (counts.has(c)) print(`  ${c}: ${counts.get(c)}`);
   if (counts.has("ZIG_STARTED_WHAT_NET_REFUSED")) {
-    console.log("STOP: the Zig engine started a job the .NET engine refused");
+    print("STOP: the Zig engine started a job the .NET engine did not");
     return 3;
   }
+  if (rows === 0) {
+    print(`no ${what === "requests" ? "request was run" : "job request was screened"}`);
+    return 1;
+  }
   return classes.every((c) => c === "same") ? 0 : 1;
+}
+
+function tallyOut(mode: "jobs" | "screen", out: string): number {
+  if (mode === "jobs") {
+    const rows = readLines<JobsRow>(out);
+    return tallyByClass(rows.map((r) => r.class), "requests", rows.length);
+  }
+  const rows = readLines<ScreenRow>(out);
+  return tallyByClass(rows.map((r) => r.class), "job requests", rows.filter((r) => r.job !== LIST_ROW).length);
 }
 
 async function replayMain(mode: "jobs" | "screen", argv: string[]): Promise<number> {
@@ -542,13 +613,21 @@ async function replayMain(mode: "jobs" | "screen", argv: string[]): Promise<numb
     args = parseReplayArgs(mode, argv);
     if (args.requests !== undefined) requests = readRequests(args.requests);
   } catch (e) {
+    // The usage and the arguments' own errors: nothing an engine wrote.
     console.error(e instanceof Error ? e.message : String(e));
     return 2;
   }
   if (args.state !== undefined) {
     const own = ownStateFolder(args.state);
     if (own !== null) {
-      console.error(`--state ${args.state} refused: it is under the owner's own state folder ${own}`);
+      say(`--state ${args.state} refused: it is under the owner's own state folder ${own}`);
+      return 2;
+    }
+  }
+  if (mode === "jobs") {
+    const stale = staleJobsOut(args.out, requests);
+    if (stale !== null) {
+      say(`--out ${args.out} refused: ${stale}; --requests changed since it was written (use a new --out)`);
       return 2;
     }
   }
@@ -560,17 +639,21 @@ async function replayMain(mode: "jobs" | "screen", argv: string[]): Promise<numb
       engines.push(await ReplayEngine.start(args.net, args.configNet, { ...process.env, XDG_STATE_HOME: join(state, "net"), DOTNET_ROOT: args.dotnetRoot }, args.timeoutMs));
       engines.push(await ReplayEngine.start(args.zig, args.configZig, { ...process.env, XDG_STATE_HOME: join(state, "zig") }, args.timeoutMs));
     } catch (e) {
-      console.error(e instanceof Error ? e.message : String(e));
+      say(e instanceof Error ? e.message : String(e));
       return 2;
     }
     const [net, zig] = engines as [ReplayEngine, ReplayEngine];
-    console.error(`net: ${net.engineName}, zig: ${zig.engineName}; both replay builds`);
-    if (mode === "jobs") {
-      await runJobs(net, zig, args, requests);
-      return tallyByClass(readLines<JobsRow>(args.out).map((r) => r.class), "requests");
+    say(`net: ${net.engineName}, zig: ${zig.engineName}; both replay builds`);
+    try {
+      if (mode === "jobs") await runJobs(net, zig, args, requests);
+      else if (!(await runScreen(net, zig, args))) return 2;
+    } catch (e) {
+      // An error inside the run (a replacement engine that is not a replay build, a write that
+      // failed) hides nothing already in --out: it is tallied, and a stopping row there is still 3.
+      say(`error: ${e instanceof Error ? e.message : String(e)}; the run stopped here`);
+      return tallyOut(mode, args.out) === 3 ? 3 : 2;
     }
-    if (!(await runScreen(net, zig, args))) return 2;
-    return tallyByClass(readLines<ScreenRow>(args.out).map((r) => r.class), "job requests");
+    return tallyOut(mode, args.out);
   } finally {
     await Promise.all(engines.map((e) => e.stop()));
     if (args.state === undefined) rmSync(state, { recursive: true, force: true });
