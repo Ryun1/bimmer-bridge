@@ -424,7 +424,7 @@ pub const Front = struct {
     /// distinct problem.
     fn refreshApprovals(self: *Front, arena: Allocator) Allocator.Error!void {
         if (self.cfg.config_path.len == 0) return;
-        switch (try config.load(self.io, arena, self.cfg.config_path, self.env)) {
+        switch (try config.loadWith(self.io, arena, self.cfg.config_path, self.env, self.cfg.dev_keys)) {
             .errors => |errors| {
                 const detail = try std.mem.join(arena, "; ", errors);
                 const problem = try std.fmt.allocPrint(arena, "{s}: {s}", .{ self.cfg.config_path, detail });
@@ -577,7 +577,7 @@ const Fixture = struct {
     /// What the front runs jobs with: none (the installed binary's), or a scripted runner on
     /// `script` (testing/scripted_runner.zig: "ECU JOB" entries; E1.prg is the one file) and a
     /// fixed clock; and the gate.
-    const Setup = struct { script: ?[]const u8 = null, gate: ?health.Gate = null, reviewed: []const []const u8 = &.{"X:Y@111111111111"} };
+    const Setup = struct { script: ?[]const u8 = null, gate: ?health.Gate = null, reviewed: []const []const u8 = &.{"X:Y@111111111111"}, dev_keys: []const []const u8 = &.{} };
 
     fn initWith(setup: Setup) !*Fixture {
         const f = try testing.allocator.create(Fixture);
@@ -592,7 +592,7 @@ const Fixture = struct {
         try f.writeConfig(setup.reviewed);
         const env: config.Env = .{ .home = f.root, .xdg_state_home = try std.fs.path.join(al, &.{ f.root, "state" }) };
         f.audit_path = try std.fs.path.join(al, &.{ f.root, "state", config.app_dir, "audit.log" });
-        const cfg = switch (try config.load(testing.io, al, f.config_path, env)) {
+        const cfg = switch (try config.loadWith(testing.io, al, f.config_path, env, setup.dev_keys)) {
             .ok => |c| c,
             .errors => |e| {
                 std.debug.print("config: {s}\n", .{e[0]});
@@ -1056,6 +1056,18 @@ test "one audit line per request, with the rule for a refusal" {
     try testing.expect(std.mem.endsWith(u8, lines[1], "\t../x\t-\tshape.ecu\t-\t-"));
     try testing.expect(std.mem.indexOf(u8, lines[2], "\tjob\tjob\t503\tediabas_unavailable\t") != null);
     try testing.expect(std.mem.indexOf(u8, lines[3], "\t-\t-\t400\tbad_request\t") != null);
+}
+
+test "reviewedJobs is re-read with the dev keys the config was loaded with: a dev build's key is no problem" {
+    // A dev build's config (src/dev/) holds keys the installed engine does not read; the front
+    // re-reads the file before each request, and must read it as it was first read.
+    const f = try Fixture.initWith(.{ .dev_keys = &.{"devOnly"} });
+    defer f.deinit();
+    try f.writeFile(f.config_path, try std.fmt.allocPrint(f.a(), "{{\"ecuPath\": \"{s}/ecu\", \"port\": \"/dev/does-not-exist-ediabasd\", \"devOnly\": 1, \"reviewedJobs\": [\"X:Y@111111111111\", \"X:Z@111111111111\"]}}", .{f.root}));
+    const h = try ok(try f.call("health", null));
+    try testing.expect((try get(h, "approvalsProblem")) == .null);
+    try testing.expectEqual(@as(i64, 2), (try get(try get(h, "approvals"), "pinned")).integer);
+    try testing.expect(std.mem.indexOf(u8, f.log.written(), "warning") == null);
 }
 
 test "reviewedJobs is re-read before every request; an invalid file keeps the list" {
