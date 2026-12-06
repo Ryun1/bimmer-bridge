@@ -2128,6 +2128,21 @@ test "ediabasd-run run --record: an --out that cannot be opened leaves no record
     }
 }
 
+test "ediabasd-run run --record: a record folder that cannot be made leaves --out INCOMPLETE, and says so" {
+    // The record folder is made after the outputs (the test above), so --out is already made
+    // empty when the folder fails: stderr says what FILE holds, as for a failure after the runs
+    // began (review of task 9, round 1).
+    const c = try Cli.init();
+    defer c.deinit();
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "iface.json", .data =
+        \\{"runs":[{"run":"iface","sgbd":"cmd_test2","jobs":["TEST_IFACE_FLAGS"]}]}
+    });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "afile", .data = "x" });
+    const r = try c.run(&.{ "run", "--out", "o.jsonl", "--jobs", "iface.json", "--record", "afile/rec" });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    try testing.expectEqualStrings("ediabasd-run: cannot make the folder afile/rec: NotDir; o.jsonl is INCOMPLETE: it holds 0 records\n", r.stderr);
+}
+
 test "ediabasd-run run and follow on an empty replay: the empty recording is made in TMPDIR and removed" {
     // As Program.cs's Path.GetTempPath: TMPDIR, else /tmp.
     const c = try Cli.init();

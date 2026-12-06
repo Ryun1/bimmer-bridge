@@ -287,12 +287,12 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
     }
     defer if (calls) |c| c.close(io);
     // The record folder after the outputs: an --out or --calls that cannot be opened leaves none
-    // behind.
+    // behind. --out is made (empty) by then, so a folder that cannot be made says so.
     var record_real: ?[]const u8 = null;
     if (setup.record_dir) |p| {
-        var d = cwd.createDirPathOpen(io, p, .{}) catch |e| return fail(err, "cannot make the folder {s}: {s}", .{ p, @errorName(e) });
+        var d = cwd.createDirPathOpen(io, p, .{}) catch |e| return fail(err, "cannot make the folder {s}: {s}; {s} is INCOMPLETE: it holds 0 records", .{ p, @errorName(e), setup.out_path });
         defer d.close(io);
-        record_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}", .{ p, @errorName(e) });
+        record_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}; {s} is INCOMPLETE: it holds 0 records", .{ p, @errorName(e), setup.out_path });
     }
 
     var shared: machine.SharedMemory = .init(gpa);
