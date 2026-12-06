@@ -1257,6 +1257,39 @@ test "fix_files.prg reads back: its five jobs, each ending in eoj" {
     try testing.expectEqual(18, fixture_txt.len);
 }
 
+/// Every fixture written before the DS2 ones, and the sha256 of its bytes on 2026-12-06 (main at
+/// 70478b0). SgbdBuilder.listable() is an opt-in the DS2 fixtures alone use (ruling P10-F1): if
+/// it, or anything else, moved one of these files, the traces and golden files made from them
+/// would no longer describe them. A deliberate change to one of these fixtures updates its hash
+/// here, with the reason in the commit.
+const settled_fixtures = [_]struct { name: []const u8, build: *const fn (std.mem.Allocator) []u8, sha256: *const [64]u8 }{
+    .{ .name = "fix_core.prg", .build = fixCore, .sha256 = "6b4add09feba60574a9f2e3cf83f2de0612dc7b931be6ea10758edb247855e7a" },
+    .{ .name = "fix_files.prg", .build = fixFiles, .sha256 = "7ca505bd1981ba98e2770a3028eb77dd3e63a2ae07e3278e4f7f9494745d3794" },
+    .{ .name = "fix_host.prg", .build = fixHost, .sha256 = "edbaf1e0754b4764273e43ef6f87527718be667495ee4592778dfd37cd9307c8" },
+    .{ .name = "fix_iface.prg", .build = fixIface, .sha256 = "e1aa882a75bef7134c1b26b374c1ff0eb9891abec95d6b876bf4db6bc570611a" },
+    .{ .name = "fix_clock.prg", .build = fixClock, .sha256 = "68f28ef34a0100014a6ac342dd89bbbcb223432392667af4cda82dd8cecf7a76" },
+    .{ .name = "fix_gate.prg", .build = fixGate, .sha256 = "cc2c48d8924de1fb4116158f61122128ae82c8b08c186989e5a6bd9d561322a5" },
+    .{ .name = "fix_gate_grp.grp", .build = fixGateGrp, .sha256 = "769b82dbfdd17e43324003574c693118e6a58b9a7489d19f72a6e53f46f5eac6" },
+    .{ .name = "fix_gate_grp_dcan.grp", .build = fixGateGrpDcan, .sha256 = "bd328745c9ffec23135b107be8cf6453aca7fe05c20c03e2bce3f7efad230cff" },
+    .{ .name = "fix_gate_dcan.prg", .build = fixGateDcan, .sha256 = "0b2eedd00b2d11cb8b6caa4660a8843e473cb2a47d8b62886ec05bdad2671d1a" },
+    .{ .name = "fix_gate_sends.prg", .build = fixGateInitSends, .sha256 = "589a6492bd36b2e0f7227ca98b87aac37eed656e74211a97d2d4be44cade3d46" },
+    .{ .name = "fix_gate_trap.prg", .build = fixGateTrap, .sha256 = "d1615cc9872924efd01222bc570a2711db68eb6a4abd181bc08f4cf517297a8f" },
+};
+
+test "the fixtures written before the DS2 ones are byte for byte as they were" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (settled_fixtures) |f| {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(f.build(a), &digest, .{});
+        testing.expectEqualStrings(f.sha256, &std.fmt.bytesToHex(digest, .lower)) catch |e| {
+            std.debug.print("{s} changed\n", .{f.name});
+            return e;
+        };
+    }
+}
+
 test "fix_core.prg reads back: its jobs, each ending in eoj" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
