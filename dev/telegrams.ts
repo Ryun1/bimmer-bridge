@@ -16,8 +16,11 @@
  * recordings pairs the two sides' sessions in order, and their calls (every event but open and
  * close, without its time) in order. Each side's files are parsed one by one and their sessions
  * joined in the order given. It exits 0 only when both sides have as many sessions, at least one
- * call was compared, every call is the same and so is everything it returned; 1 when they are not
- * the same, or nothing was compared; 2 on a usage error or a file it cannot read or parse.
+ * call was compared, every call is the same and so is everything it returned, and each session
+ * reached its close on both sides or on neither (said in one line); 1 when they are not the same,
+ * or nothing was compared; 2 on a usage error (the same file on both sides is one: a recording is
+ * never compared with itself) or a file it cannot read or parse. The open event's fields are not
+ * compared.
  * --requests drops receives and DSR reads from both sides first: what is left is what the engine
  * did to the line and what it sent.
  *   node dev/telegrams.ts timing ~/m2/b/*.jsonl
@@ -36,7 +39,7 @@
  * K-line echo (the recording has it). Recordings and traces stay local under ~/m2/: a
  * C_FA_LESEN reply holds the VIN.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { bestStart, compareExchanges, compareSessions, gapStats, startCandidates, hex, parseIfhTrace, parseRecording, parseSessions, recordingLines, splitSessions, timing, type Exchange, type RecSession, type Stats } from "./telegrams-lib.ts";
 
@@ -129,6 +132,30 @@ const MAX_DATA_DIFFERENCES = 20;
 
 /** Exit 0 when the two sides are the same, 1 when not (or nothing was compared), 2 when a file cannot be read or parsed. */
 function recordings(aPaths: string[], bPaths: string[], requestsOnly: boolean, [la, lb]: [string, string]): number {
+  // A recording compared with itself is never a pass: the same file on both sides, through any
+  // spelling, symbolic link or hard link (one device and inode), is a usage error. A file that
+  // cannot be stat'ed is left to the read below.
+  const fileId = (p: string) => {
+    try {
+      const st = statSync(p);
+      return `${st.dev}:${st.ino}`;
+    } catch {
+      return null;
+    }
+  };
+  const aIds = new Map<string, string>();
+  for (const p of aPaths) {
+    const id = fileId(p);
+    if (id !== null) aIds.set(id, p);
+  }
+  for (const p of bPaths) {
+    const id = fileId(p);
+    const twin = id === null ? undefined : aIds.get(id);
+    if (twin !== undefined) {
+      console.error(`telegrams: ${p} is on both sides (as ${twin}): a recording is never compared with itself`);
+      return 2;
+    }
+  }
   const read = (paths: string[]): RecSession[] | null => {
     const out: RecSession[] = [];
     for (const p of paths) {
@@ -150,6 +177,7 @@ function recordings(aPaths: string[], bPaths: string[], requestsOnly: boolean, [
   const r = compareSessions(a, b, { requestsOnly });
   if (r.same) {
     console.log(requestsOnly ? `All ${r.callsCompared} line changes and sends are the same; receives and what they returned were not compared.` : `All ${r.callsCompared} calls are the same, and so is everything they returned.`);
+    if (r.unclosedOnBoth > 0) console.log(`${r.unclosedOnBoth === 1 ? "1 session ended without its" : `${r.unclosedOnBoth} sessions ended without their`} close on both sides: both recordings are incomplete.`);
     return 0;
   }
   if (r.dataDifferences.length > 0) {
@@ -162,6 +190,11 @@ function recordings(aPaths: string[], bPaths: string[], requestsOnly: boolean, [
     }
     if (n > MAX_DATA_DIFFERENCES) console.log(`  … and ${n - MAX_DATA_DIFFERENCES} more.`);
   }
+  const c = r.firstCloseDifference;
+  if (c !== null) {
+    const [closed, open] = c.a ? [la, lb] : [lb, la];
+    console.log(`Session ${c.session} reached its close on ${closed} but not on ${open}.`);
+  }
   const d = r.firstCallDifference;
   if (d !== null) {
     console.log(`The calls differ at session ${d.session}, call ${d.index}:`);
@@ -169,7 +202,7 @@ function recordings(aPaths: string[], bPaths: string[], requestsOnly: boolean, [
     console.log(`  ${lb}: ${d.b ?? "(none: this side has no call here)"}`);
   } else if (r.sessions.a !== r.sessions.b) {
     console.log(`The sides have different numbers of sessions: ${la} ${r.sessions.a}, ${lb} ${r.sessions.b}.`);
-  } else if (r.callsCompared === 0) {
+  } else if (r.callsCompared === 0 && c === null) {
     const what = requestsOnly ? "a line change or send" : "a call";
     console.log(`Nothing was compared: ${r.sessions.a === 0 ? "neither side has a session" : `no session has ${what}`}.`);
   }

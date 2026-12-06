@@ -1,7 +1,7 @@
 // The telegram tool's parsing and comparison. Synthetic trace text in the format of the VM's
 // IFH.trc (docs/native/m0-results.md section 4; the VM's IFH.trc.m0run1), and synthetic
 // recordings in libkline's format (kline/src/recording.zig). No car data.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -382,7 +382,7 @@ describe("compareSessions", () => {
   beforeAll(parseOne);
   const all = { requestsOnly: false };
   it("the same calls returning the same bytes are the same", () => {
-    expect(compareSessions(one, parseSessions(rec(session({ t0: 5000 }))), all)).toEqual({ sessions: { a: 1, b: 1 }, callsCompared: 8, firstCallDifference: null, dataDifferences: [], same: true });
+    expect(compareSessions(one, parseSessions(rec(session({ t0: 5000 }))), all)).toEqual({ sessions: { a: 1, b: 1 }, callsCompared: 8, firstCallDifference: null, dataDifferences: [], firstCloseDifference: null, unclosedOnBoth: 0, same: true });
   });
   it("a different send is the first call difference", () => {
     const r = compareSessions(one, parseSessions(rec(session({ send: "8212F11A81A0" }))), all);
@@ -417,7 +417,7 @@ describe("compareSessions", () => {
 
   // P6-F1: a pass must have measured something.
   it("two sides with no session, or sessions with no call, are not the same", () => {
-    expect(compareSessions([], [], all)).toEqual({ sessions: { a: 0, b: 0 }, callsCompared: 0, firstCallDifference: null, dataDifferences: [], same: false });
+    expect(compareSessions([], [], all)).toEqual({ sessions: { a: 0, b: 0 }, callsCompared: 0, firstCallDifference: null, dataDifferences: [], firstCloseDifference: null, unclosedOnBoth: 0, same: false });
     const bare = parseSessions(rec([{ t_us: 0, op: "open" }, { t_us: 1, op: "close" }]));
     expect(compareSessions(bare, bare, all)).toMatchObject({ callsCompared: 0, same: false });
     // With requestsOnly, a session of receives alone leaves nothing to compare.
@@ -439,6 +439,25 @@ describe("compareSessions", () => {
     const base = session();
     const odd = parseSessions(rec([...base.slice(0, 5), { t_us: 45, op: "dsr", on: true, pin: 6 }, ...base.slice(5)]));
     expect(compareSessions(one, odd, { requestsOnly: true }).same).toBe(true);
+  });
+  // Fix round 1 (review Minor 1): whether a session reached its close is compared.
+  it("a session that ended without its close differs from one that closed", () => {
+    const s = session();
+    const unclosed = parseSessions(rec(s.slice(0, -1)));
+    expect(unclosed[0]!.closed).toBe(false);
+    expect(one[0]!.closed).toBe(true);
+    expect(compareSessions(one, unclosed, all)).toMatchObject({ callsCompared: 8, firstCallDifference: null, firstCloseDifference: { session: 0, a: true, b: false }, same: false });
+    expect(compareSessions(one, unclosed, { requestsOnly: true })).toMatchObject({ firstCloseDifference: { session: 0, a: true, b: false }, same: false });
+    // Ended at the next open: the first session of b is unclosed, the second closed.
+    const atOpen = parseSessions(rec([...s.slice(0, -1), ...s]));
+    expect(atOpen.map((x) => x.closed)).toEqual([false, true]);
+    const twoClosed = parseSessions(rec([...s, ...s]));
+    expect(compareSessions(twoClosed, atOpen, all)).toMatchObject({ firstCloseDifference: { session: 0, a: true, b: false }, same: false });
+  });
+  it("two sessions that both lack their close compare as before, and are counted", () => {
+    const unclosed = parseSessions(rec(session().slice(0, -1)));
+    expect(compareSessions(unclosed, unclosed, all)).toMatchObject({ firstCloseDifference: null, unclosedOnBoth: 1, same: true });
+    expect(compareSessions(one, one, all).unclosedOnBoth).toBe(0);
   });
   it("a data difference before a call difference is kept; the comparison stops at the call difference", () => {
     const a = parseSessions(rec([...session(), ...session()]));
@@ -555,11 +574,11 @@ describe("telegrams.ts recordings and timing", () => {
     expect(log).toEqual(["a: 0 sessions, 0 calls; b: 0 sessions, 0 calls.", "Nothing was compared: neither side has a session."]);
     log.length = 0;
     const bare = input("bare.jsonl", [{ t_us: 0, op: "open" }, { t_us: 1, op: "close" }]);
-    expect(main(["recordings", bare, "--with", bare])).toBe(1);
+    expect(main(["recordings", bare, "--with", input("bare2.jsonl", [{ t_us: 0, op: "open" }, { t_us: 1, op: "close" }])])).toBe(1);
     expect(log).toEqual(["a: 1 session, 0 calls; b: 1 session, 0 calls.", "Nothing was compared: no session has a call."]);
     log.length = 0;
-    const recvOnly = input("recv.jsonl", [{ t_us: 0, op: "open" }, { t_us: 1, op: "recv", hex: "01" }]);
-    expect(main(["recordings", recvOnly, "--with", recvOnly, "--requests"])).toBe(1);
+    const recvOnly = (n: string) => input(n, [{ t_us: 0, op: "open" }, { t_us: 1, op: "recv", hex: "01" }, { t_us: 2, op: "close" }]);
+    expect(main(["recordings", recvOnly("recv.jsonl"), "--with", recvOnly("recv2.jsonl"), "--requests"])).toBe(1);
     expect(log[1]).toBe("Nothing was compared: no session has a line change or send.");
     log.length = 0;
     expect(main(["recordings", e1, "--with", input("one.jsonl", session())])).toBe(1);
@@ -599,7 +618,7 @@ describe("telegrams.ts recordings and timing", () => {
   it("a file that cannot be read or parsed is exit 2, naming the file and the line", () => {
     const a = input("a.jsonl", session());
     const bad = input("bad.jsonl", rec(session()) + "nope\n");
-    expect(main(["recordings", a, "--with", a, bad])).toBe(2);
+    expect(main(["recordings", a, "--with", input("a2.jsonl", session()), bad])).toBe(2);
     expect(err).toEqual([`telegrams: ${bad}: recording line 11 is not JSON`]);
     expect(log).toEqual([]);
     err.length = 0;
@@ -611,11 +630,56 @@ describe("telegrams.ts recordings and timing", () => {
     expect(err[0]).toContain("missing.jsonl");
   });
 
+  // Fix round 1 (review Minor 4): a recording is never compared with itself.
+  it("a file given on both sides is a usage error, through any spelling, link or hard link", () => {
+    const a = input("a.jsonl", session());
+    const other = input("other.jsonl", session());
+    const link = join(dir, "link.jsonl");
+    symlinkSync(a, link);
+    const hard = join(dir, "hard.jsonl");
+    linkSync(a, hard);
+    // Not through join, which would tidy it: the same file, spelled another way.
+    const spelled = `${dir}/./a.jsonl`;
+    for (const argv of [
+      ["recordings", a, "--with", a],
+      ["recordings", a, "--with", spelled],
+      ["recordings", other, a, "--with", link],
+      ["recordings", a, "--with", other, hard, "--requests"],
+    ]) {
+      err.length = 0;
+      expect(main(argv), argv.join(" ")).toBe(2);
+      expect(err).toHaveLength(1);
+      expect(err[0]).toMatch(/^telegrams: .* is on both sides .*: a recording is never compared with itself$/);
+    }
+    expect(log).toEqual([]);
+  });
+
+  // Fix round 1 (review Minor 1): a missing close.
+  it("a session without its close on one side is exit 1 naming the session; on both, a pass that says so", () => {
+    const s = session();
+    const closed = input("closed.jsonl", s);
+    const cut = input("cut.jsonl", s.slice(0, -1));
+    expect(main(["recordings", closed, "--with", cut, "--labels", "net,zig"])).toBe(1);
+    expect(log).toEqual(["net: 1 session, 8 calls; zig: 1 session, 8 calls.", "Session 0 reached its close on net but not on zig."]);
+    log.length = 0;
+    expect(main(["recordings", cut, "--with", input("cut2.jsonl", s.slice(0, -1)), "--labels", "net,zig"])).toBe(0);
+    expect(log).toEqual([
+      "net: 1 session, 8 calls; zig: 1 session, 8 calls.",
+      "All 8 calls are the same, and so is everything they returned.",
+      "1 session ended without its close on both sides: both recordings are incomplete.",
+    ]);
+    log.length = 0;
+    const twoCut = (n: string) => input(n, [...s.slice(0, -1), ...s.slice(0, -1)]);
+    expect(main(["recordings", twoCut("t1.jsonl"), "--with", twoCut("t2.jsonl"), "--requests"])).toBe(0);
+    expect(log.at(-1)).toBe("2 sessions ended without their close on both sides: both recordings are incomplete.");
+  });
+
   it("timing has a tenth column, the gap from a reply to the next send; a file parseSessions refuses is an error, not '-'", () => {
     const s = session();
     const gap = input("gap.jsonl", [...s.slice(0, -1), { t_us: 47100, op: "send", hex: "8212F11A809F" }, s[s.length - 1]!]);
     const single = input("single.jsonl", session());
-    expect(main(["timing", gap, single])).toBe(0);
+    expect(main(["timing", gap, single, input("cut.jsonl", session().slice(0, -1))])).toBe(0);
+    expect(log).toHaveLength(4);
     expect(log[0]!.split("\t")).toHaveLength(10);
     expect(log[0]!.split("\t")[9]).toBe("gap ms min/median/max");
     expect(log[1]!.split("\t")[9]).toBe("22.0 / 22.0 / 22.0");

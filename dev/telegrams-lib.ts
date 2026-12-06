@@ -330,6 +330,8 @@ export interface RecCall {
 export interface RecSession {
   latency: string | null;
   calls: RecCall[];
+  /** Whether the session ended at its close (not at the next open or the end of the file). */
+  closed: boolean;
 }
 
 /** The fields each op's text is written from; any other field (but op, t_us, start_us) is added as JSON. */
@@ -415,7 +417,8 @@ function call(e: Record<string, unknown> & { op: string; t_us: number }): RecCal
 
 /**
  * A recording's sessions: each starts at an "open" (its latency is the session's) and ends at a
- * "close" or the next open; every other event is a call. An event before the first open, or after
+ * "close" (closed) or at the next open or the end of the file (not closed: a recording cut short
+ * still parses); every other event is a call. An event before the first open, or after
  * a close and before the next open, is an error naming its line, as is a line that is not an event.
  */
 export function parseSessions(jsonl: string): RecSession[] {
@@ -435,12 +438,13 @@ export function parseSessions(jsonl: string): RecSession[] {
     if (typeof ev.t_us !== "number" || typeof ev.op !== "string" || !/^\S+$/.test(ev.op)) throw new Error(`recording line ${i + 1} is not an event`);
     const op = ev.op;
     if (op === "open") {
-      current = { latency: typeof ev.latency === "string" ? ev.latency : null, calls: [] };
+      current = { latency: typeof ev.latency === "string" ? ev.latency : null, calls: [], closed: false };
       sessions.push(current);
       return;
     }
     if (current === null) throw new Error(`recording line ${i + 1}: ${op} ${sessions.length === 0 ? "before any open" : "after a close, before the next open"}`);
     if (op === "close") {
+      current.closed = true;
       current = null;
       return;
     }
@@ -460,6 +464,10 @@ export interface RecordingComparison {
   firstCallDifference: null | { session: number; index: number; a: string | null; b: string | null };
   /** Calls that are the same call but returned something else. Empty with requestsOnly. */
   dataDifferences: { session: number; index: number; call: string; a: string; b: string }[];
+  /** The first session, of those both sides have, that reached its close on one side only. */
+  firstCloseDifference: null | { session: number; a: boolean; b: boolean };
+  /** Sessions, of those compared, that reached their close on neither side: both recordings are incomplete. */
+  unclosedOnBoth: number;
   same: boolean;
 }
 
@@ -470,14 +478,16 @@ const isReceive = (c: RecCall) => c.text.startsWith("recv ") || c.text === "dsr"
  * Sessions paired by index, and their calls by index, up to the first call that differs. With
  * requestsOnly, recv and dsr calls are dropped from both sides first and no data is compared.
  * Same only when both sides have as many sessions, at least one call was compared, no call
- * differs and (without requestsOnly) nothing returned differs: two sides with nothing to compare
- * are not the same.
+ * differs, every session reached its close on both sides or on neither, and (without
+ * requestsOnly) nothing returned differs: two sides with nothing to compare are not the same.
  */
 export function compareSessions(a: RecSession[], b: RecSession[], opts: { requestsOnly: boolean }): RecordingComparison {
   const calls = (s: RecSession | undefined) => (s === undefined ? [] : opts.requestsOnly ? s.calls.filter((c) => !isReceive(c)) : s.calls);
   let callsCompared = 0;
   let firstCallDifference: RecordingComparison["firstCallDifference"] = null;
   const dataDifferences: RecordingComparison["dataDifferences"] = [];
+  let firstCloseDifference: RecordingComparison["firstCloseDifference"] = null;
+  let unclosedOnBoth = 0;
   outer: for (let s = 0; s < Math.max(a.length, b.length); s++) {
     const x = calls(a[s]);
     const y = calls(b[s]);
@@ -491,9 +501,14 @@ export function compareSessions(a: RecSession[], b: RecSession[], opts: { reques
       callsCompared++;
       if (!opts.requestsOnly && p.data !== q.data) dataDifferences.push({ session: s, index: i, call: p.text, a: p.data, b: q.data });
     }
+    const sa = a[s];
+    const sb = b[s];
+    if (sa === undefined || sb === undefined) continue;
+    if (sa.closed !== sb.closed) firstCloseDifference ??= { session: s, a: sa.closed, b: sb.closed };
+    else if (!sa.closed) unclosedOnBoth++;
   }
-  const same = a.length === b.length && callsCompared > 0 && firstCallDifference === null && dataDifferences.length === 0;
-  return { sessions: { a: a.length, b: b.length }, callsCompared, firstCallDifference, dataDifferences, same };
+  const same = a.length === b.length && callsCompared > 0 && firstCallDifference === null && firstCloseDifference === null && dataDifferences.length === 0;
+  return { sessions: { a: a.length, b: b.length }, callsCompared, firstCallDifference, dataDifferences, firstCloseDifference, unclosedOnBoth, same };
 }
 
 /** For every send with a recv before it in the same session since the previous send: the time from that last recv to the send. */

@@ -81,7 +81,7 @@ tripwire: the next step is sent only on exit 0):
 
 ```sh
 node dev/telegrams.ts recordings ~/m2/d/first/*.jsonl --with ~/m2/d/second/*.jsonl --labels first,second
-node dev/telegrams.ts recordings ~/m2/c/*.jsonl --with ~/m2/c/*.jsonl --requests --labels c,c
+node dev/telegrams.ts recordings NET-RUN/*.jsonl --with ZIG-RUN/*.jsonl --requests --labels net,zig
 ```
 
 A session starts at each `open` and ends at its `close`; every event in between is a call. A
@@ -89,7 +89,16 @@ call is compared as text without its time (`t_us`, `start_us`): `concept` and it
 `line` with baud, bits and parity, `dtr`/`rts`/`break` on or off, `interbyte` and its ms,
 `purge`, `send` and its bytes, `recv` with the length it asked for and its two timeouts, `dsr`,
 `refused` with all its fields, and an op this tool does not know with all its fields (so a newer
-recorder is compared, not skipped). What a `recv` received (and why it failed) and what a `dsr`
+recorder is compared, not skipped). The `open` event is not a call, and its fields are not
+compared: `path` names the device (it differs between two machines or cables doing the same
+thing), `v` is the recording format, and `latency` is the adapter latency label the session asked
+of the serial driver, which changes when bytes reach the host, not what crosses the cable; two
+engines that asked for different latencies can still come out the same (`timing` prints each
+file's latency). Whether a session reached its `close` is compared: one that ended at the next
+`open` or at the end of the file (an engine or recorder that stopped) differs from one that
+closed (`Session N reached its close on a but not on b.`, exit 1). Sessions that lack their close
+on both sides compare as before, and a pass then says so in one more line (`N session(s) ended
+without … close on both sides: both recordings are incomplete.`). What a `recv` received (and why it failed) and what a `dsr`
 read are compared too, separately: the same call that returned something else is a data
 difference. Each side's files are read one by one and their sessions joined in the order given (a
 run's file names sort by time); sessions are paired in order, and their calls in order. It prints
@@ -100,7 +109,8 @@ up to 20 data differences and their count. Labels default to `a,b`.
 Exit 0 only when both sides have as many sessions, at least one call was compared and nothing
 differs: two sides with no session, or with sessions holding no call, are not the same (exit 1,
 "Nothing was compared"). Exit 1 when they differ; exit 2 on a usage error (no file on a side,
-`--labels` not two names, an unknown flag) or a file it cannot read or parse (an event before the
+`--labels` not two names, an unknown flag, the same file on both sides through any path, link or
+hard link: a recording is never compared with itself) or a file it cannot read or parse (an event before the
 file's first `open` or after a `close`, a line that is not an event; the error names the file and
 the line).
 
@@ -112,9 +122,14 @@ timeouts in its receives and no receive for one that got nothing, and one made b
 recording format 2 (P1) has no DSR reads.
 
 `timing`'s last column, `gap ms min/median/max`, is the time from the last receive before a send
-to that send, in the same session (`-` when no send follows a receive). Since trip E, `timing`
-reads each file's sessions as `recordings` does, so a file it cannot parse that way (one whose
-first event is not `open`) is an error on stderr and exit 1, where it printed a row before.
+to that send, in the same session (`-` when no send follows a receive). The send's time is written
+after its write returns, so with an inter-byte delay the gap includes the paced write of the whole
+telegram. Since trip E, `timing` reads each file's sessions as `recordings` does, and a file it
+cannot read that way is an error on stderr and exit 1 (the other files' rows still print), where
+before it printed a row or, for the last, stopped with a stack trace: an event before the first
+`open`; an event after a `close`, before the next `open`; a `send` or `recv` whose hex is not whole
+bytes (before, an odd digit was dropped); an `op` with a space in it; a line that is not JSON or
+not an event object; and a file it cannot read. A session cut short (no `close`) is still read.
 
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
 
