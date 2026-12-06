@@ -772,37 +772,72 @@ fn callRaw(f: *Fixture, method: []const u8, raw: []const u8) !Response {
     return f.front.handle(f.a(), method, null, raw);
 }
 
+/// An allocator that fails its `fail_index`-th allocation only, so a step that runs out of
+/// memory and is not answered at once is seen by what runs after it.
+const FailOnce = struct {
+    backing: Allocator,
+    fail_index: usize,
+    count: usize = 0,
+    failed: bool = false,
+
+    fn allocator(self: *FailOnce) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *FailOnce = @ptrCast(@alignCast(ctx));
+        defer self.count += 1;
+        if (self.count == self.fail_index) {
+            self.failed = true;
+            return null;
+        }
+        return self.backing.rawAlloc(len, alignment, ra);
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ra: usize) bool {
+        const self: *FailOnce = @ptrCast(@alignCast(ctx));
+        return self.backing.rawResize(memory, alignment, new_len, ra);
+    }
+
+    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ra: usize) ?[*]u8 {
+        const self: *FailOnce = @ptrCast(@alignCast(ctx));
+        return self.backing.rawRemap(memory, alignment, new_len, ra);
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        const self: *FailOnce = @ptrCast(@alignCast(ctx));
+        self.backing.rawFree(memory, alignment, ra);
+    }
+};
+
 test "latched: an allocation failing at any step of a job request runs no job (ruled P5-R34)" {
     // Reading the latch (Latch.current) can run out of memory; the front then answers
-    // internal_error (or, when the audit line cannot be allocated either, handle returns the
-    // error), as the reference's catch does, and no job runs. Every allocation of the request
-    // is failed in turn, that one among them.
+    // internal_error, as the reference's catch does, and no job runs. Each allocation of the
+    // request is failed in turn, alone (the ones after it succeed, so a failure taken as "no
+    // latch" would let the job run), that one among them.
     const f = try Fixture.initWith(.{ .script = ident_script });
     defer f.deinit();
     try writeLatch(f);
     const body = "{\"ecu\": \"E1\", \"job\": \"IDENT\"}";
     var index: usize = 0;
-    var failed_steps: usize = 0;
+    var internal: usize = 0;
     const last = while (index < 1000) : (index += 1) {
         var backing = std.heap.ArenaAllocator.init(testing.allocator);
         defer backing.deinit();
-        var failing = std.testing.FailingAllocator.init(backing.allocator(), .{ .fail_index = index });
-        const r = f.front.handle(failing.allocator(), "job", null, body) catch |e| switch (e) {
+        var once: FailOnce = .{ .backing = backing.allocator(), .fail_index = index };
+        const r = f.front.handle(once.allocator(), "job", null, body) catch |e| switch (e) {
             error.OutOfMemory => {
                 try testing.expectEqual(0, f.scripted.?.begun);
-                failed_steps += 1;
                 continue;
             },
         };
         try testing.expectEqual(0, f.scripted.?.begun);
-        if (!failing.has_induced_failure) break r;
-        failed_steps += 1;
+        if (!once.failed) break r;
         const code = r.failure.code;
-        if (!std.mem.eql(u8, code, "internal_error")) try testing.expectEqualStrings("frame_refused", code);
+        if (std.mem.eql(u8, code, "internal_error")) internal += 1 else try testing.expectEqualStrings("frame_refused", code);
     } else return error.TestUnexpectedResult;
     try testing.expectEqualStrings("frame_refused", last.failure.code);
-    // The latch's read is among the steps failed: with it it takes more than a few.
-    try testing.expect(failed_steps >= 3);
+    try testing.expect(internal > 0);
     try testing.expectEqual(0, f.scripted.?.begun);
 }
 
