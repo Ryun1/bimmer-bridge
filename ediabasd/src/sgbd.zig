@@ -52,8 +52,19 @@ pub const Diagnostic = struct { message: []const u8 = "" };
 pub const Parameter = struct { name: []const u8, type: ?[]const u8, comment: []const []const u8 };
 
 /// One job: its name in the job table and its description (the `JOBCOMMENT` lines, arguments
-/// and results) from the info section.
-pub const Job = struct { name: []const u8, comment: []const []const u8, arguments: []const Parameter, results: []const Parameter };
+/// and results) from the info section, read as the VM agent's SgbdFile.cs reads it.
+pub const Job = struct {
+    name: []const u8,
+    comment: []const []const u8,
+    arguments: []const Parameter,
+    results: []const Parameter,
+    /// P5-R14: EdiabasLib's own reading of the info section (EdiabasNet.ReadDescriptions,
+    /// _JOBCOMMENTS and _ARGUMENTS, through JobDescriptions.IgnoreCase), which the reference's
+    /// run-time screen reads, gives this job other description lines or other argument rows
+    /// than `comment` and `arguments`. The run-time screen refuses such a job (job_screen.Files
+    /// answers that it has no description); describe never reads this.
+    screen_differs: bool = false,
+};
 
 pub const InfoLine = struct { key: []const u8, value: []const u8 };
 
@@ -176,7 +187,8 @@ pub fn parse(arena: Allocator, data: []const u8, diag: *Diagnostic) Error!File {
     const job_table = try readJobNames(r);
     const ranges = try codeRanges(arena, job_table.code_offsets, job_table.at);
     var described: Described = .{};
-    const info = try readInfo(r, &described);
+    var info_bytes: []const u8 = &.{};
+    const info = try readInfo(r, &described, &info_bytes);
     const index = try readTableIndex(r);
 
     // Every job in the table, in table order, with its description; a job the info section
@@ -189,6 +201,8 @@ pub fn parse(arena: Allocator, data: []const u8, diag: *Diagnostic) Error!File {
         else
             .{ .name = name, .comment = &.{}, .arguments = &.{}, .results = &.{} };
     }
+    var steps: usize = 0;
+    try markScreenDiffers(arena, info_bytes, jobs, &steps);
 
     const table_names = try arena.alloc([]const u8, index.len);
     for (table_names, index) |*n, e| n.* = e.name;
@@ -277,7 +291,9 @@ const Open = struct {
     }
 };
 
-fn readInfo(r: Reader, described: *Described) Error![]const InfoLine {
+/// `bytes` is set to the info section's bytes as stored (XOR undone, not yet decoded), for
+/// markScreenDiffers.
+fn readInfo(r: Reader, described: *Described, bytes: *[]const u8) Error![]const InfoLine {
     const a = r.arena;
     // No info section (EdiabasNet.ReadDescriptions does the same): no lines, and every job is
     // undescribed.
@@ -288,7 +304,8 @@ fn readInfo(r: Reader, described: *Described) Error![]const InfoLine {
         return r.fail("info length {d} does not fit the file", .{length});
     }
 
-    const text = try r.text(at + 4, @intCast(length));
+    bytes.* = try r.bytes(at + 4, @intCast(length));
+    const text = try win1252.decodeAlloc(a, bytes.*);
     var head: std.ArrayList(InfoLine) = .empty;
     var open: ?Open = null;
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -344,6 +361,123 @@ fn close(a: Allocator, described: *Described, open: ?Open) Allocator.Error!void 
     const gop = try described.map.getOrPut(a, try foldAlloc(a, o.name));
     if (gop.found_existing) return;
     gop.value_ptr.* = .{ .comment = o.comment.items, .arguments = try freeze(a, o.args.items), .results = try freeze(a, o.results.items) };
+}
+
+/// EdiabasNet.ReadDescriptions' record: a line ends at its newline or after 1,098 bytes.
+const upstream_record = 1098;
+
+/// A description block as EdiabasLib reads it: the name after `JOBNAME:` as written, and its
+/// lines (the `JOBNAME:` line first) as written, CR and NUL kept.
+const UpstreamBlock = struct { name: []const u8, lines: std.ArrayList([]const u8) = .empty };
+
+/// What EdiabasLib's _JOBCOMMENTS and _ARGUMENTS give the reference's screen for one block: the
+/// JOBCOMMENT values it can read, and per ARG row the name it can read ("" for none) and the
+/// ARGCOMMENT values it can read; empty values dropped, as the screen drops them.
+const UpstreamView = struct { comment: []const []const u8, rows: []const UpstreamRow };
+const UpstreamRow = struct { name: []const u8, comment: std.ArrayList([]const u8) = .empty };
+
+/// P5-R14: sets `screen_differs` on each job whose description lines or argument rows, as
+/// EdiabasLib reads `bytes` (the info section), are not exactly `comment` and `arguments` (the
+/// names and comment lines), as readInfo read them. EdiabasLib's reading, step by step:
+///  - EdiabasNet.ReadDescriptions: a line ends at a newline (not kept) or after 1,098 bytes
+///    (all kept, a newline among them included, and the rest of the line is a line of its
+///    own); a last line without a newline is never read; CR and NUL stay in the line. Each line
+///    is decoded from Windows-1252 on its own. A line starting `JOBNAME:` without case starts
+///    a block, named by the rest of the line as written; the first block of a name wins.
+///  - JobDescriptions.IgnoreCase: of names that differ only in case, the one in upper case
+///    wins, else the first. A job is found by its name without case. Job names are ASCII (the
+///    job table's check) and no Windows-1252 character upper-cases to ASCII, so only an ASCII
+///    block name can match one, and ASCII casing is .NET's there.
+///  - VJobJobComments and VJobJobArgs: a line's key is the text before its first `:`, matched
+///    without case, but the result is named by the key as written, and the getters look a name
+///    up in upper case (NativeEdiabasApi.Data), so only a key written in upper case is read.
+///    `ARG` in any case starts a row; ARGCOMMENT joins the last row, whatever came between.
+///  - EdiabasService.ReadDescription and ReadParameterRows drop empty values.
+/// Linear: one pass over the bytes, one over the blocks, each block's lines read at most once
+/// (a block is read once for all jobs that find it), one lookup per job. `steps` counts those
+/// steps, for the tests.
+fn markScreenDiffers(a: Allocator, bytes: []const u8, jobs: []Job, steps: *usize) Allocator.Error!void {
+    var blocks: std.ArrayList(UpstreamBlock) = .empty;
+    var start: usize = 0;
+    for (bytes, 0..) |b, i| {
+        const end = if (i + 1 - start >= upstream_record) i + 1 else if (b == '\n') i else continue;
+        const line = try win1252.decodeAlloc(a, bytes[start..end]);
+        start = i + 1;
+        steps.* += 1;
+        if (line.len >= "JOBNAME:".len and std.ascii.eqlIgnoreCase(line[0.."JOBNAME:".len], "JOBNAME:")) {
+            try blocks.append(a, .{ .name = line["JOBNAME:".len..] });
+        }
+        if (blocks.items.len > 0) try blocks.items[blocks.items.len - 1].lines.append(a, line);
+    }
+
+    // JobComments (the first block of a name as written), then IgnoreCase: by the ASCII
+    // upper-case name, the block whose name is in upper case, else the first.
+    const Chosen = struct { first: usize, upper: ?usize = null };
+    var written: std.StringHashMapUnmanaged(void) = .empty;
+    var by_name: std.StringHashMapUnmanaged(Chosen) = .empty;
+    for (blocks.items, 0..) |block, i| {
+        steps.* += 1;
+        if ((try written.getOrPut(a, block.name)).found_existing) continue;
+        const slot = try by_name.getOrPut(a, try std.ascii.allocUpperString(a, block.name));
+        if (!slot.found_existing) slot.value_ptr.* = .{ .first = i };
+        if (!hasAsciiLower(block.name)) slot.value_ptr.upper = i;
+    }
+
+    const views = try a.alloc(?UpstreamView, blocks.items.len);
+    @memset(views, null);
+    for (jobs) |*j| {
+        steps.* += 1;
+        const chosen = by_name.get(try std.ascii.allocUpperString(a, j.name));
+        const view: UpstreamView = if (chosen) |c| blk: {
+            const i = c.upper orelse c.first;
+            if (views[i] == null) views[i] = try upstreamView(a, blocks.items[i].lines.items, steps);
+            break :blk views[i].?;
+        } else .{ .comment = &.{}, .rows = &.{} };
+        j.screen_differs = !sameLines(view.comment, j.comment) or !sameRows(view.rows, j.arguments);
+    }
+}
+
+fn hasAsciiLower(s: []const u8) bool {
+    for (s) |c| {
+        if (std.ascii.isLower(c)) return true;
+    }
+    return false;
+}
+
+fn upstreamView(a: Allocator, lines: []const []const u8, steps: *usize) Allocator.Error!UpstreamView {
+    var comment: std.ArrayList([]const u8) = .empty;
+    var rows: std.ArrayList(UpstreamRow) = .empty;
+    for (lines) |line| {
+        steps.* += 1;
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        const key = line[0..colon];
+        const value = line[colon + 1 ..];
+        const readable = value.len > 0 and !hasAsciiLower(key);
+        if (std.ascii.eqlIgnoreCase(key, "JOBCOMMENT")) {
+            if (readable) try comment.append(a, value);
+        } else if (std.ascii.eqlIgnoreCase(key, "ARG")) {
+            try rows.append(a, .{ .name = if (readable) value else "" });
+        } else if (std.ascii.eqlIgnoreCase(key, "ARGCOMMENT")) {
+            if (readable and rows.items.len > 0) try rows.items[rows.items.len - 1].comment.append(a, value);
+        }
+    }
+    return .{ .comment = comment.items, .rows = rows.items };
+}
+
+fn sameLines(x: []const []const u8, y: []const []const u8) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |p, q| {
+        if (!std.mem.eql(u8, p, q)) return false;
+    }
+    return true;
+}
+
+fn sameRows(upstream: []const UpstreamRow, own: []const Parameter) bool {
+    if (upstream.len != own.len) return false;
+    for (upstream, own) |u, o| {
+        if (!std.mem.eql(u8, u.name, o.name) or !sameLines(u.comment.items, o.comment)) return false;
+    }
+    return true;
 }
 
 fn freeze(a: Allocator, rows: []const Row) Allocator.Error![]const Parameter {
@@ -818,6 +952,9 @@ test "upstream's test files parse" {
             for (j.name) |ch| try testing.expect(std.ascii.isAlphanumeric(ch) or ch == '_');
         }
         for (f.table_names) |t| try testing.expect((try f.table(a, t, &diag)) != null);
+        // cmd_test2.prg's info section is plain (LF lines, names as the table has them, no key
+        // in another case): EdiabasLib reads each description as sgbd.zig does (P5-R14).
+        for (f.jobs) |j| try testing.expect(!j.screen_differs);
     }
 }
 
@@ -844,6 +981,9 @@ test "a described job is matched to the job table by its name, ignoring case" {
     const f = try parse(a, data, &diag);
     try testing.expectEqualStrings("STATUS", f.jobs[0].name);
     try expectStrings(&.{"first"}, f.jobs[0].comment);
+    // EdiabasLib keys the first block " status \r" untrimmed and finds only the second
+    // ("second"): the run-time screen must not read "first" (P5-R14).
+    try testing.expect(f.jobs[0].screen_differs);
 }
 
 test "a negative info offset is a file with no info section" {
@@ -922,4 +1062,99 @@ test "a table claiming more cells than the file has bytes is refused before its 
     try testing.expectError(error.NotSgbd, f.table(counting.allocator(), "T", &diag));
     try testing.expectEqualStrings("table T runs past the end of the file", diag.message);
     try testing.expect(counting.allocated_bytes < 4096);
+}
+
+/// The jobs of a file built from `info`, each named in the job table, with their flags.
+fn flagsOf(a: Allocator, names: []const []const u8, info_text: []const u8) ![]const bool {
+    var b: SgbdBuilder = .init(a);
+    for (names) |n| _ = b.bareJob(n);
+    var diag: Diagnostic = .{};
+    const f = try parse(a, b.info(info_text).build(), &diag);
+    const out = try a.alloc(bool, f.jobs.len);
+    for (out, f.jobs) |*o, j| o.* = j.screen_differs;
+    return out;
+}
+
+test "screen_differs: plain descriptions, an exact duplicate and a block named in lower case are read alike" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: Diagnostic = .{};
+    for ((try parse(a, sample(a), &diag)).jobs) |j| try testing.expect(!j.screen_differs);
+    // The first block of an exact name wins on both sides.
+    try testing.expectEqualSlices(bool, &.{false}, try flagsOf(a, &.{"A"}, "JOBNAME:A\nJOBCOMMENT:x\nJOBNAME:A\nJOBCOMMENT:y\n"));
+    // One block, in lower case: JobDescriptions.IgnoreCase finds it as sgbd.zig does.
+    try testing.expectEqualSlices(bool, &.{false}, try flagsOf(a, &.{"STATUS"}, "JOBNAME:status\nJOBCOMMENT:x\nARG:N\nARGCOMMENT:n\n"));
+    // A key in lower case that neither reads, and empty values both drop.
+    try testing.expectEqualSlices(bool, &.{false}, try flagsOf(a, &.{"A"}, "JOBNAME:A\nJOBCOMMENT:x\njobcomment:y\nJOBCOMMENT:\nARG:N\nargcomment:n\n"));
+    // A job with no block, and lines before the first block.
+    try testing.expectEqualSlices(bool, &.{ false, false }, try flagsOf(a, &.{ "A", "B" }, "ECU:E\nJOBCOMMENT:global\nJOBNAME:A\nJOBCOMMENT:x\n"));
+}
+
+test "screen_differs: a jobname line in lower case inside a block moves the lines after it, for EdiabasLib" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // EdiabasLib: A has no argument, B has X. sgbd.zig: A has X, B has no description.
+    try testing.expectEqualSlices(bool, &.{ true, true }, try flagsOf(a, &.{ "A", "B" }, "JOBNAME:A\nJOBCOMMENT:Status lesen\njobname:B\nARG:X\n"));
+}
+
+test "screen_differs: EdiabasLib's 1,098-byte records" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A line of 1,096 bytes and its newline fit one record. At 1,097 the newline is the
+    // record's last byte and EdiabasLib's line keeps it. At 1,098 the record is the line, and
+    // the newline ends an empty line of its own: no difference. Past that the line is cut and
+    // its rest is a line of its own.
+    for ([_]struct { len: usize, differs: bool }{ .{ .len = 1096, .differs = false }, .{ .len = 1097, .differs = true }, .{ .len = 1098, .differs = false }, .{ .len = 1099, .differs = true }, .{ .len = 5000, .differs = true } }) |c| {
+        const line = try a.alloc(u8, c.len);
+        @memcpy(line[0.."JOBCOMMENT:".len], "JOBCOMMENT:");
+        @memset(line["JOBCOMMENT:".len..], 'x');
+        const text = try std.mem.concat(a, u8, &.{ "JOBNAME:A\n", line, "\nJOBCOMMENT:y\n" });
+        try testing.expectEqualSlices(bool, &.{c.differs}, try flagsOf(a, &.{"A"}, text));
+    }
+}
+
+test "screen_differs: lines EdiabasLib reads with their CR or NUL, and a last line without a newline" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualSlices(bool, &.{true}, try flagsOf(a, &.{"A"}, "JOBNAME:A\nJOBCOMMENT:x\r\n"));
+    try testing.expectEqualSlices(bool, &.{true}, try flagsOf(a, &.{"A"}, "JOBNAME:A\nARG:N\x00\n"));
+    try testing.expectEqualSlices(bool, &.{true}, try flagsOf(a, &.{"A"}, "JOBNAME:A\r\nJOBCOMMENT:x\n"));
+    try testing.expectEqualSlices(bool, &.{true}, try flagsOf(a, &.{"A"}, "JOBNAME:A\nJOBCOMMENT:x\nARG:N"));
+    // A last line EdiabasLib drops that sgbd.zig would not use either: no difference.
+    try testing.expectEqualSlices(bool, &.{false}, try flagsOf(a, &.{"A"}, "JOBNAME:A\nJOBCOMMENT:x\nRESULT:R"));
+}
+
+test "screen_differs: the reading is linear in the info section" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 2,000 jobs, each with a block under its name in lower case and one in upper case, and
+    // 2,000 blocks for names the table does not hold: 12,000 lines. The steps (a line read, a
+    // block filed, a line of a chosen block read, a job looked up) stay within three per line
+    // and job, where a lookup per job over every block would take 12,000,000; the bytes
+    // allocated stay within a fixed multiple of the file.
+    var b: SgbdBuilder = .init(a);
+    var info: std.ArrayList(u8) = .empty;
+    for (0..2000) |i| {
+        _ = b.bareJob(try std.fmt.allocPrint(a, "STATUS_{d}", .{i}));
+        try info.print(a, "JOBNAME:status_{d}\nJOBCOMMENT:a\nJOBNAME:STATUS_{d}\nJOBCOMMENT:b\nJOBNAME:X_{d}\nARG:N\n", .{ i, i, i });
+    }
+    const data = b.info(info.items).build();
+    var counting = std.testing.FailingAllocator.init(a, .{});
+    var diag: Diagnostic = .{};
+    const f = try parse(counting.allocator(), data, &diag);
+    for (f.jobs) |j| try testing.expect(j.screen_differs);
+    try testing.expect(counting.allocated_bytes < 64 * data.len);
+
+    // The same reading again, counted: the info text is ASCII, so its bytes are the section's.
+    const jobs = try a.dupe(Job, f.jobs);
+    for (jobs) |*j| j.screen_differs = false;
+    var steps: usize = 0;
+    try markScreenDiffers(a, info.items, jobs, &steps);
+    for (jobs) |j| try testing.expect(j.screen_differs);
+    try testing.expect(steps <= 3 * (12_000 + 2000));
 }

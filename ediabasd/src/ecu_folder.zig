@@ -70,6 +70,22 @@ pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const
     return .{ .name = entry[0 .. entry.len - ".prg".len], .type = kind, .data = try readEntry(io, arena, dir, entry) };
 }
 
+/// EcuFolder.Exists: whether the folder holds `ecu`.prg or `ecu`.grp, matched without ASCII
+/// case as readSgbd matches it, a file or a link to one (never a directory). Two that differ
+/// only by case count: reading one then refuses them as Ambiguous. False for a name readSgbd
+/// would not take, or a folder that cannot be listed.
+pub fn exists(io: std.Io, ecu_path: []const u8, ecu: []const u8) bool {
+    if (!plainName(ecu)) return false;
+    var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return false;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch return false) |entry| {
+        const f = ecuFile(entry.name) orelse continue;
+        if (std.ascii.eqlIgnoreCase(f.name, ecu) and isFile(io, dir, entry)) return true;
+    }
+    return false;
+}
+
 /// The bytes of the file `file_name` (`NAME.prg` or `NAME.grp`, NAME a plain SGBD name as
 /// readSgbd takes it) in `dir`, the name and the extension matched without ASCII case,
 /// read-only. Null when there is no such file or `file_name` is not of that form; Ambiguous when

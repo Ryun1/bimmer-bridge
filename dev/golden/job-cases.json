@@ -1,5 +1,5 @@
 {
-  "comment": "Job requests and what the .NET engine's front (engine/ediabasd-net Front over EdiabasdHost) answers to them on the fixture SGBDs (ediabasd/src/testing/fixtures.zig: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp, fix_job_uses.prg) and hand-written recordings. given is written by hand: config holds the keys the case sets (ecuPath is the fixture folder; port names no device); variants and latch are the state files' contents before the first request (null for no file; latch \"unreadable\" for a file that is not JSON; a variant's sha256 \"sha256(fix_group.grp)\" stands for that file's hash); holders is what the holder lookup answers for the port (null or a list of {pid, name}: those processes; a string: the lookup fails with that message); recordings is one recording per open of the cable, in order (each event a line with t_us 0; an open past the list fails as no device, as the replay build's folder does); requests are sent to the front in order. expect: responses are the front's answers ({ok, result} or {ok, error}) with every durationMs removed, and in a health answer the values that depend on the build or the machine (version, kline, ecuPath, policySha256, gate.list, latchPath, stateDir) written as \"(varies)\" and latch.at removed, and the time of a latch the case wrote, which a frame_refused message quotes, written as \"(the latch's time)\"; audit is each audit line's method, status, error code, ECU, job and rule; latch is latch.json after the last request without its at (null for no file, \"unreadable\" for a file that is not JSON); variants is variants.json (null for no file, the group's hash written as in given); opens is how many times the cable factory was called (one live instance per request that runs a live job). Written and checked by dev/coverage.Tests/JobCasesTests.cs; rebuild the fixtures with zig build fixtures -Dfixtures_untested=true before rewriting it.",
+  "comment": "Job requests and what the .NET engine's front (engine/ediabasd-net Front over EdiabasdHost) answers to them on the fixture SGBDs (ediabasd/src/testing/fixtures.zig: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp, fix_job_uses.prg, fix_shapes.prg) and hand-written recordings. given is written by hand: config holds the keys the case sets (ecuPath is the fixture folder; port names no device); variants and latch are the state files' contents before the first request (null for no file; latch \"unreadable\" for a file that is not JSON; a variant's sha256 \"sha256(fix_group.grp)\" stands for that file's hash); holders is what the holder lookup answers for the port (null or a list of {pid, name}: those processes; a string: the lookup fails with that message); recordings is one recording per open of the cable, in order (each event a line with t_us 0; an open past the list fails as no device, as the replay build's folder does); requests are sent to the front in order. expect: responses are the front's answers ({ok, result} or {ok, error}) with every durationMs removed, and in a health answer the values that depend on the build or the machine (version, kline, ecuPath, policySha256, gate.list, latchPath, stateDir) written as \"(varies)\" and latch.at removed, and the time of a latch the case wrote, which a frame_refused message quotes, written as \"(the latch's time)\"; audit is each audit line's method, status, error code, ECU, job and rule; latch is latch.json after the last request without its at (null for no file, \"unreadable\" for a file that is not JSON); variants is variants.json (null for no file, the group's hash written as in given); opens is how many times the cable factory was called (one live instance per request that runs a live job). Written and checked by dev/coverage.Tests/JobCasesTests.cs; rebuild the fixtures with zig build fixtures -Dfixtures_untested=true before rewriting it.",
   "cases": [
     {
       "name": "results: every type",
@@ -864,6 +864,488 @@
         ],
         "audit": [
           "job 403 job_needs_review FIX_JOB_USES STATUS_TERM description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a lower-case jobname: line before the job's own block",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_NAME_KLEIN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_NAME_KLEIN mentions: schreib. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_NAME_KLEIN",
+                "description": "Wert schreiben",
+                "matched": [
+                  "schreib"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_NAME_KLEIN description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a lower-case arg: line as the first argument",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_ARG_KLEIN", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The argument description of STATUS_ARG_KLEIN mentions: setz. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_ARG_KLEIN",
+                "description": "Wert setzen\nKANAL\nKanal",
+                "matched": [
+                  "setz"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_ARG_KLEIN description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: an ARGCOMMENT after a RESULT line",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_ARG_NACH_RESULT", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The argument description of STATUS_ARG_NACH_RESULT mentions: setz. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_ARG_NACH_RESULT",
+                "description": "KANAL\nKanal\nWert setzen",
+                "matched": [
+                  "setz"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_ARG_NACH_RESULT description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: two blocks whose names differ only in case",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_GROSS"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_GROSS mentions: schreib. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_GROSS",
+                "description": "Wert schreiben",
+                "matched": [
+                  "schreib"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_GROSS description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a JOBNAME line ending in CR",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_CR"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_CR has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_CR",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_CR description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a JOBNAME line ending in NUL",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_NUL"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_NUL has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_NUL",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_NUL description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a JOBNAME line ending in a space",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_SPACE"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_SPACE has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_SPACE",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_SPACE description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a JOBNAME line with a leading space, then the name's own block",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_LEER"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_LEER mentions: schreib. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_LEER",
+                "description": "Wert schreiben",
+                "matched": [
+                  "schreib"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_LEER description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a line past 1,097 bytes",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_LANG"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_LANG mentions: schreib. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_LANG",
+                "description": "Status lesen\nWert schreiben",
+                "matched": [
+                  "schreib"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_LANG description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a pinned description whose line ends in CR",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": ["FIX_SHAPES:STATUS_CR_TEXT@792c8c20bc12"], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_CR_TEXT"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_CR_TEXT has changed since it was approved (now 5ed2a69e6740). The user can approve it again in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_CR_TEXT",
+                "description": "Status lesen\r\nKanal 1",
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_CR_TEXT description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a lower-case jobcomment: line is read by neither",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_KOMMENTAR_KLEIN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_SHAPES",
+              "job": "STATUS_KOMMENTAR_KLEIN",
+              "variant": "FIX_SHAPES",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_SHAPES",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_shapes",
+                "JOBNAME": "STATUS_KOMMENTAR_KLEIN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_SHAPES STATUS_KOMMENTAR_KLEIN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "screen: shape: a lower-case argcomment: line is read by neither",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_ARGKOMMENTAR_KLEIN", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_SHAPES",
+              "job": "STATUS_ARGKOMMENTAR_KLEIN",
+              "variant": "FIX_SHAPES",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_SHAPES",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_shapes",
+                "JOBNAME": "STATUS_ARGKOMMENTAR_KLEIN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_SHAPES STATUS_ARGKOMMENTAR_KLEIN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "screen: shape: an info section that ends without a newline",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_OHNE_LF", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_OHNE_LF takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_OHNE_LF",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_OHNE_LF description_screen"
         ],
         "latch": null,
         "variants": null,

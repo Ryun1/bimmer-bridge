@@ -200,3 +200,33 @@ interpreter reachable:
   `dev/golden/stdio-cases.json` holds two such lines (`line: 40,000 é in args (80,000 bytes)`,
   which the reference then refuses as a body larger than 64 KB, and `line: params of 65,536
   bytes, mostly é (65,569 bytes)`, which it parses and hands to the service).
+- D61 (proposed for the owner, P5-R14; the job service is not yet reachable, D1): the run-time
+  screen refuses a job whose description the info section lets two readers read differently.
+  `src/sgbd.zig` reads a job's description and argument rows as the VM agent's `SgbdFile.cs`
+  does, and `describe` shows that reading. The reference's run-time screen reads them through
+  EdiabasLib's `_JOBCOMMENTS` and `_ARGUMENTS` (`EdiabasNet.ReadDescriptions`,
+  `JobDescriptions.IgnoreCase`, the result getters), which read some shapes otherwise: a key
+  such as `jobname:` or `arg:` in another case (it starts a block or a row but its value is not
+  read), an `ARGCOMMENT` after `RESULT` lines (it joins the last argument), two blocks whose names
+  differ only in case (the upper-case one wins, not the first), a `JOBNAME` line with a CR, NUL
+  or space around the name (never found), a line past 1,097 bytes (cut, its rest read as a line
+  of its own), a CR or NUL at a line's end (kept), and a last line without a newline (not read).
+  `sgbd.zig` reads the info section a second time as EdiabasLib does and flags each job
+  (`screen_differs`) whose description lines or argument rows differ; `describe` never reads
+  the flag, and the screen answers that a flagged job has no description, so it is refused
+  (`job_needs_review`) until the owner pins it. `dev/golden/job-cases.json`'s `screen: shape:`
+  cases hold the reference's answer for each shape on `fix_shapes.prg`: it refuses every one,
+  eight of them with another message than "has no description" (the list in
+  `src/testing/fixtures.zig`), and runs the two controls (a lower-case `jobcomment:` or
+  `argcomment:`, which neither reads). The cost: a job in an oddly written SGBD needs the
+  owner's pin, also where the reference would have passed it (a flagged job whose two readings
+  differ only by a CR the pin's trim removes). The installed `describe` reads these shapes as
+  the VM agent's static reader does, so it can show "passed" for a job the run-time screen
+  refuses; its review is advisory.
+- D62: two answers of the screen's file reading (`src/service/job_screen.zig` `Files`) are not
+  the reference's. A group file given as the file to read is `sgbd_unreadable` ("a group file
+  is not an SGBD; the screen reads its variant"): the reference's screen runs `_JOBCOMMENTS` on
+  the SGBD the engine loaded, which for a group is its variant, so it has no such answer; only
+  a caller's mistake reaches this. A file that is gone between the folder check and the read
+  is `ecu_not_found`, where the reference's `_JOBCOMMENTS` fails with the engine's own error for
+  a missing object file. Both refuse the job.

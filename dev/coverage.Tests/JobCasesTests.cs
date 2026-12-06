@@ -25,7 +25,7 @@ public sealed class JobCasesTests : IDisposable
     const string FileName = "job-cases.json";
 
     const string Comment =
-        "Job requests and what the .NET engine's front (engine/ediabasd-net Front over EdiabasdHost) answers to them on the fixture SGBDs (ediabasd/src/testing/fixtures.zig: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp, fix_job_uses.prg) " +
+        "Job requests and what the .NET engine's front (engine/ediabasd-net Front over EdiabasdHost) answers to them on the fixture SGBDs (ediabasd/src/testing/fixtures.zig: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp, fix_job_uses.prg, fix_shapes.prg) " +
         "and hand-written recordings. given is written by hand: config holds the keys the case sets (ecuPath is the fixture folder; port names no device); variants and latch are the state files' contents before the first request " +
         "(null for no file; latch \"unreadable\" for a file that is not JSON; a variant's sha256 \"sha256(fix_group.grp)\" stands for that file's hash); holders is what the holder lookup answers for the port (null or a list of {pid, name}: those " +
         "processes; a string: the lookup fails with that message); recordings is one recording per open of the cable, in order (each event a line with t_us 0; an open past the list fails as no device, as the replay build's folder does); " +
@@ -57,6 +57,19 @@ public sealed class JobCasesTests : IDisposable
         "screen: a description written in lower case",
         "screen: a job from a used file",
         "screen: a used file's description is not read, not even its term (no description)",
+        "screen: shape: a lower-case jobname: line before the job's own block",
+        "screen: shape: a lower-case arg: line as the first argument",
+        "screen: shape: an ARGCOMMENT after a RESULT line",
+        "screen: shape: two blocks whose names differ only in case",
+        "screen: shape: a JOBNAME line ending in CR",
+        "screen: shape: a JOBNAME line ending in NUL",
+        "screen: shape: a JOBNAME line ending in a space",
+        "screen: shape: a JOBNAME line with a leading space, then the name's own block",
+        "screen: shape: a line past 1,097 bytes",
+        "screen: shape: a pinned description whose line ends in CR",
+        "screen: shape: a lower-case jobcomment: line is read by neither",
+        "screen: shape: a lower-case argcomment: line is read by neither",
+        "screen: shape: an info section that ends without a newline",
         "error: the SGBD raises",
         "error: a job the file does not hold, by exact name",
         "error: no such file",
@@ -97,8 +110,12 @@ public sealed class JobCasesTests : IDisposable
     /// path), and the used-file case with a term (its description is not found at all: P5-R11 a).
     /// Its re-review added two (47, P5-R12): "group: a cached variant answers describe without
     /// the car" and "group: no cached variant, describe needs the car", because "a cached variant
-    /// that the car confirms" answers the same whether or not the cache is read.
-    const int CaseCount = 47;
+    /// that the car confirms" answers the same whether or not the cache is read. Task 6's review
+    /// added thirteen (60, P5-R14): the "screen: shape:" cases, one per info-section shape on
+    /// fix_shapes.prg in which EdiabasLib's reading of a description differs from sgbd.zig's,
+    /// and two controls (a lower-case key neither reads), so this file holds the reference's own
+    /// answer for each.
+    const int CaseCount = 60;
 
     /// Every given.config port: a path that names no device.
     const string NoDevicePort = "/dev/does-not-exist-ediabasd";
@@ -243,8 +260,10 @@ public sealed class JobCasesTests : IDisposable
         // a pin for another text, a job the file does not hold, and both used-file cases, whose
         // descriptions the reference's _JOBCOMMENTS does not find); and the two latched cases
         // whose every request is a job. The two describe cases of P5-R12 are not refusals (one
-        // answers ok, the other needs_car), so the count stays 11 at 47 cases.
-        Assert.Equal(11, refused);
+        // answers ok, the other needs_car), so the count stays 11 at 47 cases. P5-R14's thirteen
+        // shape cases on fix_shapes.prg add eleven (every shape is refused; the two controls,
+        // a lower-case key neither reading sees, run): 22 at 60 cases.
+        Assert.Equal(22, refused);
     }
 
     [Fact]

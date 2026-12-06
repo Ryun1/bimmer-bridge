@@ -25,8 +25,8 @@
 //! terminating zero inside the length, as upstream's compiled SGBDs do; operand order is as
 //! each op's handler in EdOperations.cs reads it.
 //!
-//! The job service's fixtures (plan 5: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp and
-//! fix_job_uses.prg) are in their own block at the end of this file.
+//! The job service's fixtures (plan 5: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp,
+//! fix_job_uses.prg and fix_shapes.prg) are in their own block at the end of this file.
 
 const std = @import("std");
 const ediabasd = @import("ediabasd");
@@ -1807,6 +1807,65 @@ pub fn fixJobUses(arena: std.mem.Allocator) []u8 {
         .build();
 }
 
+/// A RESULTCOMMENT line of 1,098 bytes before its newline: EdiabasNet.ReadDescriptions reads
+/// the info section in records of at most 1,098 bytes, so what follows on the same line is read
+/// as a line of its own.
+const long_result_comment = "RESULTCOMMENT:" ++ "x" ** (1098 - "RESULTCOMMENT:".len);
+
+/// fix_shapes.prg (P5-R14): one job per info-section shape in which EdiabasLib's own reading of
+/// a description (EdiabasNet.ReadDescriptions, _JOBCOMMENTS and _ARGUMENTS, through
+/// JobDescriptions.IgnoreCase), which the reference's screen reads, differs from sgbd.zig's
+/// (the VM agent's SgbdFile.cs), which describe and the Zig screen read. Each job's term sits
+/// only where EdiabasLib's reading sees it, so sgbd.zig alone would pass it; sgbd.zig flags each
+/// (screen_differs) and the screen refuses it. STATUS_KOMMENTAR_KLEIN and
+/// STATUS_ARGKOMMENTAR_KLEIN are the controls: a key in lower case that neither reading sees.
+pub fn fixShapes(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_SHAPES\n" ++ fixture_origin)
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
+        // A lower-case jobname: line before the job's own block: EdiabasLib starts a block there
+        // (StartsWith ignoring case) and keeps the first block of a name; sgbd.zig reads the
+        // lines as INITIALISIERUNG's.
+        .info("jobname:STATUS_NAME_KLEIN\nJOBCOMMENT:Wert schreiben\n")
+        .job("STATUS_NAME_KLEIN", status_lesen, jobOkay(arena))
+        // A lower-case arg: line as the first argument: EdiabasLib starts a row there (its name
+        // unread) and the ARGCOMMENT after it joins that row; sgbd.zig drops both.
+        .job("STATUS_ARG_KLEIN", status_lesen ++ "arg:MODUS\nARGCOMMENT:Wert setzen\nARG:KANAL\nARGCOMMENT:Kanal\n", jobOkay(arena))
+        // An ARGCOMMENT after a RESULT line: EdiabasLib adds it to the last ARG row; sgbd.zig
+        // drops it.
+        .job("STATUS_ARG_NACH_RESULT", status_lesen ++ "ARG:KANAL\nARGCOMMENT:Kanal\nRESULT:WERT\nARGCOMMENT:Wert setzen\n", jobOkay(arena))
+        // Two blocks whose names differ only in case: JobDescriptions.IgnoreCase keeps the one
+        // in upper case, sgbd.zig the first.
+        .codeJob("STATUS_GROSS", jobOkay(arena))
+        .info("JOBNAME:status_gross\n" ++ status_lesen ++ "JOBNAME:STATUS_GROSS\nJOBCOMMENT:Wert schreiben\n")
+        // JOBNAME lines that EdiabasLib keys untrimmed (a CR, a NUL, a space), so it never finds
+        // them; sgbd.zig trims them and does.
+        .codeJob("STATUS_CR", jobOkay(arena))
+        .info("JOBNAME:STATUS_CR\r\nJOBCOMMENT:Status lesen\r\n")
+        .codeJob("STATUS_NUL", jobOkay(arena))
+        .info("JOBNAME:STATUS_NUL\x00\n" ++ status_lesen)
+        .codeJob("STATUS_SPACE", jobOkay(arena))
+        .info("JOBNAME:STATUS_SPACE \n" ++ status_lesen)
+        // The same, before a second block of the name: EdiabasLib finds only the second.
+        .codeJob("STATUS_LEER", jobOkay(arena))
+        .info("JOBNAME: STATUS_LEER\n" ++ status_lesen ++ "JOBNAME:STATUS_LEER\nJOBCOMMENT:Wert schreiben\n")
+        // A line past 1,097 bytes: EdiabasLib reads its rest as a JOBCOMMENT line; sgbd.zig
+        // reads it as part of a RESULTCOMMENT.
+        .job("STATUS_LANG", status_lesen ++ "RESULT:WERT\n" ++ long_result_comment ++ "JOBCOMMENT:Wert schreiben\n", jobOkay(arena))
+        // A comment line ending in CR, before another: EdiabasLib keeps the CR, so its text and
+        // its hash differ from sgbd.zig's; the case pins sgbd.zig's hash. (On the last line the
+        // pin's trim would hide the CR.)
+        .job("STATUS_CR_TEXT", "JOBCOMMENT:Status lesen\r\nJOBCOMMENT:Kanal 1\n", jobOkay(arena))
+        // The controls: keys in lower case that neither reading sees (EdiabasLib stores them as
+        // written, and the result getters look names up in upper case).
+        .job("STATUS_KOMMENTAR_KLEIN", status_lesen ++ "jobcomment:Wert schreiben\n", jobOkay(arena))
+        .job("STATUS_ARGKOMMENTAR_KLEIN", status_lesen ++ "ARG:KANAL\nargcomment:Wert setzen\n", jobOkay(arena))
+        // Last: an info section that ends without a newline. EdiabasLib never reads its last
+        // line; sgbd.zig does, so it gives this job an argument row EdiabasLib does not.
+        .job("STATUS_OHNE_LF", status_lesen ++ "ARG:KANAL", jobOkay(arena))
+        .build();
+}
+
 /// Writes the job service's fixtures into dir.
 fn writeJobFixtures(io: std.Io, dir: std.Io.Dir, arena: std.mem.Allocator) !void {
     try dir.writeFile(io, .{ .sub_path = "fix_job.prg", .data = fixJob(arena) });
@@ -1814,6 +1873,7 @@ fn writeJobFixtures(io: std.Io, dir: std.Io.Dir, arena: std.mem.Allocator) !void
     try dir.writeFile(io, .{ .sub_path = "fix_ende.prg", .data = fixEnde(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_group.grp", .data = fixGroup(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_job_uses.prg", .data = fixJobUses(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_shapes.prg", .data = fixShapes(arena) });
 }
 
 const fix_job_names = [_][]const u8{
@@ -1949,6 +2009,130 @@ test "fix_job.prg's job names are allowed by the built-in policy, and STATUS_ jo
     try testing.expect(!(try p.evaluate(a, "FIX_JOB", "IDENT", null, null)).screen);
 }
 
+test "fix_shapes.prg: sgbd.zig flags each job whose description EdiabasLib reads otherwise, and keeps its own answers (P5-R14)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: sgbd.Diagnostic = .{};
+    const f = try sgbd.parse(a, fixShapes(a), &diag);
+    const flagged = [_][]const u8{
+        "INITIALISIERUNG", // the lower-case jobname: line's block, which sgbd.zig reads as its own
+        "STATUS_NAME_KLEIN",
+        "STATUS_ARG_KLEIN",
+        "STATUS_ARG_NACH_RESULT",
+        "STATUS_GROSS",
+        "STATUS_CR",
+        "STATUS_NUL",
+        "STATUS_SPACE",
+        "STATUS_LEER",
+        "STATUS_LANG",
+        "STATUS_CR_TEXT",
+        "STATUS_OHNE_LF",
+    };
+    const plain = [_][]const u8{ "STATUS_KOMMENTAR_KLEIN", "STATUS_ARGKOMMENTAR_KLEIN" };
+    try testing.expectEqual(flagged.len + plain.len, f.jobs.len);
+    for (flagged) |n| testing.expect(f.job(n).?.screen_differs) catch |e| {
+        std.debug.print("{s} is not flagged\n", .{n});
+        return e;
+    };
+    for (plain) |n| try testing.expect(!f.job(n).?.screen_differs);
+    // sgbd.zig's answers, as SgbdFile.cs reads them, are unchanged by the flag.
+    try testing.expectEqualStrings("Status lesen", f.job("STATUS_GROSS").?.comment[0]);
+    try testing.expectEqualStrings("Status lesen", f.job("STATUS_CR").?.comment[0]);
+    try testing.expectEqualStrings("Status lesen", f.job("STATUS_CR_TEXT").?.comment[0]);
+    try testing.expectEqual(1, f.job("STATUS_ARG_KLEIN").?.arguments.len);
+    try testing.expectEqual(1, f.job("STATUS_OHNE_LF").?.arguments.len);
+
+    // No job of the other job fixtures is flagged.
+    for ([_][]u8{ fixJob(a), fixJob2(a), fixEnde(a), fixGroup(a), fixJobUses(a) }) |data| {
+        for ((try sgbd.parse(a, data, &diag)).jobs) |j| try testing.expect(!j.screen_differs);
+    }
+}
+
+/// The "screen: shape:" cases in which the reference refuses with another message than "has no
+/// description": the Zig screen refuses each as having no description (P5-R14 b: the job is
+/// flagged), so the two differ in message and details only. A case may be on this list only
+/// if both refuse (the test below and the cases test check it).
+const refused_with_another_message = [_]struct { name: []const u8, why: []const u8 }{
+    .{ .name = "screen: shape: a lower-case jobname: line before the job's own block", .why = "the reference reads the first block's term (schreib)" },
+    .{ .name = "screen: shape: a lower-case arg: line as the first argument", .why = "the reference reads the argument comment of the row the lower-case arg: starts (setz)" },
+    .{ .name = "screen: shape: an ARGCOMMENT after a RESULT line", .why = "the reference adds the comment to the last ARG row (setz)" },
+    .{ .name = "screen: shape: two blocks whose names differ only in case", .why = "the reference reads the upper-case block's term (schreib)" },
+    .{ .name = "screen: shape: a JOBNAME line with a leading space, then the name's own block", .why = "the reference reads only the second block (schreib)" },
+    .{ .name = "screen: shape: a line past 1,097 bytes", .why = "the reference reads the line's rest as a JOBCOMMENT (schreib)" },
+    .{ .name = "screen: shape: a pinned description whose line ends in CR", .why = "the reference's text keeps the CR, so its hash is not the pin's" },
+    .{ .name = "screen: shape: an info section that ends without a newline", .why = "the reference never reads the last line, so the job has no argument rows" },
+};
+
+fn onRefusedList(case_name: []const u8) bool {
+    for (refused_with_another_message) |r| {
+        if (std.mem.eql(u8, r.name, case_name)) return true;
+    }
+    return false;
+}
+
+/// One job-cases.json screen request, through the job service's screen on `files`: the Zig
+/// screen's verdict (null for an exact name, which is not screened) and the reference's answer.
+const ScreenRun = struct { got: ?ediabasd.service.job_screen.Verdict, response: std.json.Value };
+
+fn runScreenCase(a: std.mem.Allocator, p: *const ediabasd.policy.Policy, files: *ediabasd.service.job_screen.Files, c: std.json.Value) ![]ScreenRun {
+    const given = c.object.get("given").?;
+    var reviewed: std.ArrayList([]const u8) = .empty;
+    for (given.object.get("config").?.object.get("reviewedJobs").?.array.items) |r| try reviewed.append(a, r.string);
+    const approvals = try ediabasd.screen.ApprovalList.init(a, reviewed.items);
+    const requests = given.object.get("requests").?.array.items;
+    const responses = c.object.get("expect").?.object.get("responses").?.array.items;
+    try testing.expectEqual(requests.len, responses.len);
+    const out = try a.alloc(ScreenRun, requests.len);
+    for (requests, responses, out) |r, response, *o| {
+        try testing.expectEqualStrings("job", r.object.get("method").?.string);
+        const params = r.object.get("params").?;
+        const args: ?[]const u8 = if (params.object.get("args")) |x| x.string else null;
+        const verdict = try p.evaluate(a, params.object.get("ecu").?.string, params.object.get("job").?.string, args, null);
+        try testing.expect(verdict.allowed);
+        if (!verdict.screen) {
+            o.* = .{ .got = null, .response = response };
+            continue;
+        }
+        try testing.expect(files.source().exists(verdict.ecu.?));
+        o.* = .{ .got = try ediabasd.service.job_screen.screenJob(a, p, &approvals, files.source(), verdict.ecu.?, verdict.ecu.?, verdict.job.?, args), .response = response };
+    }
+    return out;
+}
+
+fn caseNamed(root: std.json.Value, case_name: []const u8) ?std.json.Value {
+    for (root.object.get("cases").?.array.items) |c| {
+        if (std.mem.eql(u8, c.object.get("name").?.string, case_name)) return c;
+    }
+    return null;
+}
+
+test "every case on the refused-with-another-message list is refused by the reference and by the Zig screen" {
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try writeJobFixtures(io, tmp.dir, a);
+    var files: ediabasd.service.job_screen.Files = .{ .io = io, .ecu_path = try tmp.dir.realPathFileAlloc(io, ".", a) };
+    const p = try ediabasd.policy.embedded(a);
+    const root = try std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("job_cases"), .{ .parse_numbers = false });
+    for (refused_with_another_message) |r| {
+        const c = caseNamed(root, r.name) orelse {
+            std.debug.print("{s}: no such case\n", .{r.name});
+            return error.TestUnexpectedResult;
+        };
+        for (try runScreenCase(a, &p, &files, c)) |run| {
+            try testing.expect(!run.response.object.get("ok").?.bool);
+            try testing.expectEqualStrings("job_needs_review", run.response.object.get("error").?.object.get("code").?.string);
+            const got = run.got orelse return error.TestUnexpectedResult;
+            try testing.expect(got == .refuse);
+            try testing.expectEqualStrings("job_needs_review", got.refuse.code);
+        }
+    }
+}
+
 test "job-cases.json's screen: cases, through the job service's screen reading these fixtures' files" {
     // P5-R11 a: the reference reads a job's description and argument rows from the file itself,
     // so a job inherited from fix_job.prg by fix_job_uses.prg has none and is refused; the Zig
@@ -1969,32 +2153,19 @@ test "job-cases.json's screen: cases, through the job service's screen reading t
     var screened: usize = 0;
     var passed: usize = 0;
     var cases: usize = 0;
+    var listed: usize = 0;
     for (root.object.get("cases").?.array.items) |c| {
         const case_name = c.object.get("name").?.string;
         if (!std.mem.startsWith(u8, case_name, "screen:")) continue;
         cases += 1;
-        const given = c.object.get("given").?;
-        var reviewed: std.ArrayList([]const u8) = .empty;
-        for (given.object.get("config").?.object.get("reviewedJobs").?.array.items) |r| try reviewed.append(a, r.string);
-        const approvals = try ediabasd.screen.ApprovalList.init(a, reviewed.items);
-        const requests = given.object.get("requests").?.array.items;
-        const responses = c.object.get("expect").?.object.get("responses").?.array.items;
-        try testing.expectEqual(requests.len, responses.len);
-        for (requests, responses) |r, response| {
-            try testing.expectEqualStrings("job", r.object.get("method").?.string);
-            const params = r.object.get("params").?;
-            const args: ?[]const u8 = if (params.object.get("args")) |x| x.string else null;
-            const verdict = try p.evaluate(a, params.object.get("ecu").?.string, params.object.get("job").?.string, args, null);
-            const ok = response.object.get("ok").?.bool;
-            try testing.expect(verdict.allowed);
-            if (!verdict.screen) {
+        for (try runScreenCase(a, &p, &files, c)) |run| {
+            const ok = run.response.object.get("ok").?.bool;
+            const got = run.got orelse {
                 // An exact name: the screen is not asked, and the reference ran it.
                 try testing.expect(ok);
                 continue;
-            }
+            };
             screened += 1;
-            try testing.expect(files.source().exists(verdict.ecu.?));
-            const got = try job_screen.screenJob(a, &p, &approvals, files.source(), verdict.ecu.?, verdict.ecu.?, verdict.job.?, args);
             switch (got) {
                 .pass => {
                     testing.expect(ok) catch |e| {
@@ -2008,9 +2179,16 @@ test "job-cases.json's screen: cases, through the job service's screen reading t
                         std.debug.print("case {s}: the screen refused a job the reference ran: {s}\n", .{ case_name, f.message });
                         return e;
                     };
-                    const want = response.object.get("error").?;
+                    const want = run.response.object.get("error").?;
                     try testing.expectEqualStrings(want.object.get("code").?.string, f.code);
-                    try testing.expectEqualStrings(want.object.get("message").?.string, f.message);
+                    if (onRefusedList(case_name)) {
+                        listed += 1;
+                        continue;
+                    }
+                    testing.expectEqualStrings(want.object.get("message").?.string, f.message) catch |e| {
+                        std.debug.print("case {s}: the message differs\n", .{case_name});
+                        return e;
+                    };
                     ediabasd.service.shaping.expectSameJson(want.object.get("details").?, f.details) catch |e| {
                         std.debug.print("case {s}: details differ\n", .{case_name});
                         return e;
@@ -2019,9 +2197,13 @@ test "job-cases.json's screen: cases, through the job service's screen reading t
             }
         }
     }
-    // Eleven screen: cases; one is an exact name, two pass (a matching pin, a description
-    // written in lower case), eight are refused, the two used-file cases among them.
-    try testing.expectEqual(11, cases);
-    try testing.expectEqual(10, screened);
-    try testing.expectEqual(2, passed);
+    // 24 screen: cases. The first eleven: one is an exact name, two pass (a matching pin, a
+    // description written in lower case), eight are refused, the two used-file cases among
+    // them. P5-R14's thirteen shape cases: two controls pass (a lower-case key neither
+    // reading sees), eleven are refused, eight of them with another message (the list above)
+    // and three, as the reference does, as having no description.
+    try testing.expectEqual(24, cases);
+    try testing.expectEqual(23, screened);
+    try testing.expectEqual(4, passed);
+    try testing.expectEqual(refused_with_another_message.len, listed);
 }

@@ -158,11 +158,13 @@ engines are judged against it.
   for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
   test engine/ediabasd-net.Tests --filter "FullyQualifiedName~StdioCasesTests"`); the Zig front's
   job and jobs tests are to read it.
-- `job-cases.json`: 47 cases of job requests and what the .NET engine's whole front (`Front`
+- `job-cases.json`: 60 cases of job requests and what the .NET engine's whole front (`Front`
   over `EdiabasdHost`, as the installed engine builds it) answers on this repo's job fixtures
-  (`fix_job.prg`, `fix_job2.prg`, `fix_ende.prg`, `fix_group.grp` and `fix_job_uses.prg`, from
-  `ediabasd/src/testing/fixtures.zig`) and hand-written recordings: results of every type, args,
-  the description and argument screen and its pins, EDIABAS errors, the cable (none, held by
+  (`fix_job.prg`, `fix_job2.prg`, `fix_ende.prg`, `fix_group.grp`, `fix_job_uses.prg` and
+  `fix_shapes.prg`, from `ediabasd/src/testing/fixtures.zig`) and hand-written recordings:
+  results of every type, args, the description and argument screen and its pins, the
+  info-section shapes in which EdiabasLib reads a description otherwise than `sgbd.zig` does
+  (`screen: shape:`, P5-R14), EDIABAS errors, the cable (none, held by
   another process, a holder check that fails, a recording that ends before the send, answered),
   a frame the gate refuses (alone, in a batch, in `ENDE`), the latch, group files and their
   variant cache (a `describe` of the group answers from the cache without the car, and needs

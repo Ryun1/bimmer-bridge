@@ -89,7 +89,7 @@ const Set = struct { map: std.json.ObjectMap = .empty };
 fn readSet(arena: Allocator, set: *const results.Set) Allocator.Error!Set {
     // The first entry of each upper-cased name: the one a by-name read finds.
     const uppers = try arena.alloc([]const u8, set.entries.len);
-    var by_upper: std.StringHashMapUnmanaged(usize) = .empty;
+    var by_upper: std.HashMapUnmanaged([]const u8, usize, NameContext, std.hash_map.default_max_load_percentage) = .empty;
     for (set.entries, uppers, 0..) |e, *u, i| {
         u.* = try upperAlloc(arena, e.name);
         const slot = try by_upper.getOrPut(arena, u.*);
@@ -112,6 +112,20 @@ fn readSet(arena: Allocator, set: *const results.Set) Allocator.Error!Set {
     }
     return out;
 }
+
+/// How many times readSet compared two upper-cased names, counted in tests only: every such
+/// comparison goes through NameContext, so the 65,536-result test can bound the work.
+var name_comparisons: usize = 0;
+
+const NameContext = struct {
+    pub fn hash(_: NameContext, s: []const u8) u64 {
+        return std.hash_map.hashString(s);
+    }
+    pub fn eql(_: NameContext, x: []const u8, y: []const u8) bool {
+        if (@import("builtin").is_test) name_comparisons += 1;
+        return std.mem.eql(u8, x, y);
+    }
+};
 
 /// The name upper-cased as the result store keys it (win1252.upper_byte, results.zig's table).
 fn upperAlloc(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
@@ -456,7 +470,11 @@ test "a set of 65,536 results with one name keeps one" {
     // And as many distinct names, so a by-name lookup that scanned the set would be quadratic.
     const distinct = try a.alloc(results.Entry, n);
     for (distinct, 0..) |*e, i| e.* = .{ .name = try std.fmt.allocPrint(a, "W{d}", .{i}), .type = .L, .value = .{ .integer = @intCast(i) } };
+    name_comparisons = 0;
     const got = try shape(a, &.{ .{ .entries = &.{} }, .{ .entries = same }, .{ .entries = distinct } });
+    // An index and a lookup per entry: a few comparisons each (a hash collision adds one), where
+    // a scan of the set per entry would make about n * n / 2 = 2,147,483,648.
+    try testing.expect(name_comparisons <= 4 * 2 * n);
     const first = got.sets.array.items[0].object;
     try testing.expectEqual(1, first.count());
     try testing.expectEqual(0, first.get("WERT").?.integer);

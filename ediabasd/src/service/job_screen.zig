@@ -237,35 +237,29 @@ fn needsReview(arena: Allocator, message: []const u8, ecu: []const u8, job: []co
 pub const Files = struct {
     io: std.Io,
     ecu_path: []const u8,
+    /// How many files this Files has parsed.
+    parses: usize = 0,
+    /// What reading each file gave, by its name in upper case, so a request parses each file
+    /// it screens once however many of its items name it: at most one parse per distinct file
+    /// (a batch has at most max_batch_items), each of at most sgbd.max_file_bytes, all held in
+    /// the request's arena until the request ends. Kept in the arena of the read that filled
+    /// it; a read with another arena starts again.
+    cache: std.StringHashMapUnmanaged(describe.Outcome(sgbd.File)) = .empty,
+    cache_arena: ?Allocator = null,
 
     pub fn source(self: *Files) Source {
         return .{ .ctx = self, .existsFn = exists, .descriptionFn = description, .argumentsFn = arguments };
     }
 
-    /// EcuFolder.Exists: an entry named ECU.prg or ECU.grp without case (two that differ only by
-    /// case count too: the read then refuses them); false for a name that is not a plain SGBD
-    /// name or a folder that cannot be listed.
+    /// EcuFolder.Exists, as ecu_folder.exists reads it.
     fn exists(ctx: *anyopaque, ecu: []const u8) bool {
         const self: *Files = @ptrCast(@alignCast(ctx));
-        if (ecu.len < 1 or ecu.len > 64) return false;
-        for (ecu) |c| {
-            if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
-        }
-        var dir = std.Io.Dir.cwd().openDir(self.io, self.ecu_path, .{ .iterate = true }) catch return false;
-        defer dir.close(self.io);
-        var name_buf: [64 + 4]u8 = undefined;
-        var out: [64 + 4]u8 = undefined;
-        for ([_][]const u8{ ".prg", ".grp" }) |ext| {
-            const name = std.fmt.bufPrint(&name_buf, "{s}{s}", .{ ecu, ext }) catch return false;
-            const found = ecu_folder.findFile(self.io, dir, name, &out) catch |e| switch (e) {
-                error.Ambiguous => return true,
-                error.FolderUnreadable => return false,
-            };
-            if (found != null) return true;
-        }
-        return false;
+        return ecu_folder.exists(self.io, self.ecu_path, ecu);
     }
 
+    /// The job's JOBCOMMENT lines; none for a job the file does not hold, and none for a job
+    /// whose description EdiabasLib reads otherwise than sgbd.zig (P5-R14: refused as having
+    /// no description).
     fn description(ctx: *anyopaque, arena: Allocator, file: []const u8, job: []const u8) Allocator.Error!Text {
         const self: *Files = @ptrCast(@alignCast(ctx));
         const f = switch (try self.open(arena, file)) {
@@ -273,9 +267,12 @@ pub const Files = struct {
             .failure => |x| return .{ .failed = x },
         };
         const found = f.job(job) orelse return .absent;
+        if (found.screen_differs) return .absent;
         return .{ .lines = found.comment };
     }
 
+    /// The job's argument rows; none for a job the file does not hold or one sgbd.zig flags
+    /// (P5-R14).
     fn arguments(ctx: *anyopaque, arena: Allocator, file: []const u8, job: []const u8) Allocator.Error!Arguments {
         const self: *Files = @ptrCast(@alignCast(ctx));
         const f = switch (try self.open(arena, file)) {
@@ -283,6 +280,7 @@ pub const Files = struct {
             .failure => |x| return .{ .failed = x },
         };
         const found = f.job(job) orelse return .{ .rows = &.{} };
+        if (found.screen_differs) return .{ .rows = &.{} };
         const rows = try arena.alloc(Argument, found.arguments.len);
         for (rows, found.arguments) |*row, a| row.* = .{ .name = a.name, .comment = try describe.joinedOrNull(arena, a.comment) };
         return .{ .rows = rows };
@@ -290,12 +288,24 @@ pub const Files = struct {
 
     /// `file`.prg parsed, as describeFile opens one: a file that cannot be read or parsed, or
     /// two whose names differ only by case, is sgbd_unreadable; none is ecu_not_found; a .grp
-    /// is sgbd_unreadable.
+    /// is sgbd_unreadable. Read and parsed once per file (the cache).
     fn open(self: *Files, arena: Allocator, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
+        const same = if (self.cache_arena) |c| c.ptr == arena.ptr and c.vtable == arena.vtable else false;
+        if (!same) {
+            self.cache = .empty;
+            self.cache_arena = arena;
+        }
+        const slot = try self.cache.getOrPut(arena, try std.ascii.allocUpperString(arena, file));
+        if (!slot.found_existing) slot.value_ptr.* = try self.read(arena, file);
+        return slot.value_ptr.*;
+    }
+
+    fn read(self: *Files, arena: Allocator, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
         const bytes = switch (try describe.readSgbd(self.io, arena, self.ecu_path, file, file, .unreadable)) {
             .ok => |b| b orelse return .{ .failure = try describe.ecuNotFound(arena, file) },
             .failure => |x| return .{ .failure = x },
         };
+        self.parses += 1;
         if (!std.mem.eql(u8, bytes.type, "prg")) return .{ .failure = try describe.unreadable(arena, file, "a group file is not an SGBD; the screen reads its variant") };
         return switch (try describe.parseFile(arena, file, file, bytes)) {
             .ok => |o| .{ .ok = o.file },
@@ -819,28 +829,97 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
     try testing.expect(!gone.source().exists("E1"));
 }
 
-test "Files: a job with very many argument rows and a very long comment is screened in linear time" {
+test "Files: a job with very many argument rows and a long comment is screened with bounded work, its file parsed once" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var folder = try Folder.init(a);
     defer folder.tmp.cleanup();
 
-    // 200,000 argument rows and a 4 MiB comment line: about 8 MiB of info text, a quarter of
-    // sgbd.max_file_bytes, the bound on any text read here. A quadratic step would not end.
+    // 200,000 argument rows and 4,096 comment lines of 1,024 bytes (a line past 1,097 bytes
+    // would be flagged, P5-R14): about 8 MiB of info text, a quarter of sgbd.max_file_bytes,
+    // the bound on any text read here.
     var info: std.ArrayList(u8) = .empty;
-    try info.appendSlice(a, "JOBCOMMENT:");
-    try info.appendNTimes(a, 'a', 4 << 20);
-    try info.appendSlice(a, " lesen\n");
+    for (0..4096) |_| {
+        try info.appendSlice(a, "JOBCOMMENT:");
+        try info.appendNTimes(a, 'a', 1024 - "JOBCOMMENT:".len);
+        try info.append(a, '\n');
+    }
+    try info.appendSlice(a, "JOBCOMMENT:lesen\n");
     for (0..200_000) |i| try info.print(a, "ARG:A{d}\nARGCOMMENT:Kanal {d}\n", .{ i, i });
     try info.appendSlice(a, "ARG:LETZTER\nARGCOMMENT:Wert setzen\n");
     var b: SgbdBuilder = .init(a);
-    try folder.file("BIG.prg", b.info("ECU:BIG\n").job("STATUS_X", info.items, null).build());
+    const data = b.info("ECU:BIG\n").job("STATUS_X", info.items, null).build();
+    try folder.file("BIG.prg", data);
 
     const p = try policy.embedded(a);
     const none = try screen.ApprovalList.init(a, &.{});
     var files: Files = .{ .io = testing.io, .ecu_path = folder.path };
-    try testing.expect(try screenJob(a, &p, &none, files.source(), "BIG", "BIG", "STATUS_X", null) == .pass);
-    const f = try expectRefused(job_needs_review, "The argument description of STATUS_X mentions: setz. The user can approve it in the agent config.", try screenJob(a, &p, &none, files.source(), "BIG", "BIG", "STATUS_X", "1"));
+    // The work is bounded by what it allocates: a step that copied the text so far for each
+    // line or row (quadratic) would allocate terabytes here; reading, parsing and screening
+    // the file allocate a fixed multiple of it.
+    var counting = std.testing.FailingAllocator.init(a, .{});
+    const ca = counting.allocator();
+    try testing.expect(try screenJob(ca, &p, &none, files.source(), "BIG", "BIG", "STATUS_X", null) == .pass);
+    const f = try expectRefused(job_needs_review, "The argument description of STATUS_X mentions: setz. The user can approve it in the agent config.", try screenJob(ca, &p, &none, files.source(), "BIG", "BIG", "STATUS_X", "1"));
     try testing.expect(std.mem.endsWith(u8, (try detailString(f, "description")).?, "\nLETZTER\nWert setzen"));
+    try testing.expect(counting.allocated_bytes < 64 * data.len);
+    // Two screens, three reads (a description, a description, the argument rows): one parse.
+    try testing.expectEqual(1, files.parses);
+}
+
+test "Files: a job sgbd.zig flags has no description and no argument rows for the screen (P5-R14)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var folder = try Folder.init(a);
+    defer folder.tmp.cleanup();
+    var b: SgbdBuilder = .init(a);
+    // STATUS_GROSS: EdiabasLib reads the upper-case block ("Wert schreiben"), sgbd.zig the
+    // first. STATUS_NACH: EdiabasLib adds the ARGCOMMENT after RESULT to KANAL's row.
+    try folder.file("SHAPES.prg", b.info("ECU:SHAPES\n")
+        .job("STATUS_OK", "JOBCOMMENT:Status lesen\nARG:KANAL\nARGCOMMENT:Kanal\n", null)
+        .job("STATUS_NACH", "JOBCOMMENT:Status lesen\nARG:KANAL\nARGCOMMENT:Kanal\nRESULT:WERT\nARGCOMMENT:Wert setzen\n", null)
+        .codeJob("STATUS_GROSS", null)
+        .info("JOBNAME:status_gross\nJOBCOMMENT:Status lesen\nARG:KANAL\nJOBNAME:STATUS_GROSS\nJOBCOMMENT:Wert schreiben\n")
+        .build());
+    const p = try policy.embedded(a);
+    const none = try screen.ApprovalList.init(a, &.{});
+    var files: Files = .{ .io = testing.io, .ecu_path = folder.path };
+    const src = files.source();
+
+    // sgbd.zig's own answers are unchanged: describe still shows them.
+    try testing.expectEqualStrings("Status lesen", (try src.description(a, "SHAPES", "STATUS_OK")).lines[0]);
+    try testing.expectEqual(1, (try src.arguments(a, "SHAPES", "STATUS_OK")).rows.len);
+    for ([_][]const u8{ "STATUS_GROSS", "status_gross", "STATUS_NACH" }) |job| {
+        try testing.expect(try src.description(a, "SHAPES", job) == .absent);
+        try testing.expectEqual(0, (try src.arguments(a, "SHAPES", job)).rows.len);
+    }
+    try testing.expect(try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_OK", "1") == .pass);
+    _ = try expectRefused(job_needs_review, "STATUS_GROSS has no description, so it cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_GROSS", null));
+    _ = try expectRefused(job_needs_review, "STATUS_NACH has no description, so it cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_NACH", "1"));
+}
+
+test "Files: whitespace-only args are screened, as IsNullOrEmpty lets them through to ScreenArguments" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var folder = try Folder.init(a);
+    defer folder.tmp.cleanup();
+    var b: SgbdBuilder = .init(a);
+    try folder.file("E1.prg", b.info("ECU:E1\n")
+        .job("STATUS_X", "JOBCOMMENT:Status lesen\nARG:WERT\nARGCOMMENT:Kanal\n", null)
+        .job("STATUS_OHNE", "JOBCOMMENT:Status lesen\n", null)
+        .build());
+    const p = try policy.embedded(a);
+    const none = try screen.ApprovalList.init(a, &.{});
+    var files: Files = .{ .io = testing.io, .ecu_path = folder.path };
+    const src = files.source();
+    for ([_][]const u8{ " ", "\t", "  \n " }) |args| {
+        _ = try expectRefused(job_needs_review, "STATUS_OHNE takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_OHNE", args));
+        try testing.expect(try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_X", args) == .pass);
+    }
+    // Empty and none are not screened.
+    try testing.expect(try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_OHNE", "") == .pass);
+    try testing.expect(try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_OHNE", null) == .pass);
 }
