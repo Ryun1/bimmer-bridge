@@ -1,13 +1,16 @@
 // The car comparison's result comparison and job lists. Synthetic results only; nothing here
 // reaches a VM, the engine or a car.
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PolicyGuard } from "../../mac-mcp/src/policy.ts";
 import {
   checkExpected,
   compareJobResults,
   compareRuns,
   countIfh0003,
+  ENGINE_LOST_CODES,
   gateRefusedIn,
   kindLabel,
   nativeCheckLine,
@@ -21,7 +24,7 @@ import {
   type Response,
   type RunLine,
 } from "../car-compare-lib.ts";
-import { parseCompareArgs, parseRunArgs } from "../car-compare.ts";
+import { entryMode, parseCompareArgs, parseRunArgs, run as runCommand, type RunArgs } from "../car-compare.ts";
 
 const ok = (sets: Record<string, unknown>[], o: Record<string, unknown> = {}) => ({
   ok: true as const,
@@ -102,6 +105,13 @@ describe("a run against a reference", () => {
     expect(() => checkExpected(jobs, [line("A", "IDENT", ok([{}])), line("B", "IS_LESEN", ok([{}]))])).toThrow(/\[1\]/);
     expect(() => checkExpected(jobs, [line("A", "IDENT", ok([{}]))])).toThrow(/has 1 jobs and the job list 2/);
   });
+  it("checkExpected compares a job's args and results too (fix 1, Minor 6)", () => {
+    const withArgs = [{ ecu: "A", job: "IDENT", args: "1" }];
+    expect(() => checkExpected(withArgs, [{ ecu: "A", job: "IDENT", args: "1", response: ok([{}]) }])).not.toThrow();
+    expect(() => checkExpected(withArgs, [{ ecu: "A", job: "IDENT", args: "2", response: ok([{}]) }])).toThrow('reference [0] has args "2", the job list "1"');
+    expect(() => checkExpected(withArgs, [{ ecu: "A", job: "IDENT", response: ok([{}]) }])).toThrow('reference [0] has args (none), the job list "1"');
+    expect(() => checkExpected([{ ecu: "A", job: "IDENT", results: "X" }], [{ ecu: "A", job: "IDENT", response: ok([{}]) }])).toThrow('reference [0] has results (none), the job list "X"');
+  });
   it("checkExpected refuses a reference line with no response (it must not read as a failure the reference had)", () => {
     expect(() => checkExpected(jobs, [line("A", "IDENT", ok([{}])), { ecu: "B", job: "FS_LESEN" } as never])).toThrow("reference [1] has no response");
   });
@@ -141,7 +151,15 @@ describe("kindLabel", () => {
 
 // Task 2 (trip E): the native check, run's job loop (the stop rule) and compare's exit code.
 describe("trip E: nativeCheckLine", () => {
-  const health = (engine: string, state: string, port: string | null = "/dev/cu.x") => ({ engine, version: "0.9.1", kline: "1.4.0", cable: { state, port }, policyVersion: 7 });
+  const health = (engine: string, state: string, port: string | null = "/dev/cu.x") => ({
+    engine,
+    version: "0.9.1",
+    kline: "1.4.0",
+    cable: { state, port },
+    policyVersion: 7,
+    latch: null,
+    gate: { ruleVersion: 3, list: "0123456789ab", matches: true },
+  });
   it("names the engine first, then its version, libkline and the cable", () => {
     expect(nativeCheckLine(health("ediabasd-zig", "free"), { engine: "ediabasd-zig", rehearsal: false })).toBe("ediabasd-zig 0.9.1, libkline 1.4.0, cable free at /dev/cu.x, policy version 7");
   });
@@ -157,6 +175,24 @@ describe("trip E: nativeCheckLine", () => {
   });
 });
 
+// Ruling P6-R4 (Minor 3): a latched engine, or one whose frame gate is not its own, is refused before anything is sent.
+describe("trip E fix 1: the guard refuses a latch and a gate that is not the engine's own", () => {
+  const base = { engine: "ediabasd-zig", version: "1", kline: "1", cable: { state: "free", port: "/dev/cu.x" } };
+  const want = { engine: "ediabasd-zig", rehearsal: false };
+  const gate = { ruleVersion: 3, list: "0123456789ab", matches: true };
+  it("a latch is refused, naming when and what", () => {
+    const latch = { at: "2026-12-05T10:00:00Z", what: "send", reason: "service" };
+    expect(() => nativeCheckLine({ ...base, gate, latch }, want)).toThrow("the engine is latched since 2026-12-05T10:00:00Z (send, service); nothing was sent");
+  });
+  it("a gate that does not match, or no gate at all, is refused", () => {
+    expect(() => nativeCheckLine({ ...base, latch: null, gate: { ...gate, matches: false } }, want)).toThrow("the engine's frame gate is not its own (gate.matches is false); nothing was sent");
+    expect(() => nativeCheckLine({ ...base, latch: null }, want)).toThrow("the engine's frame gate is not its own (gate.matches is absent); nothing was sent");
+  });
+  it("no latch and a matching gate pass", () => {
+    expect(nativeCheckLine({ ...base, latch: null, gate }, want)).toMatch(/^ediabasd-zig 1, /);
+  });
+});
+
 describe("trip E: runJobs, the stop rule", () => {
   const jobs: JobSpec[] = [
     { ecu: "A", job: "J1" },
@@ -166,17 +202,18 @@ describe("trip E: runJobs, the stop rule", () => {
   const refLines = (rs: Response[]): RunLine[] => rs.map((response, i) => ({ ecu: jobs[i]!.ecu, job: jobs[i]!.job, response }));
 
   /** A fake side: answers each job from `answers` in order and records what was sent. */
-  function harness(answers: Response[], check: () => Promise<string> = async () => "fake 1.0") {
+  function harness(answers: (Response | Error)[], check: () => Promise<string> = async () => "fake 1.0", name: "vm" | "native" = "native") {
     const sent: string[] = [];
     const log: string[] = [];
     let file = "";
     const side = {
-      name: "native",
+      name,
       check,
       send: async (j: JobSpec) => {
         sent.push(`${j.ecu} ${j.job}`);
         const a = answers[sent.length - 1];
         if (!a) throw new Error("the fake side has no answer for this job");
+        if (a instanceof Error) throw a;
         return a;
       },
     };
@@ -257,6 +294,64 @@ describe("trip E: runJobs, the stop rule", () => {
     expect(t.sent).toEqual([]);
     expect(t.written()).toEqual([]);
   });
+
+  // Ruling P6-R4 SAFETY: after an engine-level failure the next job would go to a new, unchecked engine process.
+  const engineLost = ["bad_response", "config_error", "ediabas_busy", "ediabas_request_lost", "engine_unavailable"];
+  it("the engine-lost codes are the client's no-answer codes", () => {
+    expect([...ENGINE_LOST_CODES].sort()).toEqual(engineLost);
+  });
+
+  describe.each(engineLost)("fix 1: native %s", (code) => {
+    const lost = err(code, "the engine went away");
+    it("stops at once with exit 4 even where the reference had the same error, nothing sent after", async () => {
+      const t = harness([ok([{}]), lost, ok([{}])]);
+      expect(await t.run({ reference: refLines([ok([{}]), err(code, "the engine went away"), ok([{}])]) })).toBe(4);
+      expect(t.sent).toEqual(["A J1", "B J2"]);
+      expect(t.written().map((l) => (l.response.ok ? "ok" : l.response.code))).toEqual(["ok", code]);
+      expect(t.log.slice(-2)).toEqual([
+        `STOPPED after job 2 of 3: [${code}] the engine went away`,
+        "The engine was lost (no answer from the engine that was checked); nothing more was sent. 1 jobs not sent. Do not run them again. Written to OUT.jsonl",
+      ]);
+    });
+    it("stops with exit 4 without any flag, and under --must-pass", async () => {
+      for (const o of [{}, { mustPass: true }]) {
+        const t = harness([lost, ok([{}]), ok([{}])]);
+        expect(await t.run(o)).toBe(4);
+        expect(t.sent).toEqual(["A J1"]);
+      }
+    });
+  });
+
+  it("an IFH error the reference also had (a both_error, not engine-level) still goes on", async () => {
+    const t = harness([ok([{}]), err("ediabas_error", "IFH-0009: NO RESPONSE FROM CONTROLUNIT"), ok([{}])]);
+    expect(await t.run({ reference: refLines([ok([{}]), err("ediabas_error", "IFH-0009: NO RESPONSE FROM CONTROLUNIT"), ok([{}])]) })).toBe(0);
+    expect(t.sent).toEqual(["A J1", "B J2", "C J3"]);
+  });
+
+  it("the VM side without flags keeps M2's behaviour: a lost request does not stop it", async () => {
+    const t = harness([ok([{}]), err("ediabas_request_lost"), ok([{}])], undefined, "vm");
+    expect(await t.run()).toBe(0);
+    expect(t.sent).toEqual(["A J1", "B J2", "C J3"]);
+  });
+
+  // Ruling P6-R4 (Minors 7 and 2): a send that throws something other than a bridge error.
+  it("a send that throws writes a line for that job, sends nothing more and exits 1", async () => {
+    const t = harness([ok([{}]), new Error("socket hang up"), ok([{}])]);
+    expect(await t.run()).toBe(1);
+    expect(t.sent).toEqual(["A J1", "B J2"]);
+    expect(t.written().map((l) => (l.response.ok ? "ok" : `${l.response.code}: ${l.response.message}`))).toEqual(["ok", "send_failed: socket hang up"]);
+    expect(t.log.slice(-2)).toEqual(["STOPPED after job 2 of 3: the send failed: socket hang up", "1 jobs not sent. Do not run them again. Written to OUT.jsonl"]);
+  });
+
+  // Ruling P6-R4 (Minor 6): the job's args and results are written with its line.
+  it("a job's args and results are written with its line", async () => {
+    const sent: JobSpec[] = [];
+    let file = "";
+    const side = { name: "native" as const, check: async () => "x", send: async (j: JobSpec) => (sent.push(j), ok([{}])) };
+    await runJobs(side, [{ ecu: "A", job: "J", args: "1;2", results: "R" }, { ecu: "B", job: "K" }], { out: "o", append: (t) => (file += t), log: () => {} });
+    const lines = file.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.map((l) => [l.args, l.results])).toEqual([["1;2", "R"], [undefined, undefined]]);
+  });
 });
 
 describe("trip E: compareRuns", () => {
@@ -288,6 +383,14 @@ describe("trip E: compareRuns", () => {
       expect(go([], run(ok([{}])), o).code).toBe(1);
     }
     expect(go([], []).log).toContain("Nothing was compared: both runs must have jobs.");
+  });
+
+  it("with no --labels the kinds print as before this task (vm_error, native_error)", () => {
+    const r = go(run(err("ediabas_error", "e"), ok([{}])), run(ok([{}]), err("ediabas_error", "e")));
+    expect(r.log).toContain("E J0: vm_error");
+    expect(r.log).toContain("E J1: native_error");
+    expect(r.log).toContain("vm_error 1, native_error 1");
+    expect(r.log).toContain("  VM: [ediabas_error] e");
   });
 
   it("labels replace VM and native in every line, and kinds are named by side", () => {
@@ -325,16 +428,21 @@ describe("trip E: argument errors", () => {
   const base = ["--jobs", "j.json", "--out", "o.jsonl"];
   it("run takes --engine, --rehearsal, --must-pass and --expect on the native side", () => {
     expect(parseRunArgs(["--side", "native", ...base, "--engine", "ediabasd-zig", "--rehearsal", "--must-pass"])).toMatchObject({ engine: "ediabasd-zig", rehearsal: true, mustPass: true, expect: undefined });
-    expect(parseRunArgs(["--side", "native", ...base, "--expect", "ref.jsonl"])).toMatchObject({ engine: undefined, rehearsal: false, mustPass: false, expect: "ref.jsonl" });
+    expect(parseRunArgs(["--side", "native", ...base, "--engine", "ediabasd-net", "--expect", "ref.jsonl"])).toMatchObject({ engine: "ediabasd-net", rehearsal: false, mustPass: false, expect: "ref.jsonl" });
+    expect(parseRunArgs(["--side", "native", ...base])).toMatchObject({ engine: undefined, mustPass: false, expect: undefined });
     expect(parseRunArgs(["--side", "vm", ...base, "--must-pass"])).toMatchObject({ side: "vm", mustPass: true });
   });
   it("--engine or --rehearsal with --side vm, and --must-pass with --expect, are refused", () => {
     expect(() => parseRunArgs(["--side", "vm", ...base, "--engine", "ediabasd-zig"])).toThrow(/--engine and --rehearsal are for --side native/);
     expect(() => parseRunArgs(["--side", "vm", ...base, "--rehearsal"])).toThrow(/--engine and --rehearsal are for --side native/);
-    expect(() => parseRunArgs(["--side", "native", ...base, "--must-pass", "--expect", "r.jsonl"])).toThrow(/--must-pass or --expect, not both/);
+    expect(() => parseRunArgs(["--side", "native", ...base, "--engine", "e", "--must-pass", "--expect", "r.jsonl"])).toThrow(/--must-pass or --expect, not both/);
+  });
+  it("fix 1: --side native with --must-pass or --expect needs --engine", () => {
+    expect(() => parseRunArgs(["--side", "native", ...base, "--must-pass"])).toThrow("--side native with --must-pass or --expect needs --engine NAME");
+    expect(() => parseRunArgs(["--side", "native", ...base, "--rehearsal", "--expect", "r.jsonl"])).toThrow("--side native with --must-pass or --expect needs --engine NAME");
   });
   it("compare takes two files, --labels a,b and --exact", () => {
-    expect(parseCompareArgs(["a.jsonl", "b.jsonl"])).toEqual({ a: "a.jsonl", b: "b.jsonl", labels: ["VM", "native"], exact: false });
+    expect(parseCompareArgs(["a.jsonl", "b.jsonl"])).toEqual({ a: "a.jsonl", b: "b.jsonl", labels: undefined, exact: false });
     expect(parseCompareArgs(["a.jsonl", "--labels", "net,zig", "b.jsonl", "--exact"])).toEqual({ a: "a.jsonl", b: "b.jsonl", labels: ["net", "zig"], exact: true });
     expect(() => parseCompareArgs(["a.jsonl"])).toThrow(/two run files/);
     expect(() => parseCompareArgs(["a.jsonl", "b.jsonl", "--labels", "net"])).toThrow(/two names/);
@@ -409,5 +517,80 @@ describe("job lists", () => {
     expect(() => readJobList('[{"ecu":"A"}]')).toThrow(/\[0\]/);
     expect(() => readJobList('[{"ecu":"A","job":"B","extra":1}]')).toThrow(/extra/);
     expect(() => readJobList("{}")).toThrow(/array/);
+  });
+});
+
+// Ruling P6-R4 (Minors 7 and 2): run() itself, with an injected side. Synthetic files in a temp folder.
+describe("trip E fix 1: run() checks the reference before the engine starts, and the guard before the first send", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "car-compare-run-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const setup = (reference: RunLine[] | null, check: () => Promise<string>) => {
+    const jobs = join(dir, "jobs.json");
+    writeFileSync(jobs, JSON.stringify([{ ecu: "A", job: "J1" }, { ecu: "B", job: "J2" }]));
+    const expectPath = reference ? join(dir, "ref.jsonl") : undefined;
+    if (expectPath) writeFileSync(expectPath, reference!.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    const events: string[] = [];
+    const args: RunArgs = { side: "native", jobs, out: join(dir, "out.jsonl"), ediabasd: "unused", ediabasdConfig: undefined, engine: "ediabasd-zig", rehearsal: false, mustPass: false, expect: expectPath };
+    const deps = {
+      log: () => {},
+      startSide: async () => {
+        events.push("started");
+        return {
+          side: {
+            name: "native" as const,
+            check: async () => (events.push("check"), check()),
+            send: async (j: JobSpec) => (events.push(`send ${j.ecu} ${j.job}`), ok([{}])),
+          },
+          close: () => events.push("closed"),
+        };
+      },
+    };
+    return { args, deps, events };
+  };
+  const ref = (job2: string): RunLine[] => [
+    { ecu: "A", job: "J1", response: ok([{}]) },
+    { ecu: "B", job: job2, response: ok([{}]) },
+  ];
+
+  it("a reference of another job list starts no engine", async () => {
+    const t = setup(ref("OTHER"), async () => "ready");
+    await expect(runCommand(t.args, t.deps)).rejects.toThrow("reference [1] is B OTHER, the job list has B J2");
+    expect(t.events).toEqual([]);
+  });
+
+  it("a guard that refuses sends nothing, and the engine is closed", async () => {
+    const t = setup(ref("J2"), async () => {
+      throw new Error("the engine is ediabasd-net, not ediabasd-zig; nothing was sent");
+    });
+    await expect(runCommand(t.args, t.deps)).rejects.toThrow(/nothing was sent/);
+    expect(t.events).toEqual(["started", "check", "closed"]);
+  });
+
+  it("in order: reference, engine start, guard, then the sends", async () => {
+    const t = setup(ref("J2"), async () => "ready");
+    expect(await runCommand(t.args, t.deps)).toBe(0);
+    expect(t.events).toEqual(["started", "check", "send A J1", "send B J2", "closed"]);
+    expect(readFileSync(t.args.out, "utf8").trim().split("\n")).toHaveLength(2);
+  });
+
+  it("an existing --out starts nothing", async () => {
+    const t = setup(null, async () => "ready");
+    writeFileSync(t.args.out, "");
+    await expect(runCommand(t.args, t.deps)).rejects.toThrow(/exists/);
+    expect(t.events).toEqual([]);
+  });
+});
+
+// Ruling P6-R4 (Minor 1): a Node without import.meta.main must not exit 0 having done nothing.
+describe("trip E fix 1: entryMode", () => {
+  it("runs as the entry script, stays quiet when imported, and refuses a Node without import.meta.main", () => {
+    expect(entryMode(true, "/x/dev/car-compare.ts", "/x/dev/car-compare.ts")).toBe("run");
+    expect(entryMode(false, "/x/vitest.mjs", "/x/dev/car-compare.ts")).toBe("imported");
+    expect(entryMode(undefined, "/x/dev/car-compare.ts", "/x/dev/car-compare.ts")).toBe("unsupported");
+    expect(entryMode(undefined, "/x/vitest.mjs", "/x/dev/car-compare.ts")).toBe("imported");
   });
 });

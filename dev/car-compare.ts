@@ -25,16 +25,23 @@
  *   --expect REF    REF is a run of the same job list (checked before the engine starts); a job
  *                   that fails where REF's line at the same index had a result stops the run,
  *                   exit 4. Not with --must-pass.
+ * With --side native, --must-pass and --expect need --engine. The native check also refuses an
+ * engine that is latched or whose frame gate is not its own (gate.matches). On the native side,
+ * whatever the flags, a job answered with an engine-lost code (ENGINE_LOST_CODES: the request got
+ * no answer from the engine that was checked, and the next would reach a new, unchecked one)
+ * stops the run at once, exit 4. A send that throws anything else writes a send_failed line and
+ * stops, exit 1.
  * A refusal of the check prints its reason followed by "; nothing was sent" (exit 1). The check
  * line names the engine first: "native: ediabasd-zig <version>, libkline …, cable free at …".
  *
  * `compare A B [--labels a,b] [--exact]`: --labels names the two sides in every line (default
- * VM,native) and in the kinds (vm_error is a_error, native_error b_error); --exact compares
+ * VM,native) and in the kinds (vm_error is a_error, native_error b_error; with no --labels the
+ * kinds print vm_error and native_error, as before); --exact compares
  * GRUPPE and FAMILIE, adds no emulation note, and compares a both_error's message. Exit 0 only
  * when both runs have jobs, the same number, and every job is a match; else 1.
  *
- * Exit codes. run: 0 every job sent, 3 a refusal stopped it, 4 a failure the reference did not
- * have stopped it, 1 any other error, a usage error included. compare: 0 a match, 1 not, 2 a
+ * Exit codes. run: 0 every job sent, 3 a refusal stopped it, 4 the engine was lost or a failure
+ * the reference did not have stopped it, 1 any other error, a usage error included. compare: 0 a match, 1 not, 2 a
  * usage error.
  *
  * The VM side finds the agent as the MCP server does (config.local.json, Keychain token). The
@@ -65,7 +72,9 @@ const USAGE =
   "usage: car-compare.ts run --side vm|native --jobs FILE.json --out FILE.jsonl [--ediabasd PATH] [--ediabasd-config PATH]\n" +
   "                          [--engine NAME] [--rehearsal] [--must-pass | --expect REF.jsonl]\n" +
   "       car-compare.ts compare A.jsonl B.jsonl [--labels a,b] [--exact]\n" +
-  "run: exit 0 done, 3 a refusal stopped it, 4 a failure the reference did not have stopped it, 1 any other error (a usage error too).\n" +
+  "--side native with --must-pass or --expect needs --engine.\n" +
+  "run: exit 0 done, 3 a refusal stopped it, 4 the native engine was lost (ediabas_request_lost, engine_unavailable, bad_response,\n" +
+  "     ediabas_busy, config_error: always) or a failure the reference did not have stopped it, 1 any other error (a usage error too).\n" +
   "compare: exit 0 every job a match, 1 not (or the runs differ in length, or one is empty), 2 a usage error.";
 
 export interface RunArgs {
@@ -107,6 +116,8 @@ export function parseRunArgs(argv: string[]): RunArgs {
   if (!a.side || !a.jobs || !a.out) throw new Error(USAGE);
   if (a.side === "vm" && (a.engine !== undefined || a.rehearsal)) throw new Error("--engine and --rehearsal are for --side native only");
   if (a.mustPass && a.expect !== undefined) throw new Error("--must-pass or --expect, not both");
+  // The trip's modes never run against an unnamed engine (ruling P6-R4).
+  if (a.side === "native" && (a.mustPass || a.expect !== undefined) && a.engine === undefined) throw new Error("--side native with --must-pass or --expect needs --engine NAME");
   return {
     side: a.side,
     jobs: a.jobs,
@@ -123,14 +134,15 @@ export function parseRunArgs(argv: string[]): RunArgs {
 export interface CompareArgs {
   a: string;
   b: string;
-  labels: readonly [string, string];
+  /** Absent: the default VM,native, and the kinds print as before (vm_error, native_error). */
+  labels: readonly [string, string] | undefined;
   exact: boolean;
 }
 
 /** `compare`'s arguments; a usage problem throws (exit 2). */
 export function parseCompareArgs(argv: string[]): CompareArgs {
   const files: string[] = [];
-  let labels: readonly [string, string] = ["VM", "native"];
+  let labels: readonly [string, string] | undefined;
   let exact = false;
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i]!;
@@ -202,36 +214,53 @@ async function nativeBackend(args: RunArgs): Promise<Side> {
   };
 }
 
-async function run(args: RunArgs): Promise<number> {
-  if (existsSync(args.out)) throw new Error(`${args.out} exists; choose another --out (a run is never repeated into the same file)`);
-  const jobs = readJobList(readFileSync(args.jobs, "utf8"));
-  // Before the side is started: the reference is a run of this job list, entry for entry.
-  const reference = args.expect !== undefined ? readRun(args.expect) : undefined;
-  if (reference !== undefined) checkExpected(jobs, reference);
+/** What run() starts and where it prints; the real ones start ediabasd or reach the VM agent. */
+export interface RunDeps {
+  startSide(args: RunArgs): Promise<{ side: RunSide; close?: (() => void) | undefined }>;
+  log(line: string): void;
+}
+
+async function startSide(args: RunArgs): Promise<{ side: RunSide; close?: (() => void) | undefined }> {
   const { BridgeError } = (await import(dist("errors"))) as typeof ErrorsModule;
-  const side = args.side === "vm" ? await vmBackend() : await nativeBackend(args);
-  try {
-    const runSide: RunSide = {
+  const s = args.side === "vm" ? await vmBackend() : await nativeBackend(args);
+  return {
+    close: s.close,
+    side: {
       name: args.side,
-      check: side.check,
+      check: s.check,
+      // One runJob per job: a bridge error is the job's response; anything else is thrown to runJobs.
       send: async (j: JobSpec): Promise<Response> => {
         try {
-          return { ok: true, result: await side.backend.runJob({ ecu: j.ecu, job: j.job, args: j.args, results: j.results, timeoutSeconds: j.timeoutSeconds }) };
+          return { ok: true, result: await s.backend.runJob({ ecu: j.ecu, job: j.job, args: j.args, results: j.results, timeoutSeconds: j.timeoutSeconds }) };
         } catch (e) {
           if (!(e instanceof BridgeError)) throw e;
           return { ok: false, code: e.code, message: e.message };
         }
       },
-    };
-    return await runJobs(runSide, jobs, {
+    },
+  };
+}
+
+const REAL_DEPS: RunDeps = { startSide, log: (line) => console.log(line) };
+
+/** In order: --out is new, the job list, the reference against it, then the side starts, its check, the jobs. */
+export async function run(args: RunArgs, deps: RunDeps = REAL_DEPS): Promise<number> {
+  if (existsSync(args.out)) throw new Error(`${args.out} exists; choose another --out (a run is never repeated into the same file)`);
+  const jobs = readJobList(readFileSync(args.jobs, "utf8"));
+  // Before the side is started: the reference is a run of this job list, entry for entry.
+  const reference = args.expect !== undefined ? readRun(args.expect) : undefined;
+  if (reference !== undefined) checkExpected(jobs, reference);
+  const started = await deps.startSide(args);
+  try {
+    return await runJobs(started.side, jobs, {
       out: args.out,
       append: (text) => appendFileSync(args.out, text),
-      log: (line) => console.log(line),
+      log: deps.log,
       reference,
       mustPass: args.mustPass,
     });
   } finally {
-    side.close?.();
+    started.close?.();
   }
 }
 
@@ -259,7 +288,20 @@ export async function main(argv: string[]): Promise<number> {
   return 2;
 }
 
-if (import.meta.main) {
+/**
+ * Whether this file runs as the script. A Node without import.meta.main (before 24.2) must not
+ * exit 0 having done nothing: run as the script there, it is refused (ruling P6-R4).
+ */
+export function entryMode(isMain: boolean | undefined, argv1: string | undefined, self: string): "run" | "imported" | "unsupported" {
+  if (isMain !== undefined) return isMain ? "run" : "imported";
+  return argv1 !== undefined && resolve(argv1) === self ? "unsupported" : "imported";
+}
+
+const mode = entryMode((import.meta as { main?: boolean }).main, process.argv[1], fileURLToPath(import.meta.url));
+if (mode === "unsupported") {
+  console.error("car-compare.ts needs Node 24.2 or later (import.meta.main); nothing was run");
+  process.exitCode = 1;
+} else if (mode === "run") {
   main(process.argv.slice(2)).then(
     (code) => (process.exitCode = code),
     (e: unknown) => {

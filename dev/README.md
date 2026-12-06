@@ -38,6 +38,21 @@ side):
 - `--expect REF.jsonl`: `REF` must be a run of the same job list, entry for entry (checked
   before the engine starts); a job that fails where `REF`'s line at the same index had a result
   stops the run, **exit 4**. A failure `REF` also had goes on. Not with `--must-pass`.
+  `REF`'s lines must match the list's `ecu`, `job`, `args` and `results` (a run now writes a
+  job's `args` and `results` with its line when the list gives them).
+
+With `--side native`, `--must-pass` and `--expect` need `--engine` (a usage error otherwise). The
+native check also refuses an engine that is latched (`the engine is latched since …`) or whose
+frame gate is not its own (`gate.matches` false or absent), before anything is sent.
+
+**The engine lost** (native side, under every flag, whatever `REF` has at that job): a job
+answered `ediabas_request_lost`, `engine_unavailable`, `bad_response`, `ediabas_busy` or
+`config_error` got no answer from the engine that was checked, and the next request would reach
+a new `ediabasd` that no check has seen. The run stops at once, **exit 4**, after writing that
+job's line: `STOPPED after job N of M: [code] message`, then `The engine was lost (no answer from
+the engine that was checked); nothing more was sent. M-N jobs not sent. Do not run them again.
+Written to <out>`. A send that throws anything else writes a `send_failed` line for the job and
+stops, exit 1.
 
 The stop prints `STOPPED after job N of M: [code] message` and `This read failed where the
 reference did not. M-N jobs not sent. Do not run them again. Written to <out>`. A refusal
@@ -46,14 +61,16 @@ reference did not. M-N jobs not sent. Do not run them again. Written to <out>`. 
 
 `compare A.jsonl B.jsonl [--labels a,b] [--exact]`: `--labels` names the sides in every line
 (default `VM,native`), and the kinds with them (`vm_error` prints as `a_error`, `native_error`
-as `b_error`). `--exact` is for two EdiabasLib runs: `GRUPPE` and `FAMILIE` are compared, no
+as `b_error`; with no `--labels` the kinds print `vm_error` and `native_error`, as before). `--exact` is for two EdiabasLib runs: `GRUPPE` and `FAMILIE` are compared, no
 emulation note is added, and a `both_error` whose messages differ gets a `message` difference
 line. Exit 0 only when both runs have jobs, the same number, and every job is a `match`: two
 runs of different lengths (the "differ in length" line), or an empty run, exit 1.
 
-Exit codes: `run` 0 every job sent, 3 a refusal, 4 a failure the reference did not have, 1 any
-other error **including a usage error** (an unknown flag, `--engine`/`--rehearsal` with `--side
-vm`, `--must-pass` with `--expect`). `compare` 0 a pass, 1 not, **2 a usage error**.
+Exit codes: `run` 0 every job sent, 3 a refusal, 4 the engine lost or a failure the reference did
+not have, 1 any other error **including a usage error** (an unknown flag, `--engine`/`--rehearsal`
+with `--side vm`, `--must-pass` with `--expect`, `--must-pass`/`--expect` on the native side
+without `--engine`). On a Node without `import.meta.main` (before 24.2) the tool refuses to run,
+exit 1. `compare` 0 a pass, 1 not, **2 a usage error**.
 
 ## Gate screen (`gate-screen/`, M2)
 

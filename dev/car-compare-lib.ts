@@ -18,6 +18,9 @@ export type Response = { ok: true; result: unknown } | { ok: false; code: string
 export interface RunLine {
   ecu: string;
   job: string;
+  /** The job's args and results, written when the job list gives them (trip E). */
+  args?: string;
+  results?: string;
   response: Response;
   at?: string;
 }
@@ -125,6 +128,29 @@ export function compareJobResults(vmIn: unknown, nativeIn: unknown, opts: { exac
  */
 export const STOP_CODES: ReadonlySet<string> = new Set(["telegram_not_allowed", "telegram_check_unavailable", "frame_refused"]);
 
+/**
+ * Native codes that mean the request got no answer from the engine the check saw (ruling P6-R4).
+ * After one of these the next request may reach a new `ediabasd serve` that no check has seen
+ * (NativeClient drops a child that timed out or exited, and its next request spawns another), so
+ * a native run stops at once, exit 4, whatever the flags and the reference.
+ */
+export const ENGINE_LOST_CODES: ReadonlySet<string> = new Set([
+  // A job's request timed out, or the child exited before answering: NativeClient SIGKILLs and
+  // drops the child (mac-mcp/src/nativeClient.ts, send, engineRequestLost).
+  "ediabas_request_lost",
+  // The child could not be spawned, or exited or timed out on a request that runs no job
+  // (ensureChild, send: engineUnavailable).
+  "engine_unavailable",
+  // The engine answered something that is not the contract's shape: not the engine the client
+  // expects (send: engineBadResponse; runJobs: an item count that differs).
+  "bad_response",
+  // An earlier request still holds the engine and this one waited too long and was never sent
+  // (request: ediabasBusy): the engine is stuck on something the run did not see.
+  "ediabas_busy",
+  // The client has no usable engine config and never starts one (ensureChild: configError).
+  "config_error",
+]);
+
 /** Whether a run stops after this response. */
 export function stopsRun(r: Response): r is Extract<Response, { ok: false }> {
   return !r.ok && STOP_CODES.has(r.code);
@@ -175,9 +201,16 @@ export function checkExpected(jobs: JobSpec[], expected: RunLine[]): void {
   jobs.forEach((j, i) => {
     const r = expected[i]!;
     if (r.ecu !== j.ecu || r.job !== j.job) throw new Error(`reference [${i}] is ${r.ecu} ${r.job}, the job list has ${j.ecu} ${j.job}`);
+    for (const key of ["args", "results"] as const) {
+      if (r[key] !== j[key]) throw new Error(`reference [${i}] has ${key} ${named(r[key])}, the job list ${named(j[key])}`);
+    }
     // A line without a response must not read as "the reference failed here too".
     if (typeof r.response !== "object" || r.response === null || typeof r.response.ok !== "boolean") throw new Error(`reference [${i}] has no response`);
   });
+}
+
+function named(v: string | undefined): string {
+  return v === undefined ? "(none)" : JSON.stringify(v);
 }
 
 /** Whether a run stops after `got`: it is an error, and the reference's was not (`expected` null: any error stops). */
@@ -192,6 +225,10 @@ export interface NativeHealth {
   kline: string;
   cable: { state: string; port?: string | null | undefined };
   policyVersion?: number | null | undefined;
+  /** What the frame gate refused, once latched; null or absent when not. */
+  latch?: { at: string; what: string; reason: string } | null | undefined;
+  /** libkline's frame gate; `matches` is whether it is the engine's own. */
+  gate?: { matches: boolean } | null | undefined;
 }
 
 /** What `run` asks of the native engine: `--engine NAME` and `--rehearsal`. */
@@ -214,9 +251,15 @@ export function nativeReady(h: { engine: string; cable: { state: string; port?: 
   return null;
 }
 
-/** The native side's check line, engine name first; throws nativeReady's refusal, which says nothing was sent. */
+/**
+ * The native side's check line, engine name first. Throws nativeReady's refusal, then a latch,
+ * then a frame gate that is not the engine's own (ruling P6-R4), each saying nothing was sent.
+ */
 export function nativeCheckLine(h: NativeHealth, want: NativeWant): string {
-  const refusal = nativeReady(h, want);
+  const refusal =
+    nativeReady(h, want) ??
+    (h.latch ? `the engine is latched since ${h.latch.at} (${h.latch.what}, ${h.latch.reason})` : null) ??
+    (h.gate?.matches !== true ? `the engine's frame gate is not its own (gate.matches is ${h.gate ? String(h.gate.matches) : "absent"})` : null);
   if (refusal !== null) throw new Error(`${refusal}; nothing was sent`);
   return `${h.engine} ${h.version}, libkline ${h.kline}, cable ${h.cable.state} at ${h.cable.port ?? "?"}, policy version ${h.policyVersion ?? "?"}`;
 }
@@ -230,7 +273,8 @@ export function kindLabel(kind: Comparison["kind"], labels: readonly [string, st
 
 /** One side of a run: its check before any job, and one job sent (a bridge error comes back as a response). */
 export interface RunSide {
-  name: string;
+  /** On the native side an engine-lost code (ENGINE_LOST_CODES) stops the run. */
+  name: "vm" | "native";
   /** Throws if the side must not be sent a job; else the line to print. */
   check(): Promise<string>;
   send(job: JobSpec): Promise<Response>;
@@ -249,9 +293,10 @@ export interface RunOptions {
 
 /**
  * Sends each job once, in order, after the side's check; one line per job, appended before the
- * next is sent. Exit 3: a refusal (STOP_CODES) stopped the run. Exit 4: with `mustPass` or a
- * `reference`, a failure the reference did not have stopped it. Nothing is sent after a stop,
- * and nothing is ever sent again.
+ * next is sent. Exit 3: a refusal (STOP_CODES) stopped the run. Exit 4: on the native side the
+ * engine was lost (ENGINE_LOST_CODES), whatever the flags; or, with `mustPass` or a `reference`,
+ * a failure the reference did not have. Exit 1: the send threw (its line says send_failed).
+ * Nothing is sent after a stop, and nothing is ever sent again.
  */
 export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions): Promise<number> {
   const { reference, mustPass = false, out, log } = opts;
@@ -262,17 +307,39 @@ export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions):
   const started = Date.now();
   for (const [i, j] of jobs.entries()) {
     const t0 = Date.now();
-    const response = await side.send(j);
-    const line: RunLine = { ecu: j.ecu, job: j.job, response, at: new Date().toISOString() };
-    opts.append(`${JSON.stringify(line)}\n`);
-    log(`${j.ecu} ${j.job}: ${response.ok ? "ok" : `[${response.code}]`} (${Date.now() - t0} ms)`);
     const done = i + 1;
+    const lineOf = (response: Response): RunLine => ({
+      ecu: j.ecu,
+      job: j.job,
+      ...(j.args !== undefined ? { args: j.args } : {}),
+      ...(j.results !== undefined ? { results: j.results } : {}),
+      response,
+      at: new Date().toISOString(),
+    });
+    let response: Response;
+    try {
+      response = await side.send(j);
+    } catch (e) {
+      // The job may have reached the engine: its line says so, and nothing more is sent.
+      const message = e instanceof Error ? e.message : String(e);
+      opts.append(`${JSON.stringify(lineOf({ ok: false, code: "send_failed", message }))}\n`);
+      log(`STOPPED after job ${done} of ${jobs.length}: the send failed: ${message}`);
+      log(`${jobs.length - done} jobs not sent. Do not run them again. Written to ${out}`);
+      return 1;
+    }
+    opts.append(`${JSON.stringify(lineOf(response))}\n`);
+    log(`${j.ecu} ${j.job}: ${response.ok ? "ok" : `[${response.code}]`} (${Date.now() - t0} ms)`);
     // stopsRun narrows `response` to a result when false; `failed` keeps the error for the next check.
     const failed = response.ok ? null : response;
     if (stopsRun(response)) {
       log(`STOPPED after job ${done} of ${jobs.length}: [${response.code}] ${response.message}`);
       log(`${jobs.length - done} jobs not sent. Do not run them again; tell Ryan what was refused (above). Written to ${out}`);
       return 3;
+    }
+    if (side.name === "native" && failed !== null && ENGINE_LOST_CODES.has(failed.code)) {
+      log(`STOPPED after job ${done} of ${jobs.length}: [${failed.code}] ${failed.message}`);
+      log(`The engine was lost (no answer from the engine that was checked); nothing more was sent. ${jobs.length - done} jobs not sent. Do not run them again. Written to ${out}`);
+      return 4;
     }
     if ((mustPass || reference !== undefined) && failed !== null && unexpectedFailure(reference ? reference[i]!.response : null, failed)) {
       log(`STOPPED after job ${done} of ${jobs.length}: [${failed.code}] ${failed.message}`);
@@ -295,8 +362,9 @@ function show(v: unknown): string {
  * when both runs have jobs, the same number, and every job is `match`.
  */
 export function compareRuns(a: RunLine[], b: RunLine[], opts: { labels?: readonly [string, string] | undefined; exact?: boolean | undefined; log(line: string): void }): number {
-  const labels = opts.labels ?? (["VM", "native"] as const);
-  const [la, lb] = labels;
+  const [la, lb] = opts.labels ?? (["VM", "native"] as const);
+  // With no labels the kinds print as before trip E: vm_error, native_error.
+  const kindNames = opts.labels ?? (["vm", "native"] as const);
   const log = opts.log;
   const n = Math.min(a.length, b.length);
   if (a.length !== b.length) log(`The runs differ in length: ${la} ${a.length} jobs, ${lb} ${b.length}; comparing the first ${n}.`);
@@ -307,7 +375,7 @@ export function compareRuns(a: RunLine[], b: RunLine[], opts: { labels?: readonl
     const y = b[i]!;
     if (x.ecu !== y.ecu || x.job !== y.job) throw new Error(`job ${i} is ${x.ecu} ${x.job} in the ${la} run but ${y.ecu} ${y.job} in the ${lb} run: not the same job list`);
     const c = compareJobResults(x.response, y.response, { exact: opts.exact === true });
-    const kind = kindLabel(c.kind, labels);
+    const kind = kindLabel(c.kind, kindNames);
     tally.set(kind, (tally.get(kind) ?? 0) + 1);
     log(`${x.ecu} ${x.job}: ${kind}`);
     if (!x.response.ok) log(`  ${la}: [${x.response.code}] ${x.response.message}`);
