@@ -7,10 +7,14 @@
 //! fresh set of config properties with EcuPath the Ecu folder, then TracePath, IfhTraceName
 //! `<run>.trc` and IfhTrace 3 (an SGBD that reads IfhTrace reads 3), its own user files and
 //! machine, and one JobHost per SGBD it opens. One shared memory serves the whole file, as one
-//! process's static SharedDataDict does; waits go to one clock.Fixed and wait for nothing. A job
-//! list's config is not applied here (ruling F14): followJobs (plan 3, task 11) runs from the job
-//! list. Each own job's results request is the job list's, given as Setup.requests: a steps
-//! file does not carry it.
+//! process's static SharedDataDict does, emptied before each run as upstream's last instance
+//! empties it when the run's EdiabasNet is disposed (Net:3409: followJobs' engines do it as they
+//! are disposed, followText at each run); waits go to one clock.Fixed and wait for nothing. A job
+//! list's config is not applied by followText (ruling F14), which runs the jobs the steps file
+//! names, each own job's results request given as Setup.requests (a steps file does not carry
+//! it). followJobs runs from the job list instead: the engine (`src/interp/engine.zig`) decides
+//! which jobs run (INITIALISIERUNG, ENDE, IDENTIFIKATION, the virtual jobs), the job list's
+//! config is applied, and the steps file's job lines and end lines are compared too.
 //!
 //! The Ecu folder in a line the engine writes, as text or as a string register's bytes, is
 //! written `<ECU>` before the line is compared, as TraceSteps.cs writes the .NET engine's.
@@ -25,6 +29,7 @@ const interp = struct {
     const iface = @import("../interp/iface.zig");
     const iface_capture = @import("../interp/iface_capture.zig");
     const iface_offline = @import("../interp/iface_offline.zig");
+    const engine = @import("../interp/engine.zig");
     const machine = @import("../interp/machine.zig");
     const operand = @import("../interp/operand.zig");
     const ops_tables = @import("../interp/ops_tables.zig");
@@ -32,6 +37,8 @@ const interp = struct {
     const run = @import("../interp/run.zig");
 };
 const coverage_model = @import("coverage_model.zig");
+const replay_mod = @import("replay.zig");
+const link_live = @import("../link/live.zig");
 const win1252 = @import("../win1252.zig");
 const run = interp.run;
 const container = interp.container;
@@ -74,6 +81,10 @@ pub const Followed = struct {
     stopped_at: []const []const u8 = &.{},
     /// Every run followed, in the file's order; a run that ends in a mismatch is not in it.
     per_run: []const Run = &.{},
+    /// followJobs only: the job lines the engine's jobs matched, by kind (machine.JobKind's
+    /// order: own, init, exit, ident), and the end lines.
+    job_lines: [4]u32 = @splat(0),
+    end_lines: u32 = 0,
     /// The first line that differs; following stops there.
     mismatch: ?Mismatch = null,
 
@@ -103,8 +114,10 @@ pub const Followed = struct {
     }
 };
 
-/// Which interface each run gets, a fresh one per run.
-pub const Interface = enum { offline, capture };
+/// Which interface each run gets, a fresh one per run. `replay` is the live interface
+/// (link/live.zig) over a lenient replay of Setup.recording, as `coverage run --interface replay`
+/// gives each run a KlineInterface over its own KlineTransport.Replay.
+pub const Interface = enum { offline, capture, replay };
 
 /// One own job's results request (a job string's third part, ResultsRequests).
 pub const Request = struct { job: []const u8, results: []const u8 };
@@ -117,6 +130,10 @@ pub const Setup = struct {
     /// .NET runs had it (a `cfgsg "EcuPath"` line shows `{<ECU>}` and nothing after it).
     ecu_path: []const u8,
     interface: Interface = .offline,
+    /// The recording each run's live interface replays, leniently, on `.replay` (opened afresh
+    /// at each connect, through testing/replay.zig, so only a regular file); needs `io`. The
+    /// golden traces were written on an empty one.
+    recording: ?[]const u8 = null,
     /// The Ecu folder, for the user files (fopen); with no folder or no io, every fopen fails.
     files_dir: ?std.Io.Dir = null,
     io: ?std.Io = null,
@@ -219,11 +236,80 @@ const fixed_local: interp.clock.Local = .{ .year = 2026, .month = 1, .day = 1, .
 /// golden file holds no path, so it is this word.
 const trace_path = "trace";
 
+/// A run's fresh interface, as RunOne makes one per run. On replay it is a Live over a Replay of
+/// its own (KlineInterface over KlineTransport.Replay), which `close` closes once the run's engine
+/// has closed (Dispose: ENDE first, then the interface): the opener's close runs once for each
+/// session the run opened, whichever way the run ends.
+const Fresh = struct {
+    interface: interp.iface.Interface,
+    live: ?*link_live.Live = null,
+    replay: ?*replay_mod.Replay = null,
+
+    /// The config properties the live interface reads (RetryComm): the run's engine's, which
+    /// exist only once the engine, given this interface, does.
+    fn useProps(self: Fresh, p: *const interp.props.Props) void {
+        if (self.live) |l| l.props = p;
+    }
+
+    fn close(self: Fresh) void {
+        if (self.live) |l| l.close();
+        if (self.replay) |r| r.deinit();
+    }
+};
+
+/// A fresh interface of `setup.interface`. `clk` is the run's clock; `p` the config properties
+/// the live interface reads until `Fresh.useProps` names the engine's.
+fn freshInterface(arena: Allocator, setup: Setup, clk: interp.clock.Clock, p: *const interp.props.Props) !Fresh {
+    return switch (setup.interface) {
+        .offline => offline: {
+            const o = try arena.create(interp.iface_offline.Offline);
+            o.* = .{};
+            break :offline .{ .interface = o.interface() };
+        },
+        .capture => capture: {
+            const c = try arena.create(interp.iface_capture.Capture);
+            c.* = .init(arena);
+            break :capture .{ .interface = c.interface() };
+        },
+        .replay => live: {
+            const path = setup.recording orelse return error.NoRecording;
+            const io = setup.io orelse return error.NoRecording;
+            const r = try arena.create(replay_mod.Replay);
+            r.* = .init(arena, io, path, .{});
+            const l = try arena.create(link_live.Live);
+            l.* = .init(arena, r.opener(), clk, p);
+            break :live .{ .interface = l.interface(), .live = l, .replay = r };
+        },
+    };
+}
+
+/// What `coverage run --trace` sets after the job list's config (Program.cs): TracePath,
+/// IfhTraceName `<run>.trc`, IfhTrace 3.
+fn setTracing(arena: Allocator, p: *interp.props.Props, run_name: []const u8) !void {
+    try p.set("TracePath", trace_path, false);
+    try p.set("IfhTraceName", try std.fmt.allocPrint(arena, "{s}.trc", .{run_name}), false);
+    try p.set("IfhTrace", "3", false);
+}
+
+/// Whether a job changed one of the three properties whose change closes upstream's trace
+/// (SetConfigProperty, Net:3697: TracePath, IfhTrace, IfhTraceName, ordinal), so the steps
+/// file rightly ends inside the run.
+fn tracingChanged(arena: Allocator, p: *const interp.props.Props, run_name: []const u8) !bool {
+    const name = try std.fmt.allocPrint(arena, "{s}.trc", .{run_name});
+    const want = [_]struct { []const u8, []const u8 }{ .{ "TracePath", trace_path }, .{ "IfhTrace", "3" }, .{ "IfhTraceName", name } };
+    for (want) |w| {
+        if (!std.mem.eql(u8, p.get(w[0], .api) orelse "", w[1])) return true;
+    }
+    return false;
+}
+
 /// One run's engine, as dev/coverage/Program.cs's RunOne builds it.
 const RunEngine = struct {
     props: *interp.props.Props,
     files: *interp.files.Files,
     interface: interp.iface.Interface,
+    /// The interface's owner: `close` at the run's end.
+    fresh: Fresh,
     clock: interp.clock.Clock,
     m: Machine,
     /// The SGBD open and its host: replaced when a job line names another file.
@@ -232,32 +318,26 @@ const RunEngine = struct {
     requests: []const Request = &.{},
 
     fn init(arena: Allocator, setup: Setup, run_name: []const u8, shared: *interp.machine.SharedMemory, clock: interp.clock.Clock) !RunEngine {
-        const interface: interp.iface.Interface = switch (setup.interface) {
-            .offline => offline: {
-                const o = try arena.create(interp.iface_offline.Offline);
-                o.* = .{};
-                break :offline o.interface();
-            },
-            .capture => capture: {
-                const c = try arena.create(interp.iface_capture.Capture);
-                c.* = .init(arena);
-                break :capture c.interface();
-            },
-        };
         const p = try arena.create(interp.props.Props);
         p.* = try .init(arena, setup.ecu_path);
+        const fresh = try freshInterface(arena, setup, clock, p);
+        errdefer fresh.close();
+        const interface = fresh.interface;
         // EdiabasFactory.Create: the interface, then EcuPath (Props.init's); then the tracing.
         try interp.host.setInterface(p, interface);
-        try p.set("TracePath", trace_path, false);
-        try p.set("IfhTraceName", try std.fmt.allocPrint(arena, "{s}.trc", .{run_name}), false);
-        try p.set("IfhTrace", "3", false);
+        try setTracing(arena, p, run_name);
         const f = try arena.create(interp.files.Files);
         f.* = .init(arena, setup.io orelse std.Io.failing, setup.files_dir orelse std.Io.Dir.cwd(), "");
         var requests: []const Request = &.{};
         for (setup.requests) |r| {
             if (std.mem.eql(u8, r.run, run_name)) requests = r.jobs;
         }
-        return .{ .props = p, .files = f, .interface = interface, .clock = clock, .m = try .init(arena, shared), .requests = requests };
+        return .{ .props = p, .files = f, .interface = interface, .fresh = fresh, .clock = clock, .m = try .init(arena, shared), .requests = requests };
+    }
+
+    /// The run is over: its interface is closed (a replay session it opened goes back).
+    fn close(self: *RunEngine) void {
+        self.fresh.close();
     }
 
     /// The host of `file`'s program: the open one, or a new one (the SGBD changed: a fresh
@@ -313,8 +393,12 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
         const steps_before = f.steps;
         const tee: ?*std.Io.Writer = if (sink) |k| try k.beginFn(k.ctx, run_name) else null;
         // A fresh engine per run: the integer and float registers carry from job to job only
-        // within it.
+        // within it. The shared memory starts empty, as the traced run's EdiabasNet found it:
+        // `coverage run` disposes each run's engine, the last one, which empties SharedDataDict
+        // (Net:3409), as followJobs' and `run`'s engines do.
+        shared.clear();
         var engine: RunEngine = try .init(arena, setup, run_name, shared, fixed.clock());
+        defer engine.close();
         var stopped: ?[]const u8 = null;
         var complete = true;
         while (lines.peek()) |l| {
@@ -330,7 +414,7 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
                 var diag: container.Diagnostic = .{};
                 const p = try arena.create(container.Program);
                 p.* = container.open(arena, loader, j.file, &diag) catch |e| switch (e) {
-                    error.OutOfMemory => return error.OutOfMemory,
+                    error.OutOfMemory, error.Canceled => |fatal| return fatal,
                     error.FileNotFound, error.NotSgbd, error.Ambiguous => {
                         f.mismatch = try cmp.mismatchAt(lines.number, l, diag.message);
                         return finishAt(arena, &f, &stops, &per_run, sink);
@@ -412,6 +496,195 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
         if (sink) |k| try k.endFn(k.ctx);
     }
     return finishAt(arena, &f, &stops, &per_run, null);
+}
+
+/// One job string of a job list (dev/coverage's JobString.Parse: coverage_model.parseJobString)
+/// as Engine.call takes it: the job's own SGBD if the string names one, else the run's; binary
+/// arguments before text ones, as Program.cs sets them. The slices are `spec`'s.
+/// The engine decides which jobs run: each run of `jobs` (a job list, dev/coverage/*.json; a
+/// run with "trace": false is left out, as TraceSteps.FromRuns leaves it out) is executed as
+/// `coverage run --trace` executes it (Program.cs's RunOne: a fresh engine and interface, the
+/// run's config, the tracing, then Engine.call for each job, then the engine closed as Dispose
+/// closes it), and the job lines, steps and end lines it produces are held to the steps file's
+/// (ruling F9: Engine.call is the per-job sequence the dev runner's `run` uses too). A job
+/// TraceSteps leaves no line for (it ran no instruction) writes none here either. A run must
+/// produce every line the file has for it, and no more: a line left over at the run's end is a
+/// mismatch, as is a run name out of the list's order. The one exception is a trace the .NET
+/// engine closed inside a run (an SGBD changed TracePath, IfhTrace or IfhTraceName, as
+/// results11's TEST_CFG_FLAGS does): it is followed to the end of its trace, and its later jobs
+/// are not run; a run that ends early without such a change is a mismatch. Setup.requests is
+/// not used: the job strings carry the requests.
+pub fn followJobs(arena: Allocator, loader: container.Loader, steps_gz: []const u8, jobs: []const coverage_model.CoverageRun, setup: Setup) !Followed {
+    return followJobsTextTo(arena, loader, try gunzip(arena, steps_gz), jobs, setup, null);
+}
+
+/// The JobSink that holds the engine's jobs to the steps file: each job's line when it writes
+/// its first line (Comparer.pending), its end line when it ends, nothing for a job that wrote
+/// none.
+const JobLines = struct {
+    cmp: *Comparer,
+    arena: Allocator,
+    f: *Followed,
+    header: std.ArrayList(u8) = .empty,
+    name: std.ArrayList(u8) = .empty,
+
+    fn sink(self: *JobLines) interp.engine.JobSink {
+        return .{ .ctx = self, .beginFn = begin, .endFn = end };
+    }
+
+    fn begin(ctx: *anyopaque, file: []const u8, job: []const u8, kind: interp.machine.JobKind, args: []const u8) anyerror!?*std.Io.Writer {
+        const self: *JobLines = @ptrCast(@alignCast(ctx));
+        self.header.clearRetainingCapacity();
+        try self.header.print(self.arena, "job {s} {s} {t} ", .{ file, job, kind });
+        if (args.len == 0) try self.header.append(self.arena, '-') else try self.header.print(self.arena, "{X}", .{args});
+        self.name.clearRetainingCapacity();
+        try self.name.appendSlice(self.arena, job);
+        self.cmp.pending = self.header.items;
+        self.cmp.pending_kind = kind;
+        self.cmp.job_name = self.name.items;
+        return &self.cmp.writer;
+    }
+
+    fn end(ctx: *anyopaque, outcome: run.Outcome) anyerror!void {
+        const self: *JobLines = @ptrCast(@alignCast(ctx));
+        const c = self.cmp;
+        if (c.pending != null) {
+            c.pending = null; // no line written: none in the file either
+            return;
+        }
+        const got = try endText(self.arena, outcome);
+        const next = c.lines.peek() orelse {
+            c.closed = true;
+            return error.WriteFailed;
+        };
+        if (std.mem.startsWith(u8, next, "run ")) {
+            c.closed = true;
+            return error.WriteFailed;
+        }
+        if (!std.mem.eql(u8, next, got)) {
+            c.mismatch = try c.mismatchAt(c.lines.number + 1, next, got);
+            return error.WriteFailed;
+        }
+        _ = c.lines.next();
+        self.f.end_lines += 1;
+    }
+};
+
+/// followJobs over the steps text, each run's lines also written to `sink`.
+pub fn followJobsTextTo(arena: Allocator, loader: container.Loader, steps: []const u8, jobs: []const coverage_model.CoverageRun, setup: Setup, sink: ?TraceSink) !Followed {
+    const text = if (setup.net_file_outside) steps else try withFileOutside(arena, steps);
+    var lines: Lines = .{ .text = text };
+    var f: Followed = .{};
+    var stops: std.ArrayList([]const u8) = .empty;
+    var per_run: std.ArrayList(Run) = .empty;
+    const ecu: EcuForms = try .init(arena, setup.ecu_path);
+    const shared = try arena.create(interp.machine.SharedMemory);
+    shared.* = .init(arena);
+    const fixed = try arena.create(interp.clock.Fixed);
+    fixed.* = .{ .gpa = arena, .local = fixed_local };
+    // What a live interface reads until its run's engine exists (Fresh.useProps).
+    const no_props = try arena.create(interp.props.Props);
+    no_props.* = try .init(arena, setup.ecu_path);
+    for (jobs) |r| {
+        if (!r.trace) continue;
+        const want = try std.fmt.allocPrint(arena, "run {s}", .{r.run});
+        var cmp: Comparer = .init(arena, &lines, r.run, "", &f.opcodes, ecu);
+        cmp.job_lines = &f.job_lines;
+        const run_line = lines.peek() orelse "(the end of the steps file)";
+        if (!std.mem.eql(u8, run_line, want)) {
+            f.mismatch = try cmp.mismatchAt(lines.number + 1, run_line, want);
+            return finishAt(arena, &f, &stops, &per_run, null);
+        }
+        _ = lines.next();
+        f.runs += 1;
+        cmp.tee = if (sink) |k| try k.beginFn(k.ctx, r.run) else null;
+        var lines_sink: JobLines = .{ .cmp = &cmp, .arena = arena, .f = &f };
+
+        // RunOne: EdiabasFactory.Create (the interface; EcuPath the folder), the run's config,
+        // the tracing. The interface is closed after the engine (Dispose), on every way out.
+        const fresh = try freshInterface(arena, setup, fixed.clock(), no_props);
+        defer fresh.close();
+        var e: interp.engine.Engine = try .init(arena, .{
+            .gpa = arena,
+            .loader = loader,
+            .ecu_path = setup.ecu_path,
+            .files_io = setup.io orelse std.Io.failing,
+            .files_dir = setup.files_dir orelse std.Io.Dir.cwd(),
+            .interface = fresh.interface,
+            .clock = fixed.clock(),
+            .shared = shared,
+            .sink = lines_sink.sink(),
+        });
+        defer e.deinit();
+        fresh.useProps(e.props());
+        for (r.config) |c| try e.props().set(c.name, c.value, false);
+        try setTracing(arena, e.props(), r.run);
+
+        var stopped: ?[]const u8 = null;
+        const outcome: RunEnd = run_jobs: {
+            for (r.jobs) |s| {
+                const spec = try coverage_model.parseJobString(arena, s);
+                _ = e.call(.of(spec, r.sgbd)) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.WriteFailed => break :run_jobs try writeFailed(&cmp),
+                };
+            }
+            // Dispose: ENDE of the SGBD still open.
+            e.close() catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.WriteFailed => break :run_jobs try writeFailed(&cmp),
+            };
+            break :run_jobs .done;
+        };
+        f.steps += cmp.steps;
+        switch (outcome) {
+            .mismatch => {
+                f.mismatch = cmp.mismatch;
+                return finishAt(arena, &f, &stops, &per_run, sink);
+            },
+            .closed => {
+                if (!try tracingChanged(arena, e.props(), r.run)) {
+                    f.mismatch = try cmp.mismatchAt(lines.number + 1, lines.peek() orelse "(the end of the steps file)", try std.fmt.allocPrint(arena, "a line of job {s}", .{cmp.job_name}));
+                    return finishAt(arena, &f, &stops, &per_run, sink);
+                }
+                stopped = "end of the trace";
+                // Nothing after the trace closed is compared: the run's lines are all taken.
+                while (lines.peek()) |l| {
+                    if (std.mem.startsWith(u8, l, "run ")) break;
+                    _ = lines.next();
+                }
+            },
+            .done => if (lines.peek()) |l| {
+                if (!std.mem.startsWith(u8, l, "run ")) {
+                    f.mismatch = try cmp.mismatchAt(lines.number + 1, l, "(the run's end: no job of the list wrote it)");
+                    return finishAt(arena, &f, &stops, &per_run, sink);
+                }
+            },
+        }
+        if (stopped) |at| try stops.append(arena, try std.fmt.allocPrint(arena, "{s}: {s}", .{ r.run, at }));
+        f.runs_complete += 1;
+        try per_run.append(arena, .{ .name = r.run, .steps = cmp.steps, .stopped_at = stopped });
+        if (sink) |k| try k.endFn(k.ctx);
+    }
+    if (lines.peek()) |l| {
+        var cmp: Comparer = .init(arena, &lines, "", "", &f.opcodes, ecu);
+        f.mismatch = try cmp.mismatchAt(lines.number + 1, l, "(no run left in the job list)");
+    }
+    return finishAt(arena, &f, &stops, &per_run, null);
+}
+
+/// How followJobs' run ended: every job run and the engine closed, the steps file's run ended
+/// inside a job, or a line differed.
+const RunEnd = enum { done, closed, mismatch };
+
+/// What a failed write in followJobs was: a line that differed, the steps file's run ended
+/// inside a job (closed), or the tee or memory (as errors).
+fn writeFailed(cmp: *const Comparer) !RunEnd {
+    if (cmp.out_of_memory) return error.OutOfMemory;
+    if (cmp.tee_failed) return error.TraceWriteFailed;
+    if (cmp.mismatch != null) return .mismatch;
+    if (cmp.closed) return .closed;
+    return error.WriteFailed;
 }
 
 /// The result as it stands; `sink` (when a run is open at a mismatch) is told the run is over.
@@ -550,6 +823,13 @@ const Comparer = struct {
     /// Where each whole line is also written (TraceSink), and whether that write failed.
     tee: ?*std.Io.Writer = null,
     tee_failed: bool = false,
+    /// followJobs: the job line of the job the engine began, held to the file's next line when
+    /// the job writes its first line (TraceSteps writes a job's line at its first step), then
+    /// null; still set at the job's end, the job wrote nothing and has no line.
+    pending: ?[]const u8 = null,
+    /// followJobs: where a matched job line is counted, by kind.
+    job_lines: ?*[4]u32 = null,
+    pending_kind: interp.machine.JobKind = .own,
 
     const vtable: std.Io.Writer.VTable = .{ .drain = drain };
 
@@ -611,6 +891,26 @@ const Comparer = struct {
                 c.tee_failed = true;
                 return error.WriteFailed;
             };
+        }
+        if (c.pending) |header| {
+            const at_header = c.lines.peek() orelse {
+                c.closed = true;
+                return error.WriteFailed;
+            };
+            if (std.mem.startsWith(u8, at_header, "run ")) {
+                c.closed = true;
+                return error.WriteFailed;
+            }
+            if (!std.mem.eql(u8, at_header, header)) {
+                c.mismatch = c.mismatchAt(c.lines.number + 1, at_header, header) catch {
+                    c.out_of_memory = true;
+                    return error.WriteFailed;
+                };
+                return error.WriteFailed;
+            }
+            _ = c.lines.next();
+            c.pending = null;
+            if (c.job_lines) |counts| counts[@intFromEnum(c.pending_kind)] += 1;
         }
         const expected = c.lines.peek() orelse {
             c.closed = true;
@@ -846,6 +1146,32 @@ test "follow checks a job's end line: ok against a raised error is a mismatch" {
     // `end failed` does not match a raised error either.
     const h = try followTwoJobs(a, try std.mem.replaceOwned(u8, a, steps, "end ok", "end failed"));
     try testing.expectEqualStrings("end error EDIABAS_BIP_0008", h.mismatch.?.got);
+}
+
+test "follow: a job line whose file does not open, whose job the file lacks, or whose table list is corrupt is a mismatch at that line" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var jb: best_asm.Asm = .init(a);
+    _ = jb.op("eoj", .none, .none);
+    var b: SgbdBuilder = .init(a);
+    const broken = b.job("A", "", jb.bytes()).table("T", &.{ &.{"K"}, &.{"a"} }).build();
+    std.mem.writeInt(i32, broken[0x84..][0..4], @intCast(broken.len), .little); // the list past the end
+    var files: FilesLoader = .{ .files = &.{ .{ .name = "t.prg", .data = twoJobs(a) }, .{ .name = "broken.prg", .data = broken } } };
+    const cases = [_]struct { line: []const u8, got: []const u8 }{
+        .{ .line = "job gone.prg A own -", .got = "gone.prg and gone.grp are not in the folder" },
+        .{ .line = "job t.prg Z own -", .got = "no such job" },
+        .{ .line = "job broken.prg A own -", .got = "the table list is corrupt" },
+    };
+    for (cases) |c| {
+        const steps = try std.mem.concat(a, u8, &.{ "run r1\n", c.line, "\n>000000A0: eoj\n<000000A2: eoj\nend ok\n" });
+        const f = try followText(a, files.loader(), steps, test_setup);
+        const mm = f.mismatch orelse return error.TestExpectedMismatch;
+        try testing.expectEqual(2, mm.line);
+        try testing.expectEqualStrings(c.line, mm.expected);
+        try testing.expectEqualStrings(c.got, mm.got);
+        try testing.expectEqual(0, f.runs_complete);
+    }
 }
 
 test "follow: a job with no end line is compared as far as its lines go and ends its run, which is complete" {
@@ -1302,18 +1628,99 @@ test "corpus a runs 118 opcodes under comparison" {
     try testing.expectEqual(26, host);
 }
 
-/// The tail (dev/coverage/tail-jobs.json) followed on `interface`: its steps file and its opcodes.
-pub fn followTail(a: Allocator, interface: Interface) !Followed {
+/// Corpus a followed with the engine deciding which jobs run: the job list it was traced
+/// from (dev/coverage/jobs.json) on upstream's test SGBDs.
+pub fn followCorpusAJobs(a: Allocator) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
-    const gz = switch (interface) {
-        .offline => @embedFile("trace_tail_offline_gz"),
-        .capture => @embedFile("trace_tail_capture_gz"),
-    };
-    const f = try follow(a, .dir(&ecu.loader), gz, ecu.setup(interface));
+    const jobs = try coverage_model.readJobList(a, @embedFile("coverage_jobs"));
+    const f = try followJobs(a, .dir(&ecu.loader), @embedFile("trace_offline_gz"), jobs, ecu.setup(.offline));
     try expectNoMismatch(f);
     return f;
 }
+
+test "followJobs, corpus a: 424 job lines (128 init, 176 own, 119 exit, 1 ident), 58,920 steps, every end line, no mismatch" {
+    // Each run of dev/coverage/jobs.json run by Engine.call as Program.cs runs it, every job
+    // line the engine's jobs wrote held to the steps file's, in its order, with every step and
+    // every end line: 307 `end ok` and 116 `end error`, 423 (results11's TEST_CFG_FLAGS has
+    // none: its cfgis "IfhTrace" closes the .NET trace inside it, and the run's 21 jobs after it
+    // are not run here).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const f = try followCorpusAJobs(arena.allocator());
+    try testing.expectEqual(125, f.runs);
+    try testing.expectEqual(125, f.runs_complete);
+    try testing.expectEqual(58920, f.steps);
+    const by_kind = f.job_lines;
+    try testing.expectEqual(424, by_kind[0] + by_kind[1] + by_kind[2] + by_kind[3]);
+    try testing.expectEqual(176, by_kind[@intFromEnum(interp.machine.JobKind.own)]);
+    try testing.expectEqual(128, by_kind[@intFromEnum(interp.machine.JobKind.init)]);
+    try testing.expectEqual(119, by_kind[@intFromEnum(interp.machine.JobKind.exit)]);
+    try testing.expectEqual(1, by_kind[@intFromEnum(interp.machine.JobKind.ident)]);
+    try testing.expectEqual(423, f.end_lines);
+    try testing.expectEqual(1, f.stopped_at.len);
+    try testing.expectEqualStrings("results11: end of the trace", f.stopped_at[0]);
+    try f.expectOpcodes(&corpus_a_opcodes);
+}
+
+/// The tail (dev/coverage/tail-jobs.json) followed on `interface`: its steps file and its opcodes.
+/// On replay, each run replays an empty recording, as the .NET trace was written.
+pub fn followTail(a: Allocator, interface: Interface) !Followed {
+    var ecu: TestEcu = try .open(a);
+    defer ecu.close();
+    var empty: EmptyReplay = try .init(a);
+    defer empty.deinit();
+    const f = try follow(a, .dir(&ecu.loader), tailSteps(interface), empty.setup(ecu.setup(interface)));
+    try expectNoMismatch(f);
+    return f;
+}
+
+/// The tail followed with the engine deciding which jobs run (dev/coverage/tail-jobs.json).
+pub fn followTailJobs(a: Allocator, interface: Interface) !Followed {
+    var ecu: TestEcu = try .open(a);
+    defer ecu.close();
+    var empty: EmptyReplay = try .init(a);
+    defer empty.deinit();
+    const jobs = try coverage_model.readJobList(a, @embedFile("tail_jobs"));
+    const f = try followJobs(a, .dir(&ecu.loader), tailSteps(interface), jobs, empty.setup(ecu.setup(interface)));
+    try expectNoMismatch(f);
+    return f;
+}
+
+/// The tail's steps file on `interface`, as the .NET engine traced it.
+fn tailSteps(interface: Interface) []const u8 {
+    return switch (interface) {
+        .offline => @embedFile("trace_tail_offline_gz"),
+        .capture => @embedFile("trace_tail_capture_gz"),
+        .replay => @embedFile("trace_tail_replay_gz"),
+    };
+}
+
+/// For tests: the empty recording (testing/replay.zig's, the dev runner's) in a temp folder of
+/// its own, the one `coverage run --interface replay` replays when none is named.
+pub const EmptyReplay = struct {
+    tmp: testing.TmpDir,
+    path: []const u8,
+
+    pub fn init(a: Allocator) !EmptyReplay {
+        var tmp = testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+        const rec = try replay_mod.EmptyRecording.make(testing.io, a, folder);
+        return .{ .tmp = tmp, .path = rec.path };
+    }
+
+    pub fn deinit(self: *EmptyReplay) void {
+        self.tmp.cleanup();
+    }
+
+    /// `setup` replaying this recording when its interface is replay.
+    pub fn setup(self: *const EmptyReplay, s: Setup) Setup {
+        var with = s;
+        if (s.interface == .replay) with.recording = self.path;
+        return with;
+    }
+};
 
 test "the tail on offline and on capture: every run to its end, the steps task 1 pinned, no mismatch" {
     // dev/golden/trace-tail-*.txt.gz: results11_tail (results11's 21 jobs after TEST_CFG_FLAGS)
@@ -1340,4 +1747,26 @@ test "the tail on offline and on capture: every run to its end, the steps task 1
             if (std.mem.eql(u8, run.opcode(@intCast(c)).?.mnemonic, n)) try testing.expect(both.isSet(c));
         }
     }
+}
+
+test "followJobs: a run whose steps end early with no tracing change is a mismatch, never a closed trace" {
+    // The early end is accepted only where the .NET trace closed (TracePath, IfhTrace or
+    // IfhTraceName changed, as results11's TEST_CFG_FLAGS does). Corpus a's first run, its
+    // steps file cut after its fifth line: the engine writes on, and the follower names the
+    // line it wanted.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ecu: TestEcu = try .open(a);
+    defer ecu.close();
+    const all = try coverage_model.readJobList(a, @embedFile("coverage_jobs"));
+    const text = try gunzip(a, @embedFile("trace_offline_gz"));
+    var cut: usize = 0;
+    for (0..5) |_| cut += (std.mem.indexOfScalar(u8, text[cut..], '\n') orelse return error.TestUnexpectedResult) + 1;
+    const f = try followJobsTextTo(a, .dir(&ecu.loader), text[0..cut], all[0..1], ecu.setup(.offline), null);
+    const mm = f.mismatch orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings(all[0].run, mm.run);
+    try testing.expectEqualStrings("(the end of the steps file)", mm.expected);
+    try testing.expectEqual(0, f.runs_complete);
+    try testing.expectEqual(0, f.stopped_at.len);
 }

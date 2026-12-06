@@ -196,8 +196,16 @@ pub fn writeRecord(w: *std.Io.Writer, r: JobRecord) !void {
     } else {
         try w.writeAll("null");
     }
-    try w.writeAll(",\"sets\":[");
-    for (r.sets, 0..) |set, i| {
+    try w.writeAll(",\"sets\":");
+    try writeSets(w, r.sets);
+    try w.writeByte('}');
+}
+
+/// A record's `sets`, as the records' writer (Jsonl) writes them: also each row of `census
+/// concepts --rows` and `ediabasd-run init-census` (dev/init_census.zig).
+pub fn writeSets(w: *std.Io.Writer, sets: []const []const ResultValue) !void {
+    try w.writeByte('[');
+    for (sets, 0..) |set, i| {
         if (i > 0) try w.writeByte(',');
         try w.writeByte('[');
         for (set, 0..) |v, j| {
@@ -224,40 +232,99 @@ pub fn writeRecord(w: *std.Io.Writer, r: JobRecord) !void {
         }
         try w.writeByte(']');
     }
-    try w.writeAll("]}");
+    try w.writeByte(']');
 }
 
-/// A string as JavaScriptEncoder.UnsafeRelaxedJsonEscaping writes it, for the texts a record can
-/// hold (EDIABAS text is Win1252): quote and backslash, the controls (\b \t \n \f \r short),
-/// U+007F to U+00A0, U+2028, U+2029, and code points above U+FFFF (as a surrogate pair) escaped
-/// with upper-case hex; everything else as UTF-8. .NET also escapes BMP code points that are
-/// unassigned, private use or some separators (U+2000 to U+200A, U+FEFF, ...): no Win1252
-/// character is one, and this writer does not.
-fn writeString(w: *std.Io.Writer, s: []const u8) !void {
+/// How System.Text.Json escapes a string: which BMP code points an encoder escapes, as
+/// dev/golden/json-escaping.txt records them (written by dev/coverage.Tests/JsonEscapingTests.cs
+/// from the very writers `coverage run` uses), and how it writes a quote. Every code point above
+/// U+FFFF is escaped as a surrogate pair by both.
+pub const Escaper = struct {
+    ranges: []const Range,
+    /// `\"` (relaxed) or `\u0022` (default).
+    short_quote: bool,
+
+    pub const Range = struct { from: u16, to: u16 };
+
+    fn escapes(self: Escaper, cp: u21) bool {
+        if (cp > 0xFFFF) return true;
+        var lo: usize = 0;
+        var hi: usize = self.ranges.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            const r = self.ranges[mid];
+            if (cp < r.from) hi = mid else if (cp > r.to) lo = mid + 1 else return true;
+        }
+        return false;
+    }
+};
+
+/// The golden file's ranges of one writer (`calls` or `record`), read at compile time.
+fn escapingRanges(comptime writer: []const u8) []const Escaper.Range {
+    comptime {
+        @setEvalBranchQuota(2_000_000);
+        const text = @embedFile("json_escaping");
+        const prefix = writer ++ " ";
+        var n: usize = 0;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |l| {
+            if (std.mem.startsWith(u8, l, prefix)) n += 1;
+        }
+        var out: [n]Escaper.Range = undefined;
+        var i: usize = 0;
+        it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |l| {
+            if (!std.mem.startsWith(u8, l, prefix)) continue;
+            const range = l[prefix.len..];
+            const dash = std.mem.indexOfScalar(u8, range, '-') orelse @compileError("json-escaping.txt: bad range " ++ l);
+            out[i] = .{ .from = std.fmt.parseInt(u16, range[0..dash], 16) catch @compileError(l), .to = std.fmt.parseInt(u16, range[dash + 1 ..], 16) catch @compileError(l) };
+            if (i > 0 and out[i].from <= out[i - 1].to) @compileError("json-escaping.txt: ranges out of order at " ++ l);
+            i += 1;
+        }
+        const final = out;
+        return &final;
+    }
+}
+
+/// JavaScriptEncoder.UnsafeRelaxedJsonEscaping, the records' encoder (Jsonl.Write).
+pub const relaxed: Escaper = .{ .ranges = escapingRanges("record"), .short_quote = true };
+/// JavaScriptEncoder.Default, the calls file's (Program.CallsOptions sets no encoder).
+pub const default_encoder: Escaper = .{ .ranges = escapingRanges("calls"), .short_quote = false };
+
+/// A string as System.Text.Json writes it with escaper `e`: backslash and \b \t \n \f \r short,
+/// a quote as `e` writes it, any other code point the encoder escapes as \uXXXX (upper-case hex;
+/// a surrogate pair above U+FFFF), everything else as UTF-8. Text that is not UTF-8 is
+/// InvalidUtf8 (.NET would have read it as U+FFFD).
+pub fn writeJsonString(w: *std.Io.Writer, s: []const u8, e: Escaper) !void {
     try w.writeByte('"');
     var i: usize = 0;
     while (i < s.len) {
         const n = std.unicode.utf8ByteSequenceLength(s[i]) catch return error.InvalidUtf8;
         if (i + n > s.len) return error.InvalidUtf8;
         const cp = std.unicode.utf8Decode(s[i..][0..n]) catch return error.InvalidUtf8;
-        switch (cp) {
-            '"' => try w.writeAll("\\\""),
+        if (!e.escapes(cp)) {
+            try w.writeAll(s[i..][0..n]);
+        } else switch (cp) {
+            '"' => try w.writeAll(if (e.short_quote) "\\\"" else "\\u0022"),
             '\\' => try w.writeAll("\\\\"),
             0x08 => try w.writeAll("\\b"),
             '\t' => try w.writeAll("\\t"),
             '\n' => try w.writeAll("\\n"),
             0x0C => try w.writeAll("\\f"),
             '\r' => try w.writeAll("\\r"),
-            0x00...0x07, 0x0B, 0x0E...0x1F, 0x7F...0xA0, 0x2028, 0x2029 => try w.print("\\u{X:0>4}", .{cp}),
             0x10000...0x10FFFF => {
                 const v = cp - 0x10000;
                 try w.print("\\u{X:0>4}\\u{X:0>4}", .{ 0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF) });
             },
-            else => try w.writeAll(s[i..][0..n]),
+            else => try w.print("\\u{X:0>4}", .{cp}),
         }
         i += n;
     }
     try w.writeByte('"');
+}
+
+fn writeString(w: *std.Io.Writer, s: []const u8) !void {
+    return writeJsonString(w, s, relaxed);
 }
 
 /// A double as System.Text.Json writes it (service/shaping.zig, where the job service's answers
@@ -677,4 +744,50 @@ test "a record that is not as written is refused" {
         \\{"run":"r","index":0,"sgbd":"s","job":"J","ok":true,"error":null,"sets":[[{"name":"X","type":"long","value":{},"formatted":{}}]]}
     ));
     try testing.expectError(error.SyntaxError, readRecord(a, good ++ "x"));
+}
+
+test "both JSON writers give .NET's text for every case of json-escaping.txt" {
+    // dev/golden/json-escaping.txt (JsonEscapingTests.cs): each case's string, then the calls
+    // writer's text (the default encoder) and the record writer's (relaxed), as .NET wrote them.
+    // Every ASCII character, a sample beyond it, and a mixed string. The two lone surrogates are
+    // left out: UTF-8 cannot hold one, so no job list or SGBD text gives this writer one.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The ranges as measured from .NET 10's encoders: 9 for the default, 345 for the relaxed.
+    try testing.expectEqual(9, default_encoder.ranges.len);
+    try testing.expectEqual(345, relaxed.ranges.len);
+    var cases: usize = 0;
+    var skipped: usize = 0;
+    var lines = std.mem.splitScalar(u8, @embedFile("json_escaping"), '\n');
+    while (lines.next()) |l| {
+        if (!std.mem.startsWith(u8, l, "case ")) continue;
+        var fields = std.mem.splitScalar(u8, l["case ".len..], '\t');
+        const hex = fields.next().?;
+        const calls = fields.next().?;
+        const rec = fields.next().?;
+        try testing.expectEqual(null, fields.next());
+        const units = try a.alloc(u16, hex.len / 4);
+        for (units, 0..) |*u, k| u.* = try std.fmt.parseInt(u16, hex[k * 4 ..][0..4], 16);
+        const utf8 = std.unicode.utf16LeToUtf8Alloc(a, units) catch |e| switch (e) {
+            error.DanglingSurrogateHalf, error.ExpectedSecondSurrogateHalf, error.UnexpectedSecondSurrogateHalf => {
+                skipped += 1;
+                continue;
+            },
+            else => return e,
+        };
+        for ([_]struct { Escaper, []const u8 }{ .{ default_encoder, calls }, .{ relaxed, rec } }) |k| {
+            var out: std.Io.Writer.Allocating = .init(a);
+            try writeJsonString(&out.writer, utf8, k[0]);
+            testing.expectEqualStrings(k[1], out.written()) catch |e| {
+                std.debug.print("case {s}\n", .{hex});
+                return e;
+            };
+        }
+        cases += 1;
+    }
+    try testing.expectEqual(143, cases);
+    try testing.expectEqual(2, skipped);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try testing.expectError(error.InvalidUtf8, writeJsonString(&out.writer, "\xff", relaxed));
 }

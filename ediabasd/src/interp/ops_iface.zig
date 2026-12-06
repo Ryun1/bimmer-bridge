@@ -25,14 +25,16 @@ const Instruction = operand.Instruction;
 const Error = iface.Error;
 
 /// Buffers xsetpar and xawlen build their arrays in, reused from one call to the next, so a job
-/// that sets them in a loop holds one of each (in the machine's arena).
+/// that sets them in a loop holds one of each. They grow in Ctx.arena, the memory of their owner
+/// (the JobHost's: the open SGBD's, dropped with it at the next open; ruling R-hostarena).
 pub const Buffers = struct {
     params: std.ArrayList(u32) = .empty,
     lens: std.ArrayList(i16) = .empty,
 };
 
-/// The engine's part these opcodes use: the job's interface, and the buffers.
-pub const Ctx = struct { interface: iface.Interface, buffers: *Buffers };
+/// The engine's part these opcodes use: the job's interface, and the buffers with the arena they
+/// grow in, which lives as long as they do (never the machine's, which outlives every host).
+pub const Ctx = struct { interface: iface.Interface, buffers: *Buffers, arena: std.mem.Allocator };
 
 pub const mnemonics = [_][]const u8{ "xconnect", "xhangup", "xsetpar", "xawlen", "xsend", "xsendf", "xrequf", "xstopf", "xkeyb", "xstate", "xboot", "xreset", "xtype", "xvers", "xreps", "xbatt", "xgetport", "xignit", "xloopt", "xprog", "xraw", "xsetport", "xsireset" };
 
@@ -112,7 +114,7 @@ pub fn xawlen(ctx: Ctx, m: *Machine, ins: *const Instruction) Error!void {
     if (!try connectedOrIfh0056(ctx, m)) return;
     const data = try ins.a0.array(m);
     if (data.len & 1 != 0) return m.fail("OpXawlen: Invalid data length");
-    const lens = try answerLens(m.arena, &ctx.buffers.lens, data);
+    const lens = try answerLens(ctx.arena, &ctx.buffers.lens, data);
     return ctx.interface.setCommAnswerLen(m, lens);
 }
 
@@ -243,7 +245,7 @@ pub fn xsendf(ctx: Ctx, m: *Machine, ins: *const Instruction) Error!void {
 pub fn xsetpar(ctx: Ctx, m: *Machine, ins: *const Instruction) Error!void {
     if (!try connectedOrIfh0056(ctx, m)) return;
     const block = try ins.a0.array(m);
-    const params = try commParams(m.arena, &ctx.buffers.params, block);
+    const params = try commParams(ctx.arena, &ctx.buffers.params, block);
     return ctx.interface.setCommParameter(m, params);
 }
 
@@ -556,21 +558,9 @@ const Rig = struct {
         r.t.destroy();
     }
 
-    /// Runs the instruction at m.pc as the run loop does.
-    fn step(r: *Rig) iface.Error!void {
-        const m = &r.t.m;
-        const i = try operand.decode(m, run.isNear);
-        m.pc = i.next;
-        const op = run.opcode(i.opcode).?;
-        switch (op.kind) {
-            .core => |h| try h(m, &i),
-            .host => try exec(.{ .interface = r.interface, .buffers = &r.buffers }, m, op, &i),
-            .unimplemented => return error.NotPorted,
-        }
-    }
-
-    fn long(r: *Rig, l: usize) u32 {
-        return std.mem.readInt(u32, r.t.m.ints[l * 4 ..][0..4], .little);
+    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
+    fn step(r: *Rig) !void {
+        return r.t.stepHost(exec, Ctx{ .interface = r.interface, .buffers = &r.buffers, .arena = r.t.arena.allocator() });
     }
 };
 
@@ -638,7 +628,7 @@ test "the ten opcodes that need a connection raise IFH-0056 on an interface that
     }
     try testing.expectEqual(0, s.calls);
     try testing.expectEqualStrings("unset", r.t.content(reg.S1));
-    try testing.expectEqual(0x7FFF_FFFF, r.long(1));
+    try testing.expectEqual(0x7FFF_FFFF, r.t.long(1));
 }
 
 test "the thirteen others call the interface whether it is connected or not" {
@@ -806,16 +796,16 @@ test "xbatt, xignit: a null voltage leaves the register; a value is stored" {
     try r.t.setReg(reg.L2, 0x7FFF_FFFF);
     try r.step();
     try r.step();
-    try testing.expectEqual(0x7FFF_FFFF, r.long(1));
-    try testing.expectEqual(0x7FFF_FFFF, r.long(2));
+    try testing.expectEqual(0x7FFF_FFFF, r.t.long(1));
+    try testing.expectEqual(0x7FFF_FFFF, r.t.long(2));
     s.voltage = 12000;
     try r.step();
     try r.step();
-    try testing.expectEqual(12000, r.long(1));
-    try testing.expectEqual(12000, r.long(2));
+    try testing.expectEqual(12000, r.t.long(1));
+    try testing.expectEqual(12000, r.t.long(2));
     s.voltage = -1;
     try r.step();
-    try testing.expectEqual(0xFFFF_FFFF, r.long(1));
+    try testing.expectEqual(0xFFFF_FFFF, r.t.long(1));
     s.voltage = (1 << 32) + 0x10005;
     try r.step();
     // A word register keeps the low 16 bits of the value.
@@ -836,7 +826,7 @@ test "xgetport masks the port index to 8 bits; xsetport takes the index from byt
     defer r.destroy();
     try r.step();
     try testing.expectEqual(0x34, s.index.?);
-    try testing.expectEqual(0xFFFF_FFFE, r.long(1));
+    try testing.expectEqual(0xFFFF_FFFE, r.t.long(1));
     try r.step();
     try testing.expectEqual(7, s.index.?);
     try testing.expectEqual(0xABCD, s.value.?);
@@ -883,7 +873,7 @@ test "xtype stores the interface type as a string; xvers its version as a value"
     try r.step();
     try testing.expectEqualStrings("SCRIPT\x00", r.t.content(reg.S1));
     try r.step();
-    try testing.expectEqual(0x0123_4567, r.long(1));
+    try testing.expectEqual(0x0123_4567, r.t.long(1));
     try r.step();
     try testing.expectEqual(0x4567, std.mem.readInt(u16, r.t.m.ints[0..2], .little));
     // On the two interfaces of this plan.
@@ -935,7 +925,7 @@ test "xreps, xprog, xsireset, xloopt hand on and store values as they are" {
     try r.step();
     try testing.expectEqual(0xFFFF_FFFF, s.value.?);
     try r.step();
-    try testing.expectEqual(0x8000_0001, r.long(1));
+    try testing.expectEqual(0x8000_0001, r.t.long(1));
 }
 
 test "a member that fails the job is not caught by a trap mask (F3)" {
@@ -974,7 +964,7 @@ test "xsend: a Canceled from the interface is the job cancelled, never a cable f
     for (0..3) |_| try testing.expectError(error.Canceled, r.step());
     try testing.expectEqual(3, s.calls);
     try testing.expectEqualStrings("unset", r.t.content(reg.S1));
-    try testing.expectEqual(0x7FFF_FFFF, r.long(1));
+    try testing.expectEqual(0x7FFF_FFFF, r.t.long(1));
     try testing.expectEqual(errors.err_none, m.raised);
     try testing.expectEqual(-1, m.trap_bit);
     try testing.expectEqualStrings("", m.failure);

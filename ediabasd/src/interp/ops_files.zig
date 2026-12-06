@@ -25,12 +25,13 @@ pub const Ctx = struct { files: *files.Files };
 
 pub const mnemonics = [_][]const u8{ "fopen", "fclose", "fread", "freadln", "fseek", "fseekln", "ftell", "ftellln" };
 
-const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void;
+const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void;
 /// The handler of each of `mnemonics`, in its order.
 const handlers = [mnemonics.len]Fn{ fopen, fclose, fread, freadln, fseek, fseekln, ftell, ftellln };
 
-/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted.
-pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) OpError!void {
+/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted. Canceled comes only from
+/// fopen (a cancel inside the open, handed on: the run loop ends the job as cancelled).
+pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
     inline for (mnemonics, handlers) |name, h| {
         if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
     }
@@ -48,8 +49,9 @@ fn handle(m: *Machine, a: *const Operand) OpError!i64 {
 /// empty one (upstream's memory map throws on it), a sixth file or one above the size cap is
 /// SetError(BIP-0006), which ends the job unless its trap is masked; when it does not, the
 /// handle is -1. Then SetRawData(handle) into arg 0 and UpdateFlags(handle, 1): Z and S of its
-/// low byte (C and V kept).
-pub fn fopen(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+/// low byte (C and V kept). A cancel delivered inside the open is no failure of it: Canceled is
+/// handed on before SetError and before arg 0 is written (ruling R-fopencancel).
+pub fn fopen(ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void {
     _ = try ops_core.register(m, &ins.a0, "OpFopen: Invalid type");
     const path = try ins.a1.string(m);
     var h: i32 = -1;
@@ -57,11 +59,12 @@ pub fn fopen(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
         h = opened;
     } else |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
+        error.Canceled => return error.Canceled,
         error.NotFound, error.Outside, error.Ambiguous, error.Unreadable, error.Empty, error.NoHandle, error.TooLarge => try m.setError(errors.bip_0006),
     }
     const v: u32 = @bitCast(h);
     try ins.a0.setValue(m, v);
-    return ops_core.updateFlags(m, v, 1);
+    return m.updateFlags(v, 1);
 }
 
 /// OpFclose (EdOperations.cs:1006): CloseUserFile of arg 0's handle; a handle outside 0 to 4
@@ -100,10 +103,10 @@ pub fn freadln(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
     // A line longer than any string register can be fails SetArrayData whatever its bytes are:
     // it is handed on as it is, so a long line is never copied.
     if (bytes.len > Machine.string_size_cap) return ins.a0.setArray(m, bytes);
-    m.scratch.clearRetainingCapacity();
-    try m.scratch.ensureTotalCapacity(m.arena, bytes.len);
-    for (bytes) |b| m.scratch.appendAssumeCapacity(lineByte(b));
-    return ins.a0.setArray(m, m.scratch.items);
+    m.work.clearRetainingCapacity();
+    try m.work.ensureTotalCapacity(m.arena, bytes.len);
+    for (bytes) |b| m.work.appendAssumeCapacity(lineByte(b));
+    return ins.a0.setArray(m, m.work.items);
 }
 
 /// Encoding.GetBytes (Windows-1252, .NET's) of the char `(Char)b`: the byte itself, except the
@@ -145,7 +148,7 @@ pub fn ftell(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
         break :p 0;
     };
     try ins.a0.setValue(m, position);
-    return ops_core.updateFlags(m, position, 4);
+    return m.updateFlags(position, 4);
 }
 
 /// OpFtellln (EdOperations.cs:1215): arg 0 must be a register. The number of the line Position
@@ -159,7 +162,7 @@ pub fn ftellln(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
         break :l 0;
     };
     try ins.a0.setValue(m, line);
-    return ops_core.updateFlags(m, line, 4);
+    return m.updateFlags(line, 4);
 }
 
 // ---- tests ---------------------------------------------------------------------------------
@@ -219,25 +222,9 @@ const Rig = struct {
         try r.t.s(s, p);
     }
 
-    /// Runs the instruction at m.pc as the run loop does.
+    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
     fn step(r: *Rig) !void {
-        const m = &r.t.m;
-        const i = try operand.decode(m, run.isNear);
-        m.pc = i.next;
-        const op = run.opcode(i.opcode).?;
-        switch (op.kind) {
-            .core => |h| try h(m, &i),
-            .host => try exec(.{ .files = &r.files }, m, op, &i),
-            .unimplemented => return error.TestUnexpectedResult,
-        }
-    }
-
-    fn int(r: *Rig, i: usize) u16 {
-        return std.mem.readInt(u16, r.t.m.ints[i * 2 ..][0..2], .little);
-    }
-
-    fn long(r: *Rig, l: usize) u32 {
-        return std.mem.readInt(u32, r.t.m.ints[l * 4 ..][0..4], .little);
+        return r.t.stepHost(exec, Ctx{ .files = &r.files });
     }
 
     fn openCount(r: *Rig) usize {
@@ -282,10 +269,10 @@ test "fopen: a file beside the SGBD opens; the register gets its handle and the 
     try r.t.setReg(reg.I0, 0x1234);
     m.flags = .{ .carry = true, .overflow = true, .sign = true };
     try r.step();
-    try testing.expectEqual(0, r.int(0));
+    try testing.expectEqual(0, r.t.int(0));
     try testing.expectEqual(machine.Flags{ .carry = true, .overflow = true, .zero = true }, m.flags);
     try r.step();
-    try testing.expectEqual(1, r.long(1));
+    try testing.expectEqual(1, r.t.long(1));
     try testing.expectEqual(machine.Flags{ .carry = true, .overflow = true }, m.flags);
     try testing.expectEqual(2, r.openCount());
     // Arg 0 not a register: upstream's ArgumentOutOfRangeException, nothing opened.
@@ -311,14 +298,38 @@ test "fopen: a missing file is BIP-0006 and the handle register is left as upstr
     try r.t.setReg(reg.I0, 0x1234);
     try testing.expectError(error.Raised, r.step());
     try testing.expectEqual(errors.bip_0006, m.raised);
-    try testing.expectEqual(0x1234, r.int(0));
+    try testing.expectEqual(0x1234, r.t.int(0));
     m.raised = errors.err_none;
     try r.step();
     try r.step();
     try testing.expectEqual(errors.err_none, m.raised);
-    try testing.expectEqual(0xFFFF, r.int(0));
+    try testing.expectEqual(0xFFFF, r.t.int(0));
     try testing.expect(!m.flags.zero and m.flags.sign);
     try testing.expectEqual(errors.trapBit(errors.bip_0006), m.trap_bit);
+    try testing.expectEqual(0, r.openCount());
+}
+
+test "fopen: a cancel inside the open is handed on as Canceled: no SetError, the register untouched, trapped or not" {
+    // Ruling R-fopencancel: a cancel is never an EDIABAS error. The open's error.Canceled leaves
+    // fopen as it is, before SetError and before arg 0 is written, so the run loop ends the job
+    // as cancelled; BIP-0006 masked would have let the job go on with the cancel lost.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: best_asm.Asm = .init(arena.allocator());
+    _ = a.op("fopen", .{ .reg_i = reg.I0 }, .{ .reg_s = reg.S1 });
+    const r = try Rig.create(&a, 1024);
+    defer r.destroy();
+    try r.write("fixture.txt", "line one\n");
+    try r.path(reg.S1, "/fixture.txt");
+    const m = &r.t.m;
+    try r.t.setReg(reg.I0, 0x1234);
+    m.trap_mask = bip_0006_mask;
+    var vtable: std.Io.VTable = undefined;
+    r.files.io = @import("../testing/ecu.zig").cancelingIo(&vtable, .dir_open_file);
+    try testing.expectError(error.Canceled, r.step());
+    try testing.expectEqual(0x1234, r.t.int(0));
+    try testing.expectEqual(-1, m.trap_bit);
+    try testing.expectEqual(errors.err_none, m.error_last);
     try testing.expectEqual(0, r.openCount());
 }
 
@@ -356,7 +367,7 @@ test "fopen: every path that resolves outside the Ecu folder is BIP-0006, and no
         try r.t.setReg(reg.I0, 0x1234);
         try testing.expectError(error.Raised, r.step());
         try testing.expectEqual(errors.bip_0006, m.raised);
-        try testing.expectEqual(0x1234, r.int(0));
+        try testing.expectEqual(0x1234, r.t.int(0));
         m.raised = errors.err_none;
     }
     for ([_][]const u8{ outside, "/etc/hosts", "in.txt" }) |p| {
@@ -380,7 +391,7 @@ test "fopen: a NUL ends the path, as GetStringData reads it" {
     try r.write("in.txt", "in\n");
     try r.path(reg.S1, "/in.txt\x00/../out.txt");
     try r.step();
-    try testing.expectEqual(0, r.int(0));
+    try testing.expectEqual(0, r.t.int(0));
     try testing.expectEqualStrings("in", r.files.readLine(0).?.?);
 }
 
@@ -394,7 +405,7 @@ test "fopen: the name is found without case" {
     try r.write("Fixture.Txt", "x\n");
     try r.path(reg.S1, "/FIXTURE.TXT");
     try r.step();
-    try testing.expectEqual(0, r.int(0));
+    try testing.expectEqual(0, r.t.int(0));
     try testing.expectEqual(1, r.openCount());
 }
 
@@ -451,15 +462,15 @@ test "fopen: the sixth open file fails as upstream's full handle table does" {
     try r.step();
     for (0..files.max_files) |i| {
         try r.step();
-        try testing.expectEqual(i, r.long(1));
+        try testing.expectEqual(i, r.t.long(1));
     }
     try testing.expectEqual(-1, m.trap_bit);
     try r.step();
-    try testing.expectEqual(0xFFFF_FFFF, r.long(1));
+    try testing.expectEqual(0xFFFF_FFFF, r.t.long(1));
     try testing.expectEqual(errors.trapBit(errors.bip_0006), m.trap_bit);
     try r.step();
     try r.step();
-    try testing.expectEqual(3, r.long(1));
+    try testing.expectEqual(3, r.t.long(1));
 }
 
 test "fopen: a file larger than 32 MiB is refused" {
@@ -484,7 +495,7 @@ test "fopen: a file larger than 32 MiB is refused" {
     try cap.setLength(io, sgbd.max_file_bytes);
     cap.close(io);
     try r.step();
-    try testing.expectEqual(0, r.int(0));
+    try testing.expectEqual(0, r.t.int(0));
 }
 
 test "fclose: an unknown handle, and a handle closed twice, answer as upstream" {
@@ -657,11 +668,11 @@ test "fseek, fseekln, ftell, ftellln on fixture.txt give FILE_READ's golden resu
     const got = [_]struct { []const u8, Want }{
         .{ "LINE1", .{ .text = r.t.content(reg.S2) } },
         .{ "LINE2", .{ .text = r.t.content(reg.S3) } },
-        .{ "POS", .{ .int = r.long(1) } },
-        .{ "LINEPOS", .{ .int = r.long(2) } },
+        .{ "POS", .{ .int = r.t.long(1) } },
+        .{ "LINEPOS", .{ .int = r.t.long(2) } },
         .{ "BYTE0", .{ .int = r.t.m.ints[0xC] } },
         .{ "LINE2_AGAIN", .{ .text = r.t.content(reg.S4) } },
-        .{ "HANDLE", .{ .int = r.int(0) } },
+        .{ "HANDLE", .{ .int = r.t.int(0) } },
     };
     try testing.expectEqual(got.len, set.len);
     for (got, set) |g, s| {
@@ -697,10 +708,10 @@ test "ftell, ftellln: the flags by four bytes; an unknown handle is BIP-0006, th
     try r.step();
     try r.step();
     try r.step();
-    try testing.expectEqual(0xFFFF_FFFF, r.long(1));
+    try testing.expectEqual(0xFFFF_FFFF, r.t.long(1));
     try testing.expect(m.flags.sign and !m.flags.zero);
     try r.step();
-    try testing.expectEqual(2, r.long(2));
+    try testing.expectEqual(2, r.t.long(2));
     try testing.expect(!m.flags.sign and !m.flags.zero);
     for (0..2) |_| {
         try testing.expectError(error.Raised, r.step());
@@ -709,9 +720,9 @@ test "ftell, ftellln: the flags by four bytes; an unknown handle is BIP-0006, th
     }
     try r.step();
     try r.step();
-    try testing.expectEqual(0, r.long(1));
+    try testing.expectEqual(0, r.t.long(1));
     try testing.expect(m.flags.zero);
     try r.step();
-    try testing.expectEqual(0, r.long(2));
+    try testing.expectEqual(0, r.t.long(2));
     try testing.expect(m.flags.zero);
 }

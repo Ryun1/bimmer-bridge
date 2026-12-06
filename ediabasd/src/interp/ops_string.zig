@@ -24,7 +24,6 @@ const Operand = operand.Operand;
 const Reg = machine.Reg;
 
 const register = ops_core.register;
-const updateFlags = ops_core.updateFlags;
 
 /// Machine.work emptied, holding a copy of `bytes`.
 fn workCopy(m: *Machine, bytes: []const u8) OpError![]u8 {
@@ -94,7 +93,7 @@ pub fn slen(m: *Machine, ins: *const Instruction) OpError!void {
     try ins.a0.setValue(m, try ins.a1.dataLen(m, false));
     m.flags.overflow = false;
     const v = try ins.a0.value(m);
-    return updateFlags(m, v, try ins.a0.dataLen(m, false));
+    return m.updateFlags(v, try ins.a0.dataLen(m, false));
 }
 
 /// OpSpaste (EdOperations.cs:2190): inserts the second operand's bytes into the string register
@@ -234,7 +233,7 @@ pub fn strlen(m: *Machine, ins: *const Instruction) OpError!void {
     const result: u32 = @intCast(@min(s.len, std.math.maxInt(u32))); // a register's buffer or an immediate: below 2^31
     try ins.a0.setValue(m, result);
     m.flags.overflow = false;
-    return updateFlags(m, result, try ins.a0.dataLen(m, false));
+    return m.updateFlags(result, try ins.a0.dataLen(m, false));
 }
 
 /// OpSsize (EdOperations.cs:2340): ArrayMaxBufSize, the running file's string size (1024 by
@@ -251,26 +250,6 @@ const trace = @import("trace.zig");
 const best_asm = @import("../testing/best_asm.zig");
 const reg = best_asm.reg;
 const TestRig = operand.TestRig;
-
-/// Runs the instruction at m.pc as the run loop does: decode, pc past it, the handler.
-fn step(t: *TestRig, comptime h: anytype) !void {
-    const i = try operand.decode(&t.m, run.isNear);
-    t.m.pc = i.next;
-    try h(&t.m, &i);
-}
-
-/// The code of `a`, in a rig with a 1024-byte string size.
-fn rigOf(a: *best_asm.Asm) !*TestRig {
-    return TestRig.create(a.bytes(), 1024);
-}
-
-fn flagsOf(c: bool, z: bool, s: bool, v: bool) machine.Flags {
-    return .{ .carry = c, .zero = z, .sign = s, .overflow = v };
-}
-
-fn value(t: *TestRig, r: u8) !u32 {
-    return Reg.fromOpcode(r).?.value(&t.m);
-}
 
 /// Steps the instruction at m.pc as the run loop does, its ">" and "<" lines written, and holds
 /// them to a pair of lines of the .NET reference trace (dev/golden/trace-fixtures.txt.gz), each
@@ -303,21 +282,21 @@ test "scmp: Zero set when the byte arrays are equal, length and terminator inclu
         .op("scmp", .{ .reg_s = reg.S1 }, .{ .imm_str = "ABC" }) // no terminator: lengths differ
         .op("scmp", .{ .imm_str = "" }, .{ .reg_s = reg.S3 }) // two empty arrays
         .op("scmp", .{ .reg_s = reg.S1 }, .{ .imm8 = 1 }); // a value: GetArrayData fails
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S1, "ABC\x00");
     try t.s(reg.S2, "ABD\x00");
-    m.flags = flagsOf(true, true, true, true);
+    m.flags = TestRig.flagsOf(true, true, true, true);
     try expectTraced(t, scmp, "scmp", ">00000394: scmp S1: \"ABC\", S2: \"ABD\"", "<00000398: scmp S1: \"ABC\", S2: \"ABD\"");
-    try testing.expectEqual(flagsOf(true, false, true, true), m.flags);
-    try step(t, scmp);
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags);
-    try step(t, scmp);
+    try testing.expectEqual(TestRig.flagsOf(true, false, true, true), m.flags);
+    try t.step(scmp);
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags);
+    try t.step(scmp);
     try testing.expect(!m.flags.zero);
-    try step(t, scmp);
+    try t.step(scmp);
     try testing.expect(m.flags.zero);
-    try testing.expectError(error.Failed, step(t, scmp));
+    try testing.expectError(error.Failed, t.step(scmp));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
 }
 
@@ -331,21 +310,21 @@ test "strcmp sets Zero when the strings differ (quirk)" {
         .op("strcmp", .{ .reg_s = reg.S1 }, .{ .imm_str = "ABC\x00XYZ" }) // up to the first zero
         .op("strcmp", .{ .reg_s = reg.S3 }, .{ .imm_str = "" }) // two empty strings
         .op("strcmp", .{ .imm8 = 1 }, .{ .reg_s = reg.S1 }); // a value: GetArrayData fails
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S1, "ABC\x00");
     try t.s(reg.S2, "ABD\x00");
-    m.flags = flagsOf(true, false, true, true);
+    m.flags = TestRig.flagsOf(true, false, true, true);
     try expectTraced(t, strcmp, "strcmp", ">000003F9: strcmp S1: \"ABC\", S2: \"ABD\"", "<000003FD: strcmp S1: \"ABC\", S2: \"ABD\"");
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags); // differ: Z set
-    try step(t, strcmp);
-    try testing.expectEqual(flagsOf(true, false, true, true), m.flags); // equal: Z clear
-    try step(t, strcmp);
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags); // differ: Z set
+    try t.step(strcmp);
+    try testing.expectEqual(TestRig.flagsOf(true, false, true, true), m.flags); // equal: Z clear
+    try t.step(strcmp);
     try testing.expect(!m.flags.zero);
-    try step(t, strcmp);
+    try t.step(strcmp);
     try testing.expect(!m.flags.zero);
-    try testing.expectError(error.Failed, step(t, strcmp));
+    try testing.expectError(error.Failed, t.step(strcmp));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
 }
 
@@ -358,25 +337,25 @@ test "scat: the second operand's bytes after the first's, the first's terminator
         .op("scat", .{ .idx_imm = .{ .r = reg.S3, .idx = 1 } }, .{ .imm_str = "Z" }) // SetRawData at the index
         .op("scat", .{ .imm_str = "A" }, .{ .imm_str = "B" })
         .op("scat", .{ .reg_l = reg.L0 }, .{ .imm_str = "B" });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S1, "ABC\x00");
-    m.flags = flagsOf(true, true, true, true);
+    m.flags = TestRig.flagsOf(true, true, true, true);
     try expectTraced(t, scat, "scat", ">000004A5: scat S1: \"ABC\", #\"DE\"", "<000004AD: scat S1: {$41.B,$42.B,$43.B,$0.B,$44.B,$45.B,$0.B}, #\"DE\"");
     try testing.expectEqualSlices(u8, "ABC\x00DE\x00", t.content(reg.S1));
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags);
-    try step(t, scat);
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags);
+    try t.step(scat);
     try testing.expectEqualSlices(u8, "", t.content(reg.S2));
     // S3[#1] reads the buffer from index 1 to its end (1023 bytes); with "Z" that is 1024, past
     // ArrayMaxSize: BIP_0001 before anything is written.
     try t.s(reg.S3, "xy");
-    try testing.expectError(error.Raised, step(t, scat));
+    try testing.expectError(error.Raised, t.step(scat));
     try testing.expectEqual(errors.bip_0001, m.raised);
     try testing.expectEqualSlices(u8, "xy", t.content(reg.S3));
-    try testing.expectError(error.Failed, step(t, scat));
+    try testing.expectError(error.Failed, t.step(scat));
     try testing.expectEqualStrings("OpScat: Invalid type", m.failure);
-    try testing.expectError(error.Failed, step(t, scat));
+    try testing.expectError(error.Failed, t.step(scat));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
 }
 
@@ -392,30 +371,30 @@ test "scut: a count from the end, the terminator among the bytes it removes; a c
         .op("scut", .{ .reg_s = reg.S5 }, .{ .imm_str = "A" }) // GetValueData() of bytes
         .op("scut", .{ .idx_imm = .{ .r = reg.S5, .idx = 0 } }, .{ .imm8 = 1 }) // SetArrayData: reg_s only
         .op("scut", .{ .imm_str = "AB" }, .{ .imm8 = 1 });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S3, "ABCDEF\x00");
     try t.s(reg.S4, "AB\x00");
     try t.s(reg.S5, "XY\x00");
-    m.flags = flagsOf(true, true, true, true);
+    m.flags = TestRig.flagsOf(true, true, true, true);
     try expectTraced(t, scut, "scut", ">000004E4: scut S3: \"ABCDEF\", #$3.B", "<000004E8: scut S3: {$41.B,$42.B,$43.B,$44.B}, #$3.B");
     try testing.expectEqualSlices(u8, "ABCD", t.content(reg.S3));
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags);
-    try step(t, scut);
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags);
+    try t.step(scut);
     try testing.expectEqualSlices(u8, "", t.content(reg.S3));
-    try step(t, scut);
+    try t.step(scut);
     try testing.expectEqualSlices(u8, "", t.content(reg.S4));
     try t.s(reg.S4, "AB\x00");
-    try step(t, scut);
+    try t.step(scut);
     try testing.expectEqualSlices(u8, "", t.content(reg.S4));
-    try step(t, scut);
+    try t.step(scut);
     try testing.expectEqualSlices(u8, "XY\x00", t.content(reg.S5));
-    try testing.expectError(error.Failed, step(t, scut));
+    try testing.expectError(error.Failed, t.step(scut));
     try testing.expectEqualStrings("Operand.GetValueData: Invalid data length", m.failure);
-    try testing.expectError(error.Failed, step(t, scut));
+    try testing.expectError(error.Failed, t.step(scut));
     try testing.expectEqualStrings("Operand.SetArrayData: Invalid address mode", m.failure);
-    try testing.expectError(error.Failed, step(t, scut));
+    try testing.expectError(error.Failed, t.step(scut));
     try testing.expectEqualStrings("OpScut: Invalid type", m.failure);
 }
 
@@ -430,31 +409,31 @@ test "slen: the operand's length, terminator included; V cleared, Z and S by the
         .op("slen", .{ .reg_l = reg.L4 }, .{ .imm16 = 7 }) // a value's length: 2
         .op("slen", .{ .reg_s = reg.S0 }, .{ .reg_s = reg.S1 }) // SetRawData's type check
         .op("slen", .{ .imm8 = 0 }, .{ .reg_s = reg.S1 });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S1, "ABC\x00");
     try t.s(reg.S2, &(@as([256]u8, @splat('x'))));
     try t.s(reg.S3, &(@as([128]u8, @splat('x'))));
     try t.setReg(reg.L4, 1);
-    m.flags = flagsOf(true, true, true, true);
+    m.flags = TestRig.flagsOf(true, true, true, true);
     try expectTraced(t, slen, "slen", ">0000043D: slen L4: $1, S1: \"ABC\"", "<00000441: slen L4: $4, S1: \"ABC\"");
-    try testing.expectEqual(4, try value(t, reg.L4));
-    try testing.expectEqual(flagsOf(true, false, false, false), m.flags); // C kept
-    try step(t, slen);
-    try testing.expectEqual(0, try value(t, reg.L4));
-    try testing.expectEqual(flagsOf(true, true, false, false), m.flags);
-    try step(t, slen);
-    try testing.expectEqual(0, try value(t, reg.B0));
+    try testing.expectEqual(4, try t.value(reg.L4));
+    try testing.expectEqual(TestRig.flagsOf(true, false, false, false), m.flags); // C kept
+    try t.step(slen);
+    try testing.expectEqual(0, try t.value(reg.L4));
+    try testing.expectEqual(TestRig.flagsOf(true, true, false, false), m.flags);
+    try t.step(slen);
+    try testing.expectEqual(0, try t.value(reg.B0));
     try testing.expect(m.flags.zero);
-    try step(t, slen);
-    try testing.expectEqual(0x80, try value(t, reg.B0));
-    try testing.expectEqual(flagsOf(true, false, true, false), m.flags);
-    try step(t, slen);
-    try testing.expectEqual(2, try value(t, reg.L4));
-    try testing.expectError(error.Failed, step(t, slen));
+    try t.step(slen);
+    try testing.expectEqual(0x80, try t.value(reg.B0));
+    try testing.expectEqual(TestRig.flagsOf(true, false, true, false), m.flags);
+    try t.step(slen);
+    try testing.expectEqual(2, try t.value(reg.L4));
+    try testing.expectError(error.Failed, t.step(slen));
     try testing.expectEqualStrings("Register.SetRawData: Invalid type", m.failure);
-    try testing.expectError(error.Failed, step(t, slen));
+    try testing.expectError(error.Failed, t.step(slen));
     try testing.expectEqualStrings("OpSlen: Invalid type", m.failure);
 }
 
@@ -468,26 +447,26 @@ test "strlen: up to the first zero; V cleared, Z and S by that length at the tar
         .op("strlen", .{ .reg_ab = reg.B0 }, .{ .reg_s = reg.S2 }) // 256: 0 in a byte, Z set
         .op("strlen", .{ .reg_l = reg.L4 }, .{ .imm8 = 1 }) // a value: GetArrayData fails
         .op("strlen", .{ .imm_str = "A" }, .{ .reg_s = reg.S1 });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S1, "ABC\x00");
     try t.s(reg.S2, &(@as([256]u8, @splat('x'))));
     try t.setReg(reg.L4, 4);
-    m.flags = flagsOf(true, true, true, true);
+    m.flags = TestRig.flagsOf(true, true, true, true);
     try expectTraced(t, strlen, "strlen", ">0000044B: strlen L4: $4, S1: \"ABC\"", "<0000044F: strlen L4: $3, S1: \"ABC\"");
-    try testing.expectEqual(flagsOf(true, false, false, false), m.flags);
-    try step(t, strlen);
-    try testing.expectEqual(2, try value(t, reg.L4));
-    try step(t, strlen);
-    try testing.expectEqual(0, try value(t, reg.L4));
-    try testing.expectEqual(flagsOf(true, true, false, false), m.flags);
-    try step(t, strlen);
-    try testing.expectEqual(0, try value(t, reg.B0));
+    try testing.expectEqual(TestRig.flagsOf(true, false, false, false), m.flags);
+    try t.step(strlen);
+    try testing.expectEqual(2, try t.value(reg.L4));
+    try t.step(strlen);
+    try testing.expectEqual(0, try t.value(reg.L4));
+    try testing.expectEqual(TestRig.flagsOf(true, true, false, false), m.flags);
+    try t.step(strlen);
+    try testing.expectEqual(0, try t.value(reg.B0));
     try testing.expect(m.flags.zero);
-    try testing.expectError(error.Failed, step(t, strlen));
+    try testing.expectError(error.Failed, t.step(strlen));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
-    try testing.expectError(error.Failed, step(t, strlen));
+    try testing.expectError(error.Failed, t.step(strlen));
     try testing.expectEqualStrings("OpStrlen:Invalid type", m.failure);
 }
 
@@ -505,30 +484,30 @@ test "spaste: inserts at the index; at or past the length nothing; S1[#i] or S1[
         .op("spaste", .{ .idx_reg_imm = .{ .r = reg.S5, .ri = reg.B1, .inc = 1 } }, .{ .imm_str = "X" })
         .op("spaste", .{ .idx_imm = .{ .r = reg.S5, .idx = 0 } }, .{ .imm8 = 1 }) // a value source
         .op("spaste", .{ .imm_str = "A" }, .{ .imm_str = "X" });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S5, "ABEF\x00");
-    m.flags = flagsOf(true, true, true, true);
-    try step(t, spaste);
+    m.flags = TestRig.flagsOf(true, true, true, true);
+    try t.step(spaste);
     try testing.expectEqualSlices(u8, "ABCDEF\x00", t.content(reg.S5));
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags);
-    try step(t, spaste);
-    try step(t, spaste);
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags);
+    try t.step(spaste);
+    try t.step(spaste);
     try testing.expectEqualSlices(u8, "ABCDEF\x00", t.content(reg.S5));
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqualSlices(u8, "ZABCDEF\x00", t.content(reg.S5));
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqualSlices(u8, "ZABCDEF\x00", t.content(reg.S5));
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqualSlices(u8, "", t.content(reg.S6));
-    try testing.expectError(error.Failed, step(t, spaste));
+    try testing.expectError(error.Failed, t.step(spaste));
     try testing.expectEqualStrings("OpSpaste: Invalid mode", m.failure);
-    try testing.expectError(error.Failed, step(t, spaste));
+    try testing.expectError(error.Failed, t.step(spaste));
     try testing.expectEqualStrings("OpSpaste: Invalid mode", m.failure);
-    try testing.expectError(error.Failed, step(t, spaste));
+    try testing.expectError(error.Failed, t.step(spaste));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
-    try testing.expectError(error.Failed, step(t, spaste));
+    try testing.expectError(error.Failed, t.step(spaste));
     try testing.expectEqualStrings("OpSpaste: Invalid type", m.failure);
 }
 
@@ -545,29 +524,29 @@ test "serase: removes a count from the index, a count past the end to the end; S
         .op("serase", .{ .idx_reg = .{ .r = reg.S4, .ri = reg.S1 } }, .{ .imm8 = 1 }) // a string index register
         .op("serase", .{ .idx_imm = .{ .r = reg.S4, .idx = 0 } }, .{ .imm_str = "A" }) // a count of bytes
         .op("serase", .{ .imm8 = 1 }, .{ .imm8 = 1 });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S4, "ABCDEF\x00");
     try t.setReg(reg.B1, 3);
-    m.flags = flagsOf(true, true, true, true);
-    try step(t, serase);
+    m.flags = TestRig.flagsOf(true, true, true, true);
+    try t.step(serase);
     try testing.expectEqualSlices(u8, "ADEF\x00", t.content(reg.S4));
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags);
-    try step(t, serase);
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags);
+    try t.step(serase);
     try testing.expectEqualSlices(u8, "ADE", t.content(reg.S4));
-    try step(t, serase);
-    try step(t, serase);
+    try t.step(serase);
+    try t.step(serase);
     try testing.expectEqualSlices(u8, "ADE", t.content(reg.S4));
-    try step(t, serase);
+    try t.step(serase);
     try testing.expectEqualSlices(u8, "", t.content(reg.S5));
-    try testing.expectError(error.Failed, step(t, serase));
+    try testing.expectError(error.Failed, t.step(serase));
     try testing.expectEqualStrings("OpSerase: Invalid mode", m.failure);
-    try testing.expectError(error.Failed, step(t, serase));
+    try testing.expectError(error.Failed, t.step(serase));
     try testing.expectEqualStrings("Register.GetValueData: Invalid data type", m.failure);
-    try testing.expectError(error.Failed, step(t, serase));
+    try testing.expectError(error.Failed, t.step(serase));
     try testing.expectEqualStrings("Operand.GetValueData: Invalid data length", m.failure);
-    try testing.expectError(error.Failed, step(t, serase));
+    try testing.expectError(error.Failed, t.step(serase));
     try testing.expectEqualStrings("OpSerase: Invalid type", m.failure);
 }
 
@@ -579,14 +558,14 @@ test "serase's end is start + count as uint: a count that wraps past 2^32 remove
     _ = a.op("serase", .{ .idx_imm = .{ .r = reg.S4, .idx = 2 } }, .{ .imm32 = 0xFFFFFFFF }) // end 1: nothing
         .op("serase", .{ .idx_imm = .{ .r = reg.S4, .idx = 2 } }, .{ .imm32 = 0xFFFFFFFE }) // end 0: nothing
         .op("serase", .{ .idx_imm = .{ .r = reg.S4, .idx = 2 } }, .{ .imm32 = 0x7FFFFFFF }); // no wrap: to the end
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     try t.s(reg.S4, "ABCDEF\x00");
-    try step(t, serase);
+    try t.step(serase);
     try testing.expectEqualSlices(u8, "ABCDEF\x00", t.content(reg.S4));
-    try step(t, serase);
+    try t.step(serase);
     try testing.expectEqualSlices(u8, "ABCDEF\x00", t.content(reg.S4));
-    try step(t, serase);
+    try t.step(serase);
     try testing.expectEqualSlices(u8, "AB", t.content(reg.S4));
 }
 
@@ -599,19 +578,19 @@ test "srevrs: the bytes reversed, the terminator moved to the front; its type me
         .op("srevrs", .{ .reg_s = reg.S7 }, .none) // empty
         .op("srevrs", .{ .idx_imm = .{ .r = reg.S6, .idx = 0 } }, .none) // SetArrayData: reg_s only
         .op("srevrs", .{ .imm_str = "AB" }, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S6, "ABC\x00");
-    m.flags = flagsOf(true, true, true, true);
+    m.flags = TestRig.flagsOf(true, true, true, true);
     try expectTraced(t, srevrs, "srevrs", ">000005B9: srevrs S6: \"ABC\"", "<000005BC: srevrs S6: {$0.B,$43.B,$42.B,$41.B}");
     try testing.expectEqualSlices(u8, "\x00CBA", t.content(reg.S6));
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags);
-    try step(t, srevrs);
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags);
+    try t.step(srevrs);
     try testing.expectEqualSlices(u8, "", t.content(reg.S7));
-    try testing.expectError(error.Failed, step(t, srevrs));
+    try testing.expectError(error.Failed, t.step(srevrs));
     try testing.expectEqualStrings("Operand.SetArrayData: Invalid address mode", m.failure);
-    try testing.expectError(error.Failed, step(t, srevrs));
+    try testing.expectError(error.Failed, t.step(srevrs));
     try testing.expectEqualStrings("OpSpaste: Invalid type", m.failure);
 }
 
@@ -643,55 +622,55 @@ test "stoken: each token, the separator setspc set, a token past the end" {
         .op("stoken", .{ .reg_s = reg.S7 }, .{ .imm8 = 1 }) // a value
         .op("stoken", .{ .imm_str = "A" }, .{ .imm_str = "a,b" })
         .op("setspc", .{ .imm8 = 1 }, .{ .imm8 = 1 }); // a value separator
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S7, "none\x00");
-    m.flags = flagsOf(true, true, true, true);
+    m.flags = TestRig.flagsOf(true, true, true, true);
     try expectTraced(t, setspc, "setspc", ">000005E2: setspc #\",;\", #$2.B", "<000005EA: setspc #\",;\", #$2.B");
     try testing.expectEqualSlices(u8, ",;", m.token_separator.items);
     try testing.expectEqual(2, m.token_index);
     try expectTraced(t, stoken, "stoken", ">000005EA: stoken S7: \"none\", #\"a,b;c\"", "<000005F5: stoken S7: \"b\", #\"a,b;c\"");
     try testing.expectEqualSlices(u8, "b\x00", t.content(reg.S7));
-    try testing.expectEqual(flagsOf(true, false, true, true), m.flags);
-    try step(t, setspc);
-    try step(t, stoken);
+    try testing.expectEqual(TestRig.flagsOf(true, false, true, true), m.flags);
+    try t.step(setspc);
+    try t.step(stoken);
     try testing.expectEqualSlices(u8, "a\x00", t.content(reg.S7));
-    try step(t, setspc);
-    try step(t, stoken);
+    try t.step(setspc);
+    try t.step(stoken);
     try testing.expectEqualSlices(u8, "c\x00", t.content(reg.S7));
     for (0..2) |_| {
         m.flags.zero = false;
-        try step(t, setspc);
-        try step(t, stoken);
+        try t.step(setspc);
+        try t.step(stoken);
         try testing.expectEqualSlices(u8, "c\x00", t.content(reg.S7));
         try testing.expect(m.flags.zero);
     }
     m.flags.zero = false;
-    try step(t, setspc);
-    try step(t, stoken);
+    try t.step(setspc);
+    try t.step(stoken);
     try testing.expect(m.flags.zero);
-    try step(t, setspc);
+    try t.step(setspc);
     try expectTraced(t, stoken, "stoken", ">000006DD: stoken S7: \"c\", #\"a,,b\"", "<000006E7: stoken S7: { }, #\"a,,b\"");
     try testing.expectEqualSlices(u8, "", t.content(reg.S7));
     try testing.expect(!m.flags.zero);
     try t.s(reg.S7, "keep\x00");
-    try step(t, setspc);
-    try step(t, stoken);
+    try t.step(setspc);
+    try t.step(stoken);
     try testing.expect(m.flags.zero);
     try testing.expectEqualSlices(u8, "keep\x00", t.content(reg.S7));
-    try step(t, setspc);
-    try step(t, stoken);
+    try t.step(setspc);
+    try t.step(stoken);
     try testing.expectEqualSlices(u8, "", t.content(reg.S7));
     try testing.expect(!m.flags.zero);
-    try step(t, setspc);
-    try step(t, stoken);
+    try t.step(setspc);
+    try t.step(stoken);
     try testing.expectEqualSlices(u8, "b\x00", t.content(reg.S7));
-    try testing.expectError(error.Failed, step(t, stoken));
+    try testing.expectError(error.Failed, t.step(stoken));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
-    try testing.expectError(error.Failed, step(t, stoken));
+    try testing.expectError(error.Failed, t.step(stoken));
     try testing.expectEqualStrings("OpStoken Invalid type", m.failure);
-    try testing.expectError(error.Failed, step(t, setspc));
+    try testing.expectError(error.Failed, t.step(setspc));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
 }
 
@@ -703,13 +682,13 @@ test "setspc and stoken in a later job: the separator and index stay with the in
     _ = a.op("setspc", .{ .imm_str = " \x00" }, .{ .imm8 = 2 });
     const second = a.bytes().len;
     _ = a.op("stoken", .{ .reg_s = reg.S0 }, .{ .imm_str = "x y z\x00" });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
-    try step(t, setspc);
+    try t.step(setspc);
     try m.beginJob(&t.unit, &t.job, .own, "");
     m.pc = @intCast(second);
-    try step(t, stoken);
+    try t.step(stoken);
     try testing.expectEqualSlices(u8, "y\x00", t.content(reg.S0));
 }
 
@@ -728,7 +707,7 @@ test "strcat counts the terminator (quirk)" {
         .op("strcat", .{ .idx_imm = .{ .r = reg.S8, .idx = 0 } }, .{ .imm_str = "" }) // to the buffer's end: 1024
         .op("strcat", .{ .idx_imm = .{ .r = reg.S8, .idx = 1000 } }, .{ .imm_str = "A" }) // 24: SetArrayData's mode
         .op("strcat", .{ .imm_str = "A" }, .{ .imm_str = "B" });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S8, "AB\x00");
@@ -736,27 +715,27 @@ test "strcat counts the terminator (quirk)" {
     try t.s(reg.SA, &(@as([1022]u8, @splat('A')) ++ .{0}));
     try t.s(reg.SB, "AB\x00XY");
     try t.s(reg.SD, &(@as([1024]u8, @splat('A'))));
-    m.flags = flagsOf(true, true, true, true);
+    m.flags = TestRig.flagsOf(true, true, true, true);
     try expectTraced(t, strcat, "strcat", ">00000701: strcat S8: \"AB\", #\"CD\"", "<00000709: strcat S8: \"ABCD\", #\"CD\"");
     try testing.expectEqualSlices(u8, "ABCD\x00", t.content(reg.S8));
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags);
-    try step(t, strcat);
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags);
+    try t.step(strcat);
     try testing.expectEqual(1023, t.content(reg.S9).len);
     try testing.expectEqualSlices(u8, "AAAWXY\x00", t.content(reg.S9)[1016..]);
-    try step(t, strcat);
+    try t.step(strcat);
     try testing.expectEqual(1023, t.content(reg.SA).len);
     try testing.expectEqualSlices(u8, "AA\x00", t.content(reg.SA)[1020..]);
-    try step(t, strcat);
+    try t.step(strcat);
     try testing.expectEqualSlices(u8, "ABCD\x00", t.content(reg.SB));
-    try step(t, strcat);
+    try t.step(strcat);
     try testing.expectEqualSlices(u8, "", t.content(reg.SC));
-    try testing.expectError(error.Failed, step(t, strcat));
+    try testing.expectError(error.Failed, t.step(strcat));
     try testing.expectEqualStrings("Length cannot be less than zero.", m.failure);
-    try testing.expectError(error.Failed, step(t, strcat));
+    try testing.expectError(error.Failed, t.step(strcat));
     try testing.expectEqualStrings("Length cannot be less than zero.", m.failure);
-    try testing.expectError(error.Failed, step(t, strcat));
+    try testing.expectError(error.Failed, t.step(strcat));
     try testing.expectEqualStrings("Operand.SetArrayData: Invalid address mode", m.failure);
-    try testing.expectError(error.Failed, step(t, strcat));
+    try testing.expectError(error.Failed, t.step(strcat));
     try testing.expectEqualStrings("OpStrcat: Invalid type", m.failure);
 }
 
@@ -768,18 +747,18 @@ test "ssize: the file's string size, ArrayMaxBufSize; no flag (EdOperations.cs:2
         .op("ssize", .{ .reg_ab = reg.B0 }, .none) // its low byte
         .op("ssize", .{ .reg_s = reg.S0 }, .none)
         .op("ssize", .{ .imm8 = 0 }, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.setReg(reg.L4, 0x3FE);
-    m.flags = flagsOf(true, true, true, true);
+    m.flags = TestRig.flagsOf(true, true, true, true);
     try expectTraced(t, ssize, "ssize", ">00000B5E: ssize L4: $3FE", "<00000B61: ssize L4: $400");
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags);
-    try step(t, ssize);
-    try testing.expectEqual(0, try value(t, reg.B0));
-    try testing.expectError(error.Failed, step(t, ssize));
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags);
+    try t.step(ssize);
+    try testing.expectEqual(0, try t.value(reg.B0));
+    try testing.expectError(error.Failed, t.step(ssize));
     try testing.expectEqualStrings("Register.SetRawData: Invalid type", m.failure);
-    try testing.expectError(error.Failed, step(t, ssize));
+    try testing.expectError(error.Failed, t.step(ssize));
     try testing.expectEqualStrings("OpSsize: Invalid type", m.failure);
 
     // A file whose string size is 2048: the registers grow to it, and ssize says so.
@@ -787,8 +766,8 @@ test "ssize: the file's string size, ArrayMaxBufSize; no flag (EdOperations.cs:2
     _ = b.op("ssize", .{ .reg_l = reg.L4 }, .none);
     const big = try TestRig.create(b.bytes(), 2048);
     defer big.destroy();
-    try step(big, ssize);
-    try testing.expectEqual(2048, try value(big, reg.L4));
+    try big.step(ssize);
+    try testing.expectEqual(2048, try big.value(reg.L4));
 }
 
 test "a result longer than the register is BIP_0001; the register's capacity edge is upstream's (quirk)" {
@@ -805,7 +784,7 @@ test "a result longer than the register is BIP_0001; the register's capacity edg
         .op("spaste", .{ .idx_imm = .{ .r = reg.S1, .idx = 1023 } }, .{ .imm_str = "" }) // the index: BIP_0001
         .op("spaste", .{ .idx_imm = .{ .r = reg.S1, .idx = 1022 } }, .{ .imm_str = "" }) // 1022 < 1023: pastes nothing
         .op("scat", .{ .reg_s = reg.S3 }, .{ .reg_s = reg.S3 }); // unmasked: the job ends
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     const full = @as([1022]u8, @splat('A'));
@@ -813,29 +792,29 @@ test "a result longer than the register is BIP_0001; the register's capacity edg
     try t.s(reg.S2, &full);
     try t.s(reg.S3, &(@as([600]u8, @splat('x'))));
     m.trap_mask = 0xFFFFFFFF;
-    try step(t, scat);
+    try t.step(scat);
     try testing.expectEqual(1023, t.content(reg.S1).len);
     try testing.expectEqual(-1, m.trap_bit);
-    try step(t, scat);
+    try t.step(scat);
     try testing.expectEqual(1023, t.content(reg.S1).len);
     try testing.expectEqual(0, m.trap_bit);
     m.trap_bit = -1;
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqual(1023, t.content(reg.S1).len);
     try testing.expectEqual(0, m.trap_bit);
     m.trap_bit = -1;
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqual(1023, t.content(reg.S2).len);
     try testing.expectEqual('D', t.content(reg.S2)[0]);
     try testing.expectEqual(-1, m.trap_bit);
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqual(0, m.trap_bit);
     m.trap_bit = -1;
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqual(-1, m.trap_bit);
     try testing.expectEqual(1023, t.content(reg.S1).len);
     m.trap_mask = 0;
-    try testing.expectError(error.Raised, step(t, scat));
+    try testing.expectError(error.Raised, t.step(scat));
     try testing.expectEqual(errors.bip_0001, m.raised);
     try testing.expectEqual(600, t.content(reg.S3).len);
 }
@@ -858,15 +837,15 @@ test "a string size of 0: ArrayMaxSize wraps and the register's buffer is the bo
     try testing.expectEqual(0xFFFFFFFF, m.arrayMaxSize());
     try t.s(reg.S1, &(@as([699]u8, @splat('x')) ++ .{0}));
     m.trap_mask = 0xFFFFFFFF;
-    try step(t, ssize);
-    try testing.expectEqual(0, try value(t, reg.L4));
+    try t.step(ssize);
+    try testing.expectEqual(0, try t.value(reg.L4));
     inline for (.{ scat, strcat, spaste }) |h| {
         m.trap_bit = -1;
-        try step(t, h);
+        try t.step(h);
         try testing.expectEqual(0, m.trap_bit);
         try testing.expectEqual(700, t.content(reg.S1).len);
     }
-    try step(t, serase);
+    try t.step(serase);
     try testing.expectEqual(699, t.content(reg.S1).len);
 }
 
@@ -879,16 +858,16 @@ test "bytes above 0x7F and an embedded zero pass through scat, scut, spaste and 
         .op("spaste", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .imm_str = "\x00\x9D" })
         .op("scut", .{ .reg_s = reg.S1 }, .{ .imm8 = 1 })
         .op("srevrs", .{ .reg_s = reg.S1 }, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     try t.s(reg.S1, "\x80\x00\xE4");
-    try step(t, scat);
+    try t.step(scat);
     try testing.expectEqualSlices(u8, "\x80\x00\xE4\x81\x00\xFF", t.content(reg.S1));
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqualSlices(u8, "\x80\x00\x9D\x00\xE4\x81\x00\xFF", t.content(reg.S1));
-    try step(t, scut);
+    try t.step(scut);
     try testing.expectEqualSlices(u8, "\x80\x00\x9D\x00\xE4\x81\x00", t.content(reg.S1));
-    try step(t, srevrs);
+    try t.step(srevrs);
     try testing.expectEqualSlices(u8, "\x00\x81\xE4\x00\x9D\x00\x80", t.content(reg.S1));
 }
 
@@ -900,14 +879,14 @@ test "stoken and strcat on bytes above 0x7F: each byte is one Windows-1252 chara
         .op("stoken", .{ .reg_s = reg.S0 }, .{ .imm_str = "\x80\xA7\xE4\x81\xA7x\x00" })
         .op("strcat", .{ .reg_s = reg.S0 }, .{ .imm_str = "\x9D\xFF\x00" })
         .op("strcmp", .{ .reg_s = reg.S0 }, .{ .imm_str = "\xE4\x81\x9D\xFF" });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
-    try step(t, setspc);
-    try step(t, stoken);
+    try t.step(setspc);
+    try t.step(stoken);
     try testing.expectEqualSlices(u8, "\xE4\x81\x00", t.content(reg.S0));
-    try step(t, strcat);
+    try t.step(strcat);
     try testing.expectEqualSlices(u8, "\xE4\x81\x9D\xFF\x00", t.content(reg.S0));
-    try step(t, strcmp);
+    try t.step(strcmp);
     try testing.expect(!t.m.flags.zero); // equal
 }
 
@@ -924,25 +903,25 @@ test "a register as both operands: scat, strcat and spaste build from copies" {
         .op("spaste", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .reg_s = reg.S1 })
         .op("spaste", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .reg_s = reg.S1 })
         .op("scat", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .reg_s = reg.S1 });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     m.trap_mask = 0xFFFFFFFF;
     // data1 "AB\0", data2 "AB\0": both terminators kept.
     try t.s(reg.S1, "AB\x00");
-    try step(t, scat);
+    try t.step(scat);
     try testing.expectEqualSlices(u8, "AB\x00AB\x00", t.content(reg.S1));
     // string1 "AB" + string2 "AB", SetStringData's one terminator.
     try t.s(reg.S1, "AB\x00");
-    try step(t, strcat);
+    try t.step(strcat);
     try testing.expectEqualSlices(u8, "ABAB\x00", t.content(reg.S1));
     // dest "AB", source "AB": dest[0..1], the source, dest[1..].
     try t.s(reg.S1, "AB");
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqualSlices(u8, "AABB", t.content(reg.S1));
     // With a terminator: "A", "AB\0", "B\0".
     try t.s(reg.S1, "AB\x00");
-    try step(t, spaste);
+    try t.step(spaste);
     try testing.expectEqualSlices(u8, "AAB\x00B\x00", t.content(reg.S1));
     try testing.expectEqual(-1, m.trap_bit);
     // An indexed target inside its own source: S1[#1] reads the whole buffer from index 1
@@ -950,7 +929,7 @@ test "a register as both operands: scat, strcat and spaste build from copies" {
     // result is 1026 bytes, past ArrayMaxSize at any string size: BIP_0001 and S1 unchanged
     // (EdOperations.cs:2042).
     try t.s(reg.S1, "AB\x00");
-    try step(t, scat);
+    try t.step(scat);
     try testing.expectEqual(0, m.trap_bit);
     try testing.expectEqualSlices(u8, "AB\x00", t.content(reg.S1));
 }

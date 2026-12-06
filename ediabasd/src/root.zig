@@ -31,6 +31,7 @@ pub const service = struct {
 /// The BEST/2 interpreter: reached only from tests and the dev runner.
 pub const interp = struct {
     pub const container = @import("interp/container.zig");
+    pub const engine = @import("interp/engine.zig");
     pub const errors = @import("interp/errors.zig");
     pub const files = @import("interp/files.zig");
     pub const host = @import("interp/host.zig");
@@ -56,21 +57,40 @@ pub const interp = struct {
     pub const tables = @import("interp/tables.zig");
     pub const run = @import("interp/run.zig");
     pub const trace = @import("interp/trace.zig");
+    pub const vjobs = @import("interp/vjobs.zig");
+};
+
+/// The link: what an SGBD's interface opcodes say to the cable, ported from EdiabasLib's
+/// EdInterfaceObd, and the live interface that puts it behind the interpreter's interface table.
+/// Reached only from tests (and, later, the dev runner); with the recording opener under
+/// testing/, the only code that names libkline's session.
+pub const link = struct {
+    pub const live = @import("link/live.zig");
+    pub const obd = @import("link/obd.zig");
+    pub const params = @import("link/params.zig");
 };
 
 /// Developer tools, reached only from tests and the dev runner (src/dev/run_main.zig).
 pub const dev = struct {
+    pub const gate_screen = @import("dev/gate_screen.zig");
+    pub const init_census = @import("dev/init_census.zig");
     pub const listing = @import("dev/listing.zig");
+    pub const run_jobs = @import("dev/run_jobs.zig");
 };
 
 /// Test helpers: the writers of test SGBD files (for tests and src/testing/fixtures.zig), the
-/// coverage record model the golden files are read with, and the opener of upstream's test SGBDs.
+/// coverage record model the golden files are read with, the opener of upstream's test SGBDs,
+/// the reader of the link's golden files, the only opener of a recording in place of the
+/// cable, and the scripted runner the job service's cases run on.
 pub const testing = struct {
     pub const best_asm = @import("testing/best_asm.zig");
     pub const coverage_model = @import("testing/coverage_model.zig");
     pub const ecu = @import("testing/ecu.zig");
+    pub const link_cases = @import("testing/link_cases.zig");
+    pub const replay = @import("testing/replay.zig");
     pub const scripted_runner = @import("testing/scripted_runner.zig");
     pub const sgbd_builder = @import("testing/sgbd_builder.zig");
+    pub const symbols = @import("testing/symbols.zig");
     pub const trace_follow = @import("testing/trace_follow.zig");
 };
 
@@ -80,15 +100,1068 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(testing);
     std.testing.refAllDecls(interp);
+    std.testing.refAllDecls(link);
     std.testing.refAllDecls(dev);
     std.testing.refAllDecls(service);
 }
 
-/// The parts of libkline that open the cable or write a session's recording. Built from pieces
-/// so that this file does not name them itself.
-const cable_openers = [_][]const u8{ "port", "session", "Port", "Session", "recording" };
+// The structure tests: the roadmap's anti-goals, tested. No Zig engine code can open a real
+// device; a recording is opened in place of the cable only by the opener under testing/; and
+// nothing the installed ediabasd is built from reaches the link, the interpreter, the dev tools or
+// that opener.
+//
+// Each walks the real tree (src/ and the package around it), never a list of files, and fails on
+// a file it cannot read, a symbolic link, or anything that is neither a file nor a folder. The
+// words they look for are built from pieces, so that this file does not hold them itself. What a
+// scan of the source cannot see (a name built at compile time, a type taken by reflection) is
+// caught by the symbol check (src/testing/symbols.zig, and src/main.zig's own for the installed
+// executable), which reads every binary the package builds: ediabasd, ediabasd-run and the four
+// test binaries. What none of them can see is said in each test's comment, and here:
+//
+// - A raw open of a device node through the OS (`std.c.open`, `std.Io.Dir.openFile` on a /dev
+//   path) in any file: the anti-goal is about libkline's openers, and an OS open is not one of
+//   them by name or by symbol. No test catches it (review of task 4, Minor 9).
+// - libkline's C names (its `kline_` entry points) are needles of the source scan and of the
+//   symbol check, but a release build (`zig build install -Doptimize=…`) could inline a call so
+//   that no symbol names it. The symbol check runs on the build the tests run on (it gates
+//   install through core-tests), and its canary fails a build with no symbol table; a call
+//   inlined into a function that keeps its own name is not seen (review of task 4, Minor 8).
 
-test "D1: no source file reaches the parts of libkline that open the cable" {
+/// A file under src/ (any kind of file: a scan of text does not care what it is), read whole.
+const Source = struct {
+    /// Relative to src/, with '/' between folders.
+    path: []const u8,
+    text: [:0]const u8,
+    /// For a .zig file, the text with every `@"…"` identifier written as the name it stands for
+    /// (`@"Sess\x69on"` is Session); for any other file, the text.
+    decoded: []const u8,
+
+    fn isZig(f: Source) bool {
+        return std.mem.endsWith(u8, f.path, ".zig");
+    }
+
+    fn under(f: Source, folder: []const u8) bool {
+        return std.mem.startsWith(u8, f.path, folder) and f.path.len > folder.len and f.path[folder.len] == '/';
+    }
+
+    /// In the text as written, or with its escaped identifiers decoded.
+    fn holds(f: Source, needle: []const u8) bool {
+        return std.mem.indexOf(u8, f.text, needle) != null or std.mem.indexOf(u8, f.decoded, needle) != null;
+    }
+};
+
+/// The engine's package folder (ediabasd/) and its src/ folder.
+fn srcDir() []const u8 {
+    return @import("build_options").src_dir;
+}
+
+fn packageDir() ![]const u8 {
+    return std.fs.path.dirname(srcDir()) orelse error.TestUnexpectedResult;
+}
+
+/// An entry a structure test cannot look through: a symbolic link (it may lead anywhere), or a
+/// device, pipe, socket or anything else that is not a file or a folder.
+fn refuseKind(path: []const u8, kind: std.Io.File.Kind) !void {
+    switch (kind) {
+        .file, .directory => {},
+        else => {
+            std.debug.print("{s} is a {t}: the structure tests read only files and folders\n", .{ path, kind });
+            return error.TestUnexpectedResult;
+        },
+    }
+}
+
+/// Every file under src/, read.
+fn readSources(a: std.mem.Allocator) ![]const Source {
+    const io = std.testing.io;
+    var dir = try std.Io.Dir.cwd().openDir(io, srcDir(), .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(a);
+    defer walker.deinit();
+    var files: std.ArrayList(Source) = .empty;
+    while (try walker.next(io)) |entry| {
+        try refuseKind(entry.path, entry.kind);
+        if (entry.kind != .file) continue;
+        const text = try entry.dir.readFileAllocOptions(io, entry.basename, a, .unlimited, .of(u8), 0);
+        const path = try a.dupe(u8, entry.path);
+        std.mem.replaceScalar(u8, path, std.fs.path.sep, '/');
+        try files.append(a, .{ .path = path, .text = text, .decoded = try decodedText(a, path, text) });
+    }
+    // The scan saw this folder (main.zig, root.zig, health.zig and the rest).
+    if (files.items.len < 40) return error.TestUnexpectedResult;
+    return files.items;
+}
+
+/// Every .zig file of the package outside src/ (build.zig), read. Its caches are skipped; any
+/// other .zig file outside src/ fails the test, since the build could make a module of it.
+fn readPackageZig(a: std.mem.Allocator) ![]const Source {
+    const io = std.testing.io;
+    var dir = try std.Io.Dir.cwd().openDir(io, try packageDir(), .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walkSelectively(a);
+    defer walker.deinit();
+    var files: std.ArrayList(Source) = .empty;
+    while (try walker.next(io)) |entry| {
+        try refuseKind(entry.path, entry.kind);
+        if (entry.kind == .directory) {
+            const top = entry.depth() == 1;
+            if (top and (std.mem.eql(u8, entry.basename, "src") or std.mem.eql(u8, entry.basename, ".zig-cache") or
+                std.mem.eql(u8, entry.basename, "zig-out"))) continue;
+            try walker.enter(io, entry);
+            continue;
+        }
+        if (!std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        if (!std.mem.eql(u8, entry.path, "build.zig")) {
+            std.debug.print("{s}: a .zig file outside src/ other than build.zig\n", .{entry.path});
+            return error.TestUnexpectedResult;
+        }
+        const text = try entry.dir.readFileAllocOptions(io, entry.basename, a, .unlimited, .of(u8), 0);
+        try files.append(a, .{ .path = try a.dupe(u8, entry.path), .text = text, .decoded = try decodedText(a, entry.path, text) });
+    }
+    if (files.items.len != 1) return error.TestUnexpectedResult;
+    return files.items;
+}
+
+fn tokensOf(a: std.mem.Allocator, text: [:0]const u8) ![]const std.zig.Token {
+    var t = std.zig.Tokenizer.init(text);
+    var list: std.ArrayList(std.zig.Token) = .empty;
+    while (true) {
+        const tok = t.next();
+        if (tok.tag == .eof) break;
+        try list.append(a, tok);
+    }
+    return list.items;
+}
+
+fn tokenText(text: []const u8, tok: std.zig.Token) []const u8 {
+    return text[tok.loc.start..tok.loc.end];
+}
+
+/// An identifier's name: `@"x"` is `x`, its escapes decoded (`@"Sess\x69on"` is Session). One
+/// that does not decode fails the test.
+fn identName(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    if (raw.len >= 3 and raw[0] == '@' and raw[1] == '"') return literal(a, raw[1..]);
+    return raw;
+}
+
+/// A .zig file's text with each `@"…"` identifier replaced by its name (comments and strings
+/// as they are); any other file's text unchanged.
+fn decodedText(a: std.mem.Allocator, path: []const u8, text: [:0]const u8) ![]const u8 {
+    if (!std.mem.endsWith(u8, path, ".zig")) return text;
+    var out: std.ArrayList(u8) = .empty;
+    var at: usize = 0;
+    for (try tokensOf(a, text)) |tok| {
+        if (tok.tag != .identifier or text[tok.loc.start] != '@') continue;
+        try out.appendSlice(a, text[at..tok.loc.start]);
+        try out.appendSlice(a, try identName(a, tokenText(text, tok)));
+        at = tok.loc.end;
+    }
+    try out.appendSlice(a, text[at..]);
+    return out.items;
+}
+
+/// A string literal's contents (the imports and paths these tests read have no escapes; one that
+/// does fails the test).
+fn literal(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    return std.zig.string_literal.parseAlloc(a, raw) catch error.TestUnexpectedResult;
+}
+
+/// What a source file imports: the files (resolved, relative to src/) and, per module, the
+/// members it names. A module import is followed only as `const n = @import("m");` with every
+/// later `n` written `n.member`, or as `@import("m").member`: anything else (an alias of the
+/// module, passing it on, an import that is not a string) fails the test, which then could not
+/// tell what the file reaches.
+const Imports = struct {
+    files: []const []const u8,
+    modules: []const struct { name: []const u8, members: []const []const u8 },
+
+    fn members(self: Imports, module: []const u8) []const []const u8 {
+        for (self.modules) |m| if (std.mem.eql(u8, m.name, module)) return m.members;
+        return &.{};
+    }
+};
+
+/// The module names a source file may import. Any other is one these tests cannot see into.
+const known_modules = [_][]const u8{ "std", "builtin", "kline", "ediabasd", "build_options", "cli_options" };
+
+/// Off only while a test asks `importsOf` for a refusal it expects, so that a passing test prints
+/// nothing (the build reports any output of a test binary as a failed command).
+var imports_say_why = true;
+
+fn importsSay(comptime fmt: []const u8, args: anytype) void {
+    if (imports_say_why) std.debug.print(fmt, args);
+}
+
+fn importsOf(a: std.mem.Allocator, f: Source) !Imports {
+    const toks = try tokensOf(a, f.text);
+    var files: std.ArrayList([]const u8) = .empty;
+    var mods: std.ArrayList(@typeInfo(@FieldType(Imports, "modules")).pointer.child) = .empty;
+    const here = std.fs.path.dirnamePosix(f.path) orelse "";
+    for (toks, 0..) |tok, i| {
+        if (tok.tag != .builtin or !std.mem.eql(u8, tokenText(f.text, tok), "@" ++ "import")) continue;
+        if (i + 3 >= toks.len or toks[i + 1].tag != .l_paren or toks[i + 2].tag != .string_literal or toks[i + 3].tag != .r_paren) {
+            importsSay("{s}: an import this test cannot read\n", .{f.path});
+            return error.TestUnexpectedResult;
+        }
+        const target = try literal(a, tokenText(f.text, toks[i + 2]));
+        if (std.mem.endsWith(u8, target, ".zig") or std.mem.endsWith(u8, target, ".zon")) {
+            const resolved = try std.fs.path.resolvePosix(a, &.{ here, target });
+            if (std.mem.startsWith(u8, resolved, "..") or std.fs.path.isAbsolutePosix(resolved)) {
+                importsSay("{s}: imports {s}, outside src/\n", .{ f.path, target });
+                return error.TestUnexpectedResult;
+            }
+            try files.append(a, resolved);
+            continue;
+        }
+        for (known_modules) |m| {
+            if (std.mem.eql(u8, m, target)) break;
+        } else {
+            importsSay("{s}: imports the module \"{s}\", which these tests do not know\n", .{ f.path, target });
+            return error.TestUnexpectedResult;
+        }
+        var members: std.ArrayList([]const u8) = .empty;
+        if (i + 5 < toks.len and toks[i + 4].tag == .period and toks[i + 5].tag == .identifier) {
+            // @import("m").member
+            try members.append(a, try identName(a, tokenText(f.text, toks[i + 5])));
+        } else if (i >= 3 and toks[i - 1].tag == .equal and toks[i - 2].tag == .identifier and
+            (toks[i - 3].tag == .keyword_const or toks[i - 3].tag == .keyword_var) and
+            i + 4 < toks.len and toks[i + 4].tag == .semicolon)
+        {
+            // const n = @import("m"); then every n is n.member.
+            const binding = try identName(a, tokenText(f.text, toks[i - 2]));
+            for (toks, 0..) |t, j| {
+                if (j == i - 2 or t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(f.text, t)), binding)) continue;
+                // The same name bound to the same module again (one binding per test, as
+                // dev/run_main.zig's tests do): its uses are held all the same.
+                if (try bindsModule(a, f.text, toks, j, target)) continue;
+                if (j + 2 >= toks.len or toks[j + 1].tag != .period or toks[j + 2].tag != .identifier) {
+                    importsSay("{s}: {s} (the module \"{s}\") is used other than as {s}.member\n", .{ f.path, binding, target, binding });
+                    return error.TestUnexpectedResult;
+                }
+                try members.append(a, try identName(a, tokenText(f.text, toks[j + 2])));
+            }
+        } else {
+            importsSay("{s}: the module \"{s}\" is imported in a way this test cannot follow\n", .{ f.path, target });
+            return error.TestUnexpectedResult;
+        }
+        try mods.append(a, .{ .name = target, .members = members.items });
+    }
+    return .{ .files = files.items, .modules = mods.items };
+}
+
+/// Whether the identifier at `j` is the name declared by `const name = @import("module");` (or
+/// `var`), the module being `module`.
+fn bindsModule(a: std.mem.Allocator, text: [:0]const u8, toks: []const std.zig.Token, j: usize, module: []const u8) !bool {
+    if (j == 0 or j + 6 >= toks.len) return false;
+    if (toks[j - 1].tag != .keyword_const and toks[j - 1].tag != .keyword_var) return false;
+    if (toks[j + 1].tag != .equal or toks[j + 2].tag != .builtin or !std.mem.eql(u8, tokenText(text, toks[j + 2]), "@" ++ "import")) return false;
+    if (toks[j + 3].tag != .l_paren or toks[j + 4].tag != .string_literal or toks[j + 5].tag != .r_paren or toks[j + 6].tag != .semicolon) return false;
+    return std.mem.eql(u8, try literal(a, tokenText(text, toks[j + 4])), module);
+}
+
+fn named(list: []const []const u8, name: []const u8) bool {
+    for (list) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
+/// The parts of libkline that open the cable, open or write a recording, and its raw system calls
+/// and pty helpers.
+const cable_parts = [_][]const u8{ "port", "session", "Port", "Session", "recording", "sys", "testing" };
+
+/// The files that may name `cable_parts`: the link, and the recording opener under testing/.
+fn mayNameCable(f: Source) bool {
+    return f.under("link") or std.mem.eql(u8, f.path, "testing/" ++ "re" ++ "play.zig");
+}
+
+test "importsOf: a module bound to one name in several places is followed at each binding" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const twice: [:0]const u8 = "test { const k = @import(\"kline\"); _ = k.Session; }\ntest { const k = @import(\"kline\"); _ = k.port; }\n";
+    const got = try importsOf(a, .{ .path = "x.zig", .text = twice, .decoded = twice });
+    // Each of the two bindings follows every use of the name: both members, at each.
+    try std.testing.expectEqual(2, got.modules.len);
+    for (got.modules) |m| {
+        try std.testing.expectEqualStrings("kline", m.name);
+        try std.testing.expectEqual(2, m.members.len);
+        try std.testing.expectEqualStrings("Session", m.members[0]);
+        try std.testing.expectEqualStrings("port", m.members[1]);
+    }
+    // Any other use of the name is still refused, as before: here the name bound again to
+    // another module (merge review, Minor 5).
+    const other: [:0]const u8 = "test { const k = @import(\"kline\"); _ = k.Session; }\ntest { const k = @import(\"std\"); _ = k.mem; }\n";
+    imports_say_why = false;
+    defer imports_say_why = true;
+    try std.testing.expectError(error.TestUnexpectedResult, importsOf(a, .{ .path = "x.zig", .text = other, .decoded = other }));
+}
+
+test "D1: only src/link/ and src/testing/replay.zig name the parts of libkline that open the cable" {
+    // Catches, outside those files: libkline's module name, a period and one of the parts, written
+    // out (in code or a comment), the libkline module imported under another name and used as `k.Session`, the
+    // module passed on or aliased (refused: the test could not follow it), a module these tests
+    // do not know (refused), and an import through a path that leaves src/. Cannot see: a member
+    // named at compile time (`@field(k, "Ses" ++ "sion")`), or libkline's session reached through
+    // a public type of the link (`*Session` in obd.OpenResult). The symbol check in src/main.zig
+    // keeps both out of the installed executable, and src/testing/symbols.zig keeps a device open
+    // out of every binary. Escaped identifiers are decoded before the scan.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var named_in_link: usize = 0;
+    var found: usize = 0;
+    for (try readSources(a)) |f| {
+        if (!f.isZig()) continue;
+        const kline_members = (try importsOf(a, f)).members("kline");
+        for (cable_parts) |part| {
+            const needle = try std.mem.concat(a, u8, &.{ "kl" ++ "ine.", part });
+            const names = f.holds(needle) or named(kline_members, part);
+            if (!names) continue;
+            if (mayNameCable(f)) {
+                named_in_link += 1;
+            } else {
+                found += 1;
+                std.debug.print("{s} names libkline's {s}\n", .{ f.path, part });
+            }
+        }
+    }
+    try std.testing.expectEqual(0, found);
+    // The scan sees what it looks for: link/obd.zig and testing/replay.zig name the session.
+    try std.testing.expect(named_in_link >= 2);
+}
+
+test "no source file names libkline's device open" {
+    // Catches libkline's device open (both of its functions), the port's own open, and every C
+    // entry point of libkline that opens anything (the needles below), anywhere under src/ and in
+    // build.zig, whatever the file, written out or as an escaped identifier (`@"openDev\x69ce"`
+    // is decoded first). How the files that may name the session are held further is the next
+    // test's. Cannot see: a name built at compile time in a file that may use reflection, applied
+    // to a type reached through the link; the symbol check (src/testing/symbols.zig) holds every
+    // binary the package builds to it.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var scanned: usize = 0;
+    var found: usize = 0;
+    for ([_][]const Source{ try readSources(a), try readPackageZig(a) }) |files| {
+        for (files) |f| {
+            scanned += 1;
+            for (device_open_needles) |n| if (f.holds(n)) {
+                found += 1;
+                std.debug.print("{s} names {s}\n", .{ f.path, n });
+            };
+        }
+    }
+    try std.testing.expectEqual(0, found);
+    try std.testing.expect(scanned >= 41);
+}
+
+const device_open_needles = [_][]const u8{ "open" ++ "Device", "Port" ++ ".open", "kline" ++ "_open" };
+
+/// The pieces of each needle in src/main.zig's `device_opens` list, read from its source: main.zig
+/// cannot import src/testing/symbols.zig (the front reaches nothing under testing/ but its two
+/// builders), so it keeps its own copy, which this reads as written.
+fn mainDeviceOpens(a: std.mem.Allocator, text: [:0]const u8) ![]const []const []const u8 {
+    const head = "const device_opens = [_][]const []const u8{";
+    const at = std.mem.indexOf(u8, text, head) orelse return error.TestUnexpectedResult;
+    if (std.mem.indexOfPos(u8, text, at + head.len, head) != null) return error.TestUnexpectedResult;
+    var t = std.zig.Tokenizer.init(text);
+    t.index = at + head.len;
+    var out: std.ArrayList([]const []const u8) = .empty;
+    var group: ?std.ArrayList([]const u8) = null;
+    while (true) {
+        const tok = t.next();
+        switch (tok.tag) {
+            // `&.{` opens a needle; its `}` closes it; the list's own `}` ends the list.
+            .ampersand => {
+                if (group != null or t.next().tag != .period or t.next().tag != .l_brace) return error.TestUnexpectedResult;
+                group = .empty;
+            },
+            .string_literal => {
+                var g = &(group orelse return error.TestUnexpectedResult);
+                try g.append(a, try std.zig.string_literal.parseAlloc(a, text[tok.loc.start..tok.loc.end]));
+            },
+            .comma => {},
+            .r_brace => if (group) |*g| {
+                try out.append(a, try g.toOwnedSlice(a));
+                group = null;
+            } else return out.toOwnedSlice(a),
+            else => return error.TestUnexpectedResult,
+        }
+    }
+}
+
+test "the device-open needles are one list in three places: testing/symbols.zig, main.zig and this file" {
+    // The symbol check's needles (testing/symbols.zig's `device_opens`) are the list. main.zig's
+    // copy (for the installed executable, read whole) must hold the same pieces in the same order,
+    // and this file's source needles must be the same opens in the same order, each exactly the
+    // join of its symbol's last pieces as source spells the name: the session's open without
+    // `session.Session.`, the port's open with its type, the C export whole. A needle added to one
+    // copy and not the others, or a source needle longer or shorter than that, fails here.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const list = testing.symbols.device_opens;
+    const main_zig = for (try readSources(a)) |f| {
+        if (std.mem.eql(u8, f.path, "main.zig")) break f;
+    } else return error.TestUnexpectedResult;
+    const in_main = try mainDeviceOpens(a, main_zig.text);
+    try std.testing.expectEqual(list.len, in_main.len);
+    for (list, in_main) |want, got| {
+        try std.testing.expectEqual(want.len, got.len);
+        for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
+    }
+    try std.testing.expectEqual(list.len, device_open_needles.len);
+    // Where in each symbol's pieces its source spelling starts.
+    const source_from = [_]usize{ 2, 1, 0 };
+    try std.testing.expectEqual(list.len, source_from.len);
+    for (list, source_from, device_open_needles) |pieces, from, source| {
+        const want = try std.mem.concat(a, u8, pieces[from..]);
+        if (!std.mem.eql(u8, want, source)) {
+            std.debug.print("the source needle \"{s}\" is not \"{s}\"\n", .{ source, want });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+/// What src/link/ and the recording opener under src/testing/ may name of libkline (`k.X` or `k.X.Y`, k being
+/// libkline's module however it is bound): the session type, the reasons and the refusal it
+/// answers with, what a recording is opened with, the line settings, and (in the recording opener
+/// only) the recording's open. Its port type, its port module but the line settings, its system
+/// calls, its pty helpers and its recordings are not named there (ruling P4-R10 a).
+const link_kline_names = [_][]const u8{
+    "Session",          "session.Reason",    "session.RefusalInfo", "session.Re" ++ "playOptions",
+    "session.reasonOf", "port.LineSettings", "port.Parity",
+};
+
+/// The members of libkline's session the same files may use: what the link's brief consumes.
+/// Every other member of the session is refused there, read from kline/src/session.zig, so a
+/// member libkline adds is refused until it is listed here.
+const link_session_members = [_][]const u8{
+    "setConcept",            "setLine", "setDtr",  "setRts",  "setInterByte", "purge",
+    "send",                  "receive", "getDsr",  "cancel",  "lastError",    "re" ++ "playMismatch",
+    "re" ++ "playRemaining", "close",   "latched", "refusal",
+};
+
+/// The builtins that name a declaration or a field by a string, or give the type of a value:
+/// with any of them, a file could reach libkline's port without naming it.
+const reflection_builtins = [_][]const u8{ "@" ++ "field", "@" ++ "typeInfo", "@" ++ "hasDecl", "@" ++ "hasField", "@" ++ "TypeOf", "@" ++ "FieldType", "@" ++ "Type" };
+
+fn readKlineSession(a: std.mem.Allocator) ![:0]const u8 {
+    const path = try std.fs.path.join(a, &.{ try packageDir(), "..", "kline", "src", "session.zig" });
+    return std.Io.Dir.cwd().readFileAllocOptions(std.testing.io, path, a, .unlimited, .of(u8), 0);
+}
+
+/// The members of `pub const Session = struct { … }` in libkline's session.zig, read with the
+/// tokenizer: each function's name, and each field's name with whether its type names libkline's
+/// port or its recordings (`Port`, `recording`).
+const SessionMember = struct { name: []const u8, is_fn: bool, holds_cable: bool };
+
+fn sessionMembers(a: std.mem.Allocator, text: [:0]const u8) ![]const SessionMember {
+    const toks = try tokensOf(a, text);
+    var start: ?usize = null;
+    for (toks, 0..) |t, i| {
+        if (i + 4 < toks.len and t.tag == .keyword_pub and toks[i + 1].tag == .keyword_const and
+            std.mem.eql(u8, tokenText(text, toks[i + 2]), "Session") and toks[i + 3].tag == .equal and
+            toks[i + 4].tag == .keyword_struct)
+        {
+            start = i + 5;
+            break;
+        }
+    }
+    var i = start orelse return error.TestUnexpectedResult;
+    if (toks[i].tag != .l_brace) return error.TestUnexpectedResult;
+    var out: std.ArrayList(SessionMember) = .empty;
+    var depth: usize = 0;
+    while (i < toks.len) : (i += 1) {
+        switch (toks[i].tag) {
+            .l_brace, .l_paren, .l_bracket => depth += 1,
+            .r_brace, .r_paren, .r_bracket => {
+                depth -= 1;
+                if (depth == 0) return out.items;
+            },
+            else => {},
+        }
+        if (depth != 1) continue;
+        if (toks[i].tag == .keyword_fn and toks[i + 1].tag == .identifier) {
+            try out.append(a, .{ .name = try identName(a, tokenText(text, toks[i + 1])), .is_fn = true, .holds_cable = false });
+        } else if (toks[i].tag == .identifier and toks[i + 1].tag == .colon and
+            (toks[i - 1].tag == .l_brace or toks[i - 1].tag == .r_brace or toks[i - 1].tag == .comma or toks[i - 1].tag == .doc_comment))
+        {
+            // The field's type and default, to the comma that ends it.
+            var holds_cable = false;
+            var j = i + 2;
+            var d: usize = 0;
+            while (j < toks.len) : (j += 1) {
+                switch (toks[j].tag) {
+                    .l_brace, .l_paren, .l_bracket => d += 1,
+                    .r_brace, .r_paren, .r_bracket => if (d == 0) break else {
+                        d -= 1;
+                    },
+                    .comma => if (d == 0) break,
+                    .identifier => {
+                        const n = tokenText(text, toks[j]);
+                        if (std.mem.eql(u8, n, "Port") or std.mem.eql(u8, n, "recording")) holds_cable = true;
+                    },
+                    else => {},
+                }
+            }
+            try out.append(a, .{ .name = try identName(a, tokenText(text, toks[i])), .is_fn = false, .holds_cable = holds_cable });
+        }
+    }
+    return error.TestUnexpectedResult;
+}
+
+/// The member names src/link/ and the recording opener may not write after a period (a member
+/// or a decl literal): every function of the session not listed, every field of it that holds
+/// the port or a recording, and `open`, the port's own open (which a decl literal, `.open(…)`,
+/// can reach with no type named). In the recording opener, the recording's open is allowed.
+fn refusedMembers(a: std.mem.Allocator, f: Source, members: []const SessionMember) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(a, "open");
+    for (members) |m| {
+        if (!m.is_fn and !m.holds_cable) continue;
+        if (named(&link_session_members, m.name)) continue;
+        if (std.mem.eql(u8, f.path, "testing/" ++ "re" ++ "play.zig") and std.mem.eql(u8, m.name, "open" ++ "Re" ++ "playOpts")) continue;
+        try out.append(a, m.name);
+    }
+    return out.items;
+}
+
+/// Each `k.X` or `k.X.Y` a file writes, k being libkline's module (bound to a name, or
+/// `@import("kline")` itself).
+fn klineNames(a: std.mem.Allocator, f: Source) ![]const []const u8 {
+    const toks = try tokensOf(a, f.text);
+    var bindings: std.ArrayList([]const u8) = .empty;
+    for (toks, 0..) |t, i| {
+        if (t.tag == .builtin and i + 4 < toks.len and toks[i + 2].tag == .string_literal and
+            std.mem.eql(u8, try literal(a, tokenText(f.text, toks[i + 2])), "kline") and
+            i >= 2 and toks[i - 1].tag == .equal and toks[i - 2].tag == .identifier)
+        {
+            try bindings.append(a, try identName(a, tokenText(f.text, toks[i - 2])));
+        }
+    }
+    var out: std.ArrayList([]const u8) = .empty;
+    for (toks, 0..) |t, i| {
+        var after: usize = undefined;
+        if (t.tag == .identifier and named(bindings.items, try identName(a, tokenText(f.text, t)))) {
+            if (i + 1 < toks.len and toks[i + 1].tag == .equal) continue; // its declaration
+            after = i + 1;
+        } else if (t.tag == .builtin and i > 0 and i + 4 < toks.len and toks[i + 2].tag == .string_literal and
+            std.mem.eql(u8, try literal(a, tokenText(f.text, toks[i + 2])), "kline"))
+        {
+            if (toks[i - 1].tag == .equal and toks[i + 4].tag == .semicolon) continue; // bound to a name
+            after = i + 4;
+        } else continue;
+        if (after + 1 >= toks.len or toks[after].tag != .period or toks[after + 1].tag != .identifier) {
+            // importsOf refuses this too; said here so that this test stands alone.
+            std.debug.print("{s}: libkline's module used other than as k.member\n", .{f.path});
+            return error.TestUnexpectedResult;
+        }
+        var name = try identName(a, tokenText(f.text, toks[after + 1]));
+        if (after + 3 < toks.len and toks[after + 2].tag == .period and toks[after + 3].tag == .identifier) {
+            name = try std.mem.concat(a, u8, &.{ name, ".", try identName(a, tokenText(f.text, toks[after + 3])) });
+        }
+        try out.append(a, name);
+    }
+    return out.items;
+}
+
+test "src/link/ and src/testing/replay.zig name only the stated part of libkline, and no reflection" {
+    // Catches, in the files that may name libkline's session: any libkline name but those of
+    // `link_kline_names` (its `Port`, `port.Port`, `sys`, `testing`, `recording`, a bare
+    // `session` or `port` that an alias could carry further), written out or escaped; any member
+    // of the session but those of `link_session_members` (its device opens, the field that holds
+    // its port), after a period, so through an alias of the session type too; `.open`, the port's
+    // own open as a decl literal; and every reflection builtin, or `meta` (std.meta), with which a
+    // name could be built or a type taken from a value. So nothing these files declare, public or
+    // not, is libkline's port or its opener, and no file that imports the link reaches the port
+    // through a name the link gives it (ruling P4-R10 a, e). Cannot see: a raw open of the device
+    // node through the OS (std.c.open, std.Io.Dir.openFile on /dev/…), which no test here
+    // catches (see the residue below the structure tests' introduction).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const members = try sessionMembers(a, try readKlineSession(a));
+    // The reading of session.zig sees what it must: the device opens and the field holding the port.
+    var seen_device_open: usize = 0;
+    var seen_cable_field: usize = 0;
+    for (members) |m| {
+        if (m.is_fn and std.mem.startsWith(u8, m.name, "open" ++ "Device")) seen_device_open += 1;
+        if (m.holds_cable) seen_cable_field += 1;
+    }
+    try std.testing.expect(seen_device_open >= 2);
+    try std.testing.expect(seen_cable_field >= 1);
+    var checked: usize = 0;
+    var found: usize = 0;
+    for (try readSources(a)) |f| {
+        if (!f.isZig() or !mayNameCable(f)) continue;
+        checked += 1;
+        for (try klineNames(a, f)) |n| {
+            if (named(&link_kline_names, n)) continue;
+            if (std.mem.startsWith(u8, n, "Session.") and !std.mem.startsWith(u8, n, "Session.open")) continue; // a member, held below
+            if (std.mem.eql(u8, f.path, "testing/" ++ "re" ++ "play.zig") and std.mem.eql(u8, n, "Session.open" ++ "Re" ++ "playOpts")) continue;
+            found += 1;
+            std.debug.print("{s} names libkline's {s}\n", .{ f.path, n });
+        }
+        const refused = try refusedMembers(a, f, members);
+        const toks = try tokensOf(a, f.text);
+        for (toks, 0..) |t, i| {
+            if (t.tag == .builtin and named(&reflection_builtins, tokenText(f.text, t))) {
+                found += 1;
+                std.debug.print("{s} may name libkline's session and uses {s}\n", .{ f.path, tokenText(f.text, t) });
+            }
+            if (t.tag != .identifier or i == 0 or toks[i - 1].tag != .period) continue;
+            const name = try identName(a, tokenText(f.text, t));
+            if (named(refused, name) or std.mem.eql(u8, name, "meta")) {
+                found += 1;
+                std.debug.print("{s} uses .{s}, which it may not\n", .{ f.path, name });
+            }
+        }
+    }
+    try std.testing.expectEqual(0, found);
+    // link/live.zig, link/obd.zig, link/params.zig, testing/replay.zig (task 8 added live.zig: 3
+    // became 4).
+    try std.testing.expectEqual(4, checked);
+}
+
+test "every open of libkline's session is a device open or the replay open, each a needle" {
+    // Holds the needles above to libkline as it is: a new opener of the session (say a device
+    // open under another name) fails here until a test names it, so that nothing the link
+    // exports (its session type) carries an open these tests do not look for (ruling P4-R10 e).
+    // The port's own open is a needle too (`Port`, a period, `open`), and the refused member
+    // `.open`.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var opens: usize = 0;
+    for (try sessionMembers(a, try readKlineSession(a))) |m| {
+        if (!m.is_fn or !std.mem.startsWith(u8, m.name, "open")) continue;
+        opens += 1;
+        if (!std.mem.startsWith(u8, m.name, "open" ++ "Device") and !std.mem.startsWith(u8, m.name, "open" ++ "Re" ++ "play")) {
+            std.debug.print("libkline's session has an open no test looks for: {s}\n", .{m.name});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try std.testing.expectEqual(4, opens);
+}
+
+test "the replay open is named only in src/testing/replay.zig" {
+    // Catches libkline's replay open (both of its functions) anywhere else under src/ or in
+    // build.zig (libkline's C entry point for it is the test above's). Cannot see a name built at compile
+    // time (see the test above).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const needle = "open" ++ "Re" ++ "play";
+    var in_replay: usize = 0;
+    var found: usize = 0;
+    for ([_][]const Source{ try readSources(a), try readPackageZig(a) }) |files| {
+        for (files) |f| {
+            if (!f.holds(needle)) continue;
+            if (std.mem.eql(u8, f.path, "testing/" ++ "re" ++ "play.zig")) {
+                in_replay += 1;
+            } else {
+                found += 1;
+                std.debug.print("{s} names {s}\n", .{ f.path, needle });
+            }
+        }
+    }
+    try std.testing.expectEqual(0, found);
+    try std.testing.expectEqual(1, in_replay);
+}
+
+/// The folders the installed front reaches nothing of.
+const not_installed = [_][]const u8{ "link", "interp", "dev", "testing" };
+
+/// The test helpers under testing/ that front files import for their own tests: the SGBD
+/// builder (front.zig, describe.zig) and the opener of upstream's test SGBDs (describe.zig).
+const front_test_helpers = [_][]const u8{ "testing/sgbd_builder.zig", "testing/ecu.zig" };
+
+fn inNotInstalled(path: []const u8) bool {
+    for (not_installed) |d| {
+        if (std.mem.startsWith(u8, path, d) and path.len > d.len and path[d.len] == '/') return true;
+    }
+    return false;
+}
+
+/// root.zig's file declarations, `pub const name = @import("path");`, by name; a namespace
+/// (`pub const name = struct {`) maps to its name and "/".
+fn rootDecls(a: std.mem.Allocator, root: Source) !std.StringHashMapUnmanaged([]const u8) {
+    const toks = try tokensOf(a, root.text);
+    var decls: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var depth: usize = 0;
+    for (toks, 0..) |tok, i| {
+        switch (tok.tag) {
+            .l_brace => depth += 1,
+            .r_brace => depth -|= 1,
+            else => {},
+        }
+        if (depth != 0 or tok.tag != .keyword_pub or i + 4 >= toks.len) continue;
+        if (toks[i + 1].tag != .keyword_const or toks[i + 2].tag != .identifier or toks[i + 3].tag != .equal) continue;
+        const name = try identName(a, tokenText(root.text, toks[i + 2]));
+        if (toks[i + 4].tag == .keyword_struct) {
+            try decls.put(a, name, try std.mem.concat(a, u8, &.{ name, "/" }));
+        } else if (toks[i + 4].tag == .builtin and i + 6 < toks.len and toks[i + 6].tag == .string_literal) {
+            try decls.put(a, name, try literal(a, tokenText(root.text, toks[i + 6])));
+        }
+    }
+    return decls;
+}
+
+fn sourceAt(files: []const Source, path: []const u8) ?Source {
+    for (files) |f| if (std.mem.eql(u8, f.path, path)) return f;
+    return null;
+}
+
+test "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp or dev, and of testing only sgbd_builder" {
+    // Catches, in the four files: an import by path of anything under link/, interp/, dev/ or
+    // testing/ (but testing/sgbd_builder.zig), `ediabasd.link` and the like through the engine
+    // module (under any name it is bound to), and an import these tests cannot follow. Then, more
+    // than the four: every file the installed front reaches from main.zig, by path or through the
+    // engine module, transitively, is held to the same (the test helpers front.zig and
+    // describe.zig import for their own tests, sgbd_builder.zig and ecu.zig, are followed too).
+    // Cannot see: an import made only in a test is followed though the executable never holds it
+    // (a false alarm, not a miss); a file wired into the executable by build.zig without an import
+    // (the build.zig test below); what the compiler keeps (the symbol check in src/main.zig).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    const decls = try rootDecls(a, sourceAt(files, "root.zig") orelse return error.TestUnexpectedResult);
+    var found: usize = 0;
+    for ([_][]const u8{ "front.zig", "main.zig", "stdio.zig", "health.zig" }) |path| {
+        const imports = try importsOf(a, sourceAt(files, path) orelse return error.TestUnexpectedResult);
+        for (imports.files) |target| {
+            if (inNotInstalled(target) and !std.mem.eql(u8, target, front_test_helpers[0])) {
+                found += 1;
+                std.debug.print("{s} imports {s}\n", .{ path, target });
+            }
+        }
+        for (imports.members("ediabasd")) |m| {
+            if (named(&not_installed, m)) {
+                found += 1;
+                std.debug.print("{s} names ediabasd.{s}\n", .{ path, m });
+            }
+        }
+    }
+    try std.testing.expectEqual(0, found);
+
+    // The closure from main.zig.
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var queue: std.ArrayList([]const u8) = .empty;
+    try queue.append(a, "main.zig");
+    try seen.put(a, "main.zig", {});
+    while (queue.pop()) |path| {
+        if (inNotInstalled(path) and !named(&front_test_helpers, path)) {
+            found += 1;
+            std.debug.print("the installed front reaches {s}\n", .{path});
+            continue;
+        }
+        const f = sourceAt(files, path) orelse {
+            std.debug.print("the installed front imports {s}, which is not a file under src/\n", .{path});
+            return error.TestUnexpectedResult;
+        };
+        const imports = try importsOf(a, f);
+        var next: std.ArrayList([]const u8) = .empty;
+        try next.appendSlice(a, imports.files);
+        for (imports.members("ediabasd")) |m| {
+            const target = decls.get(m) orelse {
+                std.debug.print("{s}: ediabasd.{s} is no declaration of root.zig\n", .{ path, m });
+                return error.TestUnexpectedResult;
+            };
+            if (std.mem.endsWith(u8, target, "/")) {
+                found += 1;
+                std.debug.print("{s} names ediabasd.{s}\n", .{ path, m });
+                continue;
+            }
+            try next.append(a, target);
+        }
+        for (next.items) |target| {
+            if (seen.contains(target)) continue;
+            try seen.put(a, target, {});
+            try queue.append(a, target);
+        }
+    }
+    try std.testing.expectEqual(0, found);
+    // The closure holds what the installed front is built from.
+    for ([_][]const u8{ "front.zig", "stdio.zig", "health.zig", "config.zig", "describe.zig", "latch.zig" }) |p| {
+        try std.testing.expect(seen.contains(p));
+    }
+}
+
+test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig and dev/run_main.zig only" {
+    // Catches build.zig naming any other source file (testing/replay.zig, a file under link/, ...)
+    // in a string, whole or in pieces that end in .zig or start with src: the way a module of it
+    // could reach the installed executable's graph without an import the tests above would see.
+    // Cannot see a path built without either.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const build = (try readPackageZig(a))[0];
+    const allowed = [_][]const u8{ "src", "src/root.zig", "src/main.zig", "src/testing/fixtures.zig", "src/dev/run_main.zig" };
+    var roots: usize = 0;
+    var found: usize = 0;
+    for (try tokensOf(a, build.text)) |tok| {
+        if (tok.tag != .string_literal) continue;
+        const s = try literal(a, tokenText(build.text, tok));
+        if (!std.mem.endsWith(u8, s, ".zig") and !std.mem.eql(u8, s, "src") and !std.mem.startsWith(u8, s, "src/")) continue;
+        if (named(&allowed, s)) {
+            roots += 1;
+        } else {
+            found += 1;
+            std.debug.print("build.zig names \"{s}\"\n", .{s});
+        }
+    }
+    try std.testing.expectEqual(0, found);
+    try std.testing.expect(roots >= allowed.len);
+}
+
+test "outside link/, interp/, dev/ and testing/, no source file holds the word replay" {
+    // Today's count is 0 (ruling P4-F8: root.zig is the one exception, and holds the word only in
+    // its `testing` namespace and in these tests). Catches the word in any case, in code, strings
+    // or comments, in any file under src/. Cannot see it built from pieces; a replay switch would
+    // still have to reach testing/replay.zig or libkline's replay open, which the tests above
+    // catch.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const word = "re" ++ "play";
+    var scanned: usize = 0;
+    var found: usize = 0;
+    var in_root: usize = 0;
+    for (try readSources(a)) |f| {
+        if (inNotInstalled(f.path)) continue;
+        scanned += 1;
+        const lower = try std.ascii.allocLowerString(a, f.text);
+        var at: usize = 0;
+        while (std.mem.indexOfPos(u8, lower, at, word)) |pos| : (at = pos + 1) {
+            if (std.mem.eql(u8, f.path, "root.zig") and try inTestingOrTests(a, f.text, pos)) {
+                in_root += 1;
+                continue;
+            }
+            found += 1;
+            const line = std.mem.count(u8, f.text[0..pos], "\n") + 1;
+            std.debug.print("{s}:{d} holds the word\n", .{ f.path, line });
+        }
+    }
+    try std.testing.expectEqual(0, found);
+    try std.testing.expect(scanned >= 15);
+    // The `testing` namespace declares the replay opener.
+    try std.testing.expect(in_root >= 2);
+}
+
+/// Whether `pos` in root.zig lies in the `testing` namespace or in a test declaration.
+fn inTestingOrTests(a: std.mem.Allocator, text: [:0]const u8, pos: usize) !bool {
+    const toks = try tokensOf(a, text);
+    for (toks, 0..) |tok, i| {
+        const opens_testing = tok.tag == .keyword_const and i + 3 < toks.len and toks[i + 1].tag == .identifier and
+            std.mem.eql(u8, tokenText(text, toks[i + 1]), "testing") and toks[i + 2].tag == .equal and toks[i + 3].tag == .keyword_struct;
+        if (!opens_testing and tok.tag != .keyword_test) continue;
+        // The block that follows: from its opening brace to the matching one.
+        var j = i + 1;
+        while (j < toks.len and toks[j].tag != .l_brace) j += 1;
+        if (j == toks.len) return false;
+        const start = tok.loc.start;
+        var depth: usize = 0;
+        while (j < toks.len) : (j += 1) {
+            switch (toks[j].tag) {
+                .l_brace => depth += 1,
+                .r_brace => {
+                    depth -= 1;
+                    if (depth == 0) break;
+                },
+                else => {},
+            }
+        }
+        if (j == toks.len) return false;
+        if (pos >= start and pos < toks[j].loc.end) return true;
+    }
+    return false;
+}
+
+/// Where the interpreter may be named from: itself, the dev runner, the test helpers and this
+/// file. The job-service plan widens it on purpose, in the commit that gives the installed
+/// binary `job` (ruling R-nointerp).
+const interp_allowed = [_][]const u8{ "interp/", "dev/", "testing/", "root.zig" };
+
+/// The test helpers that a file outside those may import (for its own tests). Each is held to
+/// the same rules as the installed files, so neither reaches the interpreter, the dev runner or
+/// another helper (ruling R-nointerp, extended). A helper joins this list only if that holds.
+const testing_allowed = [_][]const u8{ "testing/ecu.zig", "testing/sgbd_builder.zig" };
+
+/// The link's files that must name the interpreter (ruling P4-R13 b): each imports the
+/// interpreter's error codes, and obd.zig and live.zig its clock, live.zig its interface table.
+/// They are scanned as the installed files are, but rule (a) is narrowed for them to
+/// `link_interp_files`, and beside `testing_allowed` they may import the two helpers their own
+/// tests use (`link_test_helpers`). Rule (d) keeps every other scanned file from importing one of
+/// them or naming `.link`, so the waiver opens no way from an installed file to the interpreter.
+/// A file under link/ that is not listed is held to every rule.
+const link_names_interp = [_][]const u8{ "link/live.zig", "link/obd.zig", "link/params.zig" };
+
+/// The test helpers the listed link files' tests import: the link cases and the recording opener.
+/// They are scanned with the link files' waiver (ruling P4-R15), and may import the link files.
+const link_test_helpers = [_][]const u8{ "testing/link_cases.zig", "testing/re" ++ "play.zig" };
+
+/// The interpreter's files a waived file may import, and no other of them: its error codes, its
+/// clock, its interface table, the machine the table's members are handed, and the config
+/// properties (merge review, Minor 4).
+const link_interp_files = [_][]const u8{
+    "inter" ++ "p/errors.zig",  "inter" ++ "p/clock.zig", "inter" ++ "p/iface.zig",
+    "inter" ++ "p/machine.zig", "inter" ++ "p/props.zig",
+};
+
+/// Whether `code` (a source file with its whole-line comments left out) names the interpreter:
+/// an import path into its folder, a declaration `.interp` (ediabasd.interp, root.interp,
+/// @This().interp), or the name as a string (@field). Built from pieces so that this file does
+/// not name it itself.
+fn namesInterp(code: []const u8) bool {
+    const name = "inter" ++ "p";
+    if (std.mem.indexOf(u8, code, name ++ "/") != null) return true;
+    return namesDecl(code, name);
+}
+
+/// Whether `code` names the declaration `name` of some namespace (`.name` not followed by more
+/// of an identifier) or the name as a string (`"name"`, for @field). `std.testing` and
+/// `@import("std").testing` are the standard library's, not this module's, and do not count.
+fn namesDecl(code: []const u8, comptime name: []const u8) bool {
+    if (std.mem.indexOf(u8, code, "\"" ++ name ++ "\"") != null) return true;
+    return namesMember(code, name);
+}
+
+/// `namesDecl` without the string: `.name` not followed by more of an identifier, the standard
+/// library's aside. For `link`, whose name main.zig's symbol needles hold as a string piece.
+fn namesMember(code: []const u8, comptime name: []const u8) bool {
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, code, at, "." ++ name)) |i| : (at = i + 1) {
+        const after = i + 1 + name.len;
+        if (after < code.len and (std.ascii.isAlphanumeric(code[after]) or code[after] == '_')) continue;
+        const before = code[0..i];
+        if (std.mem.endsWith(u8, before, "@import(\"std\")")) continue;
+        if (std.mem.endsWith(u8, before, "std") and (before.len == 3 or !isIdent(before[before.len - 4]))) continue;
+        return true;
+    }
+    return false;
+}
+
+fn isIdent(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+/// Whether `code` hands the string `"name"` to @field as the field's name: `@field(x, "name")`,
+/// spaces aside. A string piece elsewhere (`"name" ++ …`, an array element) is not.
+fn fieldNamed(code: []const u8, comptime name: []const u8) bool {
+    const call = "@" ++ "field(";
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, code, at, call)) |i| : (at = i + 1) {
+        // The second argument: after the first comma outside any nested parentheses.
+        var depth: usize = 0;
+        var j = i + call.len;
+        const comma = while (j < code.len) : (j += 1) {
+            switch (code[j]) {
+                '(' => depth += 1,
+                ')' => if (depth == 0) break null else {
+                    depth -= 1;
+                },
+                ',' => if (depth == 0) break j,
+                else => {},
+            }
+        } else null;
+        const c = comma orelse continue;
+        const arg = std.mem.trimStart(u8, code[c + 1 ..], " \t\r\n");
+        if (std.mem.startsWith(u8, arg, "\"" ++ name ++ "\"")) return true;
+    }
+    return false;
+}
+
+/// The index of the quote that ends the string literal opening at `start`, escapes skipped.
+fn stringEnd(code: []const u8, start: usize) ?usize {
+    var j = start + 1;
+    while (j < code.len) : (j += 1) {
+        switch (code[j]) {
+            '\\' => j += 1,
+            '"' => return j,
+            '\n' => return null,
+            else => {},
+        }
+    }
+    return null;
+}
+
+/// `target`, an import path written in the file at `path` (both relative to the source folder,
+/// with `/`), as a path relative to the source folder.
+fn importedPath(a: std.mem.Allocator, path: []const u8, target: []const u8) ![]const u8 {
+    var parts: std.ArrayList([]const u8) = .empty;
+    var dir = std.mem.splitScalar(u8, path, '/');
+    while (dir.next()) |part| try parts.append(a, part);
+    _ = parts.pop(); // the file's own name
+    var rest = std.mem.splitScalar(u8, target, '/');
+    while (rest.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..") and parts.items.len > 0 and !std.mem.eql(u8, parts.items[parts.items.len - 1], "..")) {
+            _ = parts.pop();
+        } else try parts.append(a, part);
+    }
+    return std.mem.join(a, "/", parts.items);
+}
+
+/// Whether an import path has a `..` segment.
+fn hasParentSegment(target: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, target, '/');
+    while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return true;
+    return false;
+}
+
+/// What `code` (the file at `path`, whole-line comments left out, `@"…"` identifiers decoded)
+/// does that a file outside the interpreter, the dev runner and the test helpers may not, or
+/// null: (a) name the interpreter, (b) import from `dev/` or name a `.dev` declaration, (c)
+/// import a `testing/` file not on `testing_allowed` or name a `.testing` declaration, (d)
+/// import a file of `link_names_interp` or name the `link` declaration (`.link`, or the string
+/// `"link"` given to @field), (e) import a path that leaves the source folder (absolute paths
+/// included), or, from an installed file (one on none of `testing_allowed`, `link_names_interp`
+/// and `link_test_helpers`), any path with a `..` segment (ruling P4-R13 c: so
+/// `../src/dev/run_jobs.zig` cannot come back in by another way). Import paths are read as Zig
+/// reads them, escapes decoded. A file on `link_names_interp` or `link_test_helpers` (ruling
+/// P4-R15) is exempt from (d), may import `link_test_helpers`, and of the interpreter may import
+/// only `link_interp_files` and name no declaration.
+fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]const u8 {
+    const link_file = named(&link_names_interp, path) or named(&link_test_helpers, path);
+    const helper = named(&testing_allowed, path);
+    if (if (link_file) namesDecl(code, "inter" ++ "p") else namesInterp(code)) return "reaches the interpreter";
+    if (namesDecl(code, "dev")) return "names the module's dev runner (.dev)";
+    if (namesDecl(code, "testing")) return "names the module's test helpers (.testing)";
+    if (!link_file and (namesMember(code, "link") or fieldNamed(code, "link"))) return "names the link (.link), whose files name the interpreter";
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, code, at, "@import(")) |i| {
+        at = i + 1;
+        const open = i + "@import(".len;
+        const start = std.mem.indexOfNonePos(u8, code, open, " \t\r\n") orelse continue;
+        if (code[start] != '"') continue;
+        const end = stringEnd(code, start) orelse continue;
+        const target = try literal(a, code[start .. end + 1]);
+        if (!std.mem.endsWith(u8, target, ".zig")) continue;
+        if (std.mem.startsWith(u8, target, "/")) return try std.fmt.allocPrint(a, "imports a path outside the source folder ({s})", .{target});
+        const imported = try importedPath(a, path, target);
+        if (std.mem.eql(u8, imported, "..") or std.mem.startsWith(u8, imported, "../")) return try std.fmt.allocPrint(a, "imports a path outside the source folder ({s})", .{target});
+        if (!link_file and !helper and hasParentSegment(target)) return try std.fmt.allocPrint(a, "imports a path with a .. segment ({s})", .{target});
+        if (std.mem.startsWith(u8, imported, "inter" ++ "p/") and !(link_file and named(&link_interp_files, imported))) return try std.fmt.allocPrint(a, "reaches the interpreter ({s})", .{imported});
+        if (std.mem.startsWith(u8, imported, "dev/")) return try std.fmt.allocPrint(a, "imports the dev runner ({s})", .{imported});
+        if (std.mem.startsWith(u8, imported, "testing/")) {
+            if (!named(&testing_allowed, imported) and !(link_file and named(&link_test_helpers, imported))) {
+                return try std.fmt.allocPrint(a, "imports a test helper that is not on the list ({s})", .{imported});
+            }
+        }
+        if (!link_file and named(&link_names_interp, imported)) return try std.fmt.allocPrint(a, "imports a link file that names the interpreter ({s})", .{imported});
+    }
+    return null;
+}
+
+test "R-nointerp: no source file outside the interpreter, the dev runner and the test helpers reaches the interpreter" {
+    // The installed ediabasd (main.zig, front.zig and the files they import) runs no job until
+    // the job-service plan: this holds that by a test, not by lazy compilation alone. A file is
+    // scanned unless it is in interp/, dev/ or testing/, or is root.zig; the helpers on
+    // testing_allowed are scanned too, as the installed files import them. The link files on
+    // link_names_interp, and the helpers on link_test_helpers that they import, are scanned with
+    // their waiver (rulings P4-R13 b, P4-R15).
     const io = std.testing.io;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -98,20 +1171,136 @@ test "D1: no source file reaches the parts of libkline that open the cable" {
     var walker = try dir.walk(a);
     defer walker.deinit();
     var files: usize = 0;
+    var helpers: usize = 0;
+    var link_files: usize = 0;
+    var link_helpers: usize = 0;
     var found: usize = 0;
-    while (try walker.next(io)) |entry| {
+    next: while (try walker.next(io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        const helper = named(&testing_allowed, entry.path);
+        const link_helper = named(&link_test_helpers, entry.path);
+        if (!helper and !link_helper) for (interp_allowed) |allowed| {
+            if (std.mem.startsWith(u8, entry.path, allowed) and (allowed[allowed.len - 1] == '/' or entry.path.len == allowed.len)) continue :next;
+        };
         files += 1;
+        if (helper) helpers += 1;
+        if (link_helper) link_helpers += 1;
+        if (named(&link_names_interp, entry.path)) link_files += 1;
         const text = try entry.dir.readFileAlloc(io, entry.basename, a, .unlimited);
-        for (cable_openers) |name| {
-            const needle = try std.mem.concat(a, u8, &.{ "kline.", name });
-            if (std.mem.indexOf(u8, text, needle) != null) {
-                found += 1;
-                std.debug.print("{s} names {s}\n", .{ entry.path, needle });
-            }
+        var code: std.ArrayList(u8) = .empty;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " \t"), "//")) continue;
+            try code.appendSlice(a, line);
+            try code.append(a, '\n');
+        }
+        const path = try std.mem.replaceOwned(u8, a, entry.path, "\\", "/");
+        // `@"link"` is `link`, as the compiler reads it (merge review, Minor 1).
+        const decoded = try decodedText(a, path, try a.dupeZ(u8, code.items));
+        if (try breaksNoInterp(a, path, decoded)) |why| {
+            found += 1;
+            std.debug.print("{s} {s}\n", .{ path, why });
         }
     }
-    // The scan saw this folder's files (main.zig, root.zig, health.zig and the rest).
-    try std.testing.expect(files >= 15);
+    // The scan saw main.zig, front.zig and the rest of this folder's own files, and each helper
+    // on the list, and each listed link file (one renamed or moved fails here, not silently).
+    try std.testing.expect(files >= 15 + testing_allowed.len + link_names_interp.len + link_test_helpers.len);
+    try std.testing.expectEqual(testing_allowed.len, helpers);
+    try std.testing.expectEqual(link_names_interp.len, link_files);
+    try std.testing.expectEqual(link_test_helpers.len, link_helpers);
     try std.testing.expectEqual(0, found);
+}
+
+test "R-nointerp: what counts as naming the interpreter, the dev runner or a test helper" {
+    const name = "inter" ++ "p";
+    for ([_][]const u8{ "const e = @import(\"" ++ name ++ "/engine.zig\");", "_ = ediabasd." ++ name ++ ".engine.Engine;", "const i = root." ++ name ++ ";", "@field(root, \"" ++ name ++ "\")", "x." ++ name }) |code| {
+        try std.testing.expect(namesInterp(code));
+    }
+    for ([_][]const u8{ "\"no_" ++ name ++ "reter\"", "the " ++ name ++ "reter", "x." ++ name ++ "reter" }) |code| {
+        try std.testing.expect(!namesInterp(code));
+    }
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const Case = struct { path: []const u8, code: []const u8, why: []const u8 = "" };
+    // Each breaks a rule, the one `why` begins: (a), (b), (c), then (d) and (e).
+    for ([_]Case{
+        .{ .path = "testing/ecu.zig", .code = "const e = @import(\"../" ++ name ++ "/engine.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "main.zig", .code = "const r = @import(\"dev/run_jobs.zig\");", .why = "imports the dev runner" },
+        .{ .path = "testing/ecu.zig", .code = "const r = @import( \"../dev/run_jobs.zig\");", .why = "imports the dev runner" },
+        .{ .path = "front.zig", .code = "_ = ediabasd.dev.run_jobs.runJobs;", .why = "names the module's dev runner" },
+        .{ .path = "front.zig", .code = "_ = @field(ediabasd, \"dev\");", .why = "names the module's dev runner" },
+        .{ .path = "sgbd.zig", .code = "const t = @import(\"testing/trace_follow.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "testing/ecu.zig", .code = "const t = @import(\"trace_follow.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "testing/sgbd_builder.zig", .code = "const t = @import(\"../testing/coverage_model.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "sgbd.zig", .code = "const t = @import(\"testing/../testing/coverage_model.zig\");", .why = "imports a path with a .. segment" },
+        .{ .path = "front.zig", .code = "_ = ediabasd.testing.ecu;", .why = "names the module's test helpers" },
+        .{ .path = "front.zig", .code = "_ = @import(\"root\").testing;", .why = "names the module's test helpers" },
+        // (d): a file off the list reaches a listed link file, by path or through the module.
+        .{ .path = "front.zig", .code = "const l = @import(\"link/live.zig\");", .why = "imports a link file that names the interpreter" },
+        .{ .path = "testing/ecu.zig", .code = "const o = @import(\"../link/obd.zig\");", .why = "imports a link file that names the interpreter" },
+        .{ .path = "health.zig", .code = "_ = ediabasd.link.live.Live;", .why = "names the link (.link)" },
+        // A listed link file has no other waiver, and a link file off the list none.
+        .{ .path = "link/obd.zig", .code = "const r = @import(\"../dev/run_jobs.zig\");", .why = "imports the dev runner" },
+        .{ .path = "link/live.zig", .code = "const t = @import(\"../testing/trace_follow.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "link/new.zig", .code = "const e = @import(\"../" ++ name ++ "/errors.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "link/new.zig", .code = "_ = ediabasd." ++ name ++ ".errors;", .why = "reaches the interpreter" },
+        // The waiver lets a link file or a link helper import only the interpreter files on
+        // link_interp_files, and name none of its declarations (merge review, Minor 4).
+        .{ .path = "link/live.zig", .code = "const e = @import(\"../" ++ name ++ "/engine.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "link/obd.zig", .code = "_ = @import(\"root\")." ++ name ++ ".engine;", .why = "reaches the interpreter" },
+        .{ .path = "testing/link_cases.zig", .code = "const h = @import(\"../" ++ name ++ "/host.zig\");", .why = "reaches the interpreter" },
+        // The link helpers are held to the link files' rules (ruling P4-R15).
+        .{ .path = "testing/re" ++ "play.zig", .code = "const r = @import(\"../dev/run_jobs.zig\");", .why = "imports the dev runner" },
+        .{ .path = "testing/link_cases.zig", .code = "const t = @import(\"trace_follow.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "testing/link_cases.zig", .code = "_ = @import(\"root\").dev;", .why = "names the module's dev runner" },
+        // An installed file or a front helper may not import a link helper (merge review, Minor 2).
+        .{ .path = "sgbd.zig", .code = "const c = @import(\"testing/link_cases.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "testing/ecu.zig", .code = "const r = @import(\"re" ++ "play.zig\");", .why = "imports a test helper that is not on the list" },
+        // The forms a text scan of the raw file missed (merge review, Minor 1): read as Zig reads
+        // them, they are the link, an escaped path into it, and absolute paths.
+        .{ .path = "front.zig", .code = "_ = ediabasd.@\"link\".live;", .why = "names the link (.link)" },
+        .{ .path = "front.zig", .code = "_ = ediabasd.@\"l\\x69nk\".live;", .why = "names the link (.link)" },
+        .{ .path = "front.zig", .code = "_ = @field(ediabasd, \"link\");", .why = "names the link (.link)" },
+        .{ .path = "front.zig", .code = "_ = @field(ediabasd, \"link\" ).live;", .why = "names the link (.link)" },
+        .{ .path = "front.zig", .code = "const l = @import(\"link/l\\x69ve.zig\");", .why = "imports a link file that names the interpreter" },
+        .{ .path = "main.zig", .code = "const r = @import(\"\\x2e\\x2e/src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
+        .{ .path = "main.zig", .code = "const l = @import(\"/x/src/link/live.zig\");", .why = "imports a path outside the source folder" },
+        .{ .path = "link/obd.zig", .code = "const l = @import(\"/x/src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
+        // (e): out of the source folder and back (ruling P4-R13 c), from an installed file, a
+        // helper or a link file.
+        .{ .path = "main.zig", .code = "const r = @import(\"../src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
+        .{ .path = "testing/ecu.zig", .code = "const t = @import(\"../../src/testing/trace_follow.zig\");", .why = "imports a path outside the source folder" },
+        .{ .path = "link/obd.zig", .code = "const r = @import(\"../../src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
+        .{ .path = "svc/x.zig", .code = "const c = @import(\"../config.zig\");", .why = "imports a path with a .. segment" },
+    }) |c| {
+        // As the scan hands each file over: `@"…"` identifiers decoded.
+        const code = try decodedText(arena.allocator(), c.path, try arena.allocator().dupeZ(u8, c.code));
+        const why = try breaksNoInterp(arena.allocator(), c.path, code) orelse {
+            std.debug.print("{s}: {s} breaks no rule\n", .{ c.path, c.code });
+            return error.TestUnexpectedResult;
+        };
+        if (!std.mem.startsWith(u8, why, c.why)) {
+            std.debug.print("{s}: {s}: \"{s}\", not \"{s}\"\n", .{ c.path, c.code, why, c.why });
+            return error.TestUnexpectedResult;
+        }
+    }
+    // None breaks a rule: the standard library's testing, a device path, the helpers on the list.
+    for ([_]Case{
+        .{ .path = "front.zig", .code = "const testing = std.testing; _ = @import(\"std\").testing;" },
+        .{ .path = "config.zig", .code = "const p = \"/dev/cu.usbserial-X\"; _ = x.device; _ = y.devices;" },
+        .{ .path = "sgbd.zig", .code = "const e = @import(\"testing/ecu.zig\"); const b = @import(\"testing/sgbd_builder.zig\");" },
+        .{ .path = "testing/sgbd_builder.zig", .code = "const sgbd = @import(\"../sgbd.zig\"); const e = @import(\"ecu.zig\");" },
+        // A listed link file names the interpreter, the other link files and its tests' helpers.
+        .{ .path = "link/live.zig", .code = "const i = @import(\"../" ++ name ++ "/iface.zig\"); const o = @import(\"obd.zig\"); const c = @import(\"../testing/link_cases.zig\"); const r = @import(\"../testing/re" ++ "play.zig\");" },
+        .{ .path = "link/params.zig", .code = "const e = @import(\"../" ++ name ++ "/errors.zig\"); const o = @import(\"../link/obd.zig\");" },
+        // The link helpers import the link files, each other and the listed interpreter files.
+        .{ .path = "testing/link_cases.zig", .code = "const l = @import(\"../link/live.zig\"); const m = @import(\"../" ++ name ++ "/machine.zig\"); const r = @import(\"re" ++ "play.zig\");" },
+        .{ .path = "testing/re" ++ "play.zig", .code = "const o = @import(\"../link/obd.zig\"); const c = @import(\"link_cases.zig\");" },
+        // The word link elsewhere: a string piece (main.zig's symbol needles), a longer name.
+        .{ .path = "main.zig", .code = "const n = \"link\" ++ \"_cases.\"; _ = x.linked; _ = y.link_cases;" },
+    }) |c| {
+        const code = try decodedText(arena.allocator(), c.path, try arena.allocator().dupeZ(u8, c.code));
+        try std.testing.expectEqual(null, try breaksNoInterp(arena.allocator(), c.path, code));
+    }
 }

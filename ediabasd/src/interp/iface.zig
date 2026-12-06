@@ -15,6 +15,32 @@
 //! cable failure (ruling R-cancelcable): the opcodes hand it on untouched, nothing stored and no
 //! EDIABAS error set, and whoever runs the job (the JobHost) ends the job as cancelled. Neither
 //! implementation here ever returns it.
+//!
+//! A masked error. Machine.setError returns normally when the error's trap bit is masked (the
+//! job's `settmr`). A member that set it then goes on as upstream's does after SetError: it
+//! returns what upstream's member returns on that path (false, null for a telegram, a reading or
+//! a voltage, nothing stored), never an error of its own, and the opcode carries on.
+//!
+//! Sizes a member may be handed. A request (transmitData, transmitFrequent, rawData) is an opcode
+//! operand: a whole string register, up to 1 MiB (README D13), or an immediate string of the
+//! code, and may be empty. A parameter array (setCommParameter) may hold up to 1,048,576
+//! elements (xsetpar, a byte per element, on a full register); an answer-length array
+//! (setCommAnswerLen) up to 524,288. Nothing before the member bounds them further. Upstream's
+//! interfaces each check against their own telegram buffer; an implementation bounds what it
+//! will send and refuses beyond it (setError, or Machine.fail), never allocating to a size it
+//! was handed unchecked.
+//!
+//! CommRepeats. Neither implementation here keeps the count `xreps` sets (setCommRepeats does
+//! nothing in both, as their C# classes keep it only in an inherited field nothing reads), so no
+//! reference run holds its value. An implementation that retries a telegram keeps the count
+//! itself.
+//!
+//! Lifetime. The engine borrows the interface (engine.Options.interface): it never connects,
+//! disconnects or frees it on its own, and the table has no Dispose. Upstream's Dispose runs
+//! CloseSgbdFs, whose ENDE may still use the cable, and only then disposes the interface
+//! (EdiabasNet.cs:3380-3394). Here the owner does the second half: it disconnects and frees the
+//! interface after Engine.close has returned (Engine.deinit runs no ENDE: close first), never
+//! before it, so ENDE still has its cable, and never not at all.
 
 const std = @import("std");
 const machine = @import("machine.zig");

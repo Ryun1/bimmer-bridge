@@ -91,8 +91,48 @@ engines are judged against it.
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
   header 0x94 or 0x7C, and the fixture writer leaves both at -1. Written by
   `dev/census.Tests/ListingTests.cs`.
+- `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the two gate
+  fixtures `fix_gate.prg` (a BMW-FAST SGBD) and `fix_gate_dcan.prg` (the same jobs, D-CAN) over an
+  empty recording: `{"policyVersion":N}`, then one row per probe sorted by the bytes of the SGBD,
+  then of the job: `{"sgbd","job","outcome","frame","service","refusal","error"}` (outcome
+  `refused`, `let_through` or `nothing_sent`; job `<init>` for `INITIALISIERUNG`, `<ident>` for a
+  group's identification; error null, the EDIABAS error's name or `"failed"`). `ediabasd-run
+  gate-screen` (`ediabasd/src/dev/gate_screen.zig`) must write `fix_gate`'s rows byte for byte;
+  `fix_gate_dcan`'s differ (README decision J: this engine answers a D-CAN block with IFH-0014, so
+  each of its rows is `nothing_sent` with error `EDIABAS_IFH_0014`). Written by
+  `dev/coverage.Tests/GateRowsTests.cs`.
+- `init-rows.jsonl`: `census concepts DIR --rows FILE` (`dev/census/ConceptCensus.cs`) on a copy
+  of upstream's five test SGBDs: each `.prg`'s `INITIALISIERUNG` run on the capture interface,
+  one row per file, sorted by the bytes of the name: `{"file","status","concept","params","calls",
+  "error","sets"}` (status `ok`, `no_xsetpar`, `job_error` or `error`; error null, the EDIABAS
+  error's name, `"stopped: MEMBER"` or `"failed"`; sets as `coverage run` writes them, the Ecu
+  folder `<ECU>`). Only those five are copied: upstream's folder holds BMW-derived SGBDs beside
+  them. `ediabasd-run init-census` (`ediabasd/src/dev/init_census.zig`) must write the same
+  bytes. Where the two tools' rows cannot be the same: names that differ only by letter case
+  (`x.prg` beside `X.PRG`, a case-sensitive folder, Linux only) each get a row from both, but the
+  Zig engine refuses both names (`ediabasd/README.md` D16), so each of its rows is status `error`,
+  error `failed`, while EdiabasLib on Linux reads the file type through the name as spelled and
+  runs the lower-cased file when there is one, so its rows can both be that file's; two names
+  that are not UTF-8 and decode to one text (Linux only) are ordered by their bytes on disk by
+  the Zig tool and by the folder listing's order by the .NET one, and .NET cannot open either
+  (it opens the decoded text). An entry that is a symbolic link, wherever it points, is never
+  opened by either tool: its row is status `error`, error `failed`, the reference's own row for a
+  link to a file (D31). A file the Zig engine refuses by a bound of `ediabasd/README.md` (a name
+  outside "the rule an SGBD name a caller gives follows", D30 and D20: 1 to 64 ASCII letters,
+  digits and `_`) has an `error` row there only. Written by
+  `dev/census.Tests/ConceptCensusTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests
+  --filter "FullyQualifiedName~InitRowsTests"`), which also builds it from a copy in a second
+  folder and gets the same text.
 - `opcodes.json`: upstream's opcode table (`coverage opcodes`, EdiabasNet's private `OcList` read by
   reflection), in table order: code, mnemonic, and whether EdiabasLib implements it.
+- `json-escaping.txt`: how `coverage run`'s two JSON writers escape a string, as .NET 10 gives
+  it: the calls file's (`Program.CallsOptions`, System.Text.Json's default encoder) and the
+  records' (`Jsonl.Write`, `UnsafeRelaxedJsonEscaping`). `calls FROM-TO` and `record FROM-TO`
+  lines are the ranges of BMP code points each escapes (hex; surrogates left out), then `case HEX
+  TAB CALLS TAB RECORD` lines: a string (its UTF-16 code units in hex), and each writer's text for
+  it: every ASCII character, a sample beyond it (lone surrogates included, which UTF-8 input cannot
+  hold) and a mixed string. The Zig writers (`ediabasd/src/testing/coverage_model.zig`) take their
+  ranges from this file and are held to every case. Written by `JsonEscapingTests.cs`.
 - `numeric-cases.json`: fixed inputs and what .NET gives for them: EdiabasNet's `StringToValue`,
   `StringToFloat`, `FormatResult` (every result type, value and format) and `GetErrorDescription`
   (every `ErrorCodes` member), System.Text.Json's text for a real, and the engine's double to `long`
@@ -334,10 +374,28 @@ engines are judged against it.
 The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and
 `dev/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
 write back byte for byte, and each pins its own count (217 records in each file; 217 jobs in 125
-runs in the job list). `dev/coverage.Tests` builds through `zig build fixtures`, which runs those
-tests first, so a failing Zig test stops the .NET tests from building.
+runs in the job list). They read the rest of plan 3's files as well:
 
-Changing the job list, in this order:
+- Every trace file is followed by `trace_follow.zig` and `fixtures.zig`, and by `ediabasd-run
+  follow`'s CLI test, each with its job list.
+- `ediabasd-run run`'s CLI tests (`ediabasd/src/dev/run_main.zig`) run corpus a, the tail and
+  the fixtures and compare the output with `coverage-offline.jsonl`, `tail-*.jsonl`,
+  `fixtures-*.jsonl` and both calls files, byte for byte. `FILE_OUTSIDE` is the one record
+  allowed to differ (decision C).
+- `init-census`'s test compares its rows with `init-rows.jsonl`.
+- The gate screen's tests (`src/testing/fixtures.zig` and `run_main.zig`) compare its rows with
+  `gate-rows.jsonl`: `fix_gate`'s byte for byte, `fix_gate_dcan`'s as the D-CAN difference.
+- The two Zig JSON writers take their escaping from `json-escaping.txt` at compile time, and a
+  test holds them to its every case.
+
+`dev/coverage.Tests` builds through `zig build fixtures`, which runs those tests first, so a
+failing Zig test stops the .NET tests from building.
+
+Changing the job list, in this order. The same order holds for the other two job lists:
+`tail-jobs.json`, whose counts are `GoldenTests.cs`' 24 records and calls lines,
+`TraceGoldenTests.cs`' `The_tail_*_trace_holds_*` and the Zig follower's tail pins; and
+`fixture-jobs.json`, for which "Changing a fixture SGBD's code" below gives the steps, since a new
+fixture run is usually a fixture change too.
 
 1. Edit `dev/coverage/jobs.json`; in the same change update the job-list count in
    `coverage_model.zig` ("the job list names ...") and the counts `GoldenTests.cs` asserts before it
@@ -363,11 +421,14 @@ which does not run the Zig tests first, so either order works. An ordinary build
 until the count and the files agree.
 
 The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs`,
-`TraceGoldenTests.cs` and `NumericCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
-dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests"`,
-whose `~GoldenTests` also matches `TraceGoldenTests`), and `bestdis-listings.json` by
+`TraceGoldenTests.cs`, `NumericCasesTests.cs` and `JsonEscapingTests.cs` (`BIMMER_WRITE_FIXTURES=1
+dotnet test dev/coverage.Tests --filter
+"FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests|FullyQualifiedName~JsonEscapingTests"`,
+whose `~GoldenTests` also matches `TraceGoldenTests`), `bestdis-listings.json` by
 `dev/census.Tests/ListingTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests --filter
-"FullyQualifiedName~ListingTests"`). Otherwise they check that the engine still gives exactly these
+"FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by `dev/census.Tests/ConceptCensusTests.cs`
+(the filter `FullyQualifiedName~InitRowsTests`), and `gate-rows.jsonl` by
+`dev/coverage.Tests/GateRowsTests.cs` (the filter `FullyQualifiedName~GateRowsTests`). Otherwise they check that the engine still gives exactly these
 files. Never edit them by hand (`health-folders.json` apart, which no test writes).
 
 The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a and the tail,
@@ -376,10 +437,11 @@ change in the same order as the record count above: a new job list or a new trac
 pins, with the reason. Since plan 3's job host (`ediabasd/src/interp/host.zig`) every run of every
 trace file is followed to its end, every `>` line compared: corpus a 125 runs and 58,920 steps
 (`results11`'s trace ends inside `TEST_CFG_FLAGS`, which is its end), the tail 10,991 and 20,390,
-the fixtures 1,830 and 1,843 but three: decision C's `FILE_OUTSIDE` (README D22) is refused by the
-Zig engine at its `fopen`, so every follow (the tests and `ediabasd-run follow`) replaces that
-job's lines by name, with the reason (`withFileOutside` in `trace_follow.zig`), and nothing else
-differs. `ediabasd-run follow` with the trace's job list (`--jobs`) and interface exits 0 on each
+the fixtures 1,827 and 1,840 of their 1,830 and 1,843: decision C's `FILE_OUTSIDE` (README D22)
+is refused by the Zig engine at its `fopen`, so its last three steps are not compared; every follow
+(the tests and `ediabasd-run follow`) replaces that job's lines by name, and the one line of
+`FILE_PRESENT` that shows the register the refused open left, with the reason (`withFileOutside`
+in `trace_follow.zig`), and nothing else differs. `ediabasd-run follow` with the trace's job list (`--jobs`) and interface exits 0 on each
 trace file; dev/README.md has the commands.
 
 Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this order:

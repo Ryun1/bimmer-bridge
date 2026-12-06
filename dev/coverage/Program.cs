@@ -69,6 +69,19 @@ public static class Program
         return 2;
     }
 
+    /// An output inside the Ecu folder: exit 2, as ediabasd-run's.
+    static int Inside(string what, string path)
+    {
+        Console.Error.WriteLine($"coverage: {what} must be outside the Ecu folder it reads: {path}");
+        return 2;
+    }
+
+    static int LinkToNothing(string what)
+    {
+        Console.Error.WriteLine($"coverage: cannot write {what}: a link to nothing");
+        return 1;
+    }
+
     static readonly string[] RunOptions = ["--out", "--jobs", "--ecu", "--interface", "--replay", "--strict-replay", "--replay-dir", "--strict-replay-dir", "--record", "--trace", "--calls"];
 
     /// The options that name what a replay replays: at most one of them.
@@ -137,7 +150,7 @@ public static class Program
     /// exposes.
     sealed record CallsLine(string Run, int Index, string Job, List<string> Calls, int ParameterSets, uint[]? LastCommParameter, short[]? LastCommAnswerLen);
 
-    static readonly JsonSerializerOptions CallsOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    internal static readonly JsonSerializerOptions CallsOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     static int Run(List<string> args)
     {
@@ -159,28 +172,59 @@ public static class Program
         if (kind == null || recordingOptions > 1) return Usage();
         if (kind != Interface.Replay && (recordingOptions > 0 || o.ContainsKey("--record"))) return Usage();
         if (callsPath != null && kind != Interface.Capture) return Usage();
-        // libkline refuses to open a replay it cannot record (kline.h, kline_open_replay_ex).
-        if (o.TryGetValue("--record", out var recordArg) && File.Exists(recordArg))
-        {
-            Console.Error.WriteLine($"coverage: could not record to {recordArg}: it is a file, not a folder");
-            return Usage();
-        }
+        o.TryGetValue("--record", out var recordArg);
 
         var upstream = UpstreamTestEcu();
         var ecu = FullDir(o.GetValueOrDefault("--ecu")
                           ?? upstream
                           ?? throw new IOException("third_party/ediabaslib/EdiabasLib/Test/Ecu not found; run git submodule update --init"));
         if (!Directory.Exists(ecu)) throw new IOException($"{ecu}: no such folder");
+        // Ruling R-outreal, extended, as ediabasd-run run: no output in the Ecu folder, by the
+        // real path each output has or will have (links resolved, ASCII case folded), checked
+        // before anything is made. A mistyped path there would truncate an SGBD.
+        var ecuReal = RealPaths.Of(ecu) ?? ecu;
+        o.TryGetValue("--trace", out var traceArg);
+        // A link to nothing resolves to its own folder, and writing it would make its target, a
+        // path never checked: refused, as ediabasd-run refuses it.
+        // The record folder (ruling P4-R15) too: each run's recording is written into it.
+        foreach (var path in new[] { outPath, callsPath, recordArg })
+        {
+            if (path != null && RealPaths.IsLink(RealPaths.WouldBe(path))) return LinkToNothing(path);
+        }
+        foreach (var (flag, path) in new[] { ("--out", outPath), ("--calls", callsPath), ("--trace", traceArg), ("--record", recordArg) })
+        {
+            if (path != null && RealPaths.IsInside(ecuReal, RealPaths.WouldBe(path)))
+            {
+                return Inside(flag, RealPaths.WouldBe(path));
+            }
+        }
+
+        // libkline refuses to open a replay it cannot record (kline.h, kline_open_replay_ex).
+        // After the link check: File.Exists is true for a link to nothing.
+        if (recordArg != null && File.Exists(recordArg))
+        {
+            Console.Error.WriteLine($"coverage: could not record to {recordArg}: it is a file, not a folder");
+            return Usage();
+        }
+
         // Upstream's folder holds BMW-derived SGBDs beside its own test SGBDs: only those may run.
         var guarded = upstream != null && string.Equals(ecu, FullDir(upstream), StringComparison.OrdinalIgnoreCase);
         var runs = JobList.Load(o.GetValueOrDefault("--jobs") ?? JobList.DefaultPath(), checkSgbds: guarded);
+        if (traceArg != null)
+        {
+            foreach (var run in runs.Where(r => r.Trace))
+            {
+                var at = RealPaths.WouldBe(Path.Combine(traceArg, run.Run + ".trc"));
+                if (RealPaths.IsInside(ecuReal, at)) return Inside($"--trace: the trace file of run {run.Run}", at);
+                if (RealPaths.IsLink(at)) return LinkToNothing($"{Path.Combine(traceArg, run.Run + ".trc")}, the trace file of run {run.Run},");
+            }
+        }
 
         var recording = strictReplay ?? replay;
         if (recording != null && !File.Exists(recording)) throw new FileNotFoundException($"{recording}: no such recording");
         var replayDirName = strictReplayDirArg ?? replayDirArg;
         var replayDir = replayDirName != null ? FullDir(replayDirName) : null;
         if (replayDir != null && !Directory.Exists(replayDir)) throw new IOException($"{replayDirName}: no such folder");
-        o.TryGetValue("--trace", out var traceArg);
         if (replayDir != null || traceArg != null)
         {
             // A run's name becomes a file name: in the replay folder, with --record the record folder, the trace folder.

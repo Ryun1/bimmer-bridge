@@ -36,7 +36,9 @@ pub const Ctx = struct {
 };
 
 /// The tables of every file the opcodes have read: the program's files and tabsetex's. One per
-/// open SGBD; it lives in the engine's arena.
+/// open SGBD; it lives in the open SGBD's memory (the engine's sgbd_arena, reset at the next
+/// open), and so does every Tables it reads: each file's tables are read once per open, and an
+/// index once built is kept (the count README D33 bounds is per file, per open).
 pub const Cache = struct {
     arena: Allocator,
     /// The program's files, by unit: [0], the SGBD's, read by init as OpenSgbdFs reads them
@@ -86,7 +88,7 @@ pub const Cache = struct {
     const Found = union(enum) { missing, unreadable, file: u32 };
 
     /// tabsetex's file `stem`: `stem.prg`, else `stem.grp` (Ops:2580), each found once.
-    fn other(self: *Cache, loader: container.Loader, stem: []const u8) error{OutOfMemory}!Found {
+    fn other(self: *Cache, loader: container.Loader, stem: []const u8) error{ OutOfMemory, Canceled }!Found {
         for (self.others.items, 0..) |o, i| {
             if (!std.ascii.eqlIgnoreCase(o.stem, stem)) continue;
             if (o.unreadable) return .unreadable;
@@ -96,10 +98,10 @@ pub const Cache = struct {
         const data = self.load(loader, stem, ".prg") catch |e| switch (e) {
             error.FileNotFound => self.load(loader, stem, ".grp") catch |e2| switch (e2) {
                 error.FileNotFound => return .missing,
-                error.OutOfMemory => return error.OutOfMemory,
+                error.OutOfMemory, error.Canceled => |fatal| return fatal,
                 error.NotSgbd, error.Ambiguous => null,
             },
-            error.OutOfMemory => return error.OutOfMemory,
+            error.OutOfMemory, error.Canceled => |fatal| return fatal,
             error.NotSgbd, error.Ambiguous => null,
         };
         const read: ?tables.Tables = if (data) |d| tables.Tables.read(self.arena, d) catch |e| switch (e) {
@@ -122,11 +124,13 @@ pub const Cache = struct {
 
 pub const mnemonics = [_][]const u8{ "tabset", "tabseek", "tabget", "tabline", "tabseeku", "tabsetex", "tabcols", "tabrows" };
 
-const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void;
+const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void;
 const handlers = [mnemonics.len]Fn{ tabset, tabseek, tabget, tabline, tabseeku, tabsetex, tabcols, tabrows };
 
-/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted.
-pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) OpError!void {
+/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted. Canceled comes only from
+/// tabsetex (a cancel inside the file's lookup or read, handed on: the run loop ends the job as
+/// cancelled).
+pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
     inline for (mnemonics, handlers) |name, h| {
         if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
     }
@@ -210,8 +214,9 @@ pub fn tabset(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
 /// a try: CloseTableFs, then SetTableFs, whose ReadAllTables failing leaves the file selected
 /// with no tables, then SYS-0002. Then, and with an empty name straight away, arg 0's table in
 /// the table file, as tabset selects it. A name the folder cannot hold (not letters, digits and
-/// `_`, or a path) is never found (README D20).
-pub fn tabsetex(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
+/// `_`, or a path) is never found (README D20). A cancel delivered inside the lookup or the read
+/// is handed on as Canceled, the selection untouched and nothing cached (ruling R-fopencancel).
+pub fn tabsetex(ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void {
     const last = ctx.selection.*;
     const name = try ins.a1.string(m);
     if (name.len > 0) {
@@ -382,26 +387,13 @@ const Rig = struct {
         return .{ .program = &r.program, .job = &r.job, .loader = r.folder orelse r.files.loader(), .cache = &r.cache, .selection = &r.selection };
     }
 
-    /// Runs the instruction at m.pc as the run loop does: decode, pc past it, then a core
-    /// opcode's handler or this file's exec.
+    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
     fn step(r: *Rig) !void {
-        const m = &r.t.m;
-        const i = try operand.decode(m, run.isNear);
-        m.pc = i.next;
-        const op = run.opcode(i.opcode).?;
-        switch (op.kind) {
-            .core => |h| try h(m, &i),
-            .host => try exec(r.ctx(), m, op, &i),
-            .unimplemented => return error.TestUnexpectedResult,
-        }
+        return r.t.stepHost(exec, r.ctx());
     }
 
     fn mask(r: *Rig, code: errors.Code) void {
         r.t.m.trap_mask |= @as(u32, 1) << errors.trapBit(code);
-    }
-
-    fn long(r: *Rig, i: usize) u32 {
-        return std.mem.readInt(u32, r.t.m.ints[i * 4 ..][0..4], .little);
     }
 };
 
@@ -670,6 +662,38 @@ test "tabsetex: a file found but too large to read closes the table file, then S
     try testing.expectEqual(Selection{}, r.selection);
 }
 
+test "tabsetex: a cancel inside the file's lookup or read is handed on as Canceled, never SYS-0002" {
+    // Ruling R-fopencancel, for the other opcode that reaches the Ecu folder in a job: a cancel
+    // delivered to the loader's Io calls comes back as error.Canceled (the job ends cancelled),
+    // with nothing selected and nothing cached, so the same name is looked for again. The SGBD
+    // loader opens the file without blocking, outside the Io (README D31), so the first Io call
+    // after the listing is the stat of the open file.
+    const test_ecu = @import("../testing/ecu.zig");
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var b1: SgbdBuilder = .init(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ok.prg", .data = b1.table("T", &.{ &.{"V"}, &.{"ok"} }).build() });
+    var vtable: std.Io.VTable = undefined;
+    for ([_]test_ecu.CancelAt{ .dir_read, .file_stat, .file_length, .file_read_positional }) |at| {
+        errdefer std.debug.print("cancel at {s}\n", .{@tagName(at)});
+        var d: container.DirLoader = .{ .io = test_ecu.cancelingIo(&vtable, at), .dir = tmp.dir };
+        var code: best_asm.Asm = .init(a);
+        _ = code.op("tabsetex", str("T"), str("ok"));
+        var b3: SgbdBuilder = .init(a);
+        const r = try Rig.create(&code, &.{b3.build()}, 0, &.{});
+        defer r.destroy();
+        r.folder = .dir(&d);
+        try testing.expectError(error.Canceled, r.step());
+        try testing.expectEqual(errors.err_none, r.t.m.error_last);
+        try testing.expectEqual(Selection{}, r.selection);
+        try testing.expectEqual(0, r.cache.others.items.len);
+    }
+}
+
 test "tabsetex: two files whose names differ only by letter case close the table file, then SYS-0002" {
     // Ops:2618, as above, for a file found but ambiguous (D16). A Mac's default volume and
     // Windows cannot hold both names, so this skips there, as main's case tests do; Linux runs it
@@ -729,8 +753,8 @@ test "quirk: tabset finds a table whose row count $FFFFFFFF wraps Rows + 1 to 0:
     try testing.expectEqual(Selection{ .table = 0 }, r.selection);
     try r.step();
     try r.step();
-    try testing.expectEqual(0, r.long(0));
-    try testing.expectEqual(1, r.long(1));
+    try testing.expectEqual(0, r.t.long(0));
+    try testing.expectEqual(1, r.t.long(1));
     for (0..3) |_| {
         m.trap_bit = -1;
         try r.step();
@@ -805,15 +829,15 @@ test "tabrows is the row count plus one, as upstream answers" {
     for ([_]u8{ reg.L0, reg.L1, reg.L2, reg.L3 }) |l| try r.t.setReg(l, 0x7777);
     try r.step();
     try r.step();
-    try testing.expectEqual(0, r.long(0));
-    try testing.expectEqual(0, r.long(1));
+    try testing.expectEqual(0, r.t.long(0));
+    try testing.expectEqual(0, r.t.long(1));
     for (0..3) |_| try r.step();
-    try testing.expectEqual(3, r.long(0));
-    try testing.expectEqual(2, r.long(1));
+    try testing.expectEqual(3, r.t.long(0));
+    try testing.expectEqual(2, r.t.long(1));
     r.mask(errors.bip_0010);
     for (0..3) |_| try r.step(); // Huge, selected by the miss and never walked
-    try testing.expectEqual(0, r.long(2));
-    try testing.expectEqual(1, r.long(3));
+    try testing.expectEqual(0, r.t.long(2));
+    try testing.expectEqual(1, r.t.long(3));
 }
 
 test "tabseek and tabseeku: a hit selects its row and clears Zero; a miss selects the last row and sets it" {
@@ -847,6 +871,49 @@ test "tabseek and tabseeku: a hit selects its row and clears Zero; a miss select
     try testing.expectError(error.Raised, r.step());
     try testing.expectEqual(2, r.selection.row);
     try testing.expect(!m.flags.zero);
+}
+
+test "README D33: tables that overlap index no more cells, all told, than the file has bytes; a table selected again is not counted again" {
+    // Eight tables, every one pointing at T0's cells (201 of them: a column name and 200 rows).
+    // Each fits the file on its own, so each IndexTable walks it; together they would make the
+    // engine index (number of tables) x the file's size. The job selects T0 again and again
+    // (built once, counted once), then each other table in turn: the tabset whose table takes
+    // the count past the file's length fails as a table walked past the file's end fails.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const n_tables = 8;
+    const rows = 200;
+    var cells: [rows + 1][]const []const u8 = undefined;
+    cells[0] = &.{"K"};
+    for (cells[1..]) |*c| c.* = &.{"a"};
+    var b: SgbdBuilder = .init(a);
+    _ = b.table("T0", &cells);
+    const names = [n_tables][]const u8{ "T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7" };
+    for (names[1..]) |name| _ = b.table(name, &.{ &.{"K"}, &.{"a"} });
+    const data = b.build();
+    const list: usize = @intCast(std.mem.readInt(i32, data[0x84..][0..4], .little));
+    var raw: [4]u8 = undefined;
+    for (data[list + 4 + 0x40 ..][0..4], &raw) |d, *c| c.* = d ^ 0xF7;
+    const t0_cells = std.mem.readInt(u32, &raw, .little);
+    for (1..n_tables) |i| {
+        putField(data, i, 0x40, t0_cells);
+        putField(data, i, 0x4C, rows);
+    }
+    const per_table: usize = rows + 1;
+    // The first table whose cells take the count past the file's length.
+    const failing = data.len / per_table;
+    try testing.expect(failing >= 2 and failing < n_tables);
+
+    var code: best_asm.Asm = .init(a);
+    for (0..20) |_| _ = code.op("tabset", str("T0"), .none);
+    inline for (names[1..]) |name| _ = code.op("tabset", str(name), .none);
+    const r = try Rig.create(&code, &.{data}, 0, &.{});
+    defer r.destroy();
+    for (0..20) |_| try r.step();
+    for (1..failing) |_| try r.step();
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings(walk_message, r.t.m.failure);
 }
 
 test "tables at run time: a table that lies about itself fails the job, or is SYS-0002 for tabsetex" {
@@ -888,8 +955,8 @@ test "tables at run time: a table that lies about itself fails the job, or is SY
     try testing.expectEqualSlices(u8, "", r.t.content(reg.S1));
     try r.step();
     try r.step();
-    try testing.expectEqual(1, r.long(0));
-    try testing.expectEqual(0, r.long(1));
+    try testing.expectEqual(1, r.t.long(0));
+    try testing.expectEqual(0, r.t.long(1));
     m.trap_bit = -1;
     try r.step();
     try testing.expectEqual(@as(i32, errors.trapBit(errors.bip_0010)), m.trap_bit);

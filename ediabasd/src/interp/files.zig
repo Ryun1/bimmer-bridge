@@ -11,7 +11,8 @@
 //! the folder that points out of it is refused); and it is read whole, at most
 //! sgbd.max_file_bytes, into memory, as the memory map holds it. Nothing here creates, writes,
 //! truncates, renames or deletes a file. Each refusal is an OpenError the opcode turns into
-//! BIP-0006, as upstream's failures are.
+//! BIP-0006, as upstream's failures are; a cancel delivered to an Io call is handed on as
+//! Canceled, never a refusal (ruling R-fopencancel).
 //!
 //! The bytes are held in memory, so the position and line arithmetic of Net:4049 to :4128 needs
 //! no further I/O. A file's bytes are allocated from `gpa` and freed when it is closed, so a job
@@ -34,7 +35,10 @@ pub const max_files = 5;
 /// cannot be opened or read, or is not a regular file. Empty: a file of no bytes (upstream's
 /// MemoryMappedFile refuses it, an ArgumentException that OpFopen catches). NoHandle: five files
 /// are open (StoreUserFile's -1). TooLarge: above sgbd.max_file_bytes (a bound upstream lacks).
-pub const OpenError = error{ NotFound, Outside, Ambiguous, Unreadable, Empty, NoHandle, TooLarge, OutOfMemory };
+/// Canceled is no refusal: the task's cancel request was delivered to one of the open's Io
+/// calls, and fopen hands it on so the job ends cancelled (ruling R-fopencancel: a cancel is
+/// never an EDIABAS error).
+pub const OpenError = error{ NotFound, Outside, Ambiguous, Unreadable, Empty, NoHandle, TooLarge, OutOfMemory, Canceled };
 
 pub const Files = struct {
     gpa: Allocator,
@@ -69,18 +73,21 @@ pub const Files = struct {
         const found = ecu_folder.findFile(self.io, self.ecu_dir, name, &buf) catch |e| return switch (e) {
             error.FolderUnreadable => error.Unreadable,
             error.Ambiguous => error.Ambiguous,
+            error.Canceled => error.Canceled,
         };
         const entry = found orelse return error.NotFound;
         const handle: u8 = for (self.slots, 0..) |s, i| {
             if (s == null) break @intCast(i); // i < max_files
         } else return error.NoHandle;
-        var file = self.ecu_dir.openFile(self.io, entry, .{ .mode = .read_only, .allow_directory = false }) catch return error.Unreadable;
+        var file = self.ecu_dir.openFile(self.io, entry, .{ .mode = .read_only, .allow_directory = false }) catch |e|
+            return ecu_folder.canceledOr(e, error.Unreadable);
         defer file.close(self.io);
         try self.inside(file);
         const data = ecu_folder.readOpen(self.io, self.gpa, file) catch |e| return switch (e) {
             error.TooLarge => error.TooLarge,
             error.Unreadable => error.Unreadable,
             error.OutOfMemory => error.OutOfMemory,
+            error.Canceled => error.Canceled,
         };
         if (data.len == 0) {
             self.gpa.free(data);
@@ -94,12 +101,12 @@ pub const Files = struct {
     /// folder's: a link inside the folder that points out of it is refused after it is opened,
     /// on the handle that would be read.
     fn inside(self: *Files, file: std.Io.File) OpenError!void {
-        const st = file.stat(self.io) catch return error.Unreadable;
+        const st = file.stat(self.io) catch |e| return ecu_folder.canceledOr(e, error.Unreadable);
         if (st.kind != .file) return error.Unreadable;
         var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         var file_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-        const dir_len = self.ecu_dir.realPath(self.io, &dir_buf) catch return error.Unreadable;
-        const file_len = file.realPath(self.io, &file_buf) catch return error.Unreadable;
+        const dir_len = self.ecu_dir.realPath(self.io, &dir_buf) catch |e| return ecu_folder.canceledOr(e, error.Unreadable);
+        const file_len = file.realPath(self.io, &file_buf) catch |e| return ecu_folder.canceledOr(e, error.Unreadable);
         if (!under(dir_buf[0..dir_len], file_buf[0..file_len])) return error.Outside;
     }
 
@@ -249,7 +256,10 @@ fn under(dir: []const u8, file: []const u8) bool {
 // ---- tests ---------------------------------------------------------------------------------
 
 const testing = std.testing;
-const caseSensitive = @import("../testing/ecu.zig").caseSensitive;
+const test_ecu = @import("../testing/ecu.zig");
+const caseSensitive = test_ecu.caseSensitive;
+const CancelAt = test_ecu.CancelAt;
+const cancelingIo = test_ecu.cancelingIo;
 
 /// A temp folder `ecu` (the Ecu folder) inside a temp folder (beside it), and a Files on it.
 const Folder = struct {
@@ -399,6 +409,30 @@ test "files: two names that differ only by case are Ambiguous (D16)" {
     try testing.expectError(error.Ambiguous, f.open("twin.txt"));
     try testing.expectError(error.Ambiguous, f.open("Twin.Txt"));
     try testing.expectEqual(0, f.openCount());
+}
+
+test "files: a cancel inside the open is handed on as Canceled, never a refusal, and nothing is opened" {
+    // Ruling R-fopencancel: a cancel is never an EDIABAS error. A cancel request delivered to
+    // any Io call of the open (the listing, a link's stat, the open, the kind and real-path
+    // checks, the read) comes back as error.Canceled, which fopen hands on so the job ends
+    // cancelled; turned into a refusal it would be BIP-0006 and the cancel lost.
+    const io = testing.io;
+    const f = try Folder.create();
+    defer f.destroy();
+    try f.write("in.txt", "in\n");
+    try f.ecu.symLink(io, "in.txt", "link.txt", .{});
+    var vtable: std.Io.VTable = undefined;
+    for (std.enums.values(CancelAt)) |at| {
+        errdefer std.debug.print("cancel at {s}\n", .{@tagName(at)});
+        f.files.io = cancelingIo(&vtable, at);
+        // The listing stats a link's entry to see what it points to, not a plain file's.
+        try testing.expectError(error.Canceled, f.open(if (at == .dir_stat_file) "link.txt" else "in.txt"));
+        try testing.expectEqual(0, f.openCount());
+    }
+    // With the cancel gone, the same names open.
+    f.files.io = io;
+    try testing.expectEqual(0, try f.open("in.txt"));
+    try testing.expectEqual(1, try f.open("link.txt"));
 }
 
 test "files: an empty file is not opened, as upstream's memory map refuses it" {

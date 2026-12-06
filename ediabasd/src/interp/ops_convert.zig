@@ -19,7 +19,6 @@ const Instruction = operand.Instruction;
 const Operand = operand.Operand;
 
 const register = ops_core.register;
-const updateFlags = ops_core.updateFlags;
 
 /// .NET's message for Math.Round's digits out of range (ArgumentOutOfRangeException).
 const rounding_digits = "Rounding digits must be between 0 and 15, inclusive.";
@@ -275,7 +274,7 @@ pub fn flt2fix(m: *Machine, ins: *const Instruction) OpError!void {
     const result = numbers.toUInt32(try ins.a1.float(m));
     try ins.a0.setValue(m, result);
     m.flags.overflow = false;
-    try updateFlags(m, result, 4);
+    try m.updateFlags(result, 4);
 }
 
 /// The body of OpFlt2Y4 (EdOperations.cs:827) and OpFlt2Y8 (:870): the target's register's
@@ -406,31 +405,11 @@ const best_asm = @import("../testing/best_asm.zig");
 const reg = best_asm.reg;
 const TestRig = operand.TestRig;
 
-/// Runs the instruction at m.pc as the run loop does: decode, pc past it, the handler.
-fn step(t: *TestRig, h: run.Handler) !void {
-    const i = try operand.decode(&t.m, run.isNear);
-    t.m.pc = i.next;
-    try h(&t.m, &i);
-}
-
-fn rigOf(a: *best_asm.Asm) !*TestRig {
-    return TestRig.create(a.bytes(), 1024);
-}
-
-fn regValue(t: *TestRig, r: u8) !u32 {
-    return machine.Reg.fromOpcode(r).?.value(&t.m);
-}
-
 /// Flags as Flags.ToValue gives them (and fix_core's `*_FLAGS` results): C 1, Z 2, S 4, V 8.
 const C = 1;
 const Z = 2;
 const S = 4;
 const V = 8;
-
-/// The text a string register holds, NUL included.
-fn textOf(t: *TestRig, r: u8) []const u8 {
-    return t.content(r);
-}
 
 test "a2fix clamps to 32 bits as OpA2Fix does" {
     // OpA2Fix (EdOperations.cs:22): StringToValue, then below Int32.MinValue is MinValue and
@@ -462,24 +441,24 @@ test "a2fix clamps to 32 bits as OpA2Fix does" {
         .{ .text = "invalid", .want = 0 },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("a2fix", .{ .reg_l = reg.L1 }, .{ .reg_s = reg.S0 }));
+        const t = try TestRig.of(a.op("a2fix", .{ .reg_l = reg.L1 }, .{ .reg_s = reg.S0 }));
         defer t.destroy();
         try t.s(reg.S0, try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.text}));
         // Z, S and V cleared; C left alone.
         t.m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
         errdefer std.debug.print("a2fix \"{s}\"\n", .{c.text});
-        try step(t, a2fix);
-        try testing.expectEqual(c.want, try regValue(t, reg.L1));
+        try t.step(a2fix);
+        try testing.expectEqual(c.want, try t.value(reg.L1));
         try testing.expectEqual(@as(u32, C), t.m.flags.toValue());
     }
     // A byte register takes the low byte; an immediate target is upstream's Invalid type.
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("a2fix", .{ .reg_ab = reg.B0 }, .{ .imm_str = "0x1234\x00" })
+    const t = try TestRig.of(a.op("a2fix", .{ .reg_ab = reg.B0 }, .{ .imm_str = "0x1234\x00" })
         .op("a2fix", .{ .imm8 = 1 }, .{ .imm_str = "1\x00" }));
     defer t.destroy();
-    try step(t, a2fix);
-    try testing.expectEqual(0x34, try regValue(t, reg.B0));
-    try testing.expectError(error.Failed, step(t, a2fix));
+    try t.step(a2fix);
+    try testing.expectEqual(0x34, try t.value(reg.B0));
+    try testing.expectError(error.Failed, t.step(a2fix));
     try testing.expectEqualStrings("OpA2fix: Invalid type", t.m.failure);
 }
 
@@ -499,20 +478,20 @@ test "a2flt: double.Parse's value; text that is not a number is 0, and raises BI
         .{ .text = "abc", .want = 0 },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("a2flt", .{ .reg_s = reg.F2 }, .{ .reg_s = reg.S0 }));
+        const t = try TestRig.of(a.op("a2flt", .{ .reg_s = reg.F2 }, .{ .reg_s = reg.S0 }));
         defer t.destroy();
         try t.s(reg.S0, try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.text}));
         t.m.floats[2] = 99;
-        try step(t, a2flt);
+        try t.step(a2flt);
         try testing.expectEqual(c.want, t.m.floats[2]);
     }
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("a2flt", .{ .reg_s = reg.F2 }, .{ .imm_str = "x1\x00" }));
+    const t = try TestRig.of(a.op("a2flt", .{ .reg_s = reg.F2 }, .{ .imm_str = "x1\x00" }));
     defer t.destroy();
     t.m.compat_mode = 0;
     t.m.floats[2] = 99;
     t.m.trap_mask = 0xFFFFFFFF; // RaiseError: the mask does not stop it
-    try testing.expectError(error.Raised, step(t, a2flt));
+    try testing.expectError(error.Raised, t.step(a2flt));
     try testing.expectEqual(errors.bip_0011, t.m.raised);
     try testing.expectEqual(99, t.m.floats[2]);
 }
@@ -523,7 +502,7 @@ test "fix2flt: the operand's own width, signed (EdOperations.cs:718)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("fix2flt", .{ .reg_s = reg.F0 }, .{ .imm8 = 0xFF })
+    const t = try TestRig.of(a.op("fix2flt", .{ .reg_s = reg.F0 }, .{ .imm8 = 0xFF })
         .op("fix2flt", .{ .reg_s = reg.F0 }, .{ .imm16 = 0x8000 })
         .op("fix2flt", .{ .reg_s = reg.F0 }, .{ .imm32 = 0x80000000 })
         .op("fix2flt", .{ .reg_s = reg.F0 }, .{ .reg_ab = reg.B0 })
@@ -534,13 +513,13 @@ test "fix2flt: the operand's own width, signed (EdOperations.cs:718)" {
     try t.setReg(reg.L1, 0x7FFFFFFF);
     t.m.flags = .{ .carry = true, .zero = true };
     for ([_]f64{ -1, -32768, -2147483648, -128, 2147483647 }) |want| {
-        try step(t, fix2flt);
+        try t.step(fix2flt);
         try testing.expectEqual(want, t.m.floats[0]);
     }
     try testing.expectEqual(machine.Flags{ .carry = true, .zero = true }, t.m.flags);
     // A string: GetValueData() reads bytes with length 0, upstream's failure.
     try t.s(reg.S1, "AB");
-    try testing.expectError(error.Failed, step(t, fix2flt));
+    try testing.expectError(error.Failed, t.step(fix2flt));
     try testing.expectEqualStrings("Operand.GetValueData: Invalid data length", t.m.failure);
 }
 
@@ -562,30 +541,30 @@ test "fix2hex, fix2dez and ufix2dez: the width of a value, one byte of a string 
         .{ .arg = .{ .reg_i = reg.I3 }, .hex = "0x8000", .dez = "-32768", .udez = "32768" },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("fix2hex", .{ .reg_s = reg.S0 }, c.arg)
+        const t = try TestRig.of(a.op("fix2hex", .{ .reg_s = reg.S0 }, c.arg)
             .op("fix2dez", .{ .reg_s = reg.S0 }, c.arg)
             .op("ufix2dez", .{ .reg_s = reg.S0 }, c.arg));
         defer t.destroy();
         try t.s(reg.S2, "\x12\x82\x83\x84");
         try t.setReg(reg.I3, 0x8000);
         t.m.flags = .{ .carry = true, .sign = true };
-        try step(t, fix2hex);
-        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.hex}), textOf(t, reg.S0));
-        try step(t, fix2dez);
-        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.dez}), textOf(t, reg.S0));
-        try step(t, ufix2dez);
-        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.udez}), textOf(t, reg.S0));
+        try t.step(fix2hex);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.hex}), t.content(reg.S0));
+        try t.step(fix2dez);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.dez}), t.content(reg.S0));
+        try t.step(ufix2dez);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.udez}), t.content(reg.S0));
         try testing.expectEqual(machine.Flags{ .carry = true, .sign = true }, t.m.flags);
     }
     // An empty string's byte reads as 0 (GetValueData(1) zero-extends).
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("fix2dez", .{ .reg_s = reg.S0 }, .{ .reg_s = reg.S2 })
+    const t = try TestRig.of(a.op("fix2dez", .{ .reg_s = reg.S0 }, .{ .reg_s = reg.S2 })
         .op("fix2hex", .{ .reg_l = reg.L0 }, .{ .imm8 = 1 }));
     defer t.destroy();
-    try step(t, fix2dez);
-    try testing.expectEqualStrings("0\x00", textOf(t, reg.S0));
+    try t.step(fix2dez);
+    try testing.expectEqualStrings("0\x00", t.content(reg.S0));
     // A value register as the target: SetStringData's address-mode failure.
-    try testing.expectError(error.Failed, step(t, fix2hex));
+    try testing.expectError(error.Failed, t.step(fix2hex));
     try testing.expectEqualStrings("Operand.SetArrayData: Invalid address mode", t.m.failure);
 }
 
@@ -623,14 +602,14 @@ test "flt2a: precision set by setflt, the digit cut upstream makes" {
     };
     for (cases) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("setflt", .{ .imm8 = c.p }, .none).op("flt2a", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.F0 }));
+        const t = try TestRig.of(a.op("setflt", .{ .imm8 = c.p }, .none).op("flt2a", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.F0 }));
         defer t.destroy();
         t.m.floats[0] = c.v;
         errdefer std.debug.print("flt2a {d} at {d}\n", .{ c.v, c.p });
-        try step(t, setflt);
+        try t.step(setflt);
         try testing.expectEqual(c.p, t.m.float_precision);
-        try step(t, flt2a);
-        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.want}), textOf(t, reg.S1));
+        try t.step(flt2a);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.want}), t.content(reg.S1));
     }
 }
 
@@ -644,14 +623,14 @@ test "quirk: flt2a above precision 15 fails for any value but zero, as Math.Roun
     for ([_]u32{ 16, 17, 0x80000000, 0xFFFFFFFF }) |p| {
         for ([_]f64{ 0.1, -2, std.math.nan(f64), std.math.inf(f64) }) |v| {
             var a: best_asm.Asm = .init(arena.allocator());
-            const t = try rigOf(a.op("flt2a", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.F0 }));
+            const t = try TestRig.of(a.op("flt2a", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.F0 }));
             defer t.destroy();
             try t.s(reg.S1, "old\x00");
             t.m.float_precision = p;
             t.m.floats[0] = v;
-            try testing.expectError(error.Failed, step(t, flt2a));
+            try testing.expectError(error.Failed, t.step(flt2a));
             try testing.expectEqualStrings("Rounding digits must be between 0 and 15, inclusive.", t.m.failure);
-            try testing.expectEqualStrings("old\x00", textOf(t, reg.S1));
+            try testing.expectEqualStrings("old\x00", t.content(reg.S1));
         }
     }
 }
@@ -676,22 +655,22 @@ test "flt2fix of NaN, infinity and a value beyond 32 bits saturates as .NET 10's
         .{ .v = 1e300, .want = 0xFFFFFFFF, .f = S },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("flt2fix", .{ .reg_l = reg.L1 }, .{ .reg_s = reg.F0 }));
+        const t = try TestRig.of(a.op("flt2fix", .{ .reg_l = reg.L1 }, .{ .reg_s = reg.F0 }));
         defer t.destroy();
         t.m.floats[0] = c.v;
         t.m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
         errdefer std.debug.print("flt2fix {d}\n", .{c.v});
-        try step(t, flt2fix);
-        try testing.expectEqual(c.want, try regValue(t, reg.L1));
+        try t.step(flt2fix);
+        try testing.expectEqual(c.want, try t.value(reg.L1));
         try testing.expectEqual(c.f | C, t.m.flags.toValue());
     }
     // A byte target takes the low byte, but the flags are the 32-bit result's.
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("flt2fix", .{ .reg_ab = reg.B0 }, .{ .reg_s = reg.F0 }));
+    const t = try TestRig.of(a.op("flt2fix", .{ .reg_ab = reg.B0 }, .{ .reg_s = reg.F0 }));
     defer t.destroy();
     t.m.floats[0] = 256;
-    try step(t, flt2fix);
-    try testing.expectEqual(0, try regValue(t, reg.B0));
+    try t.step(flt2fix);
+    try testing.expectEqual(0, try t.value(reg.B0));
     try testing.expectEqual(@as(u32, 0), t.m.flags.toValue());
 }
 
@@ -711,14 +690,14 @@ test "fadd, fsub, fmul and fdiv: the IEEE result; one not finite is SetError BIP
         .{ .mn = "fsub", .h = fsub, .v0 = -1.2e308, .v1 = 1.3e308, .want = -std.math.inf(f64) },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op(c.mn, .{ .reg_s = reg.F2 }, .{ .reg_s = reg.F3 }));
+        const t = try TestRig.of(a.op(c.mn, .{ .reg_s = reg.F2 }, .{ .reg_s = reg.F3 }));
         defer t.destroy();
         t.m.floats[2] = c.v0;
         t.m.floats[3] = c.v1;
         t.m.trap_mask = 1 << 8;
         t.m.flags = .{ .carry = true, .sign = true };
         errdefer std.debug.print("{s} {d} {d}\n", .{ c.mn, c.v0, c.v1 });
-        try step(t, c.h);
+        try t.step(c.h);
         try testing.expectEqual(c.want, t.m.floats[2]);
         try testing.expectEqual(c.v1, t.m.floats[3]);
         try testing.expectEqual(@as(i32, if (std.math.isFinite(c.want)) -1 else 8), t.m.trap_bit);
@@ -728,21 +707,21 @@ test "fadd, fsub, fmul and fdiv: the IEEE result; one not finite is SetError BIP
     // calls SetError again: two lines, as corpus a's results11 (TEST_FSUB_FLAGS: fsub of 1.2e308
     // and -1.3e308) shows; nothing is stored.
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("fmul", .{ .reg_s = reg.F2 }, .{ .reg_s = reg.F2 })
+    const t = try TestRig.of(a.op("fmul", .{ .reg_s = reg.F2 }, .{ .reg_s = reg.F2 })
         .op("fadd", .{ .imm8 = 1 }, .{ .reg_s = reg.F2 })
         .op("fadd", .{ .reg_l = reg.L0 }, .{ .reg_s = reg.F2 }));
     defer t.destroy();
     var out: std.Io.Writer.Allocating = .init(arena.allocator());
     t.m.trace = &out.writer;
     t.m.floats[2] = 1e200;
-    try testing.expectError(error.Raised, step(t, fmul));
+    try testing.expectError(error.Raised, t.step(fmul));
     try testing.expectEqual(errors.bip_0011, t.m.raised);
     try testing.expectEqual(1e200, t.m.floats[2]);
     try testing.expectEqualStrings("SetError: EDIABAS_BIP_0011\nSetError: EDIABAS_BIP_0011\n", out.written());
     t.m.trace = null;
-    try testing.expectError(error.Failed, step(t, fadd));
+    try testing.expectError(error.Failed, t.step(fadd));
     try testing.expectEqualStrings("OpFadd Invalid type", t.m.failure);
-    try testing.expectError(error.Failed, step(t, fadd));
+    try testing.expectError(error.Failed, t.step(fadd));
     try testing.expectEqualStrings("Operand.GetFloatData: Invalid data type", t.m.failure);
 }
 
@@ -760,12 +739,12 @@ test "fdiv by zero; fcomp's flags for less, equal, greater and NaN" {
         .{ .v0 = 0, .want = std.math.nan(f64) },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("fdiv", .{ .reg_s = reg.F2 }, .{ .reg_s = reg.F3 }));
+        const t = try TestRig.of(a.op("fdiv", .{ .reg_s = reg.F2 }, .{ .reg_s = reg.F3 }));
         defer t.destroy();
         t.m.floats[2] = c.v0;
         t.m.floats[3] = 0;
         t.m.trap_mask = 1 << 8;
-        try step(t, fdiv);
+        try t.step(fdiv);
         if (std.math.isNan(c.want)) try testing.expect(std.math.isNan(t.m.floats[2])) else try testing.expectEqual(c.want, t.m.floats[2]);
         try testing.expectEqual(8, t.m.trap_bit);
     }
@@ -783,13 +762,13 @@ test "fdiv by zero; fcomp's flags for less, equal, greater and NaN" {
         .{ .v0 = 0.0, .v1 = -0.0, .c = false, .f = Z },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("fcomp", .{ .reg_s = reg.F2 }, .{ .reg_s = reg.F3 }));
+        const t = try TestRig.of(a.op("fcomp", .{ .reg_s = reg.F2 }, .{ .reg_s = reg.F3 }));
         defer t.destroy();
         t.m.floats[2] = c.v0;
         t.m.floats[3] = c.v1;
         t.m.flags = .{ .carry = c.c, .overflow = true };
         errdefer std.debug.print("fcomp {d} {d}\n", .{ c.v0, c.v1 });
-        try step(t, fcomp);
+        try t.step(fcomp);
         try testing.expectEqual(c.f, t.m.flags.toValue());
         try testing.expectEqual(-1, t.m.trap_bit);
     }
@@ -803,7 +782,7 @@ test "flt2y4 and flt2y8 are little-endian IEEE bytes; y42flt and y82flt read the
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("flt2y4", .{ .idx_imm = .{ .r = reg.S2, .idx = 0 } }, .{ .reg_s = reg.F1 })
+    const t = try TestRig.of(a.op("flt2y4", .{ .idx_imm = .{ .r = reg.S2, .idx = 0 } }, .{ .reg_s = reg.F1 })
         .op("flt2y4", .{ .idx_imm = .{ .r = reg.S2, .idx = 4 } }, .{ .reg_s = reg.F3 })
         .op("y42flt", .{ .reg_s = reg.F0 }, .{ .reg_s = reg.S2 })
         .op("y42flt", .{ .reg_s = reg.F4 }, .{ .idx_imm = .{ .r = reg.S2, .idx = 4 } })
@@ -815,21 +794,21 @@ test "flt2y4 and flt2y8 are little-endian IEEE bytes; y42flt and y82flt read the
     defer t.destroy();
     t.m.floats[1] = 1.0 / 3.0;
     t.m.floats[3] = 1e300;
-    try step(t, flt2y4);
-    try step(t, flt2y4);
-    try testing.expectEqualSlices(u8, &.{ 0xAB, 0xAA, 0xAA, 0x3E, 0x00, 0x00, 0x80, 0x7F }, textOf(t, reg.S2));
-    try step(t, y42flt);
+    try t.step(flt2y4);
+    try t.step(flt2y4);
+    try testing.expectEqualSlices(u8, &.{ 0xAB, 0xAA, 0xAA, 0x3E, 0x00, 0x00, 0x80, 0x7F }, t.content(reg.S2));
+    try t.step(y42flt);
     try testing.expectEqual(0.3333333432674408, t.m.floats[0]);
-    try step(t, y42flt);
+    try t.step(y42flt);
     try testing.expectEqual(std.math.inf(f64), t.m.floats[4]);
-    try step(t, y42flt);
+    try t.step(y42flt);
     try testing.expect(std.math.isNan(t.m.floats[5]));
-    try step(t, flt2y8);
-    try step(t, flt2y8);
-    try testing.expectEqualSlices(u8, &.{ 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xD5, 0x3F, 0x9C, 0x75, 0x00, 0x88, 0x3C, 0xE4, 0x37, 0x7E }, textOf(t, reg.S3));
-    try step(t, y82flt);
+    try t.step(flt2y8);
+    try t.step(flt2y8);
+    try testing.expectEqualSlices(u8, &.{ 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xD5, 0x3F, 0x9C, 0x75, 0x00, 0x88, 0x3C, 0xE4, 0x37, 0x7E }, t.content(reg.S3));
+    try t.step(y82flt);
     try testing.expectEqual(1.0 / 3.0, t.m.floats[0]);
-    try step(t, y82flt);
+    try t.step(y82flt);
     try testing.expectEqual(1e300, t.m.floats[4]);
     try testing.expectEqual(-1, t.m.trap_bit);
 }
@@ -839,7 +818,7 @@ test "flt2y4 and flt2y8 write into the string at the index, zero-filling a gap; 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("flt2y4", .{ .idx_imm = .{ .r = reg.S0, .idx = 2 } }, .{ .reg_s = reg.F1 })
+    const t = try TestRig.of(a.op("flt2y4", .{ .idx_imm = .{ .r = reg.S0, .idx = 2 } }, .{ .reg_s = reg.F1 })
         .op("flt2y8", .{ .idx_imm = .{ .r = reg.S1, .idx = 3 } }, .{ .reg_s = reg.F1 })
         .op("flt2y4", .{ .idx_imm = .{ .r = reg.S0, .idx = 1020 } }, .{ .reg_s = reg.F1 })
         .op("flt2y4", .{ .idx_imm = .{ .r = reg.S0, .idx = 1019 } }, .{ .reg_s = reg.F1 })
@@ -853,39 +832,39 @@ test "flt2y4 and flt2y8 write into the string at the index, zero-filling a gap; 
     const m = &t.m;
     m.floats[1] = 1235.6789;
     try t.s(reg.S0, "\xBA\x75\x9A\xC4\xFF\xFF\xFF\xFF\xFF\xFF");
-    try step(t, flt2y4);
-    try testing.expectEqualSlices(u8, "\xBA\x75\xBA\x75\x9A\x44\xFF\xFF\xFF\xFF", textOf(t, reg.S0));
+    try t.step(flt2y4);
+    try testing.expectEqualSlices(u8, "\xBA\x75\xBA\x75\x9A\x44\xFF\xFF\xFF\xFF", t.content(reg.S0));
     try t.s(reg.S1, "A");
-    try step(t, flt2y8);
-    try testing.expectEqualSlices(u8, "A\x00\x00\x05\xC5\x8F\x31\xB7\x4E\x93\x40", textOf(t, reg.S1));
+    try t.step(flt2y8);
+    try testing.expectEqualSlices(u8, "A\x00\x00\x05\xC5\x8F\x31\xB7\x4E\x93\x40", t.content(reg.S1));
     // 1020 + 4 is past ArrayMaxSize (1023): SetError, masked: nothing written.
     m.trap_mask = 1;
-    try step(t, flt2y4);
+    try t.step(flt2y4);
     try testing.expectEqual(0, m.trap_bit);
-    try testing.expectEqual(10, textOf(t, reg.S0).len);
+    try testing.expectEqual(10, t.content(reg.S0).len);
     m.trap_bit = -1;
     // 1019 + 4 = 1023 fits: the string grows to it.
-    try step(t, flt2y4);
-    try testing.expectEqual(1023, textOf(t, reg.S0).len);
-    try testing.expectEqualSlices(u8, "\xBA\x75\x9A\x44", textOf(t, reg.S0)[1019..]);
+    try t.step(flt2y4);
+    try testing.expectEqual(1023, t.content(reg.S0).len);
+    try testing.expectEqualSlices(u8, "\xBA\x75\x9A\x44", t.content(reg.S0)[1019..]);
     try testing.expectEqual(-1, m.trap_bit);
     // Unmasked, the SetError raises.
     m.trap_mask = 0;
-    try testing.expectError(error.Raised, step(t, flt2y8));
+    try testing.expectError(error.Raised, t.step(flt2y8));
     try testing.expectEqual(errors.bip_0001, m.raised);
     // An index-and-length mode: OpData2 is the index, the length is not looked at.
-    try step(t, flt2y4);
-    try testing.expectEqualSlices(u8, "\x00\xBA\x75\x9A\x44", textOf(t, reg.S4));
+    try t.step(flt2y4);
+    try testing.expectEqualSlices(u8, "\x00\xBA\x75\x9A\x44", t.content(reg.S4));
     // reg_s: OpData2 is null, so (EdValueType)OpData2 is a NullReferenceException; idx_reg: a
     // register there is an invalid cast; a register not a string: Register.GetArrayData's
     // failure; an immediate: the Invalid type check.
-    try testing.expectError(error.Failed, step(t, flt2y4));
+    try testing.expectError(error.Failed, t.step(flt2y4));
     try testing.expectEqualStrings("Object reference not set to an instance of an object.", m.failure);
-    try testing.expectError(error.Failed, step(t, flt2y4));
+    try testing.expectError(error.Failed, t.step(flt2y4));
     try testing.expectEqualStrings("Specified cast is not valid.", m.failure);
-    try testing.expectError(error.Failed, step(t, flt2y4));
+    try testing.expectError(error.Failed, t.step(flt2y4));
     try testing.expectEqualStrings("Register.GetArrayData: Invalid data type", m.failure);
-    try testing.expectError(error.Failed, step(t, flt2y4));
+    try testing.expectError(error.Failed, t.step(flt2y4));
     try testing.expectEqualStrings("OpFlt2y4: Invalid type", m.failure);
 }
 
@@ -896,24 +875,24 @@ test "a NaN's payload crosses the single conversions as .NET's does: quieted, th
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("y42flt", .{ .reg_s = reg.F0 }, .{ .imm_str = "\x01\x00\x80\x7F" })
+    const t = try TestRig.of(a.op("y42flt", .{ .reg_s = reg.F0 }, .{ .imm_str = "\x01\x00\x80\x7F" })
         .op("flt2y4", .{ .idx_imm = .{ .r = reg.S1, .idx = 0 } }, .{ .reg_s = reg.F1 })
         .op("flt2y4", .{ .idx_imm = .{ .r = reg.S1, .idx = 4 } }, .{ .reg_s = reg.F2 }));
     defer t.destroy();
     t.m.floats[1] = @bitCast(@as(u64, 0x7FF0000000000001));
     t.m.floats[2] = @bitCast(@as(u64, 0xFFF8000000000000));
-    try step(t, y42flt);
+    try t.step(y42flt);
     try testing.expectEqual(0x7FF8000020000000, @as(u64, @bitCast(t.m.floats[0])));
-    try step(t, flt2y4);
-    try step(t, flt2y4);
-    try testing.expectEqualSlices(u8, &.{ 0x00, 0x00, 0xC0, 0x7F, 0x00, 0x00, 0xC0, 0xFF }, textOf(t, reg.S1));
+    try t.step(flt2y4);
+    try t.step(flt2y4);
+    try testing.expectEqualSlices(u8, &.{ 0x00, 0x00, 0xC0, 0x7F, 0x00, 0x00, 0xC0, 0xFF }, t.content(reg.S1));
 }
 
 test "y42flt and y82flt of fewer bytes than a float are BitConverter's failure" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("y42flt", .{ .reg_s = reg.F0 }, .{ .imm_str = "\x00\x00\x80" })
+    const t = try TestRig.of(a.op("y42flt", .{ .reg_s = reg.F0 }, .{ .imm_str = "\x00\x00\x80" })
         .op("y82flt", .{ .reg_s = reg.F0 }, .{ .imm_str = "\x00\x00\x00\x00\x00\x00\xF0" })
         .op("y42flt", .{ .reg_s = reg.F0 }, .{ .imm_str = "" })
         .op("y82flt", .{ .reg_s = reg.F0 }, .{ .imm8 = 1 }));
@@ -922,13 +901,13 @@ test "y42flt and y82flt of fewer bytes than a float are BitConverter's failure" 
     // BitConverter.ToSingle and ToDouble at 0 (EdOperations.cs:2725 and :2742), measured on
     // dotnet 10: too few bytes is ArgumentException, no bytes at all ArgumentOutOfRangeException
     // (their "(Parameter …)" suffixes left out, as for every .NET message here).
-    try testing.expectError(error.Failed, step(t, y42flt));
+    try testing.expectError(error.Failed, t.step(y42flt));
     try testing.expectEqualStrings("The array starting from the specified index is not long enough to read a value of the specified type.", t.m.failure);
-    try testing.expectError(error.Failed, step(t, y82flt));
+    try testing.expectError(error.Failed, t.step(y82flt));
     try testing.expectEqualStrings("The array starting from the specified index is not long enough to read a value of the specified type.", t.m.failure);
-    try testing.expectError(error.Failed, step(t, y42flt));
+    try testing.expectError(error.Failed, t.step(y42flt));
     try testing.expectEqualStrings("Index was out of range. Must be non-negative and less than the size of the collection.", t.m.failure);
-    try testing.expectError(error.Failed, step(t, y82flt));
+    try testing.expectError(error.Failed, t.step(y82flt));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", t.m.failure);
     try testing.expectEqual(7, t.m.floats[0]);
 }
@@ -954,14 +933,14 @@ test "hex2y: pairs of hex digits, the odd one dropped; anything else is no bytes
         .{ .text = "+ 12", .want = "" },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("hex2y", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S0 }));
+        const t = try TestRig.of(a.op("hex2y", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S0 }));
         defer t.destroy();
         try t.s(reg.S0, try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.text}));
         try t.s(reg.S1, "old");
         t.m.flags = .{ .carry = true, .zero = true };
         errdefer std.debug.print("hex2y \"{s}\"\n", .{c.text});
-        try step(t, hex2y);
-        try testing.expectEqualSlices(u8, c.want, textOf(t, reg.S1));
+        try t.step(hex2y);
+        try testing.expectEqualSlices(u8, c.want, t.content(reg.S1));
         try testing.expectEqual(machine.Flags{ .zero = true }, t.m.flags);
     }
 }
@@ -989,14 +968,14 @@ test "a2y: hex bytes split by space, ',' and ';'; an empty field is zeros; the t
         .{ .text = "xyz", .want = "\x00" },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("a2y", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S0 }));
+        const t = try TestRig.of(a.op("a2y", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S0 }));
         defer t.destroy();
         try t.s(reg.S0, try std.fmt.allocPrint(arena.allocator(), "{s}\x00", .{c.text}));
         try t.s(reg.S1, "old");
         t.m.flags = .{ .carry = true };
         errdefer std.debug.print("a2y \"{s}\"\n", .{c.text});
-        try step(t, a2y);
-        try testing.expectEqualSlices(u8, c.want, textOf(t, reg.S1));
+        try t.step(a2y);
+        try testing.expectEqualSlices(u8, c.want, t.content(reg.S1));
         try testing.expectEqual(machine.Flags{ .carry = true }, t.m.flags);
     }
 }
@@ -1008,22 +987,22 @@ test "y2bcd and y2hex: two characters a byte, a nibble above 9 is '*' in BCD (Ed
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("y2bcd", .{ .reg_s = reg.S3 }, .{ .imm_str = "\x12\x3A\xF9\xA0" })
+    const t = try TestRig.of(a.op("y2bcd", .{ .reg_s = reg.S3 }, .{ .imm_str = "\x12\x3A\xF9\xA0" })
         .op("y2hex", .{ .reg_s = reg.S4 }, .{ .imm_str = "\x00\xAB\xFF" })
         .op("y2hex", .{ .reg_s = reg.S4 }, .{ .imm_str = "" })
         .op("y2bcd", .{ .reg_s = reg.S3 }, .{ .reg_s = reg.S3 })
         .op("y2hex", .{ .reg_s = reg.S4 }, .{ .imm8 = 1 }));
     defer t.destroy();
-    try step(t, y2bcd);
-    try testing.expectEqualStrings("123**9*0\x00", textOf(t, reg.S3));
-    try step(t, y2hex);
-    try testing.expectEqualStrings("00ABFF\x00", textOf(t, reg.S4));
-    try step(t, y2hex);
-    try testing.expectEqualStrings("", textOf(t, reg.S4));
+    try t.step(y2bcd);
+    try testing.expectEqualStrings("123**9*0\x00", t.content(reg.S3));
+    try t.step(y2hex);
+    try testing.expectEqualStrings("00ABFF\x00", t.content(reg.S4));
+    try t.step(y2hex);
+    try testing.expectEqualStrings("", t.content(reg.S4));
     // Its own text as the source: "123**9*0\0" as bytes.
-    try step(t, y2bcd);
-    try testing.expectEqualStrings("3132332*2*392*3000\x00", textOf(t, reg.S3));
-    try testing.expectError(error.Failed, step(t, y2hex));
+    try t.step(y2bcd);
+    try testing.expectEqualStrings("3132332*2*392*3000\x00", t.content(reg.S3));
+    try testing.expectError(error.Failed, t.step(y2hex));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", t.m.failure);
 }
 
@@ -1044,18 +1023,18 @@ test "every handler's first operand must be a register, as upstream checks; fcom
         .{ "fmul", fmul, "OpFmul: Invalid type" },          .{ "fdiv", fdiv, "OpFdiv: Invalid type" },
     }) |n| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op(n[0], .{ .imm8 = 1 }, .{ .imm8 = 2 }).op(n[0], .none, .{ .imm8 = 2 }));
+        const t = try TestRig.of(a.op(n[0], .{ .imm8 = 1 }, .{ .imm8 = 2 }).op(n[0], .none, .{ .imm8 = 2 }));
         defer t.destroy();
-        try testing.expectError(error.Failed, step(t, n[1]));
+        try testing.expectError(error.Failed, t.step(n[1]));
         try testing.expectEqualStrings(n[2], t.m.failure);
-        try testing.expectError(error.Failed, step(t, n[1]));
+        try testing.expectError(error.Failed, t.step(n[1]));
         try testing.expectEqualStrings("Object reference not set to an instance of an object.", t.m.failure);
     }
     // fcomp reads both as floats: an immediate is GetFloatData's failure, not a type check.
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("fcomp", .{ .imm8 = 1 }, .{ .reg_s = reg.F0 }));
+    const t = try TestRig.of(a.op("fcomp", .{ .imm8 = 1 }, .{ .reg_s = reg.F0 }));
     defer t.destroy();
-    try testing.expectError(error.Failed, step(t, fcomp));
+    try testing.expectError(error.Failed, t.step(fcomp));
     try testing.expectEqualStrings("Operand.GetFloatData: Invalid data type", t.m.failure);
 }
 
@@ -1067,7 +1046,7 @@ test "a2flt, setflt, y2bcd, y2hex, flt2y4, flt2y8, y42flt and y82flt leave every
     defer arena.deinit();
     for ([_]machine.Flags{ .{ .carry = true, .sign = true }, .{ .zero = true, .overflow = true } }) |flags| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("a2flt", .{ .reg_s = reg.F0 }, .{ .imm_str = "0\x00" })
+        const t = try TestRig.of(a.op("a2flt", .{ .reg_s = reg.F0 }, .{ .imm_str = "0\x00" })
             .op("setflt", .{ .imm8 = 4 }, .none)
             .op("y2bcd", .{ .reg_s = reg.S1 }, .{ .imm_str = "\x00\x80" })
             .op("y2hex", .{ .reg_s = reg.S1 }, .{ .imm_str = "\x00\x80" })
@@ -1079,7 +1058,7 @@ test "a2flt, setflt, y2bcd, y2hex, flt2y4, flt2y8, y42flt and y82flt leave every
         t.m.flags = flags;
         inline for (.{ a2flt, setflt, y2bcd, y2hex, flt2y4, flt2y8, y42flt, y82flt }, 0..) |h, i| {
             errdefer std.debug.print("handler {d}\n", .{i});
-            try step(t, h);
+            try t.step(h);
             try testing.expectEqual(flags, t.m.flags);
         }
         // Each did its work: -1 from y42flt, 0 from y82flt.
@@ -1097,7 +1076,7 @@ test "a2fix and flt2fix through an index write one byte there, the others kept; 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("a2fix", .{ .idx_imm = .{ .r = reg.S1, .idx = 2 } }, .{ .imm_str = "0x1234\x00" })
+    const t = try TestRig.of(a.op("a2fix", .{ .idx_imm = .{ .r = reg.S1, .idx = 2 } }, .{ .imm_str = "0x1234\x00" })
         .op("flt2fix", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .reg_s = reg.F0 })
         .op("a2fix", .{ .idx_imm = .{ .r = reg.S1, .idx = 5 } }, .{ .imm_str = "-1\x00" })
         .op("a2fix", .{ .idx_imm = .{ .r = reg.S1, .idx = 1023 } }, .{ .imm_str = "7\x00" }));
@@ -1105,22 +1084,22 @@ test "a2fix and flt2fix through an index write one byte there, the others kept; 
     const m = &t.m;
     try t.s(reg.S1, "ABCD");
     m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
-    try step(t, a2fix);
+    try t.step(a2fix);
     try testing.expectEqualSlices(u8, "AB\x34D", t.content(reg.S1));
     try testing.expectEqual(@as(u32, C), m.flags.toValue());
     // 256: the byte $00 at index 1, but Z is clear: the flags are the 32-bit result's.
     m.floats[0] = 256;
     m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
-    try step(t, flt2fix);
+    try t.step(flt2fix);
     try testing.expectEqualSlices(u8, "A\x00\x34D", t.content(reg.S1));
     try testing.expectEqual(@as(u32, C), m.flags.toValue());
     // Index 5 of a 4-byte string: grown with a zero at 4, $FF at 5.
-    try step(t, a2fix);
+    try t.step(a2fix);
     try testing.expectEqualSlices(u8, "A\x00\x34D\x00\xFF", t.content(reg.S1));
     // 1023 + 1 is past ArrayMaxSize: masked, nothing written; a2fix's flags are still cleared.
     m.trap_mask = 1;
     m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
-    try step(t, a2fix);
+    try t.step(a2fix);
     try testing.expectEqual(0, m.trap_bit);
     try testing.expectEqualSlices(u8, "A\x00\x34D\x00\xFF", t.content(reg.S1));
     try testing.expectEqual(@as(u32, C), m.flags.toValue());
