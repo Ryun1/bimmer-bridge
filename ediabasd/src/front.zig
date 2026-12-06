@@ -408,7 +408,9 @@ pub const Front = struct {
             var holders_failed: ?[]const u8 = null;
             const own: ?Value = if (self.cable) |c| (if (c.healthFn) |f| try f(c.ctx, arena) else null) else null;
             const latency: ?[]const u8 = if (self.jobs.engine) |*e| e.latency() else null;
-            const h = try health.health(self.io, arena, &self.cfg, &self.policy, &self.approvals, self.approvals_problem, &holders_failed, own, latency);
+            // Front.cs:224: the latch jobs are refused by; out of memory is internal_error (P5-R34).
+            const held = try self.jobs.latch.current(arena);
+            const h = try health.health(self.io, arena, &self.cfg, &self.policy, &self.approvals, self.approvals_problem, &holders_failed, own, latency, held);
             if (holders_failed) |port| {
                 // Health is polled: said the first time only.
                 if (!self.holders_warned) self.warn("could not check which processes have {s} open", .{port});
@@ -858,6 +860,23 @@ test "latched: job and jobs are frame_refused before their params are read; ecus
     try testing.expectEqual(0, f.scripted.?.begun);
     _ = try ok(try f.call("ecus", null));
     _ = try ok(try f.call("describe", "{\"ecu\": \"TESTECU\"}"));
+    const h = try ok(try f.call("health", null));
+    try testing.expectEqualStrings("STATUS_VERBOTEN", (try get(try get(h, "latch"), "job")).string);
+}
+
+test "health shows a latch this process could not write, as jobs are refused by it (Front.cs:224, Latch.Current)" {
+    const f = try Fixture.initWith(.{ .script = ident_script });
+    defer f.deinit();
+    // A regular file where the state folder should be: the write fails and the refusal is kept
+    // in memory. With the file gone, only the kept refusal says the process is latched.
+    const state_dir = std.fs.path.dirname(f.latch_path).?;
+    try std.Io.Dir.cwd().createDirPath(testing.io, std.fs.path.dirname(state_dir).?);
+    try f.writeFile(state_dir, "");
+    f.front.jobs.latch.set(.{ .at = "2026-12-06T00:00:00Z", .ecu = "E1", .job = "STATUS_VERBOTEN", .what = "send", .reason = "service", .frame = "" });
+    try std.Io.Dir.cwd().deleteFile(testing.io, state_dir);
+    const refusal = try failed(try f.call("job", "{\"ecu\": \"E1\", \"job\": \"IDENT\"}"));
+    try testing.expectEqualStrings("frame_refused", refusal.code);
+    try testing.expectEqual(0, f.scripted.?.begun);
     const h = try ok(try f.call("health", null));
     try testing.expectEqualStrings("STATUS_VERBOTEN", (try get(try get(h, "latch"), "job")).string);
 }

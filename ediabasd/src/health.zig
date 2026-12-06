@@ -35,9 +35,12 @@ pub fn health(
     cable: ?Value,
     /// KlineTransport.LastOpenLatency: the last live session's open, or null.
     latency: ?[]const u8,
+    /// The latch as the front's jobs see it (Latch.current: the file, else a refusal this
+    /// process could not write), as Front.cs:224 gives `host.Latch.Current`.
+    held: ?latch.Info,
 ) !Value {
     const latch_path = try cfg.latchPath(arena);
-    const latch_value: Value = if (try latch.read(io, arena, latch_path)) |l| try latchValue(arena, l) else .null;
+    const latch_value: Value = if (held) |l| try latchValue(arena, l) else .null;
     const loaded = p.loaded();
     return object(arena, &.{
         .{ "engine", str(engine) },
@@ -310,7 +313,9 @@ const Fixture = struct {
 
     fn report(f: *Fixture, problem: ?[]const u8) !Value {
         var holders_failed: ?[]const u8 = null;
-        const h = try health(testing.io, f.arena.allocator(), &f.cfg, &f.policy, &f.approvals, problem, &holders_failed, f.cable, f.latency);
+        const a = f.arena.allocator();
+        const held = try latch.read(testing.io, a, try f.cfg.latchPath(a));
+        const h = try health(testing.io, a, &f.cfg, &f.policy, &f.approvals, problem, &holders_failed, f.cable, f.latency, held);
         try testing.expectEqual(null, holders_failed);
         return h;
     }
