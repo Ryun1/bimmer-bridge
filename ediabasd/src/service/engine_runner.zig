@@ -139,7 +139,7 @@ pub const EngineRunner = struct {
     options: Options,
     /// SharedDataDict, one per process.
     shared: machine.SharedMemory,
-    /// AbortJobFunc and the clock's slices: set by `cancel`, cleared by `start`.
+    /// AbortJobFunc and the clock's slices: set by `cancel`, cleared by `start` and before ENDE.
     abort: std.atomic.Value(bool) = .init(false),
     offline_box: ?*Box = null,
     /// The request's live engine and its Live. Set and cleared on the request thread, each time
@@ -182,6 +182,8 @@ pub const EngineRunner = struct {
     latch_allocator: ?Allocator = null,
     /// For tests: engine options the runner does not set (a step limit).
     max_steps: ?u64 = null,
+    /// For tests: the worker's thread cannot be started (ruling P5-R43).
+    spawn_fails: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 
     pub fn init(options: Options) EngineRunner {
         return .{
@@ -368,6 +370,10 @@ pub const EngineRunner = struct {
         self.live_job = "ENDE";
         _ = self.job_arena.reset(.retain_capacity);
         self.outcome = .{};
+        // A cancelled job leaves the flag set; ENDE runs with its full waits, as upstream's
+        // Dispose drops AbortJobFunc before it. Nothing cancels ENDE: cancel is reached only
+        // from the service's break, during a job.
+        self.abort.store(false, .release);
         self.spawn(.{ .kind = .ende, .live_box = b, .ed = &b.e });
         if (!self.waitPublished(self.options.ende_grace_ms orelse std.math.maxInt(u64))) {
             self.is_stuck = true;
@@ -529,9 +535,11 @@ pub const EngineRunner = struct {
     fn spawn(self: *EngineRunner, p: Plan) void {
         self.done.reset();
         self.published.store(false, .release);
-        self.worker = std.Thread.spawn(.{}, work, .{ self, p }) catch null;
-        // No thread: the job runs here, as it would have there.
-        if (self.worker == null) work(self, p);
+        self.worker = if (builtin.is_test and self.spawn_fails) null else std.Thread.spawn(.{}, work, .{ self, p }) catch null;
+        // No thread (ruling P5-R43): nothing runs on the request thread, where no timeout,
+        // cancel or grace could bound it. A job answers SYS-0000; an ENDE is skipped, and the
+        // request's end goes on to the latch read and the close.
+        if (self.worker == null) self.publishNow(if (p.kind == .ende) .{} else sysFailure());
     }
 
     fn publishNow(self: *EngineRunner, o: Outcome) void {
@@ -986,13 +994,20 @@ fn testFiles(a: Allocator) []const struct { []const u8, []const u8 } {
     var u: SgbdBuilder = .init(a);
     // u.prg's info section also describes a job "klein", in lower case, that its table lacks.
     const u_prg = u.info("ECU:U\nJOBNAME:klein\nJOBCOMMENT:Klein geschrieben\n").job("INITIALISIERUNG", "", init_plain).job("ENDE", "", jobCode(a, &.{})).job("J", "", jobCode(a, &.{})).build();
+    // w.prg: its ENDE waits 100 ms, two slices of the clock.
+    var w: SgbdBuilder = .init(a);
+    const w_prg = w.info("ECU:W\n")
+        .job("INITIALISIERUNG", "", init_plain)
+        .job("ENDE", "", jobCode(a, &.{.{ "waitex", .{ .imm32 = 2 * sleep_slice_ms }, .none }}))
+        .job("ENDLOS", "", jobCode(a, &.{ .{ "waitex", .{ .imm32 = sleep_slice_ms }, .none }, .{ "jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none } }))
+        .build();
     // g.grp names T; h.grp names nothing.
     var g: SgbdBuilder = .init(a);
     const g_grp = g.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str("T") }})).fileType(0).build();
     var h: SgbdBuilder = .init(a);
     const h_grp = h.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{})).fileType(0).build();
     return a.dupe(struct { []const u8, []const u8 }, &.{
-        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
+        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "w.prg", w_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
     }) catch @panic("out of memory");
 }
 
@@ -1465,6 +1480,27 @@ test "cancel stops an endless job: the interpreter's flag and the cable's" {
     try testing.expectEqual(false, t.cab.sessionCancelled().?);
 }
 
+test "the ENDE after a cancelled job keeps its full waits: the cancel is not carried into it" {
+    // Upstream's Dispose drops AbortJobFunc before ENDE (EdiabasNet.cs:3380) and Thread.Sleep is
+    // never cut short; the runner's clock must not read the cancelled job's flag in ENDE.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    t.rr().begin();
+    t.held.block.store(true, .release);
+    t.rr().start(.{ .ecu = "W", .job = "ENDLOS" });
+    t.held.sleeping.waitUncancelable(testing.io);
+    t.rr().cancel();
+    t.held.block.store(false, .release);
+    t.held.release.set(testing.io);
+    _ = t.r.waitPublished(std.math.maxInt(u64));
+    try testing.expectEqual(runner_mod.State.failed, t.rr().state());
+    const before = t.held.slices.load(.acquire);
+    t.rr().end();
+    try testing.expect(!t.r.stuck());
+    // ENDE's waitex 100: two slices slept, none skipped.
+    try testing.expectEqual(before + 2, t.held.slices.load(.acquire));
+}
+
 /// Records, at each place `cancel` reads `live_box` and the request's end clears it, whether
 /// `box_lock` was held there (ruling P5-R32).
 const BoxLockSeen = struct {
@@ -1718,6 +1754,44 @@ test "every way out of a request hands back what it opened: opens equal closes (
         try testing.expectEqual(t.cab.opens, t.cab.closes);
         try testing.expectEqual(1, t.cab.lives);
     }
+}
+
+test "a job whose thread cannot start answers SYS-0000 and runs nothing; the request still ends and closes (P5-R43)" {
+    const t = try Rig.create(.{ .events = job_then_ende, .strict = true });
+    defer t.destroy();
+    t.rr().begin();
+    t.r.spawn_fails = true;
+    // Published at once: no worker to wait for, and nothing run on the request thread.
+    t.rr().start(.{ .ecu = "T", .job = "J" });
+    try testing.expect(t.r.published.load(.acquire));
+    try testing.expectEqual(runner_mod.State.failed, t.rr().state());
+    try testing.expectEqual(@intFromEnum(sys_0000), t.rr().failure().code);
+    try testing.expectEqualStrings(errors.text(sys_0000), t.rr().failure().text);
+    try testing.expectEqual(null, t.rr().sets());
+    // INITIALISIERUNG did not run: the cable was never opened.
+    try testing.expectEqual(0, t.cab.opens);
+    t.rr().end();
+    try testing.expect(!t.r.stuck());
+    try testing.expectEqual(null, t.r.live_box);
+    try testing.expectEqual(t.cab.opens, t.cab.closes);
+    try testing.expectEqual(t.cab.lives, t.cab.ends);
+}
+
+test "an ENDE whose thread cannot start is skipped: the request still ends, closes the cable and is not stuck (P5-R43)" {
+    const t = try Rig.create(.{ .events = job_then_ende, .strict = true });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
+    try testing.expectEqual(6, t.cab.remaining());
+    t.r.spawn_fails = true;
+    t.rr().end();
+    try testing.expect(!t.r.stuck());
+    // ENDE's ident was not sent: it did not run, here or anywhere.
+    try testing.expectEqual(6, t.cab.remaining());
+    try testing.expectEqual(null, t.r.live_box);
+    try testing.expectEqual(1, t.cab.opens);
+    try testing.expectEqual(1, t.cab.closes);
+    try testing.expectEqual(1, t.cab.ends);
 }
 
 test "engineError: the engine's code, the raised one or SYS-0000, with the table's text or the message as it is (P5-R9 b)" {
