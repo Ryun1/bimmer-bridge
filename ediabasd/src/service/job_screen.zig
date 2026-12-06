@@ -49,7 +49,9 @@ pub const Argument = struct { name: ?[]const u8, comment: ?[]const u8 };
 pub const Arguments = union(enum) { rows: []const Argument, failed: describe.Failure };
 
 /// Where the screen's text comes from: the Ecu folder, or a case's script. Everything a call
-/// returns is allocated in the arena it is given, or outlives it.
+/// returns is allocated in the arena it is given, or outlives it. A `Files` allocates in the
+/// request's arena it was made with, not in the one a call passes: that arena must be the
+/// request's, and no arena a caller passes may outlive it (P5-R15).
 pub const Source = struct {
     ctx: *anyopaque,
     /// EcuFolder.Exists: ECU.prg or ECU.grp is in the Ecu folder (the service's ecu_not_found
@@ -231,9 +233,9 @@ fn needsReview(arena: Allocator, message: []const u8, ecu: []const u8, job: []co
 /// description `describe` shows and hashes for a job is the text this screens, for every job
 /// the file itself holds. The named file only: a job the file does not hold (one it inherits
 /// from a file it uses included) has no description and no argument rows. A .grp is never read
-/// as an SGBD (the caller gives a group's variant). The file is read and parsed on each call,
-/// within sgbd.zig's caps: at most sgbd.max_file_bytes, so no description or argument text is
-/// longer, and nothing here is more than linear in it.
+/// as an SGBD (the caller gives a group's variant). Each file is read and parsed once per
+/// request (the cache below), within sgbd.zig's caps: at most sgbd.max_file_bytes, so no
+/// description or argument text is longer, and nothing here is more than linear in it.
 /// The screen's reading of the Ecu folder's files for one request. Lifetime (P5-R15): made per
 /// request with that request's arena, it dies with that arena and is never kept for another.
 pub const Files = struct {
