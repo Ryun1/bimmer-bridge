@@ -421,7 +421,12 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   `cable_in_use`, `cable_unsupported`, `cable_permission`), `job_not_found`, `sgbd_unreadable`,
   `ediabas_error` with `errorCode` 98 (SYS-0008, its answer to a job its file does not list), and
   `frame_refused` from the latch (`details.latched`). So a job only the Zig engine lists and runs
-  is the stopping class; then `same`, `message_only` or `different` as the answers compare (the tool's own
+  is the stopping class. One exception (ruling P5-R38): a Zig answer identical to the .NET
+  not-started answer once durations are stripped (same code, message and details; a message
+  alone differing is not enough) is `same`, since the Zig engine stopped where the reference
+  did: both answer `cable_not_found` for a job that reaches an absent cable (an empty folder
+  source, or a folder past its last recording), and both answer the latch's `frame_refused`
+  after a refusal. Otherwise `same`, `message_only` or `different` as the answers compare (the tool's own
   `engine_timeout` or `engine_exited` is never `same`). Unequal hashes, reviews or recording lines
   make a row `different`. A `jobs` request's class is the worst of its answers' and its items'.
 - `--state DIR`: `DIR/net` and `DIR/zig` are the engines' `XDG_STATE_HOME`, kept after the run,

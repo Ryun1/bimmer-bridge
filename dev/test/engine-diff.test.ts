@@ -512,12 +512,44 @@ describe("classifyScreen: P5-R23 (b)", () => {
       fail("engine_exited"),
       ok({ sets: [] }),
     ];
-    for (const net of wide) for (const zig of zigCodes) expect(classifyScreen(net, zig), `${JSON.stringify(net)} / ${JSON.stringify(zig)}`).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    // P5-R38 (amends P5-R23 b): a Zig answer identical to the .NET not-started answer (durations
+    // stripped: same ok, code, message and details) is `same`; every other pair still stops.
+    for (const net of wide) {
+      for (const zig of zigCodes) {
+        const identical = JSON.stringify(net) === JSON.stringify(zig);
+        expect(classifyScreen(net, zig), `${JSON.stringify(net)} / ${JSON.stringify(zig)}`).toBe(identical ? "same" : "ZIG_STARTED_WHAT_NET_REFUSED");
+      }
+    }
     // Both sides refusing: both_refuse with different codes, as the answers compare with one code.
     expect(classifyScreen(fail("not_run"), fail("job_not_allowed"))).toBe("both_refuse");
     expect(classifyScreen(fail("job_not_allowed"), fail("job_not_allowed"))).toBe("same");
     // The Zig side refuses and the .NET side did not refuse by the wide set.
     expect(classifyScreen(fail("job_timeout"), fail("job_needs_review"))).toBe("zig_refuses_more");
+  });
+
+  it("classifyScreen: P5-R38: a Zig answer identical to the .NET not-started answer is the same; any other difference still stops", () => {
+    // What a screen on an absent cable gives on both engines: INITIALISIERUNG's xconnect fails as no device.
+    const notFound = { errorCode: 9001, errorText: "IFH-0018: INITIALIZATION ERROR (libkline: no_device)" };
+    const cable = (message = "No K+DCAN cable was found.", details: unknown = notFound, durationMs?: number): Answer => ({
+      ok: false,
+      error: { code: "cable_not_found", message, details: durationMs === undefined ? details : { ...(details as object), durationMs } },
+    });
+    expect(classifyScreen(cable(), cable())).toBe("same");
+    expect(classifyScreen(cable(undefined, undefined, 5), cable(undefined, undefined, 9))).toBe("same");
+    // The same code with another message, or other details: still the stopping class (not message_only).
+    expect(classifyScreen(cable(), cable("No cable."))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(cable(), cable(undefined, { ...notFound, errorCode: 9002 }))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(cable(), cable(undefined, null))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    // The latch, identical on both: same.
+    const latched = (job: string): Answer => err("frame_refused", "latched", { latched: true, what: "send", ecu: "FIX_DS2", job });
+    expect(classifyScreen(latched("IDENT"), latched("IDENT"))).toBe("same");
+    expect(classifyScreen(latched("IDENT"), latched("FS_LESEN"))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    // A Zig ok, a Zig not_run, the tool's own failure, against .NET not started: still stop.
+    expect(classifyScreen(cable(), ok({ sets: [] }))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(cable(), err("not_run", "No K+DCAN cable was found.", notFound))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(cable(), err("engine_timeout", "no answer in 1 ms"))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(err("not_run", "m"), err("not_run", "m"))).toBe("same");
+    expect(classifyScreen(err("not_run", "m"), err("cable_in_use", "m"))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
   });
 });
 

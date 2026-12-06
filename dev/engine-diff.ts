@@ -55,7 +55,8 @@
  * made from other requests; `screen`: a request is skipped only when --out holds its row; a torn
  * last line is reported and asked again), end with a tally by class, and exit 1 when anything
  * differed or nothing was asked, 3 when any row is ZIG_STARTED_WHAT_NET_REFUSED (the plan's
- * stopping class: the Zig engine started a job the .NET engine did not, P5-R23), 2 on a usage
+ * stopping class: the Zig engine started a job the .NET engine did not, P5-R23; a Zig answer
+ * identical to the .NET not-started answer is `same`, P5-R38), 2 on a usage
  * error, a refused state folder or --out, an engine that is not a replay build, or listings that
  * differ. Listings that differ, or an error during a run, still tally --out: 3 when a stopping
  * row is there, else 2. Engine-supplied text is printed with control characters escaped.

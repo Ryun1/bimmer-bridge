@@ -281,6 +281,12 @@ export function notStarted(x: Answer): boolean {
  * `ZIG_STARTED_WHAT_NET_REFUSED`, the stopping class: the .NET side did not start it and the Zig
  * side did not refuse. `zig_refuses_more`: the Zig side refused and the .NET side did not refuse
  * by the wide rule. `both_refuse`: both, with different codes.
+ * Ruling P5-R38 (amends P5-R23 b): when the .NET side did not start the job and the Zig answer is
+ * not one of the REFUSALS, the row is `same` only when the two answers are identical once
+ * durations are stripped (same `ok`, code, message and details: `compareAnswers`' `same`, not
+ * `message_only`): the Zig engine stopped where the reference stopped, as both do at an absent
+ * cable (`cable_not_found` from INITIALISIERUNG's xconnect) or at the latch. Any other pair stays
+ * the stopping class.
  */
 export type ScreenClass = "same" | "message_only" | "both_refuse" | "zig_refuses_more" | "ZIG_STARTED_WHAT_NET_REFUSED" | "different";
 
@@ -288,10 +294,10 @@ export type ScreenClass = "same" | "message_only" | "both_refuse" | "zig_refuses
  * tool's own failure on either side is never `same` or `message_only`. */
 export function classifyScreen(net: Answer, zig: Answer): ScreenClass {
   const [rn, rz] = [notStarted(net), !zig.ok && REFUSALS.has(zig.error.code)];
-  if (rn && !rz) return "ZIG_STARTED_WHAT_NET_REFUSED";
+  const kind = compareAnswers(stripDurations(net), stripDurations(zig)).kind;
+  if (rn && !rz) return kind === "same" && !toolError(zig) ? "same" : "ZIG_STARTED_WHAT_NET_REFUSED";
   if (rz && !rn) return "zig_refuses_more";
   if (rn && rz && !net.ok && !zig.ok && net.error.code !== zig.error.code) return "both_refuse";
-  const kind = compareAnswers(stripDurations(net), stripDurations(zig)).kind;
   return kind !== "different" && (toolError(net) || toolError(zig)) ? "different" : kind;
 }
 
