@@ -23,6 +23,16 @@
 //! index 0x800, Obd:4122) fails the job with .NET's text (`Machine.failFmt`), which no trap mask
 //! catches; a cancel from the cable or from the job's std.Io cancel is `error.Canceled`, never an
 //! EDIABAS error, and nothing is stored.
+//!
+//! Threads. In this plan every member, `transmit_cancel` included, is called from the job's
+//! thread: nothing here is safe to call from another. The Obd's session pointer is a plain field:
+//! `disconnect` (from xhangup, `close`, or a connect whose declaration is refused) sets it to
+//! null and hands the session to the opener, which frees it, so a `transmit_cancel` from another
+//! thread could cancel through a session already freed. The reference guards that pointer with
+//! `_handleLock` (KlineTransport.cs:142-148, :255, :266-288: Connect, Disconnect, Cancel and
+//! TransmitCancel under one lock); that lock arrives with plan 5's runner, with the cross-thread
+//! cancel (ruling P4-R23). Until then a job's own std.Io cancel is looked at before each cable
+//! call, not during one: a receive waits out its SGBD-given timeout.
 
 const std = @import("std");
 const kline = @import("kline");
@@ -56,7 +66,8 @@ pub const interface_version = 209;
 /// RawData's one answer on this cable (Obd:2251): to F1 07, 05 03 00.
 const raw_f1_07 = [_]u8{ 0x05, 0x03, 0x00 };
 
-/// EdInterfaceObd as KlineInterface.cs binds it to libkline.
+/// EdInterfaceObd as KlineInterface.cs binds it to libkline. Single-threaded: every member is
+/// called from the job's thread (see "Threads" in the file comment).
 pub const Live = struct {
     link: obd.Obd,
     props: *const props.Props,
@@ -225,7 +236,9 @@ fn boot(ctx: *anyopaque, _: *Machine) Error!bool {
 }
 
 /// TransmitCancel, Obd:2258: the binding's (KlineTransport.TransmitCancel: on the open session
-/// only); true.
+/// only); true. From the job's thread only in this plan: from another it would race
+/// `disconnect` on the session pointer, which the reference guards with `_handleLock` and plan
+/// 5's runner adds (see "Threads" in the file comment).
 fn transmitCancel(ctx: *anyopaque, cancel: bool) bool {
     return live(ctx).link.transmitCancel(cancel);
 }

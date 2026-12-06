@@ -2,19 +2,20 @@
 //! (ops_iface.zig) and the job loop use it, one entry per member they call. Two implementations
 //! here touch no hardware: iface_offline.zig (what the .NET engine runs with no cable,
 //! engine/EdiabasLib.Native/OfflineInterface.cs) and iface_capture.zig (CaptureInterface.cs:
-//! connected in memory, it records what a job asks for). The cable's implementation is a later
-//! plan's; this table is the seam it implements.
+//! connected in memory, it records what a job asks for). The third, link/live.zig, is the
+//! cable's (EdInterfaceObd over libkline), handed a recording in place of the cable in this plan.
 //!
 //! Upstream's `EdInterfaceClass == null` branches are not ported: an interface is never null here.
 //!
 //! Errors. A member that takes the machine may set an EDIABAS error on it (Machine.setError, as
 //! upstream's EdiabasProtected.SetError) or fail the job (Machine.fail, as an exception does: no
 //! trap mask catches it, ruling F3). It may also return error.Canceled: the job was cancelled
-//! while the member waited on the cable (a cancel re-armed during a wait surfaces at the next
-//! cancelation point, which on a real interface is a cable read or write). Canceled is never a
-//! cable failure (ruling R-cancelcable): the opcodes hand it on untouched, nothing stored and no
-//! EDIABAS error set, and whoever runs the job (the JobHost) ends the job as cancelled. Neither
-//! implementation here ever returns it.
+//! while the member used the cable. link/live.zig looks at the job's cancel before each cable
+//! call, not during one: a receive already waiting runs its whole timeout (which an SGBD sets),
+//! and only the interface's own transmit_cancel ends it sooner. Canceled is never a cable failure
+//! (ruling R-cancelcable): the opcodes hand it on untouched, nothing stored and no EDIABAS error
+//! set, and whoever runs the job (the JobHost) ends the job as cancelled. The offline and
+//! capture implementations never return it; link/live.zig does.
 //!
 //! A masked error. Machine.setError returns normally when the error's trap bit is masked (the
 //! job's `settmr`). A member that set it then goes on as upstream's does after SetError: it
@@ -30,10 +31,10 @@
 //! will send and refuses beyond it (setError, or Machine.fail), never allocating to a size it
 //! was handed unchecked.
 //!
-//! CommRepeats. Neither implementation here keeps the count `xreps` sets (setCommRepeats does
-//! nothing in both, as their C# classes keep it only in an inherited field nothing reads), so no
-//! reference run holds its value. An implementation that retries a telegram keeps the count
-//! itself.
+//! CommRepeats. The offline and capture implementations do not keep the count `xreps` sets
+//! (setCommRepeats does nothing in both, as their C# classes keep it only in an inherited field
+//! nothing reads), so no reference run on them holds its value. link/live.zig, which retries a
+//! telegram, keeps it.
 //!
 //! Lifetime. The engine borrows the interface (engine.Options.interface): it never connects,
 //! disconnects or frees it on its own, and the table has no Dispose. Upstream's Dispose runs

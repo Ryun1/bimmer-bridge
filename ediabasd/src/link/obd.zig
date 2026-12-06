@@ -329,7 +329,11 @@ pub const Obd = struct {
     }
 
     /// KlineTransport.TransmitCancel, KlineTransport.cs:281: while on, a receive returns
-    /// cancelled at once. On the open session only.
+    /// cancelled at once. On the open session only. In this plan it is called from the job's
+    /// thread only: `self.session` is a plain field that `disconnect` sets to null before the
+    /// opener frees the session, so a call from another thread would race it. The reference holds
+    /// `_handleLock` here and in Connect and Disconnect (KlineTransport.cs:142-148, :255,
+    /// :266-288); the lock arrives with plan 5's runner (ruling P4-R23).
     pub fn transmitCancel(self: *Obd, on: bool) bool {
         if (self.session) |s| s.cancel(on);
         return true;
