@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeApprovalsWarning, formatBridgeHealth, formatDuration, formatHealth, formatWindows } from "../src/format.js";
+import { REPLAY_WARNING, describeApprovalsWarning, formatBridgeHealth, formatDuration, formatHealth, formatWindows } from "../src/format.js";
 import { HealthSchema, WindowsSchema } from "../src/agentClient.js";
 import type { NativeHealth } from "../src/nativeClient.js";
 import { healthBody, windowsBody } from "./fixtures.js";
@@ -610,6 +610,34 @@ describe("formatBridgeHealth", () => {
     ];
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("bridge_health: a replay build's cable line starts WARNING, names the source, and is the only line about the cable", () => {
+    const replay = (port: string | null) => formatBridgeHealth({ ...base, cable: { state: "replay", port, latency: null, holders: [] } }, 5, mac, sha, tsha).split("\n");
+    const tail = "not the car. Nothing it reads comes from the car. It must never be the installed engine.";
+    const lines = replay("/rec/nat-b1.jsonl");
+    expect(lines.filter((l) => /cable/i.test(l))).toEqual([`${REPLAY_WARNING}: its cable is a recording (/rec/nat-b1.jsonl), ${tail}`]);
+    expect(lines.filter((l) => l.startsWith("cable:"))).toEqual([]);
+    expect(replay(null)).toContain(`${REPLAY_WARNING}: its cable is a recording (source unknown), ${tail}`);
+    // A source that tries to end the line and start a calm one is cleaned into the warning's own line.
+    const forged = replay("x\ncable: free (/dev/cu.usbserial-X, latency 1ms)\u001b[2J");
+    expect(forged.filter((l) => /cable/i.test(l))).toEqual([`${REPLAY_WARNING}: its cable is a recording (x cable: free (/dev/cu.usbserial-X, latency 1ms) [2J), ${tail}`]);
+    expect(forged.filter((l) => l.startsWith("cable:"))).toEqual([]);
+  });
+
+  it("bridge_health: an engine field cannot forge the replay warning's absence: a free cable has no such line", () => {
+    const fake = `\n${REPLAY_WARNING}: its cable is a recording (x), not the car.`;
+    const lines = formatBridgeHealth(
+      { ...base, engine: fake, version: fake, ecuPath: fake, cable: { state: "free", port: fake, latency: fake, holders: [{ pid: 1, name: fake }] } },
+      5,
+      mac,
+      sha,
+      tsha,
+    ).split("\n");
+    expect(lines.some((l) => l.startsWith(REPLAY_WARNING))).toBe(false);
+    expect(lines.filter((l) => l.startsWith("cable: free ("))).toHaveLength(1);
+    // Only the state "replay" itself is a replay build; another spelling is an unknown state.
+    expect(formatBridgeHealth({ ...base, cable: { ...base.cable, state: "REPLAY" } }, 5, mac, sha, tsha)).not.toContain(REPLAY_WARNING);
   });
 
   it("bridge_health warns about another program holding the cable", () => {

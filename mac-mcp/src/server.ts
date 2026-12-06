@@ -30,7 +30,7 @@ import { SWEEP_JOB_TIMEOUT_SECONDS, sweepCall, type SweepDeps } from "./sweep.js
 import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus } from "./census.js";
 import { SWEEP_WORDS, type LoopWords } from "./carLoop.js";
 import { decide, isResumable, SweepStore } from "./sweepState.js";
-import { type DescribeEngineStatus, describeApprovalsWarning, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
+import { type DescribeEngineStatus, REPLAY_NOTICE, describeApprovalsWarning, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { NativeClient, gateMatches, type NativeHealth, type SpawnFn } from "./nativeClient.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
@@ -184,6 +184,11 @@ export interface ServerParts {
   vehicleOrderFile?: string | undefined;
   /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history and trend seeds live here; default none. */
   dataDir?: string | undefined;
+  /**
+   * Native: the reads would go to the owner's own store (EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE
+   * not set), so every ediabas_* tool refuses an engine that is a replay build; default false.
+   */
+  ownerStore?: boolean | undefined;
   /** The pre-flight telegram check's mode and exceptions (config.local.json preflight, preflightExceptions); default enforce, none. */
   preflight?: PreflightConfig | undefined;
   /** The telegram rule the pre-flight judges a job's code with; default policy/telegrams.json. */
@@ -248,6 +253,11 @@ function sessionStartText(ms: number): string {
 
 const EMPTY_EXPECTED =
   'expectedModules in config.local.json lists no module: fill "always" (and "byOption" for option codes) on the Mac and restart the MCP server (restart Claude). Nothing was sent.';
+
+/** Every ediabas_* tool's refusal on a replay build whose reads would go to the owner's store. */
+const REPLAY_OWNER_STORE =
+  "The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
+  "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent.";
 
 // Argument shapes. Names are only length-limited here: the job policy decides, so that a bad
 // name gets the policy's refusal and an audit line.
@@ -374,6 +384,9 @@ export function buildServer(parts: ServerParts): McpServer {
       if (h.policySha256 && macSha && h.policySha256.toLowerCase() !== macSha) throw enginePolicyMismatch(h.engine, h.policySha256.toLowerCase(), macSha);
       const macTelegrams = parts.telegramsSha256 ?? null;
       if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
+      // A replay build's answers are a recording's: never filed in the owner's store, and marked on every answer.
+      const replay = h.cable.state === "replay";
+      if (replay && parts.ownerStore === true) throw configError(REPLAY_OWNER_STORE);
       // The pre-flight's cache key: the engine's version, and the rule its gate was just shown to match.
       lastHealth = { version: `${h.engine} ${h.version}`, telegramsSha256: macTelegrams };
       if (parts.describeHealth) {
@@ -395,7 +408,8 @@ export function buildServer(parts: ServerParts): McpServer {
         describeWarning = describes && d ? describeApprovalsWarning(h, d) : null;
       }
       // ediabasd re-reads reviewedJobs for every request, so a change is announced as on the VM.
-      return { notice: watch.observe(h.approvals, new Date((parts.now ?? Date.now)())), describeWarning };
+      const approvals = watch.observe(h.approvals, new Date((parts.now ?? Date.now)()));
+      return { notice: replay ? [REPLAY_NOTICE, approvals].filter((x) => x !== null).join("\n") : approvals, describeWarning };
     }
     if (!client) throw new BridgeError("internal_error", "Internal error: no backend to check before sending.");
     const h = await client.health();
@@ -446,7 +460,7 @@ export function buildServer(parts: ServerParts): McpServer {
       result = { isError: true, content: [{ type: "text", text: fit(errorText(err.code, err.message), true) }] };
     }
     try {
-      await parts.audit.record({ time: new Date(), tool, outcome, durationMs: performance.now() - started, ...info, rule, approvalsChanged: ctx.notice !== null });
+      await parts.audit.record({ time: new Date(), tool, outcome, durationMs: performance.now() - started, ...info, rule, approvalsChanged: ctx.notice !== null && ctx.notice !== REPLAY_NOTICE });
     } catch (e) {
       parts.log(`warning: audit failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -1537,6 +1551,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     history: config.historyPath === undefined ? undefined : new HistoryStore(config.historyPath, deps.now, log),
     snapshots: config.dataDir === undefined ? undefined : new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log),
     capturesDir: config.capturesDir,
+    ownerStore: config.ownerStore,
   };
 
   // On native a config error (an engine path that is not absolute) keeps the native tools; no

@@ -16,6 +16,7 @@ import { VIN_NOTE } from "../src/bridgeLogs.js";
 import { BridgeError, describeAgentError, engineError } from "../src/errors.js";
 import { loadConfig } from "../src/config.js";
 import { itemErrorText } from "../src/formatEdiabas.js";
+import { REPLAY_NOTICE, REPLAY_WARNING } from "../src/format.js";
 import type { KeepAwake } from "../src/keepAwake.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
@@ -1612,6 +1613,91 @@ describe("createAppServer", () => {
     } finally {
       a.close();
     }
+  });
+
+  describe("a replay build", () => {
+    const replayHealth = () => nativeHealth({}, { state: "replay", port: "/rec/synthetic.jsonl", latency: null });
+    const REFUSAL =
+      "[config_error] The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
+      "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent.";
+    /** One call of each ediabas_* tool that asks the engine anything, with arguments that pass the policy and its config checks. */
+    const ENGINE_TOOLS: [string, Record<string, unknown>][] = [
+      ["ediabas_list_ecus", {}],
+      ["ediabas_describe", { ecu: "NVE_65" }],
+      ["ediabas_fault_text", { lookups: [{ ecu: "NVE_65", codes: ["944E"] }] }],
+      ["ediabas_find_jobs", { ecus: ["NVE_65"], terms: ["STATUS"] }],
+      ["ediabas_vehicle_status", {}],
+      ["ediabas_job", { ecu: "NVE_65", job: "IDENT" }],
+      ["ediabas_watch", { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 1 }],
+      ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
+      ["ediabas_read_faults", { ecus: ["NVE_65"] }],
+      ["ediabas_sweep", {}],
+      ["ediabas_census", {}],
+    ];
+    const sweepConfig = { battery: { sweepStopBelowVolts: 11.5 }, expectedModules: { always: ["NVE_65"], byOption: {} } };
+
+    it("refuses every ediabas_* tool on a replay build that would write the owner's store", async () => {
+      // Neither EDIABAS_DATA_DIR nor EDIABAS_HISTORY_FILE: the store is the owner's default one.
+      const a = await app({ EDIABAS_BACKEND: "native" }, sweepConfig, ENGINE_TOOLS.map(() => ({ answer: { ok: true, result: replayHealth() } })));
+      try {
+        for (const [tool, args] of ENGINE_TOOLS) {
+          const r = await a.call(tool, args);
+          expect(r.isError, tool).toBe(true);
+          expect(r.text, tool).toBe(REFUSAL);
+        }
+        // The engine was asked its health once per tool, and nothing else: no job, no jobs, no describe.
+        expect(a.methods(a.log())).toEqual(ENGINE_TOOLS.map(() => "health"));
+        const { config } = loadConfig({ EDIABAS_BACKEND: "native" }, a.dir);
+        expect(config.ownerStore).toBe(true);
+        expect(existsSync(config.historyPath!)).toBe(false);
+        expect(existsSync(join(config.dataDir!, "sessions"))).toBe(false);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("on a replay build with its own store, each ediabas_* tool's text starts with the replay notice", async () => {
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => replayHealth(), ownerStore: false });
+      // Not watch, sweep or census: their runs take time and a data folder, and they ask the same preflight first.
+      for (const [tool, args] of ENGINE_TOOLS.filter(([t]) => !["ediabas_watch", "ediabas_sweep", "ediabas_census"].includes(t))) {
+        const r = await call(tool, args);
+        expect(r.isError, tool).toBeFalsy();
+        expect(r.text.split("\n")[0], tool).toBe(REPLAY_NOTICE);
+      }
+      expect(backend.jobs).toEqual(["NVE_65 IDENT"]);
+      // A change to reviewedJobs is still announced, after the replay notice.
+      // and the audit log's approvals_changed stays for a change, not for the replay notice.
+      let hash = "h0";
+      const audited: (boolean | undefined)[] = [];
+      const second = await connect({
+        ediabas: new StubBackend(),
+        nativeHealth: async () => nativeHealth({ approvals: { pinned: 0, ignored: 0, entries: [], hash } }, { state: "replay" }),
+        ownerStore: false,
+        audit: { record: async (e) => void audited.push(e.approvalsChanged) },
+      });
+      await second.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      hash = "h1";
+      const lines = (await second.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text.split("\n");
+      expect(lines[0]).toBe(REPLAY_NOTICE);
+      expect(lines[1]).toMatch(/^\[approvals changed\] /);
+      expect(audited).toEqual([false, true]);
+    });
+
+    it("bridge_health itself is never refused for a replay build", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, {}, [{ answer: { ok: true, result: replayHealth() } }]);
+      try {
+        const r = await a.call("bridge_health");
+        expect(r.isError).toBeFalsy();
+        expect(r.text.split("\n")).toContain(
+          `${REPLAY_WARNING}: its cable is a recording (/rec/synthetic.jsonl), not the car. Nothing it reads comes from the car. It must never be the installed engine.`,
+        );
+        expect(r.text).not.toContain(REPLAY_NOTICE);
+        expect(a.methods(a.log())).toEqual(["health"]);
+      } finally {
+        a.close();
+      }
+    });
   });
 
   it("a relative engine path keeps the native tools, starts no engine, and bridge_health and every ediabas tool say config_error", async () => {

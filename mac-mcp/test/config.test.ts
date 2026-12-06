@@ -21,6 +21,7 @@ describe("loadConfig", () => {
       keychainAccount: "agent",
       dataDir: "/Users/test/Library/Application Support/ediabas-bridge",
       capturesDir: "/Users/test/Library/Application Support/ediabas-bridge/captures",
+      ownerStore: true,
       odometerOffsets: {},
       battery: {},
       expectedSilent: [],
@@ -430,6 +431,20 @@ describe("new config.local.json keys", () => {
     const devWithDir = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_DATA_DIR: "/d" }, "/h").config;
     expect(devWithDir.dataDir).toBe("/d");
     expect(devWithDir.capturesDir).toBe("/d/captures");
+  });
+
+  it("ownerStore is false only when EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE are both set", () => {
+    const own = (env: Record<string, string>) => loadConfig({ EDIABAS_BACKEND: "native", ...env }, "/h").config.ownerStore;
+    expect(own({})).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "/r/data" })).toBe(true);
+    expect(own({ EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "  ", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "" })).toBe(true);
+    // An agent URL changes where a VM server files its reads, not whether the two are set.
+    expect(own({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" })).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(false);
+    expect(own({ EDIABAS_DATA_DIR: "~/r", EDIABAS_HISTORY_FILE: "~/r/last-reads.json" })).toBe(false);
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" }, "/h").config.ownerStore).toBe(false);
   });
 
   it("capturesDir defaults under dataDir and expands ~", () => {

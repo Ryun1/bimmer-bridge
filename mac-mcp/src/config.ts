@@ -147,6 +147,8 @@ export interface Config {
   dataDir: string | undefined;
   /** Where captures are stored: config.local.json `capturesDir`, else `<dataDir>/captures`. Undefined when `dataDir` is. */
   capturesDir: string | undefined;
+  /** True when a native engine's reads would go to the owner's own store: EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set. */
+  ownerStore: boolean;
   /** Odometer corrections by upper-cased SGBD name (config.local.json only). */
   odometerOffsets: Record<string, OdometerOffset>;
   /** Battery thresholds (config.local.json only). */
@@ -802,6 +804,7 @@ export function loadConfig(
       historyPath,
       dataDir,
       capturesDir,
+      ownerStore: historyFile === undefined || dataDirEnv === undefined,
       odometerOffsets: local.odometerOffsets ?? {},
       battery: local.battery ?? {},
       expectedSilent: local.expectedSilent ?? [],
