@@ -8,9 +8,12 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BridgeError } from "../../mac-mcp/src/errors.ts";
-import { readFaults } from "../../mac-mcp/src/faults.ts";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { EdiabasBackend } from "../../mac-mcp/src/backend.ts";
 import { NativeClient, type SpawnFn } from "../../mac-mcp/src/nativeClient.ts";
-import { PolicyGuard, type JobRequest } from "../../mac-mcp/src/policy.ts";
+import { PolicyGuard, fileSha256, type JobRequest } from "../../mac-mcp/src/policy.ts";
+import { buildServer } from "../../mac-mcp/src/server.ts";
 import {
   checkExpected,
   compareJobResults,
@@ -504,7 +507,8 @@ describe("job lists", () => {
   it.each(files.map((f) => [f.pathname.split("/").pop()!, f] as const))("%s holds only jobs the policy allows", (_name, file) => {
     const policy = PolicyGuard.load(new URL("../../policy/policy.json", import.meta.url).pathname);
     for (const j of readJobList(readFileSync(file, "utf8"))) {
-      expect(policy.evaluate({ ecu: j.ecu, job: j.job }).allowed, `${j.ecu} ${j.job}`).toBe(true);
+      // Ruling P6-R6: with the entry's args and results, so the policy's argument rules see them.
+      expect(policy.evaluate({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }).allowed, `${j.ecu} ${j.job}`).toBe(true);
     }
   });
 
@@ -521,32 +525,110 @@ describe("job lists", () => {
     expect(c).toContainEqual({ ecu: "KOMB60", job: "STATUS_KLEMMENSPANNUNG" });
     expect(c).toContainEqual({ ecu: "NVE_65", job: "FS_LESEN" });
     expect(read("session-b.json")).toEqual([{ ecu: "NVE_65", job: "IDENT" }]);
-    // Ruling P6-F18 (d): and so is every job the MCP step's read sends.
-    const sent = await mcpStepRequests();
+    // Ruling P6-F18: and so is every job the MCP step's read sends.
+    const { jobs: sent } = await callMcpStep();
     expect(sent.length).toBeGreaterThan(0);
     for (const r of sent) expect(c).toContainEqual(r);
   });
 
-  // Ruling P6-F18 (b, c). The trip's one MCP read takes its tool and arguments from
+  // Ruling P6-R6: every list the trip sends is pinned entry by entry, in order, with every key.
+  it("session C is exactly the twenty reads of 2026-12-04, in order", () => {
+    expect(readJobList(readFileSync(files[1]!, "utf8"))).toEqual([
+      { ecu: "UTILITY", job: "STATUS_ZUENDUNG" },
+      { ecu: "UTILITY", job: "STATUS_UBATT" },
+      { ecu: "TMODE", job: "LESE_SPANNUNG_KL30" },
+      { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
+      { ecu: "NVE_65", job: "FS_LESEN" },
+      { ecu: "NVE_65", job: "IS_LESEN" },
+      { ecu: "D_MOTOR", job: "IDENT" },
+      { ecu: "D_MOTOR", job: "FS_LESEN" },
+      { ecu: "D_PGS", job: "FS_LESEN" },
+      { ecu: "CAS", job: "FS_LESEN" },
+      { ecu: "KGM_60", job: "FS_LESEN" },
+      { ecu: "D_KBM", job: "FS_LESEN" },
+      { ecu: "KGM_60", job: "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1" },
+      { ecu: "KGM_60", job: "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_2" },
+      { ecu: "KGM_60", job: "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3" },
+      { ecu: "CAS", job: "STATUS_WUP" },
+      { ecu: "CAS", job: "STATUS_PA_WUP" },
+      { ecu: "KOMB60", job: "STATUS_KL30_H_ZAEHLER" },
+      { ecu: "KOMB60", job: "STATUS_KLEMMENSPANNUNG" },
+      { ecu: "CAS", job: "C_FA_LESEN" },
+    ]);
+  });
+
+  it("session D's warm list is exactly UTILITY STATUS_UBATT then NVE_65 IDENT", () => {
+    expect(readJobList(readFileSync(files[3]!, "utf8"))).toEqual([
+      { ecu: "UTILITY", job: "STATUS_UBATT" },
+      { ecu: "NVE_65", job: "IDENT" },
+    ]);
+  });
+
+  // Ruling P6-F18 and P6-R6. The trip's one MCP read takes its tool and arguments from
   // dev/m2/session-e-mcp.json, shaped { "tool": NAME, "args": { ...the tool's arguments } }, so a
   // script passes `.tool` to mcp-call's --tool and `.args`, as compact JSON, to --args unchanged.
-  // The server's ediabas_read_faults handler (mac-mcp/src/server.ts, "ediabas_read_faults") calls
-  // readFaults(deps, a.ecus, a.includeInfoMemory === true, a.details === true); this does the same
-  // with a fake client that records every request and answers FS_LESEN with one fault, so a
-  // `details` would send FS_LESEN_DETAIL and `includeInfoMemory` IS_LESEN.
-  const mcpStep = () => JSON.parse(readFileSync(new URL("../m2/session-e-mcp.json", import.meta.url), "utf8")) as { tool: unknown; args: Record<string, unknown> };
-  async function mcpStepRequests(): Promise<JobRequest[]> {
-    const a = mcpStep().args as { ecus: string[]; includeInfoMemory?: boolean; details?: boolean };
-    const sent: JobRequest[] = [];
-    const client = {
-      runJobs: async (items: JobRequest[]) => {
-        sent.push(...items);
-        return { items: items.map((it) => ({ ok: true, result: { ecu: it.ecu, job: it.job, variant: it.ecu, jobStatus: "OKAY", sets: it.job === "FS_LESEN" ? [{ F_ORT_NR: 0x5e40, F_ORT_TEXT: "synthetic" }] : [] } })) };
+  // The test calls that tool on the real server (buildServer, native, as mac-mcp's
+  // nativeTools.test.ts does) with those args unchanged, over an in-memory transport. The fake
+  // engine records every backend call and answers FS_LESEN with one synthetic fault, so a
+  // `details` would reach FS_LESEN_DETAIL. Its data folder is a temp folder the test removes.
+  const mcpStep = () => JSON.parse(readFileSync(new URL("../m2/session-e-mcp.json", import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
+  async function callMcpStep(): Promise<{ jobs: JobRequest[]; other: string[]; healths: number; isError: boolean }> {
+    const step = mcpStep();
+    const jobs: JobRequest[] = [];
+    const other: string[] = [];
+    let healths = 0;
+    const result = (ecu: string, job: string, sets: Record<string, unknown>[]) => ({ ecu, job, variant: ecu, jobStatus: "OKAY", systemResults: { SAETZE: sets.length }, sets, durationMs: 1 });
+    const ediabas: EdiabasBackend = {
+      kind: "native",
+      listEcus: async (filter) => (other.push(`listEcus ${filter ?? ""}`.trim()), { ecuPath: "/ecu", count: 0, truncated: false, files: [] }) as never,
+      describeJobs: async (q) => (other.push(`describeJobs ${q.ecu}`), { ecu: q.ecu, variant: q.ecu, jobCount: 0, jobs: [] }) as never,
+      describeJob: async (q) => (other.push(`describeJob ${q.ecu} ${q.job}`), { ecu: q.ecu, job: q.job, arguments: [], results: [] }) as never,
+      describeFileJobs: async (q) => (other.push(`describeFileJobs ${q.ecu}`), { ecu: q.ecu, variant: q.ecu, jobCount: 0, jobs: [] }) as never,
+      describeFileJob: async (q) => (other.push(`describeFileJob ${q.ecu} ${q.job}`), { ecu: q.ecu, job: q.job, arguments: [], results: [], code: null }) as never,
+      describeFileTable: async (q) => (other.push(`describeFileTable ${q.ecu} ${q.table}`), { ecu: q.ecu, table: q.table, columns: [], rows: [], truncated: false }) as never,
+      runJob: async (b) => (jobs.push({ ecu: b.ecu, job: b.job, ...(b.args === undefined ? {} : { args: b.args }) }), result(b.ecu, b.job, [])) as never,
+      runJobs: async (items) => {
+        for (const i of items) jobs.push({ ecu: i.ecu, job: i.job, ...(i.args === undefined ? {} : { args: i.args }) });
+        return { items: items.map((i) => ({ ok: true, result: result(i.ecu, i.job, i.job === "FS_LESEN" ? [{ F_ORT_NR: 0x5e40, F_ORT_TEXT: "synthetic" }] : []) })) } as never;
       },
     };
     const policy = PolicyGuard.load(new URL("../../policy/policy.json", import.meta.url).pathname);
-    await readFaults({ client, policy }, a.ecus, a.includeInfoMemory === true, a.details === true);
-    return sent;
+    const telegrams = fileSha256(new URL("../../policy/telegrams.json", import.meta.url).pathname)!;
+    const health = {
+      engine: "ediabasd-zig",
+      version: "0.0.0",
+      kline: "0.0.0",
+      ecuPath: "/ecu",
+      cable: { state: "free", port: "/dev/cu.synthetic", latency: "1ms", holders: [] },
+      policyVersion: policy.version,
+      policySha256: policy.sha256,
+      gate: { ruleVersion: 2, list: telegrams.slice(0, 12), matches: true },
+      latch: null,
+      approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+    };
+    const dir = mkdtempSync(join(tmpdir(), "trip-e-mcp-"));
+    try {
+      const server = buildServer({
+        ediabas,
+        nativeHealth: async () => (healths++, health) as never,
+        policy,
+        audit: { record: async () => {} },
+        redact: (t) => t,
+        log: () => {},
+        telegramsSha256: telegrams,
+        dataDir: dir,
+        capturesDir: join(dir, "captures"),
+      });
+      const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "trip-e-test", version: "0.0.0" });
+      await server.connect(serverT);
+      await client.connect(clientT);
+      const r = (await client.callTool({ name: step.tool, arguments: step.args })) as { isError?: boolean };
+      await client.close();
+      return { jobs, other, healths, isError: r.isError === true };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   it("the MCP step (session-e-mcp.json: { tool, args }) is ediabas_read_faults with only the tool's own arguments", () => {
@@ -556,8 +638,13 @@ describe("job lists", () => {
     for (const k of Object.keys(m.args)) expect(["ecus", "includeInfoMemory", "details"], k).toContain(k);
   });
 
-  it("the MCP step's read sends exactly NVE_65 FS_LESEN through the server's own fault read, and nothing else", async () => {
-    expect(await mcpStepRequests()).toEqual([{ ecu: "NVE_65", job: "FS_LESEN" }]);
+  it("the MCP step, called on the registered tool, sends exactly NVE_65 FS_LESEN, and reaches the engine for nothing else", async () => {
+    const r = await callMcpStep();
+    expect(r.isError).toBe(false);
+    expect(r.jobs).toEqual([{ ecu: "NVE_65", job: "FS_LESEN" }]);
+    // What reaches no ECU: the engine's health once, and the pre-flight's read of the SGBD file.
+    expect(r.healths).toBe(1);
+    expect(r.other).toEqual(["describeFileJob NVE_65 FS_LESEN"]);
   });
 
   it("gateRefusedIn finds a refused read whatever the case", () => {
