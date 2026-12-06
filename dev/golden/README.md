@@ -207,10 +207,11 @@ change in the same order as the record count above: a new job list or a new trac
 pins, with the reason. Since plan 3's job host (`ediabasd/src/interp/host.zig`) every run of every
 trace file is followed to its end, every `>` line compared: corpus a 125 runs and 58,920 steps
 (`results11`'s trace ends inside `TEST_CFG_FLAGS`, which is its end), the tail 10,991 and 20,390,
-the fixtures 1,830 and 1,843 but three: decision C's `FILE_OUTSIDE` (README D22) is refused by the
-Zig engine at its `fopen`, so every follow (the tests and `ediabasd-run follow`) replaces that
-job's lines by name, with the reason (`withFileOutside` in `trace_follow.zig`), and nothing else
-differs. `ediabasd-run follow` with the trace's job list (`--jobs`) and interface exits 0 on each
+the fixtures 1,827 and 1,840 of their 1,830 and 1,843: decision C's `FILE_OUTSIDE` (README D22)
+is refused by the Zig engine at its `fopen`, so its last three steps are not compared; every follow
+(the tests and `ediabasd-run follow`) replaces that job's lines by name, and the one line of
+`FILE_PRESENT` that shows the register the refused open left, with the reason (`withFileOutside`
+in `trace_follow.zig`), and nothing else differs. `ediabasd-run follow` with the trace's job list (`--jobs`) and interface exits 0 on each
 trace file; dev/README.md has the commands.
 
 Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this order:

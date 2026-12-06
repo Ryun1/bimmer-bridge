@@ -74,7 +74,10 @@ config properties (`props.zig`), tables (`tables.zig`), the clock (`clock.zig`),
 (`files.zig`) and the interface table (`iface.zig`) with its offline and capture
 implementations; the live one is plan 4's. Nothing in the installed `ediabasd` calls any of it:
 `job` and `jobs` still answer `no_interpreter` (D1), and nothing under `src/interp/` or
-`src/dev/` imports the cable layer. The tests that hold this are in
+`src/dev/` imports the cable layer. A structure test in `src/root.zig` (ruling R-nointerp) holds
+the first: it fails on any reference to the interpreter from a source file outside `src/interp/`,
+`src/dev/`, `src/testing/` and `root.zig` itself, so `main.zig`, `front.zig` and the files they
+import cannot reach it; the D1 test holds the second. The tests that hold this are in
 [m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
 
 It is reached only from tests and from the dev runner `ediabasd-run` (`src/dev/run_main.zig`),
@@ -238,17 +241,17 @@ interpreter reachable:
   listing, so a file added to or removed from the folder after the listing is not seen until the
   next open. Upstream checks the disk at each lookup. User files (`fopen`) are looked up on disk
   each time, as before.
-- D29 (the roadmap's decision D; ruling R-vjobnoinit): of upstream's seven virtual jobs
-  (`src/interp/vjobs.zig`) the engine runs `_JOBS`, `_JOBCOMMENTS` and `_VERSIONINFO`, 1:1, quirks
-  included (`_JOBS` fails on an SGBD with two jobs of one name, `_JOBCOMMENTS` never finds a job
-  written in lower case after `JOBNAME:`). `_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` are
-  not ported, and differ from upstream twice. First, upstream's ExecuteVJob (EdiabasNet.cs:5887)
-  runs INITIALISIERUNG before them when it is due (unless NoInitForVJobs); here none runs: they
-  fail as any job the SGBD does not have does, before any SGBD code runs, so they cause no cable
-  traffic. The request for INITIALISIERUNG is left as it was, so it runs before the next job
-  that runs (a job of the SGBD, or one of the three virtual jobs above). Second, they fail
-  `EDIABAS_SYS_0008` where upstream answers them from the SGBD's info section and tables; the
-  bridge describes SGBDs with `src/describe.zig` instead.
+- D29 (the roadmap's decision D; ruling R-vjobnoinit, proposed, to be confirmed by Ryan): of
+  upstream's seven virtual jobs (`src/interp/vjobs.zig`) the engine runs `_JOBS`, `_JOBCOMMENTS` and
+  `_VERSIONINFO`, 1:1, quirks included (`_JOBS` fails on an SGBD with two jobs of one name,
+  `_JOBCOMMENTS` never finds a job written in lower case after `JOBNAME:`). `_ARGUMENTS`,
+  `_RESULTS`, `_TABLES` and `_TABLE` are not ported, and differ from upstream twice. First,
+  upstream's ExecuteVJob (EdiabasNet.cs:5887) runs INITIALISIERUNG before them when it is due
+  (unless NoInitForVJobs); here none runs: they fail as any job the SGBD does not have does, before
+  any SGBD code runs, so they cause no cable traffic. The request for INITIALISIERUNG is left as it
+  was, so it runs before the next job that runs (a job of the SGBD, or one of the three virtual jobs
+  above). Second, they fail `EDIABAS_SYS_0008` where upstream answers them from the SGBD's info
+  section and tables; the bridge describes SGBDs with `src/describe.zig` instead.
 - D30 (proposed, to be confirmed by Ryan): a group's variant (IDENTIFIKATION's `VARIANTE`, an SGBD's
   result, lower-cased, with `.prg` appended) is looked up in the Ecu folder by the rule an SGBD name
   a caller gives follows too, D32's (and D20's): 1 to 64 ASCII letters, digits and `_`, then the one
@@ -268,7 +271,10 @@ interpreter reachable:
   towards two names that differ only by case (D16) either. The entry is taken from the folder's
   listing by its own kind, never followed (`src/ecu_folder.zig`'s `sgbdEntry`), and opened with
   `O_NOFOLLOW` on Linux and macOS alike, so a link swapped in after the listing fails the open
-  (`ELOOP`) instead of being followed; that open is an unreadable file, as any other that fails. On
+  (`ELOOP`) instead of being followed; that open is an unreadable file, as any other that fails.
+  The open does not block (`O_NONBLOCK`), and what it opened must be a regular file (ruling
+  R-sgbdkind): a FIFO or a device swapped in under an SGBD's name after the listing answers as a
+  missing file, where an open that blocks would wait for a FIFO's writer for ever. On
   Linux and the Mac the reference reads a link wrongly too: EdiabasLib's `MemoryStreamReader` takes
   the link's own length (`FileInfo.Length`), not the file's. What a test shows (`dev/census.Tests`,
   a short link to a file in the same folder) is that resolving the name then fails with an
@@ -292,3 +298,29 @@ interpreter reachable:
   engines, files whose names hold a hyphen, a space or parentheses (`docs/native/m3-results.md`,
   section 24). The cost if rejected: a wider matcher that admits those characters while still
   keeping separators, `..`, an absolute path and NUL out of the folder lookup.
+- D33 (ruling R-tabtotal, proposed, to be confirmed by Ryan): the cells the engine indexes in one
+  file's tables (`src/interp/tables.zig`'s `walkTable`, upstream's IndexTable) are counted over
+  all that file's tables, each table once (an index once built is kept for the open SGBD, so a
+  job that selects one table again and again counts it once), and a walk that takes the count
+  past the file's length in bytes fails the job as a table walked past the file's end fails
+  ("IndexTable: the table's cells do not fit the file, or name a column twice"). Upstream has no
+  such bound: its table list may point any number of tables at the same cells, and each
+  IndexTable allocates them again, so a file of S bytes could make it index (number of tables) x
+  S cells. Tables that do not overlap hold no more cells than the file has bytes (each cell takes
+  at least one), and no file in upstream's test folder or the fixtures comes near: counting every
+  table of a file, the most is 3% of its length (`d60m47a0_dcan.prg`, 54,118 cells in 1,818,124
+  bytes; upstream's five test SGBDs at most 1.7%, the fixtures have no tables). The cost if
+  wrong: a file whose tables overlap by design fails a job the reference runs, and the bound
+  becomes a multiple of the file's length.
+- D34 (ruling R-simfile, proposed, to be confirmed by Ryan): the engine never loads a simulation
+  file. Upstream's OpenSgbdFs calls the interface's `LoadSgbdSimFile` when `Simulation` is set
+  (EdiabasNet.cs:3949), which in simulation mode (`SimulationPath` an existing folder) reads
+  `<SimulationPath>/<sgbd>.sim`, lower-cased, a file outside the Ecu folder, and answers the
+  job's telegrams from it; CloseSgbdFs calls `UnloadInterfaceSimFile` (:3984). `Simulation` and
+  `SimulationPath` are config keys this engine accepts (`src/interp/props.zig`, through the API
+  and a job list's config; a job's `cfgis` of either is refused, as upstream's throws), and a
+  change closes the open SGBD as upstream's does, but the interface table
+  (`src/interp/iface.zig`) has no simulation members and the engine calls none. With offline and
+  capture nothing differs: their C# classes decline both loads. The cost if rejected: the
+  interface table gains the two members, and plan 4's interface reads a simulation file from
+  outside the Ecu folder at each open.

@@ -649,7 +649,7 @@ the picture above:
 
 Each is spelled out in the plan named. None blocks plans 3 and 4.
 
-- **Plan 3:** built. What it leaves for Ryan (README D17 to D32, among them the result caps,
+- **Plan 3:** built. What it leaves for Ryan (README D17 to D34, among them the result caps,
   the four virtual jobs that answer `SYS-0008`, and D32, the SGBD name rule corpus c's five
   differing rows wait on) is listed in
   [m3-results.md, section 27](../../native/m3-results.md#27-for-ryan-what-to-decide).
@@ -832,10 +832,25 @@ these hold. Each is recorded as built. The counts and the findings are in
 - `Props.retryComm` is there for `CommRepeats` (`EdInterfaceObd.cs:3653`).
 - Failure messages are still not compared: an `end failed` line has no message, and a failed
   job's record is SYS-0000 on both sides.
+- `interp/iface.zig`'s file comment states the contract the cable implements beyond the
+  signatures (the final fix wave): the sizes a member may be handed (a request up to a whole
+  1 MiB string register, a parameter array up to 1,048,576 elements, an answer-length array up
+  to 524,288) and that it bounds its own telegram; what a member returns after a masked
+  SetError; that neither fake keeps CommRepeats, so the cable keeps it for its own retries; and
+  that the owner disconnects the interface after `Engine.close`, never before.
+- The store paths of `xsend`, `xraw`, `xrequf`, `xgetport`, `xloopt`, `xkeyb`/`xstate` with an
+  answer and `xbatt`/`xignit` without a voltage are held only by Zig `Script` tests: the first
+  live reference should store an answer for each.
+- D34: no simulation file (`<SimulationPath>/<sgbd>.sim`) is loaded at an open or unloaded at a
+  close. If Ryan rejects it, the table gains the two members here.
 
 ### Follow-ups for plan 5
 
-- The result caps (D17, D18) and every other difference D17 to D32 await Ryan.
+- The result caps (D17, D18) and every other difference D17 to D34 await Ryan.
+- The structure test "R-nointerp" (`ediabasd/src/root.zig`) fails on any reference to the
+  interpreter from a file outside `interp/`, `dev/`, `testing/` and `root.zig`. The job service
+  widens its allow-list (`interp_allowed`) on purpose, in the commit that gives the installed
+  binary `job`, and names there which files may reach the interpreter.
 - Cancel:
   - The engine's cancel is a flag checked before each instruction, and it does not end a wait.
   - An `std.Io` cancel does end `clock.System.sleep` early.
@@ -847,7 +862,10 @@ these hold. Each is recorded as built. The counts and the findings are in
 - `SharedMemory.attach` and `detach` need one lock (with `set` and `get`) if engines are made on
   more than one thread. An engine kept alive keeps the memory.
 - `JobSink` callbacks must not call back into the engine: a callback that does could reset SGBD
-  memory an outer call holds.
+  memory an outer call holds (`JobSink`'s doc says so since the final fix wave).
+- `Options.ecu_path` (the folder D24 compares) and the loader's and user files' folder handles
+  (what is read) are separate inputs; the service keeps them naming one folder, as the dev
+  runner does.
 - A job's results are valid until the next job begins on the same host (ruling R-resultlife). The
   service copies what it keeps. `Engine.resultSets()` gives them, and `JobResult` keeps its shape.
 - Failure messages are still not compared.

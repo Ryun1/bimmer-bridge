@@ -182,7 +182,10 @@ has its type, its value and the formatted text of each format the run asks for.
 
 `--replay` and `--strict-replay` cannot be used together. Neither of them, nor `--record`, goes
 with `--interface offline` or `capture`. `--calls` with any interface but `capture` is a usage
-error (exit 2).
+error (exit 2). So is an output inside the Ecu folder (ruling R-outreal, as `ediabasd-run run`
+refuses it): `--out`, `--calls`, the `--trace` folder or a traced run's trace file whose real
+path (links resolved, ASCII case folded; `dev/coverage/RealPaths.cs`) is the folder or under it,
+checked before anything is made.
 
 The output holds no path and no time. The Ecu folder is written `<ECU>` in every text, and a
 result named in its run's `volatile` list is written `<volatile>`. A real that is not finite is
@@ -311,8 +314,10 @@ ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
   (`ediabasd/src/interp/engine.zig`, `trace_follow.followJobs`) runs each run's jobs from the
   list, with the run's config and each job's results request and standard arguments, and itself
   decides which jobs run: INITIALISIERUNG, ENDE, a group's IDENTIFIKATION, the virtual jobs. The
-  file's job lines (`job FILE NAME KIND ARGS`) and end lines are then compared as well, and their
-  counts printed before the totals (corpus a: `424 job lines (176 own, 128 init, 119 exit, 1
+  file's job lines (`job FILE NAME KIND ARGS`; an `exit` line's FILE is `TraceSteps.cs`' own
+  inference, the file open before the job the ENDE ran inside, or at dispose the file open then,
+  as upstream's CloseSgbdFs order gives it: upstream's log does not name it) and end lines are
+  then compared as well, and their counts printed before the totals (corpus a: `424 job lines (176 own, 128 init, 119 exit, 1
   ident), 423 end lines`; results11's last job has no end line, its trace closed inside it).
   Without `--jobs` each job the steps file names runs on the job host in the file's order, with
   no results request (the fixtures' second `HOST_ETAG` then differs).
@@ -326,9 +331,11 @@ ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
 - `follow --trace DIR`: also writes each run's lines as the Zig engine wrote them to
   `DIR/<run>.trc`, one file per run (a run with no job gets an empty file), for `trace-diff.ts`
   against the .NET engine's trace of the same run. The lines are written as compared, the folder
-  as `<ECU>` (the .NET trace has the path there). A run whose trace ends inside a job ends at the
-  first line past it, a run that mismatched at the line that differed, a run cut short by an
-  error at the last line written:
+  as `<ECU>` (the .NET trace has the path there). DIR inside the Ecu folder is a usage error
+  (exit 2, before DIR is made), and a run's trace file that would be there (a link in DIR) ends
+  the follow with exit 1 when the run begins (ruling R-outreal). A run whose trace ends inside a
+  job ends at the first line past it, a run that mismatched at the line that differed, a run cut
+  short by an error at the last line written:
 
   ```sh
   $D run --project dev/coverage -- run --interface offline --trace /tmp/trc-net --out /tmp/a.jsonl
@@ -366,7 +373,8 @@ ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
     with `"trace": false`.
   - FILE is created, or truncated when it exists.
   - Usage errors, exit 2: `--out`, `--calls` and a trace file naming the same file, compared at
-    their real paths.
+    their real paths; and any of them, or the trace folder, inside the Ecu folder (ruling
+    R-outreal, as `coverage run` refuses it), checked before anything is made.
   - A run whose config sets EcuPath to anything but DIR's real path, byte for byte, is refused
     before anything runs (README D24). The other runs run, and the exit is 1.
   - Exit 0 when every job ran, whatever its result. Exit 1 on an I/O or job-list error, an
