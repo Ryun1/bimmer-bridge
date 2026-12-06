@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+/**
+ * M2's recordings as one job and one recording per session (corpus e, plan 4 task 11). Talks to
+ * nothing; writes only new files under --out.
+ *
+ *   node dev/m2-corpus.ts build --trip NAME --recordings DIR --jobs FILE.json [--repeat N] --out DIR
+ *
+ * Splits every *.jsonl of --recordings into sessions (a session starts at each "open" event:
+ * telegrams-lib.ts splitSessions), in file-name order then session order, and pairs session k
+ * with job k of --jobs (an array of { "ecu", "job" }, as dev/m2/session-*.json), the list taken
+ * --repeat times over (default 1). It writes OUT/sessions/<trip>-<kk>.jsonl, kk from 01, and
+ * OUT/jobs-<trip>.json, a `coverage run` job list of one run per session (run <trip>-<kk>, sgbd
+ * the job's ecu, jobs its one job), so that `coverage run --replay-dir OUT/sessions` and
+ * `ediabasd-run run` replay each run's own session. It prints counts only.
+ *
+ * It writes nothing unless the sessions and jobs are the same number, and never overwrites: if an
+ * output exists or an input cannot be read, it writes nothing and exits 1 (2 on a usage error).
+ * The outputs stay outside the repo: a C_FA_LESEN reply holds the VIN.
+ */
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { recordingLines, splitSessions } from "./telegrams-lib.ts";
+
+const USAGE = "usage: m2-corpus.ts build --trip NAME --recordings DIR --jobs FILE.json [--repeat N] --out DIR";
+
+export interface Job {
+  ecu: string;
+  job: string;
+}
+
+export interface PairedRun {
+  /** kk: the session's number from 01, two digits at least. */
+  run: string;
+  ecu: string;
+  job: string;
+  lines: string[];
+}
+
+/**
+ * Session k with job k of jobs taken repeat times over. Throws, pairing nothing, unless the
+ * sessions and the repeated jobs are the same number and there is at least one session.
+ */
+export function pairSessions(sessions: string[][], jobs: Job[], repeat: number): PairedRun[] {
+  if (!Number.isInteger(repeat) || repeat < 1) throw new Error(`repeat must be a whole number from 1, not ${repeat}`);
+  const total = jobs.length * repeat;
+  if (sessions.length !== total) {
+    const times = repeat === 1 ? "" : ` (${jobs.length} jobs, ${repeat} times)`;
+    throw new Error(`${sessions.length} sessions but ${total} jobs${times}: they do not pair`);
+  }
+  if (sessions.length === 0) throw new Error("no session to pair");
+  return sessions.map((lines, k) => {
+    const { ecu, job } = jobs[k % jobs.length]!;
+    return { run: String(k + 1).padStart(2, "0"), ecu, job, lines };
+  });
+}
+
+function readJobs(path: string): Job[] {
+  const doc: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const ok = (j: unknown): j is Job =>
+    typeof j === "object" && j !== null && typeof (j as Job).ecu === "string" && typeof (j as Job).job === "string";
+  if (!Array.isArray(doc) || !doc.every(ok)) throw new Error(`${path}: not an array of { "ecu", "job" }`);
+  return doc.map(({ ecu, job }) => ({ ecu, job }));
+}
+
+interface BuildArgs {
+  trip: string;
+  recordings: string;
+  jobs: string;
+  repeat: number;
+  out: string;
+}
+
+function build({ trip, recordings, jobs: jobsPath, repeat, out }: BuildArgs): number {
+  let runs: PairedRun[];
+  let files: string[];
+  try {
+    files = readdirSync(recordings).filter((f) => f.endsWith(".jsonl")).sort();
+    const sessions = files.flatMap((f) => splitSessions(recordingLines(readFileSync(join(recordings, f), "utf8"))));
+    runs = pairSessions(sessions, readJobs(jobsPath), repeat);
+  } catch (e) {
+    console.error(`m2-corpus: ${trip}: ${e instanceof Error ? e.message : String(e)}: nothing written`);
+    return 1;
+  }
+  const sessionsDir = join(out, "sessions");
+  const listPath = join(out, `jobs-${trip}.json`);
+  const sessionPath = (r: PairedRun) => join(sessionsDir, `${trip}-${r.run}.jsonl`);
+  // Every refusal before the first write: a build writes all its files or none.
+  for (const p of [listPath, ...runs.map(sessionPath)]) {
+    if (existsSync(p)) {
+      console.error(`m2-corpus: ${p} exists: nothing written`);
+      return 1;
+    }
+  }
+  mkdirSync(sessionsDir, { recursive: true });
+  for (const r of runs) writeFileSync(sessionPath(r), r.lines.join("\n") + "\n", { flag: "wx" });
+  const list = { runs: runs.map((r) => ({ run: `${trip}-${r.run}`, sgbd: r.ecu, jobs: [r.job] })) };
+  writeFileSync(listPath, JSON.stringify(list, null, 1) + "\n", { flag: "wx" });
+  console.log(`${trip}: ${runs.length} sessions in ${files.length} files, ${runs.length} jobs: wrote ${listPath} and ${runs.length} recordings to ${sessionsDir}`);
+  return 0;
+}
+
+/** The value of each --name of names, once each, with nothing else on the line; null if not so. */
+function options(args: string[], names: string[]): Map<string, string> | null {
+  const found = new Map<string, string>();
+  for (let i = 0; i < args.length; i += 2) {
+    const name = args[i]!;
+    const value = args[i + 1];
+    if (!names.includes(name) || found.has(name) || value === undefined || value.startsWith("--")) return null;
+    found.set(name, value);
+  }
+  return found;
+}
+
+export function main(argv: string[]): number {
+  const [cmd, ...rest] = argv;
+  const o = cmd === "build" ? options(rest, ["--trip", "--recordings", "--jobs", "--repeat", "--out"]) : null;
+  const trip = o?.get("--trip");
+  const recordings = o?.get("--recordings");
+  const jobs = o?.get("--jobs");
+  const out = o?.get("--out");
+  const repeatText = o?.get("--repeat") ?? "1";
+  // The trip names files: a plain name only.
+  const tripOk = trip !== undefined && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(trip);
+  if (tripOk && recordings !== undefined && jobs !== undefined && out !== undefined && /^[1-9]\d*$/.test(repeatText)) {
+    return build({ trip, recordings, jobs, repeat: Number(repeatText), out });
+  }
+  console.error(USAGE);
+  return 2;
+}
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));
