@@ -14,6 +14,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../engine/EdiabasLib.Native/EdiabasLib.Native.csproj" />
+    <!-- census concepts, its rows: each result as `coverage run` writes it (Program.Value, Jsonl). -->
+    <ProjectReference Include="../coverage/Coverage.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- BESTDIS (MIT, tacotruck), unmodified, called by reflection from OpcodeCensus. -->

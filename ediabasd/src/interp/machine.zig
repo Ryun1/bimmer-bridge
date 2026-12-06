@@ -29,8 +29,9 @@
 //! _tableIndex, _tableRowIndex, _tableItemBuffer, _tableInfos, _tableInfosExt; _userFilesArray;
 //! EdInterfaceClass; _configDict (BipEcuFile and the rest); _requestInit (ergsysi sets it, the
 //! run loop runs INITIALISIERUNG on it); _sgbdFileResolveLast (SetError empties it, forcing the
-//! next group resolution to reload: the host's concern); ErrorRaisedFunc, AbortJobFunc,
-//! ProgressJobFunc; _argInfo.StringList (GetActiveArgStrings' split of the argument string).
+//! next group resolution to reload: the engine's, told through `error_set`); ErrorRaisedFunc,
+//! AbortJobFunc, ProgressJobFunc; _argInfo.StringList (GetActiveArgStrings' split of the
+//! argument string).
 
 const std = @import("std");
 const container = @import("container.zig");
@@ -50,27 +51,27 @@ pub const Flags = struct {
     overflow: bool = false,
 
     /// UpdateFlags (:2175). A length other than 1, 2 or 4 is upstream's
-    /// ArgumentOutOfRangeException ("Flags.UpdateFlags: Invalid length"): Failed, and the flags
-    /// are left as they were. Flags does not see the machine, so Machine.failure is not set:
-    /// a handler that wants the message calls Machine.fail itself.
-    pub fn update(self: *Flags, value: u32, len: u32) error{Failed}!void {
+    /// ArgumentOutOfRangeException: InvalidLength, and the flags are left as they were. Flags
+    /// does not see the machine, so its three length checks are private: everything else calls
+    /// Machine.updateFlags, setOverflow and setCarry, which fail with upstream's message.
+    fn update(self: *Flags, value: u32, len: u32) error{InvalidLength}!void {
         const value_mask: u32, const sign_mask: u32 = switch (len) {
             1 => .{ 0x000000FF, 0x00000080 },
             2 => .{ 0x0000FFFF, 0x00008000 },
             4 => .{ 0xFFFFFFFF, 0x80000000 },
-            else => return error.Failed,
+            else => return error.InvalidLength,
         };
         self.zero = (value & value_mask) == 0;
         self.sign = (value & sign_mask) != 0;
     }
 
     /// SetOverflow (:2204): set when both operands have the same sign and the result another.
-    pub fn setOverflow(self: *Flags, v1: u32, v2: u32, result: u32, len: u32) error{Failed}!void {
+    fn setOverflow(self: *Flags, v1: u32, v2: u32, result: u32, len: u32) error{InvalidLength}!void {
         const sign_mask: u32 = switch (len) {
             1 => 0x00000080,
             2 => 0x00008000,
             4 => 0x80000000,
-            else => return error.Failed,
+            else => return error.InvalidLength,
         };
         if ((v1 & sign_mask) != (v2 & sign_mask)) {
             self.overflow = false;
@@ -82,12 +83,12 @@ pub const Flags = struct {
     }
 
     /// SetCarry (:2239): the bit just above the length.
-    pub fn setCarry(self: *Flags, value: u64, len: u32) error{Failed}!void {
+    fn setCarry(self: *Flags, value: u64, len: u32) error{InvalidLength}!void {
         const carry_mask: u64 = switch (len) {
             1 => 0x000000100,
             2 => 0x000010000,
             4 => 0x100000000,
-            else => return error.Failed,
+            else => return error.InvalidLength,
         };
         self.carry = (value & carry_mask) != 0;
     }
@@ -282,12 +283,15 @@ pub const Reg = struct {
 
 /// The process-wide store shmset writes and shmget reads (EdiabasNet.SharedDataDict, :2442):
 /// keys upper-cased as ToUpper(InvariantCulture) upper-cases their Windows-1252 text
-/// (EdOperations.cs:2143, :2163). Values are copies the store owns.
+/// (EdOperations.cs:2143, :2163). Values are copies the store owns. Emptied as the last engine on
+/// it is disposed (attach, detach: upstream's _instanceCount, Net:3176 and :3409).
 pub const SharedMemory = struct {
     gpa: std.mem.Allocator,
     entries: std.ArrayList(Entry) = .empty,
     /// Every key's and value's length, summed.
     bytes: usize = 0,
+    /// _instanceCount: the engines made on the store and not yet disposed.
+    instances: usize = 0,
 
     /// Caps upstream lacks (its dictionary grows with every new key): a set that would hold more
     /// keys or more bytes is Full, and the store is left as it was.
@@ -306,6 +310,35 @@ pub const SharedMemory = struct {
             self.gpa.free(e.data);
         }
         self.entries.deinit(self.gpa);
+    }
+
+    /// An engine is made on the store (the EdiabasNet constructor's _instanceCount++, Net:3176).
+    pub fn attach(self: *SharedMemory) void {
+        self.instances += 1;
+    }
+
+    /// An engine on the store is disposed (Dispose, Net:3409): the last one empties the store
+    /// (SharedDataDict.Clear()), so the next engine made starts with nothing in it. A detach
+    /// without its attach (an engine disposed twice) is a programming error.
+    ///
+    /// The store has no lock: every engine on it today runs on one thread. A service that makes
+    /// engines on more than one thread must hold one lock around attach, detach, set and get,
+    /// as upstream's SharedDataLock does; and one that always keeps an engine alive never
+    /// empties the store, which is upstream's rule too.
+    pub fn detach(self: *SharedMemory) void {
+        std.debug.assert(self.instances > 0);
+        self.instances -= 1;
+        if (self.instances == 0) self.clear();
+    }
+
+    /// Every key and value removed (SharedDataDict.Clear()).
+    pub fn clear(self: *SharedMemory) void {
+        for (self.entries.items) |e| {
+            self.gpa.free(e.key);
+            self.gpa.free(e.data);
+        }
+        self.entries.clearRetainingCapacity();
+        self.bytes = 0;
     }
 
     /// SharedDataDict[key.ToUpper()] = data.
@@ -344,26 +377,9 @@ pub const SharedMemory = struct {
         return null;
     }
 
-    /// Each Windows-1252 byte's invariant upper case, as a byte: the one byte whose character
-    /// is the upper case, or the byte itself where there is none (µ, whose upper case U+039C is
-    /// not in Windows-1252, and no other character upper-cases to it, so keys still compare as
-    /// upstream's strings do).
-    const upper_table: [256]u8 = blk: {
-        @setEvalBranchQuota(200_000);
-        const win1252 = @import("../win1252.zig");
-        var t: [256]u8 = undefined;
-        for (0..256) |b| {
-            const up = win1252.upper(win1252.decodeByte(@intCast(b))) orelse win1252.decodeByte(@intCast(b));
-            t[b] = @intCast(b);
-            for (0..256) |c| {
-                if (win1252.decodeByte(@intCast(c)) == up) {
-                    t[b] = @intCast(c);
-                    break;
-                }
-            }
-        }
-        break :blk t;
-    };
+    /// Each Windows-1252 byte's invariant upper case, as a byte (win1252.upper_byte, which
+    /// results.zig's keys use too).
+    const upper_table = @import("../win1252.zig").upper_byte;
 };
 
 /// Before the first beginJob, the unit is this empty file: every read of code is past its end.
@@ -392,6 +408,11 @@ pub const Machine = struct {
     pc: u32 = 0,
     /// _jobEnd: eoj sets it, the run loop stops on it.
     job_end: bool = false,
+    /// _resultJobStatus as eoj sets it (OpEoj, EdOperations.cs:958): a copy of its operand's
+    /// string, which points into memory the next instruction reuses (ruling R-jobstatus). Empty
+    /// at each job's start; the JobHost hands it to results.Store.job_status. Reused from job to
+    /// job, so it never holds more than one status.
+    job_status: std.ArrayList(u8) = .empty,
     /// _jobStd (any kind but own) and _jobStdExit (exit).
     kind: JobKind = .own,
     /// The active argument bytes (GetActiveArgBinary).
@@ -402,6 +423,12 @@ pub const Machine = struct {
     raised: errors.Code = errors.err_none,
     /// The message of the last Failed.
     failure: []const u8 = "",
+    /// SetError was given an error (not ERR_NONE), trapped or not, since the engine last
+    /// cleared this. Upstream's SetError then empties _sgbdFileResolveLast (:4156), which is the
+    /// engine's (engine.zig), so the next ResolveSgbdFile of the same name looks again.
+    error_set: bool = false,
+    /// Room for a message failFmt builds; `failure` points into it until the next failFmt.
+    failure_buf: [160]u8 = undefined,
     /// Where SetError writes its "SetError: NAME" line (and trace.zig the steps); the run loop
     /// sets it. Null: no trace, and nothing is built for one (as upstream below log level Info).
     trace: ?*std.Io.Writer = null,
@@ -411,8 +438,8 @@ pub const Machine = struct {
     /// _floatPrecision (:2528).
     float_precision: u32 = 4,
     /// The CompatMode config property as a2flt reads it (EdOperations.cs:58:
-    /// `(int)StringToValue(GetConfigProperty("CompatMode"))`). Upstream's constructor sets it to
-    /// "1" (EdiabasNet.cs:3245), and nothing in this plan writes config: plan 3's cfg opcodes do.
+    /// `(int)StringToValue(GetConfigProperty("CompatMode"))`), props.Props.compatMode(). Upstream's
+    /// constructor sets it to "1" (EdiabasNet.cs:3245); ops_env.cfgis writes it after each set.
     compat_mode: i32 = 1,
     /// _tokenSeparator (:2526): the bytes of setspc's string. Set through setTokenSeparator.
     token_separator: std.ArrayList(u8) = .empty,
@@ -421,11 +448,17 @@ pub const Machine = struct {
 
     /// The string immediates of the instruction last decoded, arg 0's and arg 1's (operand.zig).
     imm: [2]std.ArrayList(u8) = .{ .empty, .empty },
-    /// Room operand.zig builds a write's bytes in before they reach a register.
+    /// operand.zig's own: the room its setters (setString, and setRaw through an index) build a
+    /// write's bytes in before they reach a register. Nothing else writes it; a handler builds
+    /// in `work`. Zig cannot hide a field, so the hazard is removed instead: a setter handed
+    /// bytes that lie in this buffer moves them before it writes over them (operand.zig's
+    /// scratchHolding; test "a setter given the scratch buffer's own bytes copies before it
+    /// writes").
     scratch: std.ArrayList(u8) = .empty,
-    /// Room an opcode handler builds a new byte[] in (ops_string.zig), reused from step to step
-    /// so a loop does not grow the arena. No operand accessor touches it, so a handler may pass
-    /// it to setString, setArray or setRaw, which copy through `scratch` or into a register.
+    /// Room an opcode handler builds a new byte[] in (ops_string.zig, ops_convert.zig,
+    /// ops_files.zig's freadln), reused from step to step so a loop does not grow the arena. No
+    /// operand accessor touches it, so a handler may pass it to setString, setArray or setRaw,
+    /// which copy through `scratch` or into a register.
     work: std.ArrayList(u8) = .empty,
 
     /// A bound upstream lacks (its Stack<byte> grows without end): a push past it is Failed.
@@ -472,10 +505,29 @@ pub const Machine = struct {
         self.unit = unit;
         self.pc = job.offset;
         self.job_end = false;
+        self.job_status.clearRetainingCapacity();
         self.kind = kind;
         self.args = args;
         self.raised = errors.err_none;
         self.failure = "";
+    }
+
+    /// Flags.UpdateFlags (:2175) on this machine's flags; a length other than 1, 2 or 4 is
+    /// Failed with upstream's message, the flags unchanged.
+    pub fn updateFlags(self: *Machine, value: u32, len: u32) OpError!void {
+        self.flags.update(value, len) catch return self.fail("Flags.UpdateFlags: Invalid length");
+    }
+
+    /// Flags.SetOverflow (:2204) on this machine's flags; a length other than 1, 2 or 4 is
+    /// Failed with upstream's message, the flags unchanged.
+    pub fn setOverflow(self: *Machine, v1: u32, v2: u32, result: u32, len: u32) OpError!void {
+        self.flags.setOverflow(v1, v2, result, len) catch return self.fail("Flags.SetOverflow: Invalid length");
+    }
+
+    /// Flags.SetCarry (:2239) on this machine's flags; a length other than 1, 2 or 4 is Failed
+    /// with upstream's message, the flags unchanged.
+    pub fn setCarry(self: *Machine, value: u64, len: u32) OpError!void {
+        self.flags.setCarry(value, len) catch return self.fail("Flags.SetCarry: Invalid length");
     }
 
     /// ArrayMaxSize (:2935): _arrayMaxBufSize - 1, unchecked.
@@ -493,6 +545,7 @@ pub const Machine = struct {
             try w.writeByte('\n');
         }
         if (code != errors.err_none) {
+            self.error_set = true;
             const bit = errors.trapBit(code);
             self.trap_bit = bit;
             const active = (@as(u32, 1) << bit) & ~self.trap_mask;
@@ -514,6 +567,14 @@ pub const Machine = struct {
     /// Upstream's other exceptions, with upstream's message.
     pub fn fail(self: *Machine, comptime message: []const u8) OpError {
         self.failure = message;
+        return error.Failed;
+    }
+
+    /// Upstream's other exceptions, with a message that carries a value (.NET's own formatted
+    /// messages). A message longer than the room is cut at its end, so callers format ASCII only
+    /// (a cut could split a UTF-8 sequence); today's one caller formats an i32.
+    pub fn failFmt(self: *Machine, comptime fmt: []const u8, args: anytype) OpError {
+        self.failure = std.fmt.bufPrint(&self.failure_buf, fmt, args) catch &self.failure_buf;
         return error.Failed;
     }
 
@@ -623,7 +684,7 @@ test "flags: update, overflow and carry for lengths 1, 2 and 4" {
     try testing.expect(f.zero and !f.sign);
     try f.update(0x80000000, 4);
     try testing.expect(!f.zero and f.sign);
-    try testing.expectError(error.Failed, f.update(0, 3));
+    try testing.expectError(error.InvalidLength, f.update(0, 3));
     try testing.expect(!f.zero and f.sign); // unchanged by the failed call
 
     // SetOverflow (:2204): operands of one sign, a result of the other.
@@ -641,7 +702,7 @@ test "flags: update, overflow and carry for lengths 1, 2 and 4" {
     try testing.expect(f.overflow);
     try f.setOverflow(0xFFFFFFFF, 1, 0, 4);
     try testing.expect(!f.overflow);
-    try testing.expectError(error.Failed, f.setOverflow(0, 0, 0, 8));
+    try testing.expectError(error.InvalidLength, f.setOverflow(0, 0, 0, 8));
 
     // SetCarry (:2239): the bit above the length.
     try f.setCarry(0x100, 1);
@@ -656,7 +717,37 @@ test "flags: update, overflow and carry for lengths 1, 2 and 4" {
     try testing.expect(f.carry);
     try f.setCarry(0x200000000, 4); // only bit 32 counts
     try testing.expect(!f.carry);
-    try testing.expectError(error.Failed, f.setCarry(0, 0));
+    try testing.expectError(error.InvalidLength, f.setCarry(0, 0));
+}
+
+test "updateFlags: a length other than 1, 2 or 4 is Failed with UpdateFlags' message, the flags unchanged" {
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    try m.updateFlags(0x80, 1);
+    try testing.expectError(error.Failed, m.updateFlags(0, 3));
+    try testing.expectEqualStrings("Flags.UpdateFlags: Invalid length", m.failure);
+    try testing.expect(!m.flags.zero and m.flags.sign);
+}
+
+test "setOverflow: a length other than 1, 2 or 4 is Failed with SetOverflow's message, the flag unchanged" {
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    try m.setOverflow(0x7F, 0x01, 0x80, 1);
+    try testing.expectError(error.Failed, m.setOverflow(0, 0, 0, 8));
+    try testing.expectEqualStrings("Flags.SetOverflow: Invalid length", m.failure);
+    try testing.expect(m.flags.overflow);
+}
+
+test "setCarry: a length other than 1, 2 or 4 is Failed with SetCarry's message, the flag unchanged" {
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    try m.setCarry(0x100, 1);
+    try testing.expectError(error.Failed, m.setCarry(0x100, 0));
+    try testing.expectEqualStrings("Flags.SetCarry: Invalid length", m.failure);
+    try testing.expect(m.flags.carry);
 }
 
 test "flags to a value and back" {
@@ -880,6 +971,19 @@ test "a string register size above the cap fails the job at its start; the cap i
     const at = testUnit(Machine.string_size_cap);
     try m.beginJob(&at, &job, .own, "");
     for (m.strings) |s| try testing.expectEqual(Machine.string_size_cap, s.data.len);
+}
+
+test "a string register size past Int32.MaxValue fails the job at its start with ArrayMaxBufSize's overflow" {
+    // A header's 0x18 (any u32): .NET's `new byte[n]` cannot take it, before the cap (D13) is
+    // asked.
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    const job: container.Job = .{ .name = "J", .unit = 0, .offset = 0 };
+    const over = testUnit(@as(u32, std.math.maxInt(i32)) + 1);
+    try testing.expectError(error.Failed, m.beginJob(&over, &job, .own, ""));
+    try testing.expectEqualStrings("ArrayMaxBufSize: Arithmetic operation resulted in an overflow", m.failure);
+    for (m.strings) |s| try testing.expectEqual(1024, s.data.len);
 }
 
 test "shared memory: past max_keys or max_bytes a set is Full and changes nothing" {

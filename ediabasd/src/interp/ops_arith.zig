@@ -13,7 +13,6 @@ const Instruction = operand.Instruction;
 const Operand = operand.Operand;
 
 const register = ops_core.register;
-const updateFlags = ops_core.updateFlags;
 
 /// .NET's message when a null OpData1 (mode None) is asked its type.
 const null_reference = "Object reference not set to an instance of an object.";
@@ -26,16 +25,6 @@ fn isRegister(m: *Machine, a: *const Operand) OpError!bool {
         .none => m.fail(null_reference),
         .value, .bytes => false,
     };
-}
-
-/// Flags.SetOverflow (EdiabasNet.cs:2204), with its message for a length other than 1, 2 or 4.
-fn setOverflow(m: *Machine, v1: u32, v2: u32, result: u32, len: u32) OpError!void {
-    m.flags.setOverflow(v1, v2, result, len) catch return m.fail("Flags.SetOverflow: Invalid length");
-}
-
-/// Flags.SetCarry (EdiabasNet.cs:2239), with its message for a length other than 1, 2 or 4.
-fn setCarry(m: *Machine, value: u64, len: u32) OpError!void {
-    m.flags.setCarry(value, len) catch return m.fail("Flags.SetCarry: Invalid length");
 }
 
 /// C#'s `(EdValueType)(1 << (int)n)`: an int shift, whose count .NET masks to its low 5 bits.
@@ -71,9 +60,9 @@ fn addOp(m: *Machine, ins: *const Instruction, comptime message: []const u8, com
     const sum: u64 = @as(u64, val0) + val1;
     const low: u32 = @truncate(sum);
     try a0.setValue(m, low);
-    try updateFlags(m, low, len);
-    try setOverflow(m, val0, val1, low, len);
-    return setCarry(m, sum, len);
+    try m.updateFlags(low, len);
+    try m.setOverflow(val0, val1, low, len);
+    return m.setCarry(sum, len);
 }
 
 /// The body of OpSubb, OpSubc and OpComp: the difference as UInt64 (it wraps: a borrow sets every
@@ -92,10 +81,10 @@ fn subOp(m: *Machine, ins: *const Instruction, comptime message: ?[]const u8, co
     const diff: u64 = @as(u64, val0) -% val1;
     const low: u32 = @truncate(diff);
     if (message != null) try a0.setValue(m, low);
-    try updateFlags(m, low, len);
+    try m.updateFlags(low, len);
     // (EdValueType)(-val1): C# negates a uint as a long; the cast keeps its low 32 bits.
-    try setOverflow(m, val0, 0 -% val1, low, len);
-    return setCarry(m, diff, len);
+    try m.setOverflow(val0, 0 -% val1, low, len);
+    return m.setCarry(diff, len);
 }
 
 /// OpComp (EdOperations.cs:423): subb's flags, nothing written. No register check: an immediate
@@ -151,7 +140,7 @@ pub fn mult(m: *Machine, ins: *const Instruction) OpError!void {
     const result: u32 = @bitCast(product);
     try a0.setValue(m, result);
     m.flags.overflow = false;
-    try updateFlags(m, result, len);
+    try m.updateFlags(result, len);
     if (try isRegister(m, a1)) {
         // len is 1, 2 or 4 here: a shift of 8, 16 or 32 on a UInt64.
         const high: u32 = @truncate(@as(u64, result) >> @as(u6, @truncate(len << 3)));
@@ -180,7 +169,7 @@ pub fn divs(m: *Machine, ins: *const Instruction) OpError!void {
     const result: u32 = @bitCast(@divTrunc(value1, value2));
     const remainder: u32 = @bitCast(@rem(value1, value2));
     m.flags.overflow = false;
-    try updateFlags(m, result, len);
+    try m.updateFlags(result, len);
     try a0.setValue(m, result);
     if (try isRegister(m, a1)) try a1.setValueLen(m, remainder, len);
 }
@@ -195,7 +184,7 @@ fn logicOp(m: *Machine, ins: *const Instruction, comptime message: ?[]const u8, 
     const value = f(try a0.valueLen(m, len), try a1.valueLen(m, len));
     if (message != null) try a0.setValue(m, value);
     m.flags.overflow = false;
-    return updateFlags(m, value, len);
+    return m.updateFlags(value, len);
 }
 
 fn bitAnd(a: u32, b: u32) u32 {
@@ -238,7 +227,7 @@ pub fn not(m: *Machine, ins: *const Instruction) OpError!void {
     _ = try register(m, a0, "OpNot: Invalid type");
     try a0.setValue(m, ~try a0.value(m));
     m.flags.overflow = false;
-    return updateFlags(m, try a0.value(m), try a0.dataLen(m, false));
+    return m.updateFlags(try a0.value(m), try a0.dataLen(m, false));
 }
 
 const ShiftKind = enum { left, right, arithmetic_right };
@@ -295,7 +284,7 @@ fn shiftOp(m: *Machine, ins: *const Instruction, comptime message: []const u8, c
     }
     try a0.setValue(m, value);
     m.flags.overflow = false;
-    return updateFlags(m, value, len);
+    return m.updateFlags(value, len);
 }
 
 /// OpAsr (EdOperations.cs:236): see shiftOp.
@@ -323,21 +312,6 @@ const run = @import("run.zig");
 const best_asm = @import("../testing/best_asm.zig");
 const reg = best_asm.reg;
 const TestRig = operand.TestRig;
-
-/// Runs the instruction at m.pc as the run loop does: decode, pc past it, the handler.
-fn step(t: *TestRig, h: run.Handler) !void {
-    const i = try operand.decode(&t.m, run.isNear);
-    t.m.pc = i.next;
-    try h(&t.m, &i);
-}
-
-fn rigOf(a: *best_asm.Asm) !*TestRig {
-    return TestRig.create(a.bytes(), 1024);
-}
-
-fn regValue(t: *TestRig, r: u8) !u32 {
-    return machine.Reg.fromOpcode(r).?.value(&t.m);
-}
 
 /// Flags as Flags.ToValue gives them (and fix_core's `*_FLAGS` results): C 1, Z 2, S 4, V 8.
 const C = 1;
@@ -382,7 +356,7 @@ fn expectCases(comptime mnemonic: []const u8, h: run.Handler, cases: []const Cas
     defer arena.deinit();
     for (widths) |w| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op(mnemonic, w.a0, w.a1));
+        const t = try TestRig.of(a.op(mnemonic, w.a0, w.a1));
         defer t.destroy();
         for (cases, 0..) |c, i| {
             t.m.pc = 0;
@@ -390,9 +364,9 @@ fn expectCases(comptime mnemonic: []const u8, h: run.Handler, cases: []const Cas
             try t.setReg(w.r1, valueAt(c.v1, w));
             t.m.flags = .{ .carry = c.c, .zero = true, .sign = true, .overflow = true };
             errdefer std.debug.print("{s} on {s}, case {d}\n", .{ mnemonic, w.name, i });
-            try step(t, h);
-            try testing.expectEqual(valueAt(c.r orelse c.v0, w), try regValue(t, w.r0));
-            try testing.expectEqual(valueAt(c.r1 orelse c.v1, w), try regValue(t, w.r1));
+            try t.step(h);
+            try testing.expectEqual(valueAt(c.r orelse c.v0, w), try t.value(w.r0));
+            try testing.expectEqual(valueAt(c.r1 orelse c.v1, w), try t.value(w.r1));
             try testing.expectEqual(@as(u32, c.f), t.m.flags.toValue());
         }
     }
@@ -434,19 +408,19 @@ test "quirk: addc and subc add the carry to the second operand as a uint, so on 
     for (widths) |w| {
         for ([_][]const u8{ "addc", "subc" }) |mn| {
             var a: best_asm.Asm = .init(arena.allocator());
-            const t = try rigOf(a.op(mn, w.a0, w.a1));
+            const t = try TestRig.of(a.op(mn, w.a0, w.a1));
             defer t.destroy();
             try t.setReg(w.r0, 0);
             try t.setReg(w.r1, w.mask);
             t.m.flags = .{ .carry = true };
-            if (mn[0] == 'a') try step(t, addc) else try step(t, subc);
+            if (mn[0] == 'a') try t.step(addc) else try t.step(subc);
             // B: 0 + $100 and 0 - $100 carry out of bit 8; L: $FFFFFFFF + 1 is 0 before the sum.
             const f: u32 = if (w.mask == 0xFFFFFFFF) Z else C | Z;
             testing.expectEqual(f, t.m.flags.toValue()) catch |e| {
                 std.debug.print("{s} on {s}\n", .{ mn, w.name });
                 return e;
             };
-            try testing.expectEqual(0, try regValue(t, w.r0));
+            try testing.expectEqual(0, try t.value(w.r0));
         }
     }
 }
@@ -535,24 +509,24 @@ test "mult: where the high half goes, and its flags" {
     };
     for (cases, 0..) |c, i| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("mult", c.a0, c.a1));
+        const t = try TestRig.of(a.op("mult", c.a0, c.a1));
         defer t.destroy();
         try t.setReg(c.r0, c.v0);
         try t.setReg(c.r1, c.v1);
         t.m.flags = .{ .carry = true, .overflow = true };
         errdefer std.debug.print("mult case {d}\n", .{i});
-        try step(t, mult);
-        try testing.expectEqual(c.lo, try regValue(t, c.r0));
-        try testing.expectEqual(c.hi, try regValue(t, c.r1));
+        try t.step(mult);
+        try testing.expectEqual(c.lo, try t.value(c.r0));
+        try testing.expectEqual(c.hi, try t.value(c.r1));
         try testing.expectEqual(c.f | C, t.m.flags.toValue());
     }
     // An immediate factor gets no high half: MULT_B_IMM.
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("mult", b0, .{ .imm8 = 3 }));
+    const t = try TestRig.of(a.op("mult", b0, .{ .imm8 = 3 }));
     defer t.destroy();
     try t.setReg(reg.B0, 0xFE);
-    try step(t, mult);
-    try testing.expectEqual(0xFA, try regValue(t, reg.B0));
+    try t.step(mult);
+    try testing.expectEqual(0xFA, try t.value(reg.B0));
 }
 
 test "divs divides zero-extended operands (quirk)" {
@@ -583,24 +557,24 @@ test "divs divides zero-extended operands (quirk)" {
     };
     for (cases, 0..) |c, i| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("divs", c.a0, c.a1));
+        const t = try TestRig.of(a.op("divs", c.a0, c.a1));
         defer t.destroy();
         try t.setReg(c.r0, c.v0);
         try t.setReg(c.r1, c.v1);
         t.m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
         errdefer std.debug.print("divs case {d}\n", .{i});
-        try step(t, divs);
-        try testing.expectEqual(c.q, try regValue(t, c.r0));
-        try testing.expectEqual(c.rem, try regValue(t, c.r1));
+        try t.step(divs);
+        try testing.expectEqual(c.q, try t.value(c.r0));
+        try testing.expectEqual(c.rem, try t.value(c.r1));
         try testing.expectEqual(c.f | C, t.m.flags.toValue());
     }
     // An immediate divisor gets no remainder: DIVS_L_IMM, -7 / 2 = -3.
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("divs", l0, .{ .imm8 = 2 }));
+    const t = try TestRig.of(a.op("divs", l0, .{ .imm8 = 2 }));
     defer t.destroy();
     try t.setReg(reg.L0, 0xFFFFFFF9);
-    try step(t, divs);
-    try testing.expectEqual(0xFFFFFFFD, try regValue(t, reg.L0));
+    try t.step(divs);
+    try testing.expectEqual(0xFFFFFFFD, try t.value(reg.L0));
 }
 
 test "divs by zero, and Int32.MinValue by -1, raise BIP_0007 whatever the trap mask; nothing is written (EdOperations.cs:493)" {
@@ -617,17 +591,17 @@ test "divs by zero, and Int32.MinValue by -1, raise BIP_0007 whatever the trap m
         .{ .a0 = .{ .reg_l = reg.L0 }, .a1 = .{ .reg_l = reg.L1 }, .r0 = reg.L0, .r1 = reg.L1, .v0 = 0, .v1 = 0 },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("divs", c.a0, c.a1));
+        const t = try TestRig.of(a.op("divs", c.a0, c.a1));
         defer t.destroy();
         try t.setReg(c.r0, c.v0);
         try t.setReg(c.r1, c.v1);
         t.m.trap_mask = 0xFFFFFFFF;
         t.m.flags = .{ .carry = true };
-        try testing.expectError(error.Raised, step(t, divs));
+        try testing.expectError(error.Raised, t.step(divs));
         try testing.expectEqual(errors.bip_0007, t.m.raised);
         try testing.expectEqual(-1, t.m.trap_bit); // RaiseError, not SetError
-        try testing.expectEqual(c.v0, try regValue(t, c.r0));
-        try testing.expectEqual(c.v1, try regValue(t, c.r1));
+        try testing.expectEqual(c.v0, try t.value(c.r0));
+        try testing.expectEqual(c.v1, try t.value(c.r1));
         try testing.expectEqual(machine.Flags{ .carry = true }, t.m.flags);
     }
 }
@@ -640,7 +614,7 @@ fn expectShifts(comptime mnemonic: []const u8, h: run.Handler, w: Width, cases: 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op(mnemonic, w.a0, .{ .reg_l = reg.L1 }));
+    const t = try TestRig.of(a.op(mnemonic, w.a0, .{ .reg_l = reg.L1 }));
     defer t.destroy();
     for (cases) |c| {
         t.m.pc = 0;
@@ -648,8 +622,8 @@ fn expectShifts(comptime mnemonic: []const u8, h: run.Handler, w: Width, cases: 
         try t.setReg(reg.L1, c.count);
         t.m.flags = .{ .carry = true, .zero = true, .overflow = true };
         errdefer std.debug.print("{s} on {s} by {d}\n", .{ mnemonic, w.name, c.count });
-        try step(t, h);
-        try testing.expectEqual(valueAt(c.r, w), try regValue(t, w.r0));
+        try t.step(h);
+        try testing.expectEqual(valueAt(c.r, w), try t.value(w.r0));
         try testing.expectEqual(c.f, t.m.flags.toValue());
     }
 }
@@ -708,12 +682,12 @@ fn expectAsrPositive(w: Width) !void {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("asr", w.a0, .{ .imm8 = 9 }));
+    const t = try TestRig.of(a.op("asr", w.a0, .{ .imm8 = 9 }));
     defer t.destroy();
     try t.setReg(w.r0, 0x7F);
     t.m.flags = .{ .carry = true };
-    try step(t, asr);
-    try testing.expectEqual(0, try regValue(t, w.r0));
+    try t.step(asr);
+    try testing.expectEqual(0, try t.value(w.r0));
     try testing.expectEqual(@as(u32, Z), t.m.flags.toValue());
 }
 
@@ -732,13 +706,13 @@ test "shifts inside the width: the bits, C the last bit shifted out (EdOperation
         .{ .mn = "asl", .h = asl, .a0 = .{ .reg_l = reg.L0 }, .r0 = reg.L0, .v = 0xC0000000, .n = 1, .r = 0x80000000, .f = C | S },
     }) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op(c.mn, c.a0, .{ .imm8 = c.n }));
+        const t = try TestRig.of(a.op(c.mn, c.a0, .{ .imm8 = c.n }));
         defer t.destroy();
         try t.setReg(c.r0, c.v);
         t.m.flags = .{ .zero = true, .overflow = true };
         errdefer std.debug.print("{s} {x} by {d}\n", .{ c.mn, c.v, c.n });
-        try step(t, c.h);
-        try testing.expectEqual(c.r, try regValue(t, c.r0));
+        try t.step(c.h);
+        try testing.expectEqual(c.r, try t.value(c.r0));
         try testing.expectEqual(c.f, t.m.flags.toValue());
     }
 }
@@ -757,7 +731,7 @@ test "an immediate first operand is upstream's Invalid type failure; comp and te
         .{ "lsr", lsr, "OpLsr: Invalid type" },    .{ "asl", asl, "OpAsl: Invalid type" },
     }) |n| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op(n[0], .{ .imm8 = 1 }, .{ .imm8 = 2 }).op(n[0], .none, .{ .imm8 = 2 }));
+        const t = try TestRig.of(a.op(n[0], .{ .imm8 = 1 }, .{ .imm8 = 2 }).op(n[0], .none, .{ .imm8 = 2 }));
         defer t.destroy();
         const i = try operand.decode(&t.m, run.isNear);
         t.m.pc = i.next;
@@ -770,11 +744,11 @@ test "an immediate first operand is upstream's Invalid type failure; comp and te
     }
     // comp and test have no such check: #1 against #2.
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("comp", .{ .imm8 = 1 }, .{ .imm8 = 2 }).op("test", .{ .imm8 = 1 }, .{ .imm8 = 2 }));
+    const t = try TestRig.of(a.op("comp", .{ .imm8 = 1 }, .{ .imm8 = 2 }).op("test", .{ .imm8 = 1 }, .{ .imm8 = 2 }));
     defer t.destroy();
-    try step(t, comp);
+    try t.step(comp);
     try testing.expectEqual(@as(u32, C | S), t.m.flags.toValue());
-    try step(t, @"test");
+    try t.step(@"test");
     try testing.expectEqual(@as(u32, C | Z), t.m.flags.toValue());
 }
 
@@ -782,16 +756,16 @@ test "an indexed first operand is one byte of the string, read and written throu
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("and", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .imm8 = 0x0F })
+    const t = try TestRig.of(a.op("and", .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } }, .{ .imm8 = 0x0F })
         .op("adds", .{ .idx_imm = .{ .r = reg.S1, .idx = 0 } }, .{ .imm16 = 0x1FF }));
     defer t.destroy();
     try t.s(reg.S1, "AB");
-    try step(t, @"and");
+    try t.step(@"and");
     try testing.expectEqualStrings("A\x02", t.content(reg.S1));
     // $41 + $1FF (the immediate keeps its own width) is $240: the byte $40, and C is bit 8 of
     // the sum only, clear here.
     t.m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
-    try step(t, adds);
+    try t.step(adds);
     try testing.expectEqualStrings("\x40\x02", t.content(reg.S1));
     try testing.expectEqual(@as(u32, 0), t.m.flags.toValue());
 }
@@ -811,10 +785,10 @@ test "a string first operand's length is the width: other lengths fail as upstre
         for ([_]u8{ 1, 40 }) |count| {
             for (all) |n| {
                 var a: best_asm.Asm = .init(arena.allocator());
-                const t = try rigOf(a.op(n[0], .{ .reg_s = reg.S1 }, .{ .imm8 = count }));
+                const t = try TestRig.of(a.op(n[0], .{ .reg_s = reg.S1 }, .{ .imm8 = count }));
                 defer t.destroy();
                 try t.s(reg.S1, text);
-                const got = step(t, n[1]);
+                const got = t.step(n[1]);
                 if (std.mem.eql(u8, n[0], "divs")) {
                     // The invalid length is thrown inside OpDivs's try: BIP_0007.
                     try testing.expectError(error.Raised, got);
@@ -828,23 +802,23 @@ test "a string first operand's length is the width: other lengths fail as upstre
     // The messages: the write first (SetRawData of a value to a string register), then the
     // length checks of those that do not write.
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("adds", .{ .reg_s = reg.S1 }, .{ .imm8 = 1 })
+    const t = try TestRig.of(a.op("adds", .{ .reg_s = reg.S1 }, .{ .imm8 = 1 })
         .op("comp", .{ .reg_s = reg.S1 }, .{ .imm8 = 1 })
         .op("mult", .{ .reg_s = reg.S1 }, .{ .imm8 = 1 })
         .op("asr", .{ .reg_s = reg.S1 }, .{ .imm8 = 1 })
         .op("not", .{ .reg_s = reg.S1 }, .none));
     defer t.destroy();
     try t.s(reg.S1, "ABC");
-    try testing.expectError(error.Failed, step(t, adds));
+    try testing.expectError(error.Failed, t.step(adds));
     try testing.expectEqualStrings("Register.SetRawData: Invalid type", t.m.failure);
-    try testing.expectError(error.Failed, step(t, comp));
+    try testing.expectError(error.Failed, t.step(comp));
     try testing.expectEqualStrings("Flags.UpdateFlags: Invalid length", t.m.failure);
-    try testing.expectError(error.Failed, step(t, mult));
+    try testing.expectError(error.Failed, t.step(mult));
     try testing.expectEqualStrings("OpMult mult failure", t.m.failure);
-    try testing.expectError(error.Failed, step(t, asr));
+    try testing.expectError(error.Failed, t.step(asr));
     try testing.expectEqualStrings("OpAsr: Invalid length", t.m.failure);
     // not reads with GetValueData(): length 0 for bytes.
-    try testing.expectError(error.Failed, step(t, not));
+    try testing.expectError(error.Failed, t.step(not));
     try testing.expectEqualStrings("Operand.GetValueData: Invalid data length", t.m.failure);
 }
 
@@ -872,15 +846,15 @@ test "a second operand wider than the first keeps its own width; C is the bit ju
     };
     for (cases, 0..) |c, i| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op(c.mnemonic, .{ .reg_ab = reg.B0 }, .{ .reg_l = reg.L1 }));
+        const t = try TestRig.of(a.op(c.mnemonic, .{ .reg_ab = reg.B0 }, .{ .reg_l = reg.L1 }));
         defer t.destroy();
         try t.setReg(reg.B0, c.v0);
         try t.setReg(reg.L1, c.v1);
         t.m.flags = .{};
         errdefer std.debug.print("mixed case {d}\n", .{i});
-        try step(t, c.h);
-        try testing.expectEqual(c.r, try regValue(t, reg.B0));
-        try testing.expectEqual(c.v1, try regValue(t, reg.L1));
+        try t.step(c.h);
+        try testing.expectEqual(c.r, try t.value(reg.B0));
+        try testing.expectEqual(c.v1, try t.value(reg.L1));
         try testing.expectEqual(c.f, t.m.flags.toValue());
     }
 }
@@ -900,15 +874,15 @@ test "mult with a wider register second operand: the high part is the whole shif
     };
     for (cases, 0..) |c, i| {
         var a: best_asm.Asm = .init(arena.allocator());
-        const t = try rigOf(a.op("mult", .{ .reg_ab = reg.B0 }, .{ .reg_l = reg.L1 }));
+        const t = try TestRig.of(a.op("mult", .{ .reg_ab = reg.B0 }, .{ .reg_l = reg.L1 }));
         defer t.destroy();
         try t.setReg(reg.B0, c.v0);
         try t.setReg(reg.L1, c.v1);
         t.m.flags = .{ .carry = true, .overflow = true };
         errdefer std.debug.print("mult mixed case {d}\n", .{i});
-        try step(t, mult);
-        try testing.expectEqual(c.lo, try regValue(t, reg.B0));
-        try testing.expectEqual(c.hi, try regValue(t, reg.L1));
+        try t.step(mult);
+        try testing.expectEqual(c.lo, try t.value(reg.B0));
+        try testing.expectEqual(c.hi, try t.value(reg.L1));
         try testing.expectEqual(c.f | C, t.m.flags.toValue());
     }
 }
@@ -920,7 +894,7 @@ test "an indexed second operand: divs and mult write the remainder and the high 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("divs", .{ .reg_ab = reg.B0 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 0 } })
+    const t = try TestRig.of(a.op("divs", .{ .reg_ab = reg.B0 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 0 } })
         .op("mult", .{ .reg_ab = reg.B0 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 1 } })
         .op("mult", .{ .reg_l = reg.L0 }, .{ .idx_imm = .{ .r = reg.S2, .idx = 0 } }));
     defer t.destroy();
@@ -929,20 +903,20 @@ test "an indexed second operand: divs and mult write the remainder and the high 
     try t.setReg(reg.B0, 7);
     try t.s(reg.S1, "\x03\xFDZ");
     m.flags = .{ .carry = true, .zero = true, .sign = true, .overflow = true };
-    try step(t, divs);
-    try testing.expectEqual(2, try regValue(t, reg.B0));
+    try t.step(divs);
+    try testing.expectEqual(2, try t.value(reg.B0));
     try testing.expectEqualSlices(u8, "\x01\xFDZ", t.content(reg.S1));
     try testing.expectEqual(@as(u32, C), m.flags.toValue());
     // 2 * (SByte)$FD = -6: B0 $FA, S; the high part $00FFFFFF at len 1 is the byte $FF at index 1.
-    try step(t, mult);
-    try testing.expectEqual(0xFA, try regValue(t, reg.B0));
+    try t.step(mult);
+    try testing.expectEqual(0xFA, try t.value(reg.B0));
     try testing.expectEqualSlices(u8, "\x01\xFFZ", t.content(reg.S1));
     try testing.expectEqual(@as(u32, C | S), m.flags.toValue());
     // L0 at len 4 reads S2[0..4] little-endian: -2 * 3 = -6; the high part of an L product is
     // always 0, written as four zero bytes at index 0.
     try t.setReg(reg.L0, 0xFFFFFFFE);
     try t.s(reg.S2, "\x03\x00\x00\x00Z");
-    try step(t, mult);
-    try testing.expectEqual(0xFFFFFFFA, try regValue(t, reg.L0));
+    try t.step(mult);
+    try testing.expectEqual(0xFFFFFFFA, try t.value(reg.L0));
     try testing.expectEqualSlices(u8, "\x00\x00\x00\x00Z", t.content(reg.S2));
 }

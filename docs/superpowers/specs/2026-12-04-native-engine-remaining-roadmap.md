@@ -408,7 +408,7 @@ means and for what they found.
 |---|---|---|---|
 | 1 | P1 parity harness | [parity-harness](../plans/2026-12-04-parity-harness.md) | built (PR #55) |
 | 2 | P2, I1 to I5: interpreter core | [zig-interpreter-core](../plans/2026-12-05-zig-interpreter-core.md) | built (PR #61) |
-| 3 | P2, I6 to I8: jobs and the outside | [zig-interpreter-jobs-outside](../plans/2026-12-05-zig-interpreter-jobs-outside.md) | written |
+| 3 | P2, I6 to I8: jobs and the outside | [zig-interpreter-jobs-outside](../plans/2026-12-05-zig-interpreter-jobs-outside.md) | built on branch `native/zig-5-interp-jobs` (not yet merged); see "Amendments from plan 3" below |
 | 4 | P3 BMW-FAST and KWP2000\* link | [zig-bmw-fast-link](../plans/2026-12-05-zig-bmw-fast-link.md) | written |
 | 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | written |
 | 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | written |
@@ -649,8 +649,10 @@ the picture above:
 
 Each is spelled out in the plan named. None blocks plans 3 and 4.
 
-- **Plan 3:** result caps (65,536 sets and 64 MiB per job proposed); the virtual jobs corpus a
-  never calls answer `SYS-0008`.
+- **Plan 3:** built. What it leaves for Ryan (README D17 to D34, among them the result caps,
+  the four virtual jobs that answer `SYS-0008`, and D32, the SGBD name rule corpus c's five
+  differing rows wait on) is listed in
+  [m3-results.md, section 27](../../native/m3-results.md#27-for-ryan-what-to-decide).
 - **Plan 5:** keep the replay-build store refusal or warn only; what `traceDir` holds on Zig.
 - **Plan 6:** the real-cable desk run; the voltage floor of 11.8 V; the at-car tripwire (session
   C runs only if both Zig `IDENT`s match the .NET one call for call).
@@ -742,6 +744,136 @@ What failed on Linux, and why (tasks 1 and 8):
 - `systemd-inhibit`: that stopping it releases the hold and ends its `sleep` child (`systemd-inhibit
   --list`), what `idle:sleep` holds off, including whether a suspend the user asks for is
   refused, and that `/usr/bin/sleep` is the path (a missing one is now logged, not silent).
+
+## Amendments from plan 3 (2026-12-06)
+
+Found while writing and building the [jobs and the outside plan](../plans/2026-12-05-zig-interpreter-jobs-outside.md)
+(its "What this plan changes in the roadmap's P2"). Where the P2 section above says otherwise,
+these hold. Each is recorded as built. The counts and the findings are in
+[m3-results.md, part 4](../../native/m3-results.md#part-4-jobs-and-the-outside).
+
+- **No interface opcode had a step-level reference.** Corpus a's trace runs 26 of the 71 host
+  opcodes, and the fixtures trace added 7 file opcodes. That left 38 without a reference: the 23
+  interface opcodes, `date time ticks wait etag ergsysi`, and the 9 plugin opcodes. I6's "10
+  plugin ops" is 9 host opcodes plus `pcall`, which upstream leaves unimplemented. Plan 3 gave
+  35 of the 38 a trace reference, through `tail-jobs.json` and the fixtures `fix_host` and
+  `fix_iface` (one job per interface opcode that ends its job), so 165 of the 168 implemented
+  opcodes now run under comparison with a .NET trace. The other three, `date`, `time` and
+  `ticks`, cannot have one (a golden trace holds no clock value); their reference is
+  `numeric-cases.json`, Zig tests on a fixed clock, and `fix_clock`'s record.
+- **The capture interface is a second reference interface**, beside offline. It is the "scripted
+  fake" I8 asks for. `coverage run` gained `--interface capture` and `--calls FILE`. The calls
+  line carries what `CaptureInterface` exposes: the calls, a count of parameter sets, the last
+  parameter array, and the last answer-length array. To expose the last of these, the C# class
+  (this repo's code) was changed to keep it. The Zig mirror records the same, nothing more.
+- **`results11` after `TEST_CFG_FLAGS`** gets its reference from `dev/coverage/tail-jobs.json`:
+  its last 21 jobs run on a fresh engine, traced, on offline and on capture. The same list
+  resolves the group `cmd_ident`, another SGBD, then the group again. That shows the group map's
+  file-name-as-family quirk (`EdiabasNet.cs:5368`), which corpus a cannot.
+- **The clock opcodes have no golden trace.** `date`'s arithmetic is held by `numeric-cases.json`
+  (.NET's week of the year: 2007-12-31 is week 53). All three opcodes are held by Zig tests on a
+  fixed clock. `fix_clock` is recorded with its values `<volatile>` and left out of the trace
+  files, through a new job-list key, `trace`.
+- **Orchestration is proven by the steps file's `job` and `end` lines.** The follower's second
+  mode (`followJobs`, `ediabasd-run follow --jobs`) lets the engine decide which jobs run. Corpus
+  a's 424 job lines (176 own, 128 init, 119 exit, 1 ident) and 423 end lines match. A steps
+  file's `exit` line now names the file the `ENDE` closes.
+- **Corpus c has result sets.** `census concepts --rows` and `ediabasd-run init-census` write one
+  row format (with no .NET exception text) for every `.prg`. On the owner's folder, 1,246 of
+  1,251 rows are identical. The other 5 are files whose names the engine's SGBD name rule refuses
+  (a hyphen, a space, parentheses; README D32). The P2 pass line's "c identical for every file"
+  waits on Ryan's ruling there.
+- **Three virtual jobs are ported** (`_JOBS`, `_JOBCOMMENTS`, `_VERSIONINFO`). The other four
+  answer `SYS-0008` without running `INITIALISIERUNG` (decision D; README D29).
+- **Bounds and differences EdiabasLib does not have**, each numbered in `ediabasd/README.md` and
+  proposed to Ryan, none confirmed:
+  - D17, D18: the result caps.
+  - D19: the config cap.
+  - D20: `tabsetex`'s names.
+  - D21: a wait of at most 60 s.
+  - D22: user files, under decision C.
+  - D23: the capture call cap.
+  - D24: the one Ecu folder.
+  - D25: `step_limit`.
+  - D26: a failed open leaves nothing open.
+  - D27: a cancelled base-file job or `ENDE` ends cancelled.
+  - D28: one folder listing per open.
+  - D29: the virtual jobs.
+  - D30: a variant's name.
+  - D31: no SGBD through a symbolic link.
+  - D32: the SGBD name rule a caller's name follows (numbered in task 15's fix round).
+- **One shared memory per process**, as upstream keeps it, in the runner and the follower. It is
+  emptied when the last engine is disposed, as upstream's is. Corpus c found that.
+- **`ediabasd-run run`** writes `coverage run`'s records. Corpus a gives 217 of 217
+  byte-identical, the tail 24 of 24 on each interface, the fixtures 50 of 51 (`FILE_OUTSIDE`,
+  decision C). Both calls files are byte-identical.
+- **The follow-ups for plan 3 above are done**, but one. Done:
+  - the pins raised to 125 runs and 58,920 steps, and `fix_files` followed to its end;
+  - run-time tables, `date`, and `run --jobs … --out`;
+  - `<ECU>`, `CompatMode`, and the file the exit job closes;
+  - one shared memory per process, and one folder listing per open (D28);
+  - `Machine.scratch` no longer aliases, the flags functions fail with a message, and the test
+    helpers are methods of `operand.TestRig`.
+
+  The listing's time on a hostile file stays stated, not fixed. The string-register-cap item
+  stays as it stands, marked settled.
+- **The installed `ediabasd` is unchanged.** `job` and `jobs` answer `no_interpreter`, and
+  nothing under `src/interp/` or `src/dev/` imports the cable layer.
+
+### Follow-ups for plan 4
+
+- The live interface implements `interp/iface.zig`'s table unchanged.
+- Every slice passed into an interface member is valid only during the call. An implementation
+  that keeps one copies it (ruling R-seamlife).
+- `error.Canceled` from the cable layer is the job being cancelled, never a cable failure (ruling
+  R-cancelcable). A cancelled job calls `transmitCancel(true)`, which on the cable stops a
+  transmission in flight (ruling R-canceltx).
+- `ediabasd-run run --interface replay` is refused (exit 2) until plan 4 brings the cable.
+- `Props.retryComm` is there for `CommRepeats` (`EdInterfaceObd.cs:3653`).
+- Failure messages are still not compared: an `end failed` line has no message, and a failed
+  job's record is SYS-0000 on both sides.
+- `interp/iface.zig`'s file comment states the contract the cable implements beyond the
+  signatures (the final fix wave): the sizes a member may be handed (a request up to a whole
+  1 MiB string register, a parameter array up to 1,048,576 elements, an answer-length array up
+  to 524,288) and that it bounds its own telegram; what a member returns after a masked
+  SetError; that neither fake keeps CommRepeats, so the cable keeps it for its own retries; and
+  that the owner disconnects the interface after `Engine.close`, never before.
+- The store paths of `xsend`, `xraw`, `xrequf`, `xgetport`, `xloopt`, `xkeyb`/`xstate` with an
+  answer and `xbatt`/`xignit` without a voltage are held only by Zig `Script` tests: the first
+  live reference should store an answer for each.
+- D34: no simulation file (`<SimulationPath>/<sgbd>.sim`) is loaded at an open or unloaded at a
+  close. If Ryan rejects it, the table gains the two members here.
+
+### Follow-ups for plan 5
+
+- The result caps (D17, D18) and every other difference D17 to D34 await Ryan.
+- The structure test "R-nointerp" (`ediabasd/src/root.zig`) fails on any reference to the
+  interpreter, the dev runner (`dev/`, `.dev`) or the module's test helpers (`.testing`, a
+  `testing/` import other than `ecu.zig` and `sgbd_builder.zig`) from a file outside `interp/`,
+  `dev/`, `testing/` and `root.zig`, and holds those two helpers to the same. The job service
+  widens its allow-list (`interp_allowed`) on purpose, in the commit that gives the installed
+  binary `job`, and names there which files may reach the interpreter.
+- Cancel:
+  - The engine's cancel is a flag checked before each instruction, and it does not end a wait.
+  - An `std.Io` cancel does end `clock.System.sleep` early.
+  - Plan 5 decides whether `clock.System.sleep` sleeps in slices, so that a job's timeout can end
+    a wait (one wait is at most 60 s, D21).
+- A job's `cfgis EcuPath` can leave the engine unable to open SGBDs until EcuPath is set back
+  (ruling R-cfgisecupath: it fails closed). The job service must not let a job's config change
+  outlive the request: set the folder back, or give each request a fresh config.
+- `SharedMemory.attach` and `detach` need one lock (with `set` and `get`) if engines are made on
+  more than one thread. An engine kept alive keeps the memory.
+- `JobSink` callbacks must not call back into the engine: a callback that does could reset SGBD
+  memory an outer call holds (`JobSink`'s doc says so since the final fix wave).
+- `Options.ecu_path` (the folder D24 compares) and the loader's and user files' folder handles
+  (what is read) are separate inputs; the service keeps them naming one folder, as the dev
+  runner does.
+- A job's results are valid until the next job begins on the same host (ruling R-resultlife). The
+  service copies what it keeps. `Engine.resultSets()` gives them, and `JobResult` keeps its shape.
+- Failure messages are still not compared.
+- For Ryan: D31 and the readers that still follow links. The engine loads no SGBD through a
+  symbolic link, but `describe` and `ecus` in the installed binary (`src/describe.zig`,
+  `ecu_folder.zig`'s `list` and `readSgbd`) still read a link to a file.
 
 ## Left to the builder
 

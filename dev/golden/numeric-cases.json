@@ -1,5 +1,5 @@
 {
-  "comment": "What the .NET engine (EdiabasLib) gives, written by dev/coverage.Tests/NumericCasesTests.cs; never edit by hand. Integers are decimal strings, doubles their 16 hex digits (IEEE 754 bits, upper case). stringToValue/stringToFloat: EdiabasNet.StringToValue/StringToFloat(in, out valid). formatResult: EdiabasNet.FormatResult on a result of that type (B W D C I L store an Int64, R a double, S the text, Y bytes given as hex); out null when it returns null. jsonReal: System.Text.Json's text for the double, as the service writes a real result. casts: (long)d, then that long narrowed unchecked to each type, as the engine's result accessors do. errorTexts: EdiabasNet.GetErrorDescription for every ErrorCodes member, in numeric order. errorNames: for every distinct ErrorCodes number, ascending, the name ((ErrorCodes)code).ToString() gives (code a JSON number). trapBits: EdiabasNet's private _trapBitDict, the errors with their own trap bit (every other error sets bit 0), in bit order (bit a JSON number). \"throws\" names the exception a case threw.",
+  "comment": "What the .NET engine (EdiabasLib) gives, written by dev/coverage.Tests/NumericCasesTests.cs; never edit by hand. Integers are decimal strings, doubles their 16 hex digits (IEEE 754 bits, upper case). stringToValue/stringToFloat: EdiabasNet.StringToValue/StringToFloat(in, out valid). formatResult: EdiabasNet.FormatResult on a result of that type (B W D C I L store an Int64, R a double, S the text, Y bytes given as hex); out null when it returns null. jsonReal: System.Text.Json's text for the double, as the service writes a real result. casts: (long)d, then that long narrowed unchecked to each type, as the engine's result accessors do. errorTexts: EdiabasNet.GetErrorDescription for every ErrorCodes member, in numeric order. errorNames: for every distinct ErrorCodes number, ascending, the name ((ErrorCodes)code).ToString() gives (code a JSON number). trapBits: EdiabasNet's private _trapBitDict, the errors with their own trap bit (every other error sets bit 0), in bit order (bit a JSON number). date: the five bytes OpDate (EdOperations.cs:436) stores on that date, as upper-case hex: day, month, year % 100, the week of the year by .NET's GetWeekOfYear(FirstFourDayWeek, Monday) on the invariant calendar (not ISO 8601 at the year's end), the weekday with Sunday 7. \"throws\" names the exception a case threw.",
   "stringToValue": [
     {"in": "", "value": "0", "valid": false},
     {"in": " ", "value": "0", "valid": false},
@@ -8382,5 +8382,16 @@
     {"name": "EDIABAS_IFH_0016", "bit": 26},
     {"name": "EDIABAS_IFH_0069", "bit": 28},
     {"name": "EDIABAS_IFH_0074", "bit": 29}
+  ],
+  "date": [
+    {"date": "2007-12-31", "bytes": "1F0C073501"},
+    {"date": "2008-12-29", "bytes": "1D0C083501"},
+    {"date": "2010-01-03", "bytes": "03010A3507"},
+    {"date": "2021-01-03", "bytes": "0301153507"},
+    {"date": "2024-12-30", "bytes": "1E0C183501"},
+    {"date": "2024-02-29", "bytes": "1D02180904"},
+    {"date": "2026-12-06", "bytes": "060C1A3107"},
+    {"date": "2026-01-01", "bytes": "01011A0104"},
+    {"date": "2000-06-15", "bytes": "0F06001804"}
   ]
 }

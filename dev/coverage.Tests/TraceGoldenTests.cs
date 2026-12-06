@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Coverage;
 
 namespace Coverage.Tests;
@@ -15,22 +16,14 @@ public sealed class TraceGoldenTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
     }
 
-    /// The steps text of every run of the job list, in list order, from `coverage run --trace`
-    /// on the offline interface with this Ecu folder.
-    string Steps(string name, string ecu, string jobs)
+    /// The steps text of every traced run of the job list, in list order, from `coverage run --trace`
+    /// on this interface (offline unless named) with this Ecu folder.
+    string Steps(string name, string ecu, string jobs, string iface = "offline")
     {
         var trace = Path.Combine(_dir, name);
-        Golden.Cli(_dir, name + ".jsonl", "run", "--interface", "offline", "--ecu", ecu, "--jobs", jobs, "--trace", trace);
+        Golden.Cli(_dir, name + ".jsonl", "run", "--interface", iface, "--ecu", ecu, "--jobs", jobs, "--trace", trace);
         var fullEcu = Path.GetFullPath(ecu).TrimEnd('/', '\\');
-        var sb = new StringBuilder();
-        foreach (var run in JobList.Load(jobs, checkSgbds: false))
-        {
-            var file = Path.Combine(trace, run.Run + ".trc");
-            Assert.True(File.Exists(file), file + " was not written");
-            sb.Append(TraceSteps.FromTrace(run.Run, File.ReadAllText(file), fullEcu));
-        }
-
-        return sb.ToString();
+        return TraceSteps.FromRuns(JobList.Load(jobs, checkSgbds: false), trace, fullEcu);
     }
 
     static string Lines(params string[] lines) => string.Join("\n", lines) + "\n";
@@ -227,17 +220,29 @@ public sealed class TraceGoldenTests : IDisposable
     }
 
     /// A change of SGBD makes the next job's ExecuteJobPrivate close the old one first: its ENDE
-    /// opens on the line right after that job's executeJob line, nested inside it, and the trace
-    /// names it with the new file (SgbdFileName has already changed).
+    /// opens on the line right after that job's executeJob line, nested inside it. The trace names
+    /// it with the new file (SgbdFileName has already changed); the steps file names the file it
+    /// closes, the one the job before opened. An ENDE at dispose closes the file open then.
     [Fact]
     public void An_exit_on_a_change_of_sgbd_runs_inside_the_next_job()
     {
         var trace = Lines(
             "ArgStringStd: 'X'",
+            "ResolveSgbdFile: 'cmd_test2'",
+            "ResolveSgbdFile resolved: 'cmd_test2.prg'",
+            "executeJob('cmd_test2.prg'): 'TEST_SHMID' ''",
+            "Version BIP=00070100, EDIABAS=00070100",
+            "executeJob('cmd_test2.prg'): 'INITIALISIERUNG' 'X'",
+            ">000000A0: eoj",
+            "executeJob successfull",
+            "executeInitJob ok",
+            ">000000DB: eoj",
+            "executeJob successfull",
+            "ArgStringStd: 'X'",
             "ResolveSgbdFile: 'cmd_test1'",
             "ResolveSgbdFile resolved: 'cmd_test1.prg'",
             "executeJob('cmd_test1.prg'): 'TEST_SHMID' ''",
-            "executeJob('cmd_test1.prg'): 'ENDE' ''",
+            "executeJob('cmd_test1.prg'): 'ENDE' 'X'",
             "Version BIP=00070100, EDIABAS=00070100",
             ">000000AF: eoj",
             "executeJob successfull",
@@ -247,11 +252,20 @@ public sealed class TraceGoldenTests : IDisposable
             "executeJob successfull",
             "executeInitJob ok",
             ">000000DB: eoj",
+            "executeJob successfull",
+            "executeJob('cmd_test1.prg'): 'ENDE' ''",
+            ">000000AF: eoj",
             "executeJob successfull");
 
         Assert.Equal(Lines(
             "run change",
-            "job cmd_test1.prg ENDE exit 58",
+            "job cmd_test2.prg INITIALISIERUNG init 58",
+            ">000000A0: eoj",
+            "end ok",
+            "job cmd_test2.prg TEST_SHMID own -",
+            ">000000DB: eoj",
+            "end ok",
+            "job cmd_test2.prg ENDE exit 58",
             ">000000AF: eoj",
             "end ok",
             "job cmd_test1.prg INITIALISIERUNG init 58",
@@ -259,6 +273,9 @@ public sealed class TraceGoldenTests : IDisposable
             "end ok",
             "job cmd_test1.prg TEST_SHMID own -",
             ">000000DB: eoj",
+            "end ok",
+            "job cmd_test1.prg ENDE exit -",
+            ">000000AF: eoj",
             "end ok"), TraceSteps.FromTrace("change", trace));
     }
 
@@ -421,14 +438,135 @@ public sealed class TraceGoldenTests : IDisposable
         Golden.CheckGz("trace-fixtures.txt.gz", fromBuild);
     }
 
-    /// fix_core (12 jobs and its INITIALISIERUNG) and fix_files (4 jobs and its INITIALISIERUNG).
     [Fact]
-    public void The_fixtures_trace_holds_1335_steps_in_2_runs()
+    public void Trace_fixtures_capture_is_what_the_engine_gives()
+    {
+        var fromBuild = Steps("fixtures-capture", Golden.FixtureEcu(), Golden.FixtureJobs(), "capture");
+
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), Golden.FixtureFiles);
+        Assert.Equal(fromBuild, Steps("fixtures-capture-copy", copy, Golden.FixtureJobs(), "capture"));
+
+        Golden.CheckGz("trace-fixtures-capture.txt.gz", fromBuild);
+    }
+
+    [Fact]
+    public void Trace_tail_offline_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Steps("tail-offline", Golden.UpstreamTestEcu(), Golden.TailJobs());
+
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        Assert.Equal(fromSubmodule, Steps("tail-offline-copy", copy, Golden.TailJobs()));
+
+        Golden.CheckGz("trace-tail-offline.txt.gz", fromSubmodule);
+    }
+
+    [Fact]
+    public void Trace_tail_capture_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Steps("tail-capture", Golden.UpstreamTestEcu(), Golden.TailJobs(), "capture");
+
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        Assert.Equal(fromSubmodule, Steps("tail-capture-copy", copy, Golden.TailJobs(), "capture"));
+
+        Golden.CheckGz("trace-tail-capture.txt.gz", fromSubmodule);
+    }
+
+    /// The counts of a steps file: runs, job lines by kind, ends, steps and SetError lines.
+    sealed record StepCounts(int Runs, int Init, int Own, int Exit, int Ident, int EndOk, int EndError, int EndFailed, int Steps, int SetErrors);
+
+    static StepCounts Count(string name)
+    {
+        var lines = Golden.ReadGz(name).Split('\n');
+        int Jobs(string kind) => lines.Count(l => l.StartsWith("job ", StringComparison.Ordinal) && l.Split(' ')[3] == kind);
+        return new StepCounts(
+            lines.Count(l => l.StartsWith("run ", StringComparison.Ordinal)),
+            Jobs("init"), Jobs("own"), Jobs("exit"), Jobs("ident"),
+            lines.Count(l => l == "end ok"),
+            lines.Count(l => l.StartsWith("end error ", StringComparison.Ordinal)),
+            lines.Count(l => l == "end failed"),
+            lines.Count(l => l.StartsWith('>')),
+            lines.Count(l => l.StartsWith("SetError: ", StringComparison.Ordinal)));
+    }
+
+    /// results11_tail (21 jobs; INITIALISIERUNG 4 times: first, then in the job after each
+    /// TEST_ERGSYI_FLAGS that asks for it again, ";1", ";1" and ";2"; ENDE at dispose) and group_twice (the
+    /// group's INITIALISIERUNG and IDENTIFIKATION, then cmd_test1, cmd_test2 and cmd_test1 again,
+    /// each with its INITIALISIERUNG; each change of SGBD and the dispose run ENDE of the file
+    /// closed). Only TEST_IFACE_FLAGS fails: offline's own exception at xbatt, after xtype and
+    /// xvers set IFH-0056 on the unconnected interface.
+    [Fact]
+    public void The_tail_offline_trace_holds_10991_steps_in_2_runs()
+    {
+        Assert.Equal(new StepCounts(Runs: 2, Init: 8, Own: 24, Exit: 4, Ident: 1, EndOk: 36, EndError: 0, EndFailed: 1, Steps: 10991, SetErrors: 2),
+            Count("trace-tail-offline.txt.gz"));
+    }
+
+    /// The same jobs on the capture interface: TEST_IFACE_FLAGS connects, sets its parameters and
+    /// runs on (9,399 steps more) to its first xsend, where the capture interface stops it.
+    [Fact]
+    public void The_tail_capture_trace_holds_20390_steps_in_2_runs()
+    {
+        Assert.Equal(new StepCounts(Runs: 2, Init: 8, Own: 24, Exit: 4, Ident: 1, EndOk: 36, EndError: 0, EndFailed: 1, Steps: 20390, SetErrors: 0),
+            Count("trace-tail-capture.txt.gz"));
+    }
+
+    /// fix_core (12 jobs, 1,289 `>` lines), fix_files (4 jobs, 46), fix_host (7 jobs, 245) and
+    /// fix_iface (27 jobs, 250), each with its INITIALISIERUNG; fix_clock is not traced. The ends:
+    /// fix_core's three errors and CORE_FLOATS_ERR's failure, and on offline the 11 fix_iface
+    /// jobs whose opcode reaches the offline interface, which throws.
+    [Fact]
+    public void The_fixtures_trace_holds_1830_steps_in_4_runs()
     {
         var lines = Golden.ReadGz("trace-fixtures.txt.gz").Split('\n');
-        Assert.Equal(["run fix_core", "run fix_files"], lines.Where(l => l.StartsWith("run ", StringComparison.Ordinal)));
-        Assert.Equal(18, lines.Count(l => l.StartsWith("job ", StringComparison.Ordinal)));
-        Assert.Equal(1335, lines.Count(l => l.StartsWith('>')));
+        Assert.Equal(["run fix_core", "run fix_files", "run fix_host", "run fix_iface"], lines.Where(l => l.StartsWith("run ", StringComparison.Ordinal)));
+        Assert.Equal(new StepCounts(Runs: 4, Init: 4, Own: 50, Exit: 0, Ident: 0, EndOk: 39, EndError: 3, EndFailed: 12, Steps: 1830, SetErrors: 43),
+            Count("trace-fixtures.txt.gz"));
+    }
+
+    /// The same on the capture interface: fix_iface runs 263 steps. Its xkeyb, xstate, xbatt and
+    /// xignit jobs end ok there; the odd xawlen, the four transmits and the seven other jobs whose
+    /// interface member stops the job end failed; nothing sets IFH-0056 but the xtype after xhangup.
+    [Fact]
+    public void The_fixtures_capture_trace_holds_1843_steps_in_4_runs()
+    {
+        Assert.Equal(new StepCounts(Runs: 4, Init: 4, Own: 50, Exit: 0, Ident: 0, EndOk: 38, EndError: 3, EndFailed: 13, Steps: 1843, SetErrors: 24),
+            Count("trace-fixtures-capture.txt.gz"));
+    }
+
+    /// The mnemonics of the `&gt;` lines of a steps file's run.
+    static HashSet<string> RunMnemonics(string name, string run)
+    {
+        var ran = new HashSet<string>(StringComparer.Ordinal);
+        string? current = null;
+        foreach (var line in Golden.ReadGz(name).Split('\n'))
+        {
+            if (line.StartsWith("run ", StringComparison.Ordinal)) current = line[4..];
+            else if (current == run && Regex.Match(line, "^>[0-9A-F]{8}: (\\S+)") is { Success: true } m) ran.Add(m.Groups[1].Value);
+        }
+
+        return ran;
+    }
+
+    static readonly string[] InterfaceOps =
+    [
+        "xconnect", "xhangup", "xsetpar", "xawlen", "xsend", "xsendf", "xrequf", "xstopf", "xkeyb", "xstate", "xboot", "xreset",
+        "xtype", "xvers", "xreps", "xbatt", "xgetport", "xignit", "xloopt", "xprog", "xraw", "xsetport", "xsireset",
+    ];
+
+    /// Every one of the 23 interface opcodes has a `&gt;` line in fix_iface's run on offline and on
+    /// capture; the 9 plugin opcodes, wait, etag and ergsysi in fix_host's; fix_clock is in neither.
+    [Fact]
+    public void The_fixture_traces_hold_a_step_of_each_host_opcode_corpus_a_lacks()
+    {
+        Assert.Equal(23, InterfaceOps.Length);
+        foreach (var file in new[] { "trace-fixtures.txt.gz", "trace-fixtures-capture.txt.gz" })
+        {
+            Assert.Equal([], InterfaceOps.Except(RunMnemonics(file, "fix_iface")));
+            Assert.Equal([], new[] { "plink", "plinkv", "ppush", "ppop", "ppushflt", "ppopflt", "ppushy", "ppopy", "pjtsr", "wait", "etag", "ergsysi" }
+                .Except(RunMnemonics(file, "fix_host")));
+            Assert.Empty(RunMnemonics(file, "fix_clock"));
+            Assert.DoesNotContain("run fix_clock", Golden.ReadGz(file).Split('\n'));
+        }
     }
 
     [Fact]

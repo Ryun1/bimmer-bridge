@@ -117,6 +117,52 @@ public class CoverageModelTests
         }
     }
 
+    /// "trace": false (default true) runs the jobs and records them, writes no trace file for the
+    /// run, and leaves it out of the steps; a trace key that is not a boolean is refused.
+    [Fact]
+    public void A_run_with_trace_false_is_recorded_and_left_out_of_the_steps()
+    {
+        var dir = Directory.CreateTempSubdirectory("coverage-trace-false-").FullName;
+        try
+        {
+            var jobs = Path.Combine(dir, "jobs.json");
+            File.WriteAllText(jobs, """
+                {"runs":[
+                  {"run":"traced","sgbd":"cmd_test1","jobs":["TEST_SHMID"]},
+                  {"run":"untraced","sgbd":"cmd_test1","jobs":["TEST_SHMID","_JOBS"],"trace":false},
+                  {"run":"traced_too","sgbd":"cmd_test1","jobs":["TEST_SHMID"],"trace":true}
+                ]}
+                """);
+            var runs = JobList.Load(jobs);
+            Assert.Equal([true, false, true], runs.Select(r => r.Trace));
+
+            var trace = Path.Combine(dir, "trace");
+            var text = Golden.Cli(dir, "out.jsonl", "run", "--interface", "offline", "--ecu", Golden.UpstreamTestEcu(), "--jobs", jobs, "--trace", trace);
+            var records = text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Jsonl.Read).ToList();
+            Assert.Equal(["traced", "untraced", "untraced", "traced_too"], records.Select(r => r.Run));
+            Assert.All(records, r => Assert.True(r.Ok, r.Job));
+
+            Assert.True(File.Exists(Path.Combine(trace, "traced.trc")));
+            Assert.False(File.Exists(Path.Combine(trace, "untraced.trc")));
+            var steps = TraceSteps.FromRuns(runs, trace);
+            Assert.Equal(["run traced", "run traced_too"], steps.Split('\n').Where(l => l.StartsWith("run ", StringComparison.Ordinal)));
+
+            // A traced run whose file is missing is an error, not an empty run.
+            File.Delete(Path.Combine(trace, "traced_too.trc"));
+            Assert.Throws<FileNotFoundException>(() => TraceSteps.FromRuns(runs, trace));
+
+            foreach (var bad in new[] { "\"false\"", "0", "null", "[]" })
+            {
+                File.WriteAllText(jobs, "{\"runs\":[{\"run\":\"x\",\"sgbd\":\"cmd_test1\",\"jobs\":[\"_JOBS\"],\"trace\":" + bad + "}]}");
+                Assert.Throws<JsonException>(() => JobList.Load(jobs));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+
     static JobRecord Rec(string run, int index, params ResultValue[] set1) =>
         new(run, index, "cmd_test1", "TEST", true, null,
             [[new ResultValue("SAETZE", "word", JsonSerializer.SerializeToElement(1), [])], [.. set1]]);

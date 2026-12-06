@@ -1,6 +1,9 @@
 // census: offline surveys of an SGBD folder. Nothing here opens a port or talks to a car.
 //
-//   census concepts <ecuPath> [--json <out>]   what each .prg's INITIALISIERUNG asks of the cable
+//   census concepts <ecuPath> [--json <out>] [--rows FILE]
+//                                              what each .prg's INITIALISIERUNG asks of the cable;
+//                                              --rows: one JSON line per .prg, the row format
+//                                              `ediabasd-run init-census` writes too
 //   census opcodes  <ecuPath> [--json <out>]   opcode counts over every .prg/.grp, flagging the
 //                                              ones EdiabasLib does not implement
 //   census listing FILE                        BESTDIS's listing of one SGBD to stdout, its bytes
@@ -11,6 +14,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Coverage;
 
 namespace Census;
 
@@ -26,14 +30,21 @@ public static class Program
         if (args.Length > 0 && args[0] == "listing") return ListingCommand(args, stdout);
         if (args.Length > 0 && args[0] == "listing-hashes") return ListingHashes(args);
         if (args.Length < 2) return Usage();
-        string json = null;
+        string json = null, rows = null;
         var pos = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--json" && i + 1 < args.Length) { json = ExpandHome(args[++i]); continue; }
+            if (args[i] == "--rows")
+            {
+                if (i + 1 >= args.Length || rows != null) return Usage();
+                rows = ExpandHome(args[++i]);
+                continue;
+            }
             pos.Add(args[i]);
         }
         if (pos.Count != 2) return Usage();
+        if (rows != null && pos[0] != "concepts") return Usage();
         var ecuPath = Path.GetFullPath(ExpandHome(pos[1]));
         if (!Directory.Exists(ecuPath))
         {
@@ -42,7 +53,7 @@ public static class Program
         }
         switch (pos[0])
         {
-            case "concepts": return Concepts(ecuPath, json);
+            case "concepts": return Concepts(ecuPath, json, rows);
             case "opcodes": return Opcodes(ecuPath, json);
             default: return Usage();
         }
@@ -50,7 +61,7 @@ public static class Program
 
     static int Usage()
     {
-        Console.Error.WriteLine("usage: census concepts <ecuPath> [--json <out>]");
+        Console.Error.WriteLine("usage: census concepts <ecuPath> [--json <out>] [--rows FILE]");
         Console.Error.WriteLine("       census opcodes  <ecuPath> [--json <out>]");
         Console.Error.WriteLine("       census listing FILE");
         Console.Error.WriteLine("       census listing-hashes DIR --out FILE");
@@ -63,6 +74,15 @@ public static class Program
         Console.Error.WriteLine("  name as on disk (no folder, case as is), ordinal: by UTF-16 code unit, which for names");
         Console.Error.WriteLine("  without characters beyond U+FFFF is UTF-8 byte order. FILE must not be inside DIR; nothing");
         Console.Error.WriteLine("  is written into DIR (each listing is made in a fresh temporary folder).");
+        Console.Error.WriteLine("concepts --rows FILE: one JSON line per .prg of the folder (extension in any case; a folder, a link,");
+        Console.Error.WriteLine("  a FIFO or a device named so too, never opened: a row with status error), sorted by the bytes of the name, each the row");
+        Console.Error.WriteLine("  {\"file\",\"status\",\"concept\",\"params\",\"calls\",\"error\",\"sets\"} that `ediabasd-run init-census`");
+        Console.Error.WriteLine("  writes too: the status ok, no_xsetpar, job_error or error; error null, an EDIABAS error's name,");
+        Console.Error.WriteLine("  \"stopped: MEMBER\" or \"failed\"; sets as `coverage run` writes them. The folder's real path is");
+        Console.Error.WriteLine("  the engine's EcuPath, written \"<ECU>\". FILE must be outside the folder (real paths compared,");
+        Console.Error.WriteLine("  links resolved, without ASCII case; exit 2 otherwise) and its folder must exist (exit 1); it is");
+        Console.Error.WriteLine("  written whole to a new file beside its real path, then renamed over it (a link is replaced at");
+        Console.Error.WriteLine("  its target), so nothing in the folder is written, renamed or deleted, through any link.");
         return 2;
     }
 
@@ -128,9 +148,33 @@ public static class Program
         return 0;
     }
 
-    static int Concepts(string ecuPath, string json)
+    static int Concepts(string ecuPath, string json, string rowsFile)
     {
-        var rows = ConceptCensus.Run(ecuPath);
+        // The real path, as `ediabasd-run init-census` gives its engine: "<ECU>" stands for it.
+        ecuPath = RealPaths.Of(ecuPath) ?? ecuPath;
+        string rowsPath = null;
+        if (rowsFile != null)
+        {
+            rowsPath = RealPaths.WouldBe(rowsFile);
+            if (RealPaths.IsInside(ecuPath, rowsPath))
+            {
+                Console.Error.WriteLine("census: --rows must be outside the folder it reads: " + rowsPath);
+                return Usage();
+            }
+            if (Directory.Exists(rowsPath))
+            {
+                Console.Error.WriteLine("census: cannot write " + rowsFile + ": it is a folder");
+                return 1;
+            }
+            // Its folder is there before anything runs.
+            if (!Directory.Exists(Path.GetDirectoryName(rowsPath) ?? "/"))
+            {
+                Console.Error.WriteLine("census: no folder for --rows: " + rowsFile);
+                return 1;
+            }
+        }
+        var both = ConceptCensus.Both(ecuPath);
+        var rows = both.Select(b => b.Row).ToList();
         Console.WriteLine($"{"FILE",-24} {"STATUS",-10} {"CONCEPT",-8} {"BAUD",-7} PARAMS");
         foreach (var r in rows)
         {
@@ -147,7 +191,33 @@ public static class Program
         }
         Console.WriteLine($"{"total",-12} {rows.Count,5}");
         if (json != null) File.WriteAllText(json, JsonSerializer.Serialize(rows, Json));
+        if (rowsPath != null)
+        {
+            WriteBeside(rowsPath, ConceptCensus.RowsText(both.Select(b => b.Init)));
+            Console.Error.WriteLine($"census: {rows.Count} rows written to {rowsFile}");
+        }
         return 0;
+    }
+
+    /// Writes text to a new file in path's folder, then renames it over path: an existing file at
+    /// path (a hard link to a file elsewhere among them) is replaced, never written through. path
+    /// is --rows' real path (RealPaths.WouldBe), the one checked: for a --rows that is a link,
+    /// the link's target is replaced and the link stays; a link to nothing is replaced itself.
+    static void WriteBeside(string path, string text)
+    {
+        var tmp = Path.Combine(Path.GetDirectoryName(path) ?? ".", "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var f = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
+            {
+                f.Write(new UTF8Encoding(false).GetBytes(text));
+            }
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
     }
 
     static int Opcodes(string ecuPath, string json)

@@ -1,8 +1,11 @@
 //! The hand-assembled test SGBDs, for the ops upstream's own test SGBDs never run. The .NET
-//! engine runs them as the reference (dev/coverage/fixture-jobs.json, golden file
-//! dev/golden/fixtures-offline.jsonl); the Zig engine is judged against what it gives.
+//! engine runs them as the reference (dev/coverage/fixture-jobs.json; golden files
+//! dev/golden/fixtures-offline.jsonl and trace-fixtures.txt.gz on the offline interface,
+//! fixtures-capture.jsonl, fixtures-capture-calls.jsonl and trace-fixtures-capture.txt.gz on the
+//! capture interface); the Zig engine is judged against what it gives.
 //!
-//! `fixtures OUT_DIR` writes `fix_core.prg`, `fix_files.prg` and `fixture.txt` into OUT_DIR.
+//! `fixtures OUT_DIR` writes `fix_core.prg`, `fix_files.prg`, `fix_host.prg`, `fix_iface.prg`,
+//! `fix_clock.prg` and `fixture.txt` into OUT_DIR.
 //! `zig build fixtures` runs it into zig-out/fixtures/Ecu. The files are never tracked.
 //!
 //! fix_core.prg is for the Zig interpreter core (plan 2): its jobs run the ported opcodes upstream's
@@ -11,6 +14,12 @@
 //! the Core group, the result-storing opcodes and the group it is about, in that order, and sets
 //! every register (and the float precision and token separator, which also survive from job to
 //! job) before it reads it.
+//!
+//! fix_host.prg, fix_iface.prg and fix_clock.prg are for plan 3: the host opcodes corpus a's trace
+//! never runs (etag, ergsysi, the plugin, wait and config opcodes; the 23 interface opcodes,
+//! on the offline and on the capture interface; date, time and ticks), each job storing what
+//! it read as results. fix_clock's run is recorded with its clock values volatile and is not
+//! traced (`"trace": false` in fixture-jobs.json).
 //!
 //! Each job is listed with its BEST/2 mnemonics beside it. String immediates carry their
 //! terminating zero inside the length, as upstream's compiled SGBDs do; operand order is as
@@ -780,6 +789,317 @@ pub fn fixCore(arena: std.mem.Allocator) []u8 {
         .build();
 }
 
+// fix_host.prg, fix_iface.prg and fix_clock.prg (plan 3): the host opcodes no coverage job runs.
+// Each job stores what it read as results, so the record shows it. Registers as fix_core's.
+
+/// Whether `etag` jumps for `tag`, as a result: 1 jumped (the results request does not name the
+/// tag), 0 not. etag's first operand is near: relative to the next instruction.
+///   move BF, #1 ; etag over, tag ; move BF, #0 ; over: ergb result, BF
+fn etagProbe(a: *Asm, result: best_asm.Arg, tag: best_asm.Arg) void {
+    var skipped: Asm = .init(a.arena);
+    const not_taken = skipped.op("move", .{ .reg_ab = c_probe }, .{ .imm8 = 0 }).bytes();
+    _ = a.op("move", .{ .reg_ab = c_probe }, .{ .imm8 = 1 }) // move    BF, #1
+        .op("etag", .{ .imm32 = @intCast(not_taken.len) }, tag) // etag    over, tag
+        .op("move", .{ .reg_ab = c_probe }, .{ .imm8 = 0 }) // move    BF, #0
+        .op("ergb", result, .{ .reg_ab = c_probe }); // over: ergb result, BF
+}
+
+/// Results: etag (Ops:990) jumps only when the job has a results request that does not name the
+/// tag (upper-cased first). Run once without a request (no jump) and once with
+/// `WANTED;ETAG_WANTED;ETAG_WANTED_LOWER;ETAG_UNWANTED` (UNWANTED's etag jumps). The request
+/// filters nothing itself: UNWANTED, stored anyway, is in the record either way.
+fn hostEtag(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    etagProbe(&a, str("ETAG_WANTED"), str("WANTED")); // 0
+    etagProbe(&a, str("ETAG_WANTED_LOWER"), str("wanted")); // 0: upper-cased before the lookup
+    etagProbe(&a, str("ETAG_UNWANTED"), str("UNWANTED")); // 1 with the request, 0 without
+    _ = a.op("ergb", str("WANTED"), .{ .imm8 = 1 }) // ergb    "WANTED", #1
+        .op("ergb", str("UNWANTED"), .{ .imm8 = 1 }); // ergb    "UNWANTED", #1
+    return end(&a);
+}
+
+/// Sets the overflow flag: $7F + 1 on a byte.
+fn setOverflow(a: *Asm) void {
+    _ = a.op("move", .{ .reg_ab = c_b0 }, .{ .imm8 = 0x7F }) // move    B0, #$7F
+        .op("adds", .{ .reg_ab = c_b0 }, .{ .imm8 = 1 }); // adds    B0, #$1        ; V set
+}
+
+/// Env: the 9 plugin opcodes (Ops:1886 on), which EdiabasLib ignores. plink, plinkv, ppush,
+/// ppushflt, ppushy and pjtsr only log; ppop stores 0, clears overflow and sets Z and S from 0;
+/// ppopflt stores 0.0 and clears overflow (the other flags stay); ppopy stores an empty array.
+/// Each pop's register and the overflow flag are dirtied first, so the change shows.
+fn hostPlugin(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("plink", str("FIXPLUGIN"), .none) // plink   "FIXPLUGIN"
+        .op("plinkv", str("FIXPLUGIN"), .{ .imm16 = 0x0102 }) // plinkv  "FIXPLUGIN", #$102.I
+        .op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0x12345678 }) // move    L4, #$12345678
+        .op("ppush", .{ .reg_l = c_l4 }, .none) // ppush   L4
+        .op("a2flt", .{ .reg_s = reg.F1 }, str("1.5")) // a2flt   F1, "1.5"
+        .op("ppushflt", .{ .reg_s = reg.F1 }, .none) // ppushflt F1
+        .op("move", .{ .reg_s = reg.S1 }, str("ABC")) // move    S1, "ABC"
+        .op("ppushy", .{ .reg_s = reg.S1 }, .none) // ppushy  S1
+        .op("pjtsr", .{ .imm32 = 0 }, .none); // pjtsr   #$0.L
+    setOverflow(&a);
+    _ = a.op("ppop", .{ .reg_l = c_l4 }, .none); // ppop    L4             ; 0, V cleared, Z set
+    flagsResult(&a, str("PPOP_FLAGS"));
+    _ = a.op("ergl", str("PPOP"), .{ .reg_l = c_l4 }); // ergl    "PPOP", L4
+    setOverflow(&a);
+    _ = a.op("ppopflt", .{ .reg_s = reg.F1 }, .none); // ppopflt F1             ; 0.0, V cleared, S stays
+    flagsResult(&a, str("PPOPFLT_FLAGS"));
+    _ = a.op("ergr", str("PPOPFLT"), .{ .reg_s = reg.F1 }) // ergr    "PPOPFLT", F1
+        .op("ppopy", .{ .reg_s = reg.S1 }, .none) // ppopy   S1             ; empty
+        .op("ergy", str("PPOPY"), .{ .reg_s = reg.S1 }); // ergy    "PPOPY", S1
+    return end(&a);
+}
+
+/// Env: wait (seconds) and waitex (milliseconds), each 0.
+fn hostWait(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("wait", .{ .imm8 = 0 }, .none) // wait    #0
+        .op("waitex", .{ .imm8 = 0 }, .none) // waitex  #0
+        .op("ergb", str("WAITED"), .{ .imm8 = 1 }); // ergb    "WAITED", #1
+    return end(&a);
+}
+
+/// The configuration properties HOST_CFG reads with cfgsg and cfgig: every one EdiabasNet's
+/// constructor sets (Net:3233 to :3256, and EcuPath) but TracePath (a path) and IfhTrace (the
+/// runner sets it to 3 to write the trace, so its value is the harness's); Interface and
+/// IfhVersion (set with the interface, Net:3075); BipEcuFile (set at the job's start,
+/// Net:5773); and two names nobody set: CompressTrace (set only under COMPRESS_TRACE, which
+/// this build of EdiabasLib does not define) and FixNoSuchName.
+const cfg_names = [_][]const u8{
+    "EdiabasVersion",    "Simulation",       "BipDebugLevel", "ApiTrace",  "TraceBuffering",
+    "IfhTraceBuffering", "AppendTrace",      "CompressTrace", "LockTrace", "CompatMode",
+    "UbattHandling",     "IgnitionHandling", "ClampHandling", "RetryComm", "SystemResults",
+    "TaskPriority",      "EdicApiHandle",    "EcuPath",       "Interface", "IfhVersion",
+    "BipEcuFile",        "FixNoSuchName",
+};
+
+/// cfgsg and cfgig of one name, each into a register set beforehand, so a missing name (the
+/// register left alone) shows: CFGSG_<NAME><suffix> and CFGIG_<NAME><suffix>. S1 is cleared first: move into a
+/// longer string keeps its length, and the bytes past "unset" would be the last value's (the Ecu
+/// folder's tail, which depends on where it is).
+fn cfgRead(a: *Asm, comptime cfg: []const u8, comptime suffix: []const u8) void {
+    var upper: [cfg.len]u8 = undefined;
+    _ = std.ascii.upperString(&upper, cfg);
+    _ = a.op("clear", .{ .reg_s = reg.S1 }, .none) // clear   S1
+        .op("move", .{ .reg_s = reg.S1 }, str("unset")) // move    S1, "unset"
+        .op("cfgsg", .{ .reg_s = reg.S1 }, str(cfg)) // cfgsg   S1, "name"
+        .op("ergs", name(a.arena, "CFGSG_{s}{s}", .{ upper, suffix }), .{ .reg_s = reg.S1 }) // ergs "CFGSG_NAME", S1
+        .op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0x7FFFFFFF }) // move    L4, #$7FFFFFFF
+        .op("cfgig", .{ .reg_l = c_l4 }, str(cfg)) // cfgig   L4, "name"
+        .op("ergl", name(a.arena, "CFGIG_{s}{s}", .{ upper, suffix }), .{ .reg_l = c_l4 }); // ergl "CFGIG_NAME", L4
+}
+
+/// Env: cfgsg and cfgig (Ops:391, :370) of each of cfg_names; Simulation is hidden from an SGBD
+/// only while simulating (Net:3503). cfgis (Ops:384) of a new name and of CompatMode, each read
+/// back, then CompatMode set back to 1 for the jobs after.
+fn hostCfg(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    inline for (cfg_names) |cfg| cfgRead(&a, cfg, "");
+    _ = a.op("cfgis", str("FixHostNew"), .{ .imm16 = 42 }); // cfgis   "FixHostNew", #42
+    cfgRead(&a, "FixHostNew", "_SET");
+    _ = a.op("cfgis", str("CompatMode"), .{ .imm8 = 0 }); // cfgis   "CompatMode", #0
+    cfgRead(&a, "CompatMode", "_SET");
+    _ = a.op("cfgis", str("CompatMode"), .{ .imm8 = 1 }); // cfgis   "CompatMode", #1
+    return end(&a);
+}
+
+/// Results: ergsysi (Ops:597) with a plain name stores an integer system result (set 0);
+/// "!INITIALISIERUNG" is the tail's (TEST_ERGSYI_FLAGS).
+fn hostSysres(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("ergsysi", str("FIX_SYSRES"), .{ .imm16 = 7 }) // ergsysi "FIX_SYSRES", #7
+        .op("ergb", str("DONE"), .{ .imm8 = 1 }); // ergb    "DONE", #1
+    return end(&a);
+}
+
+/// Results: the same name twice in a set (the later value, in the earlier position), two names
+/// that differ only in case (one name: SetResultData upper-cases it), and an enewset on an empty
+/// set between two that are not (no set added).
+fn hostResults(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("ergl", str("SAME"), .{ .imm8 = 1 }) // ergl    "SAME", #1
+        .op("ergl", str("OTHER"), .{ .imm8 = 2 }) // ergl    "OTHER", #2
+        .op("ergl", str("SAME"), .{ .imm8 = 3 }) // ergl    "SAME", #3
+        .op("ergl", str("Mixed"), .{ .imm8 = 4 }) // ergl    "Mixed", #4
+        .op("ergl", str("MIXED"), .{ .imm8 = 5 }) // ergl    "MIXED", #5
+        .op("enewset", .none, .none) // enewset
+        .op("enewset", .none, .none) // enewset                ; the set is empty: nothing added
+        .op("ergl", str("NEXT"), .{ .imm8 = 6 }); // ergl    "NEXT", #6
+    return end(&a);
+}
+
+/// fix_host.prg: the result, plugin, wait and config opcodes no coverage job runs.
+pub fn fixHost(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_HOST\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
+        .job("HOST_ETAG", "JOBCOMMENT:Results: etag jumping and not, with and without a results request\n", hostEtag(arena))
+        .job("HOST_PLUGIN", "JOBCOMMENT:Env: the 9 plugin opcodes, each pop's register and overflow dirtied first\n", hostPlugin(arena))
+        .job("HOST_WAIT", "JOBCOMMENT:Env: wait 0 and waitex 0\n", hostWait(arena))
+        .job("HOST_CFG", "JOBCOMMENT:Env: cfgsg and cfgig of the defaults and of a missing name; cfgis of a new name and of CompatMode\n", hostCfg(arena))
+        .job("HOST_SYSRES", "JOBCOMMENT:Results: ergsysi with a plain name, a system result in set 0\n", hostSysres(arena))
+        .job("HOST_RESULTS", "JOBCOMMENT:Results: a name twice, names that differ in case, enewset on an empty set\n", hostResults(arena))
+        .build();
+}
+
+/// IFH-0056 (the interface is not connected) is in no trap-bit entry: SetError gives it bit 0,
+/// which jt reads back as #32.
+const ifh_bit0 = 32;
+
+/// The start of every IFACE_* job: IFH-0056 masked, so an unconnected interface's error leaves
+/// its bit for a probe and the job goes on; then xconnect (Ops:2848: on offline it connects
+/// nothing, on capture it connects).
+fn ifaceStart(a: *Asm) void {
+    _ = a.op("settmr", .{ .imm32 = trap_bit0_mask }, .none) // settmr  #$1            ; IFH-0056 does not end the job
+        .op("xconnect", .none, .none); // xconnect
+}
+
+/// After an interface opcode: whether it set IFH-0056 (bit 0, read as #32), then clrt.
+fn ifhProbe(a: *Asm, result: best_asm.Arg) void {
+    probe(a, result, "jt", .{ .imm8 = ifh_bit0 });
+    _ = a.op("clrt", .none, .none); // clrt
+}
+
+/// Interface: the opcodes that end no job on offline or on capture. xtype and xvers (Ops:3230,
+/// :3248), xreps (:3007) and xstopf (:3216) need a connected interface (offline: IFH-0056);
+/// xhangup (:2880) disconnects, so the xtype after it is IFH-0056 on capture too.
+fn ifaceConnect(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    ifaceStart(&a);
+    _ = a.op("move", .{ .reg_s = reg.S1 }, str("unset")) // move    S1, "unset"
+        .op("xtype", .{ .reg_s = reg.S1 }, .none) // xtype   S1
+        .op("ergs", str("TYPE"), .{ .reg_s = reg.S1 }); // ergs    "TYPE", S1
+    ifhProbe(&a, str("TYPE_IFH"));
+    _ = a.op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0x7FFFFFFF }) // move    L4, #$7FFFFFFF
+        .op("xvers", .{ .reg_l = c_l4 }, .none) // xvers   L4
+        .op("ergl", str("VERSION"), .{ .reg_l = c_l4 }); // ergl    "VERSION", L4
+    ifhProbe(&a, str("VERSION_IFH"));
+    _ = a.op("xreps", .{ .imm8 = 3 }, .none); // xreps   #3
+    ifhProbe(&a, str("REPS_IFH"));
+    _ = a.op("xstopf", .none, .none); // xstopf
+    ifhProbe(&a, str("STOPF_IFH"));
+    _ = a.op("xhangup", .none, .none); // xhangup
+    ifhProbe(&a, str("HANGUP_IFH"));
+    _ = a.op("move", .{ .reg_s = reg.S1 }, str("unset")) // move    S1, "unset"
+        .op("xtype", .{ .reg_s = reg.S1 }, .none) // xtype   S1             ; after xhangup
+        .op("ergs", str("TYPE_AFTER_HANGUP"), .{ .reg_s = reg.S1 }); // ergs "TYPE_AFTER_HANGUP", S1
+    ifhProbe(&a, str("TYPE_AFTER_HANGUP_IFH"));
+    return end(&a);
+}
+
+/// Interface: xsetpar (Ops:3099) of the job's binary argument, run once per parameter block
+/// (fixture-jobs.json): the element width from byte 1 (00 a word, 01 a long, FF a byte), and
+/// each edge where upstream hands the interface an empty array (no block, one byte, a width byte
+/// that is none of the three, a length that is not a multiple of the width). The capture
+/// interface's calls file shows the array each run set.
+fn ifaceSetpar(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    ifaceStart(&a);
+    _ = a.op("pary", .{ .reg_s = reg.S1 }, .none) // pary    S1
+        .op("xsetpar", .{ .reg_s = reg.S1 }, .none) // xsetpar S1
+        .op("ergy", str("BLOCK"), .{ .reg_s = reg.S1 }); // ergy    "BLOCK", S1
+    ifhProbe(&a, str("SETPAR_IFH"));
+    return end(&a);
+}
+
+/// Interface: xawlen (Ops:2783) of the job's binary argument: an even length is read as signed
+/// little-endian words, which the capture calls file shows (lastCommAnswerLen); an odd one throws
+/// (on capture, which is connected; offline raises IFH-0056 first).
+fn ifaceAwlen(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    ifaceStart(&a);
+    _ = a.op("pary", .{ .reg_s = reg.S1 }, .none) // pary    S1
+        .op("xawlen", .{ .reg_s = reg.S1 }, .none) // xawlen  S1
+        .op("ergy", str("BLOCK"), .{ .reg_s = reg.S1 }); // ergy    "BLOCK", S1
+    ifhProbe(&a, str("AWLEN_IFH"));
+    return end(&a);
+}
+
+/// One interface opcode, after ifaceStart, with what it stores as a result and whether it set
+/// IFH-0056. Each of these ends its job on offline or on capture (an interface member that
+/// throws: OfflineInterface refuses KeyBytes, State, the voltages, ports, loop test, programming
+/// voltage, SI relay, reset and boot; CaptureInterface stops at every transmit, reset, boot,
+/// port, loop test, programming voltage and SI relay), so each has a job of its own.
+const IfaceOp = struct { job: []const u8, comment: []const u8, mnemonic: []const u8, a0: best_asm.Arg, a1: best_asm.Arg, result: ?struct { erg: []const u8, arg: best_asm.Arg } };
+
+const request = bytesArg("\x12\x34");
+
+const iface_ops = [_]IfaceOp{
+    .{ .job = "IFACE_XSEND", .comment = "xsend S2, {12 34} (Ops:3058)", .mnemonic = "xsend", .a0 = .{ .reg_s = reg.S2 }, .a1 = request, .result = .{ .erg = "ergy", .arg = .{ .reg_s = reg.S2 } } },
+    .{ .job = "IFACE_XSENDF", .comment = "xsendf {12 34} (Ops:3084)", .mnemonic = "xsendf", .a0 = request, .a1 = .none, .result = null },
+    .{ .job = "IFACE_XREQUF", .comment = "xrequf S2 (Ops:3021)", .mnemonic = "xrequf", .a0 = .{ .reg_s = reg.S2 }, .a1 = .none, .result = .{ .erg = "ergy", .arg = .{ .reg_s = reg.S2 } } },
+    .{ .job = "IFACE_XRAW", .comment = "xraw S2, {12 34} (Ops:2983)", .mnemonic = "xraw", .a0 = .{ .reg_s = reg.S2 }, .a1 = request, .result = .{ .erg = "ergy", .arg = .{ .reg_s = reg.S2 } } },
+    .{ .job = "IFACE_XKEYB", .comment = "xkeyb S2 (Ops:2914)", .mnemonic = "xkeyb", .a0 = .{ .reg_s = reg.S2 }, .a1 = .none, .result = .{ .erg = "ergy", .arg = .{ .reg_s = reg.S2 } } },
+    .{ .job = "IFACE_XSTATE", .comment = "xstate S2 (Ops:3194)", .mnemonic = "xstate", .a0 = .{ .reg_s = reg.S2 }, .a1 = .none, .result = .{ .erg = "ergy", .arg = .{ .reg_s = reg.S2 } } },
+    .{ .job = "IFACE_XBATT", .comment = "xbatt L4 (Ops:2812)", .mnemonic = "xbatt", .a0 = .{ .reg_l = c_l4 }, .a1 = .none, .result = .{ .erg = "ergl", .arg = .{ .reg_l = c_l4 } } },
+    .{ .job = "IFACE_XIGNIT", .comment = "xignit L4 (Ops:2892)", .mnemonic = "xignit", .a0 = .{ .reg_l = c_l4 }, .a1 = .none, .result = .{ .erg = "ergl", .arg = .{ .reg_l = c_l4 } } },
+    .{ .job = "IFACE_XLOOPT", .comment = "xloopt L4 (Ops:2936)", .mnemonic = "xloopt", .a0 = .{ .reg_l = c_l4 }, .a1 = .none, .result = .{ .erg = "ergl", .arg = .{ .reg_l = c_l4 } } },
+    .{ .job = "IFACE_XGETPORT", .comment = "xgetport L4, #3 (Ops:2860)", .mnemonic = "xgetport", .a0 = .{ .reg_l = c_l4 }, .a1 = .{ .imm8 = 3 }, .result = .{ .erg = "ergl", .arg = .{ .reg_l = c_l4 } } },
+    .{ .job = "IFACE_XSETPORT", .comment = "xsetport {03}, #1 (Ops:3156)", .mnemonic = "xsetport", .a0 = bytesArg("\x03"), .a1 = .{ .imm8 = 1 }, .result = null },
+    .{ .job = "IFACE_XPROG", .comment = "xprog #5000 (Ops:2968)", .mnemonic = "xprog", .a0 = .{ .imm16 = 5000 }, .a1 = .none, .result = null },
+    .{ .job = "IFACE_XSIRESET", .comment = "xsireset #100 (Ops:3179)", .mnemonic = "xsireset", .a0 = .{ .imm8 = 100 }, .a1 = .none, .result = null },
+    .{ .job = "IFACE_XRESET", .comment = "xreset (Ops:3044)", .mnemonic = "xreset", .a0 = .none, .a1 = .none, .result = null },
+    .{ .job = "IFACE_XBOOT", .comment = "xboot (Ops:2834)", .mnemonic = "xboot", .a0 = .none, .a1 = .none, .result = null },
+};
+
+/// One IfaceOp's job: the register it writes set first, the op, its result (the op's mnemonic,
+/// upper-cased) and its IFH probe (<MNEMONIC>_IFH).
+fn ifaceOne(arena: std.mem.Allocator, comptime op: IfaceOp) []const u8 {
+    var upper: [op.mnemonic.len]u8 = undefined;
+    _ = std.ascii.upperString(&upper, op.mnemonic);
+    var a: Asm = .init(arena);
+    ifaceStart(&a);
+    _ = a.op("move", .{ .reg_s = reg.S2 }, str("unset")) // move    S2, "unset"
+        .op("move", .{ .reg_l = c_l4 }, .{ .imm32 = 0x7FFFFFFF }) // move    L4, #$7FFFFFFF
+        .op(op.mnemonic, op.a0, op.a1);
+    if (op.result) |r| _ = a.op(r.erg, name(arena, "{s}", .{upper}), r.arg); // erg "MNEMONIC", register
+    ifhProbe(&a, name(arena, "{s}_IFH", .{upper}));
+    return end(&a);
+}
+
+/// fix_iface.prg: the 23 interface opcodes, under a trap mask that lets IFH-0056 pass, so each
+/// opcode's error or answer becomes a result; on the offline and on the capture interface.
+pub fn fixIface(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    _ = b.info("ECU:FIX_IFACE\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
+        .job("IFACE_CONNECT", "JOBCOMMENT:Interface: xconnect, xtype, xvers, xreps, xstopf, xhangup, then xtype again\n", ifaceConnect(arena))
+        .job("IFACE_SETPAR", "JOBCOMMENT:Interface: xsetpar of the binary argument\n", ifaceSetpar(arena))
+        .job("IFACE_AWLEN", "JOBCOMMENT:Interface: xawlen of the binary argument\n", ifaceAwlen(arena));
+    inline for (iface_ops) |op| {
+        _ = b.job(op.job, "JOBCOMMENT:Interface: " ++ op.comment ++ ", which ends the job on offline or on capture\n", ifaceOne(arena, op));
+    }
+    return b.build();
+}
+
+/// Env: date, time and ticks (Ops:436, :2667, :2656) read the clock, so the run is recorded with
+/// these results volatile and kept out of the trace files; their lengths are not volatile.
+fn clockRead(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("date", .{ .reg_s = reg.S1 }, .none) // date    S1
+        .op("ergy", str("DATE"), .{ .reg_s = reg.S1 }) // ergy    "DATE", S1     ; day, month, year % 100, week, weekday
+        .op("slen", .{ .reg_l = c_l4 }, .{ .reg_s = reg.S1 }) // slen    L4, S1
+        .op("ergl", str("DATE_LEN"), .{ .reg_l = c_l4 }) // ergl    "DATE_LEN", L4 ; 5
+        .op("time", .{ .reg_s = reg.S2 }, .none) // time    S2
+        .op("ergy", str("TIME"), .{ .reg_s = reg.S2 }) // ergy    "TIME", S2     ; hour, minute, second
+        .op("slen", .{ .reg_l = c_l4 }, .{ .reg_s = reg.S2 }) // slen    L4, S2
+        .op("ergl", str("TIME_LEN"), .{ .reg_l = c_l4 }) // ergl    "TIME_LEN", L4 ; 3
+        .op("ticks", .{ .reg_l = c_l5 }, .none) // ticks   L5
+        .op("ergd", str("TICKS"), .{ .reg_l = c_l5 }); // ergd    "TICKS", L5
+    return end(&a);
+}
+
+/// fix_clock.prg: the clock opcodes.
+pub fn fixClock(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_CLOCK\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Sets DONE\n", initialisierung(arena))
+        .job("CLOCK_READ", "JOBCOMMENT:Env: date, time and ticks\n", clockRead(arena))
+        .build();
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
@@ -797,6 +1117,9 @@ pub fn main(init: std.process.Init) !u8 {
     defer dir.close(io);
     try dir.writeFile(io, .{ .sub_path = "fix_core.prg", .data = fixCore(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_files.prg", .data = fixFiles(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_host.prg", .data = fixHost(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_iface.prg", .data = fixIface(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_clock.prg", .data = fixClock(arena) });
     try dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
     return 0;
 }
@@ -835,84 +1158,424 @@ test "fix_core.prg reads back: its jobs, each ending in eoj" {
     }
 }
 
-/// The fixtures followed: fix_core and fix_files, over their bytes.
-fn followFixtures(a: std.mem.Allocator) !ediabasd.testing.trace_follow.Followed {
-    const trace_follow = ediabasd.testing.trace_follow;
-    var files: trace_follow.FilesLoader = .{ .files = &.{
-        .{ .name = "fix_core.prg", .data = fixCore(a) },
-        .{ .name = "fix_files.prg", .data = fixFiles(a) },
-        .{ .name = "fixture.txt", .data = fixture_txt },
-    } };
-    const f = try trace_follow.follow(a, files.loader(), @embedFile("trace_fixtures_gz"));
+test "fix_host.prg, fix_iface.prg and fix_clock.prg read back: their jobs, each ending in eoj" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = [_][]const u8{ "INITIALISIERUNG", "HOST_ETAG", "HOST_PLUGIN", "HOST_WAIT", "HOST_CFG", "HOST_SYSRES", "HOST_RESULTS" };
+    const iface = [_][]const u8{
+        "INITIALISIERUNG", "IFACE_CONNECT",  "IFACE_SETPAR", "IFACE_AWLEN",    "IFACE_XSEND",
+        "IFACE_XSENDF",    "IFACE_XREQUF",   "IFACE_XRAW",   "IFACE_XKEYB",    "IFACE_XSTATE",
+        "IFACE_XBATT",     "IFACE_XIGNIT",   "IFACE_XLOOPT", "IFACE_XGETPORT", "IFACE_XSETPORT",
+        "IFACE_XPROG",     "IFACE_XSIRESET", "IFACE_XRESET", "IFACE_XBOOT",
+    };
+    const clock = [_][]const u8{ "INITIALISIERUNG", "CLOCK_READ" };
+    for ([_][]u8{ fixHost(a), fixIface(a), fixClock(a) }, [_][]const []const u8{ &host, &iface, &clock }) |data, names| {
+        var diag: sgbd.Diagnostic = .{};
+        const f = try sgbd.parse(a, data, &diag);
+        try testing.expectEqual(names.len, f.jobs.len);
+        for (names, f.jobs) |e, j| {
+            try testing.expectEqualStrings(e, j.name);
+            try testing.expect(std.mem.endsWith(u8, try f.jobCode(a, e), &.{ 0x1D, 0x00, 0x1D, 0x00 }));
+        }
+    }
+}
+
+/// The host opcodes (run.zig's `.host` entries) corpus a's trace never runs: the 23 interface
+/// opcodes, the 7 file opcodes besides fopen, date time ticks wait etag ergsysi, and the 9
+/// plugin opcodes.
+const corpus_a_lacks = [_][]const u8{
+    "xconnect", "xhangup", "xsetpar", "xawlen",  "xsend", "xsendf",   "xrequf",   "xstopf",
+    "xkeyb",    "xstate",  "xboot",   "xreset",  "xtype", "xvers",    "xreps",    "xbatt",
+    "xgetport", "xignit",  "xloopt",  "xprog",   "xraw",  "xsetport", "xsireset", "fclose",
+    "fread",    "freadln", "fseek",   "fseekln", "ftell", "ftellln",  "date",     "time",
+    "ticks",    "wait",    "etag",    "ergsysi", "plink", "plinkv",   "ppush",    "ppop",
+    "ppushflt", "ppopflt", "ppushy",  "ppopy",   "pjtsr",
+};
+
+test "the fixtures between them name every host opcode corpus a's trace lacks" {
+    const run = ediabasd.interp.run;
+    const operand = ediabasd.interp.operand;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqual(45, corpus_a_lacks.len);
+    var seen: std.StaticBitSet(operand.opcode_count) = .initEmpty();
+    for ([_][]u8{ fixCore(a), fixFiles(a), fixHost(a), fixIface(a), fixClock(a) }) |data| {
+        var diag: sgbd.Diagnostic = .{};
+        const f = try sgbd.parse(a, data, &diag);
+        for (f.jobs) |j| {
+            const code = try f.jobCode(a, j.name);
+            const t = try operand.TestRig.create(code, 1024);
+            defer t.destroy();
+            while (t.m.pc < code.len) {
+                const ins = try t.next();
+                if (run.opcode(ins.opcode).?.kind == .host) seen.set(ins.opcode);
+            }
+        }
+    }
+    var missing = false;
+    for (corpus_a_lacks) |mnemonic| {
+        const code = for (0..operand.opcode_count) |c| {
+            if (std.mem.eql(u8, run.opcode(@intCast(c)).?.mnemonic, mnemonic)) break c;
+        } else return error.TestUnexpectedResult;
+        try testing.expect(run.opcode(@intCast(code)).?.kind == .host);
+        if (!seen.isSet(code)) {
+            std.debug.print("host opcode {s}: in no fixture job\n", .{mnemonic});
+            missing = true;
+        }
+    }
+    try testing.expect(!missing);
+}
+
+/// The fixtures followed on `interface` (trace-fixtures.txt.gz on offline,
+/// trace-fixtures-capture.txt.gz on capture): fix_core, fix_files, fix_host and fix_iface over
+/// their bytes, fixture.txt in a temp Ecu folder whose real path is the EcuPath, the results
+/// requests of fixture-jobs.json, and FILE_OUTSIDE as trace_follow.withFileOutside says.
+fn followFixtures(a: std.mem.Allocator, interface: ediabasd.testing.trace_follow.Interface) !ediabasd.testing.trace_follow.Followed {
+    const f = try followFixturesAs(a, interface, true);
     if (f.mismatch) |mm| {
-        std.debug.print("{s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ mm.run, mm.job, mm.line, mm.expected, mm.got });
+        std.debug.print("{t}: {s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ interface, mm.run, mm.job, mm.line, mm.expected, mm.got });
         return error.TestUnexpectedResult;
     }
     return f;
 }
 
-test "the fixtures: fix_core is followed to its end; fix_files stops at its first cfgsg" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const f = try followFixtures(arena.allocator());
-    try testing.expectEqual(2, f.runs);
-    try testing.expectEqual(1, f.runs_complete);
-    // fix_core: all 13 jobs, every `>` line of the run (1,289), each end line held
-    // (CORE_MISC_ERR's BIP_0008, CORE_DIVS_ERR's and CORE_DIV0's BIP_0007, CORE_FLOATS_ERR's
-    // "end failed"): INITIALISIERUNG 2, CORE_MISC 81, CORE_MISC_ERR 2, CORE_STRINGS 103,
-    // CORE_INDEXED 73, CORE_SHIFTS 589, CORE_DIVS 82, CORE_DIVS_ERR 4, CORE_DIV0 4,
-    // CORE_FLOATS 282, CORE_FLOATS_ERR 3, CORE_A2FIX 21, CORE_BYTES 43. fix_files: its
-    // INITIALISIERUNG 2; its third step, the cfgsg, is where it stops.
-    try testing.expectEqual(2 + 81 + 2 + 103 + 73 + 589 + 82 + 4 + 4 + 282 + 3 + 21 + 43 + 2, f.steps);
-    try testing.expectEqual(1, f.stopped_at.len);
-    try testing.expectEqualStrings("fix_files: cfgsg", f.stopped_at[0]);
-    try f.expectOpcodes(&fix_core_opcodes);
+/// followFixtures, FILE_OUTSIDE's lines replaced or as the .NET engine wrote them; the mismatch,
+/// if any, is the caller's.
+fn followFixturesAs(a: std.mem.Allocator, interface: ediabasd.testing.trace_follow.Interface, file_outside: bool) !ediabasd.testing.trace_follow.Followed {
+    const trace_follow = ediabasd.testing.trace_follow;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
+    const ecu_path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var files: trace_follow.FilesLoader = .{ .files = &.{
+        .{ .name = "fix_core.prg", .data = fixCore(a) },
+        .{ .name = "fix_files.prg", .data = fixFiles(a) },
+        .{ .name = "fix_host.prg", .data = fixHost(a) },
+        .{ .name = "fix_iface.prg", .data = fixIface(a) },
+    } };
+    const gz = switch (interface) {
+        .offline => @embedFile("trace_fixtures_gz"),
+        .capture => @embedFile("trace_fixtures_capture_gz"),
+    };
+    const requests = try trace_follow.requestsOf(a, try ediabasd.testing.coverage_model.readJobList(a, @embedFile("fixture_jobs")));
+    return trace_follow.follow(a, files.loader(), gz, .{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io, .requests = requests, .net_file_outside = !file_outside });
 }
 
-/// The ported opcodes the fixtures run under comparison, pinned by the test above. In order:
-/// Core (CORE_MISC, the flag and trap probes, the setc and clrc around the shifts and float
-/// compares), the 13 strings (CORE_STRINGS, CORE_INDEXED), the shifts, mult and divs
-/// (CORE_SHIFTS, CORE_DIVS*, CORE_DIV0), and 18 of the 22 conversions and floats (CORE_FLOATS,
-/// CORE_FLOATS_ERR, CORE_A2FIX, CORE_BYTES; fix2hex, fix2dez, ufix2dez and fsub are corpus a's
-/// alone).
-const fix_core_opcodes = [_][]const u8{
-    "move",   "nop",    "eoj",    "jt",      "jnt",     "pushf",  "pop",    "gettmr",
-    "settmr", "sett",   "clrt",   "swap",    "break",   "setc",   "clrc",   "scmp",
-    "scat",   "scut",   "slen",   "spaste",  "serase",  "srevrs", "stoken", "strcat",
-    "strcmp", "strlen", "setspc", "ssize",   "lsl",     "lsr",    "asl",    "asr",
-    "mult",   "divs",   "a2flt",  "a2fix",   "fix2flt", "flt2a",  "setflt", "a2y",
-    "hex2y",  "y2bcd",  "y2hex",  "flt2fix", "flt2y4",  "flt2y8", "y42flt", "y82flt",
-    "fadd",   "fmul",   "fdiv",   "fcomp",
-};
+/// The fixtures followed with the engine deciding which jobs run: fixture-jobs.json's runs (but
+/// fix_clock, "trace": false) on fix_core, fix_files, fix_host and fix_iface, in a temp Ecu
+/// folder holding fixture.txt, FILE_OUTSIDE as trace_follow.withFileOutside says.
+fn followFixturesJobs(a: std.mem.Allocator, interface: ediabasd.testing.trace_follow.Interface) !ediabasd.testing.trace_follow.Followed {
+    const trace_follow = ediabasd.testing.trace_follow;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
+    const ecu_path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var files: trace_follow.FilesLoader = .{ .files = &.{
+        .{ .name = "fix_core.prg", .data = fixCore(a) },
+        .{ .name = "fix_files.prg", .data = fixFiles(a) },
+        .{ .name = "fix_host.prg", .data = fixHost(a) },
+        .{ .name = "fix_iface.prg", .data = fixIface(a) },
+    } };
+    const gz = switch (interface) {
+        .offline => @embedFile("trace_fixtures_gz"),
+        .capture => @embedFile("trace_fixtures_capture_gz"),
+    };
+    const jobs = try ediabasd.testing.coverage_model.readJobList(a, @embedFile("fixture_jobs"));
+    const f = try trace_follow.followJobs(a, files.loader(), gz, jobs, .{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io });
+    if (f.mismatch) |mm| {
+        std.debug.print("{t}: {s} {s} line {d}\nexpected: {s}\ngot:      {s}\n", .{ interface, mm.run, mm.job, mm.line, mm.expected, mm.got });
+        return error.TestUnexpectedResult;
+    }
+    return f;
+}
 
-test "every one of the 97 ported opcodes ran under comparison" {
-    // The union of what the fixtures run (followed here) and what corpus a runs (its test in
-    // trace_follow.zig pins corpus_a_opcodes to exactly the set its follow measures) is every
-    // opcode run.zig's table gives a handler of this plan.
+test "followJobs, the tail and the fixtures, on offline and on capture: no mismatch" {
+    // The engine runs each job list (tail-jobs.json, fixture-jobs.json) as Program.cs does,
+    // and every job line, step and end line is the steps file's. The tail: 37 job lines (24
+    // own, 8 init, 4 exit, 1 ident: group_twice's first resolve of cmd_ident; its third job
+    // takes the variant from the group map and runs no IDENTIFIKATION), 37 end lines, the
+    // steps task 1 pinned. The fixtures: 54 job lines (50 own, 4 init), every end line, the
+    // steps task 2 pinned (FILE_OUTSIDE's last three not compared, decision C).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const trace_follow = ediabasd.testing.trace_follow;
+    const own = @intFromEnum(ediabasd.interp.machine.JobKind.own);
+    const init = @intFromEnum(ediabasd.interp.machine.JobKind.init);
+    const exit = @intFromEnum(ediabasd.interp.machine.JobKind.exit);
+    const ident = @intFromEnum(ediabasd.interp.machine.JobKind.ident);
+    for ([_]trace_follow.Interface{ .offline, .capture }, [_]u32{ 10991, 20390 }) |interface, steps| {
+        const t = try trace_follow.followTailJobs(a, interface);
+        try testing.expectEqual(2, t.runs);
+        try testing.expectEqual(2, t.runs_complete);
+        try testing.expectEqual(0, t.stopped_at.len);
+        try testing.expectEqual(steps, t.steps);
+        try testing.expectEqual(24, t.job_lines[own]);
+        try testing.expectEqual(8, t.job_lines[init]);
+        try testing.expectEqual(4, t.job_lines[exit]);
+        try testing.expectEqual(1, t.job_lines[ident]);
+        try testing.expectEqual(37, t.end_lines);
+    }
+    for ([_]trace_follow.Interface{ .offline, .capture }, [_]u32{ 1830 - 3, 1843 - 3 }) |interface, steps| {
+        const f = try followFixturesJobs(a, interface);
+        try testing.expectEqual(4, f.runs);
+        try testing.expectEqual(4, f.runs_complete);
+        try testing.expectEqual(0, f.stopped_at.len);
+        try testing.expectEqual(steps, f.steps);
+        try testing.expectEqual(50, f.job_lines[own]);
+        try testing.expectEqual(4, f.job_lines[init]);
+        try testing.expectEqual(0, f.job_lines[exit] + f.job_lines[ident]);
+        try testing.expectEqual(54, f.end_lines);
+    }
+}
+
+test "the fixtures on offline and on capture: every run to its end, the steps task 2 pinned, no mismatch" {
+    // trace-fixtures.txt.gz: fix_core 1,289 `>` lines, fix_files 46, fix_host 245, fix_iface 250,
+    // 1,830 in all; trace-fixtures-capture.txt.gz the same but fix_iface 263, 1,843 (task 2's
+    // counts, dev/golden/README.md). Every one is compared but FILE_OUTSIDE's last three
+    // (decision C: this engine's FILE_OUTSIDE ends at its fopen; see
+    // trace_follow.withFileOutside, which every follow applies).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const off = try followFixtures(a, .offline);
+    const cap = try followFixtures(a, .capture);
+    for ([_]ediabasd.testing.trace_follow.Followed{ off, cap }) |f| {
+        try testing.expectEqual(4, f.runs);
+        try testing.expectEqual(4, f.runs_complete);
+        try testing.expectEqual(0, f.stopped_at.len);
+        try testing.expectEqualStrings("fix_core", f.per_run[0].name);
+        try testing.expectEqual(1289, f.per_run[0].steps);
+        try testing.expectEqualStrings("fix_files", f.per_run[1].name);
+        try testing.expectEqual(46 - 3, f.per_run[1].steps);
+        try testing.expectEqualStrings("fix_host", f.per_run[2].name);
+        try testing.expectEqual(245, f.per_run[2].steps);
+        try testing.expectEqualStrings("fix_iface", f.per_run[3].name);
+    }
+    try testing.expectEqual(250, off.per_run[3].steps);
+    try testing.expectEqual(263, cap.per_run[3].steps);
+    try testing.expectEqual(1830 - 3, off.steps);
+    try testing.expectEqual(1843 - 3, cap.steps);
+    // Without the replacement the first difference is FILE_OUTSIDE's fopen, which the .NET
+    // engine opened and this one refuses.
+    for ([_]ediabasd.testing.trace_follow.Interface{ .offline, .capture }) |interface| {
+        const raw = try followFixturesAs(a, interface, false);
+        const mm = raw.mismatch orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("fix_files", mm.run);
+        try testing.expectEqualStrings("FILE_OUTSIDE", mm.job);
+        try testing.expectEqualStrings("<000001BD: fopen I0: $0, #\"/etc/hosts\"", mm.expected);
+        try testing.expectEqualStrings("SetError: EDIABAS_BIP_0006", mm.got);
+    }
+}
+
+test "every one of the 168 implemented opcodes ran under comparison, but date, time and ticks" {
+    // Corpus a, the tail (offline and capture) and the fixtures (offline and capture) together,
+    // each followed to its end through the JobHost: 97 core opcodes and 71 host ones, but the
+    // three that read the clock, whose values no trace holds (fix_clock is recorded, not traced;
+    // clock.zig and ops_env.zig hold them on a fixed clock).
     const trace_follow = ediabasd.testing.trace_follow;
     const run = ediabasd.interp.run;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const f = try followFixtures(arena.allocator());
-    var seen = f.opcodes;
-    for (trace_follow.corpus_a_opcodes) |mnemonic| {
-        const code = for (0..ediabasd.interp.operand.opcode_count) |c| {
-            if (std.mem.eql(u8, run.opcode(@intCast(c)).?.mnemonic, mnemonic)) break c;
-        } else return error.TestUnexpectedResult;
-        seen.set(code);
-    }
-    var core: usize = 0;
+    const a = arena.allocator();
+    var seen = (try trace_follow.followCorpusA(a)).opcodes;
+    seen.setUnion((try trace_follow.followTail(a, .offline)).opcodes);
+    seen.setUnion((try trace_follow.followTail(a, .capture)).opcodes);
+    seen.setUnion((try followFixtures(a, .offline)).opcodes);
+    seen.setUnion((try followFixtures(a, .capture)).opcodes);
+    var implemented: usize = 0;
+    var missing: usize = 0;
     for (0..ediabasd.interp.operand.opcode_count) |c| {
         const op = run.opcode(@intCast(c)).?;
-        if (op.kind != .core) continue;
-        core += 1;
-        if (!seen.isSet(c)) {
-            std.debug.print("opcode {s}: ported, never run under comparison\n", .{op.mnemonic});
-            return error.TestUnexpectedResult;
+        if (op.kind == .unimplemented) {
+            try testing.expect(!seen.isSet(c));
+            continue;
+        }
+        implemented += 1;
+        const clock_op = std.mem.eql(u8, op.mnemonic, "date") or std.mem.eql(u8, op.mnemonic, "time") or std.mem.eql(u8, op.mnemonic, "ticks");
+        if (seen.isSet(c) == clock_op) {
+            std.debug.print("opcode {s}: {s}\n", .{ op.mnemonic, if (clock_op) "a clock opcode ran" else "implemented, never run under comparison" });
+            missing += 1;
         }
     }
-    try testing.expectEqual(97, core);
-    try testing.expectEqual(97, seen.count());
+    try testing.expectEqual(0, missing);
+    try testing.expectEqual(168, implemented);
+    try testing.expectEqual(165, seen.count());
+}
+
+/// The text of `run NAME`'s lines in a steps file, without its run line.
+fn runSection(text: []const u8, run_name: []const u8) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var start: ?usize = null;
+    var at: usize = 0;
+    while (it.next()) |l| : (at += l.len + 1) {
+        if (!std.mem.startsWith(u8, l, "run ")) continue;
+        if (start) |s| return text[s..at];
+        if (std.mem.eql(u8, l["run ".len..], run_name)) start = at + l.len + 1;
+    }
+    return if (start) |s| text[@min(s, text.len)..] else null;
+}
+
+const IfaceKind = enum { offline, capture };
+
+/// Runs fix_iface's run of a .NET steps file on the Zig job host, on a fresh interface of
+/// `kind` for the run (as the .NET runner's), and holds every
+/// line each job writes, and its end line, to the file's. On capture, each own job's calls line
+/// is held to `calls_jsonl` too. Returns the `>` lines compared and the interface opcodes among
+/// them.
+fn followIface(a: std.mem.Allocator, steps_gz: []const u8, kind: IfaceKind, calls_jsonl: []const u8) !struct { steps: u32, x_ops: std.StaticBitSet(256) } {
+    const interp = ediabasd.interp;
+    const container = interp.container;
+    const text = try ediabasd.testing.trace_follow.gunzip(a, steps_gz);
+    const section = runSection(text, "fix_iface") orelse return error.TestUnexpectedResult;
+    var files: ediabasd.testing.trace_follow.FilesLoader = .{ .files = &.{.{ .name = "fix_iface.prg", .data = fixIface(a) }} };
+    var diag: container.Diagnostic = .{};
+    const program = try container.open(a, files.loader(), "fix_iface.prg", &diag);
+
+    var offline: interp.iface_offline.Offline = .{};
+    var capture: interp.iface_capture.Capture = .init(a);
+    const interface = switch (kind) {
+        .offline => offline.interface(),
+        .capture => capture.interface(),
+    };
+    // The job host as the follower builds it (no fix_iface job reads the config or a file).
+    var props: interp.props.Props = try .init(a, "/ecu");
+    try interp.host.setInterface(&props, interface);
+    var user_files: interp.files.Files = .init(a, std.Io.failing, std.Io.Dir.cwd(), "");
+    var cache: interp.ops_tables.Cache = try .init(a, &program);
+    var fixed: interp.clock.Fixed = .{ .gpa = a, .local = .{ .year = 2026, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .ticks_ms = 0 } };
+    var host: interp.host.JobHost = .init(a, .{
+        .program = &program,
+        .loader = files.loader(),
+        .cache = &cache,
+        .props = &props,
+        .files = &user_files,
+        .clock = fixed.clock(),
+        .interface = interface,
+    });
+    const shared = try a.create(interp.machine.SharedMemory);
+    shared.* = .init(a);
+    var m: interp.machine.Machine = try .init(a, shared);
+
+    var calls_lines = std.mem.tokenizeScalar(u8, calls_jsonl, '\n');
+    var calls_index: i64 = 0;
+    var mark = capture.mark();
+    var steps: u32 = 0;
+    var x_ops: std.StaticBitSet(256) = .initEmpty();
+    var lines = std.mem.splitScalar(u8, section, '\n');
+    while (lines.next()) |job_line| {
+        if (job_line.len == 0) continue;
+        if (!std.mem.startsWith(u8, job_line, "job fix_iface.prg ")) return error.TestUnexpectedResult;
+        var fields = std.mem.splitScalar(u8, job_line["job fix_iface.prg ".len..], ' ');
+        const job_name = fields.next().?;
+        const job_kind = std.meta.stringToEnum(interp.machine.JobKind, fields.next().?).?;
+        const hex = fields.next().?;
+        const args: []u8 = if (std.mem.eql(u8, hex, "-")) &.{} else try a.alloc(u8, hex.len / 2);
+        if (args.len > 0) _ = try std.fmt.hexToBytes(args, hex);
+        // The lines the .NET engine wrote for the job, up to its end line.
+        var want: std.ArrayList(u8) = .empty;
+        const end_line = while (lines.next()) |l| {
+            if (std.mem.startsWith(u8, l, "end ")) break l;
+            if (l.len > 0 and l[0] == '>') {
+                steps += 1;
+                const mnemonic = l[">00000000: ".len..];
+                if (mnemonic[0] == 'x') {
+                    const op_name = mnemonic[0 .. std.mem.indexOfScalar(u8, mnemonic, ' ') orelse mnemonic.len];
+                    for (0..interp.operand.opcode_count) |c| {
+                        if (std.mem.eql(u8, interp.run.opcode(@intCast(c)).?.mnemonic, op_name)) x_ops.set(c);
+                    }
+                }
+            }
+            try want.appendSlice(a, l);
+            try want.append(a, '\n');
+        } else return error.TestUnexpectedResult;
+
+        const job = program.job(job_name) orelse return error.TestUnexpectedResult;
+        var out: std.Io.Writer.Allocating = .init(a);
+        const ended = try host.runJob(&m, job, .{ .kind = job_kind, .args = args, .trace = &out.writer });
+        const got_end: []const u8 = switch (ended.outcome) {
+            .done => "end ok",
+            .failed => "end failed",
+            .raised => |code| try std.fmt.allocPrint(a, "end error {s}", .{interp.errors.name(code).?}),
+            .not_ported, .step_limit, .cancelled => "(not run to its end)",
+        };
+        errdefer std.debug.print("{t} {s} {s}\nexpected:\n{s}{s}\ngot:\n{s}{s}\n", .{ kind, job_name, hex, want.items, end_line, out.written(), got_end });
+        try testing.expectEqualStrings(want.items, out.written());
+        try testing.expectEqualStrings(end_line, got_end);
+
+        if (kind == .capture and job_kind == .own) {
+            // The calls file holds every fixture run; fix_iface's lines are the ones held here.
+            const line = while (calls_lines.next()) |l| {
+                if (std.mem.indexOf(u8, l, "\"run\":\"fix_iface\"") != null) break l;
+            } else return error.TestUnexpectedResult;
+            const v = try std.json.parseFromSliceLeaky(std.json.Value, a, line, .{});
+            const o = v.object;
+            try testing.expectEqualStrings("fix_iface", o.get("run").?.string);
+            try testing.expectEqual(calls_index, o.get("index").?.integer);
+            try testing.expect(std.mem.startsWith(u8, o.get("job").?.string, job_name));
+            const calls = capture.callsSince(mark);
+            const want_calls = o.get("calls").?.array.items;
+            try testing.expectEqual(want_calls.len, calls.len);
+            for (want_calls, calls) |w, g| try testing.expectEqualStrings(w.string, g);
+            try testing.expectEqual(o.get("parameterSets").?.integer, capture.parameterSetsSince(mark));
+            try expectInts(u32, o.get("lastCommParameter").?, capture.lastCommParameter());
+            try expectInts(i16, o.get("lastCommAnswerLen").?, capture.lastCommAnswerLen());
+            calls_index += 1;
+            mark = capture.mark();
+        }
+    }
+    if (kind == .capture) {
+        // Every line of the calls file's fix_iface run was held.
+        while (calls_lines.next()) |line| {
+            if (std.mem.indexOf(u8, line, "\"run\":\"fix_iface\"") != null) return error.TestUnexpectedResult;
+        }
+        try testing.expectEqual(27, calls_index);
+    }
+    return .{ .steps = steps, .x_ops = x_ops };
+}
+
+/// A calls line's array (null, or integers) against what the Zig capture holds.
+fn expectInts(comptime T: type, want: std.json.Value, got: ?[]const T) !void {
+    switch (want) {
+        .null => try testing.expectEqual(null, got),
+        .array => |arr| {
+            const g = got orelse return error.TestUnexpectedResult;
+            try testing.expectEqual(arr.items.len, g.len);
+            for (arr.items, g) |w, x| try testing.expectEqual(w.integer, x);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "fix_iface on offline and on capture: every step of the 23 interface opcodes is the .NET engine's, and capture's calls are its calls file's" {
+    // Ruling F3: each of the 23 opcodes has a step-level reference on both interfaces
+    // (trace-fixtures.txt.gz on offline, trace-fixtures-capture.txt.gz on capture), and this is
+    // where the Zig opcodes are held to it, every `>`, `<` and SetError line and each job's end
+    // line, the registers carried from job to job. The `>` lines are task 2's counts: 250 on
+    // offline, 263 on capture. On capture each own job's calls, parameter sets and last arrays
+    // are fixtures-capture-calls.jsonl's (the jobs before the run's first own job make no call).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const off = try followIface(a, @embedFile("trace_fixtures_gz"), .offline, "");
+    const cap = try followIface(a, @embedFile("trace_fixtures_capture_gz"), .capture, @embedFile("fixtures_capture_calls"));
+    try testing.expectEqual(250, off.steps);
+    try testing.expectEqual(263, cap.steps);
+    try testing.expectEqual(23, ediabasd.interp.ops_iface.mnemonics.len);
+    for (ediabasd.interp.ops_iface.mnemonics) |mnemonic| {
+        const code = for (0..ediabasd.interp.operand.opcode_count) |c| {
+            if (std.mem.eql(u8, ediabasd.interp.run.opcode(@intCast(c)).?.mnemonic, mnemonic)) break c;
+        } else return error.TestUnexpectedResult;
+        errdefer std.debug.print("{s}: no step\n", .{mnemonic});
+        try testing.expect(off.x_ops.isSet(code));
+        try testing.expect(cap.x_ops.isSet(code));
+    }
+    try testing.expectEqual(23, off.x_ops.count());
+    try testing.expectEqual(23, cap.x_ops.count());
 }
 
 const listing = ediabasd.dev.listing;
