@@ -323,7 +323,9 @@ fn entryOf(a: Allocator, r: Value) !results.Entry {
     return .{ .name = name, .type = t, .value = value };
 }
 
-fn setsOf(a: Allocator, given: Value) ![]const results.Set {
+/// `given.sets` as the engine keeps them, set 0 first (for tests: the shaping cases here, the
+/// scripted runner's job entries in src/testing/scripted_runner.zig).
+pub fn setsOf(a: Allocator, given: Value) ![]const results.Set {
     const raw = try list(try field(given, "sets"));
     const out = try a.alloc(results.Set, raw.len);
     for (raw, out) |s, *o| {

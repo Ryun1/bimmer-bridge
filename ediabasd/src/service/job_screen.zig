@@ -75,6 +75,18 @@ pub const Source = struct {
     }
 };
 
+/// A maker of sources: the service asks it for a `Source` once per request, with that
+/// request's arena, before the first item that needs one (P5-R16). A long-lived service holds
+/// this, never a `Source`: what a source reads belongs to one request (P5-R15).
+pub const Sources = struct {
+    ctx: *anyopaque,
+    makeFn: *const fn (ctx: *anyopaque, arena: Allocator) Allocator.Error!Source,
+
+    pub fn make(self: Sources, arena: Allocator) Allocator.Error!Source {
+        return self.makeFn(self.ctx, arena);
+    }
+};
+
 pub const Verdict = union(enum) { pass, refuse: describe.Failure };
 
 /// ScreenJob (EdiabasService.cs:864), CheckPin and ScreenArguments, for a job whose policy
@@ -207,8 +219,10 @@ fn joinedOrNull(arena: Allocator, parts: []const []const u8) Allocator.Error!?[]
 }
 
 /// AgentJob's policy check: the info job with the job name as its argument passes the policy
-/// like any other job; null when allowed, else the reference's Refused.
-fn agentJobRefusal(arena: Allocator, p: *const policy.Policy, ecu: []const u8, info_job: []const u8, job: []const u8) Allocator.Error!?describe.Failure {
+/// like any other job; null when allowed, else the reference's Refused. The service makes the
+/// same check before it resolves a group at the car for the screen (AgentJob runs it before
+/// `_JOBCOMMENTS`, the read that resolved the group on the reference).
+pub fn agentJobRefusal(arena: Allocator, p: *const policy.Policy, ecu: []const u8, info_job: []const u8, job: []const u8) Allocator.Error!?describe.Failure {
     const verdict = try p.evaluate(arena, ecu, info_job, job, null);
     if (verdict.allowed) return null;
     return try describe.refused(arena, verdict.ecu orelse ecu, info_job, verdict.rule);
@@ -304,6 +318,24 @@ pub const Files = struct {
         if (!slot.found_existing) slot.value_ptr.* = try self.read(self.arena, file);
         return slot.value_ptr.*;
     }
+
+    /// The maker of a request's `Files` (P5-R16): each source it makes is a new `Files` in the
+    /// arena it is given, the request's, so nothing one request read reaches the next.
+    pub const Maker = struct {
+        io: std.Io,
+        ecu_path: []const u8,
+
+        pub fn sources(self: *Maker) Sources {
+            return .{ .ctx = self, .makeFn = make };
+        }
+
+        fn make(ctx: *anyopaque, arena: Allocator) Allocator.Error!Source {
+            const self: *Maker = @ptrCast(@alignCast(ctx));
+            const files = try arena.create(Files);
+            files.* = .init(arena, self.io, self.ecu_path);
+            return files.source();
+        }
+    };
 
     fn read(self: *Files, arena: Allocator, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
         const bytes = switch (try describe.readSgbd(self.io, arena, self.ecu_path, file, file, .unreadable)) {

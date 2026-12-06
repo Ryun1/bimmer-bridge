@@ -23,6 +23,8 @@ pub const service = struct {
     pub const error_map = @import("service/error_map.zig");
     pub const job_screen = @import("service/job_screen.zig");
     pub const shaping = @import("service/shaping.zig");
+    pub const runner = @import("service/runner.zig");
+    pub const service = @import("service/service.zig");
 };
 
 /// The BEST/2 interpreter: reached only from tests and the dev runner.
@@ -66,6 +68,7 @@ pub const testing = struct {
     pub const best_asm = @import("testing/best_asm.zig");
     pub const coverage_model = @import("testing/coverage_model.zig");
     pub const ecu = @import("testing/ecu.zig");
+    pub const scripted_runner = @import("testing/scripted_runner.zig");
     pub const sgbd_builder = @import("testing/sgbd_builder.zig");
     pub const trace_follow = @import("testing/trace_follow.zig");
 };
