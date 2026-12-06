@@ -630,6 +630,22 @@ public static partial class Ds2Census
             jobs.Where(j => j.Class == "read" && j.Status == "constant").Sum(j => j.Sends.Count(s => s.Data != null && s.Data.StartsWith("F1", StringComparison.Ordinal)))));
         t.Add(("files that set par[9] with bit 0 clear or bit 1 set", r.Files.Count(f => ChecksumFlags(f.Params))));
         t.Add(("jobs that set par[9] with bit 0 clear or bit 1 set", jobs.Count(j => j.Class != "init" && j.Ds2Params.Any(ChecksumFlags))));
+        // G1 to G3 (final review I5), named by what the jobs are, not by their names.
+        static bool IsIdent(Ds2JobRow j) => j.Class == "read" && j.Job == "IDENT";
+        static bool IsFaultMemory(Ds2JobRow j) => j.Class == "read" && j.Job == "FS_LESEN";
+        var idOrFm = jobs.Where(j => IsIdent(j) || IsFaultMemory(j)).ToList();
+        t.Add(("listed jobs that use frequent mode", jobs.Count(j => j.Listed && j.UsesFrequent)));
+        t.Add(("unlisted jobs (frequent mode unknown)", jobs.Count(j => !j.Listed)));
+        t.Add(("identification or fault-memory jobs that use frequent mode, listed", idOrFm.Count(j => j.Listed && j.UsesFrequent)));
+        t.Add(("identification or fault-memory jobs, unlisted (frequent mode unknown)", idOrFm.Count(j => !j.Listed)));
+        t.Add(("files with an identification job", r.Files.Count(f => f.Jobs.Any(IsIdent))));
+        t.Add(("files whose identification job is not constant", r.Files.Count(f => f.Jobs.Any(j => IsIdent(j) && j.Status != "constant"))));
+        foreach (var g in jobs.Where(IsIdent).GroupBy(j => j.Status).OrderBy(g => g.Key, StringComparer.Ordinal))
+            t.Add(("identification jobs " + g.Key, g.Count()));
+        foreach (var g in jobs.Where(IsFaultMemory).GroupBy(j => j.Status).OrderBy(g => g.Key, StringComparer.Ordinal))
+            t.Add(("fault-memory jobs " + g.Key, g.Count()));
+        t.Add(("files whose init or exit job sends and is not constant", r.Files.Count(f =>
+            f.Jobs.Any(j => j.Class is "init" or "exit" && j.Status != "constant" && j.Runs.Any(x => x.Sends.Length > 0)))));
         t.Add(("conflicts", r.Conflicts.Count));
         t.Add(("possible conflicts with an other job that is not constant", r.PossibleConflicts.Count));
         return t;

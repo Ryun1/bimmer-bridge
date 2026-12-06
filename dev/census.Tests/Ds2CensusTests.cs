@@ -456,6 +456,46 @@ public class Ds2CensusTests
         }
     }
 
+    // Final review I5: tally lines that decide G1 to G3, counts only.
+
+    [Fact]
+    public void TheTally_DecidesG1ToG3()
+    {
+        Assert.Equal(1, Tally(Ds2.Value, "files with an identification job"));
+        Assert.Equal(0, Tally(Ds2.Value, "files whose identification job is not constant"));
+        Assert.Equal(1, Tally(Ds2.Value, "identification jobs constant"));
+        Assert.Equal(1, Tally(Ds2.Value, "fault-memory jobs constant"));
+        Assert.Equal(1, Tally(Ds2.Value, "listed jobs that use frequent mode")); // STATUS_FREQ
+        Assert.Equal(0, Tally(Ds2.Value, "unlisted jobs (frequent mode unknown)"));
+        Assert.Equal(0, Tally(Ds2.Value, "identification or fault-memory jobs that use frequent mode, listed"));
+        Assert.Equal(2, Tally(Extra.Value, "files with an identification job"));
+        Assert.Equal(0, Tally(Extra.Value, "files whose init or exit job sends and is not constant"));
+
+        // The other answers, on rows built for them.
+        Ds2JobRow Row(string job, string cls, string status, bool listed, bool frequent, bool sends) =>
+            new(job, cls, status, [], [], frequent, false, [], null, [], [], listed,
+                [new Ds2Run(0, 8, sends ? [Ds2Census.MakeSend("transmit", 6, [0x12, 0x04, 0x00])] : [], [], null)]);
+        var a = new Ds2FileRow("a.prg", [6], [
+            Row("INITIALISIERUNG", "init", "variable", true, false, true),
+            Row("IDENT", "read", "unlisted", false, true, true),
+            Row("FS_LESEN", "read", "constant", true, true, true)]);
+        var b = new Ds2FileRow("b.prg", [6], [
+            Row("INITIALISIERUNG", "init", "constant", true, false, true),
+            Row("IDENT", "read", "constant", true, false, true),
+            Row("ENDE", "exit", "incomplete", true, false, true)]);
+        var r = new Ds2Report([a, b], [], [], []);
+        Assert.Equal(2, Tally(r, "files with an identification job"));
+        Assert.Equal(1, Tally(r, "files whose identification job is not constant"));
+        Assert.Equal(1, Tally(r, "identification jobs unlisted"));
+        Assert.Equal(1, Tally(r, "identification jobs constant"));
+        Assert.Equal(1, Tally(r, "fault-memory jobs constant"));
+        Assert.Equal(1, Tally(r, "identification or fault-memory jobs that use frequent mode, listed"));
+        Assert.Equal(1, Tally(r, "identification or fault-memory jobs, unlisted (frequent mode unknown)"));
+        Assert.Equal(1, Tally(r, "listed jobs that use frequent mode"));
+        Assert.Equal(1, Tally(r, "unlisted jobs (frequent mode unknown)"));
+        Assert.Equal(2, Tally(r, "files whose init or exit job sends and is not constant"));
+    }
+
     // P10-F18 and G4: the counts the decisions need.
 
     [Fact]
