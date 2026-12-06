@@ -1,0 +1,95 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Coverage.Tests;
+
+/// `gate-screen --rows` on the gate fixtures (ediabasd/src/testing/fixtures.zig: fix_gate.prg, a
+/// BMW-FAST SGBD, and fix_gate_dcan.prg, the same jobs on D-CAN): the rows the .NET engine gives,
+/// dev/golden/gate-rows.jsonl, which `ediabasd-run gate-screen` is held to.
+public sealed class GateRowsTests : IDisposable
+{
+    readonly string _dir = Directory.CreateTempSubdirectory("gate-rows-").FullName;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+    }
+
+    static readonly string[] GateFiles = ["fix_gate.prg", "fix_gate_dcan.prg"];
+
+    /// The rows gate-screen writes for the two gate fixtures of `ecu`; it must exit 0.
+    string Rows(string ecu, string name)
+    {
+        var rows = Path.Combine(_dir, name + ".jsonl");
+        var report = Path.Combine(_dir, name + ".json");
+        var output = new StringWriter();
+        var err = new StringWriter();
+        var (oldOut, oldErr) = (Console.Out, Console.Error);
+        Console.SetOut(output);
+        Console.SetError(err);
+        int code;
+        try
+        {
+            code = GateScreen.Program.Main(["--ecu", ecu, "--out", report, "--rows", rows, "fix_gate", "fix_gate_dcan"]);
+        }
+        finally
+        {
+            Console.SetOut(oldOut);
+            Console.SetError(oldErr);
+        }
+
+        Assert.True(code == 0, $"exit {code}: {err}");
+        return File.ReadAllText(rows);
+    }
+
+    [Fact]
+    public void Rows_of_the_gate_fixtures_are_what_the_tool_gives()
+    {
+        var fromBuild = Rows(Golden.FixtureEcu(), "build");
+        var lines = fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        // The policy's version, then per fixture <init>, IDENT, STATUS_GESPERRT and STATUS_LEER:
+        // STATUS_KANAL takes an argument and FS_LOESCHEN is refused by name, so neither runs.
+        Assert.Equal(9, lines.Length);
+        Assert.Equal("{\"policyVersion\":" + EdiabasAgent.Core.JobPolicy.Embedded.Version + "}", lines[0]);
+        var rows = lines.Skip(1).Select(l => JsonDocument.Parse(l).RootElement).ToList();
+        Assert.Equal(
+            ["fix_gate <init>", "fix_gate IDENT", "fix_gate STATUS_GESPERRT", "fix_gate STATUS_LEER",
+             "fix_gate_dcan <init>", "fix_gate_dcan IDENT", "fix_gate_dcan STATUS_GESPERRT", "fix_gate_dcan STATUS_LEER"],
+            rows.Select(r => r.GetProperty("sgbd").GetString() + " " + r.GetProperty("job").GetString()));
+        var ident = rows[1];
+        Assert.Equal("let_through", ident.GetProperty("outcome").GetString());
+        Assert.Equal("8212F11A801F", ident.GetProperty("frame").GetString());
+        Assert.Equal("1A", ident.GetProperty("service").GetString());
+        var write = rows[2];
+        Assert.Equal("refused", write.GetProperty("outcome").GetString());
+        Assert.Equal("14", write.GetProperty("service").GetString());
+        Assert.Equal(JsonValueKind.String, write.GetProperty("refusal").ValueKind);
+        Assert.Equal("nothing_sent", rows[3].GetProperty("outcome").GetString());
+        Assert.Equal(JsonValueKind.Null, rows[3].GetProperty("error").ValueKind);
+
+        // The same rows from another folder: nothing in them depends on where the Ecu folder is.
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), GateFiles);
+        Assert.Equal(fromBuild, Rows(copy, "copy"));
+
+        Golden.Check("gate-rows.jsonl", fromBuild);
+    }
+
+    [Fact]
+    public void Rows_hold_no_exception_text_and_no_path()
+    {
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), GateFiles);
+        var text = Rows(copy, "rows");
+        Assert.DoesNotContain(_dir, text);
+        Assert.DoesNotContain("Exception", text);
+        Assert.DoesNotContain("/", text);
+        var fields = new[] { "sgbd", "job", "outcome", "frame", "service", "refusal", "error" };
+        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Skip(1))
+        {
+            var row = JsonDocument.Parse(line).RootElement;
+            Assert.Equal(fields, row.EnumerateObject().Select(p => p.Name));
+            var error = row.GetProperty("error");
+            if (error.ValueKind == JsonValueKind.Null) continue;
+            Assert.Matches(new Regex("^(EDIABAS_[A-Z]+_[0-9]{4}|failed)$"), error.GetString()!);
+        }
+    }
+}

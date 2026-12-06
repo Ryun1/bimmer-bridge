@@ -85,6 +85,9 @@ pub fn build(b: *std.Build) void {
     fixtures_mod.addAnonymousImport("fixture_jobs_replay", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs-replay.json") });
     // The fixtures' job list, for the results requests a steps file does not carry (plan 3, task 9).
     fixtures_mod.addAnonymousImport("fixture_jobs", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs.json") });
+    // The .NET gate screen's rows of the gate fixtures, which the Zig screen is held to (plan 4,
+    // task 10).
+    fixtures_mod.addAnonymousImport("gate_rows", .{ .root_source_file = b.path("../dev/golden/gate-rows.jsonl") });
     const fixtures_tests = b.addRunArtifact(b.addTest(.{ .root_module = fixtures_mod }));
     test_step.dependOn(&fixtures_tests.step);
     core_tests.dependOn(&fixtures_tests.step);
@@ -149,6 +152,8 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("fixtures_replay", b.path("../dev/golden/fixtures-replay.jsonl"));
     // `census concepts --rows` on upstream's five test SGBDs, which `init-census` is held to.
     runner_options.addOptionPath("init_rows", b.path("../dev/golden/init-rows.jsonl"));
+    // `gate-screen --rows` on the gate fixtures, which `ediabasd-run gate-screen` is held to.
+    runner_options.addOptionPath("gate_rows", b.path("../dev/golden/gate-rows.jsonl"));
     const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/dev/run_main.zig"),
         .target = target,

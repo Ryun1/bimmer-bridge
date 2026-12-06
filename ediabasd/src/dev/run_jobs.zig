@@ -800,10 +800,7 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
         // A job list of at most max_job_list bytes holds far fewer than 2^32 jobs.
         const index: u32 = @truncate(i);
         const mark = if (capture) |c| c.mark() else null;
-        // The job's reason is its own (KlineTransport.ClearReason, as the .NET service clears it
-        // before each job, NativeEdiabasApi.cs:302); the latch and the refusal stay.
-        if (live) |l| l.clearReason();
-        const result = e.call(.of(spec, r.sgbd)) catch |x| return switch (x) {
+        const result = callJob(&e, live, .of(spec, r.sgbd)) catch |x| return switch (x) {
             error.OutOfMemory => error.OutOfMemory,
             error.WriteFailed => error.TraceWriteFailed,
         };
@@ -831,6 +828,16 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
     if (live) |l| l.close();
     if (replay) |p| try judgeReplay(ctx, r.run, p, recording.?);
     if (trace) |t| t.finish() catch return error.TraceWriteFailed;
+}
+
+/// One job, as every runner of jobs on this engine runs it (the per-job sequence written once,
+/// ruling F9; `gate-screen` too, P4-F18): on the live interface the job's reason made its own
+/// first (KlineTransport.ClearReason, as the .NET service clears it before each job,
+/// NativeEdiabasApi.cs:302; the latch and the refusal stay, and the first telegram sent is
+/// forgotten), then `Engine.call`.
+pub fn callJob(e: *engine.Engine, live: ?*live_mod.Live, c: engine.Call) error{ OutOfMemory, WriteFailed }!engine.JobResult {
+    if (live) |l| l.clearReason();
+    return e.call(c);
 }
 
 /// RunOne's end on the replay interface: a strict replay judged (a problem, exit 3), a lenient

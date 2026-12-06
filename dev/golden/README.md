@@ -91,6 +91,16 @@ engines are judged against it.
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
   header 0x94 or 0x7C, and the fixture writer leaves both at -1. Written by
   `dev/census.Tests/ListingTests.cs`.
+- `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the two gate
+  fixtures `fix_gate.prg` (a BMW-FAST SGBD) and `fix_gate_dcan.prg` (the same jobs, D-CAN) over an
+  empty recording: `{"policyVersion":N}`, then one row per probe sorted by the bytes of the SGBD,
+  then of the job: `{"sgbd","job","outcome","frame","service","refusal","error"}` (outcome
+  `refused`, `let_through` or `nothing_sent`; job `<init>` for `INITIALISIERUNG`, `<ident>` for a
+  group's identification; error null, the EDIABAS error's name or `"failed"`). `ediabasd-run
+  gate-screen` (`ediabasd/src/dev/gate_screen.zig`) must write `fix_gate`'s rows byte for byte;
+  `fix_gate_dcan`'s differ (README decision J: this engine answers a D-CAN block with IFH-0014, so
+  each of its rows is `nothing_sent` with error `EDIABAS_IFH_0014`). Written by
+  `dev/coverage.Tests/GateRowsTests.cs`.
 - `init-rows.jsonl`: `census concepts DIR --rows FILE` (`dev/census/ConceptCensus.cs`) on a copy
   of upstream's five test SGBDs: each `.prg`'s `INITIALISIERUNG` run on the capture interface,
   one row per file, sorted by the bytes of the name: `{"file","status","concept","params","calls",
@@ -196,6 +206,8 @@ runs in the job list). They read the rest of plan 3's files as well:
   `fixtures-*.jsonl` and both calls files, byte for byte. `FILE_OUTSIDE` is the one record
   allowed to differ (decision C).
 - `init-census`'s test compares its rows with `init-rows.jsonl`.
+- The gate screen's tests (`src/testing/fixtures.zig` and `run_main.zig`) compare its rows with
+  `gate-rows.jsonl`: `fix_gate`'s byte for byte, `fix_gate_dcan`'s as the D-CAN difference.
 - The two Zig JSON writers take their escaping from `json-escaping.txt` at compile time, and a
   test holds them to its every case.
 
@@ -238,7 +250,8 @@ dotnet test dev/coverage.Tests --filter
 whose `~GoldenTests` also matches `TraceGoldenTests`), `bestdis-listings.json` by
 `dev/census.Tests/ListingTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests --filter
 "FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by `dev/census.Tests/ConceptCensusTests.cs`
-(the filter `FullyQualifiedName~InitRowsTests`). Otherwise they check that the engine still gives exactly these
+(the filter `FullyQualifiedName~InitRowsTests`), and `gate-rows.jsonl` by
+`dev/coverage.Tests/GateRowsTests.cs` (the filter `FullyQualifiedName~GateRowsTests`). Otherwise they check that the engine still gives exactly these
 files. Never edit them by hand (`health-folders.json` apart, which no test writes).
 
 The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a and the tail,

@@ -17,6 +17,9 @@
 //!     ediabasd-run init-census DIR --out FILE      each .prg's INITIALISIERUNG on the capture
 //!                                                  interface, one row per file as `census
 //!                                                  concepts --rows` writes it
+//!     ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]... SGBD...
+//!                                                  the gate screen on an empty replay, one row
+//!                                                  per probe as `gate-screen --rows` writes it
 //!
 //! Exit 0 ok (for follow: no mismatch), 1 an error (for follow: a mismatch), 2 usage, 3 (run)
 //! a replay or recording not as it must be. Nothing here opens a port or talks to a car: the
@@ -27,6 +30,7 @@ const ediabasd = @import("ediabasd");
 const listing = ediabasd.dev.listing;
 const run_jobs = ediabasd.dev.run_jobs;
 const init_census = ediabasd.dev.init_census;
+const gate_screen = ediabasd.dev.gate_screen;
 const trace_follow = ediabasd.testing.trace_follow;
 const container = ediabasd.interp.container;
 const Allocator = std.mem.Allocator;
@@ -46,6 +50,7 @@ const usage_text =
     \\                        [--replay FILE | --strict-replay FILE | --replay-dir DIR | --strict-replay-dir DIR]
     \\                        [--record DIR] [--calls FILE] [--trace DIR]
     \\       ediabasd-run init-census DIR --out FILE
+    \\       ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]... SGBD...
     \\
     \\listing: upstream BESTDIS's listing of one SGBD to stdout, its bytes as BESTDIS writes them (Windows-1252).
     \\listing-hashes: one line per .prg/.grp of DIR (extension in any case), written to FILE,
@@ -119,6 +124,18 @@ const usage_text =
     \\  replaced at its target), so nothing in DIR is written, renamed or deleted. Exit 0 when every
     \\  file has its row, 1 on an I/O error: FILE is not written, or, when the rows of the files before
     \\  the failure could be written, stderr says FILE is INCOMPLETE and how many rows it holds.
+    \\gate-screen: for each SGBD of --ecu DIR, every job the policy allows by name that takes no argument
+    \\  (and each --with-args SGBD:JOB) runs on the live interface over an empty recording, a fresh engine
+    \\  per probe, and FILE gets one JSON line per probe, byte for byte as dev/gate-screen's --rows writes
+    \\  the .NET engine's: {"policyVersion":N}, then {"sgbd","job","outcome","frame","service","refusal",
+    \\  "error"} sorted by SGBD then job (by byte). outcome is refused, let_through or nothing_sent: what
+    \\  libkline's frame gate did with the first telegram the job handed the cable. A group (or an SGBD
+    \\  whose _JOBS fails) is screened by its identification alone (job <ident>); INITIALISIERUNG is job
+    \\  <init>, and when it sends no other job runs. An SGBD that sets D-CAN answers IFH-0014 here. stderr
+    \\  gets the totals by outcome, and the longest parameter block set and the SGBDs that ran xsetpar
+    \\  with IFH-0041 trapped (totals only). FILE must be outside DIR (real paths, links resolved,
+    \\  without ASCII case; exit 2); it is written whole, then renamed over FILE. Exit 0 written, 1 an
+    \\  I/O error (nothing written). Nothing is opened but the empty recording.
     \\
 ;
 
@@ -281,6 +298,43 @@ pub fn run(io: std.Io, gpa: Allocator, temp_dir: []const u8, args: []const []con
         }
         if (dir == null or out_file == null) return usage(err, "init-census needs DIR and --out FILE", .{});
         return withUsage(err, try init_census.census(io, gpa, dir.?, out_file.?, err));
+    }
+    if (std.mem.eql(u8, command, "gate-screen")) {
+        var ecu: ?[]const u8 = null;
+        var rows: ?[]const u8 = null;
+        var with_args: std.ArrayList([]const u8) = .empty;
+        defer with_args.deinit(gpa);
+        var sgbds: std.ArrayList([]const u8) = .empty;
+        defer sgbds.deinit(gpa);
+        var i: usize = 1;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--with-args")) {
+                if (i + 1 >= args.len) return usage(err, "--with-args needs SGBD:JOB", .{});
+                i += 1;
+                try with_args.append(gpa, args[i]);
+                continue;
+            }
+            const slot: ?*?[]const u8 = if (std.mem.eql(u8, args[i], "--ecu"))
+                &ecu
+            else if (std.mem.eql(u8, args[i], "--rows"))
+                &rows
+            else
+                null;
+            if (slot) |sl| {
+                if (i + 1 >= args.len or sl.* != null) return usage(err, "{s} needs one value", .{args[i]});
+                i += 1;
+                sl.* = args[i];
+            } else if (std.mem.startsWith(u8, args[i], "--")) {
+                return usage(err, "gate-screen does not take {s}", .{args[i]});
+            } else try sgbds.append(gpa, args[i]);
+        }
+        if (ecu == null or rows == null or sgbds.items.len == 0) return usage(err, "gate-screen needs --ecu DIR, --rows FILE and at least one SGBD", .{});
+        return withUsage(err, try gate_screen.gateScreen(io, gpa, .{
+            .ecu_path = ecu.?,
+            .sgbds = sgbds.items,
+            .with_args = with_args.items,
+            .temp_dir = temp_dir,
+        }, rows.?, err));
     }
     return usage(err, "unknown command {s}", .{command});
 }
@@ -2175,4 +2229,79 @@ test "ediabasd-run run and follow on an empty replay: the empty recording is mad
     defer dir.close(testing.io);
     var it = dir.iterate();
     try testing.expectEqual(null, try it.next(testing.io));
+}
+
+// ---- gate-screen ----------------------------------------------------------------------------
+
+test "ediabasd-run gate-screen on the fixtures: fix_gate's rows are gate-rows.jsonl's, fix_gate_dcan's nothing_sent with IFH-0014" {
+    // The screen's own tests (src/testing/fixtures.zig) hold every row; this holds the command:
+    // its arguments, the file it writes and what it says.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const o = @import("cli_options");
+    const ecu = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.fixtures_ecu, a);
+    const r = try c.run(&.{ "gate-screen", "--ecu", ecu, "--rows", "rows.jsonl", "fix_gate", "fix_gate_dcan" });
+    try testing.expectEqual(@as(u8, 0), r.code);
+    try testing.expectEqualStrings("ediabasd-run: 8 rows of 2 SGBDs written to rows.jsonl: refused 1, let_through 1, nothing_sent 6\n" ++
+        "ediabasd-run: parameter blocks: 2 SGBDs set one, the longest 30 elements; 0 SGBDs ran xsetpar with IFH-0041 trapped, 0 of them for a concept with no transport here\n", r.stderr);
+    const golden = try readAbs(a, o.gate_rows);
+    const got = try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited);
+    var want_lines: usize = 0;
+    var lines = std.mem.splitScalar(u8, got, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        if (std.mem.startsWith(u8, line, "{\"sgbd\":\"fix_gate_dcan\",")) {
+            try testing.expect(std.mem.endsWith(u8, line, ",\"outcome\":\"nothing_sent\",\"frame\":null,\"service\":null,\"refusal\":null,\"error\":\"EDIABAS_IFH_0014\"}"));
+        } else {
+            try testing.expect(std.mem.indexOf(u8, golden, try std.fmt.allocPrint(a, "{s}\n", .{line})) != null);
+            want_lines += 1;
+        }
+    }
+    // {"policyVersion":N} and fix_gate's four.
+    try testing.expectEqual(5, want_lines);
+    try testing.expectEqual(std.mem.count(u8, golden, "\n"), std.mem.count(u8, got, "\n"));
+}
+
+test "ediabasd-run gate-screen: --rows inside the Ecu folder is refused (exit 2) and nothing is written" {
+    // Ruling P4-R15: as the runner's other outputs, by the real path FILE has or will have.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const o = @import("cli_options");
+    var src = try std.Io.Dir.cwd().openDir(testing.io, o.fixtures_ecu, .{});
+    defer src.close(testing.io);
+    try c.tmp.dir.createDirPath(testing.io, "Ecu");
+    var dst = try c.tmp.dir.openDir(testing.io, "Ecu", .{});
+    defer dst.close(testing.io);
+    try src.copyFile("fix_gate.prg", dst, "fix_gate.prg", testing.io, .{});
+    try c.tmp.dir.createDirPath(testing.io, "elsewhere");
+    for ([_][]const u8{ "Ecu/rows.jsonl", "elsewhere/../ecu/rows.jsonl", "Ecu" }) |rows| {
+        const r = try c.run(&.{ "gate-screen", "--ecu", "Ecu", "--rows", rows, "fix_gate" });
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd-run: --rows must be outside the Ecu folder it reads: "));
+    }
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "Ecu/rows.jsonl", .{}));
+    // Outside it, the same command writes its rows.
+    const ok = try c.run(&.{ "gate-screen", "--ecu", "Ecu", "--rows", "elsewhere/rows.jsonl", "fix_gate" });
+    try testing.expectEqual(@as(u8, 0), ok.code);
+    const text = try c.tmp.dir.readFileAlloc(testing.io, "elsewhere/rows.jsonl", a, .unlimited);
+    try testing.expectEqual(5, std.mem.count(u8, text, "\n"));
+}
+
+test "ediabasd-run gate-screen: a missing --ecu, --rows or SGBD, or an option it does not take, is a usage error" {
+    const c = try Cli.init();
+    defer c.deinit();
+    for ([_][]const []const u8{
+        &.{ "gate-screen", "--rows", "r.jsonl", "fix_gate" },
+        &.{ "gate-screen", "--ecu", "Ecu", "fix_gate" },
+        &.{ "gate-screen", "--ecu", "Ecu", "--rows", "r.jsonl" },
+        &.{ "gate-screen", "--ecu", "Ecu", "--rows", "r.jsonl", "--out", "x", "fix_gate" },
+        &.{ "gate-screen", "--ecu", "Ecu", "--rows", "r.jsonl", "fix_gate", "--with-args" },
+    }) |args| {
+        const r = try c.run(args);
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try testing.expect(std.mem.indexOf(u8, r.stderr, "usage: ediabasd-run listing FILE") != null);
+    }
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "r.jsonl", .{}));
 }

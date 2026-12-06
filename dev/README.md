@@ -36,10 +36,22 @@ whose arguments are optional. `--refused` writes the refused pairs for `dev/m2/g
 (names and service bytes only), which the job-list test checks every M2 list against. Results:
 [m2-results.md](../docs/native/m2-results.md), section 2.
 
+`--rows FILE` writes one JSON line per probe (format: [golden/README.md](golden/README.md),
+`gate-rows.jsonl`); `ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]...
+SGBD...` (`ediabasd/src/dev/gate_screen.zig`) writes the same rows for the Zig engine, so `diff`
+compares the two engines. Where they differ by design: an SGBD that sets D-CAN (decision J, the
+Zig engine answers IFH-0014). The Zig tool also prints, totals only, the longest parameter block
+an `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 trapped, counted on the
+paths the probes reached. Each writes only its own files; the Zig tool refuses a FILE
+inside DIR (exit 2).
+
 ```sh
 DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build dev/gate-screen
 DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec dev/gate-screen/bin/Debug/net10.0/gate-screen \
   --ecu ~/ediabas-ecu/Ecu --out ~/m2/gate-screen.json --refused dev/m2/gate-refused.json \
+  --with-args E60:IDENT_FUNKTIONAL --with-args E60:FS_LESEN_FUNKTIONAL NVE_65 CAS …
+(cd ediabasd && zig build runner)
+ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu ~/ediabas-ecu/Ecu --rows ~/m3/d/zig.jsonl \
   --with-args E60:IDENT_FUNKTIONAL --with-args E60:FS_LESEN_FUNKTIONAL NVE_65 CAS …
 ```
 

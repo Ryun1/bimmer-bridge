@@ -59,6 +59,7 @@ pub const link = struct {
 
 /// Developer tools, reached only from tests and the dev runner (src/dev/run_main.zig).
 pub const dev = struct {
+    pub const gate_screen = @import("dev/gate_screen.zig");
     pub const init_census = @import("dev/init_census.zig");
     pub const listing = @import("dev/listing.zig");
     pub const run_jobs = @import("dev/run_jobs.zig");

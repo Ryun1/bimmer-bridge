@@ -5,7 +5,7 @@
 //! capture interface); the Zig engine is judged against what it gives.
 //!
 //! `fixtures OUT_DIR` writes `fix_core.prg`, `fix_files.prg`, `fix_host.prg`, `fix_iface.prg`,
-//! `fix_clock.prg` and `fixture.txt` into OUT_DIR.
+//! `fix_clock.prg`, `fix_gate.prg`, `fix_gate_dcan.prg` and `fixture.txt` into OUT_DIR.
 //! `zig build fixtures` runs it into zig-out/fixtures/Ecu. The files are never tracked.
 //!
 //! fix_core.prg is for the Zig interpreter core (plan 2): its jobs run the ported opcodes upstream's
@@ -1100,6 +1100,83 @@ pub fn fixClock(arena: std.mem.Allocator) []u8 {
         .build();
 }
 
+// fix_gate.prg and fix_gate_dcan.prg (plan 4, task 10): what the gate screen judges, without a
+// BMW file. Neither is in fixture-jobs.json: only `gate-screen` runs them (dev/golden/gate-rows.jsonl).
+
+/// A parameter block as xsetpar reads longs: each value little-endian in 4 bytes (byte 1 of the
+/// block, the concept's high byte 0x01, is what makes OpXsetpar read longs).
+fn longBlock(comptime values: []const u32) best_asm.Arg {
+    const bytes = comptime blk: {
+        var out: [values.len * 4]u8 = undefined;
+        for (values, 0..) |v, i| std.mem.writeInt(u32, out[i * 4 ..][0..4], v, .little);
+        const final = out;
+        break :blk final;
+    };
+    return bytesArg(&bytes);
+}
+
+/// BMW-FAST as the link cases set it (dev/golden/link-cases.json): concept 0x010F, 115200 baud,
+/// 1200 ms, 20 ms, 10 ms, 2 retries on 7F xx 78, 5000 ms.
+const gate_fast_block = [_]u32{ 0x010F, 115200, 1200, 20, 10, 2, 5000 };
+/// D-CAN: 30 values, upstream's least (Obd:827), its timeouts where Obd:837 to :840 read them.
+const gate_dcan_block = [_]u32{ 0x0110, 0, 0, 0, 0, 0, 0, 1200, 20, 5000, 2 } ++ [_]u32{0} ** 19;
+/// The link cases' "ident answered" request, and their "refused write" request (a service the
+/// gate refuses under BMW-FAST).
+const gate_ident = "\x82\x12\xF1\x1A\x80";
+const gate_write = "\x83\x12\xF1\x14\xFF\xFF";
+
+/// INITIALISIERUNG: xconnect, xsetpar of `block`, the ident request too when `sends`, DONE 1.
+fn gateInit(arena: std.mem.Allocator, comptime block: []const u32, sends: bool) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xconnect", .none, .none) // xconnect
+        .op("xsetpar", longBlock(block), .none); // xsetpar {block}
+    if (sends) _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg(gate_ident)); // xsend S1, {82 12 F1 1A 80}
+    _ = a.op("ergi", str("DONE"), .{ .imm16 = 1 }); // ergi    "DONE", #1
+    return end(&a);
+}
+
+/// A job that sends `telegram` and stores the answer.
+fn gateSend(arena: std.mem.Allocator, comptime telegram: []const u8) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg(telegram)) // xsend   S1, {telegram}
+        .op("ergy", str("ANTWORT"), .{ .reg_s = reg.S1 }); // ergy    "ANTWORT", S1
+    return end(&a);
+}
+
+/// A job that sends nothing.
+fn gateNothing(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("ergi", str("WERT"), .{ .imm16 = 1 }); // ergi    "WERT", #1
+    return end(&a);
+}
+
+/// The gate fixtures' jobs, with `init` as INITIALISIERUNG. The names come from policy.json:
+/// IDENT (allow.globalExact), STATUS_LEER, STATUS_GESPERRT and STATUS_KANAL (allow.patterns
+/// ^STATUS_), FS_LOESCHEN (deny.substrings LOESCH). STATUS_KANAL declares an argument; it and
+/// FS_LOESCHEN send if they are ever run.
+fn gateSgbd(arena: std.mem.Allocator, ecu: []const u8, init: []const u8) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info(std.fmt.allocPrint(arena, "ECU:{s}\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n", .{ecu}) catch @panic("out of memory"))
+        .job("INITIALISIERUNG", "JOBCOMMENT:Connects and sets the parameter block\n", init)
+        .job("IDENT", "JOBCOMMENT:Sends the ident request 82 12 F1 1A 80\n", gateSend(arena, gate_ident))
+        .job("STATUS_LEER", "JOBCOMMENT:Sends nothing\n", gateNothing(arena))
+        .job("STATUS_GESPERRT", "JOBCOMMENT:Sends 83 12 F1 14 FF FF, which the gate refuses\n", gateSend(arena, gate_write))
+        .job("STATUS_KANAL", "JOBCOMMENT:Takes an argument\nARG:KANAL\nARGTYPE:int\nARGCOMMENT:the channel\n", gateSend(arena, gate_ident))
+        .job("FS_LOESCHEN", "JOBCOMMENT:A name the policy refuses\n", gateSend(arena, gate_write))
+        .build();
+}
+
+/// fix_gate.prg: a BMW-FAST SGBD, for the gate screen.
+pub fn fixGate(arena: std.mem.Allocator) []u8 {
+    return gateSgbd(arena, "FIX_GATE", gateInit(arena, &gate_fast_block, false));
+}
+
+/// fix_gate_dcan.prg: the same jobs, its INITIALISIERUNG setting D-CAN, which this engine answers
+/// with IFH-0014 (decision J) and the .NET engine runs.
+pub fn fixGateDcan(arena: std.mem.Allocator) []u8 {
+    return gateSgbd(arena, "FIX_GATE_DCAN", gateInit(arena, &gate_dcan_block, false));
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
@@ -1120,6 +1197,8 @@ pub fn main(init: std.process.Init) !u8 {
     try dir.writeFile(io, .{ .sub_path = "fix_host.prg", .data = fixHost(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_iface.prg", .data = fixIface(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_clock.prg", .data = fixClock(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_gate.prg", .data = fixGate(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_gate_dcan.prg", .data = fixGateDcan(arena) });
     try dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
     return 0;
 }
@@ -1683,4 +1762,209 @@ test "the fixtures' test binary holds no device open" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try ediabasd.testing.symbols.expectNoDeviceOpenInSelf(std.testing.io, arena.allocator());
+}
+
+// The gate screen (src/dev/gate_screen.zig) on the gate fixtures. Here, not in gate_screen.zig:
+// the fixtures are built in this module, which the engine's module cannot import.
+
+const gate_screen = ediabasd.dev.gate_screen;
+
+/// fix_gate with an INITIALISIERUNG that sends the ident request (not written by `fixtures`).
+fn fixGateInitSends(arena: std.mem.Allocator) []u8 {
+    return gateSgbd(arena, "FIX_GATE_SENDS", gateInit(arena, &gate_fast_block, true));
+}
+
+/// A parameter block as xsetpar reads words: each value little-endian in 2 bytes (byte 1 of the
+/// block, 0x00 for a concept below 0x100, makes OpXsetpar read words).
+fn wordBlock(comptime values: []const u16) best_asm.Arg {
+    const bytes = comptime blk: {
+        var out: [values.len * 2]u8 = undefined;
+        for (values, 0..) |v, i| std.mem.writeInt(u16, out[i * 2 ..][0..2], v, .little);
+        const final = out;
+        break :blk final;
+    };
+    return bytesArg(&bytes);
+}
+
+/// An SGBD whose INITIALISIERUNG masks IFH-0041's trap and sets a DS2 block (a concept upstream has
+/// a transport for and this engine has not): what ruling P4-R9's tally counts.
+fn fixGateTrap(arena: std.mem.Allocator) []u8 {
+    const bit = ediabasd.interp.errors.trapBit(ediabasd.interp.errors.ifh_0041);
+    var a: Asm = .init(arena);
+    _ = a.op("settmr", .{ .imm32 = @as(u32, 1) << bit }, .none) // settmr  #(IFH-0041's bit)
+        .op("xconnect", .none, .none) // xconnect
+        .op("xsetpar", wordBlock(&.{ 0x0006, 9600, 0, 0, 0, 1200, 20, 10 }), .none) // xsetpar {DS2}
+        .op("ergi", str("DONE"), .{ .imm16 = 1 }); // ergi    "DONE", #1
+    return gateSgbd(arena, "FIX_GATE_TRAP", end(&a));
+}
+
+/// The gate fixtures written to a temp Ecu folder (fix_gate, fix_gate_dcan, fix_gate_sends and fix_gate_trap),
+/// screened as `gate-screen` screens `sgbds`, with the rows as the rows file writes them.
+const GateRun = struct {
+    tmp: testing.TmpDir,
+    arena: std.heap.ArenaAllocator,
+    screened: gate_screen.Screened,
+    text: []const u8,
+
+    fn init(sgbds: []const []const u8, with_args: []const []const u8) !*GateRun {
+        const g = try testing.allocator.create(GateRun);
+        errdefer testing.allocator.destroy(g);
+        g.tmp = testing.tmpDir(.{});
+        errdefer g.tmp.cleanup();
+        g.arena = std.heap.ArenaAllocator.init(testing.allocator);
+        errdefer g.arena.deinit();
+        const a = g.arena.allocator();
+        try g.tmp.dir.createDirPath(testing.io, "Ecu");
+        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate.prg", .data = fixGate(a) });
+        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_dcan.prg", .data = fixGateDcan(a) });
+        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_sends.prg", .data = fixGateInitSends(a) });
+        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_trap.prg", .data = fixGateTrap(a) });
+        const root = try g.tmp.dir.realPathFileAlloc(testing.io, ".", a);
+        g.screened = try gate_screen.screen(testing.io, testing.allocator, a, .{
+            .ecu_path = try std.fs.path.join(a, &.{ root, "Ecu" }),
+            .sgbds = sgbds,
+            .with_args = with_args,
+            .temp_dir = root,
+        });
+        var out: std.Io.Writer.Allocating = .init(a);
+        try gate_screen.writeRows(&out.writer, g.screened);
+        g.text = out.written();
+        return g;
+    }
+
+    fn deinit(g: *GateRun) void {
+        g.tmp.cleanup();
+        g.arena.deinit();
+        testing.allocator.destroy(g);
+    }
+
+    /// The row of `sgbd`'s `job`; null when the screen made none.
+    fn row(g: *const GateRun, sgbd_name: []const u8, job: []const u8) ?gate_screen.Row {
+        for (g.screened.rows) |r| {
+            if (std.mem.eql(u8, r.sgbd, sgbd_name) and std.mem.eql(u8, r.job, job)) return r;
+        }
+        return null;
+    }
+};
+
+fn expectRow(want: gate_screen.Row, got: ?gate_screen.Row) !void {
+    const r = got orelse {
+        std.debug.print("no row for {s} {s}\n", .{ want.sgbd, want.job });
+        return error.TestUnexpectedResult;
+    };
+    try testing.expectEqualStrings(want.sgbd, r.sgbd);
+    try testing.expectEqualStrings(want.job, r.job);
+    try testing.expectEqual(want.outcome, r.outcome);
+    for ([_]?[]const u8{ want.frame, want.service, want.refusal, want.@"error" }, [_]?[]const u8{ r.frame, r.service, r.refusal, r.@"error" }) |w, g| {
+        if (w) |text| try testing.expectEqualStrings(text, g orelse "<null>") else try testing.expectEqual(null, g);
+    }
+}
+
+test "gate-screen: a job that sends is let through with its first frame and service byte; the empty replay then fails it" {
+    const g = try GateRun.init(&.{"fix_gate"}, &.{});
+    defer g.deinit();
+    // The empty replay has no answer: the transmit fails as the .NET engine's does (IFH-0003).
+    try expectRow(.{ .sgbd = "fix_gate", .job = "IDENT", .outcome = .let_through, .frame = "8212F11A801F", .service = "1A", .@"error" = "EDIABAS_IFH_0003" }, g.row("fix_gate", "IDENT"));
+}
+
+test "gate-screen: a job whose first frame the gate refuses is refused with the gate's reason" {
+    // A write (service 14) under BMW-FAST: libkline's gate refuses the service and latches.
+    const g = try GateRun.init(&.{"fix_gate"}, &.{});
+    defer g.deinit();
+    try expectRow(.{ .sgbd = "fix_gate", .job = "STATUS_GESPERRT", .outcome = .refused, .frame = "8312F114FFFF98", .service = "14", .refusal = "service", .@"error" = "EDIABAS_IFH_0003" }, g.row("fix_gate", "STATUS_GESPERRT"));
+}
+
+test "gate-screen: a job that sends nothing is nothing_sent" {
+    const g = try GateRun.init(&.{"fix_gate"}, &.{});
+    defer g.deinit();
+    try expectRow(.{ .sgbd = "fix_gate", .job = "STATUS_LEER", .outcome = .nothing_sent }, g.row("fix_gate", "STATUS_LEER"));
+    // INITIALISIERUNG connects and sets BMW-FAST, and sends nothing.
+    try expectRow(.{ .sgbd = "fix_gate", .job = gate_screen.init_job, .outcome = .nothing_sent }, g.row("fix_gate", gate_screen.init_job));
+}
+
+test "gate-screen: an SGBD whose INITIALISIERUNG sends is reported as not screened past it" {
+    const g = try GateRun.init(&.{"fix_gate_sends"}, &.{});
+    defer g.deinit();
+    // Its one row: every job's first telegram would be INITIALISIERUNG's.
+    try testing.expectEqual(1, g.screened.rows.len);
+    try expectRow(.{ .sgbd = "fix_gate_sends", .job = gate_screen.init_job, .outcome = .let_through, .frame = "8212F11A801F", .service = "1A", .@"error" = "EDIABAS_IFH_0003" }, g.screened.rows[0]);
+}
+
+test "gate-screen: a job the policy refuses by name, or that takes an argument, is not run" {
+    const g = try GateRun.init(&.{"fix_gate"}, &.{});
+    defer g.deinit();
+    // FS_LOESCHEN (deny.substrings LOESCH) and STATUS_KANAL (ARG:KANAL) have no row, and nor
+    // has INITIALISIERUNG but as <init>.
+    try testing.expectEqual(null, g.row("fix_gate", "FS_LOESCHEN"));
+    try testing.expectEqual(null, g.row("fix_gate", "STATUS_KANAL"));
+    try testing.expectEqual(null, g.row("fix_gate", "INITIALISIERUNG"));
+    try testing.expectEqual(4, g.screened.rows.len);
+    // --with-args SGBD:JOB (any case) runs a job that declares arguments; never one the policy
+    // refuses.
+    const w = try GateRun.init(&.{"fix_gate"}, &.{ "FIX_GATE:status_kanal", "fix_gate:FS_LOESCHEN" });
+    defer w.deinit();
+    try expectRow(.{ .sgbd = "fix_gate", .job = "STATUS_KANAL", .outcome = .let_through, .frame = "8212F11A801F", .service = "1A", .@"error" = "EDIABAS_IFH_0003" }, w.row("fix_gate", "STATUS_KANAL"));
+    try testing.expectEqual(null, w.row("fix_gate", "FS_LOESCHEN"));
+}
+
+test "gate-screen: an SGBD that sets D-CAN is nothing_sent with IFH-0014" {
+    // The expected difference from the .NET engine (decision J): this engine has no D-CAN
+    // transport and answers the block with IFH-0014, so INITIALISIERUNG fails before anything is
+    // sent, and every job with it.
+    const g = try GateRun.init(&.{"fix_gate_dcan"}, &.{});
+    defer g.deinit();
+    try testing.expectEqual(4, g.screened.rows.len);
+    for ([_][]const u8{ gate_screen.init_job, "IDENT", "STATUS_GESPERRT", "STATUS_LEER" }) |job| {
+        try expectRow(.{ .sgbd = "fix_gate_dcan", .job = job, .outcome = .nothing_sent, .@"error" = "EDIABAS_IFH_0014" }, g.row("fix_gate_dcan", job));
+    }
+}
+
+test "gate-screen rows of fix_gate are gate-rows.jsonl's, byte for byte; fix_gate_dcan's differ only as the D-CAN test says" {
+    const golden = @embedFile("gate_rows");
+    // The order the .NET tool was given; the rows are sorted all the same.
+    const g = try GateRun.init(&.{ "fix_gate_dcan", "fix_gate" }, &.{});
+    defer g.deinit();
+    const a = g.arena.allocator();
+    // What the golden file's fix_gate_dcan rows become here: nothing_sent with IFH-0014, nothing
+    // else (the D-CAN test's row).
+    var want: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, golden, '\n');
+    var dcan: usize = 0;
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        const prefix = "{\"sgbd\":\"fix_gate_dcan\",\"job\":\"";
+        if (std.mem.startsWith(u8, line, prefix)) {
+            const job_end = std.mem.indexOfScalarPos(u8, line, prefix.len, '"') orelse return error.TestUnexpectedResult;
+            try want.print(a, "{s}{s}\",\"outcome\":\"nothing_sent\",\"frame\":null,\"service\":null,\"refusal\":null,\"error\":\"EDIABAS_IFH_0014\"}}\n", .{ prefix, line[prefix.len..job_end] });
+            dcan += 1;
+        } else try want.print(a, "{s}\n", .{line});
+    }
+    try testing.expectEqual(4, dcan);
+    try testing.expectEqualStrings(want.items, g.text);
+    // fix_gate's rows are the golden file's own lines.
+    var fix_gate_rows: usize = 0;
+    var got = std.mem.splitScalar(u8, g.text, '\n');
+    while (got.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "{\"sgbd\":\"fix_gate\",")) continue;
+        try testing.expect(std.mem.indexOf(u8, golden, line) != null);
+        fix_gate_rows += 1;
+    }
+    try testing.expectEqual(4, fix_gate_rows);
+}
+
+test "gate-screen tallies the parameter blocks and the IFH-0041 traps around xsetpar (rulings P4-R9, P4-R14)" {
+    // fix_gate sets 7 values, fix_gate_dcan 30; neither masks IFH-0041's trap.
+    const g = try GateRun.init(&.{ "fix_gate", "fix_gate_dcan" }, &.{});
+    defer g.deinit();
+    try testing.expectEqual(2, g.screened.tally.sgbds_setting);
+    try testing.expectEqual(30, g.screened.tally.longest_block);
+    try testing.expectEqual(0, g.screened.tally.sgbds_trapping);
+    try testing.expectEqual(0, g.screened.tally.sgbds_trapping_no_transport);
+    // fix_gate_trap masks IFH-0041 and sets DS2 (8 values): counted both ways.
+    const t = try GateRun.init(&.{ "fix_gate", "fix_gate_trap" }, &.{});
+    defer t.deinit();
+    try testing.expectEqual(2, t.screened.tally.sgbds_setting);
+    try testing.expectEqual(8, t.screened.tally.longest_block);
+    try testing.expectEqual(1, t.screened.tally.sgbds_trapping);
+    try testing.expectEqual(1, t.screened.tally.sgbds_trapping_no_transport);
 }
