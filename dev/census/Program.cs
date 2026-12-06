@@ -6,7 +6,7 @@
 //                                              `ediabasd-run init-census` writes too
 //   census opcodes  <ecuPath> [--json <out>]   opcode counts over every .prg/.grp, flagging the
 //                                              ones EdiabasLib does not implement
-//   census ds2      <ecuPath> [--json <out>] [--only a.prg,b.prg]
+//   census ds2      <ecuPath> [--json <out>] [--only a.prg,b.prg] [--run-seconds N]
 //                                              what each DS2 file's jobs send, run without arguments
 //                                              against a fake module (the DS2 plan, task 1); counts
 //                                              only on stdout and stderr, names and telegrams in
@@ -37,6 +37,7 @@ public static class Program
         if (args.Length > 0 && args[0] == "listing-hashes") return ListingHashes(args);
         if (args.Length < 2) return Usage();
         string json = null, rows = null, only = null;
+        int? runSeconds = null;
         var pos = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -45,6 +46,14 @@ public static class Program
             {
                 if (i + 1 >= args.Length || rows != null) return Usage();
                 rows = ExpandHome(args[++i]);
+                continue;
+            }
+            if (args[i] == "--run-seconds")
+            {
+                if (i + 1 >= args.Length || runSeconds != null
+                    || !int.TryParse(args[++i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var secs))
+                    return Usage();
+                runSeconds = secs;
                 continue;
             }
             if (args[i] == "--only")
@@ -57,7 +66,7 @@ public static class Program
         }
         if (pos.Count != 2) return Usage();
         if (rows != null && pos[0] != "concepts") return Usage();
-        if (only != null && pos[0] != "ds2") return Usage();
+        if ((only != null || runSeconds != null) && pos[0] != "ds2") return Usage();
         var ecuPath = Path.GetFullPath(ExpandHome(pos[1]));
         if (!Directory.Exists(ecuPath))
         {
@@ -68,7 +77,7 @@ public static class Program
         switch (pos[0])
         {
             case "concepts": return Concepts(ecuPath, json, rows);
-            case "ds2": return Ds2(ecuPath, json, only);
+            case "ds2": return Ds2(ecuPath, json, only, runSeconds);
             case "opcodes": return Opcodes(ecuPath, json);
             default: return Usage();
         }
@@ -78,7 +87,7 @@ public static class Program
     {
         Console.Error.WriteLine("usage: census concepts <ecuPath> [--json <out>] [--rows FILE]");
         Console.Error.WriteLine("       census opcodes  <ecuPath> [--json <out>]");
-        Console.Error.WriteLine("       census ds2      <ecuPath> [--json <out>] [--only a.prg,b.prg]");
+        Console.Error.WriteLine("       census ds2      <ecuPath> [--json <out>] [--only a.prg,b.prg] [--run-seconds N]");
         Console.Error.WriteLine("       census listing FILE");
         Console.Error.WriteLine("       census listing-hashes DIR --out FILE");
         Console.Error.WriteLine();
@@ -104,6 +113,8 @@ public static class Program
         Console.Error.WriteLine("  stderr carry counts only, never a file name, job name or telegram; the rows go to --json, which");
         Console.Error.WriteLine("  must be outside the folder and outside any git work tree (exit 2), and is written whole beside");
         Console.Error.WriteLine("  its real path, then renamed over it. --only: the .prg names to read, comma-separated.");
+        Console.Error.WriteLine("  --run-seconds: each run's clock limit (default 10; 0: none); a run also stops after a million");
+        Console.Error.WriteLine("  opcodes. Neither cuts a wait: EdiabasLib checks between opcodes.");
         return 2;
     }
 
@@ -222,7 +233,7 @@ public static class Program
 
     /// `census ds2` (the DS2 plan, task 1; ruling P10-F9): the tally, counts only, on stdout; the
     /// report to --json, refused inside the Ecu folder and inside any git work tree.
-    static int Ds2(string ecuPath, string json, string only)
+    static int Ds2(string ecuPath, string json, string only, int? runSeconds)
     {
         ecuPath = RealPaths.Of(ecuPath) ?? ecuPath;
         string jsonPath = null;
@@ -247,7 +258,9 @@ public static class Program
         }
         var onlyList = only?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         Ds2Report report;
-        try { report = Ds2Census.Run(ecuPath, onlyList); }
+        var clock = runSeconds == null ? Ds2Census.DefaultRunLimit
+            : runSeconds == 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(runSeconds.Value);
+        try { report = Ds2Census.Run(ecuPath, onlyList, clock); }
         catch (Exception ex)
         {
             // The type only: a message could name a file.

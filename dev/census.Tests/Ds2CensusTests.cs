@@ -10,12 +10,19 @@ namespace Census.Tests;
 /// the census went the unsafe way.
 public class Ds2CensusTests
 {
-    /// fix_ds2x's STATUS_LOOP runs until the limit: 3 s keeps its four runs short, and every
-    /// other job of these files ends in milliseconds.
-    static readonly TimeSpan ExtraLimit = TimeSpan.FromSeconds(3);
+    /// Every census the tests run has no clock limit (ruling P10-F8: no test depends on machine
+    /// load): fix_ds2x's STATUS_LOOP is stopped by the opcode limit, which no other fixture job
+    /// comes near (each runs a few dozen opcodes, INITIALISIERUNG's included).
+    const long TestOpcodes = 100_000;
 
-    static readonly Lazy<Ds2Report> Ds2 = new(() => Ds2Census.Run(FixtureEcu(), only: ["fix_ds2.prg"]));
-    static readonly Lazy<Ds2Report> Extra = new(() => Ds2Census.Run(FixtureEcu(), only: ["fix_ds2i.prg", "fix_ds2x.prg"], runLimit: ExtraLimit));
+    static Ds2Report Census(string dir, params string[] only) =>
+        Ds2Census.Run(dir, only.Length == 0 ? null : only, runLimit: Timeout.InfiniteTimeSpan, maxOpcodes: TestOpcodes);
+
+    /// The command's flag for the same: no clock limit.
+    static readonly string[] NoClock = ["--run-seconds", "0"];
+
+    static readonly Lazy<Ds2Report> Ds2 = new(() => Census(FixtureEcu(), "fix_ds2.prg"));
+    static readonly Lazy<Ds2Report> Extra = new(() => Census(FixtureEcu(), "fix_ds2i.prg", "fix_ds2x.prg"));
 
     /// ediabasd/zig-out/fixtures/Ecu, written by `zig build fixtures` (Census.Tests.csproj runs it).
     static string FixtureEcu()
@@ -47,7 +54,7 @@ public class Ds2CensusTests
     [Fact]
     public void TheFixture_GivesItsParametersAndEachJobsTelegrams()
     {
-        var r = Ds2Census.Run(FixtureEcu(), only: ["fix_ds2.prg"]);
+        var r = Census(FixtureEcu(), "fix_ds2.prg");
         var f = Assert.Single(r.Files);
         Assert.Equal(new uint[] { 6, 9600, 0x12, 0, 0, 500, 25, 20, 0 }, f.Params);
         Assert.Equal(("init", "no_send"), (Job(f, "INITIALISIERUNG").Class, Job(f, "INITIALISIERUNG").Status));
@@ -80,7 +87,7 @@ public class Ds2CensusTests
     [Fact]
     public void TheSameBytesFromAReadAndAnotherJob_AreAConflict()
     {
-        var c = Assert.Single(Ds2Census.Run(FixtureEcu(), only: ["fix_ds2.prg"]).Conflicts);
+        var c = Assert.Single(Census(FixtureEcu(), "fix_ds2.prg").Conflicts);
         Assert.Equal(("12", "0B 03"), (c.Address, c.Data));
         Assert.Equal(["fix_ds2.prg:STATUS_FIX"], c.ReadJobs);
         Assert.Equal(["fix_ds2.prg:STEUERN_FIX"], c.OtherJobs);
@@ -89,7 +96,7 @@ public class Ds2CensusTests
     [Fact] // Review Focus 4
     public void ASendInInitialisierung_AndAnSgbdChecksum_AreSeen()
     {
-        var f = Assert.Single(Ds2Census.Run(FixtureEcu(), only: ["fix_ds2i.prg"]).Files);
+        var f = Assert.Single(Census(FixtureEcu(), "fix_ds2i.prg").Files);
         Assert.Equal(10, f.Params.Length);
         Assert.Equal(("init", "constant"), (Job(f, "INITIALISIERUNG").Class, Job(f, "INITIALISIERUNG").Status));
         Assert.Equal(["12 04 00 16"], Job(f, "INITIALISIERUNG").Sends.Select(s => s.Hex));
@@ -98,7 +105,7 @@ public class Ds2CensusTests
     [Fact] // upstream's test SGBDs set no concept
     public void AFileThatIsNotDs2_IsLeftOut()
     {
-        var r = Ds2Census.Run(TestFiles.TempCopy("cmd_test1.prg", "base1.prg"));
+        var r = Census(TestFiles.TempCopy("cmd_test1.prg", "base1.prg"));
         Assert.Empty(r.Files);
         Assert.Equal(2, r.LeftOut.Count);
     }
@@ -108,7 +115,7 @@ public class Ds2CensusTests
     {
         var dir = FixtureCopy("fix_ds2.prg");
         System.IO.File.WriteAllBytes(Path.Combine(dir, "bad.prg"), [0x40, 0x45]);
-        var r = Ds2Census.Run(dir);
+        var r = Census(dir);
         Assert.Equal("fix_ds2.prg", Assert.Single(r.Files).File);
         Assert.Equal(new Ds2LeftOut("bad.prg", "unreadable"), Assert.Single(r.LeftOut));
         Assert.Equal(1, Tally(r, "left out: unreadable"));
@@ -135,7 +142,7 @@ public class Ds2CensusTests
         var bytes = System.IO.File.ReadAllBytes(Path.Combine(FixtureEcu(), "fix_ds2.prg"));
         BitConverter.GetBytes(-1).CopyTo(bytes, 0x94); // no version info: BESTDIS throws
         System.IO.File.WriteAllBytes(Path.Combine(dir, "fix_ds2u.prg"), bytes);
-        var r = Ds2Census.Run(dir);
+        var r = Census(dir);
 
         var u = File(r, "fix_ds2u.prg");
         Assert.All(u.Jobs, j => Assert.False(j.Listed));
@@ -260,7 +267,7 @@ public class Ds2CensusTests
 
     // P10-F8: each run has a limit; a run that hits it is an abort, counted.
 
-    [Fact]
+    [Fact] // with no clock limit: the opcode limit alone stops it
     public void AJobThatNeverEnds_IsAbortedAtTheLimit_AndTallied()
     {
         var j = Job(ExtraFile(), "STATUS_LOOP");
@@ -283,6 +290,16 @@ public class Ds2CensusTests
         Assert.Equal(1, Tally(Ds2.Value, "jobs with UsesFrequent"));
         Assert.Equal(1, Tally(Ds2.Value, "jobs read variable"));
         Assert.Equal(1, Tally(Ds2.Value, "jobs init no_send"));
+    }
+
+    [Fact]
+    public void TheCommand_TakesTheClockLimit_AndRefusesABadOne()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg");
+        Assert.Equal(0, Command(["ds2", ecu, "--run-seconds", "0"]).Code);
+        Assert.Equal(2, Command(["ds2", ecu, "--run-seconds", "-1"]).Code);
+        Assert.Equal(2, Command(["ds2", ecu, "--run-seconds", "ten"]).Code);
+        Assert.Equal(2, Command(["opcodes", ecu, "--run-seconds", "5"]).Code);
     }
 
     [Fact] // P10-F14: a fixed length below 4 gives that many bytes
@@ -321,7 +338,7 @@ public class Ds2CensusTests
         var outDir = TestFiles.EmptyDir();
         var json = Path.Combine(outDir, "ds2.json");
 
-        var (code, stdout, stderr) = Command("ds2", ecu, "--json", json);
+        var (code, stdout, stderr) = Command(["ds2", ecu, "--json", json, .. NoClock]);
         Assert.Equal(0, code);
         AssertCountsOnly(stdout + stderr);
         Assert.Contains("files", stdout);
@@ -330,7 +347,7 @@ public class Ds2CensusTests
         Assert.Equal(2, doc.RootElement.GetProperty("files").GetArrayLength());
         Assert.Contains("fix_ds2.prg", System.IO.File.ReadAllText(json)); // names go in the JSON only
 
-        (code, stdout, stderr) = Command("ds2", ecu);
+        (code, stdout, stderr) = Command(["ds2", ecu, .. NoClock]);
         Assert.Equal(0, code);
         AssertCountsOnly(stdout + stderr);
     }
@@ -339,7 +356,7 @@ public class Ds2CensusTests
     public void TheJson_IsRefusedInsideTheEcuFolder()
     {
         var ecu = FixtureCopy("fix_ds2.prg");
-        var (code, stdout, stderr) = Command("ds2", ecu, "--json", Path.Combine(ecu, "sub", "..", "ds2.json"));
+        var (code, stdout, stderr) = Command(["ds2", ecu, "--json", Path.Combine(ecu, "sub", "..", "ds2.json"), .. NoClock]);
         Assert.Equal(2, code);
         AssertCountsOnly(stdout + stderr);
         Assert.Equal(["fix_ds2.prg"], Directory.GetFiles(ecu).Select(Path.GetFileName));
@@ -356,7 +373,7 @@ public class Ds2CensusTests
             else Directory.CreateDirectory(Path.Combine(tree, ".git"));
             var deep = Path.Combine(tree, "a", "b");
             Directory.CreateDirectory(deep);
-            var (code, stdout, stderr) = Command("ds2", ecu, "--json", Path.Combine(deep, "ds2.json"));
+            var (code, stdout, stderr) = Command(["ds2", ecu, "--json", Path.Combine(deep, "ds2.json"), .. NoClock]);
             Assert.Equal(2, code);
             AssertCountsOnly(stdout + stderr);
             Assert.Empty(Directory.GetFiles(deep));
@@ -371,7 +388,7 @@ public class Ds2CensusTests
         var dir = FixtureCopy("fix_ds2.prg");
         System.IO.File.CreateSymbolicLink(Path.Combine(dir, "link.prg"), Path.Combine(FixtureEcu(), "fix_ds2i.prg"));
         System.IO.File.WriteAllBytes(Path.Combine(dir, "empty.prg"), []);
-        var r = Ds2Census.Run(dir);
+        var r = Census(dir);
         Assert.Equal("fix_ds2.prg", Assert.Single(r.Files).File);
         Assert.Equal([new Ds2LeftOut("empty.prg", "not_a_file"), new Ds2LeftOut("link.prg", "not_a_file")], r.LeftOut);
     }

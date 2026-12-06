@@ -53,7 +53,17 @@ public sealed record Ds2Report(IReadOnlyList<Ds2FileRow> Files, IReadOnlyList<Ds
 /// Nothing here opens a port or talks to a car; nothing is written into the folder.
 public static partial class Ds2Census
 {
+    /// The clock limit of one run at the desk (ruling P10-F8). It cannot cut a `wait`: EdiabasLib
+    /// checks the abort between opcodes only (EdiabasNet.cs:5825; OpWait is Thread.Sleep).
     public static readonly TimeSpan DefaultRunLimit = TimeSpan.FromSeconds(10);
+
+    /// The opcode limit of one run: the abort is asked once per opcode (EdiabasNet.cs:5825), so
+    /// this cap is the same on any machine under any load. A million: DS2 jobs are straight-line
+    /// code with short loops over answer bytes and tables (tabseek is one opcode), thousands of
+    /// opcodes at most, so a real job meeting it is unexpected, and one that did would be
+    /// `error`/`incomplete` and tallied ("runs aborted at the limit"), never `constant`. A loop
+    /// costs about a second of one core before it is cut.
+    public const long DefaultMaxOpcodes = 1_000_000;
 
     /// The four runs of every job: three fillers at the default length 8, then length 12 (P10-F7).
     static readonly (byte Filler, int Length)[] RunPlan = [(0x00, 8), (0x55, 8), (0xFF, 8), (0x00, 12)];
@@ -75,9 +85,12 @@ public static partial class Ds2Census
     static readonly MethodInfo CloseSgbdFs = typeof(EdiabasNet).GetMethod("CloseSgbdFs", BindingFlags.NonPublic | BindingFlags.Instance)
         ?? throw new InvalidOperationException("EdiabasNet.CloseSgbdFs not found; the DS2 census needs it (check the EdiabasLib pin)");
 
-    public static Ds2Report Run(string ecuPath, IReadOnlyCollection<string> only = null, TimeSpan? runLimit = null)
+    /// runLimit: the clock limit of each run; Timeout.InfiniteTimeSpan for none (the tests: no test
+    /// may depend on machine load). maxOpcodes: the opcode limit of each run, always in force.
+    public static Ds2Report Run(string ecuPath, IReadOnlyCollection<string> only = null, TimeSpan? runLimit = null,
+        long maxOpcodes = DefaultMaxOpcodes)
     {
-        var limit = runLimit ?? DefaultRunLimit;
+        var limit = new Limits(runLimit ?? DefaultRunLimit, maxOpcodes);
         var files = new List<Ds2FileRow>();
         var leftOut = new List<Ds2LeftOut>();
         foreach (var name in InitEntries.Find(ecuPath))
@@ -91,7 +104,7 @@ public static partial class Ds2Census
     }
 
     /// The file's row, or null and why it is left out.
-    static string OneFile(string ecuPath, string name, TimeSpan limit, out Ds2FileRow row)
+    static string OneFile(string ecuPath, string name, Limits limit, out Ds2FileRow row)
     {
         row = null;
         var path = Path.Combine(ecuPath, name);
@@ -247,12 +260,16 @@ public static partial class Ds2Census
 
     /// One run on a fresh engine: the segments of INITIALISIERUNG, the job and ENDE, and the
     /// error that ended each (ruling P10-F5).
+    /// A run's two limits: the clock (InfiniteTimeSpan: none) and the opcodes.
+    sealed record Limits(TimeSpan Clock, long Opcodes);
+
     sealed record Carried((byte Filler, int Length) Plan, Ds2Segment Init, string InitError, Ds2Segment Job, string JobError, Ds2Segment Exit, string ExitError);
 
-    static Carried Carrier(string ecuPath, string sgbd, string job, (byte Filler, int Length) plan, TimeSpan limit)
+    static Carried Carrier(string ecuPath, string sgbd, string job, (byte Filler, int Length) plan, Limits limit)
     {
         var fake = new Ds2FakeModule(plan.Filler, plan.Length);
         var watch = new Stopwatch();
+        long opcodes = 0;
         bool aborted = false;
         string runError = null, exitError = null;
         int exitAt;
@@ -260,16 +277,19 @@ public static partial class Ds2Census
         try
         {
             ed = EdiabasFactory.Create(ecuPath, fake, noInitForVJobs: true);
+            // Asked once per opcode: past either limit, the job is aborted (P10-F8).
             ed.AbortJobFunc = () =>
             {
-                if (watch.Elapsed <= limit) return false;
-                aborted = true;
-                return true;
+                bool past = ++opcodes > limit.Opcodes
+                    || (limit.Clock != Timeout.InfiniteTimeSpan && watch.Elapsed > limit.Clock);
+                if (past) aborted = true;
+                return past;
             };
             try
             {
                 ed.ResolveSgbdFile(sgbd);
                 watch.Restart();
+                opcodes = 0;
                 ed.ExecuteJob(job);
             }
             catch (Exception ex) { runError = ErrorName(ex, ed, aborted); }
@@ -277,6 +297,7 @@ public static partial class Ds2Census
             fake.MarkExit();
             aborted = false;
             watch.Restart();
+            opcodes = 0;
             try { CloseSgbdFs.Invoke(ed, null); }
             catch (TargetInvocationException tie) { exitError = ErrorName(tie.InnerException ?? tie, ed, aborted); }
         }
@@ -318,7 +339,7 @@ public static partial class Ds2Census
         return m;
     }
 
-    /// "aborted" (the limit), the EDIABAS error's name, or "exception: TYPE".
+    /// "aborted" (either limit), the EDIABAS error's name, or "exception: TYPE".
     static string ErrorName(Exception ex, EdiabasNet ed, bool aborted)
     {
         if (aborted) return "aborted";
