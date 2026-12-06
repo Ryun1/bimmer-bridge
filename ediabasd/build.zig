@@ -189,6 +189,40 @@ pub fn build(b: *std.Build) void {
     install_runner.step.dependOn(test_step);
     b.step("runner", "Install the dev runner to zig-out/dev/ediabasd-run").dependOn(&install_runner.step);
 
+    // The Zig engine on a recording, ediabasd-replay (src/dev/replay_main.zig): the command line
+    // of src/cli.zig with a recording for its cable. Never installed by the default step; `zig
+    // build replay` installs zig-out/dev/ediabasd-replay once every test passes. Its CLI tests
+    // run the compiled executable on the fixtures and job-cases.json's recordings.
+    const replay_exe = b.addExecutable(.{
+        .name = "ediabasd-replay",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/dev/replay_main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "ediabasd", .module = mod }},
+        }),
+    });
+    const replay_options = b.addOptions();
+    replay_options.addOptionPath("exe_path", replay_exe.getEmittedBin());
+    replay_options.addOptionPath("fixtures_ecu", fixtures_dir);
+    const replay_tests_mod = b.createModule(.{
+        .root_source_file = b.path("src/dev/replay_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = mod },
+            .{ .name = "cli_options", .module = replay_options.createModule() },
+        },
+    });
+    replay_tests_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
+    const replay_tests = b.addRunArtifact(b.addTest(.{ .root_module = replay_tests_mod }));
+    test_step.dependOn(&replay_tests.step);
+    const replay_step = b.step("replay", "Install the Zig replay build to zig-out/dev/ediabasd-replay");
+    replay_step.dependOn(&replay_tests.step);
+    const install_replay = b.addInstallArtifact(replay_exe, .{ .dest_dir = .{ .override = .{ .custom = "dev" } } });
+    install_replay.step.dependOn(test_step);
+    replay_step.dependOn(&install_replay.step);
+
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);
     b.step("run", "Run ediabasd").dependOn(&run_cmd.step);

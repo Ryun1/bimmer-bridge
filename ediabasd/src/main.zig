@@ -1,32 +1,14 @@
-//! The `ediabasd` command line, as engine/ediabasd-net/Cli.cs:
+//! The installed `ediabasd`: the command line of src/cli.zig with the installed binary's setup,
+//! which is the default one: no extra config key and no cable function, so `job` is a usage
+//! error naming the .NET engine and the front answers `job` and `jobs` no_interpreter (D1).
+//! Nothing here can make a cable or name one (the structure test "main.zig names nothing of
+//! link, interp, dev or testing" in src/root.zig, and the symbol check below).
 //!
-//!     ediabasd serve                                   JSON lines on stdin/stdout
-//!     ediabasd ecus [FILTER]
-//!     ediabasd describe ECU [JOB] [--filter X] [--no-comments]
-//!     ediabasd describe-file ECU [JOB] [--table T] [--filter X] [--code]
-//!     ediabasd health
-//!     ediabasd unlatch                                 clears a frame-gate refusal
-//!       --config PATH on any command (default $XDG_CONFIG_HOME/bimmer-bridge/config.json)
-//!
-//! Prints the response JSON indented. Exit 0 ok, 1 error response, 2 usage, 78 config error.
-//! D1: `job` is a usage error naming the .NET engine; this engine runs no job.
+//! The commands, their options and their exit codes are src/cli.zig's.
 
 const std = @import("std");
 const ediabasd = @import("ediabasd");
 const config = ediabasd.config;
-const latch = ediabasd.latch;
-const Front = ediabasd.front.Front;
-const Allocator = std.mem.Allocator;
-const Value = std.json.Value;
-
-const exit_ok = 0;
-const exit_error_response = 1;
-const exit_usage = 2;
-const exit_config_error = 78;
-
-const usage_text =
-    "usage: ediabasd serve | ecus [FILTER] | describe ECU [JOB] [--filter X] [--no-comments] |\n" ++
-    "       describe-file ECU [JOB] [--table T] [--filter X] [--code] | health | unlatch   [--config PATH]";
 
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
@@ -45,156 +27,7 @@ pub fn main(init: std.process.Init) !u8 {
     var stdin = std.Io.File.stdin().readerStreaming(io, &in_buf);
     defer stdout.interface.flush() catch {};
     defer stderr.interface.flush() catch {};
-    return run(io, init.gpa, arena, if (argv.len > 0) argv[1..] else argv, env, &stdin.interface, &stdout.interface, &stderr.interface);
-}
-
-const Flags = struct {
-    config: ?[]const u8 = null,
-    filter: ?[]const u8 = null,
-    table: ?[]const u8 = null,
-    no_comments: bool = false,
-    code: bool = false,
-};
-
-/// Cli.Run: parses `args` (without the program name), runs the command, returns the exit code.
-pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u8, env: config.Env, in: *std.Io.Reader, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
-    var positional: std.ArrayList([]const u8) = .empty;
-    var flags: Flags = .{};
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const a = args[i];
-        if (std.mem.eql(u8, a, "--no-comments")) {
-            flags.no_comments = true;
-        } else if (std.mem.eql(u8, a, "--code")) {
-            flags.code = true;
-        } else if (isValueOption(a)) {
-            if (i + 1 >= args.len) return usage(err, "{s} needs a value", .{a});
-            i += 1;
-            const v = args[i];
-            if (std.mem.eql(u8, a, "--config")) flags.config = v;
-            if (std.mem.eql(u8, a, "--filter")) flags.filter = v;
-            if (std.mem.eql(u8, a, "--table")) flags.table = v;
-            // --args, --results and --timeout belong to `job`, refused below.
-        } else if (std.mem.startsWith(u8, a, "--")) {
-            return usage(err, "unknown option {s}", .{a});
-        } else {
-            try positional.append(arena, a);
-        }
-    }
-    if (positional.items.len == 0) return usage(err, "no command", .{});
-
-    const command = positional.items[0];
-    const rest = positional.items[1..];
-    var method: []const u8 = undefined;
-    var p: std.json.ObjectMap = .empty;
-    if (std.mem.eql(u8, command, "serve")) {
-        if (rest.len != 0) return usage(err, "serve takes no arguments", .{});
-        method = "serve";
-    } else if (std.mem.eql(u8, command, "ecus")) {
-        if (rest.len > 1) return usage(err, "ecus takes at most a filter", .{});
-        method = "ecus";
-        if (rest.len == 1) try p.put(arena, "filter", .{ .string = rest[0] });
-    } else if (std.mem.eql(u8, command, "describe")) {
-        if (rest.len < 1 or rest.len > 2) return usage(err, "describe needs ECU and optionally JOB", .{});
-        method = "describe";
-        try p.put(arena, "ecu", .{ .string = rest[0] });
-        if (rest.len == 2) try p.put(arena, "job", .{ .string = rest[1] });
-        if (flags.filter) |f| try p.put(arena, "filter", .{ .string = f });
-        if (flags.no_comments) try p.put(arena, "comments", .{ .bool = false });
-    } else if (std.mem.eql(u8, command, "describe-file")) {
-        if (rest.len < 1 or rest.len > 2) return usage(err, "describe-file needs ECU and optionally JOB", .{});
-        method = "describeFile";
-        try p.put(arena, "ecu", .{ .string = rest[0] });
-        if (rest.len == 2) try p.put(arena, "job", .{ .string = rest[1] });
-        if (flags.table) |t| try p.put(arena, "table", .{ .string = t });
-        if (flags.filter) |f| try p.put(arena, "filter", .{ .string = f });
-        if (flags.code) try p.put(arena, "code", .{ .bool = true });
-    } else if (std.mem.eql(u8, command, "job")) {
-        return usage(err, "this engine (ediabasd-zig) runs no job; use the .NET engine's ediabasd for job", .{});
-    } else if (std.mem.eql(u8, command, "health") or std.mem.eql(u8, command, "unlatch")) {
-        if (rest.len != 0) return usage(err, "{s} takes no arguments", .{command});
-        method = command;
-    } else {
-        return usage(err, "unknown command {s}", .{command});
-    }
-
-    const cfg = switch (try config.load(io, arena, flags.config, env)) {
-        .ok => |c| c,
-        .errors => |errors| {
-            for (errors) |e| try err.print("ediabasd: {s}\n", .{e});
-            try err.flush();
-            return exit_config_error;
-        },
-    };
-
-    if (std.mem.eql(u8, method, "unlatch")) return unlatch(io, arena, try cfg.latchPath(arena), out, err);
-
-    if (std.mem.eql(u8, method, "serve")) {
-        // No cable: the installed binary runs no job (D1).
-        var front = try Front.init(io, gpa, cfg, env, "zig-stdio", .{});
-        errdefer front.deinit();
-        const code = try ediabasd.stdio.run(gpa, &front, in, out);
-        if (code == ediabasd.stdio.exit_stuck) {
-            // Ruling P5-F4: a stuck job's worker may still run; nothing it can reach is freed.
-            out.flush() catch {};
-            err.flush() catch {};
-            std.process.exit(code);
-        }
-        front.deinit();
-        return code;
-    }
-
-    var front = try Front.init(io, gpa, cfg, env, "zig-cli", .{});
-    defer front.deinit();
-    const r = try front.handle(arena, method, .{ .object = p }, null);
-    const body: Value = switch (r) {
-        .ok => |v| v,
-        .failure => |f| blk: {
-            var o: std.json.ObjectMap = .empty;
-            try o.put(arena, "error", try ediabasd.stdio.errorValue(arena, f));
-            break :blk .{ .object = o };
-        },
-    };
-    try printIndented(arena, out, body);
-    return if (r == .ok) exit_ok else exit_error_response;
-}
-
-fn isValueOption(a: []const u8) bool {
-    for ([_][]const u8{ "--config", "--filter", "--table", "--args", "--results", "--timeout" }) |o| {
-        if (std.mem.eql(u8, a, o)) return true;
-    }
-    return false;
-}
-
-fn usage(err: *std.Io.Writer, comptime fmt: []const u8, args: anytype) !u8 {
-    try err.print("ediabasd: " ++ fmt ++ "\n" ++ usage_text ++ "\n", args);
-    try err.flush();
-    return exit_usage;
-}
-
-fn printIndented(arena: Allocator, out: *std.Io.Writer, v: Value) !void {
-    try ediabasd.stdio.writeJson(arena, v, .{ .whitespace = .indent_2 }, out);
-    try out.writeByte('\n');
-    try out.flush();
-}
-
-/// Cli.Unlatch: prints the latch and removes it, or says there is none. Needs neither the cable
-/// nor kline.
-fn unlatch(io: std.Io, arena: Allocator, path: []const u8, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
-    const info = try latch.read(io, arena, path) orelse {
-        try out.print("ediabasd: not latched ({s})\n", .{path});
-        try out.flush();
-        return exit_ok;
-    };
-    try printIndented(arena, out, try ediabasd.health.latchValue(arena, info));
-    _ = latch.clear(io, path) catch |e| {
-        try err.print("ediabasd: cannot remove {s}: {s}\n", .{ path, @errorName(e) });
-        try err.flush();
-        return exit_error_response;
-    };
-    try out.print("ediabasd: removed {s}\n", .{path});
-    try out.flush();
-    return exit_ok;
+    return ediabasd.cli.run(io, init.gpa, arena, if (argv.len > 0) argv[1..] else argv, env, &stdin.interface, &stdout.interface, &stderr.interface, .{});
 }
 
 // ---- tests: the built executable, run as a child process ------------------------------------
@@ -297,13 +130,63 @@ test "usage errors exit 2" {
     try testing.expectEqual(@as(u8, 2), (try c.run(&.{"describe"})).code);
 }
 
-test "job is a usage error naming the .NET engine" {
+test "ediabasd job is still a usage error naming the .NET engine" {
+    // Until task 15. The twin of the black-box serve test below, for the CLI's job: the compiled
+    // installed binary, with a job and every option the job command takes, answers the usage
+    // error before it reads the config, sends nothing and leaves no file. Every folder it is
+    // given is under the test's temp folder.
     const c = try Cli.init();
     defer c.deinit();
-    const r = try c.run(&.{ "job", "X", "Y", "--config", c.config_path });
-    try testing.expectEqual(@as(u8, 2), r.code);
-    try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd: this engine (ediabasd-zig) runs no job; use the .NET engine's ediabasd for job\n"));
-    try testing.expectEqualStrings("", r.stdout);
+    const a = c.arena.allocator();
+    try c.env.put("XDG_DATA_HOME", try std.fs.path.join(a, &.{ c.root, "data" }));
+    try c.env.put("XDG_CACHE_HOME", try std.fs.path.join(a, &.{ c.root, "cache" }));
+    for ([_][]const []const u8{
+        &.{ "job", "X", "Y", "--config", c.config_path },
+        &.{ "job", "TESTECU", "INFO", "--args", "1;2", "--results", "R", "--timeout", "5", "--config", c.config_path },
+        &.{ "job", "TESTECU", "--config", c.config_path },
+        &.{ "job", "TESTECU", "INFO", "--timeout", "x", "--config", c.config_path },
+    }) |args| {
+        const r = try c.run(args);
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd: this engine (ediabasd-zig) runs no job; use the .NET engine's ediabasd for job\nusage: ediabasd serve"));
+        try testing.expectEqualStrings("", r.stdout);
+    }
+    // Nothing in the state folder (not even an audit line: the usage error comes before the
+    // config is read), and no data or cache folder.
+    var dir = try c.tmp.dir.openDir(testing.io, "state/bimmer-bridge", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var it = dir.iterate();
+    while (try it.next(testing.io)) |entry| {
+        std.debug.print("job left {s} in the state folder\n", .{entry.name});
+        return error.TestUnexpectedResult;
+    }
+    for ([_][]const u8{ "data", "cache" }) |sub| {
+        if (c.tmp.dir.access(testing.io, sub, .{})) |_| {
+            std.debug.print("job made {s}/\n", .{sub});
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+}
+
+test "ediabasd: a config that names a recording is a config error" {
+    // Anti-goal 2: the dev build's two keys are unknown keys to the installed binary, as to the
+    // .NET ediabasd. Their names are built from pieces, so that this file does not hold the word.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const word = "re" ++ "play";
+    const keys = "ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs";
+    for ([_][]const u8{ word, word ++ "Strict" }) |key| {
+        const value = if (std.mem.endsWith(u8, key, "Strict")) "true" else "\"/nowhere/r.jsonl\"";
+        const text = try std.fmt.allocPrint(a, "{{\"ecuPath\": \"{s}/ecu\", \"port\": \"/dev/does-not-exist-ediabasd\", \"{s}\": {s}}}", .{ c.root, key, value });
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = c.config_path, .data = text });
+        for ([_][]const []const u8{ &.{ "health", "--config", c.config_path }, &.{ "serve", "--config", c.config_path } }) |args| {
+            const r = try c.run(args);
+            try testing.expectEqual(@as(u8, 78), r.code);
+            try testing.expectEqualStrings(try std.fmt.allocPrint(a, "ediabasd: config: unknown key \"{s}\" (keys: " ++ keys ++ ")\n", .{key}), r.stderr);
+            try testing.expectEqualStrings("", r.stdout);
+        }
+    }
 }
 
 test "a config that does not exist exits 78 with the error on stderr" {
@@ -570,6 +453,12 @@ test "the installed executable holds no opener of the cable or of a recording, a
         "run" ++ "_jobs",
         "gate" ++ "_screen",
         "init" ++ "_census",
+        // The dev build on a recording (src/dev/): its cable, its main, and the cable's maker
+        // (task 11). Held to the compiled dev build by its own tests, which find each there.
+        "re" ++ "play_cable",
+        "Re" ++ "playCable",
+        "re" ++ "play_main",
+        "from" ++ "Config",
     };
     var found: usize = 0;
     for (needles) |n| if (std.mem.indexOf(u8, bin, n)) |at| {

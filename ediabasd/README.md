@@ -165,40 +165,76 @@ the holder lookup at the car are task 15's. Results:
 
 Since plan 5, task 10 the installed `ediabasd` links the job service, the engine runner, the
 interpreter, the link and libkline's session methods. It is given no cable, and holds no way
-to make one. Five checks hold that, each seeing what the others cannot:
+the checks below know of to make one. Since task 11 its `main.zig` is the command line of
+`src/cli.zig` with the default setup (no cable function, no extra config key); the dev build
+on a recording (`src/dev/replay_main.zig`, below) is the same command line with another setup.
+Six checks hold that, each seeing what the others cannot:
 
 - "main.zig names nothing of link, interp, dev or testing" (`src/root.zig`) reads `main.zig`:
-  both `Front.init` calls pass `.{}` and `handle` passes no params text; it names of the engine
-  module only `config`, `front`, `health`, `latch` and `stdio`, and `Front` only in its
-  declaration and as `Front.init(`; it uses no `@call`, `@field` or `@FieldType` and names no
-  `jobs`, `Options`, `Cable` or `opener`; it sets no front option by name. Thirty-three
-  mutations, each with the reason it must be caught for, are in the test. It reads text: a
-  spelling it does not know is the next test's.
-- "front.zig, stdio.zig and health.zig name nothing of dev, reach interp and link only through
-  service, and name testing only inside their tests" (`src/root.zig`) walks the files `main.zig`
-  reaches by non-test imports: none reaches `dev/` or `testing/`; `interp/` and `link/` only
-  from the service files; and none, outside its tests, builds a `Cable` or an `Opener`, passes a
-  cable on (but `front.zig`, which hands the one it is given to the engine runner), or calls
-  `Front.init` (but `main.zig`). What is test code is read by a heuristic (`testOnly`): a test
-  block, or a top-level declaration nothing outside the tests names; it errs towards reached.
+  of the engine module it names only `cli` and `config`, and `cli` only to call
+  `ediabasd.cli.run(`, whose every call passes the setup `.{}`; it uses no builtin but
+  `@import`, `@as` and `@intCast` (so no `@field`, `@call`, `@FieldType`, `@typeInfo`,
+  `@offsetOf`, `@ptrFromInt`, `@intFromPtr`, `@ptrCast` or `@bitCast`); it names no `jobs`,
+  `Options`, `Cable`, `opener`, `meta`, `Front`, `Setup`, `CableFn` or dev key field, and sets
+  no front option or setup field by name. Forty-seven mutations, each with the reason it must
+  be caught for, are in the test. It reads text: a spelling it does not know is the next
+  test's.
+- "cli.zig makes no cable and hands the front only the one its setup's function makes"
+  (`src/root.zig`) reads `cli.zig` outside its tests: it imports only the front's files and
+  `service/cable.zig` (for the `Cable` type), uses no builtin that reaches a field by a built
+  name or memory by address, makes its one cable in one declaration from `setup.cable` and
+  hands it to both `Front.init` calls as `.{ .cable = cable }`, and names `Front`, `cable_mod`
+  and `setup.cable` nowhere else. Twenty-two mutations, each with its reason.
+- "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach interp and link only
+  through service, and name testing only inside their tests" (`src/root.zig`) walks the files
+  `main.zig` reaches by non-test imports: none reaches `dev/` or `testing/`; `interp/` and
+  `link/` only from the service files; and none, outside its tests, builds a `Cable` or an
+  `Opener`, passes a cable on (but `front.zig` and `cli.zig`), calls `Front.init` (but
+  `cli.zig`), gives `@field` a name that is not one string literal (but two known reads),
+  declares another name for `Front`, or names the front's or the cable's fields in
+  `@FieldType`. Eighteen mutations of the walk, each with its reason. What is test code is read
+  by a heuristic (`testOnly`): a test block, or a top-level declaration nothing outside the
+  tests names; it errs towards reached.
 - The front's test-only options (`runner`, `source`, `clock`, `gate`, `engine_clock`) are `void`
   outside a test build (`src/front.zig`, `TestOnly`): the compiler, not a scan, keeps the
   installed binary from overriding the gate or the runner. Only `cable` is a field there.
-- "serve: job and jobs answer no_interpreter, and nothing is left in the state folder"
-  (`src/main.zig`) runs the compiled binary: `job` and `jobs`, with and without params, answer
-  `no_interpreter`, and no latch or variant file is written. It sees what the binary does, not
-  what it could do with another input.
+- "serve: job and jobs answer no_interpreter, and nothing is left in the state folder" and
+  "ediabasd job is still a usage error naming the .NET engine" (`src/main.zig`) run the
+  compiled binary: `job` and `jobs` answer `no_interpreter` in `serve`, `ediabasd job` is a
+  usage error whatever its options, and no latch, variant file or data folder is written; a
+  config that holds the dev build's keys is a config error (an unknown key). They see what the
+  binary does, not what it could do with another input.
 - "the installed executable holds no opener of the cable or of a recording, and no test helper
   or dev tool" (`src/main.zig`) reads the compiled binary's symbols: no libkline session or
   port open, no recording loader or writer, no `Opener` implementation (`.openFn`), no test
-  helper and no dev tool. Each needle was shown to match by a build that linked its thing
-  (task 10, fix round 1). It cannot see a raw OS open of a device node written by hand, or a
-  call a release build inlines (the tests read Debug builds).
+  helper, no dev tool, and nothing of the dev build on a recording. The needles for the dev
+  build, the recording opener and libkline's recording open, loader and writer are each found
+  in the dev build's own binary by its test, and a test in `src/root.zig` holds the two lists
+  together; the other needles were shown to match by a build that linked their thing (task 10,
+  fix round 1), but `job` + `_cases`, which only the build.zig roots test keeps out. It cannot
+  see a raw OS open of a device node written by hand, or a call a release build inlines (the
+  tests read Debug builds).
+
+The dev build itself is held by "dev/replay_main.zig and dev/replay_cable.zig name nothing
+under service/ but cable.zig" (`src/root.zig`, ten mutations): it imports nothing of libkline
+by name, and of the engine module names only the command line, the config, the cable type and
+the recording opener.
+
+## The dev build on a recording (`ediabasd-replay`)
+
+`zig build replay` runs every test and installs `zig-out/dev/ediabasd-replay`; the default
+step never builds it, and `zig-out/bin` holds only `ediabasd`. It is the command line of
+`src/cli.zig` with the config keys `replay` and `replayStrict` and a cable that replays a
+recording (`src/dev/replay_cable.zig`), as `dev/ediabasd-replay` is the .NET engine's: what
+each key means, the stderr lines and what it refuses are in
+[dev/README.md](../dev/README.md#the-replay-builds-ediabasd-replay). Its tests run the compiled
+build on the fixtures and `dev/golden/job-cases.json`'s recordings.
 
 ## How it differs from the .NET engine
 
 - D1: it runs no job. `job` and `jobs` answer `ediabas_unavailable` with `details.reason`
-  `no_interpreter`; `ediabasd job` is a usage error naming the .NET engine. The front runs them
+  `no_interpreter`; `ediabasd job` is a usage error naming the .NET engine (`ediabasd-replay job` runs
+  one). The front runs them
   on the job service when it is given a cable (`src/front.zig`, `Options`; the tests and
   `src/testing/job_cases.zig` give one over recordings); `main.zig` gives none, which the
   structure test "main.zig names nothing of link, interp, dev or testing" holds, and the

@@ -1,6 +1,7 @@
 //! ediabasd: the Zig engine's read-only layers.
 
 pub const audit = @import("audit.zig");
+pub const cli = @import("cli.zig");
 pub const config = @import("config.zig");
 pub const describe = @import("describe.zig");
 pub const ecu_folder = @import("ecu_folder.zig");
@@ -1075,6 +1076,9 @@ fn installedEdge(from: []const u8, to: []const u8) ?[]const u8 {
 /// transitively; each edge checked by `installedEdge` (counted in `found`). A module build.zig
 /// binds under another known name is held by what the files write of it, as before (final
 /// review B, Minor 1).
+/// The first reason `installedClosure` found, for the mutation tests.
+var closure_why: ?[]const u8 = null;
+
 fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) !std.StringHashMapUnmanaged(void) {
     const decls = try rootDecls(a, sourceAt(files, "root.zig") orelse return error.TestUnexpectedResult);
     const options = try optionNames(a, (try readPackageZig(a))[0]);
@@ -1092,11 +1096,13 @@ fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) 
         for ([_][]const u8{ "build_options", "cli_options" }) |module| {
             for (imports.members(module)) |m| if (!named(options, m)) {
                 found.* += 1;
+                if (closure_why == null) closure_why = "names no option build.zig declares";
                 importsSay("{s}: {s}.{s} is no option build.zig declares\n", .{ path, module, m });
             };
         }
         for (imports.members("kline")) |m| if (!named(kline_decls, m)) {
             found.* += 1;
+            if (closure_why == null) closure_why = "names no declaration of libkline's root";
             importsSay("{s}: kline.{s} is no declaration of libkline's root\n", .{ path, m });
         };
         var next: std.ArrayList([]const u8) = .empty;
@@ -1108,6 +1114,7 @@ fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) 
             };
             if (std.mem.endsWith(u8, target, "/")) {
                 found.* += 1;
+                if (closure_why == null) closure_why = "names a folder of the engine module";
                 importsSay("{s} names ediabasd.{s}\n", .{ path, m });
                 continue;
             }
@@ -1116,6 +1123,7 @@ fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) 
         for (next.items) |target| {
             if (installedEdge(path, target)) |why| {
                 found.* += 1;
+                if (closure_why == null) closure_why = why;
                 importsSay("{s} {s} ({s})\n", .{ path, why, target });
                 continue;
             }
@@ -1128,13 +1136,22 @@ fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) 
 }
 
 /// What main.zig does that breaks "names nothing of link, interp, dev or testing" or "gives the
-/// front no cable", or null. Every import path (tests too) outside those folders, case-blind;
-/// no `ediabasd.` member and no @field of their names; every `Front.init(` call (at least two)
-/// ends in `.{}`; every `.handle(` call ends in `null`; no `.cable`, `.runner`, `.source`,
-/// `.clock`, `.engine_clock` or `.gate` written as a field (an init or an assignment).
+/// command line no cable", or null (task 11: main.zig is the command line of src/cli.zig with
+/// the default setup). Every import path (tests too) outside those folders, case-blind; of the
+/// engine module only `cli` and `config`, and `cli` only to call `ediabasd.cli.run(`, whose
+/// every call (at least one) ends in `.{}`; no builtin but `@import`, `@as` and `@intCast`; no
+/// identifier that names the front, its options, a cable, the setup or a dev key; no front
+/// option or setup field written as a field (an init or an assignment).
 /// The members of the engine module main.zig names (S1, task 10 fix round 1): a new one is a
 /// decision, made here.
-const main_members = [_][]const u8{ "config", "front", "health", "latch", "stdio" };
+const main_members = [_][]const u8{ "cli", "config" };
+/// The builtins main.zig may use (task 10 re-review, N2): an allow-list, so that no reflection
+/// or pointer cast (`@field`, `@call`, `@FieldType`, `@typeInfo`, `@offsetOf`, `@ptrFromInt`,
+/// `@intFromPtr`, `@ptrCast`, `@bitCast`, ...) can reach a field the other rules name.
+const main_builtins = [_][]const u8{ "@import", "@as", "@intCast" };
+/// Identifiers main.zig never names, compared without letter case: the front and what it is
+/// given, the cable, the setup and its fields, and `meta` (std.meta reaches fields by name).
+const main_refused_names = [_][]const u8{ "jobs", "options", "cable", "opener", "meta", "front", "setup", "cablefn", "dev_keys", "origin_prefix", "loadwith" };
 
 fn mainBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const f: Source = .{ .path = "main.zig", .text = text, .decoded = text };
@@ -1142,93 +1159,72 @@ fn mainBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const imports = importsOf(a, f) catch return "has an import these tests cannot follow";
     for (imports.files) |p| if (inNotInstalled(p)) return "imports from link/, interp/, dev/ or testing/";
     for (imports.members("ediabasd")) |m| for (not_installed) |n| if (std.ascii.eqlIgnoreCase(m, n)) return "names ediabasd.link, .interp, .dev or .testing";
-    // What main.zig names of the engine module today, and nothing else: not `service` (the
-    // cable and the engine runner), nor a member to be added later.
+    // What main.zig names of the engine module today, and nothing else: not `front` or
+    // `service` (the front, the cable and the engine runner), nor a member to be added later.
     for (imports.members("ediabasd")) |m| {
         for (main_members) |n| {
             if (std.mem.eql(u8, m, n)) break;
-        } else return "names an ediabasd member other than config, front, health, latch or stdio";
+        } else return "names an ediabasd member other than cli or config";
     }
     if (fieldNamed(text, "link") or fieldNamed(text, "inter" ++ "p") or fieldNamed(text, "dev") or fieldNamed(text, "testing")) return "names link, interp, dev or testing by @field";
-    // `Front` only in `const Front = ediabasd.front.Front;` and as `Front.init(`: no alias, no
-    // other member of it.
-    const front_decl = [_]std.zig.Token.Tag{ .keyword_const, .identifier, .equal, .identifier, .period, .identifier, .period, .identifier, .semicolon };
-    const front_decl_names = [_]?[]const u8{ null, "Front", null, "ediabasd", null, "front", null, "Front", null };
-    var allowed_front: std.ArrayList(usize) = .empty;
-    for (0..toks.len) |i| {
-        if (i + front_decl.len > toks.len) break;
-        const ok = for (front_decl, front_decl_names, 0..) |tag, want, k| {
-            if (toks[i + k].tag != tag) break false;
-            if (want) |w| if (!std.mem.eql(u8, try identName(a, tokenText(text, toks[i + k])), w)) break false;
-        } else true;
-        if (ok) try allowed_front.appendSlice(a, &.{ i + 1, i + 7 });
-    }
-    if (allowed_front.items.len > 2) return "declares Front more than once";
+    var runs: usize = 0;
     for (toks, 0..) |t, i| {
         if (t.tag == .builtin) {
-            for ([_][]const u8{ "@call", "@field", "@FieldType" }) |b| {
-                if (std.mem.eql(u8, tokenText(text, t), b)) return "uses @call, @field or @FieldType";
+            if (!named(&main_builtins, tokenText(text, t))) return "uses a builtin other than @import, @as or @intCast";
+        }
+        if (t.tag == .period and i + 2 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .equal) {
+            const field = try identName(a, tokenText(text, toks[i + 1]));
+            for ([_][]const u8{ "cable", "runner", "source", "clock", "engine_clock", "gate", "dev_keys", "origin_prefix" }) |n| {
+                if (std.ascii.eqlIgnoreCase(field, n)) return "sets a front option or a setup field";
             }
         }
         if (t.tag != .identifier) continue;
         const id = try identName(a, tokenText(text, t));
-        for ([_][]const u8{ "jobs", "options", "cable", "opener" }) |n| {
-            if (std.ascii.eqlIgnoreCase(id, n)) return "names jobs, Options, Cable or opener";
-        }
-        if (std.mem.eql(u8, id, "Front")) {
-            const calls_init = i + 3 < toks.len and toks[i + 1].tag == .period and toks[i + 2].tag == .identifier and
-                std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 2])), "init") and toks[i + 3].tag == .l_paren;
-            const declared = std.mem.indexOfScalar(usize, allowed_front.items, i) != null;
-            if (!calls_init and !declared) return "names Front other than to call Front.init";
+        for (main_refused_names) |n| {
+            if (std.ascii.eqlIgnoreCase(id, n)) return "names the front, its options, a cable, the setup or a dev key";
         }
     }
-    var inits: usize = 0;
+    // Then the calls, once nothing above is found.
     for (toks, 0..) |t, i| {
-        if (t.tag == .period and i + 2 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .equal) {
-            const field = try identName(a, tokenText(text, toks[i + 1]));
-            for ([_][]const u8{ "cable", "runner", "source", "clock", "engine_clock", "gate" }) |n| {
-                if (std.ascii.eqlIgnoreCase(field, n)) return "sets a front option";
-            }
-        }
-        if (t.tag != .identifier or i < 2 or i + 1 >= toks.len or toks[i - 1].tag != .period or toks[i + 1].tag != .l_paren) continue;
-        const fn_name = try identName(a, tokenText(text, t));
-        const front_init = std.mem.eql(u8, fn_name, "init") and toks[i - 2].tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 2])), "Front");
-        const handle = std.mem.eql(u8, fn_name, "handle");
-        if (!front_init and !handle) continue;
-        // The call's last argument: the tokens after its last top-level comma.
-        var depth: usize = 0;
-        var last_comma: usize = i + 1;
-        var j = i + 2;
-        const close = while (j < toks.len) : (j += 1) {
-            switch (toks[j].tag) {
-                .l_paren, .l_brace, .l_bracket => depth += 1,
-                .r_paren => if (depth == 0) break j else {
-                    depth -= 1;
-                },
-                .r_brace, .r_bracket => depth -|= 1,
-                .comma => if (depth == 0) {
-                    last_comma = j;
-                },
-                else => {},
-            }
-        } else return "has a call this test cannot read";
-        var arg = toks[last_comma + 1 .. close];
-        if (arg.len > 0 and arg[arg.len - 1].tag == .comma) arg = arg[0 .. arg.len - 1];
-        if (front_init) {
-            inits += 1;
-            if (arg.len != 3 or arg[0].tag != .period or arg[1].tag != .l_brace or arg[2].tag != .r_brace) return "gives Front.init options other than .{}";
-        } else {
-            if (arg.len != 1 or arg[0].tag != .identifier or !std.mem.eql(u8, tokenText(text, arg[0]), "null")) return "gives handle params text";
+        if (t.tag != .identifier) continue;
+        const id = try identName(a, tokenText(text, t));
+        // `cli` only as `ediabasd.cli.run(`: no alias of it or of `run`, no other member.
+        if (std.mem.eql(u8, id, "cli")) {
+            const as_run = i >= 2 and i + 3 < toks.len and toks[i - 1].tag == .period and toks[i - 2].tag == .identifier and
+                std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 2])), "ediabasd") and toks[i + 1].tag == .period and
+                toks[i + 2].tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 2])), "run") and toks[i + 3].tag == .l_paren;
+            if (!as_run) return "names cli other than to call ediabasd.cli.run";
+            // The call's last argument: the tokens after its last top-level comma.
+            var depth: usize = 0;
+            var last_comma: usize = i + 3;
+            var j = i + 4;
+            const close = while (j < toks.len) : (j += 1) {
+                switch (toks[j].tag) {
+                    .l_paren, .l_brace, .l_bracket => depth += 1,
+                    .r_paren => if (depth == 0) break j else {
+                        depth -= 1;
+                    },
+                    .r_brace, .r_bracket => depth -|= 1,
+                    .comma => if (depth == 0) {
+                        last_comma = j;
+                    },
+                    else => {},
+                }
+            } else return "has a call this test cannot read";
+            var arg = toks[last_comma + 1 .. close];
+            if (arg.len > 0 and arg[arg.len - 1].tag == .comma) arg = arg[0 .. arg.len - 1];
+            if (arg.len != 3 or arg[0].tag != .period or arg[1].tag != .l_brace or arg[2].tag != .r_brace) return "gives cli.run a setup other than .{}";
+            runs += 1;
         }
     }
-    if (inits < 2) return "has fewer than the two Front.init calls this test knows";
+    if (runs < 1) return "has no ediabasd.cli.run call this test knows";
     return null;
 }
 
 test "main.zig names nothing of link, interp, dev or testing" {
-    // And gives the front no cable: each Front.init call's options are `.{}`, every handle call
-    // passes no params text, and no front option is set by name. Then the same rules on
-    // mutations of main.zig, each of which must be caught.
+    // And gives the command line no cable: its one cli.run call passes the default setup, and
+    // nothing in it can name the front, a cable, the setup or a dev key. Then the same rules on
+    // mutations of main.zig, each of which must be caught for the reason it gives.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1239,43 +1235,62 @@ test "main.zig names nothing of link, interp, dev or testing" {
         return error.TestUnexpectedResult;
     }
     const name = "inter" ++ "p";
-    const Mutation = struct { from: []const u8, to: []const u8, why: ?[]const u8 = null };
+    const head = "const ediabasd = @import(\"ediabasd\");";
+    const call = "&stderr.interface, .{});";
+    const Mutation = struct { from: []const u8 = head, to: []const u8, why: []const u8 };
     for ([_]Mutation{
-        .{ .from = "\"zig-stdio\", .{})", .to = "\"zig-stdio\", .{ .cable = undefined })" },
-        .{ .from = "\"zig-cli\", .{})", .to = "\"zig-cli\", .{ .gate = undefined })" },
-        .{ .from = "\"zig-stdio\", .{})", .to = "\"zig-stdio\", opts)" },
-        .{ .from = ".{ .object = p }, null)", .to = ".{ .object = p }, \"{}\")" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @import(\"testing/cable_rig.zig\");" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @import(\"Link/live.zig\");" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @import(\"" ++ name ++ "/clock.zig\");" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = ediabasd.testing.cable_rig;" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = ediabasd.Dev.listing;" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @field(ediabasd, \"link\");" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn f(o: *ediabasd.front.Options) void { o.cable = undefined; }" },
-        // Fix round 1 (S1): spellings that pass a cable without the words above.
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn g(io: std.Io, gpa: Allocator, cfg: ediabasd.config.Config, env: ediabasd.config.Env, o: anytype) !void { const F = Front; _ = try F.init(io, gpa, cfg, env, \"x\", o); }", .why = "names Front other than to call Front.init" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn g(io: std.Io, gpa: Allocator, cfg: ediabasd.config.Config, env: ediabasd.config.Env, o: anytype) !void { _ = try @call(.auto, Front.init, .{ io, gpa, cfg, env, \"x\", o }); }", .why = "uses @call, @field or @FieldType" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn g(o: anytype, c: anytype) void { @field(o, \"ca\" ++ \"ble\") = c; }", .why = "uses @call, @field or @FieldType" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn g(f: anytype, T: type) void { _ = @FieldType(T, \"x\"); _ = f; }", .why = "uses @call, @field or @FieldType" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn g(f: anytype, e: anytype) void { f.jobs.engine = e; }", .why = "names jobs, Options, Cable or opener" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn g(f: anytype, e: anytype) void { f.Jobs.* = e; }", .why = "names jobs, Options, Cable or opener" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const C = ediabasd.service.cable.Cable;", .why = "names an ediabasd member other than config, front, health, latch or stdio" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const E = ediabasd.service.engine_runner.EngineRunner;", .why = "names an ediabasd member other than config, front, health, latch or stdio" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const S = ediabasd.shared_log;", .why = "names an ediabasd member other than config, front, health, latch or stdio" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn g(x: anytype) void { _ = x.Opener; }", .why = "names jobs, Options, Cable or opener" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const G = ediabasd.front; fn g() void { _ = G.Front; }", .why = "names Front other than to call Front.init" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const O = ediabasd.front.Options;", .why = "names jobs, Options, Cable or opener" },
-        // Rules that had no mutation before fix round 1 (S5).
-        .{ .from = "var front = try Front.init(io, gpa, cfg, env, \"zig-cli\", .{});", .to = "var front = try cliFront(io, gpa, cfg, env);", .why = "has fewer than the two Front.init calls this test knows" },
-        .{ .from = "var front = try Front.init(io, gpa, cfg, env, \"zig-cli\", .{});", .to = "var front = try Front.make(io, gpa, cfg, env, \"zig-cli\", .{});", .why = "names Front other than to call Front.init" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn f(o: anytype) void { o.runner = undefined; }", .why = "sets a front option" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn f(o: anytype) void { o.gate = undefined; }", .why = "sets a front option" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn f(o: anytype) void { o.source = undefined; }", .why = "sets a front option" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn f(o: anytype) void { o.clock = undefined; }", .why = "sets a front option" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn f(o: anytype) void { o.engine_clock = undefined; }", .why = "sets a front option" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @import(\"dev/listing.zig\");", .why = "imports from link/, interp/, dev/ or testing/" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @field(ediabasd, \"testing\");", .why = "has an import these tests cannot follow" },
-        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @field(ediabasd, \"dev\");", .why = "has an import these tests cannot follow" },
+        // A setup other than the default, however spelled (task 11).
+        .{ .from = call, .to = "&stderr.interface, .{ .cable = undefined });", .why = "sets a front option or a setup field" },
+        .{ .from = call, .to = "&stderr.interface, .{ .dev_keys = &.{\"x\"} });", .why = "sets a front option or a setup field" },
+        .{ .from = call, .to = "&stderr.interface, .{ .origin_prefix = \"x\" });", .why = "sets a front option or a setup field" },
+        .{ .from = call, .to = "&stderr.interface, s);", .why = "gives cli.run a setup other than .{}" },
+        .{ .from = call, .to = "&stderr.interface, .{} ++ .{});", .why = "gives cli.run a setup other than .{}" },
+        .{ .from = "return ediabasd.cli.run(", .to = "const r = ediabasd.cli.run; return r(", .why = "names cli other than to call ediabasd.cli.run" },
+        .{ .from = "return ediabasd.cli.run(", .to = "const c = ediabasd.cli; return c.run(", .why = "names cli other than to call ediabasd.cli.run" },
+        .{ .from = "return ediabasd.cli.run(", .to = "return ediabasd.cli.answer(", .why = "names cli other than to call ediabasd.cli.run" },
+        .{ .from = "return ediabasd.cli.run(", .to = "return run(", .why = "has no ediabasd.cli.run call this test knows" },
+        .{ .to = head ++ " const S = ediabasd.cli.Setup;", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.cableFn; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.CableFn; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = config.loadWith(x); }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        // Imports and members of the engine module.
+        .{ .to = head ++ " const t = @import(\"testing/cable_rig.zig\");", .why = "imports from link/, interp/, dev/ or testing/" },
+        .{ .to = head ++ " const t = @import(\"Link/live.zig\");", .why = "imports from link/, interp/, dev/ or testing/" },
+        .{ .to = head ++ " const t = @import(\"" ++ name ++ "/clock.zig\");", .why = "imports from link/, interp/, dev/ or testing/" },
+        .{ .to = head ++ " const t = @import(\"dev/re" ++ "play_cable.zig\");", .why = "imports from link/, interp/, dev/ or testing/" },
+        .{ .to = head ++ " const t = ediabasd.testing.cable_rig;", .why = "names ediabasd.link, .interp, .dev or .testing" },
+        .{ .to = head ++ " const t = ediabasd.Dev.listing;", .why = "names ediabasd.link, .interp, .dev or .testing" },
+        .{ .to = head ++ " const t = @field(ediabasd, \"link\");", .why = "has an import these tests cannot follow" },
+        .{ .to = head ++ " const t = @field(ediabasd, \"testing\");", .why = "has an import these tests cannot follow" },
+        .{ .to = head ++ " const C = ediabasd.service.cable.Cable;", .why = "names an ediabasd member other than cli or config" },
+        .{ .to = head ++ " const F = ediabasd.front.Front;", .why = "names an ediabasd member other than cli or config" },
+        .{ .to = head ++ " const S = ediabasd.stdio;", .why = "names an ediabasd member other than cli or config" },
+        .{ .to = head ++ " const S = ediabasd.shared_log;", .why = "names an ediabasd member other than cli or config" },
+        // Builtins: an allow-list (task 10 re-review, N2), each refused one by its own mutation.
+        .{ .to = head ++ " fn g(o: anytype, c: anytype) void { @field(o, \"ca\" ++ \"ble\") = c; }", .why = "uses a builtin other than @import, @as or @intCast" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = @call(.auto, x, .{}); }", .why = "uses a builtin other than @import, @as or @intCast" },
+        .{ .to = head ++ " fn g(T: type) void { _ = @FieldType(T, \"x\"); }", .why = "uses a builtin other than @import, @as or @intCast" },
+        .{ .to = head ++ " fn g(T: type) usize { return @offsetOf(T, \"x\"); }", .why = "uses a builtin other than @import, @as or @intCast" },
+        .{ .to = head ++ " fn g(n: usize) *u8 { return @ptrFromInt(n); }", .why = "uses a builtin other than @import, @as or @intCast" },
+        .{ .to = head ++ " fn g(p: *u8) usize { return @intFromPtr(p); }", .why = "uses a builtin other than @import, @as or @intCast" },
+        .{ .to = head ++ " fn g(T: type) void { _ = @typeInfo(T); }", .why = "uses a builtin other than @import, @as or @intCast" },
+        .{ .to = head ++ " fn g(p: *anyopaque) *u8 { return @ptrCast(p); }", .why = "uses a builtin other than @import, @as or @intCast" },
+        .{ .to = head ++ " fn g(x: u32) f32 { return @bitCast(x); }", .why = "uses a builtin other than @import, @as or @intCast" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = @TypeOf(x); }", .why = "uses a builtin other than @import, @as or @intCast" },
+        // Names (case-blind), `meta` among them (std.meta.fields reaches a field by name).
+        .{ .to = head ++ " fn g(T: type) void { _ = std.meta.fields(T); }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(f: anytype, e: anytype) void { f.jobs.engine = e; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(f: anytype, e: anytype) void { f.Jobs.* = e; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Opener; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Options; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Front.init; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        // Front options and setup fields set by name, in an init or an assignment.
+        .{ .to = head ++ " fn f(o: anytype) void { o.runner = undefined; }", .why = "sets a front option or a setup field" },
+        .{ .to = head ++ " fn f(o: anytype) void { o.gate = undefined; }", .why = "sets a front option or a setup field" },
+        .{ .to = head ++ " fn f(o: anytype) void { o.source = undefined; }", .why = "sets a front option or a setup field" },
+        .{ .to = head ++ " fn f(o: anytype) void { o.clock = undefined; }", .why = "sets a front option or a setup field" },
+        .{ .to = head ++ " fn f(o: anytype) void { o.engine_clock = undefined; }", .why = "sets a front option or a setup field" },
+        .{ .to = head ++ " fn f(o: anytype) void { o.Cable = undefined; }", .why = "sets a front option or a setup field" },
     }) |m| {
         const at = std.mem.indexOf(u8, main_text, m.from) orelse {
             std.debug.print("main.zig no longer holds {s}\n", .{m.from});
@@ -1288,10 +1303,10 @@ test "main.zig names nothing of link, interp, dev or testing" {
             std.debug.print("not caught: {s}\n", .{m.to});
             return error.TestUnexpectedResult;
         };
-        if (m.why) |want| if (!std.mem.eql(u8, want, why)) {
-            std.debug.print("{s}: caught as \"{s}\", not \"{s}\"\n", .{ m.to, why, want });
+        if (!std.mem.eql(u8, m.why, why)) {
+            std.debug.print("{s}: caught as \"{s}\", not \"{s}\"\n", .{ m.to, why, m.why });
             return error.TestUnexpectedResult;
-        };
+        }
     }
 }
 
@@ -1321,12 +1336,17 @@ fn frontFileBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
 /// What an installed file does, outside its tests, that could hand the front a cable, or null:
 /// builds a Cable or an Opener (sets `openFn`, `closeFn` or `holdersFn`, by name or by @field);
 /// passes a cable on (`.cable =`), but front.zig, which hands the cable it is given to the
-/// engine runner; passes an opener on (`.opener =`), but the link's and the engine files; calls
-/// `Front.init`, but main.zig (whose calls `mainBreaks` reads).
+/// engine runner, and cli.zig, which hands the front the one its setup's function makes
+/// (`cliBreaks` reads how); passes an opener on (`.opener =`), but the link's and the engine
+/// files; calls `Front.init`, but cli.zig (task 11: whose calls `cliBreaks` reads). And, task 10
+/// re-review N1: gives @field a name that is not one string literal (but the two known
+/// exceptions, `field_name_exceptions`), so that a name built with `++` cannot hide; declares a
+/// name for `Front` (an alias or a re-export: `= Front;`, `= x.Front;`), but front.zig and
+/// cli.zig; names the front's, the cable's or the setup's types or fields in `@FieldType`.
 fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
     const toks = try tokensOf(a, f.text);
     const mask = try testOnly(a, f.path, f.text, toks);
-    const is_main = std.mem.eql(u8, f.path, "main.zig");
+    const is_cli = std.mem.eql(u8, f.path, "cli.zig");
     const is_front = std.mem.eql(u8, f.path, "front.zig");
     // An Opener is built by its `openFn` and `closeFn`, a Cable by its `holdersFn` (cable.zig:
     // no default for either); `opener` is passed on by the link and the engine files only.
@@ -1337,36 +1357,245 @@ fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
         if (t.tag == .period and i + 2 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .equal) {
             const n = try identName(a, tokenText(f.text, toks[i + 1]));
             for (builds) |b| if (std.ascii.eqlIgnoreCase(n, b)) return "builds a Cable or an Opener";
-            if (!is_front and std.ascii.eqlIgnoreCase(n, "cable")) return "passes a cable on";
+            if (!is_front and !is_cli and std.ascii.eqlIgnoreCase(n, "cable")) return "passes a cable on";
             if (!passes_opener and std.ascii.eqlIgnoreCase(n, "opener")) return "passes an opener on";
         }
         if (t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@field")) {
-            // Its arguments' strings, to the call's `)`.
-            var depth: usize = 0;
-            var j = i + 1;
-            while (j < toks.len) : (j += 1) {
-                switch (toks[j].tag) {
-                    .l_paren => depth += 1,
-                    .r_paren => {
-                        depth -|= 1;
-                        if (depth == 0) break;
-                    },
-                    .string_literal => {
-                        const lit = literal(a, tokenText(f.text, toks[j])) catch return "has a @field this test cannot read";
-                        for (builds) |b| if (std.ascii.eqlIgnoreCase(lit, b)) return "builds a Cable or an Opener";
-                        if (!is_front and std.ascii.eqlIgnoreCase(lit, "cable")) return "passes a cable on";
-                        if (!passes_opener and std.ascii.eqlIgnoreCase(lit, "opener")) return "passes an opener on";
-                    },
-                    else => {},
+            // Its arguments, to the call's `)`: the second must be one string literal.
+            const args = try callArgs(a, toks, i + 1) orelse return "has a @field this test cannot read";
+            if (args.len != 2) return "has a @field this test cannot read";
+            const name_toks = toks[args[1].start..args[1].end];
+            if (name_toks.len == 1 and name_toks[0].tag == .string_literal) {
+                const lit = literal(a, tokenText(f.text, name_toks[0])) catch return "has a @field this test cannot read";
+                for (builds) |b| if (std.ascii.eqlIgnoreCase(lit, b)) return "builds a Cable or an Opener";
+                if (!is_front and std.ascii.eqlIgnoreCase(lit, "cable")) return "passes a cable on";
+                if (!passes_opener and std.ascii.eqlIgnoreCase(lit, "opener")) return "passes an opener on";
+            } else if (!fieldNameException(f, toks, args[1])) return "gives @field a name that is not one string literal";
+        }
+        if (t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@FieldType")) {
+            const args = try callArgs(a, toks, i + 1) orelse return "has a @FieldType this test cannot read";
+            for (toks[args[0].start..args[args.len - 1].end]) |at| {
+                const word = switch (at.tag) {
+                    .identifier => try identName(a, tokenText(f.text, at)),
+                    .string_literal => literal(a, tokenText(f.text, at)) catch return "has a @FieldType this test cannot read",
+                    else => continue,
+                };
+                for ([_][]const u8{ "front", "options", "cable", "opener", "setup", "runner" }) |n| {
+                    if (std.ascii.eqlIgnoreCase(word, n)) return "names the front's, the cable's or the setup's fields by @FieldType";
                 }
             }
         }
-        if (!is_main and t.tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(f.text, t)), "Front") and
-            i + 3 < toks.len and toks[i + 1].tag == .period and toks[i + 2].tag == .identifier and
+        if (t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(f.text, t)), "Front")) continue;
+        if (!is_front and !is_cli and i + 1 < toks.len and toks[i + 1].tag == .semicolon) return "declares a name for Front";
+        if (!is_cli and i + 3 < toks.len and toks[i + 1].tag == .period and toks[i + 2].tag == .identifier and
             std.mem.eql(u8, try identName(a, tokenText(f.text, toks[i + 2])), "init") and toks[i + 3].tag == .l_paren)
             return "calls Front.init";
     }
     return null;
+}
+
+/// The two @field calls outside tests whose name is not a string literal: config.zig's read of
+/// each installed key into its field of `Raw` (an inline for over Raw's own fields), and the
+/// engine runner's map of a refusal's enum to the latch's by tag name.
+const field_name_exceptions = [_]struct { path: []const u8, name: []const u8 }{
+    .{ .path = "config.zig", .name = "field.name" },
+    .{ .path = "service/engine_runner.zig", .name = "@tagName(t)" },
+};
+
+fn fieldNameException(f: Source, toks: []const std.zig.Token, arg: Span) bool {
+    const text = f.text[toks[arg.start].loc.start..toks[arg.end - 1].loc.end];
+    for (field_name_exceptions) |e| if (std.mem.eql(u8, e.path, f.path) and std.mem.eql(u8, e.name, text)) return true;
+    return false;
+}
+
+const Span = struct { start: usize, end: usize };
+
+/// The token spans of the arguments of the call whose `(` is at `open`, or null when it does
+/// not close. A trailing comma makes no empty argument.
+fn callArgs(a: std.mem.Allocator, toks: []const std.zig.Token, open: usize) !?[]const Span {
+    if (open >= toks.len or toks[open].tag != .l_paren) return null;
+    var out: std.ArrayList(Span) = .empty;
+    var depth: usize = 0;
+    var start = open + 1;
+    var j = open + 1;
+    while (j < toks.len) : (j += 1) {
+        switch (toks[j].tag) {
+            .l_paren, .l_brace, .l_bracket => depth += 1,
+            .r_brace, .r_bracket => depth -|= 1,
+            .r_paren => if (depth == 0) {
+                if (j > start) try out.append(a, .{ .start = start, .end = j });
+                return out.items;
+            } else {
+                depth -= 1;
+            },
+            .comma => if (depth == 0) {
+                try out.append(a, .{ .start = start, .end = j });
+                start = j + 1;
+            },
+            else => {},
+        }
+    }
+    return null;
+}
+
+/// The files cli.zig may import outside its tests (task 11): the front and what it takes, and
+/// service/cable.zig for the Cable type its setup's function returns (R-nointerp,
+/// `cli_cable_files`).
+const cli_files = [_][]const u8{ "config.zig", "front.zig", "health.zig", "latch.zig", "stdio.zig", "service/cable.zig" };
+/// The builtins cli.zig does not use outside its tests (task 10 re-review, N1 and N2): those that
+/// reach a field by a name built at compile time, or memory by address.
+const cli_refused_builtins = [_][]const u8{ "@field", "@call", "@FieldType", "@offsetOf", "@ptrFromInt", "@intFromPtr", "@typeInfo", "@ptrCast", "@bitCast", "@Type", "@fieldParentPtr", "@TypeOf" };
+
+/// What cli.zig does, outside its tests, that could make a cable, or hand the front any but the
+/// one its setup's function makes, or null (task 11). It imports only `cli_files` and `std`;
+/// uses none of `cli_refused_builtins`; names no `jobs`, `Options`, `opener` or `meta`; names
+/// `Front` only in `const Front = front_mod.Front;`, as `Front.init(` and as `*Front`;
+/// `cable_mod` only in its import and as the type `cable_mod.Cable;`. The one cable is made in
+/// one declaration, `const cable = if (setup.cable) |make| (try make(...)) orelse return
+/// exit_config_error else null;`, and handed to the front by its two `Front.init` calls, each
+/// whose options are `.{ .cable = cable }`; `setup.cable` is otherwise only compared with null.
+fn cliBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
+    const f: Source = .{ .path = "cli.zig", .text = text, .decoded = text };
+    const toks = try tokensOf(a, text);
+    const mask = try testOnly(a, f.path, text, toks);
+    const imports = importsOfMasked(a, f, mask) catch return "has an import these tests cannot follow";
+    for (imports.files) |p| if (!named(&cli_files, p)) return "imports a file other than the front's and service/cable.zig";
+    for (imports.modules) |m| if (!std.mem.eql(u8, m.name, "std")) return "imports a module other than std";
+    const Tag = std.zig.Token.Tag;
+    const P = struct { tag: Tag, name: ?[]const u8 = null };
+    const decl_head = [_]P{ .{ .tag = .keyword_const }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .equal }, .{ .tag = .keyword_if }, .{ .tag = .l_paren }, .{ .tag = .identifier, .name = "setup" }, .{ .tag = .period }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .r_paren }, .{ .tag = .pipe }, .{ .tag = .identifier, .name = "make" }, .{ .tag = .pipe }, .{ .tag = .l_paren }, .{ .tag = .keyword_try }, .{ .tag = .identifier, .name = "make" }, .{ .tag = .l_paren } };
+    const decl_tail = [_]P{ .{ .tag = .r_paren }, .{ .tag = .keyword_orelse }, .{ .tag = .keyword_return }, .{ .tag = .identifier, .name = "exit_config_error" }, .{ .tag = .keyword_else }, .{ .tag = .identifier, .name = "null" }, .{ .tag = .semicolon } };
+    const options = [_]P{ .{ .tag = .period }, .{ .tag = .l_brace }, .{ .tag = .period }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .equal }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .r_brace } };
+    const front_decl = [_]P{ .{ .tag = .keyword_const }, .{ .tag = .identifier, .name = "Front" }, .{ .tag = .equal }, .{ .tag = .identifier, .name = "front_mod" }, .{ .tag = .period }, .{ .tag = .identifier, .name = "Front" }, .{ .tag = .semicolon } };
+    const Match = struct {
+        fn at(al: std.mem.Allocator, src: []const u8, ts: []const std.zig.Token, i: usize, pat: []const P) !bool {
+            if (i + pat.len > ts.len) return false;
+            for (pat, 0..) |want, k| {
+                if (ts[i + k].tag != want.tag) return false;
+                if (want.name) |n| if (!std.mem.eql(u8, try identName(al, tokenText(src, ts[i + k])), n)) return false;
+            }
+            return true;
+        }
+    };
+    // Tokens a pattern below has read: `cable`, `setup.cable`, `make` and `Front` there are allowed.
+    const read = try a.alloc(bool, toks.len);
+    @memset(read, false);
+    var decls: usize = 0;
+    var inits: usize = 0;
+    for (toks, 0..) |t, i| {
+        if (mask[i]) continue;
+        if (try Match.at(a, text, toks, i, &front_decl)) @memset(read[i .. i + front_decl.len], true);
+        if (try Match.at(a, text, toks, i, &decl_head)) {
+            const call_open = i + decl_head.len - 1;
+            const args = try callArgs(a, toks, call_open) orelse return "has a call this test cannot read";
+            const close = if (args.len == 0) call_open + 1 else args[args.len - 1].end;
+            if (!try Match.at(a, text, toks, close + 1, &decl_tail) or toks[close].tag != .r_paren) return "makes its cable other than in the one declaration this test knows";
+            @memset(read[i .. i + decl_head.len], true);
+            decls += 1;
+        }
+        if (t.tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(text, t)), "Front") and i + 3 < toks.len and
+            toks[i + 1].tag == .period and toks[i + 2].tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 2])), "init") and toks[i + 3].tag == .l_paren)
+        {
+            const args = try callArgs(a, toks, i + 3) orelse return "has a call this test cannot read";
+            if (args.len == 0) return "gives Front.init options other than .{ .cable = cable }";
+            const last = args[args.len - 1];
+            if (last.end - last.start != options.len or !try Match.at(a, text, toks, last.start, &options)) return "gives Front.init options other than .{ .cable = cable }";
+            @memset(read[last.start..last.end], true);
+            read[i] = true;
+            inits += 1;
+        }
+    }
+    for (toks, 0..) |t, i| {
+        if (mask[i]) continue;
+        if (t.tag == .builtin and named(&cli_refused_builtins, tokenText(text, t))) return "uses a builtin that reaches a field by a built name or memory by address";
+        if (t.tag != .identifier) continue;
+        const id = try identName(a, tokenText(text, t));
+        for ([_][]const u8{ "jobs", "options", "opener", "meta" }) |n| {
+            if (std.ascii.eqlIgnoreCase(id, n)) return "names jobs, Options, opener or meta";
+        }
+        if (read[i]) continue;
+        if (std.mem.eql(u8, id, "Front")) {
+            if (!(i > 0 and toks[i - 1].tag == .asterisk)) return "names Front other than to call Front.init or as *Front";
+        } else if (std.mem.eql(u8, id, "cable_mod")) {
+            const imported = i > 0 and toks[i - 1].tag == .keyword_const;
+            const as_type = i + 3 < toks.len and toks[i + 1].tag == .period and toks[i + 2].tag == .identifier and
+                std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 2])), "Cable") and toks[i + 3].tag == .semicolon;
+            if (!imported and !as_type) return "names service/cable.zig other than for the Cable type";
+            if (as_type) read[i + 2] = true;
+        } else if (std.ascii.eqlIgnoreCase(id, "cable")) {
+            // `setup.cable` compared with null (the usage text, and D1's usage error).
+            const compared = i >= 2 and toks[i - 1].tag == .period and toks[i - 2].tag == .identifier and
+                std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 2])), "setup") and i + 2 < toks.len and
+                (toks[i + 1].tag == .bang_equal or toks[i + 1].tag == .equal_equal) and toks[i + 2].tag == .identifier and
+                std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 2])), "null");
+            // The field of Setup, declared in the struct: `cable: ?CableFn = null,`.
+            const field = i + 1 < toks.len and toks[i + 1].tag == .colon;
+            if (!compared and !field) return "names cable other than where its one cable is made and handed to the front";
+        } else if (std.mem.eql(u8, id, "make")) {
+            return "calls the setup's cable function other than in its one declaration";
+        }
+    }
+    if (decls != 1) return "makes its cable other than in the one declaration this test knows";
+    if (inits != 2) return "has other than the two Front.init calls this test knows";
+    return null;
+}
+
+test "cli.zig makes no cable and hands the front only the one its setup's function makes" {
+    // `cliBreaks` on cli.zig, then on mutations of it, each caught for the reason it gives
+    // (task 11; rulings P5-R35).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    const cli_text = (sourceAt(files, "cli.zig") orelse return error.TestUnexpectedResult).text;
+    if (try cliBreaks(a, cli_text)) |why| {
+        std.debug.print("cli.zig {s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+    const head = "const Front = front_mod.Front;";
+    const decl = "const cable = if (setup.cable) |make| (try make(io, gpa, arena, cfg, err)) orelse return exit_config_error else null;";
+    const serve_init = "try origin(arena, setup, \"stdio\"), .{ .cable = cable });";
+    const Mutation = struct { from: []const u8 = head, to: []const u8, why: []const u8 };
+    for ([_]Mutation{
+        .{ .from = serve_init, .to = "try origin(arena, setup, \"stdio\"), .{ .cable = cable, .gate = undefined });", .why = "gives Front.init options other than .{ .cable = cable }" },
+        .{ .from = serve_init, .to = "try origin(arena, setup, \"stdio\"), .{ .cable = other });", .why = "gives Front.init options other than .{ .cable = cable }" },
+        .{ .from = serve_init, .to = "try origin(arena, setup, \"stdio\"), o);", .why = "gives Front.init options other than .{ .cable = cable }" },
+        .{ .from = decl, .to = "const cable = if (setup.cable) |make| (try make(io, gpa, arena, cfg, err)) orelse return exit_config_error else made;", .why = "makes its cable other than in the one declaration this test knows" },
+        .{ .from = decl, .to = decl ++ " const again = if (setup.cable) |make| (try make(io, gpa, arena, cfg, err)) orelse return exit_config_error else null;", .why = "names cable other than where its one cable is made and handed to the front" },
+        .{ .from = decl, .to = decl ++ " const c2 = setup.cable.?;", .why = "names cable other than where its one cable is made and handed to the front" },
+        .{ .from = decl, .to = decl ++ " if (setup.cable) |m| _ = try m(io, gpa, arena, cfg, err);", .why = "names cable other than where its one cable is made and handed to the front" },
+        .{ .from = decl, .to = decl ++ " const c3 = cable;", .why = "names cable other than where its one cable is made and handed to the front" },
+        .{ .from = decl, .to = decl ++ " _ = try make(io, gpa, arena, cfg, err);", .why = "calls the setup's cable function other than in its one declaration" },
+        .{ .to = head ++ " pub fn g(x: anytype) !void { _ = try Front.init(x, x, x, x, \"x\", .{ .cable = cable }); }", .why = "has other than the two Front.init calls this test knows" },
+        .{ .to = head ++ " pub const F = Front;", .why = "names Front other than to call Front.init or as *Front" },
+        .{ .to = head ++ " pub fn g() void { _ = cable_mod.Cable{}; }", .why = "names service/cable.zig other than for the Cable type" },
+        .{ .to = head ++ " pub const E = @import(\"service/engine_runner.zig\");", .why = "imports a file other than the front's and service/cable.zig" },
+        .{ .to = head ++ " pub const K = @import(\"kline\");", .why = "imports a module other than std" },
+        .{ .to = head ++ " pub fn g(x: anytype) void { _ = x.opener; }", .why = "names jobs, Options, opener or meta" },
+        .{ .to = head ++ " pub fn g(x: anytype) void { _ = x.jobs; }", .why = "names jobs, Options, opener or meta" },
+        .{ .to = head ++ " pub fn g(x: type) void { _ = std.meta.fields(x); }", .why = "names jobs, Options, opener or meta" },
+        .{ .to = head ++ " pub fn g(x: anytype) void { @field(x, \"ca\" ++ \"ble\") = undefined; }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
+        .{ .to = head ++ " pub fn g(x: anytype) void { _ = @FieldType(x, \"x\"); }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
+        .{ .to = head ++ " pub fn g(x: *anyopaque) *u8 { return @ptrCast(x); }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
+        .{ .to = head ++ " pub fn g(x: type) void { _ = @typeInfo(x); }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
+        .{ .to = head ++ " pub fn g(x: anytype) void { _ = @call(.auto, x, .{}); }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
+    }) |m| {
+        const at = std.mem.indexOf(u8, cli_text, m.from) orelse {
+            std.debug.print("cli.zig no longer holds {s}\n", .{m.from});
+            return error.TestUnexpectedResult;
+        };
+        const mutated = try std.mem.concatWithSentinel(a, u8, &.{ cli_text[0..at], m.to, cli_text[at + m.from.len ..] }, 0);
+        imports_say_why = false;
+        defer imports_say_why = true;
+        const why = try cliBreaks(a, mutated) orelse {
+            std.debug.print("not caught: {s}\n", .{m.to});
+            return error.TestUnexpectedResult;
+        };
+        if (!std.mem.eql(u8, m.why, why)) {
+            std.debug.print("{s}: caught as \"{s}\", not \"{s}\"\n", .{ m.to, why, m.why });
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 /// The files with `path` given `to` in place of `from`.
@@ -1385,19 +1614,22 @@ fn mutatedFiles(a: std.mem.Allocator, files: []const Source, path: []const u8, f
     return error.TestUnexpectedResult;
 }
 
-/// How many breaks the closure walk and `cableBreaks` find in `files`, quietly.
-fn closureBreaks(a: std.mem.Allocator, files: []const Source) !usize {
+/// The first break the closure walk or `cableBreaks` finds in `files`, quietly, or null.
+fn closureBreaks(a: std.mem.Allocator, files: []const Source) !?[]const u8 {
     var found: usize = 0;
+    closure_why = null;
+    defer closure_why = null;
     const seen = try installedClosure(a, files, &found);
+    if (closure_why) |why| return why;
     var it = seen.keyIterator();
     while (it.next()) |k| {
         const f = sourceAt(files, k.*) orelse continue;
-        if (try cableBreaks(a, f) != null) found += 1;
+        if (try cableBreaks(a, f)) |why| return why;
     }
-    return found;
+    return null;
 }
 
-test "front.zig, stdio.zig and health.zig name nothing of dev, reach interp and link only through service, and name testing only inside their tests" {
+test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach interp and link only through service, and name testing only inside their tests" {
     // The three files by the rule above; then every file main.zig reaches by non-test imports,
     // transitively (`installedClosure`): none reaches dev/ or testing/, and interp/ and link/
     // only from the service files that name them. Then mutations, each of which must be caught.
@@ -1408,7 +1640,7 @@ test "front.zig, stdio.zig and health.zig name nothing of dev, reach interp and 
     const a = arena.allocator();
     const files = try readSources(a);
     var found: usize = 0;
-    for ([_][]const u8{ "front.zig", "stdio.zig", "health.zig" }) |path| {
+    for ([_][]const u8{ "front.zig", "stdio.zig", "health.zig", "cli.zig" }) |path| {
         const f = sourceAt(files, path) orelse return error.TestUnexpectedResult;
         if (try frontFileBreaks(a, f)) |why| {
             found += 1;
@@ -1418,16 +1650,16 @@ test "front.zig, stdio.zig and health.zig name nothing of dev, reach interp and 
     const seen = try installedClosure(a, files, &found);
     try std.testing.expectEqual(0, found);
     // The closure holds what the installed front is built from, the job service with it.
-    for ([_][]const u8{ "front.zig", "stdio.zig", "health.zig", "config.zig", "describe.zig", "latch.zig", "shared_log.zig", "service/service.zig", "service/engine_runner.zig", "service/cable.zig", "link/live.zig", "inter" ++ "p/engine.zig" }) |p| {
+    for ([_][]const u8{ "cli.zig", "front.zig", "stdio.zig", "health.zig", "config.zig", "describe.zig", "latch.zig", "shared_log.zig", "service/service.zig", "service/engine_runner.zig", "service/cable.zig", "link/live.zig", "inter" ++ "p/engine.zig" }) |p| {
         if (!seen.contains(p)) std.debug.print("the closure lacks {s}\n", .{p});
         try std.testing.expect(seen.contains(p));
     }
     // And none of testing/ or dev/: the test helpers the front files import are test-only.
     var it = seen.keyIterator();
     while (it.next()) |k| try std.testing.expect(!std.mem.startsWith(u8, k.*, "testing/") and !std.mem.startsWith(u8, k.*, "dev/"));
-    // No file of the closure but main.zig and front.zig can hand the front a cable: none builds
-    // a Cable or an Opener outside its tests, none but front.zig passes one on, none but
-    // main.zig calls Front.init (fix round 1, S1).
+    // No file of the closure but cli.zig and front.zig can hand the front a cable: none builds
+    // a Cable or an Opener outside its tests, none but those two passes one on, none but
+    // cli.zig calls Front.init (fix round 1, S1; task 11), and cli.zig only as `cliBreaks` allows.
     var cable_files: usize = 0;
     it = seen.keyIterator();
     while (it.next()) |k| {
@@ -1470,23 +1702,41 @@ test "front.zig, stdio.zig and health.zig name nothing of dev, reach interp and 
         try std.testing.expect(caught);
     }
     // The closure walk and `cableBreaks` on mutations of files the closure reaches (fix round
-    // 1, S1 and S5), each of which must be caught.
-    for ([_]Mutation{
-        .{ .path = "config.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub const t = @import(\"testing/scripted_runner.zig\");" },
-        .{ .path = "config.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub const t = @import(\"ediabasd\").testing;" },
-        .{ .path = "latch.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub const t = @import(\"" ++ name ++ "/clock.zig\");" },
-        .{ .path = "describe.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub fn mk(c: anytype) void { c.opener = undefined; }" },
-        .{ .path = "describe.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub fn mk(c: anytype) void { c.openFn = undefined; }" },
-        .{ .path = "stdio.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub fn mk(o: anytype) void { o.cable = undefined; }" },
-        .{ .path = "stdio.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub fn mk(x: anytype) !void { _ = try front_mod.Front.init(x, x, x, x, \"x\", .{}); }" },
-        .{ .path = "service/service.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub fn mk(x: anytype) void { @field(x, \"holders\" ++ \"Fn\") = undefined; @field(x, \"holdersFn\") = undefined; }" },
-        .{ .path = "link/live.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub fn mk(x: anytype) Opener { return .{ .ctx = x, .openFn = x, .closeFn = x }; }" },
+    // 1, S1 and S5; task 11 with N1), each caught for the reason it gives.
+    const head = "const std = @import(\"std\");";
+    const Caught = struct { path: []const u8, from: []const u8 = head, to: []const u8, why: []const u8 };
+    for ([_]Caught{
+        .{ .path = "config.zig", .to = head ++ " pub const t = @import(\"testing/scripted_runner.zig\");", .why = "reaches a test helper" },
+        .{ .path = "config.zig", .to = head ++ " pub const t = @import(\"ediabasd\").testing;", .why = "names a folder of the engine module" },
+        .{ .path = "latch.zig", .to = head ++ " pub const t = @import(\"" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter or the link other than through service/" },
+        .{ .path = "cli.zig", .to = head ++ " pub const t = @import(\"dev/re" ++ "play_cable.zig\");", .why = "reaches the dev runner" },
+        .{ .path = "describe.zig", .to = head ++ " pub fn mk(c: anytype) void { c.opener = undefined; }", .why = "passes an opener on" },
+        .{ .path = "describe.zig", .to = head ++ " pub fn mk(c: anytype) void { c.openFn = undefined; }", .why = "builds a Cable or an Opener" },
+        .{ .path = "stdio.zig", .to = head ++ " pub fn mk(o: anytype) void { o.cable = undefined; }", .why = "passes a cable on" },
+        .{ .path = "stdio.zig", .to = head ++ " pub fn mk(x: anytype) !void { _ = try front_mod.Front.init(x, x, x, x, \"x\", .{}); }", .why = "calls Front.init" },
+        .{ .path = "main.zig", .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); pub fn mk(x: anytype) !void { _ = try ediabasd.front.Front.init(x, x, x, x, \"x\", .{}); }", .why = "calls Front.init" },
+        .{ .path = "link/live.zig", .to = head ++ " pub fn mk(x: anytype) Opener { return .{ .ctx = x, .openFn = x, .closeFn = x }; }", .why = "builds a Cable or an Opener" },
+        // N1: a field name built with `++` (the mutation that held both spellings is split).
+        .{ .path = "service/service.zig", .to = head ++ " pub fn mk(x: anytype) void { @field(x, \"holders\" ++ \"Fn\") = undefined; }", .why = "gives @field a name that is not one string literal" },
+        .{ .path = "service/service.zig", .to = head ++ " pub fn mk(x: anytype) void { @field(x, \"holdersFn\") = undefined; }", .why = "builds a Cable or an Opener" },
+        .{ .path = "describe.zig", .to = head ++ " const n = \"ca\" ++ \"ble\"; pub fn mk(x: anytype) void { @field(x, n) = undefined; }", .why = "gives @field a name that is not one string literal" },
+        .{ .path = "config.zig", .from = "@field(raw, field.name)", .to = "@field(raw, field.name ++ \"\")", .why = "gives @field a name that is not one string literal" },
+        // N1: an alias or a re-export of Front, and @FieldType of the front's or the cable's.
+        .{ .path = "stdio.zig", .to = head ++ " pub const F = front_mod.Front;", .why = "declares a name for Front" },
+        .{ .path = "health.zig", .to = head ++ " pub const Front = @import(\"front.zig\").Front;", .why = "declares a name for Front" },
+        .{ .path = "stdio.zig", .to = head ++ " pub const O = @FieldType(front_mod.Front, \"jobs\");", .why = "names the front's, the cable's or the setup's fields by @FieldType" },
+        .{ .path = "describe.zig", .to = head ++ " pub fn mk(T: type) type { return @FieldType(T, \"cable\"); }", .why = "names the front's, the cable's or the setup's fields by @FieldType" },
     }) |m| {
         imports_say_why = false;
         defer imports_say_why = true;
-        const caught = try closureBreaks(a, try mutatedFiles(a, files, m.path, m.from, m.to));
-        if (caught == 0) std.debug.print("not caught: {s}: {s}\n", .{ m.path, m.to });
-        try std.testing.expect(caught > 0);
+        const why = try closureBreaks(a, try mutatedFiles(a, files, m.path, m.from, m.to)) orelse {
+            std.debug.print("not caught: {s}: {s}\n", .{ m.path, m.to });
+            return error.TestUnexpectedResult;
+        };
+        if (!std.mem.eql(u8, m.why, why)) {
+            std.debug.print("{s}: {s}: caught as \"{s}\", not \"{s}\"\n", .{ m.path, m.to, why, m.why });
+            return error.TestUnexpectedResult;
+        }
     }
     // A file the closure reaches importing the interpreter other than from service/.
     try std.testing.expect(installedEdge("config.zig", name ++ "/clock.zig") != null);
@@ -1594,7 +1844,7 @@ test "optionNames reads each option's name, whatever its type or value" {
     try std.testing.expectEqualStrings("exe_path", names[2]);
 }
 
-test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig, testing/job_cases.zig and dev/run_main.zig only" {
+test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig, testing/job_cases.zig, dev/run_main.zig and dev/replay_main.zig only" {
     // Catches build.zig naming any other source file (testing/replay.zig, a file under link/, ...)
     // in a string, whole or in pieces that end in .zig or start with src: the way a module of it
     // could reach the installed executable's graph without an import the tests above would see.
@@ -1603,7 +1853,7 @@ test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig, testi
     defer arena.deinit();
     const a = arena.allocator();
     const build = (try readPackageZig(a))[0];
-    const allowed = [_][]const u8{ "src", "src/root.zig", "src/main.zig", "src/testing/fixtures.zig", "src/testing/job_cases.zig", "src/dev/run_main.zig" };
+    const allowed = [_][]const u8{ "src", "src/root.zig", "src/main.zig", "src/testing/fixtures.zig", "src/testing/job_cases.zig", "src/dev/run_main.zig", "src/dev/re" ++ "play_main.zig" };
     var roots: usize = 0;
     var found: usize = 0;
     for (try tokensOf(a, build.text)) |tok| {
@@ -1621,6 +1871,186 @@ test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig, testi
     try std.testing.expect(roots >= allowed.len);
 }
 
+/// The Zig dev build on a recording (task 11): its main and its cable, under dev/. Built from
+/// pieces, as the word may not be in this file outside its tests and its `testing` namespace.
+const dev_build_main = "dev/re" ++ "play_main.zig";
+const dev_build_cable = "dev/re" ++ "play_cable.zig";
+
+/// What a file of the dev build does that breaks "names nothing under service/ but cable.zig",
+/// or null: an import (tests too) of any file but the dev build's cable; a module but `std`,
+/// `ediabasd` and `cli_options` (libkline among them); a member of the engine module but `cli`,
+/// `config`, `service` and `testing`; `service` other than as `.service.cable` (the cable type
+/// and nothing past it of service/); outside its tests, a `.testing` member (but `std.testing`)
+/// other than as `.testing.<the recording opener>`; `@field` (a member named at compile time).
+fn devBuildBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
+    const toks = try tokensOf(a, f.text);
+    const mask = try testOnly(a, f.path, f.text, toks);
+    const imports = importsOf(a, f) catch return "has an import these tests cannot follow";
+    for (imports.files) |p| if (!std.mem.eql(u8, p, dev_build_cable)) return "imports a file other than the dev build's cable";
+    for (imports.modules) |m| if (!named(&.{ "std", "ediabasd", "cli_options" }, m.name)) return "imports a module other than std, ediabasd or cli_options";
+    for (imports.members("ediabasd")) |m| if (!named(&.{ "cli", "config", "service", "testing" }, m)) return "names an ediabasd member other than cli, config, service or testing";
+    for (toks, 0..) |t, i| {
+        if (t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@field")) return "uses @field";
+        if (t.tag != .identifier or i == 0 or toks[i - 1].tag != .period) continue;
+        const id = try identName(a, tokenText(f.text, t));
+        const next: ?[]const u8 = if (i + 2 < toks.len and toks[i + 1].tag == .period and toks[i + 2].tag == .identifier) try identName(a, tokenText(f.text, toks[i + 2])) else null;
+        if (std.mem.eql(u8, id, "service")) {
+            if (next == null or !std.mem.eql(u8, next.?, "cable")) return "names service/ other than cable.zig";
+            if (i + 4 < toks.len and toks[i + 3].tag == .period and toks[i + 4].tag == .identifier and
+                !std.mem.eql(u8, try identName(a, tokenText(f.text, toks[i + 4])), "Cable")) return "names service/ other than cable.zig";
+        }
+        const of_std = i >= 2 and toks[i - 2].tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(f.text, toks[i - 2])), "std");
+        if (!mask[i] and std.mem.eql(u8, id, "testing") and !of_std) {
+            if (next == null or !std.mem.eql(u8, next.?, "re" ++ "play")) return "names a test helper other than the recording opener outside its tests";
+        }
+    }
+    return null;
+}
+
+test "dev/replay_main.zig and dev/replay_cable.zig name nothing under service/ but cable.zig" {
+    // The dev build is not part of the installed binary (the build.zig test, the closure walk,
+    // and the symbol check in src/main.zig keep it out); this holds what it is built from: the
+    // command line, the config, the cable type and the recording opener, and nothing of the
+    // engine runner, the link, the interpreter or libkline by name. Then mutations, each caught
+    // for the reason it gives.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    for ([_][]const u8{ dev_build_main, dev_build_cable }) |path| {
+        const f = sourceAt(files, path) orelse return error.TestUnexpectedResult;
+        if (try devBuildBreaks(a, f)) |why| {
+            std.debug.print("{s} {s}\n", .{ path, why });
+            return error.TestUnexpectedResult;
+        }
+    }
+    const head = "const std = @import(\"std\");";
+    const Mutation = struct { path: []const u8, to: []const u8, why: []const u8 };
+    for ([_]Mutation{
+        .{ .path = dev_build_cable, .to = head ++ " const E = @import(\"ediabasd\").service.engine_runner;", .why = "names service/ other than cable.zig" },
+        .{ .path = dev_build_cable, .to = head ++ " const S = @import(\"ediabasd\").service.service;", .why = "names service/ other than cable.zig" },
+        .{ .path = dev_build_cable, .to = head ++ " const C = @import(\"ediabasd\").service.cable.Holders;", .why = "names service/ other than cable.zig" },
+        .{ .path = dev_build_main, .to = head ++ " const E = @import(\"../service/engine_runner.zig\");", .why = "imports a file other than the dev build's cable" },
+        .{ .path = dev_build_main, .to = head ++ " const L = @import(\"ediabasd\").link;", .why = "names an ediabasd member other than cli, config, service or testing" },
+        .{ .path = dev_build_cable, .to = head ++ " const I = @import(\"ediabasd\").inter" ++ "p;", .why = "names an ediabasd member other than cli, config, service or testing" },
+        .{ .path = dev_build_cable, .to = head ++ " const F = @import(\"ediabasd\").front;", .why = "names an ediabasd member other than cli, config, service or testing" },
+        .{ .path = dev_build_cable, .to = head ++ " const K = @import(\"kline\");", .why = "imports a module other than std, ediabasd or cli_options" },
+        .{ .path = dev_build_cable, .to = head ++ " pub const R = @import(\"ediabasd\").testing.cable_rig;", .why = "names a test helper other than the recording opener outside its tests" },
+        .{ .path = dev_build_cable, .to = head ++ " pub fn g(x: anytype) void { _ = @field(x, \"opener\"); }", .why = "uses @field" },
+    }) |m| {
+        imports_say_why = false;
+        defer imports_say_why = true;
+        const mutated = try mutatedFiles(a, files, m.path, head, m.to);
+        const why = try devBuildBreaks(a, sourceAt(mutated, m.path).?) orelse {
+            std.debug.print("not caught: {s}: {s}\n", .{ m.path, m.to });
+            return error.TestUnexpectedResult;
+        };
+        if (!std.mem.eql(u8, m.why, why)) {
+            std.debug.print("{s}: {s}: caught as \"{s}\", not \"{s}\"\n", .{ m.path, m.to, why, m.why });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+/// The strings of the array declared `const <decl> = [_][]const u8{ ... };` in `text`, each
+/// element's string pieces joined (`"a" ++ "b"` is "ab"); null if there is none or an element
+/// is not string pieces.
+fn stringArray(a: std.mem.Allocator, text: [:0]const u8, decl: []const u8) !?[]const []const u8 {
+    const toks = try tokensOf(a, text);
+    for (toks, 0..) |t, i| {
+        if (t.tag != .keyword_const or i + 2 >= toks.len or toks[i + 1].tag != .identifier or !std.mem.eql(u8, tokenText(text, toks[i + 1]), decl)) continue;
+        var j = i + 2;
+        while (j < toks.len and toks[j].tag != .l_brace) j += 1;
+        var out: std.ArrayList([]const u8) = .empty;
+        var cur: std.ArrayList(u8) = .empty;
+        var pieces: usize = 0;
+        j += 1;
+        while (j < toks.len) : (j += 1) switch (toks[j].tag) {
+            .string_literal => {
+                try cur.appendSlice(a, literal(a, tokenText(text, toks[j])) catch return null);
+                pieces += 1;
+            },
+            .plus_plus => {},
+            .comma, .r_brace => {
+                if (pieces > 0) try out.append(a, try cur.toOwnedSlice(a));
+                pieces = 0;
+                if (toks[j].tag == .r_brace) return out.items;
+            },
+            else => return null,
+        };
+        return null;
+    }
+    return null;
+}
+
+test "the installed executable's needles for the dev build are each held to match the dev build's binary" {
+    // src/main.zig's symbol check refuses names of the dev build on a recording; the dev build's
+    // own test finds each of its `dev_build_needles` in its compiled binary. Here each of those
+    // is one of main.zig's needles, and each needle of main.zig that names the dev build or the
+    // recording opener is one of those: so every such needle is shown to match.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    const main_needles = (try stringArray(a, (sourceAt(files, "main.zig") orelse return error.TestUnexpectedResult).text, "needles")) orelse return error.TestUnexpectedResult;
+    const dev_needles = (try stringArray(a, (sourceAt(files, dev_build_main) orelse return error.TestUnexpectedResult).text, "dev_build_needles")) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(dev_needles.len >= 8);
+    try std.testing.expectEqual(0, try needlesApart(a, main_needles, dev_needles, false));
+    // Mutations: a needle of the dev build main.zig does not hold, and one main.zig holds for
+    // the dev build that the dev build does not find.
+    try std.testing.expectEqual(1, try needlesApart(a, main_needles, try std.mem.concat(a, []const u8, &.{ dev_needles, &.{"x_not_in_main"} }), true));
+    try std.testing.expectEqual(1, try needlesApart(a, try std.mem.concat(a, []const u8, &.{ main_needles, &.{"Re" ++ "playMore"} }), dev_needles, true));
+}
+
+/// How many of `in_dev` are not in `in_main`, and of `in_main` that name the dev build or the recording
+/// opener (any case) are not in `in_dev`.
+fn needlesApart(a: std.mem.Allocator, in_main: []const []const u8, in_dev: []const []const u8, quiet: bool) !usize {
+    var n: usize = 0;
+    for (in_dev) |d| if (!named(in_main, d)) {
+        n += 1;
+        if (!quiet) std.debug.print("main.zig's needles lack \"{s}\"\n", .{d});
+    };
+    for (in_main) |m| {
+        const lower = try std.ascii.allocLowerString(a, m);
+        const names_it = std.mem.indexOf(u8, lower, "re" ++ "play") != null or std.mem.eql(u8, m, "from" ++ "Config");
+        if (names_it and !named(in_dev, m)) {
+            n += 1;
+            if (!quiet) std.debug.print("the dev build's needles lack \"{s}\"\n", .{m});
+        }
+    }
+    return n;
+}
+
+/// What the word scan below counts in `files`: the word where it may not be (said unless
+/// `quiet`), the files scanned, and of them the engine files and the command line's.
+const WordScan = struct { found: usize = 0, scanned: usize = 0, in_root: usize = 0, engine: usize = 0, command_line: usize = 0 };
+
+/// The files the command line is built from and that read the config (task 11).
+const command_line_files = [_][]const u8{ "cli.zig", "main.zig", "front.zig", "stdio.zig", "health.zig", "config.zig" };
+
+fn wordScan(a: std.mem.Allocator, files: []const Source, quiet: bool) !WordScan {
+    const word = "re" ++ "play";
+    var r: WordScan = .{};
+    for (files) |f| {
+        if (inNotInstalled(f.path)) continue;
+        r.scanned += 1;
+        if (named(&engine_files, f.path)) r.engine += 1;
+        if (named(&command_line_files, f.path)) r.command_line += 1;
+        const lower = try std.ascii.allocLowerString(a, f.text);
+        var at: usize = 0;
+        while (std.mem.indexOfPos(u8, lower, at, word)) |pos| : (at = pos + 1) {
+            if (std.mem.eql(u8, f.path, "root.zig") and try inTestingOrTests(a, f.text, pos)) {
+                r.in_root += 1;
+                continue;
+            }
+            r.found += 1;
+            const line = std.mem.count(u8, f.text[0..pos], "\n") + 1;
+            if (!quiet) std.debug.print("{s}:{d} holds the word\n", .{ f.path, line });
+        }
+    }
+    return r;
+}
+
 test "outside link/, interp/, dev/ and testing/, no source file holds the word replay" {
     // Today's count is 0 (ruling P4-F8: root.zig is the one exception, and holds the word only in
     // its `testing` namespace and in these tests). Catches the word in any case, in code, strings
@@ -1630,34 +2060,28 @@ test "outside link/, interp/, dev/ and testing/, no source file holds the word r
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const word = "re" ++ "play";
-    var scanned: usize = 0;
-    var found: usize = 0;
-    var in_root: usize = 0;
-    var engine_scanned: usize = 0;
-    for (try readSources(a)) |f| {
-        if (inNotInstalled(f.path)) continue;
-        scanned += 1;
-        if (named(&engine_files, f.path)) engine_scanned += 1;
-        const lower = try std.ascii.allocLowerString(a, f.text);
-        var at: usize = 0;
-        while (std.mem.indexOfPos(u8, lower, at, word)) |pos| : (at = pos + 1) {
-            if (std.mem.eql(u8, f.path, "root.zig") and try inTestingOrTests(a, f.text, pos)) {
-                in_root += 1;
-                continue;
-            }
-            found += 1;
-            const line = std.mem.count(u8, f.text[0..pos], "\n") + 1;
-            std.debug.print("{s}:{d} holds the word\n", .{ f.path, line });
-        }
-    }
-    try std.testing.expectEqual(0, found);
-    try std.testing.expect(scanned >= 15);
+    const files = try readSources(a);
+    const r = try wordScan(a, files, false);
+    try std.testing.expectEqual(0, r.found);
+    try std.testing.expect(r.scanned >= 15);
     // The engine runner and its cable are scanned as the other service files are (task 9 review,
     // Important 2).
-    try std.testing.expectEqual(engine_files.len, engine_scanned);
+    try std.testing.expectEqual(engine_files.len, r.engine);
+    // So are the command line, its installed main, the front and the config (task 11: the dev
+    // build's keys reach config.loadWith only as strings the dev build passes).
+    try std.testing.expectEqual(command_line_files.len, r.command_line);
     // The `testing` namespace declares the replay opener.
-    try std.testing.expect(in_root >= 2);
+    try std.testing.expect(r.in_root >= 2);
+    // Mutations: the word in cli.zig and in main.zig, in any case, is found.
+    for ([_]struct { path: []const u8, from: []const u8, to: []const u8 }{
+        .{ .path = "cli.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); // Re" ++ "PLAY" },
+        .{ .path = "cli.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); const k = \"re" ++ "play\";" },
+        .{ .path = "main.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); const k = \"re" ++ "playStrict\";" },
+    }) |m| {
+        const got = try wordScan(a, try mutatedFiles(a, files, m.path, m.from, m.to), true);
+        if (got.found != 1) std.debug.print("{s}: {s}: found {d}\n", .{ m.path, m.to, got.found });
+        try std.testing.expectEqual(1, got.found);
+    }
 }
 
 /// Whether `pos` in root.zig lies in the `testing` namespace or in a test declaration.
@@ -1770,9 +2194,14 @@ const front_service_files = [_][]const u8{"front.zig"};
 /// The test helpers each front file's tests run on (fix round 1, S6: per file, what it needs).
 const front_test_helpers = [_]struct { file: []const u8, helper: []const u8 }{
     .{ .file = "front.zig", .helper = "testing/scripted_runner.zig" },
+    .{ .file = "cli.zig", .helper = "testing/scripted_runner.zig" },
     .{ .file = "stdio.zig", .helper = "testing/scripted_runner.zig" },
     .{ .file = "stdio.zig", .helper = "testing/cable_rig.zig" },
 };
+
+/// The command line (task 11): it imports service/cable.zig for the Cable type of its setup's
+/// function, and no other engine file; what it does with that type is `cliBreaks`'s.
+const cli_cable_files = [_][]const u8{"cli.zig"};
 
 fn frontHelper(path: []const u8, imported: []const u8) bool {
     for (front_test_helpers) |h| if (std.ascii.eqlIgnoreCase(h.file, path) and std.ascii.eqlIgnoreCase(h.helper, imported)) return true;
@@ -1975,7 +2404,8 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
         }
         if (!link_file and named(&link_names_interp, imported) and !(engine_file and named(&engine_link_files, imported))) return try std.fmt.allocPrint(a, "imports a link file that names the interpreter ({s})", .{imported});
         if (!service_file and !(front_service_file and named(&service_names_interp, imported)) and !frontHelper(path, imported) and (named(&service_names_interp, imported) or named(&service_test_helpers, imported))) return try std.fmt.allocPrint(a, "imports a service file that names the interpreter ({s})", .{imported});
-        if (!engine_file and !front_service_file and named(&engine_files, imported)) return try std.fmt.allocPrint(a, "imports the engine runner ({s})", .{imported});
+        const cli_cable = named(&cli_cable_files, path) and std.mem.eql(u8, imported, "service/cable.zig");
+        if (!engine_file and !front_service_file and !cli_cable and named(&engine_files, imported)) return try std.fmt.allocPrint(a, "imports the engine runner ({s})", .{imported});
     }
     return null;
 }
@@ -2283,6 +2713,14 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "link/live.zig", .code = "const s = @import(\"../service/runner.zig\");", .why = "imports a service file that names the interpreter" },
         .{ .path = "service/new.zig", .code = "const c = @import(\"../" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter" },
         .{ .path = "sgbd.zig", .code = "const s = @import(\"testing/scripted_runner.zig\");", .why = "imports a test helper that is not on the list" },
+        // The command line imports service/cable.zig and no other engine or service file, and of
+        // the test helpers only the scripted runner (task 11).
+        .{ .path = "cli.zig", .code = "const e = @import(\"service/engine_runner.zig\");", .why = "imports the engine runner" },
+        .{ .path = "cli.zig", .code = "const s = @import(\"service/service.zig\");", .why = "imports a service file that names the interpreter" },
+        .{ .path = "cli.zig", .code = "const t = @import(\"testing/cable_rig.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "cli.zig", .code = "const r = @import(\"dev/re" ++ "play_cable.zig\");", .why = "imports the dev runner" },
+        .{ .path = "health.zig", .code = "const c = @import(\"service/cable.zig\");", .why = "imports the engine runner" },
+        .{ .path = "main.zig", .code = "const c = @import(\"service/cable.zig\");", .why = "imports the engine runner" },
         // A folder or file name in another letter case: on macOS's file system it is the same
         // file, and Zig compiles it (merge re-review of plan 4 into plan 5, O1; final review B,
         // Minor 2).
@@ -2327,6 +2765,7 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "service/service.zig", .code = "const c = @import(\"../" ++ name ++ "/clock.zig\"); const r = @import(\"runner.zig\"); const s = @import(\"../testing/scripted_runner.zig\"); const b = @import(\"../testing/sgbd_builder.zig\");" },
         .{ .path = "service/shaping.zig", .code = "const r = @import(\"../" ++ name ++ "/results.zig\"); const n = @import(\"../" ++ name ++ "/numbers.zig\");" },
         .{ .path = "testing/scripted_runner.zig", .code = "const c = @import(\"../" ++ name ++ "/clock.zig\"); const s = @import(\"../service/runner.zig\"); const j = @import(\"../service/job_screen.zig\");" },
+        .{ .path = "cli.zig", .code = "const c = @import(\"service/cable.zig\"); const s = @import(\"testing/scripted_runner.zig\"); const f = @import(\"front.zig\");" },
     }) |c| {
         const code = try decodedText(arena.allocator(), c.path, try arena.allocator().dupeZ(u8, c.code));
         try std.testing.expectEqual(null, try breaksNoInterp(arena.allocator(), c.path, code));
