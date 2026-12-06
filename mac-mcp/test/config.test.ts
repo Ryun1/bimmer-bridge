@@ -442,13 +442,24 @@ describe("new config.local.json keys", () => {
     expect(own({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "" })).toBe(true);
     // An agent URL changes where a VM server files its reads, not whether the two are set.
     expect(own({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" })).toBe(true);
-    expect(own({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(false);
-    expect(own({ EDIABAS_DATA_DIR: "~/r", EDIABAS_HISTORY_FILE: "~/r/last-reads.json" })).toBe(false);
-    expect(loadConfig({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" }, "/h").config.ownerStore).toBe(false);
+    // The audit log must be the rehearsal's own too (the test below); set here so both variables decide.
+    const audit = { EDIABAS_AUDIT_LOG: "/r/audit.log" };
+    expect(own({ ...audit, EDIABAS_DATA_DIR: "/r/data" })).toBe(true);
+    expect(own({ ...audit, EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
+    expect(own({ ...audit, EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(false);
+    expect(own({ ...audit, EDIABAS_DATA_DIR: "~/r", EDIABAS_HISTORY_FILE: "~/r/last-reads.json" })).toBe(false);
+    expect(loadConfig({ ...audit, EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" }, "/h").config.ownerStore).toBe(false);
+  });
+
+  it("ownerStore stays true without EDIABAS_AUDIT_LOG, even with both data variables set", () => {
+    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" };
+    expect(loadConfig(both, "/h").config.ownerStore).toBe(true);
+    expect(loadConfig({ ...both, EDIABAS_AUDIT_LOG: "  " }, "/h").config.ownerStore).toBe(true);
+    expect(loadConfig({ ...both, EDIABAS_AUDIT_LOG: "/r/audit.log" }, "/h").config.ownerStore).toBe(false);
   });
 
   it("ownerStore stays true when config.local.json's capturesDir is outside EDIABAS_DATA_DIR, even with both variables set", () => {
-    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" };
+    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json", EDIABAS_AUDIT_LOG: "/r/audit.log" };
     const own = (capturesDir: string, env: Record<string, string> = both) => {
       write({ capturesDir });
       return loadConfig(env, "/h", path).config.ownerStore;

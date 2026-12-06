@@ -1620,7 +1620,7 @@ describe("createAppServer", () => {
     const REFUSAL =
       "[config_error] The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
       "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent. " +
-      "A capturesDir in config.local.json must be inside EDIABAS_DATA_DIR too.";
+      "A capturesDir in config.local.json must be inside EDIABAS_DATA_DIR too, and EDIABAS_AUDIT_LOG must name the rehearsal's own audit log.";
     /** One call of each ediabas_* tool that asks the engine anything, with arguments that pass the policy and its config checks. */
     const ENGINE_TOOLS: [string, Record<string, unknown>][] = [
       ["ediabas_list_ecus", {}],
@@ -1654,6 +1654,43 @@ describe("createAppServer", () => {
         expect(existsSync(join(config.dataDir!, "sessions"))).toBe(false);
       } finally {
         a.close();
+      }
+    });
+
+    it("a replay build with its own data and history but the owner's audit log is refused; with its own audit log too it runs", async () => {
+      // The two data variables point into a temp folder of the test's own.
+      const dir = mkdtempSync(join(tmpdir(), "replay-audit-"));
+      const own = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: join(dir, "data"), EDIABAS_HISTORY_FILE: join(dir, "last-reads.json") };
+      try {
+        // EDIABAS_AUDIT_LOG blank: app() would set it otherwise; blank is unset, so the audit log is the default one (under app()'s temp home).
+        const a = await app({ ...own, EDIABAS_AUDIT_LOG: "" }, {}, [{ answer: { ok: true, result: replayHealth() } }]);
+        try {
+          const r = await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+          expect(r.isError).toBe(true);
+          expect(r.text).toBe(REFUSAL);
+          expect(a.methods(a.log())).toEqual(["health"]);
+        } finally {
+          a.close();
+        }
+        expect(loadConfig({ ...own, EDIABAS_AUDIT_LOG: "" }, dir).config.ownerStore).toBe(true);
+        // And with EDIABAS_AUDIT_LOG set to the rehearsal's own: the job runs, behind the replay notice.
+        const b = await app({ ...own, EDIABAS_AUDIT_LOG: join(dir, "audit.log") }, {}, [
+          { answer: { ok: true, result: replayHealth() } },
+          NO_CODE,
+          { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } },
+          NO_CODE,
+        ]);
+        try {
+          const r = await b.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+          expect(r.isError).toBeFalsy();
+          expect(r.text.split("\n")[0]).toBe(REPLAY_NOTICE);
+          expect(b.methods(b.log())).toEqual(["health", "describeFile", "job", "describeFile"]);
+          expect(readFileSync(join(dir, "audit.log"), "utf8")).toMatch(/\tediabas_job\tok\t/);
+        } finally {
+          b.close();
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
     });
 

@@ -186,7 +186,7 @@ export interface ServerParts {
   dataDir?: string | undefined;
   /**
    * Native: the reads would go to the owner's own store (EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE
-   * not set, or a capturesDir outside EDIABAS_DATA_DIR), so every ediabas_* tool refuses an engine
+   * not set, a capturesDir outside EDIABAS_DATA_DIR, or EDIABAS_AUDIT_LOG not set), so every ediabas_* tool refuses an engine
    * that is a replay build; default false.
    */
   ownerStore?: boolean | undefined;
@@ -259,7 +259,7 @@ const EMPTY_EXPECTED =
 const REPLAY_OWNER_STORE =
   "The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
   "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent. " +
-  "A capturesDir in config.local.json must be inside EDIABAS_DATA_DIR too.";
+  "A capturesDir in config.local.json must be inside EDIABAS_DATA_DIR too, and EDIABAS_AUDIT_LOG must name the rehearsal's own audit log.";
 
 // Argument shapes. Names are only length-limited here: the job policy decides, so that a bad
 // name gets the policy's refusal and an audit line.

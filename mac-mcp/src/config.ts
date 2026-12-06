@@ -149,7 +149,8 @@ export interface Config {
   capturesDir: string | undefined;
   /**
    * True when a native engine's reads would go to the owner's own store: EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set,
-   * or config.local.json's capturesDir is outside EDIABAS_DATA_DIR (where ediabas_session_report and ediabas_trend save).
+   * config.local.json's capturesDir is outside EDIABAS_DATA_DIR (where ediabas_session_report and ediabas_trend save),
+   * or EDIABAS_AUDIT_LOG is not set (each call's audit line would go to the owner's audit log).
    */
   ownerStore: boolean;
   /** Odometer corrections by upper-cased SGBD name (config.local.json only). */
@@ -815,7 +816,14 @@ export function loadConfig(
       capturesDir,
       // Every other file the server writes from the engine's answers (sessions, sweep and census
       // state, the pre-flight cache) is under dataDir; only the captures folder can be put elsewhere.
-      ownerStore: historyFile === undefined || dataDirEnv === undefined || dataDir === undefined || capturesDir === undefined || !isInside(capturesDir, dataDir),
+      // The audit log is the owner's unless EDIABAS_AUDIT_LOG names another.
+      ownerStore:
+        historyFile === undefined ||
+        dataDirEnv === undefined ||
+        nonEmpty(env.EDIABAS_AUDIT_LOG) === undefined ||
+        dataDir === undefined ||
+        capturesDir === undefined ||
+        !isInside(capturesDir, dataDir),
       odometerOffsets: local.odometerOffsets ?? {},
       battery: local.battery ?? {},
       expectedSilent: local.expectedSilent ?? [],
