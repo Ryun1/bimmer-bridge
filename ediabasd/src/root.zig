@@ -1010,6 +1010,44 @@ const link_interp_files = [_][]const u8{
     "inter" ++ "p/machine.zig", "inter" ++ "p/props.zig",
 };
 
+/// The job service's files that must name the interpreter (plan 5; the merge of plan 4 into
+/// it, merge-p4-report.md): they take three of its leaf files, never its engine: the clock
+/// (time and sleep go through it, plan 5's Global Constraints), the result set and the numbers
+/// it holds (what shaping answers). job_screen.zig is listed because its tests import
+/// shaping.zig. Each is scanned with a waiver of the link files' kind: of the interpreter it may
+/// import only `service_interp_files` and name no declaration, and beside `testing_allowed` it
+/// may import the helper its tests run on (`service_test_helpers`). Rule (d) keeps every other
+/// scanned file, the link files included, from importing one of them, so no installed file
+/// reaches them. A file under service/ that is not listed is held to every rule. The plan 5 task
+/// that gives the installed front the service changes this on purpose, as it widens
+/// `interp_allowed`.
+const service_names_interp = [_][]const u8{ "service/job_screen.zig", "service/runner.zig", "service/service.zig", "service/shaping.zig" };
+
+/// The test helper the listed service files' tests import: the scripted runner. It is scanned
+/// with their waiver, and may import them.
+const service_test_helpers = [_][]const u8{"testing/scripted_runner.zig"};
+
+/// The interpreter's files a listed service file or its helper may import, and no other of
+/// them: three leaf files, which import nothing of the interpreter but each other.
+const service_interp_files = [_][]const u8{ "inter" ++ "p/clock.zig", "inter" ++ "p/numbers.zig", "inter" ++ "p/results.zig" };
+
+/// The folders of installed files that reach src/'s other files as `../NAME.zig` (plan 5's
+/// service/; merge-p4-report.md). From a file directly in one of them, an import path may have
+/// one `..` segment, as its first segment: such a path cannot leave src/ and come back, and
+/// where it lands is held to every other rule as any path is. Any other `..` is refused there as
+/// from any installed file (ruling P4-R13 c).
+const parent_once_folders = [_][]const u8{"service/"};
+
+/// Whether `path` is a file directly in one of `parent_once_folders` and `target` has one `..`
+/// segment, its first.
+fn parentOnce(path: []const u8, target: []const u8) bool {
+    const in_folder = for (parent_once_folders) |folder| {
+        if (std.mem.startsWith(u8, path, folder) and std.mem.indexOfScalar(u8, path[folder.len..], '/') == null) break true;
+    } else false;
+    if (!in_folder or !std.mem.startsWith(u8, target, "../")) return false;
+    return !hasParentSegment(target["../".len..]);
+}
+
 /// Whether `code` (a source file with its whole-line comments left out) names the interpreter:
 /// an import path into its folder, a declaration `.interp` (ediabasd.interp, root.interp,
 /// @This().interp), or the name as a string (@field). Built from pieces so that this file does
@@ -1119,14 +1157,20 @@ fn hasParentSegment(target: []const u8) bool {
 /// `"link"` given to @field), (e) import a path that leaves the source folder (absolute paths
 /// included), or, from an installed file (one on none of `testing_allowed`, `link_names_interp`
 /// and `link_test_helpers`), any path with a `..` segment (ruling P4-R13 c: so
-/// `../src/dev/run_jobs.zig` cannot come back in by another way). Import paths are read as Zig
-/// reads them, escapes decoded. A file on `link_names_interp` or `link_test_helpers` (ruling
-/// P4-R15) is exempt from (d), may import `link_test_helpers`, and of the interpreter may import
-/// only `link_interp_files` and name no declaration.
+/// `../src/dev/run_jobs.zig` cannot come back in by another way), but for one leading `..` from a
+/// file in `parent_once_folders`. Import paths are read as Zig reads them, escapes decoded. A
+/// file on `link_names_interp` or `link_test_helpers` (ruling P4-R15) is exempt from (d), may
+/// import `link_test_helpers`, and of the interpreter may import only `link_interp_files` and
+/// name no declaration. A file on `service_names_interp` or `service_test_helpers` may likewise
+/// import `service_test_helpers` and, of the interpreter, only `service_interp_files`; any other
+/// scanned file that imports one of those breaks (d). A service helper is exempt from the `..`
+/// rule as the other helpers are; a listed service file is not.
 fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]const u8 {
     const link_file = named(&link_names_interp, path) or named(&link_test_helpers, path);
+    const service_helper = named(&service_test_helpers, path);
+    const service_file = named(&service_names_interp, path) or service_helper;
     const helper = named(&testing_allowed, path);
-    if (if (link_file) namesDecl(code, "inter" ++ "p") else namesInterp(code)) return "reaches the interpreter";
+    if (if (link_file or service_file) namesDecl(code, "inter" ++ "p") else namesInterp(code)) return "reaches the interpreter";
     if (namesDecl(code, "dev")) return "names the module's dev runner (.dev)";
     if (namesDecl(code, "testing")) return "names the module's test helpers (.testing)";
     if (!link_file and (namesMember(code, "link") or fieldNamed(code, "link"))) return "names the link (.link), whose files name the interpreter";
@@ -1142,15 +1186,16 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
         if (std.mem.startsWith(u8, target, "/")) return try std.fmt.allocPrint(a, "imports a path outside the source folder ({s})", .{target});
         const imported = try importedPath(a, path, target);
         if (std.mem.eql(u8, imported, "..") or std.mem.startsWith(u8, imported, "../")) return try std.fmt.allocPrint(a, "imports a path outside the source folder ({s})", .{target});
-        if (!link_file and !helper and hasParentSegment(target)) return try std.fmt.allocPrint(a, "imports a path with a .. segment ({s})", .{target});
-        if (std.mem.startsWith(u8, imported, "inter" ++ "p/") and !(link_file and named(&link_interp_files, imported))) return try std.fmt.allocPrint(a, "reaches the interpreter ({s})", .{imported});
+        if (!link_file and !helper and !service_helper and hasParentSegment(target) and !parentOnce(path, target)) return try std.fmt.allocPrint(a, "imports a path with a .. segment ({s})", .{target});
+        if (std.mem.startsWith(u8, imported, "inter" ++ "p/") and !(link_file and named(&link_interp_files, imported)) and !(service_file and named(&service_interp_files, imported))) return try std.fmt.allocPrint(a, "reaches the interpreter ({s})", .{imported});
         if (std.mem.startsWith(u8, imported, "dev/")) return try std.fmt.allocPrint(a, "imports the dev runner ({s})", .{imported});
         if (std.mem.startsWith(u8, imported, "testing/")) {
-            if (!named(&testing_allowed, imported) and !(link_file and named(&link_test_helpers, imported))) {
+            if (!named(&testing_allowed, imported) and !(link_file and named(&link_test_helpers, imported)) and !(service_file and named(&service_test_helpers, imported))) {
                 return try std.fmt.allocPrint(a, "imports a test helper that is not on the list ({s})", .{imported});
             }
         }
         if (!link_file and named(&link_names_interp, imported)) return try std.fmt.allocPrint(a, "imports a link file that names the interpreter ({s})", .{imported});
+        if (!service_file and (named(&service_names_interp, imported) or named(&service_test_helpers, imported))) return try std.fmt.allocPrint(a, "imports a service file that names the interpreter ({s})", .{imported});
     }
     return null;
 }
@@ -1161,7 +1206,8 @@ test "R-nointerp: no source file outside the interpreter, the dev runner and the
     // scanned unless it is in interp/, dev/ or testing/, or is root.zig; the helpers on
     // testing_allowed are scanned too, as the installed files import them. The link files on
     // link_names_interp, and the helpers on link_test_helpers that they import, are scanned with
-    // their waiver (rulings P4-R13 b, P4-R15).
+    // their waiver (rulings P4-R13 b, P4-R15); so are the service files on service_names_interp
+    // and the helper on service_test_helpers (merge-p4-report.md).
     const io = std.testing.io;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1174,18 +1220,23 @@ test "R-nointerp: no source file outside the interpreter, the dev runner and the
     var helpers: usize = 0;
     var link_files: usize = 0;
     var link_helpers: usize = 0;
+    var service_files: usize = 0;
+    var service_helpers: usize = 0;
     var found: usize = 0;
     next: while (try walker.next(io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
         const helper = named(&testing_allowed, entry.path);
         const link_helper = named(&link_test_helpers, entry.path);
-        if (!helper and !link_helper) for (interp_allowed) |allowed| {
+        const service_helper = named(&service_test_helpers, entry.path);
+        if (!helper and !link_helper and !service_helper) for (interp_allowed) |allowed| {
             if (std.mem.startsWith(u8, entry.path, allowed) and (allowed[allowed.len - 1] == '/' or entry.path.len == allowed.len)) continue :next;
         };
         files += 1;
         if (helper) helpers += 1;
         if (link_helper) link_helpers += 1;
         if (named(&link_names_interp, entry.path)) link_files += 1;
+        if (service_helper) service_helpers += 1;
+        if (named(&service_names_interp, entry.path)) service_files += 1;
         const text = try entry.dir.readFileAlloc(io, entry.basename, a, .unlimited);
         var code: std.ArrayList(u8) = .empty;
         var lines = std.mem.splitScalar(u8, text, '\n');
@@ -1203,11 +1254,14 @@ test "R-nointerp: no source file outside the interpreter, the dev runner and the
         }
     }
     // The scan saw main.zig, front.zig and the rest of this folder's own files, and each helper
-    // on the list, and each listed link file (one renamed or moved fails here, not silently).
-    try std.testing.expect(files >= 15 + testing_allowed.len + link_names_interp.len + link_test_helpers.len);
+    // on the list, and each listed link and service file (one renamed or moved fails here, not
+    // silently).
+    try std.testing.expect(files >= 15 + testing_allowed.len + link_names_interp.len + link_test_helpers.len + service_names_interp.len + service_test_helpers.len);
     try std.testing.expectEqual(testing_allowed.len, helpers);
     try std.testing.expectEqual(link_names_interp.len, link_files);
     try std.testing.expectEqual(link_test_helpers.len, link_helpers);
+    try std.testing.expectEqual(service_names_interp.len, service_files);
+    try std.testing.expectEqual(service_test_helpers.len, service_helpers);
     try std.testing.expectEqual(0, found);
 }
 
@@ -1273,6 +1327,38 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "testing/ecu.zig", .code = "const t = @import(\"../../src/testing/trace_follow.zig\");", .why = "imports a path outside the source folder" },
         .{ .path = "link/obd.zig", .code = "const r = @import(\"../../src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
         .{ .path = "svc/x.zig", .code = "const c = @import(\"../config.zig\");", .why = "imports a path with a .. segment" },
+        // service/ reaches src/'s files by one leading `..` only (merge-p4-report.md): not two, not
+        // one after a folder, not from a folder below it, not out and back.
+        .{ .path = "service/request.zig", .code = "const c = @import(\"../link/../config.zig\");", .why = "imports a path with a .. segment" },
+        .{ .path = "service/request.zig", .code = "const c = @import(\"x/../../config.zig\");", .why = "imports a path with a .. segment" },
+        .{ .path = "service/deep/x.zig", .code = "const c = @import(\"../config.zig\");", .why = "imports a path with a .. segment" },
+        .{ .path = "service/request.zig", .code = "const r = @import(\"../../src/dev/run_jobs.zig\");", .why = "imports a path outside the source folder" },
+        // Where one leading `..` lands is held to every rule.
+        .{ .path = "service/request.zig", .code = "const r = @import(\"../dev/run_jobs.zig\");", .why = "imports the dev runner" },
+        .{ .path = "service/request.zig", .code = "const t = @import(\"../testing/trace_follow.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "service/request.zig", .code = "const l = @import(\"../link/live.zig\");", .why = "imports a link file that names the interpreter" },
+        .{ .path = "service/error_map.zig", .code = "const c = @import(\"../" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter" },
+        // A listed service file may import only its three interpreter files, name none of its
+        // declarations, and has no other waiver.
+        .{ .path = "service/service.zig", .code = "const e = @import(\"../" ++ name ++ "/engine.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "service/runner.zig", .code = "const e = @import(\"../" ++ name ++ "/errors.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "service/shaping.zig", .code = "_ = @import(\"root\")." ++ name ++ ".results;", .why = "reaches the interpreter" },
+        .{ .path = "service/service.zig", .code = "const r = @import(\"../dev/run_jobs.zig\");", .why = "imports the dev runner" },
+        .{ .path = "service/service.zig", .code = "const t = @import(\"../testing/link_cases.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "service/service.zig", .code = "const l = @import(\"../link/live.zig\");", .why = "imports a link file that names the interpreter" },
+        .{ .path = "service/runner.zig", .code = "_ = ediabasd.link.live;", .why = "names the link (.link)" },
+        .{ .path = "service/service.zig", .code = "const c = @import(\"../../src/" ++ name ++ "/clock.zig\");", .why = "imports a path outside the source folder" },
+        .{ .path = "testing/scripted_runner.zig", .code = "const e = @import(\"../" ++ name ++ "/engine.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "testing/scripted_runner.zig", .code = "const r = @import(\"../dev/run_jobs.zig\");", .why = "imports the dev runner" },
+        // (d): no other scanned file imports a listed service file or its helper.
+        .{ .path = "front.zig", .code = "const s = @import(\"service/service.zig\");", .why = "imports a service file that names the interpreter" },
+        .{ .path = "describe.zig", .code = "const s = @import(\"service/shaping.zig\");", .why = "imports a service file that names the interpreter" },
+        .{ .path = "service/request.zig", .code = "const s = @import(\"runner.zig\");", .why = "imports a service file that names the interpreter" },
+        .{ .path = "service/new.zig", .code = "const s = @import(\"job_screen.zig\");", .why = "imports a service file that names the interpreter" },
+        .{ .path = "testing/ecu.zig", .code = "const s = @import(\"../service/service.zig\");", .why = "imports a service file that names the interpreter" },
+        .{ .path = "link/live.zig", .code = "const s = @import(\"../service/runner.zig\");", .why = "imports a service file that names the interpreter" },
+        .{ .path = "service/new.zig", .code = "const c = @import(\"../" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "sgbd.zig", .code = "const s = @import(\"testing/scripted_runner.zig\");", .why = "imports a test helper that is not on the list" },
     }) |c| {
         // As the scan hands each file over: `@"…"` identifiers decoded.
         const code = try decodedText(arena.allocator(), c.path, try arena.allocator().dupeZ(u8, c.code));
@@ -1299,6 +1385,14 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "testing/re" ++ "play.zig", .code = "const o = @import(\"../link/obd.zig\"); const c = @import(\"link_cases.zig\");" },
         // The word link elsewhere: a string piece (main.zig's symbol needles), a longer name.
         .{ .path = "main.zig", .code = "const n = \"link\" ++ \"_cases.\"; _ = x.linked; _ = y.link_cases;" },
+        // service/'s files reach src/'s by one leading `..`, and each other.
+        .{ .path = "service/request.zig", .code = "const d = @import(\"../describe.zig\"); const w = @import(\"../win1252.zig\"); const e = @import(\"error_map.zig\");" },
+        .{ .path = "describe.zig", .code = "const e = @import(\"service/error_map.zig\");" },
+        // A listed service file names its three interpreter files, the other service files and
+        // its tests' helpers; the scripted runner names them and the listed service files.
+        .{ .path = "service/service.zig", .code = "const c = @import(\"../" ++ name ++ "/clock.zig\"); const r = @import(\"runner.zig\"); const s = @import(\"../testing/scripted_runner.zig\"); const b = @import(\"../testing/sgbd_builder.zig\");" },
+        .{ .path = "service/shaping.zig", .code = "const r = @import(\"../" ++ name ++ "/results.zig\"); const n = @import(\"../" ++ name ++ "/numbers.zig\");" },
+        .{ .path = "testing/scripted_runner.zig", .code = "const c = @import(\"../" ++ name ++ "/clock.zig\"); const s = @import(\"../service/runner.zig\"); const j = @import(\"../service/job_screen.zig\");" },
     }) |c| {
         const code = try decodedText(arena.allocator(), c.path, try arena.allocator().dupeZ(u8, c.code));
         try std.testing.expectEqual(null, try breaksNoInterp(arena.allocator(), c.path, code));
