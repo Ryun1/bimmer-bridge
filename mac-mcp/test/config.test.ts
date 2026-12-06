@@ -447,6 +447,24 @@ describe("new config.local.json keys", () => {
     expect(loadConfig({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" }, "/h").config.ownerStore).toBe(false);
   });
 
+  it("ownerStore stays true when config.local.json's capturesDir is outside EDIABAS_DATA_DIR, even with both variables set", () => {
+    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" };
+    const own = (capturesDir: string, env: Record<string, string> = both) => {
+      write({ capturesDir });
+      return loadConfig(env, "/h", path).config.ownerStore;
+    };
+    expect(own("/owner/captures")).toBe(true);
+    expect(own("~/captures")).toBe(true);
+    expect(own("/r/data/../captures")).toBe(true);
+    expect(own("/r/database")).toBe(true);
+    expect(own("/r/data")).toBe(false);
+    expect(own("/r/data/captures")).toBe(false);
+    expect(own("/r/data/./reports/../caps")).toBe(false);
+    expect(own("~/r/caps", { ...both, EDIABAS_DATA_DIR: "~/r" })).toBe(false);
+    // A relative capturesDir is ignored (a warning), so the default under the data folder stands.
+    expect(own("relative/caps")).toBe(false);
+  });
+
   it("capturesDir defaults under dataDir and expands ~", () => {
     expect(loadConfig({ EDIABAS_DATA_DIR: "/d" }, "/h").config.capturesDir).toBe("/d/captures");
     write({ capturesDir: "~/caps" });

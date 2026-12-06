@@ -1619,7 +1619,8 @@ describe("createAppServer", () => {
     const replayHealth = () => nativeHealth({}, { state: "replay", port: "/rec/synthetic.jsonl", latency: null });
     const REFUSAL =
       "[config_error] The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
-      "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent.";
+      "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent. " +
+      "A capturesDir in config.local.json must be inside EDIABAS_DATA_DIR too.";
     /** One call of each ediabas_* tool that asks the engine anything, with arguments that pass the policy and its config checks. */
     const ENGINE_TOOLS: [string, Record<string, unknown>][] = [
       ["ediabas_list_ecus", {}],

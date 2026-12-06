@@ -1,7 +1,7 @@
 // A cut copy of part of this file is vm-watch/src/config.ts (docs/development.md): a change to the shared part is made in both.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanText } from "./errors.js";
 import type { PolicyGuard } from "./policy.js";
@@ -147,7 +147,10 @@ export interface Config {
   dataDir: string | undefined;
   /** Where captures are stored: config.local.json `capturesDir`, else `<dataDir>/captures`. Undefined when `dataDir` is. */
   capturesDir: string | undefined;
-  /** True when a native engine's reads would go to the owner's own store: EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set. */
+  /**
+   * True when a native engine's reads would go to the owner's own store: EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set,
+   * or config.local.json's capturesDir is outside EDIABAS_DATA_DIR (where ediabas_session_report and ediabas_trend save).
+   */
   ownerStore: boolean;
   /** Odometer corrections by upper-cased SGBD name (config.local.json only). */
   odometerOffsets: Record<string, OdometerOffset>;
@@ -667,6 +670,12 @@ export function hostPathStyle(platform: NodeJS.Platform = process.platform): Pat
   return platform === "linux" ? "xdg" : "macos";
 }
 
+/** Whether `path` is `dir` or under it, by the path's text (`..` resolved; a link is not followed). */
+function isInside(path: string, dir: string): boolean {
+  const rel = relative(resolve(dir), resolve(path));
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+}
+
 /**
  * The default audit-log folder and data folder for `paths`. An XDG variable counts only when it is
  * an absolute path (the engine's rule, ediabasd/src/config.zig): a relative or blank one would make
@@ -804,7 +813,9 @@ export function loadConfig(
       historyPath,
       dataDir,
       capturesDir,
-      ownerStore: historyFile === undefined || dataDirEnv === undefined,
+      // Every other file the server writes from the engine's answers (sessions, sweep and census
+      // state, the pre-flight cache) is under dataDir; only the captures folder can be put elsewhere.
+      ownerStore: historyFile === undefined || dataDirEnv === undefined || dataDir === undefined || capturesDir === undefined || !isInside(capturesDir, dataDir),
       odometerOffsets: local.odometerOffsets ?? {},
       battery: local.battery ?? {},
       expectedSilent: local.expectedSilent ?? [],
