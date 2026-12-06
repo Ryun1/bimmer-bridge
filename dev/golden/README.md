@@ -311,6 +311,19 @@ engines are judged against it.
 
   Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test vm-agent/EdiabasAgent.Tests --filter
   "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
+- `state-files.json`: the exact bytes the .NET engine writes to its state folder:
+  `latch[].text` is `latch.json` as `RefusalLatch.Set` writes `latch[].given` (null ecu, job and
+  concept; frames of 0, 64 and 65 bytes; `LatchInfo.Unreadable`; names holding a quote, a
+  backslash, `<`, `>`, `&`, `+`, an apostrophe, a backtick, controls, DEL, U+0080, a non-ASCII
+  letter, U+2028, U+FEFF and a character outside the BMP, as they reach the file: the reference
+  neutralises none), and `variants[].text` is `variants.json` as `VariantCache.Store` leaves it
+  after `variants[].stores` into an empty folder (one variant, two, one replaced keeping its
+  place, escaped names), with `variants[].lookups` what `VariantCache.Lookup` then answers. Each
+  run builds it twice in new folders and requires the same bytes. Written by
+  `engine/ediabasd-net.Tests/StateFilesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  engine/ediabasd-net.Tests --filter "FullyQualifiedName~StateFilesTests"`; without the variable
+  it checks the file); the Zig engine's `ediabasd/src/latch.zig` and `variants.zig` tests write
+  each case and compare byte for byte, then read it back.
 - `health-folders.json`: written by hand, not by an engine. `health`'s keys in order, and its
   `latchPath`, `stateDir`, `traceDir` and `recordDir`, for six configs and environments (`$ROOT` is
   a temp folder each test makes), compared as strings, so a path one engine normalised and the

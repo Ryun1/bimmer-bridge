@@ -11,6 +11,7 @@ pub const pattern = @import("pattern.zig");
 pub const policy = @import("policy.zig");
 pub const screen = @import("screen.zig");
 pub const sgbd = @import("sgbd.zig");
+pub const state_files = @import("state_files.zig");
 pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");

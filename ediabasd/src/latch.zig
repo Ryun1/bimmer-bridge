@@ -8,6 +8,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const describe = @import("describe.zig");
+const state_files = @import("state_files.zig");
+const writeJsonString = state_files.writeJsonString;
 
 pub const Info = struct { at: []const u8, ecu: ?[]const u8 = null, job: ?[]const u8 = null, what: []const u8, reason: []const u8, concept: ?[]const u8 = null, frame: []const u8, frameLength: i64 = 0 };
 
@@ -74,7 +76,9 @@ pub const Refusal = struct {
 /// LatchInfo.From: `at` is UTC to the second; a missing refusal is a send for the reason "unknown".
 /// `concept` as "X4" (four upper-case hex digits, more for a value above 0xFFFF); `frame` as
 /// KlineTransport.ReadRefusal writes it: the first min(length, 64) bytes as upper-case hex pairs
-/// joined by single spaces (never more than the slice holds); `frameLength` the whole length.
+/// joined by single spaces (never more than the slice holds); `frameLength` the whole length,
+/// held to an Int32 as both engines read it (LatchInfo.FrameLength is an int; a longer frame
+/// writes 2147483647 where C#'s unchecked (int) cast would wrap).
 pub fn fromRefusal(arena: Allocator, r: ?Refusal, ecu: ?[]const u8, job: ?[]const u8, unix_seconds: i64) Allocator.Error!Info {
     const at = try utcText(arena, unix_seconds);
     const refusal = r orelse return .{ .at = at, .ecu = ecu, .job = job, .what = "send", .reason = "unknown", .frame = "" };
@@ -87,7 +91,7 @@ pub fn fromRefusal(arena: Allocator, r: ?Refusal, ecu: ?[]const u8, job: ?[]cons
         .reason = @tagName(refusal.reason),
         .concept = if (refusal.concept) |c| try std.fmt.allocPrint(arena, "{X:0>4}", .{c}) else null,
         .frame = try spacedHex(arena, refusal.frame[0..kept]),
-        .frameLength = std.math.cast(i64, refusal.frame_length) orelse std.math.maxInt(i64),
+        .frameLength = std.math.cast(i32, refusal.frame_length) orelse std.math.maxInt(i32),
     };
 }
 
@@ -145,6 +149,8 @@ pub const Latch = struct {
     path: ?[]const u8,
     log: ?*std.Io.Writer,
     mutex: std.Io.Mutex = .init,
+    /// The steps that put the written temp file in place; tests replace them.
+    steps: *const state_files.Steps = &state_files.system_steps,
     /// RefusalLatch._unwritten (MemoryLatch._info with no path): the refusal this process could
     /// not write, or met while the file could not be read. Once set it never changes. Its text
     /// is in `kept_heap` when that is set, else in `kept_buf`; `kept` holds offsets, not slices,
@@ -191,6 +197,15 @@ pub const Latch = struct {
     }
 
     /// RefusalLatch.Set: keeps the first refusal; never fails; safe from the worker and the request thread.
+    /// The file is written as RefusalLatch.Write writes it (state_files.Temp: 0700 directories,
+    /// a 0600 temp file beside it, then moved into place), with one difference, safer: the temp is
+    /// first linked to the path, which never replaces what is there, where the reference renames
+    /// over it (File.Move(temp, path, overwrite: true)). When the link fails, for any reason,
+    /// the path is read again: a whole latch there now is the first refusal and stands; a file
+    /// that cannot be read is left and the refusal kept in memory; nothing there (a file system
+    /// without hard links, a dangling symbolic link at the path, a latch cleared meanwhile) and
+    /// the temp is renamed over the path, as the reference does. A rename that fails keeps the
+    /// refusal in memory too. No step can panic: state_files makes the system calls itself.
     pub fn set(self: *Latch, info: Info) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -199,33 +214,62 @@ pub const Latch = struct {
 
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch.deinit();
-        const file = read(self.io, scratch.allocator(), path) catch {
-            // Out of memory reading it: the file might be a latch, so it is not written over.
-            self.keep(info);
-            return self.warn("ediabasd: warning: cannot read the refusal latch {s}; the refusal is kept in memory and this process stays latched until it exits\n", .{path});
-        };
-        if (file) |f| {
-            if (!isUnreadable(f)) return;
-            // The file cannot be read: it is neither overwritten nor taken as the first refusal.
-            self.keep(info);
-            return self.warn("ediabasd: warning: cannot read the refusal latch {s}; the refusal is kept in memory and this process stays latched until it exits\n", .{path});
+        switch (self.probe(scratch.allocator(), path)) {
+            .latch => return,
+            .unreadable => return self.keepUnread(info, path),
+            .absent => {},
         }
-        writeFile(self.io, path, info) catch |e| switch (e) {
-            // Another writer's latch reached the path between the read and the rename: it is
-            // the first refusal, and stands. Kept here too unless it reads as a whole latch.
-            error.PathAlreadyExists => {
-                _ = scratch.reset(.retain_capacity);
-                const now = read(self.io, scratch.allocator(), path) catch null;
-                if (now) |f| if (!isUnreadable(f)) return;
-                self.keep(info);
-                return self.warn("ediabasd: warning: cannot read the refusal latch {s}; the refusal is kept in memory and this process stays latched until it exits\n", .{path});
-            },
-            else => {
-                // Never thrown on: set runs on the job's worker thread and before the cable is closed.
-                self.keep(info);
-                return self.warn("ediabasd: warning: cannot write the refusal latch {s} ({s}); this process stays latched until it exits\n", .{ path, @errorName(e) });
-            },
+
+        // The text: in a buffer on the stack, or for very long names in scratch memory.
+        var small: [4096]u8 = undefined;
+        var fixed: std.Io.Writer = .fixed(&small);
+        var big: std.Io.Writer.Allocating = .init(scratch.allocator());
+        const text: []const u8 = if (writeLatch(&fixed, info)) |_| fixed.buffered() else |_| blk: {
+            writeLatch(&big.writer, info) catch return self.keepUnwritten(info, path, null, .{ .step = .write, .errno = .NOMEM });
+            break :blk big.written();
         };
+
+        var temp: state_files.Temp = .{};
+        if (temp.create(self.io, path, "latch", text)) |f| return self.keepUnwritten(info, path, null, f);
+        defer temp.remove();
+        const linked = self.steps.link(temp.tempZ(), temp.pathZ());
+        if (linked == .SUCCESS) return;
+
+        _ = scratch.reset(.retain_capacity);
+        switch (self.probe(scratch.allocator(), path)) {
+            .latch => return,
+            .unreadable => return self.keepUnread(info, path),
+            .absent => {},
+        }
+        const renamed = self.steps.rename(temp.tempZ(), temp.pathZ());
+        if (renamed == .SUCCESS) return;
+        self.keepUnwritten(info, path, if (linked == .EXIST) null else .{ .step = .link, .errno = linked }, .{ .step = .rename, .errno = renamed });
+    }
+
+    const Probe = enum { absent, latch, unreadable };
+
+    /// What is at the path now. Out of memory reading it counts as unreadable: it might be a
+    /// latch, so it is not written over.
+    fn probe(self: *Latch, arena: Allocator, path: []const u8) Probe {
+        const file = read(self.io, arena, path) catch return .unreadable;
+        const f = file orelse return .absent;
+        return if (isUnreadable(f)) .unreadable else .latch;
+    }
+
+    /// The file cannot be read: it is neither overwritten nor taken as the first refusal.
+    fn keepUnread(self: *Latch, info: Info, path: []const u8) void {
+        self.keep(info);
+        self.warn("ediabasd: warning: cannot read the refusal latch {s}; the refusal is kept in memory and this process stays latched until it exits\n", .{path});
+    }
+
+    /// Never thrown on: set runs on the job's worker thread and before the cable is closed.
+    fn keepUnwritten(self: *Latch, info: Info, path: []const u8, link: ?state_files.Failure, failed: state_files.Failure) void {
+        self.keep(info);
+        if (link) |l| {
+            self.warn("ediabasd: warning: cannot write the refusal latch {s} ({f}; {f}); this process stays latched until it exits\n", .{ path, l, failed });
+        } else {
+            self.warn("ediabasd: warning: cannot write the refusal latch {s} ({f}); this process stays latched until it exits\n", .{ path, failed });
+        }
     }
 
     /// Keeps `info`'s text: in kept_buf when it fits, else on the heap, else (out of memory)
@@ -299,42 +343,6 @@ fn utf8Prefix(s: []const u8, max: usize) []const u8 {
     return s[0..n];
 }
 
-const WriteError = std.Io.Dir.CreateDirPathError || std.Io.File.OpenError || std.Io.File.Writer.Error ||
-    std.Io.Dir.RenamePreserveError || std.Io.Dir.RenameError || error{ NameTooLong, WriteFailed };
-
-/// RefusalLatch.Write: the state directory made (0700) if missing, a temp file beside the latch
-/// created with mode 0600 (exclusive, a random name as the reference's Guid), the text written
-/// and flushed, then renamed to the path, the temp removed whatever happens. One difference,
-/// safer: the rename does not replace a file that is there by then (PathAlreadyExists: another
-/// writer's latch, the first refusal), where File.Move(overwrite: true) would; where the file
-/// system cannot rename without replacing, it renames as the reference does. Needs no allocator.
-fn writeFile(io: std.Io, path: []const u8, info: Info) WriteError!void {
-    const cwd = std.Io.Dir.cwd();
-    const dir = std.fs.path.dirname(path);
-    if (dir) |d| _ = try cwd.createDirPathStatus(io, d, .fromMode(0o700));
-    var random: [16]u8 = undefined;
-    io.random(&random);
-    var temp_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const temp = (if (dir) |d|
-        std.fmt.bufPrint(&temp_buf, "{s}" ++ std.fs.path.sep_str ++ ".latch-{s}.tmp", .{ d, &std.fmt.bytesToHex(random, .lower) })
-    else
-        std.fmt.bufPrint(&temp_buf, ".latch-{s}.tmp", .{&std.fmt.bytesToHex(random, .lower)})) catch return error.NameTooLong;
-
-    const file = try cwd.createFile(io, temp, .{ .exclusive = true, .permissions = .fromMode(0o600) });
-    defer cwd.deleteFile(io, temp) catch {};
-    {
-        defer file.close(io);
-        var buf: [1024]u8 = undefined;
-        var w = file.writer(io, &buf);
-        writeLatch(&w.interface, info) catch return w.err orelse error.WriteFailed;
-        w.interface.flush() catch return w.err orelse error.WriteFailed;
-    }
-    cwd.renamePreserve(temp, cwd, path, io) catch |e| switch (e) {
-        error.OperationUnsupported => try cwd.rename(temp, cwd, path, io),
-        else => return e,
-    };
-}
-
 /// The latch as JsonSerializer writes a LatchInfo with ApiJson.Options and WriteIndented:
 /// camelCase in the record's order, two spaces, `"key": value`, null written, "\n" between
 /// lines (Environment.NewLine off Windows), no newline at the end; strings as its default
@@ -359,49 +367,6 @@ fn writeLatch(w: *std.Io.Writer, info: Info) std.Io.Writer.Error!void {
 
 fn writeOptional(w: *std.Io.Writer, s: ?[]const u8) std.Io.Writer.Error!void {
     if (s) |v| try writeJsonString(w, v) else try w.writeAll("null");
-}
-
-/// A string as System.Text.Json writes it with no encoder set (JavaScriptEncoder.Default), as
-/// RefusalLatch and VariantCache write theirs: controls, `"`, `&`, `'`, `+`, `<`, `>`, `\`,
-/// the backtick and everything from U+007F on are escaped; the backslash and \b \t \n \f \r
-/// short, the quote as \u0022, the rest as \uXXXX in upper-case hex, a surrogate pair above
-/// U+FFFF (dev/golden/json-escaping.txt's `calls` writer, on main since c130acd). A byte that
-/// is not part of UTF-8 is written as \uFFFD, one per byte (a .NET string cannot hold one; its
-/// UTF-8 decoder would have given U+FFFD). Until this branch meets main, this is a copy of that
-/// rule; the shared writer there (testing/coverage_model.zig's writeJsonString, default_encoder)
-/// should then take its place.
-pub fn writeJsonString(w: *std.Io.Writer, s: []const u8) std.Io.Writer.Error!void {
-    try w.writeByte('"');
-    var i: usize = 0;
-    while (i < s.len) {
-        var n: usize = 1;
-        var cp: u21 = 0xFFFD;
-        if (std.unicode.utf8ByteSequenceLength(s[i])) |len| {
-            if (i + len <= s.len) {
-                if (std.unicode.utf8Decode(s[i..][0..len])) |c| {
-                    cp = c;
-                    n = len;
-                } else |_| {}
-            }
-        } else |_| {}
-        switch (cp) {
-            '"' => try w.writeAll("\\u0022"),
-            '\\' => try w.writeAll("\\\\"),
-            0x08 => try w.writeAll("\\b"),
-            '\t' => try w.writeAll("\\t"),
-            '\n' => try w.writeAll("\\n"),
-            0x0C => try w.writeAll("\\f"),
-            '\r' => try w.writeAll("\\r"),
-            0x00...0x07, 0x0B, 0x0E...0x1F, '&', '\'', '+', '<', '>', '`', 0x7F...0xFFFF => try w.print("\\u{X:0>4}", .{cp}),
-            0x10000...0x10FFFF => {
-                const v = cp - 0x10000;
-                try w.print("\\u{X:0>4}\\u{X:0>4}", .{ 0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF) });
-            },
-            else => try w.writeAll(s[i..][0..n]),
-        }
-        i += n;
-    }
-    try w.writeByte('"');
 }
 
 /// LatchInfo.Failure: the frame_refused answer every job gets while latched.
@@ -510,54 +475,14 @@ fn optionalString(arena: Allocator, scanner: *Scanner, max: usize) ParseError!?[
 
 const testing = std.testing;
 
-/// A state directory under .zig-cache/tmp.
-const State = struct {
-    tmp: testing.TmpDir,
-    arena: std.heap.ArenaAllocator,
-    dir: []const u8,
+const State = state_files.test_support.State;
+const Golden = state_files.test_support.Golden;
+const skipPrivileged = state_files.test_support.skipPrivileged;
 
-    fn init() !*State {
-        const s = try testing.allocator.create(State);
-        errdefer testing.allocator.destroy(s);
-        s.tmp = testing.tmpDir(.{});
-        s.arena = std.heap.ArenaAllocator.init(testing.allocator);
-        s.dir = try s.tmp.dir.realPathFileAlloc(testing.io, ".", s.arena.allocator());
-        return s;
-    }
-
-    fn deinit(self: *State) void {
-        self.tmp.cleanup();
-        self.arena.deinit();
-        testing.allocator.destroy(self);
-    }
-
-    fn a(self: *State) Allocator {
-        return self.arena.allocator();
-    }
-
-    fn path(self: *State, rel: []const u8) ![]const u8 {
-        return std.fs.path.join(self.a(), &.{ self.dir, rel });
-    }
-
-    fn write(self: *State, rel: []const u8, text: []const u8) ![]const u8 {
-        try self.tmp.dir.writeFile(testing.io, .{ .sub_path = rel, .data = text });
-        return self.path(rel);
-    }
-};
-
-/// As RefusalLatch.Set writes RefusalLatchTests.Info(): camelCase, indented.
-const dotnet_latch =
-    \\{
-    \\  "at": "2026-11-30T21:05:09Z",
-    \\  "ecu": "NVE_65",
-    \\  "job": "FS_LESEN",
-    \\  "what": "send",
-    \\  "reason": "service",
-    \\  "concept": "010F",
-    \\  "frame": "83 12 F1 14 FF FF 98",
-    \\  "frameLength": 7
-    \\}
-;
+/// latch.json as RefusalLatch.Set writes RefusalLatchTests.Info() (dev/golden/state-files.json).
+fn referenceLatch(arena: Allocator) ![]const u8 {
+    return (try Golden.load(arena)).latchText("RefusalLatchTests.Info()");
+}
 
 fn expectUnreadable(got: ?Info) !void {
     try testing.expect(got != null);
@@ -574,6 +499,7 @@ test "no file, or no state directory, is no latch" {
 test "a latch the .NET engine wrote is read field by field" {
     const s = try State.init();
     defer s.deinit();
+    const dotnet_latch = try referenceLatch(s.a());
     const p = try s.write("latch.json", dotnet_latch);
     try testing.expectEqualDeep(Info{
         .at = "2026-11-30T21:05:09Z",
@@ -642,6 +568,7 @@ test "anything at the path that is not a latch is an unreadable latch" {
 test "a file that cannot be read is an unreadable latch" {
     const s = try State.init();
     defer s.deinit();
+    const dotnet_latch = try referenceLatch(s.a());
     const p = try s.write("latch.json", dotnet_latch);
     const file = try s.tmp.dir.openFile(testing.io, "latch.json", .{});
     try file.setPermissions(testing.io, .fromMode(0));
@@ -667,6 +594,7 @@ test "a directory at the path, or a file where the state directory should be, is
 test "clear removes a latch and says whether there was one" {
     const s = try State.init();
     defer s.deinit();
+    const dotnet_latch = try referenceLatch(s.a());
     const p = try s.write("latch.json", dotnet_latch);
     try testing.expect(try clear(testing.io, p));
     try testing.expectEqual(null, try read(testing.io, s.a(), p));
@@ -677,53 +605,52 @@ test "clear removes a latch and says whether there was one" {
 // ---- tests: writing ------------------------------------------------------------------------
 
 /// RefusalLatchTests.Info(job).
+/// The case of dev/golden/job-cases.json named `name`.
+fn jobCase(a: Allocator, name: []const u8) ?std.json.Value {
+    const root = std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("job_cases"), .{}) catch return null;
+    for (root.object.get("cases").?.array.items) |c| {
+        if (std.mem.eql(u8, c.object.get("name").?.string, name)) return c;
+    }
+    std.debug.print("no job case named {s}\n", .{name});
+    return null;
+}
+
+/// A latch object of job-cases.json as an Info (`at` as given, or "" where the file leaves it out).
+fn latchOf(a: Allocator, v: std.json.Value, with_at: bool) !Info {
+    _ = a;
+    const o = v.object;
+    const opt = struct {
+        fn get(m: std.json.ObjectMap, k: []const u8) ?[]const u8 {
+            const x = m.get(k) orelse return null;
+            return if (x == .string) x.string else null;
+        }
+    }.get;
+    return .{
+        .at = if (with_at) opt(o, "at").? else "",
+        .ecu = opt(o, "ecu"),
+        .job = opt(o, "job"),
+        .what = opt(o, "what").?,
+        .reason = opt(o, "reason").?,
+        .concept = opt(o, "concept"),
+        .frame = opt(o, "frame").?,
+        .frameLength = o.get("frameLength").?.integer,
+    };
+}
+
+/// The latch a job case expects (`expect.latch`) or is given.
+fn jobCaseLatch(a: Allocator, name: []const u8, part: []const u8) !Info {
+    const c = jobCase(a, name) orelse return error.TestUnexpectedResult;
+    return latchOf(a, c.object.get(part).?.object.get("latch").?, false);
+}
+
 fn testInfo(job: []const u8) Info {
     return .{ .at = "2026-11-30T21:05:09Z", .ecu = "NVE_65", .job = job, .what = "send", .reason = "service", .concept = "010F", .frame = "83 12 F1 14 FF FF 98", .frameLength = 7 };
-}
-
-fn mode(s: *State, rel: []const u8) !std.posix.mode_t {
-    const st = try s.tmp.dir.statFile(testing.io, rel, .{});
-    return st.permissions.toMode() & 0o777;
-}
-
-fn chmod(s: *State, rel: []const u8, m: std.posix.mode_t) !void {
-    try s.tmp.dir.setFilePermissions(testing.io, rel, .fromMode(m), .{});
-}
-
-/// The names in the folder `rel`, sorted, joined by spaces.
-fn listing(s: *State, rel: []const u8) ![]const u8 {
-    var dir = try s.tmp.dir.openDir(testing.io, rel, .{ .iterate = true });
-    defer dir.close(testing.io);
-    var names: std.ArrayList([]const u8) = .empty;
-    var it = dir.iterate();
-    while (try it.next(testing.io)) |e| try names.append(s.a(), try s.a().dupe(u8, e.name));
-    std.mem.sort([]const u8, names.items, {}, struct {
-        fn lt(_: void, x: []const u8, y: []const u8) bool {
-            return std.mem.lessThan(u8, x, y);
-        }
-    }.lt);
-    return std.mem.join(s.a(), " ", names.items);
-}
-
-/// Whether this process reads a file of mode 0 or writes into a folder of mode 0500 all the
-/// same (root, or a file system without modes): the permission tests then show nothing.
-fn privileged(s: *State) !bool {
-    try s.tmp.dir.writeFile(testing.io, .{ .sub_path = "probe", .data = "" });
-    defer s.tmp.dir.deleteFile(testing.io, "probe") catch {};
-    try chmod(s, "probe", 0);
-    const f = s.tmp.dir.openFile(testing.io, "probe", .{}) catch return false;
-    f.close(testing.io);
-    return true;
-}
-
-fn skipPrivileged(what: []const u8) error{SkipZigTest} {
-    std.debug.print("skipped: {s}: this process reads and writes past file modes (root?), so the test would show nothing\n", .{what});
-    return error.SkipZigTest;
 }
 
 test "set writes the file the reference writes: indented, camelCase, null ecu and job kept, mode 0600 in a 0700 directory" {
     const s = try State.init();
     defer s.deinit();
+    const dotnet_latch = try referenceLatch(s.a());
     const io = testing.io;
 
     // RefusalLatchTests.Info(), into a state directory set creates.
@@ -733,62 +660,46 @@ test "set writes the file the reference writes: indented, camelCase, null ecu an
         l.set(testInfo("FS_LESEN"));
         try testing.expectEqualStrings(dotnet_latch, try s.tmp.dir.readFileAlloc(io, "state/latch.json", s.a(), .unlimited));
         try testing.expectEqualDeep(testInfo("FS_LESEN"), (try read(io, s.a(), try s.path("state/latch.json"))).?);
-        try testing.expectEqual(0o600, try mode(s, "state/latch.json"));
-        try testing.expectEqual(0o700, try mode(s, "state"));
+        try testing.expectEqual(0o600, try s.mode("state/latch.json"));
+        try testing.expectEqual(0o700, try s.mode("state"));
         // Only the latch is left: the temp file was renamed.
-        try testing.expectEqualStrings("latch.json", try listing(s, "state"));
+        try testing.expectEqualStrings("latch.json", try s.listing("state"));
     }
 
-    // LatchInfo.From for a concept refusal: ecu, job and concept null are written as null.
-    {
-        var l: Latch = .init(io, testing.allocator, try s.path("nulls/latch.json"), null);
+    // Every case of dev/golden/state-files.json, written by RefusalLatch.Set itself: null ecu,
+    // job and concept, frames of 0, 64 and 65 bytes, names holding every kind of character the
+    // default encoder escapes. Each is written byte for byte as the reference wrote it, and read
+    // back as given. A leftover temp file of a writer that crashed is neither in the way nor read.
+    const golden = try Golden.load(s.a());
+    try testing.expect(golden.latch.len >= 9);
+    for (golden.latch, 0..) |c, i| {
+        const dir = try std.fmt.allocPrint(s.a(), "case{d}", .{i});
+        try s.tmp.dir.createDirPath(io, dir);
+        try s.tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(s.a(), "{s}/.latch-0123456789abcdef0123456789abcdef.tmp", .{dir}), .data = "{" });
+        const rel = try std.fmt.allocPrint(s.a(), "{s}/latch.json", .{dir});
+        var l: Latch = .init(io, testing.allocator, try s.path(rel), null);
         defer l.deinit();
-        l.set(.{ .at = "2026-11-30T21:05:09Z", .what = "concept", .reason = "ds2", .frame = "" });
-        try testing.expectEqualStrings(
-            \\{
-            \\  "at": "2026-11-30T21:05:09Z",
-            \\  "ecu": null,
-            \\  "job": null,
-            \\  "what": "concept",
-            \\  "reason": "ds2",
-            \\  "concept": null,
-            \\  "frame": "",
-            \\  "frameLength": 0
-            \\}
-        , try s.tmp.dir.readFileAlloc(io, "nulls/latch.json", s.a(), .unlimited));
-    }
-
-    // Names as System.Text.Json's default encoder writes them (dev/golden/json-escaping.txt on
-    // main, its `calls` writer): HTML-sensitive characters, controls and all of non-ASCII as
-    // \uXXXX in upper-case hex, a quote as ", the short forms for \b \t \n \f \r and \\.
-    // A leftover temp file of a writer that crashed is neither in the way nor read.
-    {
-        try s.tmp.dir.createDirPath(io, "names");
-        try s.tmp.dir.writeFile(io, .{ .sub_path = "names/.latch-0123456789abcdef0123456789abcdef.tmp", .data = "{" });
-        var l: Latch = .init(io, testing.allocator, try s.path("names/latch.json"), null);
-        defer l.deinit();
-        const info: Info = .{ .at = "2026-11-30T21:05:09Z", .ecu = "a\"b\\c<d>&'+`\u{E4}\u{1F600}z", .job = "\x00\x08\t\n\x0B\x0C\r\x7F\u{80}\u{2028}\u{FEFF}", .what = "send", .reason = "service", .frame = "83", .frameLength = 1 };
+        const g = c.given;
+        const info: Info = .{ .at = g.at, .ecu = g.ecu, .job = g.job, .what = g.what, .reason = g.reason, .concept = g.concept, .frame = g.frame, .frameLength = g.frameLength };
         l.set(info);
-        try testing.expectEqualStrings(
-            \\{
-            \\  "at": "2026-11-30T21:05:09Z",
-            \\  "ecu": "a\u0022b\\c\u003Cd\u003E\u0026\u0027\u002B\u0060\u00E4\uD83D\uDE00z",
-            \\  "job": "\u0000\b\t\n\u000B\f\r\u007F\u0080\u2028\uFEFF",
-            \\  "what": "send",
-            \\  "reason": "service",
-            \\  "concept": null,
-            \\  "frame": "83",
-            \\  "frameLength": 1
-            \\}
-        , try s.tmp.dir.readFileAlloc(io, "names/latch.json", s.a(), .unlimited));
-        try testing.expectEqualDeep(info, (try read(io, s.a(), try s.path("names/latch.json"))).?);
-        try testing.expectEqualStrings(".latch-0123456789abcdef0123456789abcdef.tmp latch.json", try listing(s, "names"));
+        testing.expectEqualStrings(c.text, try s.readText(rel)) catch |e| {
+            std.debug.print("case: {s}\n", .{c.name});
+            return e;
+        };
+        if (isUnreadable(info)) {
+            // LatchInfo.Unreadable written as a latch reads back as one: still latched.
+            try expectUnreadable(try read(io, s.a(), try s.path(rel)));
+        } else {
+            try testing.expectEqualDeep(info, (try read(io, s.a(), try s.path(rel))).?);
+        }
+        try testing.expectEqualStrings(".latch-0123456789abcdef0123456789abcdef.tmp latch.json", try s.listing(dir));
     }
 }
 
 test "set keeps the first refusal: a second set changes nothing" {
     const s = try State.init();
     defer s.deinit();
+    const dotnet_latch = try referenceLatch(s.a());
     const io = testing.io;
     const p = try s.path("state/latch.json");
 
@@ -819,6 +730,7 @@ test "set: a file that cannot be read is neither overwritten nor taken as the fi
     // Review Focus 2.
     const s = try State.init();
     defer s.deinit();
+    const dotnet_latch = try referenceLatch(s.a());
     const io = testing.io;
     var log: std.Io.Writer.Allocating = .init(testing.allocator);
     defer log.deinit();
@@ -848,23 +760,23 @@ test "set: a file that cannot be read is neither overwritten nor taken as the fi
         defer l.deinit();
         l.set(testInfo("FS_LESEN"));
         try expectUnreadable(try l.current(s.a()));
-        try testing.expectEqualStrings("", try listing(s, "dir/latch.json"));
+        try testing.expectEqualStrings("", try s.listing("dir/latch.json"));
         try s.tmp.dir.deleteDir(io, "dir/latch.json");
         try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
     }
 
-    if (try privileged(s)) return skipPrivileged("the two cases of a file or folder of mode 0");
+    if (try s.privileged()) return skipPrivileged("the two cases of a file or folder of mode 0");
 
     // A latch the .NET engine wrote, of mode 0: unreadable, and still not overwritten.
     {
         try s.tmp.dir.createDirPath(io, "noread");
         _ = try s.write("noread/latch.json", dotnet_latch);
-        try chmod(s, "noread/latch.json", 0);
+        try s.chmod("noread/latch.json", 0);
         var l: Latch = .init(io, testing.allocator, try s.path("noread/latch.json"), null);
         defer l.deinit();
         l.set(testInfo("ENDE"));
         try expectUnreadable(try l.current(s.a()));
-        try chmod(s, "noread/latch.json", 0o600);
+        try s.chmod("noread/latch.json", 0o600);
         try testing.expectEqualStrings(dotnet_latch, try s.tmp.dir.readFileAlloc(io, "noread/latch.json", s.a(), .unlimited));
         try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
         try s.tmp.dir.deleteFile(io, "noread/latch.json");
@@ -876,10 +788,10 @@ test "set: a file that cannot be read is neither overwritten nor taken as the fi
         try s.tmp.dir.createDirPath(io, "unreachable");
         var l: Latch = .init(io, testing.allocator, try s.path("unreachable/latch.json"), null);
         defer l.deinit();
-        try chmod(s, "unreachable", 0);
+        try s.chmod("unreachable", 0);
         l.set(testInfo("FS_LESEN"));
-        try chmod(s, "unreachable", 0o700);
-        try testing.expectEqualStrings("", try listing(s, "unreachable"));
+        try s.chmod("unreachable", 0o700);
+        try testing.expectEqualStrings("", try s.listing("unreachable"));
         try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
         l.set(testInfo("ENDE"));
         try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
@@ -910,7 +822,7 @@ test "set: a directory that cannot be written keeps the refusal in memory and sa
         try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
     }
 
-    if (try privileged(s)) return skipPrivileged("a state directory of mode 0500");
+    if (try s.privileged()) return skipPrivileged("a state directory of mode 0500");
 
     // A state directory this process may read but not write.
     {
@@ -918,13 +830,13 @@ test "set: a directory that cannot be written keeps the refusal in memory and sa
         defer log.deinit();
         try s.tmp.dir.createDirPath(io, "ro");
         const p = try s.path("ro/latch.json");
-        try chmod(s, "ro", 0o500);
+        try s.chmod("ro", 0o500);
         var l: Latch = .init(io, testing.allocator, p, &log.writer);
         defer l.deinit();
         l.set(testInfo("FS_LESEN"));
         l.set(testInfo("ENDE"));
-        try chmod(s, "ro", 0o700);
-        try testing.expectEqualStrings("", try listing(s, "ro"));
+        try s.chmod("ro", 0o700);
+        try testing.expectEqualStrings("", try s.listing("ro"));
         try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
         const head = try std.fmt.allocPrint(s.a(), "ediabasd: warning: cannot write the refusal latch {s} (", .{p});
         try testing.expect(std.mem.startsWith(u8, log.written(), head));
@@ -932,7 +844,7 @@ test "set: a directory that cannot be written keeps the refusal in memory and sa
         try testing.expectEqual(1, std.mem.count(u8, log.written(), "\n"));
         // Writable again: a set changes nothing, the refusal this process met stays the latch.
         l.set(testInfo("IDENT"));
-        try testing.expectEqualStrings("", try listing(s, "ro"));
+        try testing.expectEqualStrings("", try s.listing("ro"));
         try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
     }
 }
@@ -940,6 +852,7 @@ test "set: a directory that cannot be written keeps the refusal in memory and sa
 test "current reads the file each time: a latch cleared by another process is gone, one set by another process is seen" {
     const s = try State.init();
     defer s.deinit();
+    const dotnet_latch = try referenceLatch(s.a());
     const io = testing.io;
     const p = try s.path("state/latch.json");
     var l: Latch = .init(io, testing.allocator, p, null);
@@ -1004,7 +917,7 @@ test "set from two threads at once writes one whole file" {
         try testing.expectEqualStrings(try latchText(s.a(), want), text);
         try testing.expectEqualDeep(want, (try a.current(s.a())).?);
         try testing.expectEqualDeep(want, (try b.current(s.a())).?);
-        try testing.expectEqualStrings("latch.json", try listing(s, "state"));
+        try testing.expectEqualStrings("latch.json", try s.listing("state"));
     }
 }
 
@@ -1017,25 +930,23 @@ fn latchText(arena: Allocator, info: Info) ![]const u8 {
 
 test "failure: the reference's sentence, with and without at, ecu and job; details carry latched true" {
     // job-cases.json 'latched: every job is refused, before its params are read' and
-    // 'latched: an unreadable latch file'; RefusalLatchTests.TheLatchedMessage_*.
+    // 'latched: an unreadable latch file', read from the file; RefusalLatchTests.TheLatchedMessage_*.
     const s = try State.init();
     defer s.deinit();
     const a = s.a();
     const tail = " Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.";
 
-    const golden = try failure(a, .{ .at = "2026-12-01T12:00:00Z", .ecu = "FIX_JOB", .job = "STATUS_VERBOTEN", .what = "send", .reason = "service", .concept = "010F", .frame = "83 12 F1 14 FF FF 98", .frameLength = 7 });
-    try testing.expectEqualStrings("frame_refused", golden.code);
-    try testing.expectEqualStrings("The bridge stopped using the cable at 2026-12-01T12:00:00Z: the frame gate refused a send (service) during FIX_JOB STATUS_VERBOTEN." ++ tail, golden.message);
-    try testing.expectEqualStrings(
-        \\{"what":"send","reason":"service","concept":"010F","frame":"83 12 F1 14 FF FF 98","latched":true}
-    , try std.json.Stringify.valueAlloc(a, golden.details, .{}));
-
-    const none = try failure(a, unreadable);
-    try testing.expectEqualStrings("frame_refused", none.code);
-    try testing.expectEqualStrings("The bridge stopped using the cable: the frame gate refused a latch (latch_file_unreadable)." ++ tail, none.message);
-    try testing.expectEqualStrings(
-        \\{"what":"latch","reason":"latch_file_unreadable","concept":null,"frame":"","latched":true}
-    , try std.json.Stringify.valueAlloc(a, none.details, .{}));
+    // Each latched case's latch, as given, and the error every job got while it held.
+    for ([_][]const u8{ "latched: every job is refused, before its params are read", "latched: an unreadable latch file" }) |name| {
+        const c = jobCase(a, name) orelse return error.TestUnexpectedResult;
+        const given = c.object.get("given").?.object.get("latch").?;
+        const info: Info = if (given == .string) unreadable else try latchOf(a, given, true);
+        const want = c.object.get("expect").?.object.get("responses").?.array.items[0].object.get("error").?;
+        const got = try failure(a, info);
+        try testing.expectEqualStrings(want.object.get("code").?.string, got.code);
+        try testing.expectEqualStrings(want.object.get("message").?.string, got.message);
+        try testing.expectEqualStrings(try std.json.Stringify.valueAlloc(a, want.object.get("details").?, .{}), try std.json.Stringify.valueAlloc(a, got.details, .{}));
+    }
 
     // job-cases.json 'refused: during ENDE': the latch the job's ENDE met.
     var ende = testInfo("ENDE");
@@ -1058,14 +969,18 @@ test "failure: the reference's sentence, with and without at, ecu and job; detai
 
 test "fromRefusal: a send, a concept and a break; concept as four hex digits; the frame's first 64 bytes as spaced hex" {
     // job-cases.json 'refused: a frame the gate refuses fails the job and latches' and
-    // 'refused: during ENDE': the latch's text but its time (which the golden file leaves out).
+    // 'refused: during ENDE', read from the file: the latch but its time (which it leaves out).
     const s = try State.init();
     defer s.deinit();
     const a = s.a();
     const frame = [_]u8{ 0x83, 0x12, 0xF1, 0x14, 0xFF, 0xFF, 0x98 };
     const send: Refusal = .{ .what = .send, .reason = .service, .concept = 0x010F, .frame = &frame, .frame_length = frame.len };
-    try testing.expectEqualDeep(Info{ .at = "2026-11-30T21:05:09Z", .ecu = "FIX_JOB", .job = "STATUS_VERBOTEN", .what = "send", .reason = "service", .concept = "010F", .frame = "83 12 F1 14 FF FF 98", .frameLength = 7 }, try fromRefusal(a, send, "FIX_JOB", "STATUS_VERBOTEN", 1796072709));
-    try testing.expectEqualDeep(Info{ .at = "2026-11-30T21:05:09Z", .ecu = "FIX_ENDE", .job = "ENDE", .what = "send", .reason = "service", .concept = "010F", .frame = "83 12 F1 14 FF FF 98", .frameLength = 7 }, try fromRefusal(a, send, "FIX_ENDE", "ENDE", 1796072709));
+    for ([_][]const u8{ "refused: a frame the gate refuses fails the job and latches", "refused: during ENDE" }) |name| {
+        const want = try jobCaseLatch(a, name, "expect");
+        const got = try fromRefusal(a, send, want.ecu, want.job, 1796072709);
+        try testing.expectEqualStrings("2026-11-30T21:05:09Z", got.at);
+        try testing.expectEqualDeep(want, Info{ .at = "", .ecu = got.ecu, .job = got.job, .what = got.what, .reason = got.reason, .concept = got.concept, .frame = got.frame, .frameLength = got.frameLength });
+    }
 
     // RefusalLatchTests.From_ACableRefusal_TakesItsDetails_AndAMissingOneIsAnUnknownSend.
     const concept = try fromRefusal(a, .{ .what = .concept, .reason = .ds2, .concept = 0x0006, .frame = "", .frame_length = 0 }, "CMD_TEST1", "TEST_MATH", 0);
@@ -1109,6 +1024,11 @@ test "fromRefusal: a send, a concept and a break; concept as four hex digits; th
     try testing.expectEqualStrings("", none.frame);
     try testing.expectEqualStrings("0100", none.concept.?);
     try testing.expectEqual(0, none.frameLength);
+    // The length as an Int32 holds it (LatchInfo.FrameLength is an int): up to 2147483647, a
+    // longer one written as 2147483647 rather than wrapped.
+    for ([_]struct { usize, i64 }{ .{ std.math.maxInt(i32), std.math.maxInt(i32) }, .{ @as(usize, std.math.maxInt(i32)) + 1, std.math.maxInt(i32) }, .{ std.math.maxInt(usize), std.math.maxInt(i32) } }) |t| {
+        try testing.expectEqual(t[1], (try fromRefusal(a, .{ .what = .send, .reason = .service, .concept = null, .frame = &frame, .frame_length = t[0] }, null, null, 0)).frameLength);
+    }
 
     // `at`: UTC to the second over DateTime's range, the leap days of the Gregorian calendar
     // included; a time outside 0001-01-01T00:00:00Z .. 9999-12-31T23:59:59Z writes the nearer end.
@@ -1136,5 +1056,120 @@ test "fromRefusal: a send, a concept and a break; concept as four hex digits; th
             std.debug.print("unix seconds {d}\n", .{c[0]});
             return e;
         };
+    }
+}
+
+/// Steps that refuse the link, as a file system without hard links does (and, when `other` is
+/// set, put another process's file at the path first), and a rename that fails.
+const FakeSteps = struct {
+    var other: ?[]const u8 = null;
+
+    fn refuseLink(temp: [*:0]const u8, path: [*:0]const u8) state_files.E {
+        _ = temp;
+        if (other) |text| std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = std.mem.span(path), .data = text }) catch return .IO;
+        return .PERM;
+    }
+
+    fn failRename(temp: [*:0]const u8, path: [*:0]const u8) state_files.E {
+        _ = temp;
+        _ = path;
+        return .IO;
+    }
+
+    const no_link: state_files.Steps = .{ .link = refuseLink, .rename = state_files.system_steps.rename };
+    const nothing_works: state_files.Steps = .{ .link = refuseLink, .rename = failRename };
+};
+
+test "set: where the link step fails, the path is read again: a latch there stands, else the temp is renamed as the reference does" {
+    // Ruling P5-R20 (a): a file system that refuses the no-replace step must still get the
+    // latch on disk wherever the reference's File.Move(overwrite: true) would put it.
+    const s = try State.init();
+    defer s.deinit();
+    const io = testing.io;
+    const golden = try Golden.load(s.a());
+    const dotnet_latch = try golden.latchText("RefusalLatchTests.Info()");
+    const other_latch = try golden.latchText("job-cases.json: refused: a frame the gate refuses fails the job and latches");
+    defer FakeSteps.other = null;
+
+    // Not supported, no file there: written by the rename, nothing said.
+    {
+        var log: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer log.deinit();
+        FakeSteps.other = null;
+        var l: Latch = .init(io, testing.allocator, try s.path("one/latch.json"), &log.writer);
+        defer l.deinit();
+        l.steps = &FakeSteps.no_link;
+        l.set(testInfo("FS_LESEN"));
+        try testing.expectEqualStrings(dotnet_latch, try s.readText("one/latch.json"));
+        try testing.expectEqualStrings("latch.json", try s.listing("one"));
+        try testing.expectEqual(0o600, try s.mode("one/latch.json"));
+        try testing.expectEqualStrings("", log.written());
+        try testing.expect(l.kept == null);
+    }
+
+    // Not supported, and another process's latch got there first: it stands, nothing said.
+    {
+        var log: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer log.deinit();
+        FakeSteps.other = other_latch;
+        var l: Latch = .init(io, testing.allocator, try s.path("two/latch.json"), &log.writer);
+        defer l.deinit();
+        l.steps = &FakeSteps.no_link;
+        l.set(testInfo("FS_LESEN"));
+        try testing.expectEqualStrings(other_latch, try s.readText("two/latch.json"));
+        try testing.expectEqualStrings("STATUS_VERBOTEN", (try l.current(s.a())).?.job.?);
+        try testing.expectEqualStrings("latch.json", try s.listing("two"));
+        try testing.expectEqualStrings("", log.written());
+    }
+
+    // Not supported, and what got there cannot be read: left as it is, the refusal kept.
+    {
+        var log: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer log.deinit();
+        FakeSteps.other = "{";
+        const p = try s.path("three/latch.json");
+        var l: Latch = .init(io, testing.allocator, p, &log.writer);
+        defer l.deinit();
+        l.steps = &FakeSteps.no_link;
+        l.set(testInfo("FS_LESEN"));
+        try testing.expectEqualStrings("{", try s.readText("three/latch.json"));
+        try testing.expectEqualStrings(try std.fmt.allocPrint(s.a(), "ediabasd: warning: cannot read the refusal latch {s}; the refusal is kept in memory and this process stays latched until it exits\n", .{p}), log.written());
+        try s.tmp.dir.deleteFile(io, "three/latch.json");
+        try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
+    }
+
+    // Every way to put it in place fails: kept in memory, said once, no temp file left.
+    {
+        var log: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer log.deinit();
+        FakeSteps.other = null;
+        const p = try s.path("four/latch.json");
+        var l: Latch = .init(io, testing.allocator, p, &log.writer);
+        defer l.deinit();
+        l.steps = &FakeSteps.nothing_works;
+        l.set(testInfo("FS_LESEN"));
+        l.set(testInfo("ENDE"));
+        try testing.expectEqualStrings("", try s.listing("four"));
+        try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(s.a(), "ediabasd: warning: cannot write the refusal latch {s} (link: EPERM; rename: EIO); this process stays latched until it exits\n", .{p}), log.written());
+    }
+
+    // A symbolic link to nothing at the path (real steps): it reads as no latch; the link step
+    // finds it there, and the rename replaces it with the latch, as File.Move(overwrite: true)
+    // does in the reference.
+    {
+        var log: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer log.deinit();
+        try s.tmp.dir.createDirPath(io, "dangling");
+        try s.tmp.dir.symLink(io, "nowhere", "dangling/latch.json", .{});
+        var l: Latch = .init(io, testing.allocator, try s.path("dangling/latch.json"), &log.writer);
+        defer l.deinit();
+        l.set(testInfo("FS_LESEN"));
+        try testing.expectEqualStrings(dotnet_latch, try s.readText("dangling/latch.json"));
+        try testing.expectEqualStrings("latch.json", try s.listing("dangling"));
+        var buf: [64]u8 = undefined;
+        try testing.expectError(error.NotLink, s.tmp.dir.readLink(io, "dangling/latch.json", &buf));
+        try testing.expectEqualStrings("", log.written());
+        try testing.expect(l.kept == null);
     }
 }

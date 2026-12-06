@@ -1,0 +1,250 @@
+{
+  "comment": "The bytes the .NET engine writes to its state files: latch[].text is latch.json as RefusalLatch.Set writes latch[].given, variants[].text is variants.json as VariantCache.Store leaves it after variants[].stores (in order, into an empty folder), and variants[].lookups what VariantCache.Lookup then answers. Written and checked by engine/ediabasd-net.Tests/StateFilesTests.cs (BIMMER_WRITE_FIXTURES=1 writes the file); the Zig engine\u0027s latch.zig and variants.zig tests compare their own writes with each text.",
+  "latch": [
+    {
+      "name": "RefusalLatchTests.Info()",
+      "given": {
+        "at": "2026-11-30T21:05:09Z",
+        "ecu": "NVE_65",
+        "job": "FS_LESEN",
+        "what": "send",
+        "reason": "service",
+        "concept": "010F",
+        "frame": "83 12 F1 14 FF FF 98",
+        "frameLength": 7
+      },
+      "text": "{\n  \u0022at\u0022: \u00222026-11-30T21:05:09Z\u0022,\n  \u0022ecu\u0022: \u0022NVE_65\u0022,\n  \u0022job\u0022: \u0022FS_LESEN\u0022,\n  \u0022what\u0022: \u0022send\u0022,\n  \u0022reason\u0022: \u0022service\u0022,\n  \u0022concept\u0022: \u0022010F\u0022,\n  \u0022frame\u0022: \u002283 12 F1 14 FF FF 98\u0022,\n  \u0022frameLength\u0022: 7\n}"
+    },
+    {
+      "name": "job-cases.json: refused: a frame the gate refuses fails the job and latches",
+      "given": {
+        "at": "2026-12-01T12:00:00Z",
+        "ecu": "FIX_JOB",
+        "job": "STATUS_VERBOTEN",
+        "what": "send",
+        "reason": "service",
+        "concept": "010F",
+        "frame": "83 12 F1 14 FF FF 98",
+        "frameLength": 7
+      },
+      "text": "{\n  \u0022at\u0022: \u00222026-12-01T12:00:00Z\u0022,\n  \u0022ecu\u0022: \u0022FIX_JOB\u0022,\n  \u0022job\u0022: \u0022STATUS_VERBOTEN\u0022,\n  \u0022what\u0022: \u0022send\u0022,\n  \u0022reason\u0022: \u0022service\u0022,\n  \u0022concept\u0022: \u0022010F\u0022,\n  \u0022frame\u0022: \u002283 12 F1 14 FF FF 98\u0022,\n  \u0022frameLength\u0022: 7\n}"
+    },
+    {
+      "name": "a concept refusal: ecu, job and concept null, no frame",
+      "given": {
+        "at": "2026-11-30T21:05:09Z",
+        "ecu": null,
+        "job": null,
+        "what": "concept",
+        "reason": "ds2",
+        "concept": null,
+        "frame": "",
+        "frameLength": 0
+      },
+      "text": "{\n  \u0022at\u0022: \u00222026-11-30T21:05:09Z\u0022,\n  \u0022ecu\u0022: null,\n  \u0022job\u0022: null,\n  \u0022what\u0022: \u0022concept\u0022,\n  \u0022reason\u0022: \u0022ds2\u0022,\n  \u0022concept\u0022: null,\n  \u0022frame\u0022: \u0022\u0022,\n  \u0022frameLength\u0022: 0\n}"
+    },
+    {
+      "name": "a break: ecu and job null",
+      "given": {
+        "at": "2026-11-30T21:05:09Z",
+        "ecu": null,
+        "job": null,
+        "what": "break",
+        "reason": "no_concept",
+        "concept": null,
+        "frame": "",
+        "frameLength": 0
+      },
+      "text": "{\n  \u0022at\u0022: \u00222026-11-30T21:05:09Z\u0022,\n  \u0022ecu\u0022: null,\n  \u0022job\u0022: null,\n  \u0022what\u0022: \u0022break\u0022,\n  \u0022reason\u0022: \u0022no_concept\u0022,\n  \u0022concept\u0022: null,\n  \u0022frame\u0022: \u0022\u0022,\n  \u0022frameLength\u0022: 0\n}"
+    },
+    {
+      "name": "a send of a frame of 0 bytes, with a concept",
+      "given": {
+        "at": "2026-11-30T21:05:09Z",
+        "ecu": "NVE_65",
+        "job": "FS_LESEN",
+        "what": "send",
+        "reason": "malformed",
+        "concept": "0100",
+        "frame": "",
+        "frameLength": 0
+      },
+      "text": "{\n  \u0022at\u0022: \u00222026-11-30T21:05:09Z\u0022,\n  \u0022ecu\u0022: \u0022NVE_65\u0022,\n  \u0022job\u0022: \u0022FS_LESEN\u0022,\n  \u0022what\u0022: \u0022send\u0022,\n  \u0022reason\u0022: \u0022malformed\u0022,\n  \u0022concept\u0022: \u00220100\u0022,\n  \u0022frame\u0022: \u0022\u0022,\n  \u0022frameLength\u0022: 0\n}"
+    },
+    {
+      "name": "a send of a frame of 64 bytes",
+      "given": {
+        "at": "2026-11-30T21:05:09Z",
+        "ecu": "NVE_65",
+        "job": "FS_LESEN",
+        "what": "send",
+        "reason": "service",
+        "concept": "010F",
+        "frame": "80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F A0 A1 A2 A3 A4 A5 A6 A7 A8 A9 AA AB AC AD AE AF B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 BA BB BC BD BE BF",
+        "frameLength": 64
+      },
+      "text": "{\n  \u0022at\u0022: \u00222026-11-30T21:05:09Z\u0022,\n  \u0022ecu\u0022: \u0022NVE_65\u0022,\n  \u0022job\u0022: \u0022FS_LESEN\u0022,\n  \u0022what\u0022: \u0022send\u0022,\n  \u0022reason\u0022: \u0022service\u0022,\n  \u0022concept\u0022: \u0022010F\u0022,\n  \u0022frame\u0022: \u002280 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F A0 A1 A2 A3 A4 A5 A6 A7 A8 A9 AA AB AC AD AE AF B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 BA BB BC BD BE BF\u0022,\n  \u0022frameLength\u0022: 64\n}"
+    },
+    {
+      "name": "a send of a frame of 65 bytes",
+      "given": {
+        "at": "2026-11-30T21:05:09Z",
+        "ecu": "NVE_65",
+        "job": "FS_LESEN",
+        "what": "send",
+        "reason": "service",
+        "concept": "010F",
+        "frame": "80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F A0 A1 A2 A3 A4 A5 A6 A7 A8 A9 AA AB AC AD AE AF B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 BA BB BC BD BE BF",
+        "frameLength": 65
+      },
+      "text": "{\n  \u0022at\u0022: \u00222026-11-30T21:05:09Z\u0022,\n  \u0022ecu\u0022: \u0022NVE_65\u0022,\n  \u0022job\u0022: \u0022FS_LESEN\u0022,\n  \u0022what\u0022: \u0022send\u0022,\n  \u0022reason\u0022: \u0022service\u0022,\n  \u0022concept\u0022: \u0022010F\u0022,\n  \u0022frame\u0022: \u002280 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F A0 A1 A2 A3 A4 A5 A6 A7 A8 A9 AA AB AC AD AE AF B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 BA BB BC BD BE BF\u0022,\n  \u0022frameLength\u0022: 65\n}"
+    },
+    {
+      "name": "names with characters the encoder escapes",
+      "given": {
+        "at": "2026-11-30T21:05:09Z",
+        "ecu": "q\u0022b\\l\u003Cg\u003Ea\u0026p\u002Bc\u0001d\u007Fn\u00E4s\uD83D\uDE00e",
+        "job": "a\u0027b\u0060c\nd\te\bf\fg\rh\u0080i\u2028j\uFEFFk\u0000l",
+        "what": "send",
+        "reason": "service",
+        "concept": "ABCDE",
+        "frame": "83",
+        "frameLength": 1
+      },
+      "text": "{\n  \u0022at\u0022: \u00222026-11-30T21:05:09Z\u0022,\n  \u0022ecu\u0022: \u0022q\\u0022b\\\\l\\u003Cg\\u003Ea\\u0026p\\u002Bc\\u0001d\\u007Fn\\u00E4s\\uD83D\\uDE00e\u0022,\n  \u0022job\u0022: \u0022a\\u0027b\\u0060c\\nd\\te\\bf\\fg\\rh\\u0080i\\u2028j\\uFEFFk\\u0000l\u0022,\n  \u0022what\u0022: \u0022send\u0022,\n  \u0022reason\u0022: \u0022service\u0022,\n  \u0022concept\u0022: \u0022ABCDE\u0022,\n  \u0022frame\u0022: \u002283\u0022,\n  \u0022frameLength\u0022: 1\n}"
+    },
+    {
+      "name": "LatchInfo.Unreadable",
+      "given": {
+        "at": "",
+        "ecu": null,
+        "job": null,
+        "what": "latch",
+        "reason": "latch_file_unreadable",
+        "concept": null,
+        "frame": "",
+        "frameLength": 0
+      },
+      "text": "{\n  \u0022at\u0022: \u0022\u0022,\n  \u0022ecu\u0022: null,\n  \u0022job\u0022: null,\n  \u0022what\u0022: \u0022latch\u0022,\n  \u0022reason\u0022: \u0022latch_file_unreadable\u0022,\n  \u0022concept\u0022: null,\n  \u0022frame\u0022: \u0022\u0022,\n  \u0022frameLength\u0022: 0\n}"
+    }
+  ],
+  "variants": [
+    {
+      "name": "one variant",
+      "stores": [
+        {
+          "group": "d_motor",
+          "sha256": "AA",
+          "variant": "N62_TUE2"
+        }
+      ],
+      "text": "{\n  \u0022D_MOTOR\u0022: {\n    \u0022sha256\u0022: \u0022aa\u0022,\n    \u0022variant\u0022: \u0022N62_TUE2\u0022\n  }\n}",
+      "lookups": [
+        {
+          "group": "D_MOTOR",
+          "sha256": "aa",
+          "variant": "N62_TUE2"
+        },
+        {
+          "group": "d_motor",
+          "sha256": "AA",
+          "variant": "N62_TUE2"
+        },
+        {
+          "group": "D_MOTOR",
+          "sha256": "bb",
+          "variant": null
+        }
+      ]
+    },
+    {
+      "name": "two variants",
+      "stores": [
+        {
+          "group": "d_motor",
+          "sha256": "AA",
+          "variant": "N62_TUE2"
+        },
+        {
+          "group": "cmd_ident",
+          "sha256": "0123ABCDEF",
+          "variant": "cmd_test1"
+        }
+      ],
+      "text": "{\n  \u0022D_MOTOR\u0022: {\n    \u0022sha256\u0022: \u0022aa\u0022,\n    \u0022variant\u0022: \u0022N62_TUE2\u0022\n  },\n  \u0022CMD_IDENT\u0022: {\n    \u0022sha256\u0022: \u00220123abcdef\u0022,\n    \u0022variant\u0022: \u0022cmd_test1\u0022\n  }\n}",
+      "lookups": [
+        {
+          "group": "D_MOTOR",
+          "sha256": "aa",
+          "variant": "N62_TUE2"
+        },
+        {
+          "group": "CMD_IDENT",
+          "sha256": "0123abcdef",
+          "variant": "cmd_test1"
+        }
+      ]
+    },
+    {
+      "name": "one of two replaced, keeping its place",
+      "stores": [
+        {
+          "group": "D_MOTOR",
+          "sha256": "aa",
+          "variant": "OLD_VARIANT"
+        },
+        {
+          "group": "cmd_ident",
+          "sha256": "0123ABCDEF",
+          "variant": "cmd_test1"
+        },
+        {
+          "group": "d_motor",
+          "sha256": "AA",
+          "variant": "N62_TUE2"
+        }
+      ],
+      "text": "{\n  \u0022D_MOTOR\u0022: {\n    \u0022sha256\u0022: \u0022aa\u0022,\n    \u0022variant\u0022: \u0022N62_TUE2\u0022\n  },\n  \u0022CMD_IDENT\u0022: {\n    \u0022sha256\u0022: \u00220123abcdef\u0022,\n    \u0022variant\u0022: \u0022cmd_test1\u0022\n  }\n}",
+      "lookups": [
+        {
+          "group": "D_MOTOR",
+          "sha256": "aa",
+          "variant": "N62_TUE2"
+        },
+        {
+          "group": "CMD_IDENT",
+          "sha256": "0123abcdef",
+          "variant": "cmd_test1"
+        }
+      ]
+    },
+    {
+      "name": "names with characters the encoder escapes",
+      "stores": [
+        {
+          "group": "d_q\u0022b\\l\u003Cg\u003Ea\u0026p\u002Bc\u0001d\u007Fn\u00E4s\uD83D\uDE00e",
+          "sha256": "Ab",
+          "variant": "a\u0027b\u0060c\nd\te\bf\fg\rh\u0080i\u2028j\uFEFFk\u0000l"
+        },
+        {
+          "group": "plain",
+          "sha256": "ff",
+          "variant": "V"
+        }
+      ],
+      "text": "{\n  \u0022D_Q\\u0022B\\\\L\\u003CG\\u003EA\\u0026P\\u002BC\\u0001D\\u007FN\\u00E4S\\uD83D\\uDE00E\u0022: {\n    \u0022sha256\u0022: \u0022ab\u0022,\n    \u0022variant\u0022: \u0022a\\u0027b\\u0060c\\nd\\te\\bf\\fg\\rh\\u0080i\\u2028j\\uFEFFk\\u0000l\u0022\n  },\n  \u0022PLAIN\u0022: {\n    \u0022sha256\u0022: \u0022ff\u0022,\n    \u0022variant\u0022: \u0022V\u0022\n  }\n}",
+      "lookups": [
+        {
+          "group": "d_q\u0022b\\l\u003Cg\u003Ea\u0026p\u002Bc\u0001d\u007Fn\u00E4s\uD83D\uDE00e",
+          "sha256": "AB",
+          "variant": "a\u0027b\u0060c\nd\te\bf\fg\rh\u0080i\u2028j\uFEFFk\u0000l"
+        },
+        {
+          "group": "PLAIN",
+          "sha256": "FF",
+          "variant": "V"
+        }
+      ]
+    }
+  ]
+}

@@ -206,6 +206,10 @@ fn addEngineImports(
     // The reference's service over a scripted engine: its shaping and screen cases, by
     // src/service/shaping.zig and job_screen.zig.
     mod.addAnonymousImport("service_cases", .{ .root_source_file = b.path("../dev/golden/service-cases.json") });
+    // The bytes the reference writes to latch.json and variants.json (by src/latch.zig and
+    // src/variants.zig), and its job cases' latches and latched answers (by src/latch.zig).
+    mod.addAnonymousImport("state_files_golden", .{ .root_source_file = b.path("../dev/golden/state-files.json") });
+    mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.
