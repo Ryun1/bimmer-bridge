@@ -199,14 +199,23 @@ Six checks hold that, each seeing what the others cannot:
   `cli.zig`), names `Front` other than as a pointer type `*x.Front` (but `front.zig` and
   `cli.zig`), gives `@field` or `@FieldType` a name that is not one string literal (but three
   known lines, each bound to its file and its whole text), uses `@typeInfo` (but config.zig's
-  one known line), or names the front's or the cable's fields in `@FieldType`. Thirty mutations
-  of the walk, each with its reason. What is test code is read by a heuristic (`testOnly`): a
-  test block, or a top-level declaration nothing outside the tests names. A name counts as used
-  bare, or as a member of `self`, `Self`, `@This()`, any name the file binds to `@This()`, the
-  file's import of itself, or a decl literal call (`.name()`). What it cannot see: a member of
-  any other value that is this file (a parameter of type `@This()`, a struct field holding it,
-  an import of it by another path spelling), and a name `@field` builds (refused above outside
-  the known lines).
+  one known line), names the front's or the cable's fields in `@FieldType`, or, in a file that
+  names `Front`, unwraps a type (`std.meta`, `@TypeOf`). Forty mutations of the walk, each with
+  its reason. What is test code is read two ways. The import walks use a narrow heuristic
+  (`testOnly`): a test block, or a top-level declaration nothing outside the tests names, where
+  a name counts bare or as a member of `self`, `Self`, `@This()`, a name bound by exactly
+  `const X = @This();`, an inline `@import` of the file's own path, or a decl-literal call. The
+  readers that refuse cable construction (this one, the cli.zig check and the front files' rule)
+  use a wide one (`testOnlyWide`): any name outside the test blocks reached, a member of
+  anything included, counts as a use of the declaration of that name, so another name for the
+  file (`const Me = @import("front.zig")`, `const Me: type = @This()`, `(@This())`, a function
+  returning `@This()`) hides nothing from them. What can still be live in the installed binary
+  and unread by these text rules: code the compiler reaches by a name no token spells (a
+  `@field` name, refused outside its known lines; `usingnamespace` is gone from Zig 0.16), and a
+  front handed to a file as `anytype` that names no `Front` (`@TypeOf(x.*).init`): no text rule
+  here sees it. Such a front could not be given a cable by these files (`.cable =` and the
+  cable's fields are refused in each, wide-masked); a cable made some other way is for the
+  symbol check below and the black-box tests of the binary.
 - The front's test-only options (`runner`, `source`, `clock`, `gate`, `engine_clock`) are `void`
   outside a test build (`src/front.zig`, `TestOnly`): the compiler, not a scan, keeps the
   installed binary from overriding the gate or the runner. Only `cable` is a field there.
