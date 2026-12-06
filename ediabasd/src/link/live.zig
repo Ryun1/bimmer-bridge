@@ -1264,3 +1264,25 @@ test "latency is the last open's label, and null before any" {
     b.live.close();
     try testing.expectEqualStrings("1ms", b.live.latency().?);
 }
+
+test "the onRefused info is a copy: what the link keeps may change after the hook returns (P5-F5)" {
+    // The hook is handed the refusal by value, its 64-byte frame inline: nothing it is given
+    // points into the link.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const c = try conceptCase(try link_cases.readConceptCases(arena.allocator(), @embedFile("concept_cases")), "0x0006, long enough");
+    var b: Bench = undefined;
+    try b.init(c.strict, true);
+    defer b.deinit();
+    var seen: RefusedSeen = .{};
+    b.live.onRefused(seen.hook());
+    const i = b.i();
+    try testing.expect(try i.connect(&b.m));
+    try expectRaised(&b.m, errors.fromName(c.@"error").?, i.setCommParameter(&b.m, c.params));
+    const kept = seen.info.?;
+    b.live.link.refusal_info.?.frame = @splat(0xEE);
+    b.live.link.refusal_info.?.concept = 0xBEEF;
+    try testing.expectEqual(kept, seen.info.?);
+    try testing.expectEqual(@as(?u32, 0xBEEF), b.live.refusal().?.concept);
+    try testing.expect(kept.concept != 0xBEEF);
+}
