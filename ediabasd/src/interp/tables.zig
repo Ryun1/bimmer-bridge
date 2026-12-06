@@ -128,6 +128,9 @@ pub const Tables = struct {
     by_name: NameMap,
     /// _tableItemBuffer: where a cell's text is decoded.
     item: [cell_size]u8 = undefined,
+    /// The cells IndexTable has walked in this file, over all its tables, each table counted
+    /// once (an index once built is kept, and never walked or counted again). README D33.
+    cells_indexed: u64 = 0,
 
     /// ReadAllTables (Net:4992): the list, every table's header, none of its cells. Corrupt when
     /// the file ends before 0x88, the list or an entry runs past the end, the count is negative,
@@ -294,7 +297,8 @@ pub const Tables = struct {
     /// right after the 1,024th byte.
     /// `Rows + 1` wraps as upstream's UInt32 sum does: a row count of $FFFFFFFF walks no row at
     /// all, and the table is found with no column names. A larger array than .NET can allocate
-    /// (Array.MaxLength) is upstream's exception, Corrupt here.
+    /// (Array.MaxLength) is upstream's exception, Corrupt here, as is a walk that takes the
+    /// cells indexed in this file, over all its tables, past the file's length (README D33).
     fn walkTable(self: *Tables, t: *const Table) Error!*Walk {
         const entries = t.rows +% 1;
         if (entries > array_max_length) return error.Corrupt;
@@ -303,6 +307,11 @@ pub const Tables = struct {
         // before anything is allocated for them.
         const room: u64 = if (t.column_offset < self.data.len) self.data.len - t.column_offset else 0;
         if (cells > room) return error.Corrupt;
+        // README D33 (a bound upstream lacks): tables that do not overlap hold no more cells, all
+        // told, than the file has bytes. Tables that overlap could otherwise make this file's
+        // indexes (number of tables) x its size; past the file's length the walk is Corrupt too.
+        if (self.cells_indexed + cells > self.data.len) return error.Corrupt;
+        self.cells_indexed += cells;
         const w = try self.arena.create(Walk);
         w.* = .{
             .entries = entries,

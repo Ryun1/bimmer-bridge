@@ -36,7 +36,9 @@ pub const Ctx = struct {
 };
 
 /// The tables of every file the opcodes have read: the program's files and tabsetex's. One per
-/// open SGBD; it lives in the engine's arena.
+/// open SGBD; it lives in the open SGBD's memory (the engine's sgbd_arena, reset at the next
+/// open), and so does every Tables it reads: each file's tables are read once per open, and an
+/// index once built is kept (the count README D33 bounds is per file, per open).
 pub const Cache = struct {
     arena: Allocator,
     /// The program's files, by unit: [0], the SGBD's, read by init as OpenSgbdFs reads them
@@ -867,6 +869,49 @@ test "tabseek and tabseeku: a hit selects its row and clears Zero; a miss select
     try testing.expectError(error.Raised, r.step());
     try testing.expectEqual(2, r.selection.row);
     try testing.expect(!m.flags.zero);
+}
+
+test "README D33: tables that overlap index no more cells, all told, than the file has bytes; a table selected again is not counted again" {
+    // Eight tables, every one pointing at T0's cells (201 of them: a column name and 200 rows).
+    // Each fits the file on its own, so each IndexTable walks it; together they would make the
+    // engine index (number of tables) x the file's size. The job selects T0 again and again
+    // (built once, counted once), then each other table in turn: the tabset whose table takes
+    // the count past the file's length fails as a table walked past the file's end fails.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const n_tables = 8;
+    const rows = 200;
+    var cells: [rows + 1][]const []const u8 = undefined;
+    cells[0] = &.{"K"};
+    for (cells[1..]) |*c| c.* = &.{"a"};
+    var b: SgbdBuilder = .init(a);
+    _ = b.table("T0", &cells);
+    const names = [n_tables][]const u8{ "T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7" };
+    for (names[1..]) |name| _ = b.table(name, &.{ &.{"K"}, &.{"a"} });
+    const data = b.build();
+    const list: usize = @intCast(std.mem.readInt(i32, data[0x84..][0..4], .little));
+    var raw: [4]u8 = undefined;
+    for (data[list + 4 + 0x40 ..][0..4], &raw) |d, *c| c.* = d ^ 0xF7;
+    const t0_cells = std.mem.readInt(u32, &raw, .little);
+    for (1..n_tables) |i| {
+        putField(data, i, 0x40, t0_cells);
+        putField(data, i, 0x4C, rows);
+    }
+    const per_table: usize = rows + 1;
+    // The first table whose cells take the count past the file's length.
+    const failing = data.len / per_table;
+    try testing.expect(failing >= 2 and failing < n_tables);
+
+    var code: best_asm.Asm = .init(a);
+    for (0..20) |_| _ = code.op("tabset", str("T0"), .none);
+    inline for (names[1..]) |name| _ = code.op("tabset", str(name), .none);
+    const r = try Rig.create(&code, &.{data}, 0, &.{});
+    defer r.destroy();
+    for (0..20) |_| try r.step();
+    for (1..failing) |_| try r.step();
+    try testing.expectError(error.Failed, r.step());
+    try testing.expectEqualStrings(walk_message, r.t.m.failure);
 }
 
 test "tables at run time: a table that lies about itself fails the job, or is SYS-0002 for tabsetex" {
