@@ -331,6 +331,23 @@ public class Ds2CensusTests
         Assert.Equal(2, Command(["opcodes", ecu, "--run-seconds", "5"]).Code);
     }
 
+    // I2: the fake answers xtype, xvers and xstate as upstream's EdInterfaceObd (K+DCAN) does.
+
+    [Fact]
+    public void TheInterfacesTypeVersionAndState_AreTheCablesAnswers_AndAreCalls()
+    {
+        var j = Job(ExtraFile(), "STATUS_STATE");
+        Assert.Equal("constant", j.Status);
+        // State 2 bytes, type "OBD" 4 (slen counts the string's terminator), version 209 = D1.
+        Assert.Equal(["12 07 09 02 04 D1"], j.Sends.Select(s => s.Hex));
+        Assert.All(j.Runs, run => Assert.Equal(["InterfaceType", "InterfaceVersion", "State", "TransmitData"], run.Calls));
+
+        var fake = new Ds2FakeModule(0, 8);
+        Assert.Equal(("OBD", 209u), (fake.InterfaceType, fake.InterfaceVersion));
+        Assert.True(fake.InterfaceConnect());
+        Assert.Equal([0x00, 0x00], fake.State);
+    }
+
     [Fact] // P10-F14: a fixed length below 4 gives that many bytes
     public void TheFakeAnswer_IsTheFixturesRule()
     {

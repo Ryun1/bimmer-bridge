@@ -25,7 +25,14 @@ public sealed class Ds2Segment
 /// value), else the default this fake was built with; f the filler it was built with; CS the XOR
 /// of the bytes before it. A fixed length below 4 gives that many bytes of `A LEN A0 CS` (P10-F14).
 /// Each `xsetpar` returns the answer length to its default, as EdInterfaceObd's setter does.
-/// Frequent mode answers ReceiveFrequent so for the last TransmitFrequent request. Raw data is
+/// Frequent mode answers ReceiveFrequent so for the last TransmitFrequent request.
+///
+/// What a job can ask of the interface itself it answers as the cable's interface,
+/// EdInterfaceObd (K+DCAN), does with a battery on the cable (pinned 5e9efc532,
+/// EdiabasLib/EdiabasLib/EdInterfaceObd.cs): xtype "OBD" (:981-987), xvers 209 (:989-995), the
+/// interface name "STD:OBD" (:997-1003), xstate two bytes 00 00 (:1082-1094: byte 1 is 00 when
+/// DSR is set, as it is with the cable on a battery), and IFH-0056 for the state when not
+/// connected. So a job that branches on them takes the car's path. Each is recorded as a call. Raw data is
 /// answered the same way and recorded as a send of kind `raw`.
 ///
 /// A run is cut into segments (ruling P10-F5): a new one starts at each TransmitCancel(false),
@@ -121,7 +128,7 @@ public sealed class Ds2FakeModule : EdInterfaceBase
     }
 
     public override bool IsValidInterfaceName(string name) =>
-        string.Equals(name, "DS2FAKE", StringComparison.OrdinalIgnoreCase);
+        string.Equals(name, "STD:OBD", StringComparison.OrdinalIgnoreCase);
 
     // The base implementations load simulation files; this class touches no file.
     public override bool InterfaceConnect() { Record("InterfaceConnect"); _connected = true; return true; }
@@ -178,13 +185,24 @@ public sealed class Ds2FakeModule : EdInterfaceBase
     }
 
     public override bool BmwFastProtocol => false;
-    public override string InterfaceType => "DS2FAKE";
-    public override uint InterfaceVersion => 0;
-    public override string InterfaceName => "DS2FAKE";
-    public override string InterfaceVerName => "DS2 census fake module (no IFH)";
+    public override string InterfaceType { get { Record("InterfaceType"); return "OBD"; } }
+    public override uint InterfaceVersion { get { Record("InterfaceVersion"); return 209; } }
+    public override string InterfaceName => "STD:OBD";
 
     public override byte[] KeyBytes { get { Record("KeyBytes"); return []; } }
-    public override byte[] State { get { Record("State"); return []; } }
+    public override byte[] State
+    {
+        get
+        {
+            Record("State");
+            if (!_connected)
+            {
+                EdiabasProtected?.SetError(EdiabasNet.ErrorCodes.EDIABAS_IFH_0056);
+                return null;
+            }
+            return [0x00, 0x00];
+        }
+    }
     public override uint LoopTest { get { Record("LoopTest"); return 0; } }
     public override long BatteryVoltage { get { Record("BatteryVoltage"); return VoltageMillivolts; } }
     public override long IgnitionVoltage { get { Record("IgnitionVoltage"); return VoltageMillivolts; } }
