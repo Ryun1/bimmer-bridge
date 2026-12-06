@@ -35,7 +35,8 @@ public sealed record Ds2JobRow(string Job, string Class, string Status, Ds2Send[
 public sealed record Ds2FileRow(string File, uint[] Params, Ds2JobRow[] Jobs);
 
 /// An address and data a read sent (a constant read job, or a constant INITIALISIERUNG or ENDE,
-/// whose telegrams G3 makes entries) and some other job sent too, in any run, whatever its status.
+/// whose telegrams G3 makes entries) and some job outside the read class sent too (a job of class
+/// other, or an INITIALISIERUNG or ENDE that is not constant), in any run, whatever its status.
 public sealed record Ds2Conflict(string Address, string Data, string[] ReadJobs, string[] OtherJobs);
 
 /// A .prg entry of the folder that is not a DS2 file, and why: not_a_file (a link, FIFO, folder or
@@ -425,7 +426,10 @@ public static partial class Ds2Census
 
     // Conflicts and the tally.
 
-    static IReadOnlyList<Ds2Conflict> Conflicts(IReadOnlyList<Ds2FileRow> files)
+    /// The read side: constant rows of class read, init or exit. The other side: every run of
+    /// every job outside the read class that is not such a row: class other, and an init or exit
+    /// row that is not constant (spec evidence 3).
+    public static IReadOnlyList<Ds2Conflict> Conflicts(IReadOnlyList<Ds2FileRow> files)
     {
         var reads = new Dictionary<(string, string), SortedSet<string>>();
         var others = new Dictionary<(string, string), SortedSet<string>>();
@@ -441,7 +445,7 @@ public static partial class Ds2Census
                 var who = f.File + ":" + j.Job;
                 if (j.Status == "constant" && j.Class != "other")
                     foreach (var s in j.Sends) Add(reads, s, who);
-                if (j.Class == "other")
+                if (OnTheOtherSide(j))
                     foreach (var s in j.Runs.SelectMany(r => r.Sends)) Add(others, s, who);
             }
         return reads.Keys.Where(others.ContainsKey)
@@ -449,6 +453,10 @@ public static partial class Ds2Census
             .Select(k => new Ds2Conflict(k.Item1, k.Item2, reads[k].ToArray(), others[k].ToArray()))
             .ToList();
     }
+
+    /// Outside the read class and not a G3 entry: class other, or a non-constant init or exit.
+    static bool OnTheOtherSide(Ds2JobRow j) =>
+        j.Class == "other" || (j.Class is "init" or "exit" && j.Status != "constant");
 
     static bool ChecksumFlags(uint[] p) => p.Length >= 10 && ((p[9] & 1) == 0 || (p[9] & 2) != 0);
 

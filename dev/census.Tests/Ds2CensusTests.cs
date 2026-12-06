@@ -237,6 +237,35 @@ public class Ds2CensusTests
         Assert.Equal(["fix_ds2x.prg:STEUERN_IDENT"], c.OtherJobs);
     }
 
+    /// A row of a job whose four runs each sent `hex` under DS2.
+    static Ds2JobRow Sent(string job, string cls, string status, string hex)
+    {
+        var bytes = hex.Split(' ').Select(b => Convert.ToByte(b, 16)).ToArray();
+        var send = Ds2Census.MakeSend("transmit", 6, bytes);
+        var run = new Ds2Run(0, 8, [send], ["TransmitData"], null);
+        return new Ds2JobRow(job, cls, status, [send], [], false, false, [], null, [], [], true, [run, run, run, run]);
+    }
+
+    [Theory] // I1: an INITIALISIERUNG or ENDE that is not constant is outside the read class
+    [InlineData("exit", "ENDE")]
+    [InlineData("init", "INITIALISIERUNG")]
+    public void ANonConstantInitOrEnde_ConflictsWithAnotherFilesRead(string cls, string job)
+    {
+        foreach (var status in new[] { "variable", "incomplete", "unlisted", "reaches", "error" })
+        {
+            var a = new Ds2FileRow("a.prg", [6], [Sent(job, cls, status, "12 04 0E")]);
+            var b = new Ds2FileRow("b.prg", [6], [Sent("IDENT", "read", "constant", "12 04 0E")]);
+            var c = Assert.Single(Ds2Census.Conflicts([a, b]));
+            Assert.Equal(("12", "0E"), (c.Address, c.Data));
+            Assert.Equal(["b.prg:IDENT"], c.ReadJobs);
+            Assert.Equal(["a.prg:" + job], c.OtherJobs);
+        }
+        // A constant one is on the read side only (G3 makes its telegrams entries).
+        var constant = new Ds2FileRow("a.prg", [6], [Sent(job, cls, "constant", "12 04 0E")]);
+        var read = new Ds2FileRow("b.prg", [6], [Sent("IDENT", "read", "constant", "12 04 0E")]);
+        Assert.Empty(Ds2Census.Conflicts([constant, read]));
+    }
+
     [Fact]
     public void ASendUnderAnotherConcept_IsNotADs2Telegram()
     {
