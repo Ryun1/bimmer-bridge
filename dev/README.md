@@ -258,17 +258,19 @@ DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/
 (cd ediabasd && zig build replay)   # every test first; then zig-out/dev/ediabasd-replay
 ```
 
-- `"replay"` (required): a recording file, which every open replays from its first event (a
+- `"replay"` (required): a recording file, which every Live replays from its first event (a
   file of no bytes is the empty replay: every open succeeds and nothing answers), or a folder
-  whose `*.jsonl` files the opens take in name order, one per open, every open past the last
-  failing as no device (`cable_not_found`). An open is one request that runs a live job. A
+  whose `*.jsonl` files the Lives take in name order, one per Live, every Live past the last
+  failing as no device (`cable_not_found`). A Live is one request that runs a live job; a job
+  that hangs up and connects again opens the same recording again from its first event. A
   missing or empty key, or one that names neither a file nor a folder, is
   `config: this is a replay build; "replay" is required` (exit 78).
 - `"replayStrict"` (optional, `true` or `false`): a strict replay fails at the first call that
   is not the recording's next event, and says what was left.
-- When a session closes, the build writes to stderr `ediabasd: recording: <the first mismatch>`;
-  lenient with `recordDir`, also that the recording written lacks that send and every later one;
-  under `replayStrict`, `ediabasd: recording: <n> events left in <file name>`.
+- When a Live ends (once per request, however many sessions its job opened), the build writes
+  to stderr `ediabasd: recording: <the first mismatch>`; lenient with `recordDir`, also that the
+  recording written lacks that send and every later one; under `replayStrict`,
+  `ediabasd: recording: <n> events left in <file name>` (the last session's count).
 - `health` says `cable.state` `"replay"` and `cable.port` the source; that is what the tools
   that send jobs check first (above; `car-compare.ts --rehearsal`, `mcp-call.ts`), and
   `mac-mcp`'s format prints a warning on it.
@@ -278,8 +280,25 @@ DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/
 - The Zig build also refuses, before anything opens it: a source or a folder's `*.jsonl` that is
   not a regular file (a link, a FIFO or a device node among them; hidden files are skipped), a
   recording larger than 64 MiB (the .NET build has no bound), and a `recordDir` inside the Ecu
-  folder or the recording folder. Each open looks again, and fails as no device when the file is
-  no longer a regular file within the bound.
+  folder or the recording folder. Each Live looks again when it begins, and its opens fail as no
+  device when the file is no longer a regular file within the bound. A trailing slash on the
+  source does not make it follow a link.
+- What the Zig build does not defend: the file changing between that look and libkline's open
+  of it by path. The path is a developer's own config.
+- Write split names padded or joined (`"re" ++ "play"`) in tests of the installed build, never a
+  plain word: the symbol and source checks look for the plain word, and a test that spells it
+  would fail them, while one that splits it unevenly (`"rep" ++ "lay"`) hides nothing they read.
+
+Where the two builds still differ, so that a comparison of them is read with these in mind:
+
+1. A `*.jsonl` in the source folder that is a link to a folder: the Zig build refuses the whole
+   source (exit 78); the .NET build leaves that entry out.
+2. A source path that is itself a link: the Zig build exits 78 before anything opens it; the
+   .NET build follows it. A comparison run on such a path stops visibly at the Zig side.
+3. The audit origins: `replay-zig-stdio` and `replay-zig-cli` against the .NET build's
+   `replay-stdio` and `replay-cli` (the prefix `replay-` and each engine's own names).
+4. A recording larger than 64 MiB: the Zig build refuses it; the .NET build has no bound.
+5. A `recordDir` inside the Ecu folder or the recording folder: the Zig build refuses it.
 
 ## Parity harness (M3)
 

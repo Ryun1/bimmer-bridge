@@ -171,30 +171,42 @@ on a recording (`src/dev/replay_main.zig`, below) is the same command line with 
 Six checks hold that, each seeing what the others cannot:
 
 - "main.zig names nothing of link, interp, dev or testing" (`src/root.zig`) reads `main.zig`:
-  of the engine module it names only `cli` and `config`, and `cli` only to call
+  it imports no file, and no module but `std`, `ediabasd` (bound to that name, and that name to
+  nothing else) and `cli_options`; of the engine module it names only `cli` and `config`, and
+  `cli` only to call
   `ediabasd.cli.run(`, whose every call passes the setup `.{}`; it uses no builtin but
   `@import`, `@as` and `@intCast` (so no `@field`, `@call`, `@FieldType`, `@typeInfo`,
   `@offsetOf`, `@ptrFromInt`, `@intFromPtr`, `@ptrCast` or `@bitCast`); it names no `jobs`,
-  `Options`, `Cable`, `opener`, `meta`, `Front`, `Setup`, `CableFn` or dev key field, and sets
-  no front option or setup field by name. Forty-seven mutations, each with the reason it must
-  be caught for, are in the test. It reads text: a spelling it does not know is the next
-  test's.
+  `Options`, `Cable`, `opener`, `meta`, `Front`, `Setup`, `CableFn`, `cable`, `dev_keys` or
+  `origin_prefix`, and sets no front option or setup field by name. Fifty-seven mutations, each
+  with the reason it must be caught for, are in the test. It reads text: a spelling it does not
+  know is the next test's.
 - "cli.zig makes no cable and hands the front only the one its setup's function makes"
   (`src/root.zig`) reads `cli.zig` outside its tests: it imports only the front's files and
-  `service/cable.zig` (for the `Cable` type), uses no builtin that reaches a field by a built
-  name or memory by address, makes its one cable in one declaration from `setup.cable` and
-  hands it to both `Front.init` calls as `.{ .cable = cable }`, and names `Front`, `cable_mod`
-  and `setup.cable` nowhere else. Twenty-two mutations, each with its reason.
+  `service/cable.zig` (for the `Cable` type), uses no builtin but `@import`, `@errorName` and
+  `@as` (so no `@This`, reflection or pointer cast), makes its one cable in one declaration
+  from `setup.cable` and hands it to both `Front.init` calls as `.{ .cable = cable }`, declares
+  `cable` as a field only inside `Setup`, and names `Front` (but as `*Front` and in
+  `Front.init`), `cable_mod`, `options` and `setup.cable` nowhere else. Thirty-eight mutations,
+  each with its reason. It holds which value reaches the front by the names it reads; it does
+  not follow values, so it trusts that `cable` in the two calls is the one declaration's (Zig
+  refuses a second declaration of that name in scope, and a parameter of that name is refused).
 - "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach interp and link only
   through service, and name testing only inside their tests" (`src/root.zig`) walks the files
   `main.zig` reaches by non-test imports: none reaches `dev/` or `testing/`; `interp/` and
   `link/` only from the service files; and none, outside its tests, builds a `Cable` or an
   `Opener`, passes a cable on (but `front.zig` and `cli.zig`), calls `Front.init` (but
-  `cli.zig`), gives `@field` a name that is not one string literal (but two known reads),
-  declares another name for `Front`, or names the front's or the cable's fields in
-  `@FieldType`. Eighteen mutations of the walk, each with its reason. What is test code is read
-  by a heuristic (`testOnly`): a test block, or a top-level declaration nothing outside the
-  tests names; it errs towards reached.
+  `cli.zig`), names `Front` other than as a pointer type `*x.Front` (but `front.zig` and
+  `cli.zig`), gives `@field` or `@FieldType` a name that is not one string literal (but three
+  known lines, each bound to its file and its whole text), uses `@typeInfo` (but config.zig's
+  one known line), or names the front's or the cable's fields in `@FieldType`. Thirty mutations
+  of the walk, each with its reason. What is test code is read by a heuristic (`testOnly`): a
+  test block, or a top-level declaration nothing outside the tests names. A name counts as used
+  bare, or as a member of `self`, `Self`, `@This()`, any name the file binds to `@This()`, the
+  file's import of itself, or a decl literal call (`.name()`). What it cannot see: a member of
+  any other value that is this file (a parameter of type `@This()`, a struct field holding it,
+  an import of it by another path spelling), and a name `@field` builds (refused above outside
+  the known lines).
 - The front's test-only options (`runner`, `source`, `clock`, `gate`, `engine_clock`) are `void`
   outside a test build (`src/front.zig`, `TestOnly`): the compiler, not a scan, keeps the
   installed binary from overriding the gate or the runner. Only `cable` is a field there.
@@ -207,11 +219,13 @@ Six checks hold that, each seeing what the others cannot:
 - "the installed executable holds no opener of the cable or of a recording, and no test helper
   or dev tool" (`src/main.zig`) reads the compiled binary's symbols: no libkline session or
   port open, no recording loader or writer, no `Opener` implementation (`.openFn`), no test
-  helper, no dev tool, and nothing of the dev build on a recording. The needles for the dev
-  build, the recording opener and libkline's recording open, loader and writer are each found
-  in the dev build's own binary by its test, and a test in `src/root.zig` holds the two lists
-  together; the other needles were shown to match by a build that linked their thing (task 10,
-  fix round 1), but `job` + `_cases`, which only the build.zig roots test keeps out. It cannot
+  helper, no dev tool, and nothing of the dev build on a recording. Of its needles, only those
+  for the dev build, the recording opener and libkline's recording open, loader and writer are
+  shown to match a real symbol, each found in the dev build's own binary by its test (a test in
+  `src/root.zig` holds the two lists together). The needles for a device open (libkline's
+  session and port opens, `.openFn`) are found by no binary of this repo; they were shown to
+  match only by a build that linked their thing once (task 10, fix round 1), and `job` +
+  `_cases` never, which only the build.zig roots test keeps out. It cannot
   see a raw OS open of a device node written by hand, or a call a release build inlines (the
   tests read Debug builds).
 
