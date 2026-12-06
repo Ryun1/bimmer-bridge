@@ -300,7 +300,8 @@ test "store replaces one group and keeps the others; the file is the reference's
     // every kind of character the default encoder escapes. The file is byte for byte the
     // reference's, and lookup answers what VariantCache.Lookup answered.
     const golden = try Golden.load(a);
-    try testing.expect(golden.variants.len >= 4);
+    // The C# test writes four cases (StateFilesTests); one removed from the file fails here.
+    try testing.expectEqual(4, golden.variants.len);
     for (golden.variants, 0..) |c, i| {
         const rel = try std.fmt.allocPrint(a, "case{d}/variants.json", .{i});
         const q = try s.path(rel);

@@ -671,7 +671,8 @@ test "set writes the file the reference writes: indented, camelCase, null ecu an
     // default encoder escapes. Each is written byte for byte as the reference wrote it, and read
     // back as given. A leftover temp file of a writer that crashed is neither in the way nor read.
     const golden = try Golden.load(s.a());
-    try testing.expect(golden.latch.len >= 9);
+    // The C# test writes nine cases (StateFilesTests); one removed from the file fails here.
+    try testing.expectEqual(9, golden.latch.len);
     for (golden.latch, 0..) |c, i| {
         const dir = try std.fmt.allocPrint(s.a(), "case{d}", .{i});
         try s.tmp.dir.createDirPath(io, dir);
