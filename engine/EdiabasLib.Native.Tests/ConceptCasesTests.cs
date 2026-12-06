@@ -52,7 +52,8 @@ public sealed class ConceptCasesTests
     public void Every_case_name_is_unique()
     {
         var names = Parse(File.ReadAllText(GoldenPath())).Select(c => c.Name).ToList();
-        Assert.Equal(41, names.Count);
+        // 41, and since the final review (C, Minor 5) a D-CAN block too short for upstream.
+        Assert.Equal(42, names.Count);
         Assert.Equal(names.Count, names.Distinct().Count());
     }
 

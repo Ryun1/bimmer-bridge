@@ -125,6 +125,17 @@ describe("split", () => {
     expect(readdirSync(dir)).not.toContain("out3");
   });
 
+  it("a write that fails is one plain error line and exit 1; what was written is removed", () => {
+    // Final review C, Minor 3: --out names a file, so the folder cannot be made.
+    const a = input("a.jsonl", file([open(0), open(1)]));
+    const notADir = input("not-a-dir", "x\n");
+    expect(main(["split", a, "--out", notADir])).toBe(1);
+    expect(err).toHaveLength(1);
+    expect(err[0]).toMatch(/^telegrams: .*: nothing written$/);
+    expect(readFileSync(notADir, "utf8")).toBe("x\n");
+    expect(readdirSync(dir).sort()).toEqual(["a.jsonl", "not-a-dir"]);
+  });
+
   it("split without --out DIR or without a file is a usage error", () => {
     const a = input("a.jsonl", file([open(0)]));
     for (const argv of [["split", a], ["split", "--out", join(dir, "o")], ["split", a, "--out"], ["split", a, "--out", "--out"]]) {

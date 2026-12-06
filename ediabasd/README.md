@@ -72,9 +72,11 @@ upstream's 184 opcodes (`run.zig`, `ops_*.zig`; the other 16 upstream leaves uni
 The 71 that reach outside the machine run through the job host: results (`results.zig`), the
 config properties (`props.zig`), tables (`tables.zig`), the clock (`clock.zig`), user files
 (`files.zig`) and the interface table (`iface.zig`) with its offline and capture
-implementations; the live one is plan 4's. Nothing in the installed `ediabasd` calls any of it:
-`job` and `jobs` still answer `no_interpreter` (D1), and nothing under `src/interp/` or
-`src/dev/` imports the cable layer. A structure test in `src/root.zig` (ruling R-nointerp) holds the
+implementations; the live one is the link's ([below](#the-link-not-reachable-from-ediabasd)).
+Nothing in the installed `ediabasd` calls any of it: `job` and `jobs` still answer
+`no_interpreter` (D1), and nothing under `src/interp/` or `src/dev/` imports the cable layer:
+only `src/link/` and `src/testing/replay.zig` name libkline's session (and `health.zig` asks it
+for the cable's state). A structure test in `src/root.zig` (ruling R-nointerp) holds the
 first, by reading the source text: a file outside `src/interp/`, `src/dev/`, `src/testing/` and
 `root.zig` itself names no `interp/` import path, `.interp` declaration or `"interp"` string; no
 `dev/` import, `.dev` declaration or `"dev"` string; no `.testing` declaration or `"testing"` string
@@ -114,6 +116,49 @@ The runner's `run` writes a job list's records as `coverage run` does, and `init
 c's rows. Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-the-interpreter-core)
 and [part 4](../docs/native/m3-results.md#part-4-jobs-and-the-outside). The runner:
 [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
+
+## The link (not reachable from `ediabasd`)
+
+`src/link/` ports the external-transport path of EdiabasLib's `EdInterfaceObd` and the .NET
+binding over it (`engine/EdiabasLib.Native/KlineInterface.cs`, `KlineTransport.cs`), 1:1, quirks
+included: the parameter tables of BMW-FAST (`0x010F`) and KWP2000\* (`0x010D`) and every other
+concept's answer (`params.zig`); the line, the send and the receive, the transact loops, the
+retries and the DSR readings (`obd.zig`); and the live interface, which implements the
+interpreter's interface table over them (`live.zig`). It calls libkline's `kline.Session`
+directly, with no comm thread. Every parameter block is declared to libkline before it is
+parsed, as the binding does, so the frame gate refuses and latches what the .NET engine's would;
+the latch and the refusal last for the interface's life, and nothing reaches the cable after them.
+A cancel from the cable is a cancelled job, never an IFH error (ruling P4-F2), so a recording
+event whose reason is `cancelled` replays here as a cancelled job, where the .NET binding takes
+it as the first failure and a failed call (`KlineTransport.Check`): a recording made while a .NET
+job was being cancelled pairs as a difference.
+
+Threads (plan 5, ruling P5-R26). Every member of the live interface is called from the job's
+thread but one: `Live.cancel`, which the job service's engine runner
+(`src/service/engine_runner.zig`) calls from the request's thread while a job runs. It cancels the
+open session, so a send or a receive already waiting returns at once, and a session taken after
+it is cancelled as it is taken. As the binding's `_handleLock` does, one lock in `obd.zig`
+(`handle_lock`) is held by every step that takes, drops or frees the session and by both cancels,
+and by none across a send or a receive.
+
+The link never opens a session: it is handed an `Opener`. Every opener that exists opens a
+libkline recording (`src/testing/replay.zig`'s, and `src/testing/cable_rig.zig`'s over it), so
+the link is only ever given a replay. It is reached only from tests, from the dev runner
+(`ediabasd-run run --interface replay`, `follow --interface replay`, `gate-screen`) and from the
+job service's engine runner and its cable (`src/service/engine_runner.zig`, `cable.zig`), which
+nothing installed imports yet. The structure tests in `src/root.zig` hold
+this (plan 4 narrowed the D1 test to it): only `src/link/` and `src/testing/replay.zig` name the
+parts of libkline that open the cable, and they name only a stated list of its names, with no
+reflection; no source file names libkline's device open; the replay open is named only in
+`src/testing/replay.zig`; and the installed front reaches nothing of `link/`, `interp/` or `dev/`,
+nor the engine runner or its cable.
+The symbol checks read the compiled binaries: the installed `ediabasd`, `ediabasd-run` and every
+test binary hold no device open, and the installed `ediabasd` nothing of the link, the recording
+opener or the interpreter. What these cannot see, and each test, is in
+[m3-results.md, section 37](../docs/native/m3-results.md#37-what-this-does-not-cover). The device
+opener, the gate identity check and the holder lookup are plan 5's tasks still to come (the latch
+writer, `src/latch.zig`, and the runner's holder check over a `Cable` are built). Results:
+[m3-results.md, part 5](../docs/native/m3-results.md#part-5-the-bmw-fast-link).
 
 ## How it differs from the .NET engine
 
@@ -342,20 +387,161 @@ interpreter reachable:
   interface table gains the two members, and plan 4's interface reads a simulation file from
   outside the Ecu folder at each open.
 - D40 (ruling P4-R14, proposed, to be confirmed by Ryan): the live interface's parameter setter
-  (`src/link/obd.zig`'s `setCommParameter`, the `xsetpar` opcode) refuses a block of more than
-  1,024 elements with `IFH-0041`, before upstream's reset and before the concept is declared to
-  libkline: nothing is copied, declared or reset, and the interface keeps the block, the answer
-  lengths and the transmit the last setter left. Upstream takes a block of any length at least its
-  concept's minimum; its setter (EdInterfaceObd.cs:390-850) reads at most index 33 (concept
-  0x010C; BMW-FAST at most 7) and ignores the rest, and the .NET binding clones the whole block and
-  declares it to libkline at every setter and connect. Without the bound one `xsetpar` on a full
-  register hands the link 1,048,576 elements (4 MiB), each time copied, declared and, when
-  recording, written to the recording, whose writer keeps only 1,024 bytes of it. 1,024 is above
-  every index upstream reads anywhere (89, the EDIC simulation's, which is off here). With the
-  bound, `src/interp/iface.zig`'s sentence that no implementation allocates to a size it was handed
-  unchecked holds for the live interface as written. The cost if rejected: an SGBD that sets more
-  than 1,024 parameter elements fails its job where the reference runs it (plan 4's census counts
-  the longest block the owner's SGBDs set).
+  (`src/link/obd.zig`'s `setCommParameter`, the `xsetpar` opcode) refuses a block of more than 1,024
+  elements with `IFH-0041`, before upstream's reset and before the concept is declared to libkline:
+  nothing is copied, declared or reset, and the interface keeps the block, the answer lengths and
+  the transmit the last setter left. Upstream takes a block of any length at least its concept's
+  minimum; its setter (EdInterfaceObd.cs:390-850) reads at most index 33 (concept 0x010C; BMW-FAST
+  at most 7) and ignores the rest, and the .NET binding clones the whole block and declares it to
+  libkline at every setter and connect. Without the bound one `xsetpar` on a full register hands the
+  link 1,048,576 elements (4 MiB), each time copied, declared and, when recording, written to the
+  recording. 1,024 is above every index upstream reads anywhere (89, the EDIC simulation's, which is
+  off here). With the bound, `src/interp/iface.zig`'s sentence that no implementation allocates to a
+  size it was handed unchecked holds for the live interface as written. Two things the bound does
+  not do. The block is refused before it is declared, so a block of more than 1,024 elements whose
+  concept the gate would refuse (DS2, say) does not latch the interface here, and the rest of the
+  request runs; the reference declares it, latches, and refuses the rest of the request. Nothing
+  reaches the wire either way. And the bound is in elements, while libkline's recorder writes a
+  block's parameter list through a 1,024-byte buffer (`kline/src/session.zig`), so a block of
+  roughly 90 to 1,024 elements is still recorded cut, and a recording derived from it with
+  `--record` fails a strict replay with a mismatch (`kline/` is not changed by plan 4). The cost if
+  rejected: an SGBD that sets more than 1,024 parameter elements fails its job where the reference
+  runs it. Measured on the owner's Ecu folder (plan 4's gate screen, 49 SGBDs): the longest block an
+  `xsetpar` was handed is 30 elements, and 47 of the 49 SGBDs set one. That counts only the paths
+  the screen reaches on an empty recording: `INITIALISIERUNG` and the jobs it screens, a group only
+  through its identification, and no branch that needs an ECU's answer; a block set after a reply,
+  or by a job that takes an argument, is not seen.
+
+The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
+
+- D41 (decision J; ruling P4-R8 d; proposed, to be confirmed by Ryan): an `xsetpar` of concept
+  `0x0110` (D-CAN) answers `IFH-0014` at every block length (`src/link/params.zig`). The block is
+  declared to libkline first, as every block is; the gate accepts D-CAN, so nothing latches; then
+  no line, DTR or RTS call is made, the link holds the state upstream's reset leaves (no transmit
+  function), and a later BMW-FAST block works as before. Upstream on this cable answers `IFH-0041`
+  to a D-CAN block shorter than 30 values (`dev/golden/concept-cases.json`, "0x0110, short") and
+  accepts one of 30 or more ("0x0110, full block"): it sets the line to 115200 8N1 with DTR on and
+  runs `TransBmwFast`, the BMW-FAST transact this engine ports, with TelEnd 10 and TimeoutStd,
+  RegenTime, TimeoutNr78 and RetryNr78 read from the block's indices 7 to 10
+  (`EdInterfaceObd.cs:828-845`). Upstream has no separate D-CAN transmit on this path. So a D-CAN
+  SGBD that the .NET engine runs fails here, nothing sent. Every other concept answers what
+  upstream answers on this cable, block for block (`concept-cases.json`): `0x0000`, `0x010B` and
+  any concept EdiabasLib does not name `IFH-0014`, `0x0001` to `0x0003` `IFH-0006`, and DS1, DS2
+  and `0x010C` `IFH-0041`. The gate refuses every one of these concepts when it is declared, and
+  the interface is latched from then on; DS1, DS2 and `0x010C` are the three whose own checks
+  pass, so their answer comes from the latched line (D42). On the owner's Ecu folder this is the
+  one row of 948 where the two engines' gate screens differ (its error only;
+  `docs/native/m3-results.md`, section 33). The cost if rejected: a `0x0110` branch in the
+  parameter table that hands the ported BMW-FAST transact those values at 115200 baud, with
+  upstream's 30-value check and link cases of its own (the .NET test writes them); no new
+  transport. Or, keeping `IFH-0014`, only upstream's 30-value check, so a shorter block answers
+  `IFH-0041` as there.
+- D42 (ruling P4-R9; proposed, to be confirmed by Ryan): this engine has no transport for DS1
+  (`0x0005`), DS2 (`0x0006`) or `0x010C`. Their `xsetpar` answers what upstream's does on this
+  cable: the gate refuses the declared concept, the transport latches, `IFH-0041`. What differs is
+  what follows in the same job, if the SGBD masks that error. Here the link holds the state
+  upstream's reset leaves, with no transmit function; upstream has already set that concept's
+  transmit function and timeouts (`EdInterfaceObd.cs:692`, `:732`; also for a `0x010C` block
+  refused for its telegram lengths). So:
+  - `xsend`: here `IFH-0006`, no cable call; upstream runs that concept's transmit on the latched
+    transport and answers the latched transport's error.
+  - `xsendf`: here `IFH-0006`, no cable call; upstream's frequent mode is on for these concepts
+    (`:708`, `:771`), so a request starts the frequent transmit, which answers the latched
+    transport's error.
+  - `xrequf`: here `IFH-0006`, no cable call; upstream makes one receive-only call, which the
+    binding makes with no latch check (`KlineTransport.cs:336-344`), and answers that receive's
+    error (`IFH-0009` on silence).
+  - `xbatt`, `xignit` and `xstate` answer the same: they read the DSR line whatever the concept
+    (`:1113`; for `xignit`, `:1150`, because the binding leaves `HasIgnitionStatus` false).
+
+  No byte is sent in either engine: both are latched. Held by the test "a refused concept latches:
+  the job gets IFH-0041 and the calls are the reference's" (`src/link/live.zig`). On the owner's
+  Ecu folder no SGBD ran `xsetpar` with `IFH-0041` masked (0 of 49, counted on the paths plan 4's
+  gate screen reaches, as D40 says). The cost if rejected: those three concepts' transmit
+  functions ported far enough to make the one call each makes on a latched transport.
+- D43 (ruling P4-R11 a; proposed, to be confirmed by Ryan): a BMW-FAST request whose header gives
+  a telegram of 0x800 bytes or more (the 16-bit length form saying 0x7FA data bytes or more, any
+  bytes the request lacks taken from earlier requests left in the 0x800-byte send buffer), with
+  the checksum computed by the interface, fails the job with .NET's message ("Index was outside
+  the bounds of the array."), sends nothing, waits for nothing, and leaves the interface usable
+  (`src/link/obd.zig`'s `transKwp2000`). Upstream clamps the length to the buffer and writes the
+  checksum one past its end; the `IndexOutOfRangeException` is thrown on its comm thread, where
+  nothing catches it, so the .NET process ends. That was established by reading
+  (`EdInterfaceObd.cs:4122` and `CommThreadFunc`, `:3074`), not by running it, since it would end
+  the test host. With the checksum by-user both engines answer `IFH-0003` (the binding refuses the
+  0x801-byte send). KWP2000\*'s length is at most 259, so it has no such case. Held by the test
+  "transact: a header that says 0x800 or more is .NET's index exception, or with a by-user
+  checksum a send the binding refuses". The cost if rejected: the only match is ending the
+  process.
+- D44 (ruling P4-R12 a, safety; proposed, to be confirmed by Ryan): one transmit makes at most
+  256 attempts, whatever `CommRepeats` an SGBD set (`src/link/obd.zig`'s `max_attempts`).
+  Upstream makes `CommRepeats + 1` attempts in a loop whose counter is an `int`: up to 255 repeats
+  the count is the same here; from `0x7FFFFFFF` repeats upstream's loop has no end of its own, and
+  at this layer no job timeout exists to end it. At the cap the transmit ends as upstream's loop
+  ends after its last attempt: that attempt's answer, `IFH-0011` reported as `IFH-0010`. Upstream's
+  wrap of `0xFFFFFFFF` repeats to no attempt at all (an empty answer, no error) is kept. A job's
+  cancel is also looked at before each repeat (ruling P4-F2), which changes nothing on the wire.
+  Held by the tests "retries: one transmit makes at most 256 attempts, whatever CommRepeats is; at
+  the cap it ends with the last attempt's answer" and "retries: at a silent module CommRepeats
+  0x7FFFFFFF or 300 makes exactly 256 attempts and ends with the timeout's error; 255 is not cut
+  short" (and its KWP2000\* twin). The cost if rejected: a module that never answers is polled
+  until the job's timeout, or for ever where there is none; an SGBD that asks for more than 255
+  repeats gets an error here where upstream would go on trying.
+- D45 (ruling P4-R10 b, safety; proposed, to be confirmed by Ryan): the recording opener
+  (`src/testing/replay.zig`, which every opener of a session there is opens through) opens a
+  regular file only. A path that names a folder, a device node, a pipe, or a link to one is refused before libkline is
+  asked (a link to a recording is followed and opened); a missing path is "no device". The dev
+  runner's recording options inherit it (exit 1). Since the final fix wave `coverage run` makes the
+  same check before it hands a recording to libkline. libkline's own replay open has no such check
+  (`kline/src/recording.zig`; `kline/` is not changed by plan 4), nor has the .NET binding's, so any
+  other caller that hands either a path naming a serial device would open it, and opening a tty
+  moves DTR and RTS. The window between the kind check and the open is not closed. Held by "Replay:
+  only a regular file is opened; a device node, a folder or a link to a device is refused before
+  libkline" and "ediabasd-run run: a recording that is not a regular file is refused before anything
+  opens it (ruling P4-R10 b)", and on the .NET side by "A recording that is not a regular file is
+  refused before libkline opens it" (`dev/coverage.Tests`). The cost if rejected: both runners open
+  whatever path they are given, as the .NET binding does.
+- D46 (ruling P4-R18; proposed, to be confirmed by Ryan): the SGBD reader `src/sgbd.zig` takes a job
+  name that is not 1 to 64 ASCII letters, digits and `_` (a non-ASCII letter, a hyphen) as a sign
+  that its offsets are wrong, and refuses the whole file: `describe` and `describeFile` answer
+  `sgbd_unreadable`, and `ediabasd-run gate-screen`, which reads a job's arguments through it,
+  counts every job of the file as taking an argument and screens only its `INITIALISIERUNG`. The
+  .NET engine reads such a file and runs or screens its other jobs. It fails closed: fewer jobs
+  described and screened, never more. No test pins it yet (plan 4's gate screen found it with a
+  fixture job it then removed), and none of the 49 SGBDs plan 4 screened on the owner's folder has
+  such a name. Nor does any of the folder's 1,604 files: the rule has been the installed reader's
+  since plan 1, and part 1 compared `describe` on every one of them with the .NET engine's and found
+  one difference, of another class (`docs/native/m3-results.md`, part 1). The cost if rejected: the
+  reader accepts such a name, which changes `describe`'s answer for those files and needs its own
+  tests.
+- D47 (task 9's review; proposed, to be confirmed by Ryan): `ediabasd-run run` departs from
+  `coverage run`, which it otherwise mirrors byte for byte: its default interface is `offline`
+  (`coverage run`'s is `replay`; a recording option or `--record` with no `--interface` implies
+  `replay`, and a plain `run --out FILE` runs offline, as in plan 3); under a replay folder a run
+  name must be ASCII and is compared ignoring ASCII case, where C# compares in Unicode form C
+  ignoring case (this refuses more, never less; the names are checked with a replay folder and
+  with `--trace`, as C# checks them); and
+  three messages differ (a failed move names the Zig error, without `--jobs` a run-name refusal
+  names the list's path, and the stale, move and "no recording" messages show the resolved path).
+  The cost if rejected: `run`'s default becomes `replay`, so a plain `run --out FILE` runs on an
+  empty replay, and the name rules follow C#'s.
+- D48 (ruling P4-R22, safety; proposed, to be confirmed by Ryan): one transmit takes at most
+  4,096 response-pending answers (`7F xx 78`), counted across every source address and every
+  attempt (`src/link/obd.zig`'s `max_pending`). The 4,096th ends the transmit as a pending answer
+  past `RetryNr78` ends it upstream: that telegram is the response. Upstream counts pending answers
+  per source address against `RetryNr78` and drops an address past it, so its loop has no end once
+  two addresses answer pending in turn, or with `RetryNr78` at `0x7FFFFFFF`, and at this layer no
+  job timeout exists to end it. Below the cap nothing changes. Held by the tests "nr78: one
+  transmit takes at most max_pending response-pending answers, across addresses and attempts; the
+  last is the response" (BMW-FAST and KWP2000\*) and "nr78: with a second address pending, one
+  address's pending answers do not end the transmit, at any RetryNr78 (upstream's loop)", which
+  shows upstream's behaviour below the cap. The cost if rejected: a module that answers pending
+  without end holds the job until its timeout, or for ever where there is none. Kept wrongly: a
+  job whose module answers pending more than 4,096 times in one transmit gets the pending telegram
+  as its answer where the reference would wait on.
+
+The job service (plan 5) adds these:
+
 - D60: a stdio request line is measured in bytes, at most 65,536; the .NET engine measures it in
   UTF-16 units (`StdioServer.cs`, `line.Length`). A line of non-ASCII text longer than 65,536
   bytes but shorter than 65,536 UTF-16 units is read by the .NET engine and refused here with

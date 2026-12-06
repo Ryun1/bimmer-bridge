@@ -308,6 +308,10 @@ pub const Obd = struct {
     /// For tests only (ruling P5-R26): called by `cancelFromAnyThread` with the lock held, after
     /// the cancel is pending and before the open session is touched.
     cancel_probe: ?CancelProbe = null,
+    /// The response-pending answers the current transmit has taken, across its attempts: set to
+    /// 0 by each transmit (`obdTrans`), bounded by `max_pending` (ruling P4-R22). The job's
+    /// thread's alone: no lock (the handle lock guards the session pointer only).
+    pending_taken: u32 = 0,
 
     pub const CancelProbe = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, o: *Obd) void };
 
@@ -389,7 +393,12 @@ pub const Obd = struct {
     }
 
     /// KlineTransport.TransmitCancel, KlineTransport.cs:281: while on, a receive returns
-    /// cancelled at once. On the open session only.
+    /// cancelled at once. On the open session only. It holds `handle_lock`, as the reference holds
+    /// `_handleLock` here and in Connect and Disconnect (KlineTransport.cs:142-148, :255,
+    /// :266-288; rulings P4-R23, P5-R26): `disconnect` sets `self.session` to null and the opener
+    /// frees the session under the same lock, so a call beside a disconnect on another thread is
+    /// safe. The job's thread calls it (each job's start, `on` false, also ends a cancel left
+    /// pending); a cancel from another thread is `cancelFromAnyThread`.
     pub fn transmitCancel(self: *Obd, on: bool) bool {
         self.lockHandle();
         defer self.unlockHandle();
@@ -433,7 +442,7 @@ pub const Obd = struct {
         return switch (parsed) {
             .raise => |code| .{ .raise = code },
             .failed => |f| .{ .failed = f },
-            .upstream_only => self.lineRefused(),
+            .upstream_only => self.lineRefused(block),
             .params => |p| self.setLine(p),
         };
     }
@@ -602,12 +611,19 @@ pub const Obd = struct {
     fn obdTrans(self: *Obd, send_len: usize, retry_comm: bool) Transmit {
         const concept = self.par_state.transmit orelse return .{ .raise = errors.ifh_0006 };
         const retries: u32 = if (retry_comm) self.comm_repeats else 0;
+        self.pending_taken = 0;
         return self.retryLoop(concept, send_len, retries, transOnce);
     }
 
     /// The most attempts one transmit makes (ruling P4-R12 a): 1 + CommRepeats, but never more
     /// than this. A bound upstream lacks (see `retryLoop`).
     pub const max_attempts = 256;
+
+    /// The most response-pending (`7F xx 78`) answers one transmit takes, across its source
+    /// addresses and its attempts (ruling P4-R22, README D48): the one that reaches it ends the
+    /// transmit as a pending answer past its limit does, as the response. A bound upstream lacks:
+    /// its loop has no end once two addresses alternate, nor at RetryNr78 0x7FFFFFFF.
+    pub const max_pending = 4096;
 
     /// One attempt of a transmit, as `retryLoop` calls it (`transOnce`; tests give their own).
     const Attempt = *const fn (self: *Obd, concept: params.Concept, send_len: usize) Transmit;
@@ -658,6 +674,13 @@ pub const Obd = struct {
         // answers with an empty response.
         const code = last orelse return .{ .response = self.rec_buffer[0..0] };
         return .{ .raise = if (code == errors.ifh_0011) errors.ifh_0010 else code };
+    }
+
+    /// Counts one response-pending answer taken by the current transmit; true when it is the
+    /// `max_pending`-th, which ends the transmit as the response (ruling P4-R22). Not upstream's.
+    fn pendingCapped(self: *Obd) bool {
+        self.pending_taken +|= 1;
+        return self.pending_taken >= max_pending;
     }
 
     /// One attempt, without retries: ParTransmitFunc (Obd:3664), `concept`'s transmit, on the
@@ -722,7 +745,9 @@ pub const Obd = struct {
     ///   (unless the block says no-check), is IFH-0009 after a drain read.
     /// - A pending answer counts per source address (byte 2): the first is 0; past RetryNr78 the
     ///   address is dropped, and with no address left the pending telegram itself is the
-    ///   response (upstream's quirk: "pending four times (RetryNr78 2)" answers ok).
+    ///   response (upstream's quirk: "pending four times (RetryNr78 2)" answers ok). The
+    ///   `max_pending`-th pending answer of one transmit is the response too, whatever address
+    ///   is left (ruling P4-R22: a bound upstream lacks).
     ///
     /// Every read goes through the binding's bounds check (`receiveAt`): a telegram whose length
     /// reaches the receive buffer's end is refused before any byte is read into it, as upstream's
@@ -817,7 +842,7 @@ pub const Obd = struct {
                     self.nr78.remove(b[2]);
                     break :restart;
                 }
-                if (!self.nr78.any()) break :restart;
+                if (!self.nr78.any() or self.pendingCapped()) break :restart;
             }
         }
         self.last_response_ms = self.clock.monotonicMs();
@@ -850,7 +875,8 @@ pub const Obd = struct {
     ///   no counterpart). Response pending is byte 3 = 3 with `7F xx 78` from index 4
     ///   (Obd:4838-4840); it counts per source address (byte 2) as in TransKwp2000 (Nr78DictAdd,
     ///   Obd:3719): past RetryNr78 the address is dropped, and with none left the pending
-    ///   telegram is the response.
+    ///   telegram is the response; so is the `max_pending`-th pending answer of one transmit
+    ///   (ruling P4-R22, not upstream's).
     /// - A response sets the last response's time (Obd:4855) and is byte 3 + 5 bytes of the
     ///   last telegram read (Obd:4856).
     ///
@@ -895,7 +921,7 @@ pub const Obd = struct {
                 self.nr78.remove(b[2]);
                 break;
             }
-            if (!self.nr78.any()) break;
+            if (!self.nr78.any() or self.pendingCapped()) break;
         }
         self.last_response_ms = self.clock.monotonicMs();
         return .{ .response = b[0 .. telLengthKwp2000S(b) + 1] };
@@ -1019,10 +1045,17 @@ pub const Obd = struct {
     /// whose first check (KlineTransport.cs:292) refuses it on a latched transport with no libkline
     /// call. Every such concept is one the gate refuses, so the declaration has latched an open
     /// session; with none open, KlineTransport declares nothing and libkline's answer to the null
-    /// handle is Io (KlineTransport.cs:307, capi.zig). Either way IFH-0041 (Obd:883), and the line
-    /// this engine does not compute is never asked for.
-    fn lineRefused(self: *Obd) SetResult {
-        _ = self.check(if (self.latched) .gate_refused else .io);
+    /// handle is Io (KlineTransport.cs:307, capi.zig), unless the block's baud (index 1, as each
+    /// of these concepts reads it) is 0 or below: SetConfig's own guard refuses that first, a
+    /// config error that keeps no reason (KlineTransport.cs:297; final review A1, Minor 1). Every
+    /// way IFH-0041 (Obd:883), and the line this engine does not compute is never asked for.
+    fn lineRefused(self: *Obd, block: []const u32) SetResult {
+        const baud: i32 = if (block.len > 1) @bitCast(block[1]) else 0;
+        if (self.latched) {
+            _ = self.check(.gate_refused);
+        } else if (baud > 0) {
+            _ = self.check(.io);
+        }
         return .{ .raise = errors.ifh_0041 };
     }
 
@@ -1401,6 +1434,33 @@ test "connect declares a block set before it again, as KlineTransport does; with
     try testing.expect(r.obd.connect());
     try testing.expectEqual(1, r.replay.opens());
     // The first failure is kept.
+    try testing.expectEqual(Reason.io, r.obd.lastReason());
+}
+
+test "a concept with no transport here, set before a connect: a baud of 0 or below keeps no reason, as the binding's SetConfig" {
+    // Final review A1, Minor 1. Not connected, nothing is declared (KlineTransport.cs:155), so
+    // nothing latches; upstream's setter goes on to SetConfig, which refuses a baud <= 0 as a
+    // config error before libkline is called, keeping no reason (KlineTransport.cs:297), and
+    // calls libkline's null handle otherwise (Io). IFH-0041 either way (Obd:883).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_]u32{ 0, 0x80000000 }) |baud| {
+        const r = try link_cases.Rig.create(testing.allocator, a, testing.io, tmp.dir, if (baud == 0) "r0.jsonl" else "r1.jsonl", &.{}, true);
+        defer r.deinit();
+        for ([_]u32{ 5, 6 }) |concept| {
+            try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try r.obd.setCommParameter(&.{ concept, baud, 0, 0, 0, 1200, 20, 10 }));
+        }
+        try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try r.obd.setCommParameter(&([_]u32{ 0x010C, baud } ++ [_]u32{0} ** 31)));
+        try testing.expectEqual(Reason.ok, r.obd.lastReason());
+        try testing.expect(!r.obd.isLatched());
+        try testing.expectEqual(0, r.replay.opens());
+    }
+    const r = try link_cases.Rig.create(testing.allocator, a, testing.io, tmp.dir, "r2.jsonl", &.{}, true);
+    defer r.deinit();
+    try testing.expectEqual(SetResult{ .raise = errors.ifh_0041 }, try r.obd.setCommParameter(&.{ 6, 9600, 0, 0, 0, 1200, 20, 10 }));
     try testing.expectEqual(Reason.io, r.obd.lastReason());
 }
 
@@ -2066,10 +2126,11 @@ test "a first byte whose top two bits are not 10 is IFH-0009" {
     try b.expectAllUsed();
 }
 
-test "nr78: pending past the limit ends the transmit; the count is per source address" {
+test "nr78: an address pending past RetryNr78 is dropped, and with none left the pending telegram is the response; the count is per source address" {
     // Nr78DictAdd, Obd:3719: an address's first pending answer counts 0; each later one adds 1;
     // past RetryNr78 the address is dropped. With none left the pending telegram is the
-    // response (the quirk "response pending four times (RetryNr78 2)" shows).
+    // response (the quirk "response pending four times (RetryNr78 2)" shows). While another
+    // address is still pending the transmit goes on: the next test.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2139,6 +2200,107 @@ test "nr78: pending past the limit ends the transmit; the count is per source ad
         try expectResponse("82F1F15A803E", b.rig.obd.transmit(&ident5, true));
         try b.expectAllUsed();
         try testing.expectEqual(255, b.rig.obd.nr78.present.count());
+    }
+}
+
+test "nr78: with a second address pending, one address's pending answers do not end the transmit, at any RetryNr78 (upstream's loop)" {
+    // Final review A1, I1: upstream's behaviour, kept below the cap. RetryNr78 2: 0x13 pending
+    // once (count 0), then 0x12 pending 1,000 times: 0x12 goes 0, 1, 2, is dropped, and since
+    // 0x13 is still pending the loop goes on; 0x12's next pending answer adds it again at 0. So
+    // 1,001 pending answers in one attempt, then silence: IFH-0009, every event used.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.sendEchoed("8212F11A801F");
+    try s.answer("83F1137F1A7898", 1220);
+    for (0..1000) |_| try s.answer("83F1127F1A7897", 5020);
+    try s.miss(4, 5020, 30);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+    try expectRaise(errors.ifh_0009, b.rig.obd.transmit(&ident5, false));
+    try b.expectAllUsed();
+}
+
+test "nr78: one transmit takes at most max_pending response-pending answers, across addresses and attempts; the last is the response" {
+    // Ruling P4-R22 (README D48): upstream has no end once two addresses alternate, nor at
+    // RetryNr78 0x7FFFFFFF with one. Here the max_pending-th pending answer of one transmit
+    // ends it as a pending answer past its limit ends: it is the response. Nothing more is read.
+    try testing.expectEqual(4096, Obd.max_pending);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    {
+        // Two addresses, BMW-FAST, RetryNr78 2.
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1137F1A7898", 1220);
+        for (0..Obd.max_pending - 1) |_| try s.answer("83F1127F1A7897", 5020);
+        // A second transmit starts its own count: one pending answer, then an answer.
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1127F1A7897", 1220);
+        try s.answer(ident_answer, 5020);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        try expectResponse("83F1127F1A7897", b.rig.obd.transmit(&ident5, false));
+        try expectResponse(ident_answer, b.rig.obd.transmit(&ident5, false));
+        try b.expectAllUsed();
+    }
+    {
+        // One address at RetryNr78 0x7FFFFFFF (its count never passes the limit), BMW-FAST.
+        var block = fast_block;
+        block[5] = 0x7FFFFFFF;
+        var s: Script = .init(a);
+        try s.setter(&block);
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1127F1A7897", 1220);
+        for (0..Obd.max_pending - 1) |_| try s.answer("83F1127F1A7897", 5020);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&block));
+        try expectResponse("83F1127F1A7897", b.rig.obd.transmit(&ident5, false));
+        try b.expectAllUsed();
+    }
+    {
+        // Across attempts: CommRepeats 1, the first attempt takes 100 pending answers and then
+        // silence (IFH-0009, repeated); the second takes the rest of the transmit's 4,096.
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1137F1A7898", 1220);
+        for (0..99) |_| try s.answer("83F1127F1A7897", 5020);
+        try s.miss(4, 5020, 30);
+        try s.sendEchoed("8212F11A801F");
+        try s.answer("83F1137F1A7898", 1220);
+        for (0..Obd.max_pending - 101) |_| try s.answer("83F1127F1A7897", 5020);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        b.rig.obd.setCommRepeats(1);
+        try expectResponse("83F1127F1A7897", b.rig.obd.transmit(&ident5, true));
+        try b.expectAllUsed();
+    }
+    {
+        // KWP2000*, two addresses.
+        var s: Script = .init(a);
+        try s.setterStar(&star_block);
+        try s.sendEchoedStar(star_request_sent);
+        try s.answer(star_pending13, 1220);
+        for (0..Obd.max_pending - 1) |_| try s.answer(star_pending12, 5020);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&star_block));
+        try expectResponse(star_pending12, b.rig.obd.transmit(&star_request, false));
+        try b.expectAllUsed();
     }
 }
 

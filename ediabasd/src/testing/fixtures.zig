@@ -5,7 +5,10 @@
 //! capture interface); the Zig engine is judged against what it gives.
 //!
 //! `fixtures OUT_DIR` writes `fix_core.prg`, `fix_files.prg`, `fix_host.prg`, `fix_iface.prg`,
-//! `fix_clock.prg`, `fix_gate.prg`, `fix_gate_dcan.prg` and `fixture.txt` into OUT_DIR.
+//! `fix_clock.prg`, `fix_gate.prg`, `fix_gate_dcan.prg`, `fix_gate_sends.prg`, `fix_gate_trap.prg`,
+//! `fix_gate_grp.grp`, `fix_gate_grp_dcan.grp`, `fixture.txt` and the job service's fixtures
+//! (`fix_job.prg`, `fix_job2.prg`, `fix_ende.prg`, `fix_group.grp`, `fix_job_uses.prg`,
+//! `fix_shapes.prg`; `writeJobFixtures`) into OUT_DIR.
 //! `zig build fixtures` runs it into zig-out/fixtures/Ecu. The files are never tracked.
 //!
 //! fix_core.prg is for the Zig interpreter core (plan 2): its jobs run the ported opcodes upstream's
@@ -1161,7 +1164,8 @@ fn gateNothing(arena: std.mem.Allocator) []const u8 {
 /// The gate fixtures' jobs, with `init` as INITIALISIERUNG. The names come from policy.json:
 /// IDENT (allow.globalExact), STATUS_LEER, STATUS_GESPERRT and STATUS_KANAL (allow.patterns
 /// ^STATUS_), FS_LOESCHEN (deny.substrings LOESCH). STATUS_KANAL declares an argument; it and
-/// FS_LOESCHEN send if they are ever run.
+/// FS_LOESCHEN send if they are ever run. No job name is outside ASCII: sgbd.zig refuses such a
+/// file whole (plainName), which the .NET tool does not (see task 10's report).
 fn gateSgbd(arena: std.mem.Allocator, ecu: []const u8, init: []const u8) []u8 {
     var b: SgbdBuilder = .init(arena);
     return b.info(std.fmt.allocPrint(arena, "ECU:{s}\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n", .{ecu}) catch @panic("out of memory"))
@@ -1172,6 +1176,37 @@ fn gateSgbd(arena: std.mem.Allocator, ecu: []const u8, init: []const u8) []u8 {
         .job("STATUS_KANAL", "JOBCOMMENT:Takes an argument\nARG:KANAL\nARGTYPE:int\nARGCOMMENT:the channel\n", gateSend(arena, gate_ident))
         .job("FS_LOESCHEN", "JOBCOMMENT:A name the policy refuses\n", gateSend(arena, gate_write))
         .build();
+}
+
+/// A group file's two jobs: INITIALISIERUNG (BMW-FAST, sends nothing) and IDENTIFIKATION.
+fn gateGroup(arena: std.mem.Allocator, ecu: []const u8, ident: []const u8) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.fileType(0)
+        .info(std.fmt.allocPrint(arena, "ECU:{s}\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n", .{ecu}) catch @panic("out of memory"))
+        .job("INITIALISIERUNG", "JOBCOMMENT:Connects and sets BMW-FAST\n", gateInit(arena, &gate_fast_block, false))
+        .job("IDENTIFIKATION", "JOBCOMMENT:Identifies the variant\n", ident)
+        .build();
+}
+
+/// fix_gate_grp.grp: a group whose IDENTIFIKATION sends the ident request under BMW-FAST (the
+/// gate screen's `<ident>` path).
+pub fn fixGateGrp(arena: std.mem.Allocator) []u8 {
+    return gateGroup(arena, "FIX_GATE_GRP", gateSend(arena, gate_ident));
+}
+
+/// fix_gate_grp_dcan.grp: a group whose IDENTIFIKATION sends the ident request under BMW-FAST with
+/// IFH-0003 trapped (no answer does not end it), then sets D-CAN and sends it again: this engine
+/// answers the D-CAN block with IFH-0014 (decision J), after the first telegram went out.
+pub fn fixGateGrpDcan(arena: std.mem.Allocator) []u8 {
+    const bit = ediabasd.interp.errors.trapBit(ediabasd.interp.errors.ifh_0003);
+    var a: Asm = .init(arena);
+    _ = a.op("settmr", .{ .imm32 = @as(u32, 1) << bit }, .none) // settmr  #(IFH-0003's bit)
+        .op("xsend", .{ .reg_s = reg.S1 }, bytesArg(gate_ident)) // xsend   S1, {82 12 F1 1A 80}
+        .op("settmr", .{ .imm32 = 0 }, .none) // settmr  #0
+        .op("xsetpar", longBlock(&gate_dcan_block), .none) // xsetpar {D-CAN}
+        .op("xsend", .{ .reg_s = reg.S1 }, bytesArg(gate_ident)) // xsend   S1, {82 12 F1 1A 80}
+        .op("ergy", str("ANTWORT"), .{ .reg_s = reg.S1 }); // ergy    "ANTWORT", S1
+    return gateGroup(arena, "FIX_GATE_GRP_DCAN", end(&a));
 }
 
 /// fix_gate.prg: a BMW-FAST SGBD, for the gate screen.
@@ -1206,7 +1241,11 @@ pub fn main(init: std.process.Init) !u8 {
     try dir.writeFile(io, .{ .sub_path = "fix_iface.prg", .data = fixIface(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_clock.prg", .data = fixClock(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_gate.prg", .data = fixGate(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_gate_grp.grp", .data = fixGateGrp(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_gate_grp_dcan.grp", .data = fixGateGrpDcan(arena) });
     try dir.writeFile(io, .{ .sub_path = "fix_gate_dcan.prg", .data = fixGateDcan(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_gate_sends.prg", .data = fixGateInitSends(arena) });
+    try dir.writeFile(io, .{ .sub_path = "fix_gate_trap.prg", .data = fixGateTrap(arena) });
     try dir.writeFile(io, .{ .sub_path = "fixture.txt", .data = fixture_txt });
     try writeJobFixtures(io, dir, arena);
     return 0;
@@ -2414,7 +2453,7 @@ test "the fixtures' test binary holds no device open" {
 
 const gate_screen = ediabasd.dev.gate_screen;
 
-/// fix_gate with an INITIALISIERUNG that sends the ident request (not written by `fixtures`).
+/// fix_gate_sends.prg: fix_gate with an INITIALISIERUNG that sends the ident request.
 fn fixGateInitSends(arena: std.mem.Allocator) []u8 {
     return gateSgbd(arena, "FIX_GATE_SENDS", gateInit(arena, &gate_fast_block, true));
 }
@@ -2431,7 +2470,7 @@ fn wordBlock(comptime values: []const u16) best_asm.Arg {
     return bytesArg(&bytes);
 }
 
-/// An SGBD whose INITIALISIERUNG masks IFH-0041's trap and sets a DS2 block (a concept upstream has
+/// fix_gate_trap.prg: an SGBD whose INITIALISIERUNG masks IFH-0041's trap and sets a DS2 block (a concept upstream has
 /// a transport for and this engine has not): what ruling P4-R9's tally counts.
 fn fixGateTrap(arena: std.mem.Allocator) []u8 {
     const bit = ediabasd.interp.errors.trapBit(ediabasd.interp.errors.ifh_0041);
@@ -2443,7 +2482,8 @@ fn fixGateTrap(arena: std.mem.Allocator) []u8 {
     return gateSgbd(arena, "FIX_GATE_TRAP", end(&a));
 }
 
-/// The gate fixtures written to a temp Ecu folder (fix_gate, fix_gate_dcan, fix_gate_sends and fix_gate_trap),
+/// The gate fixtures written to a temp Ecu folder (fix_gate, fix_gate_dcan, fix_gate_sends,
+/// fix_gate_trap and the groups fix_gate_grp and fix_gate_grp_dcan),
 /// screened as `gate-screen` screens `sgbds`, with the rows as the rows file writes them.
 const GateRun = struct {
     tmp: testing.TmpDir,
@@ -2464,6 +2504,8 @@ const GateRun = struct {
         try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_dcan.prg", .data = fixGateDcan(a) });
         try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_sends.prg", .data = fixGateInitSends(a) });
         try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_trap.prg", .data = fixGateTrap(a) });
+        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_grp.grp", .data = fixGateGrp(a) });
+        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_grp_dcan.grp", .data = fixGateGrpDcan(a) });
         const root = try g.tmp.dir.realPathFileAlloc(testing.io, ".", a);
         g.screened = try gate_screen.screen(testing.io, testing.allocator, a, .{
             .ecu_path = try std.fs.path.join(a, &.{ root, "Ecu" }),
@@ -2552,6 +2594,25 @@ test "gate-screen: a job the policy refuses by name, or that takes an argument, 
     try testing.expectEqual(null, w.row("fix_gate", "FS_LOESCHEN"));
 }
 
+test "gate-screen: a group is screened by its identification alone, one <ident> row" {
+    // _JOBS on a group runs IDENTIFIKATION as the name resolves, which sends: the SGBD is
+    // screened by that resolve (Program.cs: Run with no job).
+    const g = try GateRun.init(&.{"fix_gate_grp"}, &.{});
+    defer g.deinit();
+    try testing.expectEqual(1, g.screened.rows.len);
+    try expectRow(.{ .sgbd = "fix_gate_grp", .job = gate_screen.ident_job, .outcome = .let_through, .frame = "8212F11A801F", .service = "1A", .@"error" = "EDIABAS_IFH_0003" }, g.screened.rows[0]);
+}
+
+test "gate-screen: a group whose identification sets D-CAN after its first telegram is let_through with IFH-0014" {
+    // The expected difference on the <ident> path (decision J): the first telegram goes out
+    // under BMW-FAST as on the .NET engine, which then sends again on D-CAN and fails with
+    // IFH-0003 (dev/golden/gate-rows.jsonl); this engine answers the D-CAN block with IFH-0014.
+    const g = try GateRun.init(&.{"fix_gate_grp_dcan"}, &.{});
+    defer g.deinit();
+    try testing.expectEqual(1, g.screened.rows.len);
+    try expectRow(.{ .sgbd = "fix_gate_grp_dcan", .job = gate_screen.ident_job, .outcome = .let_through, .frame = "8212F11A801F", .service = "1A", .@"error" = "EDIABAS_IFH_0014" }, g.screened.rows[0]);
+}
+
 test "gate-screen: an SGBD that sets D-CAN is nothing_sent with IFH-0014" {
     // The expected difference from the .NET engine (decision J): this engine has no D-CAN
     // transport and answers the block with IFH-0014, so INITIALISIERUNG fails before anything is
@@ -2564,37 +2625,52 @@ test "gate-screen: an SGBD that sets D-CAN is nothing_sent with IFH-0014" {
     }
 }
 
-test "gate-screen rows of fix_gate are gate-rows.jsonl's, byte for byte; fix_gate_dcan's differ only as the D-CAN test says" {
+test "gate-screen rows of fix_gate, fix_gate_grp, fix_gate_sends and fix_gate_trap are gate-rows.jsonl's, byte for byte; the D-CAN fixtures' differ only as their tests say" {
     const golden = @embedFile("gate_rows");
-    // The order the .NET tool was given; the rows are sorted all the same.
-    const g = try GateRun.init(&.{ "fix_gate_dcan", "fix_gate" }, &.{});
+    // The .NET tool's order; the rows are sorted all the same. fix_gate_sends and fix_gate_trap
+    // too (final review B, Minor 4): the INITIALISIERUNG-sends branch and a refused concept under
+    // a masked trap, each held to the reference's row.
+    const g = try GateRun.init(&.{ "fix_gate_grp_dcan", "fix_gate_dcan", "fix_gate_grp", "fix_gate", "fix_gate_sends", "fix_gate_trap" }, &.{});
     defer g.deinit();
     const a = g.arena.allocator();
-    // What the golden file's fix_gate_dcan rows become here: nothing_sent with IFH-0014, nothing
-    // else (the D-CAN test's row).
+    // What the golden file's D-CAN rows become here. fix_gate_dcan's: nothing_sent with IFH-0014
+    // and nothing else. fix_gate_grp_dcan's <ident>: the same outcome, frame and service (the
+    // first telegram went out under BMW-FAST), error IFH-0014 for the .NET engine's IFH-0003.
     var want: std.ArrayList(u8) = .empty;
     var lines = std.mem.splitScalar(u8, golden, '\n');
     var dcan: usize = 0;
+    var dcan_group: usize = 0;
+    const prefix = "{\"sgbd\":\"fix_gate_dcan\",\"job\":\"";
+    const group_line = "{\"sgbd\":\"fix_gate_grp_dcan\",\"job\":\"<ident>\",\"outcome\":\"let_through\",\"frame\":\"8212F11A801F\",\"service\":\"1A\",\"refusal\":null,\"error\":\"EDIABAS_IFH_0003\"}";
     while (lines.next()) |line| {
         if (line.len == 0) continue;
-        const prefix = "{\"sgbd\":\"fix_gate_dcan\",\"job\":\"";
         if (std.mem.startsWith(u8, line, prefix)) {
             const job_end = std.mem.indexOfScalarPos(u8, line, prefix.len, '"') orelse return error.TestUnexpectedResult;
             try want.print(a, "{s}{s}\",\"outcome\":\"nothing_sent\",\"frame\":null,\"service\":null,\"refusal\":null,\"error\":\"EDIABAS_IFH_0014\"}}\n", .{ prefix, line[prefix.len..job_end] });
             dcan += 1;
+        } else if (std.mem.eql(u8, line, group_line)) {
+            try want.print(a, "{s}EDIABAS_IFH_0014\"}}\n", .{line[0 .. line.len - "EDIABAS_IFH_0003\"}".len]});
+            dcan_group += 1;
         } else try want.print(a, "{s}\n", .{line});
     }
     try testing.expectEqual(4, dcan);
+    try testing.expectEqual(1, dcan_group);
     try testing.expectEqualStrings(want.items, g.text);
-    // fix_gate's rows are the golden file's own lines.
-    var fix_gate_rows: usize = 0;
+    // fix_gate's, fix_gate_grp's, fix_gate_sends' and fix_gate_trap's rows are the golden file's
+    // own lines: fix_gate's four, fix_gate_grp's one, and one <init> each for the other two (an
+    // INITIALISIERUNG that sends, or whose concept the gate refuses, ends the SGBD's screen).
+    var same: usize = 0;
     var got = std.mem.splitScalar(u8, g.text, '\n');
     while (got.next()) |line| {
-        if (!std.mem.startsWith(u8, line, "{\"sgbd\":\"fix_gate\",")) continue;
+        const own = for ([_][]const u8{ "fix_gate", "fix_gate_grp", "fix_gate_sends", "fix_gate_trap" }) |sgbd_name| {
+            if (std.mem.startsWith(u8, line, "{\"sgbd\":\"") and std.mem.startsWith(u8, line["{\"sgbd\":\"".len..], sgbd_name) and
+                std.mem.startsWith(u8, line["{\"sgbd\":\"".len + sgbd_name.len ..], "\",")) break true;
+        } else false;
+        if (!own) continue;
         try testing.expect(std.mem.indexOf(u8, golden, line) != null);
-        fix_gate_rows += 1;
+        same += 1;
     }
-    try testing.expectEqual(4, fix_gate_rows);
+    try testing.expectEqual(7, same);
 }
 
 test "gate-screen tallies the parameter blocks and the IFH-0041 traps around xsetpar (rulings P4-R9, P4-R14)" {
@@ -2798,9 +2874,9 @@ test "P5-R14 (e): for every job of every fixture and upstream test SGBD, Files' 
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     for ([_]struct { []const u8, []u8 }{
-        .{ "fix_core.prg", fixCore(a) },          .{ "fix_files.prg", fixFiles(a) }, .{ "fix_host.prg", fixHost(a) },
-        .{ "fix_iface.prg", fixIface(a) },        .{ "fix_clock.prg", fixClock(a) }, .{ "fix_gate.prg", fixGate(a) },
-        .{ "fix_gate_dcan.prg", fixGateDcan(a) },
+        .{ "fix_core.prg", fixCore(a) },          .{ "fix_files.prg", fixFiles(a) },              .{ "fix_host.prg", fixHost(a) },
+        .{ "fix_iface.prg", fixIface(a) },        .{ "fix_clock.prg", fixClock(a) },              .{ "fix_gate.prg", fixGate(a) },
+        .{ "fix_gate_dcan.prg", fixGateDcan(a) }, .{ "fix_gate_sends.prg", fixGateInitSends(a) }, .{ "fix_gate_trap.prg", fixGateTrap(a) },
     }) |w| try tmp.dir.writeFile(io, .{ .sub_path = w[0], .data = w[1] });
     try writeJobFixtures(io, tmp.dir, a);
     const fixtures_path = try tmp.dir.realPathFileAlloc(io, ".", a);

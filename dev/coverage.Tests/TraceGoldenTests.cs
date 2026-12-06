@@ -570,7 +570,7 @@ public sealed class TraceGoldenTests : IDisposable
     /// fix_iface runs 315 steps in 29 jobs. The ends beyond fix_core's: on fix_iface the odd
     /// xawlen (EdOperations' own length check) and the 7-value KWP2000* xsetpar
     /// (IndexOutOfRangeException at EdInterfaceObd.cs:795, which no trap mask holds) end failed, and
-    /// the three xsends, the xsendf and the xrequf end in IFH-0006 (no parameters, no cable call).
+    /// the two xsends, the xsendf and the xrequf end in IFH-0006 (no parameters, no cable call).
     [Fact]
     public void The_fixtures_replay_trace_holds_1895_steps_in_4_runs()
     {

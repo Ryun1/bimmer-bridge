@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Coverage;
 using EdiabasAgent.Core;
 using EdiabasLib;
 using EdiabasLib.Native;
@@ -80,6 +81,19 @@ public static class Program
         {
             Console.Error.WriteLine("usage: gate-screen --ecu DIR --out FILE.json [--rows FILE] [--refused FILE.json] [--with-args SGBD:JOB]... SGBD...");
             return 2;
+        }
+
+        // As ediabasd-run gate-screen and coverage run (R-outreal, P4-R15): no output in the Ecu
+        // folder, by the real path each has or will have (links resolved, ASCII case folded),
+        // checked before anything is written. A mistyped path there would truncate an SGBD.
+        var ecuReal = RealPaths.Of(ecu) ?? ecu;
+        foreach (var (flag, path) in new[] { ("--out", outPath), ("--rows", rowsPath), ("--refused", refusedPath) })
+        {
+            if (path != null && RealPaths.IsInside(ecuReal, RealPaths.WouldBe(path)))
+            {
+                Console.Error.WriteLine($"gate-screen: {flag} must be outside the Ecu folder it reads: {RealPaths.WouldBe(path)}");
+                return 2;
+            }
         }
 
         var empty = Path.Combine(Path.GetTempPath(), $"gate-screen-empty-{Environment.ProcessId}.jsonl");

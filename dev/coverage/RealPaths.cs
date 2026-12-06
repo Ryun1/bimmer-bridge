@@ -42,6 +42,21 @@ public static class RealPaths
         };
     }
 
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Stat", SetLastError = true)]
+    static extern int StatNative([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] status);
+
+    /// Whether `path`, links followed, is a regular file: not a device node, a FIFO, a socket or a
+    /// folder, and not a link to one (as the Zig opener's kindOf judges it, ruling P4-R10 b). False
+    /// when it does not resolve. Through .NET's own stat(2) (System.Native's SystemNative_Stat,
+    /// whose FileStatus holds the platform's st_mode as its second int, at offset 4), so no
+    /// platform's struct stat layout is assumed here. Nothing is opened.
+    public static bool IsRegularFile(string path)
+    {
+        var status = new byte[512];
+        if (StatNative(path, status) != 0) return false;
+        return (BitConverter.ToInt32(status, 4) & 0xF000) == 0x8000;
+    }
+
     /// Whether `path` is itself a symbolic link (not followed). On a path WouldBe gave, one that
     /// did not resolve: a link to nothing, or a loop.
     public static bool IsLink(string path) => new FileInfo(path).LinkTarget != null;

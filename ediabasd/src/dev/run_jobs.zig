@@ -175,8 +175,9 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         return usageError(err, "--replay, --strict-replay, --replay-dir, --strict-replay-dir and --record need --interface replay", .{});
     if (setup.recording != null and setup.replay_dir != null) return usageError(err, "give one recording or one replay folder, not both", .{});
     // A run's name becomes a file name in the replay folder and, with --record, the record
-    // folder (RecordingNames.Problem).
-    if (setup.replay_dir != null) {
+    // folder, and in the trace folder (RecordingNames.Problem, as Program.cs runs it whenever
+    // --trace is given too).
+    if (setup.replay_dir != null or setup.trace_dir != null) {
         if (try recordingNamesProblem(arena, runs)) |why| return fail(err, "{s}: {s}", .{ setup.jobs_path, why });
     }
     // A run whose config sets EcuPath to anything but the folder's spelling the engine is given
@@ -442,7 +443,9 @@ fn printable(arena: Allocator, name: []const u8) ![]const u8 {
 }
 
 /// RecordingNames.Stale (Program.cs): what in the record folder a run could take for its own
-/// recording: anything at R.jsonl, a file at R, a folder at R that is not empty.
+/// recording: anything at R.jsonl, a file or a symbolic link at R (a link is never followed: the
+/// session would be written at its target, final review B Minor 3), a folder at R that is not
+/// empty.
 fn staleRecordings(io: std.Io, arena: Allocator, record_dir: []const u8, runs: []const coverage_model.CoverageRun) ![]const []const u8 {
     var stale: std.ArrayList([]const u8) = .empty;
     const cwd = std.Io.Dir.cwd();
@@ -452,7 +455,11 @@ fn staleRecordings(io: std.Io, arena: Allocator, record_dir: []const u8, runs: [
         if (cwd.statFile(io, target, .{ .follow_symlinks = false })) |_| {
             try stale.append(arena, try std.fmt.allocPrint(arena, "{s} already exists", .{target}));
         } else |_| {}
-        const st = cwd.statFile(io, folder, .{}) catch continue;
+        const st = cwd.statFile(io, folder, .{ .follow_symlinks = false }) catch continue;
+        if (st.kind == .sym_link) {
+            try stale.append(arena, try std.fmt.allocPrint(arena, "{s} is a symbolic link", .{folder}));
+            continue;
+        }
         if (st.kind != .directory) {
             try stale.append(arena, try std.fmt.allocPrint(arena, "{s} is a file", .{folder}));
             continue;
@@ -483,6 +490,10 @@ fn moveSession(io: std.Io, arena: Allocator, record_dir: []const u8, run_name: [
     const why: ?[]const u8 = why: {
         if (files.items.len != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} files, not one", .{ folder, files.items.len });
         const only = files.items[0];
+        // A regular file past the bound is not read (readText would refuse it as not a file).
+        if (cwd.statFile(io, only, .{})) |st| {
+            if (st.kind == .file and st.size > max_recording) break :why try std.fmt.allocPrint(arena, "{s} is larger than 256 MiB", .{only});
+        } else |_| {}
         const text = replay_mod.readText(io, arena, only, max_recording) orelse break :why try std.fmt.allocPrint(arena, "{s} is not a file", .{only});
         const n = openEvents(arena, text);
         if (n != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} sessions (\"open\" events), not one: split it with node dev/telegrams.ts split", .{ only, n });
@@ -1158,6 +1169,25 @@ fn oneSet(a: Allocator, entries: []const results.Entry, formats: []const []const
 
 fn res(name: []const u8, t: numbers.ResultType, v: numbers.Result) results.Entry {
     return .{ .name = name, .type = t, .value = v };
+}
+
+test "moveSession: a recording over the size bound is said to be larger, not \"not a file\"" {
+    // Final review B, Minor 6. A sparse file one byte past the bound: nothing is read or moved.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "rec/r1");
+    const f = try tmp.dir.createFile(io, "rec/r1/kline-1.jsonl", .{});
+    try f.setLength(io, max_recording + 1);
+    f.close(io);
+    const dir = try tmp.dir.realPathFileAlloc(io, "rec", a);
+    const why = (try moveSession(io, a, dir, "r1")) orelse return error.TestUnexpectedResult;
+    const only = try std.fs.path.join(a, &.{ dir, "r1", "kline-1.jsonl" });
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "r1: its recording was not moved to {s}/r1.jsonl: {s} is larger than 256 MiB; the files stay where they are", .{ dir, only }), why);
+    try tmp.dir.access(io, "rec/r1/kline-1.jsonl", .{});
 }
 
 test "record: a result's type name and value as coverage run writes them, one case per ResultType" {

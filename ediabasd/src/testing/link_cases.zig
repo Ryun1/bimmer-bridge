@@ -100,8 +100,9 @@ pub fn readConceptCases(arena: std.mem.Allocator, json: []const u8) ![]const Con
 }
 
 /// One call of a link case (LinkCasesTests.Run): a TransmitData of the request (bytes; empty is a
-/// receive only), or a read of the battery voltage, the ignition voltage or the state.
-pub const Call = union(enum) { transmit: []const u8, battery, ignition, state };
+/// receive only), a parameter setter after the case's own block (its result `{value: "set"}` or
+/// its error), or a read of the battery voltage, the ignition voltage or the state.
+pub const Call = union(enum) { transmit: []const u8, params: []const u32, battery, ignition, state };
 
 /// One answer of a link case, as the golden file spells it: a transmit's response (hex) or its
 /// error's name, or a reading's value as text.
@@ -138,9 +139,10 @@ const U32 = struct {
     }
 };
 
-/// A call: an object with exactly one of its four keys.
+/// A call: an object with exactly one of its five keys.
 const RawCall = struct {
     transmit: ?Text = null,
+    params: ?U32List = null,
     battery: ?bool = null,
     ignition: ?bool = null,
     state: ?bool = null,
@@ -161,10 +163,11 @@ const RawLinkCase = struct {
 };
 
 fn call(arena: std.mem.Allocator, r: RawCall) !Call {
-    const set = @as(u3, @intFromBool(r.transmit != null)) + @intFromBool(r.battery != null) +
-        @intFromBool(r.ignition != null) + @intFromBool(r.state != null);
+    const set = @as(u3, @intFromBool(r.transmit != null)) + @intFromBool(r.params != null) +
+        @intFromBool(r.battery != null) + @intFromBool(r.ignition != null) + @intFromBool(r.state != null);
     if (set != 1) return error.UnexpectedToken;
     if (r.transmit) |t| return .{ .transmit = try hexBytes(arena, t.text) };
+    if (r.params) |p| return .{ .params = p.items };
     // A reading is written `true`; `false` is no call the .NET test knows.
     if (r.battery) |b| return if (b) .battery else error.UnexpectedToken;
     if (r.ignition) |b| return if (b) .ignition else error.UnexpectedToken;
@@ -337,6 +340,15 @@ fn runObd(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u
     for (c.calls, results) |call_, *out| {
         const request = switch (call_) {
             .transmit => |t| t,
+            .params => |p| {
+                out.* = switch (try r.obd.setCommParameter(p)) {
+                    .ok => .{ .value = "set" },
+                    .raise => |code| .{ .@"error" = errors.name(code) orelse return error.UnknownCode },
+                    // A .NET exception: no EDIABAS error the golden file could hold.
+                    .failed => return error.NotAnEdiabasError,
+                };
+                continue;
+            },
             .battery, .ignition => {
                 const high = switch (r.obd.dsr()) {
                     .state => |on| on,
@@ -409,6 +421,16 @@ fn runLive(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const 
                 // With no error trapped a refusal raises; upstream's false never returns here.
                 out.* = .{ .ok = try upperHex(arena, answer orelse return error.NoAnswer) };
             },
+            .params => |p| {
+                i.setCommParameter(m, p) catch |e| switch (e) {
+                    error.Raised => {
+                        out.* = .{ .@"error" = errors.name(m.error_last) orelse return error.UnknownCode };
+                        continue;
+                    },
+                    else => return e,
+                };
+                out.* = .{ .value = "set" };
+            },
             .battery, .ignition => {
                 const v = (if (call_ == .battery) try i.batteryVoltage(m) else try i.ignitionVoltage(m)) orelse return error.NoValue;
                 out.* = .{ .value = try std.fmt.allocPrint(arena, "{d}", .{v}) };
@@ -457,6 +479,9 @@ const Owner = enum {
     latched_line,
     /// Decision J: the reference accepts D-CAN; `parse` answers IFH-0014.
     decision_j,
+    /// Decision J on a block shorter than upstream's 30 values: the reference answers IFH-0041
+    /// before any line call (Obd:829-833); `parse` answers IFH-0014 (final review C, Minor 5).
+    decision_j_short,
 };
 
 const not_parse_s = [_]struct { name: []const u8, owner: Owner }{
@@ -464,6 +489,7 @@ const not_parse_s = [_]struct { name: []const u8, owner: Owner }{
     .{ .name = "0x0005, long enough", .owner = .latched_line },
     .{ .name = "0x0006, long enough", .owner = .latched_line },
     .{ .name = "0x010C, long enough", .owner = .latched_line },
+    .{ .name = "0x0110, short", .owner = .decision_j_short },
     .{ .name = "0x0110, full block", .owner = .decision_j },
 };
 
@@ -501,6 +527,8 @@ fn expected(c: ConceptCase) ?Expected {
         .latched_line => if (code == errors.ifh_0041 and c.failed and c.refusal != null) .upstream_only else null,
         // The record is the reference's acceptance.
         .decision_j => if (code == errors.err_none and !c.failed) .{ .raise = errors.ifh_0014 } else null,
+        // The record is the reference's own length check.
+        .decision_j_short => if (code == errors.ifh_0041 and c.failed and c.refusal == null) .{ .raise = errors.ifh_0014 } else null,
     };
     if (code == errors.err_none) return if (c.failed) .failed else .params;
     return if (c.failed) .{ .raise = code } else null;
@@ -541,12 +569,20 @@ fn checkCase(c: ConceptCase) !void {
 
 const Parsed = params.Parsed;
 
+/// A refusal's `what` and `concept` are the golden `refused` event's, as its reason is the case's
+/// `refusal` (final review A2, Minor 7): the reference's strict calls hold all three.
+fn expectRefusalRecorded(c: ConceptCase, what: []const u8, concept: ?u32) !void {
+    const e = findOp(c.strict, "refused") orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings(try field(e, "what", .string), what);
+    try testing.expectEqual(try field(e, "concept", .integer), @as(i64, concept orelse return error.TestUnexpectedResult));
+}
+
 test "parse: every block of concept-cases.json answers what the .NET engine answers" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const cases = try readConceptCases(arena.allocator(), @embedFile("concept_cases"));
     // The .NET side pins the same count (ConceptCasesTests.Every_case_name_is_unique).
-    try testing.expectEqual(41, cases.len);
+    try testing.expectEqual(42, cases.len);
     var by_tag: std.enums.EnumArray(std.meta.Tag(Parsed), usize) = .initFill(0);
     var not_parse: [not_parse_s.len]usize = @splat(0);
     for (cases) |c| {
@@ -565,11 +601,12 @@ test "parse: every block of concept-cases.json answers what the .NET engine answ
         try testing.expectEqual(1, seen);
     }
     // The answers, counted: 14 blocks give parameters (the baud-0 one among them), the 7-value
-    // KWP2000* block fails, the gate's three are upstream_only, the rest raise (D-CAN among them).
+    // KWP2000* block fails, the gate's three are upstream_only, the rest raise (both D-CAN blocks
+    // among them).
     try testing.expectEqual(14, by_tag.get(.params));
     try testing.expectEqual(1, by_tag.get(.failed));
     try testing.expectEqual(3, by_tag.get(.upstream_only));
-    try testing.expectEqual(23, by_tag.get(.raise));
+    try testing.expectEqual(24, by_tag.get(.raise));
 }
 
 test "readConceptCases: a string field takes a string token, params integers only, an unknown key is refused" {
@@ -637,6 +674,9 @@ const link_case_names = [_][]const u8{
     "KWP2000*: wrong echo",
     "KWP2000*: bad checksum",
     "KWP2000*: response pending, then the answer",
+    "checksum flags 0: the request is sent as given",
+    "checksum flags 2: a wrong checksum is taken",
+    "a refused block after a block: no transmit",
 };
 
 fn linkCase(cases: []const LinkCase, name: []const u8) !LinkCase {
@@ -655,7 +695,7 @@ fn opOf(e: std.json.Value) ?[]const u8 {
 /// The setter's five calls, in the order Obd:869-905 makes them after the declaration.
 const setter_ops = [_][]const u8{ "concept", "line", "dtr", "rts", "interbyte" };
 
-test "link-cases.json reads: 25 cases, the names in LinkCasesTests' order" {
+test "link-cases.json reads: 28 cases, the names in LinkCasesTests' order" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const cases = try readLinkCases(arena.allocator(), @embedFile("link_cases"));
@@ -678,6 +718,8 @@ test "link-cases.json reads: 25 cases, the names in LinkCasesTests' order" {
     const refused = try linkCase(cases, "refused write");
     try testing.expectEqualStrings("EDIABAS_IFH_0003", refused.results[0].@"error");
     try testing.expectEqualStrings("GateRefused", refused.last_reason);
+    const again = try linkCase(cases, "a refused block after a block: no transmit");
+    try testing.expectEqualSlices(u32, &.{ 0x010F, 115200, 1200 }, again.calls[0].params);
 }
 
 test "readLinkCases: a call has one key, a result one of its three shapes, numbers are integers" {
@@ -701,6 +743,9 @@ test "readLinkCases: a call has one key, a result one of its three shapes, numbe
         .{ "{\"battery\": false}", "{\"value\": \"1\"}" },
         .{ "{\"transmit\": \"0\"}", "{\"value\": \"1\"}" },
         .{ "{\"transmit\": \"0g\"}", "{\"value\": \"1\"}" },
+        // A setter's block as a string, or holding a string.
+        .{ "{\"params\": \"271\"}", "{\"value\": \"set\"}" },
+        .{ "{\"params\": [\"271\"]}", "{\"value\": \"set\"}" },
         // A result mixing shapes, or missing its half; hex as a byte array.
         .{ "{\"state\": true}", "{\"ok\": true, \"value\": \"1\"}" },
         .{ "{\"state\": true}", "{\"ok\": true, \"error\": \"E\"}" },
@@ -789,8 +834,9 @@ test "setCommParameter: every block of concept-cases.json makes the reference's 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const cases = try readConceptCases(a, @embedFile("concept_cases"));
-    try testing.expectEqual(41, cases.len);
+    try testing.expectEqual(42, cases.len);
     var decision_j: usize = 0;
+    var decision_j_short: usize = 0;
     var upstream_only: usize = 0;
     for (cases, 0..) |c, i| {
         errdefer std.debug.print("concept case \"{s}\"\n", .{c.name});
@@ -810,6 +856,14 @@ test "setCommParameter: every block of concept-cases.json makes the reference's 
             try testing.expect(answer.failed);
             try testing.expectEqual(4, r.replay.remaining());
             for (setter_ops[1..], c.strict[1..]) |op, e| try testing.expectEqualStrings(op, opOf(e).?);
+        } else if (ownerOf(c.name) == .decision_j_short) {
+            // The reference's length check answers IFH-0041 after the declaration; this engine
+            // answers IFH-0014 there. Both raise, and neither makes a line call.
+            decision_j_short += 1;
+            try testing.expectEqualStrings("EDIABAS_IFH_0041", c.@"error");
+            try testing.expectEqualStrings("EDIABAS_IFH_0014", answer.@"error");
+            try testing.expect(answer.failed and c.failed);
+            try testing.expectEqual(0, r.replay.remaining());
         } else {
             try testing.expectEqualStrings(c.@"error", answer.@"error");
             try testing.expectEqual(c.failed, answer.failed);
@@ -818,6 +872,7 @@ test "setCommParameter: every block of concept-cases.json makes the reference's 
         try testing.expectEqual(null, r.replay.mismatch());
         try testing.expectEqualStrings(c.last_reason, obd.reasonName(r.obd.lastReason()));
         if (c.refusal) |want| try testing.expectEqualStrings(want, refusal.?) else try testing.expectEqual(null, refusal);
+        if (r.obd.refusal()) |info| try expectRefusalRecorded(c, @tagName(info.what), info.concept);
         if (params.parse(c.params) == .upstream_only) {
             // The link answers a concept it has no transport for by trusting libkline's gate to
             // latch on its declaration (obd.zig's lineRefused, which otherwise records Io): every
@@ -830,6 +885,7 @@ test "setCommParameter: every block of concept-cases.json makes the reference's 
         }
     }
     try testing.expectEqual(1, decision_j);
+    try testing.expectEqual(1, decision_j_short);
     try testing.expectEqual(3, upstream_only);
 }
 
@@ -846,8 +902,9 @@ test "concept cases: every one through the interface table" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const cases = try readConceptCases(a, @embedFile("concept_cases"));
-    try testing.expectEqual(41, cases.len);
+    try testing.expectEqual(42, cases.len);
     var decision_j: usize = 0;
+    var decision_j_short: usize = 0;
     var exceptions: usize = 0;
     for (cases, 0..) |c, n| {
         errdefer std.debug.print("concept case \"{s}\"\n", .{c.name});
@@ -874,6 +931,12 @@ test "concept cases: every one through the interface table" {
             try testing.expectEqualStrings("EDIABAS_IFH_0014", got_error);
             try testing.expect(failed);
             try testing.expectEqual(4, r.replay.remaining());
+        } else if (ownerOf(c.name) == .decision_j_short) {
+            decision_j_short += 1;
+            try testing.expectEqualStrings("EDIABAS_IFH_0041", c.@"error");
+            try testing.expectEqualStrings("EDIABAS_IFH_0014", got_error);
+            try testing.expect(failed and c.failed);
+            try testing.expectEqual(0, r.replay.remaining());
         } else {
             try testing.expectEqualStrings(c.@"error", got_error);
             try testing.expectEqual(c.failed, failed);
@@ -883,11 +946,13 @@ test "concept cases: every one through the interface table" {
         try testing.expectEqualStrings(c.last_reason, obd.reasonName(r.live.lastReason()));
         const refusal: ?[]const u8 = if (r.live.refusal()) |info| @tagName(info.reason) else null;
         if (c.refusal) |want| try testing.expectEqualStrings(want, refusal.?) else try testing.expectEqual(null, refusal);
+        if (r.live.refusal()) |info| try expectRefusalRecorded(c, @tagName(info.what), info.concept);
         // Connected after the setter whatever it answered: only a connect or a disconnect moves it.
         try testing.expect(i.connected());
         try testing.expectEqual(1, r.replay.opens());
     }
     try testing.expectEqual(1, decision_j);
+    try testing.expectEqual(1, decision_j_short);
     // The 7-value KWP2000* block is the only one that throws .NET's exception.
     try testing.expectEqual(1, exceptions);
 }
@@ -928,7 +993,8 @@ test "link case: refused write" {
 
 /// The layer that completes each link case, after the setter's five calls (this layer's).
 const Layer = enum {
-    /// Completed here: "link case: refused write".
+    /// Completed here: "link case: refused write", and a second setter (its declaration; the
+    /// refused block leaves no transmit, so the transmit after it makes no call).
     l2_link,
     /// Task 5: the BMW-FAST transact loop.
     l3_transact,
@@ -964,6 +1030,9 @@ const layer_of = [_]struct { name: []const u8, layer: Layer }{
     .{ .name = "KWP2000*: wrong echo", .layer = .l5_kwp2000_star },
     .{ .name = "KWP2000*: bad checksum", .layer = .l5_kwp2000_star },
     .{ .name = "KWP2000*: response pending, then the answer", .layer = .l5_kwp2000_star },
+    .{ .name = "checksum flags 0: the request is sent as given", .layer = .l3_transact },
+    .{ .name = "checksum flags 2: a wrong checksum is taken", .layer = .l3_transact },
+    .{ .name = "a refused block after a block: no transmit", .layer = .l2_link },
 };
 
 test "link cases: on a strict replay of each case's calls the setter makes its first five; the layer that makes the rest is named per case" {
@@ -1008,8 +1077,10 @@ test "link cases: on a strict replay of each case's calls the setter makes its f
         if (n != 1) std.debug.print("\"{s}\" is in the file {d} times\n", .{ l.name, n });
         try testing.expectEqual(1, n);
     }
-    try testing.expectEqual(1, per_layer.get(.l2_link));
-    try testing.expectEqual(15, per_layer.get(.l3_transact));
+    // 25 until the final review (A1, Minor 2) added the checksum flags (L3) and a setter after
+    // a setter (L2).
+    try testing.expectEqual(2, per_layer.get(.l2_link));
+    try testing.expectEqual(17, per_layer.get(.l3_transact));
     try testing.expectEqual(4, per_layer.get(.l4_retries));
     try testing.expectEqual(5, per_layer.get(.l5_kwp2000_star));
 }
@@ -1051,10 +1122,10 @@ fn expectLayer(layer: Layer) !usize {
     return ran;
 }
 
-test "link cases, L3: the fifteen, each on a strict replay of its expect.strict and on a lenient replay of its given.recording" {
+test "link cases, L3: the seventeen, each on a strict replay of its expect.strict and on a lenient replay of its given.recording" {
     // The cases are those named for this layer above, so a case nobody placed still fails the
     // placement test.
-    try testing.expectEqual(15, try expectLayer(.l3_transact));
+    try testing.expectEqual(17, try expectLayer(.l3_transact));
 }
 
 test "link cases, L4: a retry that succeeds; a retry that is not made after an echo failure; DSR high; DSR low" {
@@ -1066,20 +1137,20 @@ test "link cases, L5: the five KWP2000* cases, strict and lenient" {
     try testing.expectEqual(5, try expectLayer(.l5_kwp2000_star));
 }
 
-test "link cases: all 25" {
+test "link cases: all 28" {
     // The whole file, by concept: every case whose block is BMW-FAST (0x010F) or KWP2000*
     // (0x010D) runs through the link, whatever layer it is named for, so none is left out by a
     // name list. A case of any other concept has no transport here and fails the test.
     try expectAll(.obd);
 }
 
-test "link cases: all 25 through the interface table, strict and lenient" {
-    // Task 8: the same 25, each through link/live.zig's table (connect, set_comm_parameter,
+test "link cases: all 28 through the interface table, strict and lenient" {
+    // Task 8: the same 28, each through link/live.zig's table (connect, set_comm_parameter,
     // set_comm_repeats, the calls, disconnect), strict and lenient, with the .NET engine's results.
     try expectAll(.live);
 }
 
-/// Every case of link-cases.json through `through`, by concept (see "link cases: all 25").
+/// Every case of link-cases.json through `through`, by concept (see "link cases: all 28").
 fn expectAll(through: Through) !void {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1097,8 +1168,8 @@ fn expectAll(through: Through) !void {
         try expectCase(a, tmp.dir, c, i, through);
         per_concept.getPtr(known).* += 1;
     }
-    try testing.expectEqual(25, cases.len);
-    try testing.expectEqual(20, per_concept.get(.bmw_fast));
+    try testing.expectEqual(28, cases.len);
+    try testing.expectEqual(23, per_concept.get(.bmw_fast));
     try testing.expectEqual(5, per_concept.get(.kwp2000_star));
 }
 

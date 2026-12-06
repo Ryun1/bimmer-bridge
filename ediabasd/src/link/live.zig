@@ -23,6 +23,21 @@
 //! index 0x800, Obd:4122) fails the job with .NET's text (`Machine.failFmt`), which no trap mask
 //! catches; a cancel from the cable or from the job's std.Io cancel is `error.Canceled`, never an
 //! EDIABAS error, and nothing is stored.
+//!
+//! Threads. `cancel` is the one member safe to call from another thread; every other member,
+//! the table's `transmit_cancel` included, is called from the job's thread (or, between jobs,
+//! from the thread that owns the request), one call at a time. The Obd's session pointer is a
+//! plain field: `disconnect` (from xhangup, `close`, or a connect whose declaration is refused)
+//! sets it to null and hands the session to the opener, which frees it. The reference guards
+//! that pointer with `_handleLock` (KlineTransport.cs:142-148, :255, :266-288: Connect,
+//! Disconnect, Cancel and TransmitCancel under one lock); here the Obd's `handle_lock` does the
+//! same (rulings P4-R23, P5-R26): taking the opener's session, `disconnect` (null and free),
+//! `transmit_cancel` and `cancel` hold it, and nothing holds it across a send or a receive, so a
+//! cancel never waits for one. The job's thread reads the pointer without it, since only that
+//! thread changes it. `cancel` (the engine runner's, service/engine_runner.zig) cancels the open
+//! session, so a send or a receive already waiting returns cancelled at once, and a session taken
+//! after it is cancelled as it is taken. A job's own std.Io cancel is looked at before each cable
+//! call, not during one: on its own it leaves a receive to wait out its SGBD-given timeout.
 
 const std = @import("std");
 const kline = @import("kline");
@@ -61,7 +76,9 @@ pub const interface_version = 209;
 /// RawData's one answer on this cable (Obd:2251): to F1 07, 05 03 00.
 const raw_f1_07 = [_]u8{ 0x05, 0x03, 0x00 };
 
-/// EdInterfaceObd as KlineInterface.cs binds it to libkline.
+/// EdInterfaceObd as KlineInterface.cs binds it to libkline. Every member but `cancel` is called
+/// from one thread at a time, the job's; `cancel` is safe from another (see "Threads" in the file
+/// comment).
 pub const Live = struct {
     link: obd.Obd,
     props: *const props.Props,
@@ -250,7 +267,9 @@ fn boot(ctx: *anyopaque, _: *Machine) Error!bool {
 }
 
 /// TransmitCancel, Obd:2258: the binding's (KlineTransport.TransmitCancel: on the open session
-/// only); true.
+/// only); true. Called from the job's thread; it holds the link's handle lock, as the reference
+/// holds `_handleLock`, so it is safe beside a `disconnect` or a `cancel` on another thread (see
+/// "Threads" in the file comment). A cancel from another thread is `Live.cancel`.
 fn transmitCancel(ctx: *anyopaque, cancel: bool) bool {
     return live(ctx).link.transmitCancel(cancel);
 }

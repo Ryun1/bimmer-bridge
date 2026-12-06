@@ -44,6 +44,9 @@ public sealed class LinkCasesTests
         "KWP2000*: wrong echo",
         "KWP2000*: bad checksum",
         "KWP2000*: response pending, then the answer",
+        "checksum flags 0: the request is sent as given",
+        "checksum flags 2: a wrong checksum is taken",
+        "a refused block after a block: no transmit",
     ];
 
     /// The fields an event of expect.strict may carry: none names a path, a time or a process.
@@ -82,7 +85,9 @@ public sealed class LinkCasesTests
         var names = Parse(File.ReadAllText(GoldenPath()))
             .Select(c => JsonSerializer.Deserialize<string>(c.NameJson))
             .ToList();
-        Assert.Equal(25, names.Count);
+        // 25, and since the final review (A1, Minor 2) the checksum flags and a setter after a
+        // setter: three more.
+        Assert.Equal(28, names.Count);
         Assert.Equal(names.Count, names.Distinct().Count());
         Assert.Equal(Names, names);
     }
@@ -234,6 +239,20 @@ public sealed class LinkCasesTests
                     results.Add(Transmit(iface, request, out var response)
                         ? "{ \"ok\": true, \"hex\": \"" + Convert.ToHexString(response) + "\" }"
                         : "{ \"ok\": false, \"error\": \"" + ed.ErrorCodeLast + "\" }");
+                    break;
+                case "params":
+                    // A setter after the case's own block. A refused block throws (no error is
+                    // trapped): its error, as a transmit's.
+                    try
+                    {
+                        iface.CommParameter = arg!.AsArray().Select(p => p!.GetValue<uint>()).ToArray();
+                        results.Add(Value("set"));
+                    }
+                    catch (EdiabasNet.EdiabasNetException)
+                    {
+                        results.Add("{ \"ok\": false, \"error\": \"" + ed.ErrorCodeLast + "\" }");
+                    }
+
                     break;
                 case "battery":
                     results.Add(Value(iface.BatteryVoltage.ToString(CultureInfo.InvariantCulture)));

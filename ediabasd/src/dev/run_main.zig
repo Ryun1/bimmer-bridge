@@ -1950,6 +1950,16 @@ test "ediabasd-run run --replay-dir: each run replays DIR/<run>.jsonl; a run wit
     try testing.expectEqual(@as(u8, 1), clash.code);
     try testing.expectEqualStrings("ediabasd-run: clash.json: runs \"a\" and \"A.jsonl\" would share the file name \"A.jsonl\"\n", clash.stderr);
     try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "n.jsonl", .{}));
+    // So are they under --trace alone, as coverage run refuses them (Program.cs: a run's name is
+    // a trace file's): on a Mac "a" and "A" would share one .trc (final review B, plan 3's item).
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "case.json", .data =
+        \\{"runs":[{"run":"a","sgbd":"fix_core","jobs":["CORE_MISC"]},{"run":"A","sgbd":"fix_core","jobs":["CORE_MISC"]}]}
+    });
+    const traced = try c.run(&.{ "run", "--out", "n.jsonl", "--ecu", s.ecu, "--jobs", "case.json", "--trace", "trc" });
+    try testing.expectEqual(@as(u8, 1), traced.code);
+    try testing.expectEqualStrings("ediabasd-run: case.json: runs \"a\" and \"A\" would share the file name \"A\"\n", traced.stderr);
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "n.jsonl", .{}));
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "trc", .{}));
 }
 
 /// The one file in `sub`, a recording libkline named kline-<time>-<pid>.jsonl.
@@ -1999,6 +2009,20 @@ test "ediabasd-run run --record: the recording written replays strictly with the
     try testing.expectEqual(@as(u8, 1), stale.code);
     try testing.expect(std.mem.startsWith(u8, stale.stderr, "ediabasd-run: rec2 holds recordings from an earlier run; use an empty folder, or move them away: "));
     try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "o5.jsonl", .{}));
+    // A link at DIR/R, even to an empty folder, is refused the same way (final review B, Minor
+    // 3): followed, the run's session would be written at the link's target, which may lie
+    // inside the Ecu folder that --record may not name.
+    try c.tmp.dir.createDirPath(testing.io, "target");
+    try c.tmp.dir.createDirPath(testing.io, "rec4");
+    try c.tmp.dir.symLink(testing.io, "../target", "rec4/fast", .{ .is_directory = true });
+    const linked = try c.run(&.{ "run", "--out", "o7.jsonl", "--ecu", s.ecu, "--jobs", "both.json", "--replay-dir", "rd", "--record", "rec4" });
+    try testing.expectEqual(@as(u8, 1), linked.code);
+    try testing.expect(std.mem.indexOf(u8, linked.stderr, "fast is a symbolic link") != null);
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "o7.jsonl", .{}));
+    var target = try c.tmp.dir.openDir(testing.io, "target", .{ .iterate = true });
+    defer target.close(testing.io);
+    var target_it = target.iterate();
+    try testing.expectEqual(null, try target_it.next(testing.io));
 
     // A lenient replay that mismatched (a lenient replay compares sends only: cmd_test2's
     // TEST_IFACE_FLAGS sends, and this recording's one send is another), recorded: a warning
@@ -2233,7 +2257,7 @@ test "ediabasd-run run and follow on an empty replay: the empty recording is mad
 
 // ---- gate-screen ----------------------------------------------------------------------------
 
-test "ediabasd-run gate-screen on the fixtures: fix_gate's rows are gate-rows.jsonl's, fix_gate_dcan's nothing_sent with IFH-0014" {
+test "ediabasd-run gate-screen on the fixtures: the rows are gate-rows.jsonl's but the D-CAN ones, which end in IFH-0014" {
     // The screen's own tests (src/testing/fixtures.zig) hold every row; this holds the command:
     // its arguments, the file it writes and what it says.
     const c = try Cli.init();
@@ -2241,10 +2265,12 @@ test "ediabasd-run gate-screen on the fixtures: fix_gate's rows are gate-rows.js
     const a = c.arena.allocator();
     const o = @import("cli_options");
     const ecu = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.fixtures_ecu, a);
-    const r = try c.run(&.{ "gate-screen", "--ecu", ecu, "--rows", "rows.jsonl", "fix_gate", "fix_gate_dcan" });
+    const r = try c.run(&.{ "gate-screen", "--ecu", ecu, "--rows", "rows.jsonl", "fix_gate", "fix_gate_dcan", "fix_gate_grp", "fix_gate_grp_dcan", "fix_gate_sends", "fix_gate_trap" });
     try testing.expectEqual(@as(u8, 0), r.code);
-    try testing.expectEqualStrings("ediabasd-run: 8 rows of 2 SGBDs written to rows.jsonl: refused 1, let_through 1, nothing_sent 6\n" ++
-        "ediabasd-run: parameter blocks: 2 SGBDs set one, the longest 30 elements; 0 SGBDs ran xsetpar with IFH-0041 trapped, 0 of them for a concept with no transport here\n", r.stderr);
+    // fix_gate_sends: its <init> sends (let through); fix_gate_trap: its <init> sets DS2 with
+    // IFH-0041 masked, which the gate refuses: one SGBD trapping, for a concept with no transport.
+    try testing.expectEqualStrings("ediabasd-run: 12 rows of 6 SGBDs written to rows.jsonl: refused 2, let_through 4, nothing_sent 6\n" ++
+        "ediabasd-run: parameter blocks: 6 SGBDs set one, the longest 30 elements; 1 SGBDs ran xsetpar with IFH-0041 trapped, 1 of them for a concept with no transport here\n", r.stderr);
     const golden = try readAbs(a, o.gate_rows);
     const got = try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited);
     var want_lines: usize = 0;
@@ -2253,13 +2279,16 @@ test "ediabasd-run gate-screen on the fixtures: fix_gate's rows are gate-rows.js
         if (line.len == 0) continue;
         if (std.mem.startsWith(u8, line, "{\"sgbd\":\"fix_gate_dcan\",")) {
             try testing.expect(std.mem.endsWith(u8, line, ",\"outcome\":\"nothing_sent\",\"frame\":null,\"service\":null,\"refusal\":null,\"error\":\"EDIABAS_IFH_0014\"}"));
+        } else if (std.mem.startsWith(u8, line, "{\"sgbd\":\"fix_gate_grp_dcan\",")) {
+            try testing.expect(std.mem.endsWith(u8, line, ",\"outcome\":\"let_through\",\"frame\":\"8212F11A801F\",\"service\":\"1A\",\"refusal\":null,\"error\":\"EDIABAS_IFH_0014\"}"));
         } else {
             try testing.expect(std.mem.indexOf(u8, golden, try std.fmt.allocPrint(a, "{s}\n", .{line})) != null);
             want_lines += 1;
         }
     }
-    // {"policyVersion":N} and fix_gate's four.
-    try testing.expectEqual(5, want_lines);
+    // {"policyVersion":N}, fix_gate's four, fix_gate_grp's one, fix_gate_sends' and fix_gate_trap's
+    // <init>.
+    try testing.expectEqual(8, want_lines);
     try testing.expectEqual(std.mem.count(u8, golden, "\n"), std.mem.count(u8, got, "\n"));
 }
 
