@@ -664,6 +664,12 @@ describe("job lists", () => {
     expect(() => readJobList('[{"ecu":"A","job":"B","extra":1}]')).toThrow(/extra/);
     expect(() => readJobList("{}")).toThrow(/array/);
   });
+
+  // Final review Minor 3: run must not exit 0 having sent nothing.
+  it("an empty list is an error", () => {
+    expect(() => readJobList("[]")).toThrow("a job list must hold at least one job");
+    expect(() => readJobList(" [ ]\n")).toThrow("a job list must hold at least one job");
+  });
 });
 
 // Ruling P6-R4 (Minors 7 and 2): run() itself, with an injected side. Synthetic files in a temp folder.

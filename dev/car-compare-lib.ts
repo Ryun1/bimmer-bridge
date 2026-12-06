@@ -41,10 +41,11 @@ export interface Comparison {
 
 const JOB_KEYS = new Set(["ecu", "job", "args", "results", "timeoutSeconds"]);
 
-/** Parses and checks a job list: an array of {ecu, job, args?, results?, timeoutSeconds?}. */
+/** Parses and checks a job list: a non-empty array of {ecu, job, args?, results?, timeoutSeconds?}. */
 export function readJobList(text: string): JobSpec[] {
   const v: unknown = JSON.parse(text);
   if (!Array.isArray(v)) throw new Error("a job list must be a JSON array");
+  if (v.length === 0) throw new Error("a job list must hold at least one job");
   return v.map((e: unknown, i) => {
     const o = e as Record<string, unknown>;
     if (typeof e !== "object" || e === null || Array.isArray(e)) throw new Error(`job list [${i}] must be an object`);

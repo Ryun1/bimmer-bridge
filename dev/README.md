@@ -8,7 +8,7 @@ scrubber and their tests. What each file is and how to run it:
 ## Car comparison (`car-compare.ts`, M2)
 
 `run` sends a job list (`dev/m2/session-b.json`, `session-c.json`) through one side, each job
-alone and once, one JSON line per job. **It talks to the car**: only at the car, with Ryan's go
+alone and once, one JSON line per job (an empty list is an error: nothing is sent, exit 1). **It talks to the car**: only at the car, with Ryan's go
 for that session (M2 plan, tasks 8 and 9). Before the first job it checks the side: the VM agent
 answers and no BMW tool holds the cable, or `ediabasd`'s cable is `free`. An existing `--out` is
 never overwritten. `compare` pairs two runs job by job: result sets per set by field name (type
