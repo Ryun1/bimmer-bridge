@@ -1,7 +1,7 @@
 // m2-corpus: M2's recorded sessions paired with the job each ran, written as a coverage job list
 // with one recording per run. Synthetic recordings in libkline's format (kline/src/recording.zig),
 // with the telegrams dev/golden/link-cases.json already uses; no car data.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -138,5 +138,70 @@ describe("build", () => {
     ]) {
       expect(main(argv)).toBe(2);
     }
+  });
+
+  it("dot-files are skipped, an empty file has no session, lines before the first open join the first session; counts per file", () => {
+    const recordings = join(dir, "rec");
+    mkdirSync(recordings);
+    const before = '{"t_us":0,"op":"purge"}';
+    writeFileSync(join(recordings, "a.jsonl"), file([before, ...s1, ...s2]));
+    writeFileSync(join(recordings, "b.jsonl"), "");
+    // A macOS AppleDouble file beside a recording, and a hidden one: neither is read.
+    writeFileSync(join(recordings, "._a.jsonl"), file(s3));
+    writeFileSync(join(recordings, ".hidden.jsonl"), file(s3));
+    const jobs = join(dir, "jobs.json");
+    writeFileSync(jobs, JSON.stringify([{ ecu: "NVE_65", job: "IDENT" }]));
+    const out = join(dir, "out");
+
+    expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--repeat", "2", "--out", out])).toBe(0);
+    expect(log).toContain("  a.jsonl: 2 sessions");
+    expect(log).toContain("  b.jsonl: 0 sessions");
+    expect(log.join("\n")).not.toContain("._a.jsonl");
+    expect(log.join("\n")).toContain("x: 2 sessions in 2 files, 2 jobs");
+    expect(readFileSync(join(out, "sessions", "x-01.jsonl"), "utf8")).toBe(file([before, ...s1]));
+    expect(readFileSync(join(out, "sessions", "x-02.jsonl"), "utf8")).toBe(file(s2));
+  });
+
+  it("one output that exists writes nothing; a write that fails is one error line, exit 1, and no job list", () => {
+    const recordings = join(dir, "rec");
+    mkdirSync(recordings);
+    writeFileSync(join(recordings, "a.jsonl"), file([...s1, ...s2]));
+    const jobs = join(dir, "jobs.json");
+    writeFileSync(jobs, JSON.stringify([{ ecu: "NVE_65", job: "IDENT" }]));
+
+    // Only the second session's file exists, and no job list.
+    const out = join(dir, "out");
+    mkdirSync(join(out, "sessions"), { recursive: true });
+    writeFileSync(join(out, "sessions", "x-02.jsonl"), "kept\n");
+    expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--repeat", "2", "--out", out])).toBe(1);
+    expect(err.join("\n")).toContain("x-02.jsonl exists: nothing written");
+    expect(readdirSync(out)).toEqual(["sessions"]);
+    expect(readdirSync(join(out, "sessions"))).toEqual(["x-02.jsonl"]);
+    expect(readFileSync(join(out, "sessions", "x-02.jsonl"), "utf8")).toBe("kept\n");
+
+    // --out is a file: the folder cannot be made.
+    err.length = 0;
+    const notDir = join(dir, "not-a-folder");
+    writeFileSync(notDir, "");
+    expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--repeat", "2", "--out", notDir])).toBe(1);
+    expect(err).toHaveLength(1);
+    expect(err[0]).toMatch(/^m2-corpus: x: .*: the build is incomplete: no job list was written; 0 session files left$/);
+    expect(readFileSync(notDir, "utf8")).toBe("");
+
+    // The session files are written and the job list cannot be: the files this build wrote are
+    // removed, so a rerun is not refused on them.
+    err.length = 0;
+    const locked = join(dir, "locked");
+    mkdirSync(join(locked, "sessions"), { recursive: true });
+    chmodSync(locked, 0o555);
+    try {
+      expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--repeat", "2", "--out", locked])).toBe(1);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+    expect(err).toHaveLength(1);
+    expect(err[0]).toMatch(/jobs-x\.json.*: the build is incomplete: no job list was written; 0 session files left$/);
+    expect(readdirSync(locked)).toEqual(["sessions"]);
+    expect(readdirSync(join(locked, "sessions"))).toEqual([]);
   });
 });

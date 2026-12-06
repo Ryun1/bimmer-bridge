@@ -5,19 +5,24 @@
  *
  *   node dev/m2-corpus.ts build --trip NAME --recordings DIR --jobs FILE.json [--repeat N] --out DIR
  *
- * Splits every *.jsonl of --recordings into sessions (a session starts at each "open" event:
+ * Splits every *.jsonl of --recordings (but names starting with ".", such as macOS's "._" files)
+ * into sessions (a session starts at each "open" event:
  * telegrams-lib.ts splitSessions), in file-name order then session order, and pairs session k
  * with job k of --jobs (an array of { "ecu", "job" }, as dev/m2/session-*.json), the list taken
  * --repeat times over (default 1). It writes OUT/sessions/<trip>-<kk>.jsonl, kk from 01, and
  * OUT/jobs-<trip>.json, a `coverage run` job list of one run per session (run <trip>-<kk>, sgbd
  * the job's ecu, jobs its one job), so that `coverage run --replay-dir OUT/sessions` and
- * `ediabasd-run run` replay each run's own session. It prints counts only.
+ * `ediabasd-run run` replay each run's own session. It prints counts only: sessions per file,
+ * then the totals.
  *
  * It writes nothing unless the sessions and jobs are the same number, and never overwrites: if an
  * output exists or an input cannot be read, it writes nothing and exits 1 (2 on a usage error).
+ * The job list is written last: a folder with OUT/jobs-<trip>.json holds the trip's whole build.
+ * If a write fails (OUT is a file, no permission, a full disk), it says so in one line, writes no
+ * job list, removes the session files it wrote (and names any it could not) and exits 1.
  * The outputs stay outside the repo: a C_FA_LESEN reply holds the VIN.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { recordingLines, splitSessions } from "./telegrams-lib.ts";
 
@@ -74,8 +79,12 @@ function build({ trip, recordings, jobs: jobsPath, repeat, out }: BuildArgs): nu
   let runs: PairedRun[];
   let files: string[];
   try {
-    files = readdirSync(recordings).filter((f) => f.endsWith(".jsonl")).sort();
-    const sessions = files.flatMap((f) => splitSessions(recordingLines(readFileSync(join(recordings, f), "utf8"))));
+    files = readdirSync(recordings).filter((f) => f.endsWith(".jsonl") && !f.startsWith(".")).sort();
+    const sessions = files.flatMap((f) => {
+      const own = splitSessions(recordingLines(readFileSync(join(recordings, f), "utf8")));
+      console.log(`  ${f}: ${own.length} sessions`);
+      return own;
+    });
     runs = pairSessions(sessions, readJobs(jobsPath), repeat);
   } catch (e) {
     console.error(`m2-corpus: ${trip}: ${e instanceof Error ? e.message : String(e)}: nothing written`);
@@ -84,17 +93,43 @@ function build({ trip, recordings, jobs: jobsPath, repeat, out }: BuildArgs): nu
   const sessionsDir = join(out, "sessions");
   const listPath = join(out, `jobs-${trip}.json`);
   const sessionPath = (r: PairedRun) => join(sessionsDir, `${trip}-${r.run}.jsonl`);
-  // Every refusal before the first write: a build writes all its files or none.
+  // Every refusal before the first write.
   for (const p of [listPath, ...runs.map(sessionPath)]) {
     if (existsSync(p)) {
       console.error(`m2-corpus: ${p} exists: nothing written`);
       return 1;
     }
   }
-  mkdirSync(sessionsDir, { recursive: true });
-  for (const r of runs) writeFileSync(sessionPath(r), r.lines.join("\n") + "\n", { flag: "wx" });
-  const list = { runs: runs.map((r) => ({ run: `${trip}-${r.run}`, sgbd: r.ecu, jobs: [r.job] })) };
-  writeFileSync(listPath, JSON.stringify(list, null, 1) + "\n", { flag: "wx" });
+  const written: string[] = [];
+  try {
+    mkdirSync(sessionsDir, { recursive: true });
+    for (const r of runs) {
+      try {
+        writeFileSync(sessionPath(r), r.lines.join("\n") + "\n", { flag: "wx" });
+      } catch (e) {
+        // A write that failed after creating the file (a full disk) leaves part of it: ours to
+        // remove. EEXIST: another process made it after the check above; not ours.
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST" && existsSync(sessionPath(r))) written.push(sessionPath(r));
+        throw e;
+      }
+      written.push(sessionPath(r));
+    }
+    const list = { runs: runs.map((r) => ({ run: `${trip}-${r.run}`, sgbd: r.ecu, jobs: [r.job] })) };
+    // Last: the job list marks a whole build.
+    writeFileSync(listPath, JSON.stringify(list, null, 1) + "\n", { flag: "wx" });
+  } catch (e) {
+    const left = written.filter((p) => {
+      try {
+        rmSync(p);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    const message = e instanceof Error ? e.message : String(e);
+    console.error(`m2-corpus: ${trip}: ${message}: the build is incomplete: no job list was written; ${left.length} session files left${left.length > 0 ? `: ${left.join(", ")}` : ""}`);
+    return 1;
+  }
   console.log(`${trip}: ${runs.length} sessions in ${files.length} files, ${runs.length} jobs: wrote ${listPath} and ${runs.length} recordings to ${sessionsDir}`);
   return 0;
 }

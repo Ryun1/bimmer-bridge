@@ -78,25 +78,30 @@ node dev/telegrams.ts split ~/m2/b/kline-….jsonl --out ~/m3/sessions
 
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
 
-Talks to nothing. `build` splits every `*.jsonl` of `--recordings` into sessions (as `telegrams.ts
-split`), in file-name order then session order, and pairs session k with job k of `--jobs` (an
-M2 job list, `dev/m2/session-*.json`), the list taken `--repeat N` times over (default 1). It
-writes `OUT/sessions/<trip>-<kk>.jsonl` (kk from 01) and `OUT/jobs-<trip>.json`, a `coverage run`
+Talks to nothing. `build` splits every `*.jsonl` of `--recordings` (but names starting with `.`,
+such as macOS's `._` files) into sessions (as `telegrams.ts split`), in file-name order then
+session order, and pairs session k with job k of `--jobs` (an M2 job list,
+`dev/m2/session-*.json`), the list taken `--repeat N` times over (default 1). It writes
+`OUT/sessions/<trip>-<kk>.jsonl` (kk from 01) and then `OUT/jobs-<trip>.json`, a `coverage run`
 job list of one run per session (`run` `<trip>-<kk>`, `sgbd` the job's `ecu`, `jobs` its one
-job), and prints counts only. It writes nothing unless the sessions and jobs are the same number,
-and never overwrites: an output that exists or an input it cannot read writes nothing and exits 1
-(2 on a usage error). Trip D's `first` and `second` each ran `session-b.json`'s one job;
-`session-b.json` ran twice on trip B (`--repeat 2`).
+job), and prints counts only: sessions per file, then the totals. It writes nothing unless the
+sessions and jobs are the same number, and never overwrites: an output that exists or an input it
+cannot read writes nothing and exits 1 (2 on a usage error). The job list is written last, so a
+folder that holds it holds the whole build; if a write fails, it says so in one line, writes no
+job list, removes the session files it wrote (naming any it could not) and exits 1. Trip D's
+`first` and `second` each ran `session-b.json`'s one job; `session-b.json` ran twice on trip B
+(`--repeat 2`).
 
-The trips' recordings predate libkline's recording format 2: none holds a DSR read, and trips B
-and C's receives have no `want`, which a strict replay needs. So the .NET engine replays each
-session leniently with `--record`, which writes a derived recording per run, and both engines then
-replay the derived recordings strictly and are compared exactly. Trip D's sessions can also be
-replayed strictly as recorded (`--strict-replay-dir ~/m3/e/sessions`, both engines), except a
-session in which the job reads DSR: the recording ends where the engine asks for it. A
-lenient-mismatch warning on the first command means the pairing is wrong or the job did not run
-here as it ran at the car. Everything stays under `~/m3/e`, never in the repo: a `C_FA_LESEN`
-reply holds the VIN.
+What the trips' recordings hold, counted by key name (2026-12-06): no `open` event carries a
+format version `v`, so all predate libkline's recording format 2, the first that writes a DSR
+read; and only trip D's receives carry `want`, which a strict replay needs (trips B and C's have
+none). So the .NET engine replays each session leniently with `--record`, which writes a derived
+recording per run, and both engines then replay the derived recordings strictly and are compared
+exactly. Trip D's sessions were also replayed strictly as recorded (`--strict-replay-dir
+~/m3/e/sessions`, both engines): 3 of its 4 go as recorded; in the fourth the job reads DSR, and
+the recording ends where the engine asks for it. A lenient-mismatch warning on the first command
+means the pairing is wrong or the job did not run here as it ran at the car. Everything stays
+under `~/m3/e`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
 
 ```sh
 node dev/m2-corpus.ts build --trip c --recordings ~/m2/c --jobs dev/m2/session-c.json --out ~/m3/e
