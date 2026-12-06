@@ -534,7 +534,8 @@ any case) to FILE: `<sha256 of the listing>  <file name>`, or `error  <file name
 whose layout is refused or that BESTDIS throws on, the reason on stderr only. Lines are sorted by
 the file name as on disk, ordinal. It prints `N files, M errors: FILE`. FILE inside DIR is exit 2.
 BESTDIS cannot list a file with -1 at header 0x94, 0x7C or 0x84 (it seeks there unchecked), which
-includes this repo's fixture SGBDs. `census concepts` and `census opcodes` are the M0 census.
+includes this repo's fixture SGBDs but the DS2 ones, which `SgbdBuilder.listable()` gives a version
+info and an empty uses list. `census concepts` and `census opcodes` are the M0 census.
 
 ### `census concepts --rows`: corpus c
 
@@ -566,6 +567,99 @@ and only totals are written down:
 $D run --project dev/census -c Release -- concepts ~/ediabas-ecu/Ecu --rows ~/m3/c/rows-net.jsonl
 ediabasd/zig-out/dev/ediabasd-run init-census ~/ediabas-ecu/Ecu --out ~/m3/c/rows-zig.jsonl
 cmp ~/m3/c/rows-net.jsonl ~/m3/c/rows-zig.jsonl
+```
+
+### `census ds2`: what the DS2 files' jobs send
+
+```sh
+$D run --project dev/census -- ds2 DIR [--json OUT [--resume]] [--only a.prg,b.prg] [--run-seconds N]
+```
+
+The DS2 plan's census (`docs/superpowers/plans/2026-12-05-ds2.md`, task 1): the evidence for which
+DS2 read jobs may ever be exact telegram entries. Only status `constant` can make a job eligible,
+and every doubt keeps a job from it.
+
+- The `.prg` entries at the top of DIR, as `concepts` reads them; a link, FIFO, folder or empty
+  file is never opened, nor a file whose used SGBD is one. A file is a DS2 file when the first
+  parameter block its `INITIALISIERUNG` sets has concept 6; the others are left out, counted by
+  reason (`not_a_file`, `uses_not_a_file`, `unreadable`, `init_failed`, `no_xsetpar`, `not_ds2`).
+- Every job but `INITIALISIERUNG` and `ENDE` runs four times without arguments, each on a fresh
+  engine against `Ds2FakeModule`: fillers 00, 55 and FF with answer length 8, then 00 with 12. The
+  fake opens nothing and stops nothing; it answers `A LEN A0 f … CS` and records every send
+  (`transmit`, `frequent`, `raw`) and every call that would reach the car. It answers `xtype`,
+  `xvers` and `xstate` as upstream's K+DCAN interface does (`OBD`, 209, `00 00`). Each run is cut
+  at the engine's job starts: `INITIALISIERUNG`'s and `ENDE`'s sends are their own rows, never a
+  job's.
+- Each run is aborted after 10 s (`--run-seconds N`; 0 for none) or a million opcodes, whichever
+  comes first. The engine asks for the abort between opcodes; a run that sleeps in a `wait` is
+  interrupted on its thread at the clock limit (ruling P10-R5), and that run's engine is not used
+  again (no `ENDE` on it: its exit is recorded as skipped). A run also stops when it has recorded
+  4,096 sends or 4,096 calls (`capped`, P10-R7). Every run opens the file on a fresh engine and
+  runs `INITIALISIERUNG` first. The command prints `census: file N of M` on stderr before each
+  file, counts only.
+- With `--json OUT`, each finished file's row (or why it is left out) is added to
+  `OUT.partial.jsonl` beside OUT as it finishes, and flushed (P10-R6). `--resume` goes on from it:
+  the files it holds are not run again, a last line cut by a stop is dropped and its file run
+  again. Without `--resume` an existing partial file is refused (exit 2), never written over. At
+  the end the conflicts, possible conflicts and tally are computed over every row, resumed and
+  new, OUT is written and the partial file removed. A file whose listing, run or dispose throws
+  is left out as `failed` and the census goes on. Ctrl-C or SIGTERM stops it: the partial file is
+  kept, the exit code is 130 (or 143). Two runs on one folder give the same bytes.
+- A job's status is the first that holds: `args` (BESTDIS's listing reads an argument, or the job
+  declares one), `reaches` (a raw send, reset, boot, loop test, port, programming voltage or SI
+  relay, run or in the listing), `unlisted` (BESTDIS cannot list it), `error` or `incomplete` (a
+  run ended in an error, an exception or a limit, before or after a send), `not_okay` (a run ended
+  normally with a `JOB_STATUS` that is not `OKAY`), `no_send`, `variable` (the four runs sent
+  different bytes), `constant`.
+- A conflict is an address and data, cut as the telegram rule's step D2 cuts a DS2 frame (with or
+  without the SGBD's own checksum, under concept 6 only), that a `constant` read, `INITIALISIERUNG`
+  or `ENDE` sent and that any run of a job outside the read class sent: a job of class other, or
+  an `INITIALISIERUNG` or `ENDE` that is not `constant`.
+- A possible conflict (rulings P10-R3, P10-R8): a `constant` read's address and first data byte,
+  sent by a job of class other that is not `constant` (it takes arguments, its bytes varied, it
+  stopped, ended not `OKAY`, reaches, or is unlisted), whatever the length. It moves no status; it
+  is evidence for whoever decides the list.
+- The tally's lines for the decisions: G1, "listed jobs that use frequent mode", "unlisted jobs
+  (frequent mode unknown)" and the same for identification and fault-memory jobs ("jobs with
+  UsesFrequent" counts every unlisted job as true: it is not G1's answer); G2, "files with an
+  identification job", "files whose identification job is not constant", identification and
+  fault-memory jobs by status; G3, "files whose init or exit job sends and is not constant"; G4,
+  the `par[9]` lines; G5, "jobs that set another concept"; G6, "conflicts". A run over part of the
+  folder (`--only`) says on its conflict lines that they are among the files run only.
+- stdout and stderr carry counts only, always: no file name, job name or telegram. The rows go to
+  OUT only, which must be outside DIR and outside any git work tree (a `.git` entry in its folder
+  or above; exit 2), and not a link to nothing (exit 2); it is written whole beside its real
+  path, then renamed over it.
+- Limits: BESTDIS lists a job only up to two `eoj` in a row, so code past them, reached by a jump,
+  is in no section: an argument read or a reaching opcode there is seen only if a run executes it.
+  Class `read` is by job name only (`IDENT`, `FS_LESEN`, `STATUS_*`): a `STATUS_` job that writes
+  is classed read. `constant` means the same bytes on the fake's four runs, not read-only. The
+  fake never answers NAK or busy, gives only the lengths 8, 12 or the job's own `xawlen`, and 12 V;
+  a branch on another answer value is unseen (the exact-telegram gate refuses what it then sends).
+- BESTDIS lists a copy of each file in `$TMPDIR/census-bestdis-*`, removed as the listing ends
+  (also on Ctrl-C). After a `kill -9`, or a crash, remove what is left:
+  `rm -rf "$TMPDIR"/census-bestdis-*` (copies of the owner's SGBDs).
+
+Before the desk run (the owner's folder):
+
+- A stall shows as `census: file N of M` not moving for longer than a few clock limits; stop it
+  with Ctrl-C and start it again with the same command and `--resume`: the files already finished
+  are kept, the file in hand is run again.
+- Conflicts are only among the files run: a run with `--only` is not evidence for the folder, and
+  its counts must not be added to another part's. Use one run, resumed as often as needed.
+- `read` is by job name, and `constant` means "the same bytes on the fake's runs", not read-only.
+- Keep `--json` (and so its partial file) outside any synced folder (iCloud Desktop or Documents)
+  as well as outside the repo; the census refuses only the Ecu folder and git work trees.
+- After a `kill -9`, check `$TMPDIR` for `census-bestdis-*` folders, as above.
+
+The tests run it on `fix_ds2.prg`, `fix_ds2i.prg`, `fix_ds2x.prg` and `fix_ds2w.prg` (`ediabasd/src/testing/fixtures.zig`).
+On the owner's folder it runs only with Ryan's go; OUT stays outside the repo, and only counts are
+written down:
+
+```sh
+$D run --project dev/census -c Release -- ds2 ~/ediabas-ecu/Ecu --json ~/ediabas-ds2-census.json
+# after a stop: the same, with --resume
+$D run --project dev/census -c Release -- ds2 ~/ediabas-ecu/Ecu --json ~/ediabas-ds2-census.json --resume
 ```
 
 ### `ediabasd-run`: the Zig runner
