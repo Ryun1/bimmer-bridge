@@ -246,6 +246,41 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   Whatever an engine supplies (a code, a message, a name) reaches the terminal with control
   characters shown as `\uXXXX`.
 
+### The replay builds (`ediabasd-replay`)
+
+One per engine, each its engine's command line (`serve`, `health`, `job`, the rest) with a
+recording in place of the cable. Neither is installed or reached by the default build of its
+engine, and neither installed binary reads their keys (an installed `ediabasd` given either
+key stops with `config: unknown key`):
+
+```sh
+DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build dev/ediabasd-replay -c Release
+(cd ediabasd && zig build replay)   # every test first; then zig-out/dev/ediabasd-replay
+```
+
+- `"replay"` (required): a recording file, which every open replays from its first event (a
+  file of no bytes is the empty replay: every open succeeds and nothing answers), or a folder
+  whose `*.jsonl` files the opens take in name order, one per open, every open past the last
+  failing as no device (`cable_not_found`). An open is one request that runs a live job. A
+  missing or empty key, or one that names neither a file nor a folder, is
+  `config: this is a replay build; "replay" is required` (exit 78).
+- `"replayStrict"` (optional, `true` or `false`): a strict replay fails at the first call that
+  is not the recording's next event, and says what was left.
+- When a session closes, the build writes to stderr `ediabasd: recording: <the first mismatch>`;
+  lenient with `recordDir`, also that the recording written lacks that send and every later one;
+  under `replayStrict`, `ediabasd: recording: <n> events left in <file name>`.
+- `health` says `cable.state` `"replay"` and `cable.port` the source; that is what the tools
+  that send jobs check first (above; `car-compare.ts --rehearsal`, `mcp-call.ts`), and
+  `mac-mcp`'s format prints a warning on it.
+- `XDG_STATE_HOME` must be set to a folder of the build's own (not the default under `HOME`):
+  the build writes a `replay-build` marker into an empty or absent state folder, and refuses one
+  that holds anything without it (rulings P5-F1, P5-R10). Its audit origins start `replay-`.
+- The Zig build also refuses, before anything opens it: a source or a folder's `*.jsonl` that is
+  not a regular file (a link, a FIFO or a device node among them; hidden files are skipped), a
+  recording larger than 64 MiB (the .NET build has no bound), and a `recordDir` inside the Ecu
+  folder or the recording folder. Each open looks again, and fails as no device when the file is
+  no longer a regular file within the bound.
+
 ## Parity harness (M3)
 
 These tools judge the Zig engine against the .NET engine (EdiabasLib on libkline), which is the
