@@ -95,6 +95,12 @@ public static partial class Ds2Census
     static readonly MethodInfo CloseSgbdFs = typeof(EdiabasNet).GetMethod("CloseSgbdFs", BindingFlags.NonPublic | BindingFlags.Instance)
         ?? throw new InvalidOperationException("EdiabasNet.CloseSgbdFs not found; the DS2 census needs it (check the EdiabasLib pin)");
 
+    /// EdiabasNet's private `_requestInit`: CloseSgbdFs runs ENDE only when it is false
+    /// (EdiabasNet.cs:3966). Set true on an interrupted run, so Dispose closes the files and runs
+    /// no job on that instance (ruling P10-R5).
+    static readonly FieldInfo RequestInit = typeof(EdiabasNet).GetField("_requestInit", BindingFlags.NonPublic | BindingFlags.Instance)
+        ?? throw new InvalidOperationException("EdiabasNet._requestInit not found; the DS2 census needs it (check the EdiabasLib pin)");
+
     /// runLimit: the clock limit of each run; Timeout.InfiniteTimeSpan for none (the tests: no test
     /// may depend on machine load). maxOpcodes: the opcode limit of each run, always in force.
     /// progress: called before each entry with its number and the count, counts only.
@@ -277,55 +283,124 @@ public static partial class Ds2Census
     /// A run's two limits: the clock (InfiniteTimeSpan: none) and the opcodes.
     sealed record Limits(TimeSpan Clock, long Opcodes);
 
+    /// Interrupts the thread a run is on when its clock limit is reached (ruling P10-R5): the abort
+    /// is asked only between opcodes (EdiabasNet.cs:5825), and `wait`/`waitex` are Thread.Sleep
+    /// (EdOperations.cs:3267-3276), which an interrupt ends with ThreadInterruptedException. Armed
+    /// for one part of one run at a time; Disarm stops the timer, so no interrupt can be sent after
+    /// it, and clears one already sent and not yet taken, so it cannot land in a later run.
+    public sealed class Interrupter
+    {
+        readonly object _gate = new();
+        readonly Thread _thread = Thread.CurrentThread;
+        Timer _timer;
+        bool _armed;
+
+        /// True once the interrupt was sent for the part now armed (or last armed).
+        public bool Fired { get; private set; }
+
+        public void Arm(TimeSpan limit)
+        {
+            lock (_gate)
+            {
+                Fired = false;
+                _armed = true;
+                if (limit != Timeout.InfiniteTimeSpan) _timer = new Timer(_ => Fire(), null, limit, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        public void Fire()
+        {
+            lock (_gate)
+            {
+                if (!_armed || Fired) return;
+                Fired = true;
+                _thread.Interrupt();
+            }
+        }
+
+        public void Disarm()
+        {
+            lock (_gate)
+            {
+                _armed = false;
+                _timer?.Dispose();
+                _timer = null;
+            }
+            // An interrupt sent while the thread was not blocked is pending until it next blocks.
+            try { Thread.Sleep(0); } catch (ThreadInterruptedException) { }
+        }
+    }
+
     sealed record Carried((byte Filler, int Length) Plan, Ds2Segment Init, string InitError, Ds2Segment Job, string JobError,
         Ds2Segment Exit, string ExitError, string JobStatus);
 
     static Carried Carrier(string ecuPath, string sgbd, string job, (byte Filler, int Length) plan, Limits limit)
     {
         var fake = new Ds2FakeModule(plan.Filler, plan.Length);
-        var watch = new Stopwatch();
+        var clock = new Interrupter();
         long opcodes = 0;
-        bool aborted = false;
+        bool aborted = false, interrupted = false;
         string runError = null, exitError = null, jobStatus = null;
         int exitAt;
         EdiabasNet ed = null;
         try
         {
             ed = EdiabasFactory.Create(ecuPath, fake, noInitForVJobs: true);
-            // Asked once per opcode: past either limit, the job is aborted (P10-F8).
+            // Asked once per opcode: past the opcode limit, or once the clock has fired, the job
+            // is aborted (P10-F8). The clock's interrupt ends a sleep the abort cannot (P10-R5).
             ed.AbortJobFunc = () =>
             {
-                bool past = ++opcodes > limit.Opcodes
-                    || (limit.Clock != Timeout.InfiniteTimeSpan && watch.Elapsed > limit.Clock);
+                bool past = ++opcodes > limit.Opcodes || clock.Fired;
                 if (past) aborted = true;
                 return past;
             };
             try
             {
                 ed.ResolveSgbdFile(sgbd);
-                watch.Restart();
                 opcodes = 0;
+                clock.Arm(limit.Clock);
                 ed.ExecuteJob(job);
                 jobStatus = JobStatusOf(ed); // before ENDE runs a job of its own
             }
-            catch (Exception ex) { runError = ErrorName(ex, ed, aborted); }
+            catch (Exception ex) { runError = ErrorName(ex, ed, aborted || clock.Fired); }
+            finally
+            {
+                interrupted = clock.Fired;
+                clock.Disarm();
+            }
             exitAt = fake.Segments.Count;
             fake.MarkExit();
-            aborted = false;
-            watch.Restart();
-            opcodes = 0;
-            try { CloseSgbdFs.Invoke(ed, null); }
-            catch (TargetInvocationException tie) { exitError = ErrorName(tie.InnerException ?? tie, ed, aborted); }
+            if (interrupted)
+            {
+                // The instance is not used again (P10-R5): no ENDE on it, and Dispose runs none.
+                RequestInit.SetValue(ed, true);
+                exitError = "skipped: the run was interrupted";
+            }
+            else
+            {
+                aborted = false;
+                opcodes = 0;
+                clock.Arm(limit.Clock);
+                try { CloseSgbdFs.Invoke(ed, null); }
+                catch (TargetInvocationException tie) { exitError = ErrorName(tie.InnerException ?? tie, ed, aborted || clock.Fired); }
+                finally
+                {
+                    if (clock.Fired) RequestInit.SetValue(ed, true);
+                    clock.Disarm();
+                }
+            }
         }
         catch (Exception ex)
         {
+            clock.Disarm();
             runError ??= ErrorName(ex, ed, aborted);
             exitAt = fake.Segments.Count;
             fake.MarkExit();
+            if (ed != null) RequestInit.SetValue(ed, true);
         }
         finally
         {
-            try { ed?.Dispose(); } catch (Exception) { /* ENDE already ran above */ }
+            try { ed?.Dispose(); } catch (Exception) { /* ENDE already ran above, or must not run */ }
         }
 
         // Segment 0 is before any job start; 1 is INITIALISIERUNG's; 2 on, up to the exit mark, the
@@ -365,7 +440,8 @@ public static partial class Ds2Census
         return m;
     }
 
-    /// "aborted" (either limit), the EDIABAS error's name, or "exception: TYPE".
+    /// "aborted" (either limit, or the clock's interrupt), the EDIABAS error's name, or
+    /// "exception: TYPE".
     static string ErrorName(Exception ex, EdiabasNet ed, bool aborted)
     {
         if (aborted) return "aborted";

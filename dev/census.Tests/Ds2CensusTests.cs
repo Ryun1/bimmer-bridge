@@ -354,8 +354,47 @@ public class Ds2CensusTests
         var j = Job(ExtraFile(), "STATUS_LOOP");
         Assert.Equal("error", j.Status);
         Assert.All(j.Runs, run => Assert.Equal("aborted", run.Error));
-        Assert.Equal(4, Tally(Extra.Value, "runs aborted at the limit"));
+        Assert.Equal(8, Tally(Extra.Value, "runs aborted at the limit")); // STATUS_LOOP's 4 and STATUS_SPIN's 4
         Assert.Equal(("exit", "constant"), (Job(ExtraFile(), "ENDE").Class, Job(ExtraFile(), "ENDE").Status)); // ENDE still ran
+    }
+
+    // P10-R5: a run that sleeps in a wait is interrupted at the clock limit.
+
+    /// fix_ds2w's wait is about 16 days (filler 55) or for ever (FF), so any clock limit cuts it;
+    /// 5 s is a thousand times what one of its other runs takes, so load does not change who is
+    /// cut. Bounded by a minute so a regression fails instead of hanging.
+    [Fact]
+    public async Task ARunThatSleepsInAWait_IsInterruptedAtTheClockLimit_AndTheNextJobIsTrue()
+    {
+        var dir = FixtureCopy("fix_ds2w.prg");
+        // WaitAsync throws TimeoutException if a wait was not cut.
+        var report = await Task.Run(() => Ds2Census.Run(dir, runLimit: TimeSpan.FromSeconds(5), maxOpcodes: TestOpcodes))
+            .WaitAsync(TimeSpan.FromMinutes(1));
+        var f = Assert.Single(report.Files);
+        var w = Job(f, "STATUS_WAIT_ANSWER");
+        Assert.Equal("incomplete", w.Status);
+        Assert.Equal("aborted", w.Runs[1].Error); // 55: 16 days
+        Assert.Equal("aborted", w.Runs[2].Error); // FF: for ever
+        Assert.All(w.Runs, run => Assert.Equal(["12 04 0B"], run.Sends.Select(s => s.Hex)));
+        var ident = Job(f, "IDENT");
+        Assert.Equal(("constant", (string)null), (ident.Status, ident.Error));
+        Assert.Equal(["12 04 0C"], ident.Sends.Select(s => s.Hex));
+    }
+
+    [Fact] // an interrupt sent and not taken does not reach the next run
+    public async Task AnInterruptNotTaken_IsClearedBeforeTheNextRun()
+    {
+        await Task.Run(() =>
+        {
+            var clock = new Ds2Census.Interrupter();
+            clock.Arm(Timeout.InfiniteTimeSpan);
+            clock.Fire(); // the thread is not sleeping: the interrupt is pending
+            Assert.True(clock.Fired);
+            clock.Disarm();
+            Thread.Sleep(10); // would throw ThreadInterruptedException if it were still pending
+            clock.Fire();     // disarmed: sends nothing
+            Thread.Sleep(10);
+        }).WaitAsync(TimeSpan.FromMinutes(1));
     }
 
     // P10-F18 and G4: the counts the decisions need.
