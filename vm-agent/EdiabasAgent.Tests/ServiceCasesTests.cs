@@ -56,6 +56,8 @@ public sealed class ServiceCasesTests
         "timeout: the message names the request's limit when the budget ran out first",
         "timeout: a job that ends in the same poll as its limit",
         "timeout: a job that stops as the 10 s grace ends is not stuck",
+        "timeout: the budget ends as a group's description is read: its argument read is not_run",
+        "timeout: the budget ends as a group's description is read: arguments that would be refused are not read either",
         "stuck: a job that does not stop after the break: 10 s later the request is answered, nothing is ended, and the service is stuck",
         "stuck: in a batch: the rest are not_run with the earlier-job message",
         "stuck: the screen's own group read never stops",
@@ -178,9 +180,13 @@ public sealed class ServiceCasesTests
         // brief's "(set 0 first)" as a case of its own), "timeout: a job that stops as the 10 s
         // grace ends is not stuck" (the grace's other side) and "batch: 21 items are a bad request
         // and nothing is begun" (the batch's upper bound): 10 and 43. Task 5's review added two
-        // (45): what a stuck service answers to a batch and to a describe.
+        // (45): what a stuck service answers to a batch and to a describe. Task 7's review
+        // (P5-R17) added two (47): the budget used up by a group's description read, so the
+        // argument read after it is not_run (EdiabasService.Execute's budget check before
+        // _ARGUMENTS), once with argument rows that would pass and once with rows that would
+        // be refused.
         Assert.Equal(10, golden.Shaping.Count);
-        Assert.Equal(45, golden.Cases.Count);
+        Assert.Equal(47, golden.Cases.Count);
         var all = golden.Shaping.Select(e => "shaping " + e.Name).Concat(golden.Cases.Select(e => e.Name)).ToList();
         Assert.Equal(all.Count, all.Distinct(StringComparer.Ordinal).Count());
     }

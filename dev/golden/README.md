@@ -219,7 +219,7 @@ engines are judged against it.
       The two values differ (`"1"`, then `"2"`), so a Zig shaping that reads by index and kept
       the last would answer `"2"`: the Zig side holds keep-first itself through this case.
 
-  - **`cases`** (45): timeouts, stuck jobs, batches, the description and argument screen with
+  - **`cases`** (47): timeouts, stuck jobs, batches, the description and argument screen with
     its pins, refusals and the error map.
     - **`given`**:
       - the config: `jobTimeoutSeconds`, `maxJobTimeoutSeconds`, `reviewedJobs`;
@@ -257,7 +257,7 @@ engines are judged against it.
       below, with the same limit, `min(timeout × 1000, the request's budget left)`
       (`stuck: the screen's own group read never stops` breaks `_JOBCOMMENTS` at the request's
       timeout, and in `timeout: the message names the request's limit when the budget ran out
-      first` its 4 s come out of the request's budget). The only script keys whose job starts with `_` are these two: any other (a
+      first` its 4 s come out of the request's budget). Each screen read passes the request's budget check before it starts, as a job does: a group's description read that ends as the budget does leaves the argument read after it `not_run`, "The request reached its N s limit before _ARGUMENTS started.", whatever its rows hold (the two `timeout: the budget ends as a group's description is read` cases; P5-R17). The only script keys whose job starts with `_` are these two: any other (a
       typo such as `G1 _JOBCOMMENT`) fails the test rather than scripting nothing.
       - `screen: the argument read fails with an EDIABAS error` uses such an entry. The native
         engine reaches the car for an argument read only when the description read before it

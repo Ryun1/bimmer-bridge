@@ -502,6 +502,62 @@
       }
     },
     {
+      "name": "timeout: the budget ends as a group's description is read: its argument read is not_run",
+      "given": {"jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 2, "reviewedJobs": [], "ecus": ["G1.grp"], "method": "job", "request": {"ecu": "G1", "job": "STATUS_X", "args": "1"}, "script": {"G1 _JOBCOMMENTS": {"busyMs": 2000}, "G1 STATUS_X": {"description": ["Status lesen"], "arguments": [{"name": "KANAL", "comment": "Kanal"}]}}},
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 503,
+            "code": "not_run",
+            "message": "The request reached its 2 s limit before _ARGUMENTS started.",
+            "details": null
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 2000,
+        "audit": {
+          "ecu": "G1",
+          "job": "STATUS_X",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "timeout: the budget ends as a group's description is read: arguments that would be refused are not read either",
+      "given": {"jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 2, "reviewedJobs": [], "ecus": ["G1.grp"], "method": "job", "request": {"ecu": "G1", "job": "STATUS_X", "args": "1"}, "script": {"G1 _JOBCOMMENTS": {"busyMs": 2000}, "G1 STATUS_X": {"description": ["Status lesen"], "arguments": [{"name": "WERT", "comment": "Wert setzen"}]}}},
+      "expect": {
+        "response": {
+          "ok": false,
+          "error": {
+            "status": 503,
+            "code": "not_run",
+            "message": "The request reached its 2 s limit before _ARGUMENTS started.",
+            "details": null
+          }
+        },
+        "started": [],
+        "breaks": 0,
+        "begins": 1,
+        "ended": true,
+        "ends": 1,
+        "stuck": false,
+        "elapsedMs": 2000,
+        "audit": {
+          "ecu": "G1",
+          "job": "STATUS_X",
+          "rule": null,
+          "items": []
+        }
+      }
+    },
+    {
       "name": "stuck: a job that does not stop after the break: 10 s later the request is answered, nothing is ended, and the service is stuck",
       "given": {
         "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60, "reviewedJobs": [], "ecus": ["E1"],
