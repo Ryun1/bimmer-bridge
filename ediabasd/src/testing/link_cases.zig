@@ -569,6 +569,14 @@ fn checkCase(c: ConceptCase) !void {
 
 const Parsed = params.Parsed;
 
+/// A refusal's `what` and `concept` are the golden `refused` event's, as its reason is the case's
+/// `refusal` (final review A2, Minor 7): the reference's strict calls hold all three.
+fn expectRefusalRecorded(c: ConceptCase, what: []const u8, concept: ?u32) !void {
+    const e = findOp(c.strict, "refused") orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings(try field(e, "what", .string), what);
+    try testing.expectEqual(try field(e, "concept", .integer), @as(i64, concept orelse return error.TestUnexpectedResult));
+}
+
 test "parse: every block of concept-cases.json answers what the .NET engine answers" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -864,6 +872,7 @@ test "setCommParameter: every block of concept-cases.json makes the reference's 
         try testing.expectEqual(null, r.replay.mismatch());
         try testing.expectEqualStrings(c.last_reason, obd.reasonName(r.obd.lastReason()));
         if (c.refusal) |want| try testing.expectEqualStrings(want, refusal.?) else try testing.expectEqual(null, refusal);
+        if (r.obd.refusal()) |info| try expectRefusalRecorded(c, @tagName(info.what), info.concept);
         if (params.parse(c.params) == .upstream_only) {
             // The link answers a concept it has no transport for by trusting libkline's gate to
             // latch on its declaration (obd.zig's lineRefused, which otherwise records Io): every
@@ -937,6 +946,7 @@ test "concept cases: every one through the interface table" {
         try testing.expectEqualStrings(c.last_reason, obd.reasonName(r.live.lastReason()));
         const refusal: ?[]const u8 = if (r.live.refusal()) |info| @tagName(info.reason) else null;
         if (c.refusal) |want| try testing.expectEqualStrings(want, refusal.?) else try testing.expectEqual(null, refusal);
+        if (r.live.refusal()) |info| try expectRefusalRecorded(c, @tagName(info.what), info.concept);
         // Connected after the setter whatever it answered: only a connect or a disconnect moves it.
         try testing.expect(i.connected());
         try testing.expectEqual(1, r.replay.opens());
