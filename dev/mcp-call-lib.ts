@@ -89,6 +89,16 @@ export function blockingLines(health: string, healthIsError: boolean, allowWarni
   return wrongEngine === null ? lines : [...lines, wrongEngine];
 }
 
+/**
+ * The lines of a tool's answer where the server says an item did not read (ruling P6-R10): an
+ * EDIABAS tool answers a failed item inside a result that is not an error, as an indented
+ * `<label>: error: …` line (`[code] message`, or the text that stood in for the item), or
+ * `<label>: no result returned` (mac-mcp/src/formatEdiabas.ts, itemSection).
+ */
+export function failedItems(text: string): string[] {
+  return text.split("\n").filter((line) => /^\s+[^\s:][^:]*: (error: |no result returned$)/.test(line));
+}
+
 /** The one tool call gave no result; `health` is what bridge_health said before it. */
 export class CallFailedError extends Error {
   health: string;

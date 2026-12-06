@@ -234,6 +234,14 @@ passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. On a replay 
 rehearsals) add `--allow-warning "WARNING: this engine is a replay build"`; `--allow-warning` may
 be given more than once.
 
+`--must-pass` (the trip passes it): an EDIABAS tool answers an item that did not read, such as a
+fault read of a module that gave no answer, inside an answer that is not an error result, as an
+indented `<label>: error: [code] …` line (or `<label>: error: <text>` for a request that failed
+whole) or `<label>: no result returned` (`mac-mcp/src/formatEdiabas.ts`, `itemSection`). With
+`--must-pass` any such line makes the exit **4**: the result is printed and filed as always, and a
+line on stderr says the call was made and which item failed (ruling P6-R10). Without the flag
+such an answer is exit 0, as before (task 7 step 7 expects that text on a bare cable).
+
 `--args` must be a JSON object. Before the server starts, `--out` must not exist (not even as a
 dangling link) and its folder must exist and be writable. The result is printed to stdout first,
 then written to `--out` once: `## bridge_health`, its text, `## <tool>`, then the tool's text or
@@ -247,7 +255,8 @@ the server's own log lines go to stderr too. A script that pipes the output (`| 
 Exit codes: 0 the tool answered a result, 1 it answered an error result or the run failed, 2 a
 usage error (no `--engine`, an `--out` that exists or cannot be written included; nothing was
 started), 3 a `bridge_health` warning, error, silence or other engine blocked the call (whether or not `--out`
-could be written), 5 the call was made and its result printed, but `--out` could not be written
+could be written), 4 (`--must-pass` only) the call was made and an item of its answer did not
+read (do not repeat it), 5 the call was made and its result printed, but `--out` could not be written
 (do not repeat it).
 On a Node without `import.meta.main` (before 24.2) it refuses to run, exit 1.
 

@@ -29,10 +29,16 @@
  * "(not called: <the blocking lines>)". A run that throws writes no file. Build mac-mcp first:
  * the build in mac-mcp/dist is what runs, whatever src/ holds.
  *
+ * --must-pass: the server answers an item that did not read (a fault read of an ECU that gave no
+ * answer) inside a result that is not an error, as an indented "<label>: error: …" or
+ * "<label>: no result returned" line (mac-mcp/src/formatEdiabas.ts, itemSection). With the flag,
+ * such a line makes the exit 4, after the result is printed and filed (ruling P6-R10).
+ *
  * Exit codes: 0 the tool answered a result, 1 it answered an error result or anything was thrown
  * (a missing tool, a server that does not start, a health that failed to answer, a timeout),
  * 2 a usage error (an --out that exists or cannot be written included; nothing was started),
- * 3 the health blocked the call (whether or not --out could be written), 5 the call was made and
+ * 3 the health blocked the call (whether or not --out could be written), 4 (--must-pass only) the
+ * call was made and an item of its answer did not read (do not repeat it), 5 the call was made and
  * its result printed, but --out could not be written (do not repeat it).
  */
 import { accessSync, constants, existsSync, lstatSync, statSync, writeFileSync } from "node:fs";
@@ -41,14 +47,16 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { startScript } from "./entry-mode.ts";
-import { allowanceProblem, CallFailedError, callOnce, engineNameProblem, serverParams, type CallOutcome } from "./mcp-call-lib.ts";
+import { allowanceProblem, CallFailedError, callOnce, engineNameProblem, failedItems, serverParams, type CallOutcome } from "./mcp-call-lib.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const USAGE =
-  "usage: node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --engine NAME --tool NAME --args JSON --out FILE [--allow-warning TEXT]…\n" +
+  "usage: node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --engine NAME --tool NAME --args JSON --out FILE [--allow-warning TEXT]… [--must-pass]\n" +
   '  --engine (required) must be the one engine bridge_health names: exactly one line starting "Engine: NAME ".\n' +
   '  --args is a JSON object; --allow-warning (starting "WARNING:") matches the start of a health line exactly, e.g. "WARNING: this engine is a replay build".\n' +
+  "  --must-pass: an answer with a line where an item did not read (\"<label>: error: …\", \"<label>: no result returned\") exits 4.\n" +
   "  Exit 0 a result, 1 an error result or a failure, 2 a usage error, 3 the health blocked the call,\n" +
+  "  4 (--must-pass) the call was made and an item of its answer failed,\n" +
   "  5 the call was made and its result printed, but --out could not be written (a blocked call is 3).";
 
 export interface McpCallArgs {
@@ -58,13 +66,21 @@ export interface McpCallArgs {
   args: Record<string, unknown>;
   out: string;
   allowWarnings: string[];
+  /** An answer in which an item did not read is exit 4 (ruling P6-R10). */
+  mustPass: boolean;
 }
 
 export function parseArgs(argv: string[]): McpCallArgs {
   const one: Record<string, string> = {};
   const allowWarnings: string[] = [];
+  let mustPass = false;
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
+    if (flag === "--must-pass") {
+      if (mustPass) throw new Error("--must-pass is given twice");
+      mustPass = true;
+      continue;
+    }
     const value = argv[i + 1];
     if (flag !== "--engine" && flag !== "--tool" && flag !== "--args" && flag !== "--out" && flag !== "--allow-warning") throw new Error(`unknown argument ${flag}`);
     if (value === undefined) throw new Error(`${flag} needs a value`);
@@ -93,7 +109,7 @@ export function parseArgs(argv: string[]): McpCallArgs {
     throw new Error("--args is not JSON");
   }
   if (typeof args !== "object" || args === null || Array.isArray(args)) throw new Error("--args must be a JSON object");
-  return { engine, tool, args: args as Record<string, unknown>, out, allowWarnings };
+  return { engine, tool, args: args as Record<string, unknown>, out, allowWarnings, mustPass };
 }
 
 /**
@@ -182,7 +198,15 @@ export async function main(argv: string[], deps: McpCallDeps = defaultDeps): Pro
     return outcome.blockedBy.length > 0 ? 3 : 5;
   }
   if (outcome.blockedBy.length > 0) return 3;
-  return outcome.isError ? 1 : 0;
+  if (outcome.isError) return 1;
+  if (a.mustPass && outcome.result !== null) {
+    const failed = failedItems(outcome.result);
+    if (failed.length > 0) {
+      deps.err(`the call was made and an item failed (--must-pass): ${failed.map((l) => l.trim()).join("; ")}. Do not repeat it.`);
+      return 4;
+    }
+  }
+  return 0;
 }
 
 startScript(import.meta, "mcp-call.ts", main);

@@ -9,9 +9,11 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { JobResult } from "../../mac-mcp/src/agentClient.ts";
 import { formatBridgeHealth } from "../../mac-mcp/src/format.ts";
+import { formatFaultReport, type FaultReport } from "../../mac-mcp/src/formatEdiabas.ts";
 import type { NativeHealth } from "../../mac-mcp/src/nativeClient.ts";
-import { CALL_TIMEOUT_MS, CallFailedError, callOnce, serverParams } from "../mcp-call-lib.ts";
+import { CALL_TIMEOUT_MS, CallFailedError, callOnce, failedItems, serverParams } from "../mcp-call-lib.ts";
 import { main, parseArgs } from "../mcp-call.ts";
 
 const REPLAY_WARNING = "WARNING: this engine is a replay build";
@@ -43,6 +45,25 @@ const ENGINE = serverHealth("ediabasd-zig")
   .find((l) => l.startsWith("Engine: "))!;
 const ZIG = { engine: "ediabasd-zig" } as const;
 
+/**
+ * ediabas_read_faults' text for these items, made by the MCP server's own formatter
+ * (mac-mcp/src/formatEdiabas.ts, formatFaultReport): a change of the server's item-error line
+ * fails a test here, not at the car. Synthetic values.
+ */
+function faultText(faults: FaultReport["faults"]): string {
+  return formatFaultReport([{ ecu: "NVE_65", faults }], false);
+}
+const readOk = (sets: Record<string, unknown>[]): FaultReport["faults"] => ({
+  ok: true,
+  error: null,
+  result: { ecu: "NVE_65", job: "FS_LESEN", variant: "NVE_65", jobStatus: "OKAY", systemResults: null, sets, durationMs: 1 } as JobResult,
+});
+const NO_ANSWER: FaultReport["faults"] = {
+  ok: false,
+  result: null,
+  error: { code: "ediabas_error", message: "EDIABAS job failed", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } },
+};
+
 interface StubOpts {
   health: string;
   healthError?: boolean;
@@ -59,6 +80,8 @@ interface StubOpts {
   healthContent?: unknown[];
   /** Runs when the tool is called, before it answers. */
   onCall?: () => void;
+  /** The tool's text (default "table"). */
+  toolText?: string;
   /** Runs when bridge_health is called, before it answers. */
   onHealth?: () => void;
 }
@@ -83,7 +106,7 @@ async function stub(o: StubOpts) {
     o.onCall?.();
     if (o.toolThrows) throw new Error("the stub broke");
     if (o.toolHangs) return new Promise<never>(() => {});
-    return { content: [{ type: "text", text: "table" }], ...(o.toolError ? { isError: true } : {}) };
+    return { content: [{ type: "text", text: o.toolText ?? "table" }], ...(o.toolError ? { isError: true } : {}) };
   });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b);
@@ -315,6 +338,28 @@ describe("--engine: bridge_health must name exactly the engine asked for", () =>
   });
 });
 
+// Ruling P6-R10 (final review Important 2): the server reports a failed item as a line of an
+// answer that is not an error result (mac-mcp/src/formatEdiabas.ts, itemSection), so a fault read
+// that read nothing answered isError false. --must-pass makes it an exit of its own.
+describe("failedItems: the server's lines for an item that did not read", () => {
+  it("finds the server's error line for a failed item, in both its forms", () => {
+    const text = faultText(NO_ANSWER);
+    expect(failedItems(text)).toEqual([text.split("\n").find((l) => l.includes("error:"))]);
+    expect(failedItems(text)[0]).toMatch(/^ {2}Fault memory: error: \[ediabas_error\] /);
+    const whole = faultText({ error: "[ediabas_busy] the engine is busy" });
+    expect(failedItems(whole)).toEqual(["  Fault memory: error: [ediabas_busy] the engine is busy"]);
+  });
+
+  it("finds an item that answered with no result", () => {
+    expect(failedItems(faultText({ ok: true, result: null, error: null }))).toEqual(["  Fault memory: no result returned"]);
+  });
+
+  it("finds nothing in a read that read, with faults or without", () => {
+    expect(failedItems(faultText(readOk([])))).toEqual([]);
+    expect(failedItems(faultText(readOk([{ F_ORT_NR: 0x2ded, F_ORT_TEXT: "synthetic fault" }])))).toEqual([]);
+  });
+});
+
 // Ruling P6-F5: the server gets the caller's environment, not the SDK's default six variables.
 describe("serverParams", () => {
   it("passes the caller's whole environment and starts this checkout's built server with this Node", () => {
@@ -351,7 +396,9 @@ describe("parseArgs", () => {
       args: { a: 1 },
       out: "o.txt",
       allowWarnings: ["WARNING: one", "WARNING:two"],
+      mustPass: false,
     });
+    expect(parseArgs(["--engine", "e", "--must-pass", "--tool", "t", "--args", "{}", "--out", "o"]).mustPass).toBe(true);
   });
 
   it.each([
@@ -379,6 +426,7 @@ describe("parseArgs", () => {
     [["--engine", "", "--tool", "t", "--args", "{}", "--out", "o"]],
     [["--engine", "ediabasd zig", "--tool", "t", "--args", "{}", "--out", "o"]],
     [["--engine", "ediabasd-zig", "--engine", "ediabasd-net", "--tool", "t", "--args", "{}", "--out", "o"]],
+    [["--engine", "e", "--must-pass", "--must-pass", "--tool", "t", "--args", "{}", "--out", "o"]],
   ])("refuses %j", (argv) => {
     expect(() => parseArgs(argv)).toThrow();
   });
@@ -387,7 +435,7 @@ describe("parseArgs", () => {
   it("accepts the trip's call from dev/m2/session-e-mcp.json unchanged", async () => {
     const file = JSON.parse(readFileSync(new URL("../m2/session-e-mcp.json", import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
     const a = parseArgs(["--engine", "ediabasd-zig", "--tool", file.tool, "--args", JSON.stringify(file.args), "--out", "o.txt"]);
-    expect(a).toEqual({ engine: "ediabasd-zig", tool: file.tool, args: file.args, out: "o.txt", allowWarnings: [] });
+    expect(a).toEqual({ engine: "ediabasd-zig", tool: file.tool, args: file.args, out: "o.txt", allowWarnings: [], mustPass: false });
   });
 });
 
@@ -565,6 +613,33 @@ describe("main", () => {
     expect(stdout.join("")).toBe(`## bridge_health\n${ENGINE}\nWARNING: LATCHED\n## ediabas_read_faults\n(not called: WARNING: LATCHED)\n`);
     expect(stderr.join("\n")).toMatch(/not written .*ENOENT.*the tool was not called/);
     expect(s.calls).toEqual([]);
+  });
+
+  // Ruling P6-R10 (final review Important 2).
+  it("--must-pass: exit 4 when an item of the answer failed; the result is still printed and filed, and the call made once", async () => {
+    const out = join(dir, "r.txt");
+    const toolText = faultText(NO_ANSWER);
+    const s = await stub({ health: ENGINE, toolText });
+    expect(await runMain(["--engine", "ediabasd-zig", "--must-pass", "--tool", "ediabas_read_faults", "--args", '{"ecus":["NVE_65"]}', "--out", out], s)).toEqual({ code: 4, connects: 1, closes: 1 });
+    const text = `## bridge_health\n${ENGINE}\n## ediabas_read_faults\n${toolText}\n`;
+    expect(stdout.join("")).toBe(text);
+    expect(readFileSync(out, "utf8")).toBe(text);
+    expect(stderr.join("\n")).toMatch(/the call was made and an item failed/);
+    expect(stderr.join("\n")).toContain(failedItems(toolText)[0]!.trim());
+    expect(s.calls).toHaveLength(1);
+    expect(s.healthCalls()).toBe(1);
+  });
+
+  it("--must-pass: a read that read exits 0; without --must-pass a failed item is exit 0 as before", async () => {
+    const good = await stub({ health: ENGINE, toolText: faultText(readOk([])) });
+    expect((await runMain(["--engine", "ediabasd-zig", "--must-pass", "--tool", "ediabas_read_faults", "--args", "{}", "--out", join(dir, "a.txt")], good)).code).toBe(0);
+    const failed = await stub({ health: ENGINE, toolText: faultText(NO_ANSWER) });
+    expect((await runMain(["--engine", "ediabasd-zig", "--tool", "ediabas_read_faults", "--args", "{}", "--out", join(dir, "b.txt")], failed)).code).toBe(0);
+  });
+
+  it("--must-pass: an error result is still exit 1", async () => {
+    const s = await stub({ health: ENGINE, toolError: true, toolText: faultText(NO_ANSWER) });
+    expect((await runMain(["--engine", "ediabasd-zig", "--must-pass", "--tool", "ediabas_read_faults", "--args", "{}", "--out", join(dir, "r.txt")], s)).code).toBe(1);
   });
 
   it("exit 2: a usage error, and an --out that exists, before the server starts", async () => {
