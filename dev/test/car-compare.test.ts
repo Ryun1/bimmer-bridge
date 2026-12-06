@@ -436,6 +436,18 @@ describe("trip E: compareRuns", () => {
       "job 0 is E A in the VM run but E B in the native run: not the same job list",
     );
   });
+
+  // Final review Minor 1: the same job with other arguments or result names is another job.
+  it("the same job with other args or results is an error naming the job", () => {
+    const line = (o: Partial<RunLine>): RunLine => ({ ecu: "E", job: "A", response: ok([{}]), ...o });
+    expect(() => compareRuns([line({ args: "1" })], [line({ args: "2" })], { log: () => {} })).toThrow(
+      'job 0 is E A with args "1" in the VM run but args "2" in the native run: not the same job list',
+    );
+    expect(() => compareRuns([line({ results: "X" })], [line({})], { log: () => {} })).toThrow(
+      'job 0 is E A with results "X" in the VM run but results (none) in the native run: not the same job list',
+    );
+    expect(compareRuns([line({ args: "1", results: "X" })], [line({ args: "1", results: "X" })], { log: () => {} })).toBe(0);
+  });
 });
 
 describe("trip E: argument errors", () => {

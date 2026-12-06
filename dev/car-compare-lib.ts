@@ -467,6 +467,9 @@ export function compareRuns(a: RunLine[], b: RunLine[], opts: { labels?: readonl
     const x = a[i]!;
     const y = b[i]!;
     if (x.ecu !== y.ecu || x.job !== y.job) throw new Error(`job ${i} is ${x.ecu} ${x.job} in the ${la} run but ${y.ecu} ${y.job} in the ${lb} run: not the same job list`);
+    for (const key of ["args", "results"] as const) {
+      if (x[key] !== y[key]) throw new Error(`job ${i} is ${x.ecu} ${x.job} with ${key} ${named(x[key])} in the ${la} run but ${key} ${named(y[key])} in the ${lb} run: not the same job list`);
+    }
     const c = compareJobResults(x.response, y.response, { exact: opts.exact === true });
     const kind = kindLabel(c.kind, kindNames);
     tally.set(kind, (tally.get(kind) ?? 0) + 1);
