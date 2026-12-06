@@ -188,6 +188,48 @@ before it printed a row or, for the last, stopped with a stack trace: an event b
 bytes (before, an odd digit was dropped); an `op` with a space in it; a line that is not JSON or
 not an event object; and a file it cannot read. A session cut short (no `close`) is still read.
 
+## One MCP tool call (`mcp-call.ts`)
+
+Trip E's roadmap step 4 as one command: one tool call through this checkout's built MCP server
+(`mac-mcp/dist/index.js`, started with the same Node over stdio). **The tool call may talk to the
+car**: run it only at the car, with Ryan's go for that session, or on a replay build. Needs
+`mac-mcp` built (`npm --prefix mac-mcp run build`).
+
+It does, once each and never again: list the server's tools (if `bridge_health` or the tool is
+missing, that is an error and nothing is called; `bridge_health` exists only on the native
+backend), call `bridge_health`, then call the tool, given 120 s, only when the health is clean.
+A health line that starts with `WARNING` (leading spaces ignored) blocks the call unless it
+starts with the text of an `--allow-warning`: the start of the line, never a word inside it, so
+a holder line naming a replay binary still blocks. A `bridge_health` that answers an error blocks
+the call too, with its first line. A tool that times out or a server that goes away is reported
+and the tool is not called again.
+
+The server gets this process's whole environment, so the caller chooses the backend, the engine
+and every place the server writes. The trip's step (`zig-faults`), with its own folders under
+`~/m2/e` so nothing goes to the owner's state, history or audit log:
+
+```sh
+EDIABAS_BACKEND=native EDIABASD_PATH=$ZIG XDG_CONFIG_HOME=$E/xdg-mcp EDIABAS_DATA_DIR=$E/mcp-data \
+  EDIABAS_HISTORY_FILE=$E/mcp-data/last-reads.json EDIABAS_AUDIT_LOG=$E/mcp-audit.log \
+  node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' \
+  --out $E/zig-faults.txt
+```
+
+The trip's call is kept in `dev/m2/session-e-mcp.json` (`{ "tool": …, "args": { … } }`): a script
+passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. On a replay build (the
+rehearsals) add `--allow-warning "WARNING: this engine is a replay build"`; `--allow-warning` may
+be given more than once.
+
+`--args` must be a JSON object. `--out` must not exist (checked before the server starts); it is
+written once, after the call, and holds what stdout shows: `## bridge_health`, its text,
+`## <tool>`, then the tool's text or `(not called: <the blocking lines, joined by "; ">)`. A run
+that fails (a missing tool, a server that does not start, a timeout) writes no file and says why
+on stderr; the server's own log lines go to stderr too.
+
+Exit codes: 0 the tool answered a result, 1 it answered an error result or the run failed, 2 a
+usage error (an `--out` that exists included), 3 a `bridge_health` warning or error blocked the
+call. On a Node without `import.meta.main` (before 24.2) it refuses to run, exit 1.
+
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
 
 Talks to nothing. `build` splits every `*.jsonl` of `--recordings` (but names starting with `.`,

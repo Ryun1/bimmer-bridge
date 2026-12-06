@@ -53,7 +53,7 @@
  * reply holds the VIN. An existing --out is never overwritten.
  */
 import { execFile as execFileCb, spawn as nodeSpawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
@@ -68,6 +68,7 @@ import type * as NativeModule from "../mac-mcp/src/nativeClient.ts";
 import type * as TokenModule from "../mac-mcp/src/token.ts";
 import type { ExecFileFn } from "../mac-mcp/src/vmAddress.ts";
 import { bridgeSend, checkExpected, compareRuns, nativeRunSide, oneEngineProcess, readJobList, runJobs, type RunLine, type RunSide } from "./car-compare-lib.ts";
+import { entryMode, startScript } from "./entry-mode.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DEFAULT_DOTNET_ROOT = "/opt/homebrew/opt/dotnet@10/libexec";
@@ -284,33 +285,6 @@ export async function main(argv: string[]): Promise<number> {
   return 2;
 }
 
-/**
- * Whether this file runs as the script. A Node without import.meta.main (before 24.2) must not
- * exit 0 having done nothing: run as the script there, it is refused (ruling P6-R4).
- */
-export function entryMode(isMain: boolean | undefined, argv1: string | undefined, self: string): "run" | "imported" | "unsupported" {
-  if (isMain !== undefined) return isMain ? "run" : "imported";
-  // Real paths on both sides: a symbolic link to the script is the script.
-  const real = (p: string) => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return resolve(p);
-    }
-  };
-  return argv1 !== undefined && real(argv1) === real(self) ? "unsupported" : "imported";
-}
+export { entryMode };
 
-const mode = entryMode((import.meta as { main?: boolean }).main, process.argv[1], fileURLToPath(import.meta.url));
-if (mode === "unsupported") {
-  console.error("car-compare.ts needs Node 24.2 or later (import.meta.main); nothing was run");
-  process.exitCode = 1;
-} else if (mode === "run") {
-  main(process.argv.slice(2)).then(
-    (code) => (process.exitCode = code),
-    (e: unknown) => {
-      console.error(e instanceof Error ? e.message : String(e));
-      process.exitCode = 1;
-    },
-  );
-}
+startScript(import.meta, "car-compare.ts", main);
