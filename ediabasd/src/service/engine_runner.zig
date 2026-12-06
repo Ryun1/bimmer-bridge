@@ -16,6 +16,7 @@
 //! flag and cancels the cable (Live.cancel, under the link's handle lock).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const runner_mod = @import("runner.zig");
 const error_map = @import("error_map.zig");
@@ -55,8 +56,11 @@ pub const Options = struct {
     /// Warnings (the variant cache's); one lock with every other writer of the same log.
     log: ?*std.Io.Writer = null,
     /// How long `end` waits for ENDE before the request is stuck (preflight P5-F8): the service's
-    /// grace after a break.
-    ende_grace_ms: u64 = 10_000,
+    /// grace after a break. Real time (the Io's awake clock), not `clock`: ENDE runs on the
+    /// worker, which owns the engine and its clock while it runs, and the request thread waits
+    /// for its outcome on an event. Null: no deadline (tests, ruling P5-R28: no test's outcome
+    /// may hang on a real-time bound that includes a thread start).
+    ende_grace_ms: ?u64 = 10_000,
 };
 
 /// The longest single sleep of a job: a cancel is seen within one (preflight P5-F7).
@@ -149,8 +153,11 @@ pub const EngineRunner = struct {
     is_stuck: bool = false,
     trace_cap: u64 = trace_cap_bytes,
     test_hooks: ?TestHooks = null,
-    /// For tests: set as `end` (or `begin`, `deinit`) starts to end the request.
-    end_entered: std.Io.Event = .unset,
+    /// For tests: set by the request thread just before it joins a worker (finished means
+    /// joined: a test releases a held worker only once the join is waiting).
+    joining: std.Io.Event = .unset,
+    /// For tests: the allocator `Latch.current` reads the latch file with (ruling P5-R20 c).
+    latch_allocator: ?Allocator = null,
     /// For tests: engine options the runner does not set (a step limit).
     max_steps: ?u64 = null,
 
@@ -287,6 +294,8 @@ pub const EngineRunner = struct {
     /// clock's slices), then the cable's cancel (a send or receive in progress returns).
     fn cancelFn(ctx: *anyopaque) void {
         const self = of(ctx);
+        // Break: `if (_state != ApiState.Busy) return;`
+        if (self.published.load(.acquire)) return;
         self.abort.store(true, .release);
         if (self.live_box) |b| b.cable_live.?.cancel();
     }
@@ -314,7 +323,6 @@ pub const EngineRunner = struct {
     /// an ENDE that does not finish makes the request stuck, nothing closed); the cable's refusal
     /// is latched with job ENDE; the Live closes the session, from one place on every way out.
     fn endRequest(self: *EngineRunner) void {
-        self.end_entered.set(self.options.io);
         if (self.is_stuck) return;
         if (!self.published.load(.acquire)) {
             self.is_stuck = true;
@@ -326,7 +334,7 @@ pub const EngineRunner = struct {
         _ = self.job_arena.reset(.retain_capacity);
         self.outcome = .{};
         self.spawn(.{ .kind = .ende, .live_box = b, .ed = &b.e });
-        if (!self.waitPublished(self.options.ende_grace_ms)) {
+        if (!self.waitPublished(self.options.ende_grace_ms orelse std.math.maxInt(u64))) {
             self.is_stuck = true;
             return;
         }
@@ -337,9 +345,13 @@ pub const EngineRunner = struct {
     }
 
     /// Whether the outcome is published within `ms` of real time (the engine's own time may be
-    /// a fixed clock's).
+    /// a fixed clock's); maxInt(u64): no deadline.
     fn waitPublished(self: *EngineRunner, ms: u64) bool {
         const io = self.options.io;
+        if (ms == std.math.maxInt(u64)) {
+            while (!self.published.load(.acquire)) self.done.waitUncancelable(io);
+            return true;
+        }
         const until = std.Io.Clock.awake.now(io).toMilliseconds() +| @as(i64, @intCast(@min(ms, std.math.maxInt(i32))));
         while (!self.published.load(.acquire)) {
             const left = until - std.Io.Clock.awake.now(io).toMilliseconds();
@@ -352,6 +364,7 @@ pub const EngineRunner = struct {
     fn joinFinished(self: *EngineRunner) void {
         if (!self.published.load(.acquire)) return;
         if (self.worker) |t| {
+            if (builtin.is_test) self.joining.set(self.options.io);
             t.join();
             self.worker = null;
         }
@@ -388,10 +401,13 @@ pub const EngineRunner = struct {
 
         // A live resolution of the group (a live job, an underscore job with no cached variant,
         // the screen's resolution) needs the live engine; everything else runs offline.
+        // NativeEdiabasApi's NeedsCar (9006, an underscore job on a group with no cached
+        // variant while the request is not live) is not here: the Zig runner serves only job and
+        // jobs requests, which are always live, so such a job resolves the group at the car.
         const resolve_live = resolve_only or (p.group_hash != null and (!offline or p.variant == null));
         const uses_cable = !offline or resolve_live;
         if (uses_cable) {
-            if (self.latchedText(a)) |text| return .{ .fail = .{ .state = .failed, .code = native.gate_refused, .text = text } };
+            if (self.latchedText(self.latch_allocator orelse a)) |text| return .{ .fail = .{ .state = .failed, .code = native.gate_refused, .text = text } };
             if (self.live_box == null) switch (try self.options.cable.holders(a)) {
                 .busy => |sentence| return .{ .fail = .{ .state = .failed, .code = native.locked, .text = try a.dupe(u8, sentence) } },
                 .none => {},
@@ -637,6 +653,9 @@ pub const EngineRunner = struct {
             .clock = self.slicedClock(),
             .shared = &self.shared,
             .no_init_for_vjobs = kind == .offline,
+            // NativeEdiabasApi.Run: an underscore job's descriptions are found in any case
+            // (JobDescriptions.IgnoreCase; ruling P5-R29). Only the virtual jobs read them.
+            .job_comments_ignore_case = true,
             .sink = sink,
             .cancel = &self.abort,
             .max_steps = self.max_steps,
@@ -699,6 +718,9 @@ pub fn engineError(arena: Allocator, last: errors.Code, f: engine.Failure) Alloc
         .failed, .cancelled, .step_limit => sys_0000,
     };
     const table = errors.text(code);
+    // .cancelled and .step_limit have no text upstream: a cancelled job is Break there (no
+    // error), and EdiabasLib has no step limit. These two are this runner's own, reached only
+    // when ErrorCodeLast names a code with no table text (README, with P5-R9 b).
     const message: []const u8 = if (table.len > 0) table else switch (f) {
         .failed => |m| m,
         .raised => "",
@@ -892,6 +914,7 @@ fn testFiles(a: Allocator) []const struct { []const u8, []const u8 } {
         .job("REFUSE", "", send_write)
         .job("MASK", "", jobCode(a, &.{ .{ "settmr", .{ .imm32 = @bitCast(@as(i32, -1)) }, .none }, .{ "xsend", .{ .reg_s = reg.S2 }, .{ .imm_str = write_frame } }, .{ "ergs", str("X"), str("x") } }))
         .job("REFUSE_WAIT", "", jobCode(a, &.{ .{ "settmr", .{ .imm32 = @bitCast(@as(i32, -1)) }, .none }, .{ "xsend", .{ .reg_s = reg.S2 }, .{ .imm_str = write_frame } }, .{ "waitex", .{ .imm32 = 60000 }, .none } }))
+        .job("TWICE", "", jobCode(a, &(.{ .{ "xsend", best_asm.Arg{ .reg_s = reg.S2 }, best_asm.Arg{ .imm_str = ident_frame } }, .{ "xhangup", best_asm.Arg.none, best_asm.Arg.none } } ++ connect_ops ++ .{ .{ "xsend", best_asm.Arg{ .reg_s = reg.S2 }, best_asm.Arg{ .imm_str = ident_frame } }, .{ "ergy", str("ANTWORT"), best_asm.Arg{ .reg_s = reg.S2 } } })))
         .job("WAIT", "", jobCode(a, &.{.{ "waitex", .{ .imm32 = 60000 }, .none }}))
         .job("ENDLOS", "", jobCode(a, &.{ .{ "waitex", .{ .imm32 = sleep_slice_ms }, .none }, .{ "jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none } }))
         .build();
@@ -906,7 +929,8 @@ fn testFiles(a: Allocator) []const struct { []const u8, []const u8 } {
     var e: SgbdBuilder = .init(a);
     const e_prg = e.info("ECU:E\n").job("INITIALISIERUNG", "", init_live).job("ENDE", "", send_write).job("J", "", jobCode(a, &.{})).build();
     var u: SgbdBuilder = .init(a);
-    const u_prg = u.info("ECU:U\n").job("INITIALISIERUNG", "", init_plain).job("ENDE", "", jobCode(a, &.{})).job("J", "", jobCode(a, &.{})).build();
+    // u.prg's info section also describes a job "klein", in lower case, that its table lacks.
+    const u_prg = u.info("ECU:U\nJOBNAME:klein\nJOBCOMMENT:Klein geschrieben\n").job("INITIALISIERUNG", "", init_plain).job("ENDE", "", jobCode(a, &.{})).job("J", "", jobCode(a, &.{})).build();
     // g.grp names T; h.grp names nothing.
     var g: SgbdBuilder = .init(a);
     const g_grp = g.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str("T") }})).fileType(0).build();
@@ -921,7 +945,7 @@ fn testFiles(a: Allocator) []const struct { []const u8, []const u8 } {
 /// when `block` is set, until the test releases them: a job in a wait is held there, blocked,
 /// not spinning.
 const HeldClock = struct {
-    block: bool = false,
+    block: std.atomic.Value(bool) = .init(false),
     sleeping: std.Io.Event = .unset,
     release: std.Io.Event = .unset,
     slices: std.atomic.Value(u32) = .init(0),
@@ -940,7 +964,7 @@ const HeldClock = struct {
         _ = self.mono.fetchAdd(ms, .acq_rel);
         if (ms != sleep_slice_ms) return;
         _ = self.slices.fetchAdd(1, .acq_rel);
-        if (!self.block) return;
+        if (!self.block.load(.acquire)) return;
         self.sleeping.set(testing.io);
         self.release.waitUncancelable(testing.io);
     }
@@ -966,7 +990,7 @@ const Rig = struct {
     cab: cable_rig.RecordedCable,
     r: EngineRunner,
 
-    const Setup = struct { events: []const u8 = "[]", strict: bool = false, trace: bool = false };
+    const Setup = struct { events: []const u8 = "[]", strict: bool = false, trace: bool = false, gpa: ?Allocator = null };
 
     fn create(setup: Setup) !*Rig {
         const t = try testing.allocator.create(Rig);
@@ -991,19 +1015,27 @@ const Rig = struct {
         t.cab = .init(testing.allocator, io, recording, setup.strict);
         t.r = .init(.{
             .io = io,
-            .gpa = testing.allocator,
+            .gpa = setup.gpa orelse testing.allocator,
             .ecu_path = t.ecu_path,
             .cable = t.cab.cable(),
             .latch = &t.latch,
             .variants_path = t.variants_path,
             .trace_dir = if (setup.trace) t.trace_path else null,
             .clock = t.held.asClock(),
+            // No real-time deadline in a test (ruling P5-R28 a).
+            .ende_grace_ms = null,
         });
         return t;
     }
 
+    /// A request that went stuck frees nothing the worker can reach (preflight P5-F4, ruling
+    /// P5-R28 c): the rig is leaked on purpose, and the leak fails the test.
     fn destroy(t: *Rig) void {
         t.r.deinit();
+        if (t.r.stuck()) {
+            std.debug.print("the request went stuck: the test rig is left as it is (leaked on purpose)\n", .{});
+            return;
+        }
         t.cab.deinit();
         t.latch.deinit();
         t.tmp.cleanup();
@@ -1018,7 +1050,7 @@ const Rig = struct {
     /// Starts the call and waits until its outcome is published.
     fn run(t: *Rig, call: runner_mod.Call) runner_mod.State {
         t.rr().start(call);
-        _ = t.r.waitPublished(std.math.maxInt(u32));
+        _ = t.r.waitPublished(std.math.maxInt(u64));
         return t.rr().state();
     }
 
@@ -1164,7 +1196,7 @@ test "a refusal latches at the refusal: the file is there while the job is still
     // already written (OnRefused, inside the interface call).
     const t = try Rig.create(.{});
     defer t.destroy();
-    t.held.block = true;
+    t.held.block.store(true, .release);
     t.rr().begin();
     t.rr().start(.{ .ecu = "T", .job = "REFUSE_WAIT" });
     t.held.sleeping.waitUncancelable(testing.io);
@@ -1177,7 +1209,7 @@ test "a refusal latches at the refusal: the file is there while the job is still
     try testing.expectEqualStrings("83 12 F1 14 FF FF 98", info.frame);
     t.rr().cancel();
     t.held.release.set(testing.io);
-    _ = t.r.waitPublished(std.math.maxInt(u32));
+    _ = t.r.waitPublished(std.math.maxInt(u64));
     // Cancelled, but refused: 9005 all the same.
     try testing.expectEqual(native.gate_refused, t.rr().failure().code);
 }
@@ -1337,16 +1369,16 @@ test "cancel stops an endless job: the interpreter's flag and the cable's" {
     // loops for ever.
     const t = try Rig.create(.{});
     defer t.destroy();
-    t.held.block = true;
+    t.held.block.store(true, .release);
     t.rr().begin();
     t.rr().start(.{ .ecu = "T", .job = "ENDLOS" });
     t.held.sleeping.waitUncancelable(testing.io);
     t.rr().cancel();
     try testing.expect(t.r.abort.load(.acquire));
     try testing.expectEqual(true, t.cab.sessionCancelled().?);
-    t.held.block = false;
+    t.held.block.store(false, .release);
     t.held.release.set(testing.io);
-    _ = t.r.waitPublished(std.math.maxInt(u32));
+    _ = t.r.waitPublished(std.math.maxInt(u64));
     try testing.expectEqual(runner_mod.State.failed, t.rr().state());
     // Break: no error of its own.
     try testing.expectEqual(0, t.rr().failure().code);
@@ -1360,23 +1392,23 @@ test "a job in waitex 60000 is stopped by cancel within one slice and is not stu
     // Preflight P5-F7: the sleep is cut into slices of 50 ms that end early on a cancel.
     const t = try Rig.create(.{});
     defer t.destroy();
-    t.held.block = true;
+    t.held.block.store(true, .release);
     t.rr().begin();
     t.rr().start(.{ .ecu = "T", .job = "WAIT" });
     t.held.sleeping.waitUncancelable(testing.io);
     try testing.expectEqual(1, t.held.slices.load(.acquire));
     t.rr().cancel();
     t.held.release.set(testing.io);
-    _ = t.r.waitPublished(std.math.maxInt(u32));
+    _ = t.r.waitPublished(std.math.maxInt(u64));
     try testing.expectEqual(1, t.held.slices.load(.acquire));
     try testing.expectEqual(runner_mod.State.failed, t.rr().state());
-    t.held.block = false;
+    t.held.block.store(false, .release);
     t.rr().end();
     try testing.expect(!t.r.stuck());
 }
 
 /// The test hooks of "finished means joined": the worker waits after publishing until released;
-/// `end` says it was entered.
+/// the releaser releases it only once the request thread is waiting in its join.
 const JoinHooks = struct {
     published: std.Io.Event = .unset,
     release: std.Io.Event = .unset,
@@ -1391,16 +1423,18 @@ const JoinHooks = struct {
         self.release.waitUncancelable(testing.io);
     }
 
-    /// The second thread: releases the worker once `end` has been entered (its join is waiting).
     fn releaser(self: *JoinHooks, r: *EngineRunner) void {
-        r.end_entered.waitUncancelable(testing.io);
+        r.joining.waitUncancelable(testing.io);
         self.release.set(testing.io);
     }
 };
 
 test "finished means joined: end waits for a worker that has published its outcome, then runs ENDE, the latch check and the close" {
-    // The defect not ported (NativeEdiabasApi.Dispose before 154ebf4 asked IsAlive and returned
-    // early: ENDE never ran). E's ENDE sends a refused frame: that it ran shows in the latch.
+    // The defect not ported: NativeEdiabasApi.Dispose before 154ebf4 returned early while the
+    // worker's thread was still alive, and ENDE never ran. Here the worker is held after
+    // publishing until the request thread waits in its join: an `end` that returns without
+    // joining (whatever it asks first) returns while the worker is still held, every time,
+    // with no timing. E's ENDE sends a refused frame: that it ran shows in the latch.
     const t = try Rig.create(.{});
     defer t.destroy();
     var h: JoinHooks = .{};
@@ -1409,10 +1443,21 @@ test "finished means joined: end waits for a worker that has published its outco
     t.rr().start(.{ .ecu = "E", .job = "J" });
     h.published.waitUncancelable(testing.io);
     try testing.expectEqual(runner_mod.State.ready, t.rr().state());
+    t.r.joining.reset();
     const other = try std.Thread.spawn(.{}, JoinHooks.releaser, .{ &h, &t.r });
     t.r.test_hooks = null;
     t.rr().end();
+    const released = h.release.isSet();
+    // Whatever end did, let the releaser and the worker go before asserting.
+    t.r.joining.set(testing.io);
     other.join();
+    if (!released) {
+        h.release.set(testing.io);
+        _ = t.r.waitPublished(std.math.maxInt(u64));
+        t.r.joinFinished();
+    }
+    try testing.expect(released);
+    try testing.expectEqual(null, t.r.worker);
     try testing.expect(!t.r.stuck());
     try testing.expectEqual(null, t.r.live_box);
     try testing.expectEqual(1, t.cab.closes);
@@ -1439,7 +1484,7 @@ test "a job that never stops: deinit joins nothing and closes nothing, and latch
     // P5-F15). The latch the refusal wrote is removed, to see latchIfRefused write it again.
     const t = try Rig.create(.{});
     defer t.destroy();
-    t.held.block = true;
+    t.held.block.store(true, .release);
     t.rr().begin();
     t.rr().start(.{ .ecu = "T", .job = "REFUSE_WAIT" });
     t.held.sleeping.waitUncancelable(testing.io);
@@ -1455,7 +1500,7 @@ test "a job that never stops: deinit joins nothing and closes nothing, and latch
     // Let it go, so the test frees what it made: the runner is no longer stuck once published.
     t.rr().cancel();
     t.held.release.set(testing.io);
-    _ = t.r.waitPublished(std.math.maxInt(u32));
+    _ = t.r.waitPublished(std.math.maxInt(u64));
     t.r.is_stuck = false;
 }
 
@@ -1472,10 +1517,10 @@ test "an ENDE that does not finish within the grace makes the request stuck, and
     try testing.expect(t.r.stuck());
     try testing.expectEqual(0, t.cab.closes);
     h.release.set(testing.io);
-    _ = t.r.waitPublished(std.math.maxInt(u32));
+    _ = t.r.waitPublished(std.math.maxInt(u64));
     t.r.is_stuck = false;
     t.r.test_hooks = null;
-    t.r.options.ende_grace_ms = 10_000;
+    t.r.options.ende_grace_ms = null;
 }
 
 test "traceDir: each live job's instruction lines are appended to ifh.trc; with none, nothing is written" {
@@ -1529,7 +1574,7 @@ test "every way out of a request hands back what it opened: opens equal closes (
         t.rr().begin();
         t.rr().start(.{ .ecu = w[0], .job = w[1] });
         if (std.mem.eql(u8, w[1].?, "ENDLOS")) t.rr().cancel();
-        _ = t.r.waitPublished(std.math.maxInt(u32));
+        _ = t.r.waitPublished(std.math.maxInt(u64));
         t.rr().end();
         try testing.expectEqual(t.cab.opens, t.cab.closes);
         try testing.expectEqual(1, t.cab.lives);
@@ -1617,4 +1662,83 @@ test "a shaped response is unchanged after end ran ENDE and after a second item 
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "ARGS", .args = "zz" }));
     t.rr().end();
     try testing.expectEqualStrings(before, try std.json.Stringify.valueAlloc(a, shaped.sets, .{}));
+}
+
+test "an allocation failure reading the latch is answered as latched: 9005, nothing opened (P5-R20 c)" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    // A latch file is there; reading it fails for want of memory.
+    t.latch.set(.{ .at = "2026-12-06T00:00:00Z", .what = "send", .reason = "service", .frame = "" });
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    t.r.latch_allocator = failing.allocator();
+    t.rr().begin();
+    try t.expectFailed(.{ .ecu = "T", .job = "J" }, native.gate_refused, latch_unknown_text);
+    try testing.expect(failing.has_induced_failure);
+    try testing.expectEqual(0, t.cab.opens);
+    try testing.expectEqual(0, t.cab.lives);
+    try testing.expectEqual(null, t.r.live_box);
+}
+
+test "a request that connects twice plays its one recording twice from the start and counts one open (P5-F6: one Live; the opener is called at each connect)" {
+    // TWICE sends, hangs up, connects and sends again: the second session starts again from the
+    // recording's first event.
+    const t = try Rig.create(.{ .events =
+        \\[{"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+    });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "TWICE" }));
+    try testing.expectEqualSlices(u8, "\x82\xF1\x12\x5A\x80\x5F", t.rr().sets().?[1].get("ANTWORT").?.value.binary);
+    try testing.expectEqual(2, t.cab.opens);
+    try testing.expectEqual(1, t.cab.lives);
+    t.rr().end();
+    try testing.expectEqual(2, t.cab.closes);
+}
+
+test "an allocation failing at any step of a whole request: opens equal closes and nothing leaks (P5-R27)" {
+    // A failing allocator for the runner, stepped across begin, a live job, end and deinit:
+    // at every index the request answers (any state), hands back what it opened, and frees
+    // everything (the testing allocator under it checks). The recording, the latch and the
+    // cable rig keep the testing allocator: they are the front's, not the runner's.
+    var index: usize = 0;
+    while (index < 100_000) : (index += 1) {
+        var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = index });
+        const t = try Rig.create(.{ .gpa = failing.allocator() });
+        t.rr().begin();
+        _ = t.run(.{ .ecu = "T", .job = "J" });
+        t.rr().end();
+        const opens = t.cab.opens;
+        const closes = t.cab.closes;
+        const stuck = t.r.stuck();
+        t.destroy();
+        testing.expect(!stuck and opens == closes) catch |e| {
+            std.debug.print("at allocation {d}: opens {d}, closes {d}, stuck {}\n", .{ index, opens, closes, stuck });
+            return e;
+        };
+        if (!failing.has_induced_failure) break;
+    } else return error.TestUnexpectedResult;
+    try testing.expect(index > 10);
+}
+
+test "an underscore job finds a description written in lower case, as the .NET service's JobDescriptions.IgnoreCase does (P5-F16, ruling P5-R29)" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "U", .job = "_JOBCOMMENTS", .args = "KLEIN" }));
+    const sets = t.rr().sets().?;
+    try testing.expectEqual(2, sets.len);
+    try testing.expectEqualStrings("Klein geschrieben", sets[1].get("JOBCOMMENT0").?.value.text);
+    try testing.expectEqual(0, t.cab.opens);
+}
+
+test "cancel with no job running does nothing, as Break returns unless the state is Busy" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    t.rr().begin();
+    t.rr().cancel();
+    try testing.expect(!t.r.abort.load(.acquire));
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
+    t.rr().cancel();
+    try testing.expect(!t.r.abort.load(.acquire));
+    try testing.expectEqual(runner_mod.State.ready, t.rr().state());
 }
