@@ -1258,9 +1258,14 @@ fn ds2Awlen(arena: std.mem.Allocator, comptime lens: []const u8, comptime telegr
 
 /// Sends 12 05 0B and the first argument as one byte (parb: 0 when there is none).
 fn ds2Arg(arena: std.mem.Allocator) []const u8 {
+    return ds2ArgAfter(arena, "\x12\x05\x0B\x00");
+}
+
+/// Sends `telegram` with its byte 3 replaced by the first argument as one byte.
+fn ds2ArgAfter(arena: std.mem.Allocator, comptime telegram: []const u8) []const u8 {
     var a: Asm = .init(arena);
     _ = a.op("parb", .{ .reg_ab = reg.B0 }, .{ .imm8 = 1 }) // parb    B0, #1
-        .op("move", .{ .reg_s = reg.S2 }, bytesArg("\x12\x05\x0B\x00")) // move    S2, {12 05 0B 00}
+        .op("move", .{ .reg_s = reg.S2 }, bytesArg(telegram)) // move    S2, {telegram}
         .op("move", .{ .idx_imm = .{ .r = reg.S2, .idx = 3 } }, .{ .reg_ab = reg.B0 }) // move    S2[#3], B0
         .op("xsend", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S2 }) // xsend   S1, S2
         .op("ergy", str("ANSWER"), .{ .reg_s = reg.S1 }); // ergy    "ANSWER", S1
@@ -1392,8 +1397,36 @@ fn ds2Raw(arena: std.mem.Allocator) []const u8 {
     return end(&a);
 }
 
+/// Reads the interface's type, version and state (xtype, xvers, xstate) and sends them back:
+/// 12 07 09, the state's length, the type's length, the version's low byte. A job that branches on
+/// them sees what the fake answers, so the census's fake must answer as the car's interface does.
+fn ds2State(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xtype", .{ .reg_s = reg.S3 }, .none) // xtype   S3
+        .op("xvers", .{ .reg_l = reg.L1 }, .none) // xvers   L1          ; B4-B7
+        .op("xstate", .{ .reg_s = reg.S4 }, .none) // xstate  S4
+        .op("move", .{ .reg_s = reg.S2 }, bytesArg("\x12\x07\x09\x00\x00\x00")) // move    S2, {12 07 09 00 00 00}
+        .op("slen", .{ .reg_ab = reg.B0 }, .{ .reg_s = reg.S4 }) // slen    B0, S4
+        .op("move", .{ .idx_imm = .{ .r = reg.S2, .idx = 3 } }, .{ .reg_ab = reg.B0 }) // move    S2[#3], B0
+        .op("slen", .{ .reg_ab = reg.B1 }, .{ .reg_s = reg.S3 }) // slen    B1, S3
+        .op("move", .{ .idx_imm = .{ .r = reg.S2, .idx = 4 } }, .{ .reg_ab = reg.B1 }) // move    S2[#4], B1
+        .op("move", .{ .idx_imm = .{ .r = reg.S2, .idx = 5 } }, .{ .reg_ab = reg.B4 }) // move    S2[#5], B4
+        .op("xsend", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S2 }) // xsend   S1, S2
+        .op("ergy", str("ANSWER"), .{ .reg_s = reg.S1 }); // ergy    "ANSWER", S1
+    return end(&a);
+}
+
+/// Sends 12 04 0A and ends normally with JOB_STATUS "ERROR_ECU_RESPONSE": a job that gave up.
+fn ds2NotOkay(arena: std.mem.Allocator) []const u8 {
+    var a: Asm = .init(arena);
+    _ = a.op("xsend", .{ .reg_s = reg.S1 }, bytesArg("\x12\x04\x0A")) // xsend   S1, {12 04 0A}
+        .op("ergs", str("JOB_STATUS"), str("ERROR_ECU_RESPONSE")); // ergs    "JOB_STATUS", "ERROR_ECU_RESPONSE"
+    return end(&a);
+}
+
 /// fix_ds2x.prg: the census's own cases, one job for each safety ruling a census test holds
-/// (P10-F3 to P10-F8, P10-F13, P10-F18). No task after the census uses it.
+/// (P10-F3 to P10-F8, P10-F13, P10-F18, P10-R3, P10-R4) and the fake's interface answers. No task
+/// after the census uses it.
 pub fn fixDs2Extra(arena: std.mem.Allocator) []u8 {
     var b: SgbdBuilder = .init(arena);
     return b.info("ECU:FIX_DS2X\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
@@ -1409,6 +1442,9 @@ pub fn fixDs2Extra(arena: std.mem.Allocator) []u8 {
         .job("STEUERN_RAW", "JOBCOMMENT:Raw data 12 04 0D, IDENT's bytes\n", ds2Raw(arena))
         .job("STEUERN_KWP", "JOBCOMMENT:Sets KWP2000*, sends 12 04 0D under it, sets DS2 again\n", ds2Kwp(arena, "\x12\x04\x0D", true))
         .job("STEUERN_IDENT", "JOBCOMMENT:Sends 12 04 00, fix_ds2i's IDENT without its checksum\n", ds2Send(arena, "\x12\x04\x00"))
+        .job("STATUS_STATE", "JOBCOMMENT:Sends 12 07 09 and the lengths of the interface's state and type and its version's low byte\n", ds2State(arena))
+        .job("STATUS_NOT_OKAY", "JOBCOMMENT:Sends 12 04 0A, ends with JOB_STATUS ERROR_ECU_RESPONSE\n", ds2NotOkay(arena))
+        .job("STEUERN_ARG", "JOBCOMMENT:Sends 12 05 F1 and its argument: with F1 it would be STATUS_F1's address and first byte\nARG:WERT\nARGTYPE:int\nARGCOMMENT:The byte sent\n", ds2ArgAfter(arena, "\x12\x05\xF1\x00"))
         .job("ENDE", "JOBCOMMENT:Sends 12 04 0E\n", ds2Send(arena, "\x12\x04\x0E"))
         .listable()
         .build();
@@ -1547,9 +1583,9 @@ test "fix_ds2.prg, fix_ds2i.prg and fix_ds2x.prg read back: their jobs, each end
     };
     const ds2i = [_][]const u8{ "INITIALISIERUNG", "IDENT", "STATUS_BADSUM" };
     const ds2x = [_][]const u8{
-        "INITIALISIERUNG",     "IDENT",       "STATUS_UNDECLARED", "STATUS_SEND_ERR", "STATUS_LEN",  "STATUS_PORT",
-        "STATUS_PORT_SKIPPED", "STATUS_LOOP", "STATUS_F1",         "STEUERN_RAW",     "STEUERN_KWP", "STEUERN_IDENT",
-        "ENDE",
+        "INITIALISIERUNG",     "IDENT",           "STATUS_UNDECLARED", "STATUS_SEND_ERR", "STATUS_LEN",  "STATUS_PORT",
+        "STATUS_PORT_SKIPPED", "STATUS_LOOP",     "STATUS_F1",         "STEUERN_RAW",     "STEUERN_KWP", "STEUERN_IDENT",
+        "STATUS_STATE",        "STATUS_NOT_OKAY", "STEUERN_ARG",       "ENDE",
     };
     for ([_][]u8{ fixDs2(a), fixDs2Init(a), fixDs2Extra(a) }, [_][]const []const u8{ &ds2, &ds2i, &ds2x }) |data, names| {
         var diag: sgbd.Diagnostic = .{};
