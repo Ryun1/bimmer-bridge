@@ -151,6 +151,10 @@ pub const Options = struct {
     /// NoInitForVJobs (Net:5889): the virtual jobs (`vjobs.zig`) run without
     /// INITIALISIERUNG.
     no_init_for_vjobs: bool = false,
+    /// `_JOBCOMMENTS` finds its job's block in any case, as the .NET service's
+    /// JobDescriptions.IgnoreCase makes it (vjobs.CommentsLookup; plan 5 preflight P5-F16).
+    /// False: upstream's lookup.
+    job_comments_ignore_case: bool = false,
     sink: ?JobSink = null,
     /// AbortJobFunc: set, the running job ends cancelled before its next instruction. Not read
     /// while close() runs ENDE (Dispose drops AbortJobFunc first, Net:3384).
@@ -718,7 +722,7 @@ pub const Engine = struct {
         var failure: ?Failure = null;
         if (closed and reads and !o.descriptions_read) {
             failure = .{ .failed = vjob_wrapper_message };
-        } else if (vjobs.run(a, which, &o.program, args, &h.store)) {
+        } else if (vjobs.runWith(a, which, &o.program, args, &h.store, if (self.options.job_comments_ignore_case) .ignore_case else .exact)) {
             if (reads) o.descriptions_read = true;
         } else |e| failure = switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -2603,6 +2607,54 @@ test "_JOBCOMMENTS of a job, of a missing job, and with no argument" {
         try testing.expectEqual(1, t.e.resultSets().?.len);
         try testing.expectEqual(0, t.e.resultSets().?[0].get("SAETZE").?.value.integer);
     }
+}
+
+test "_JOBCOMMENTS with job_comments_ignore_case: the block of a job written in any case, the upper-case one of a fold first, else the first in the file (P5-F16)" {
+    // engine/EdiabasLib.Native/JobDescriptions.cs IgnoreCase, which the .NET service runs before
+    // every underscore job: the descriptions rekeyed OrdinalIgnoreCase, a name in upper case
+    // kept over the others of its fold, else the first in the file.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{.{
+        .name = "t.prg",
+        .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "A", plain(a) } },
+        // The blocks written straight into the info section (the job table need not hold them).
+        .info = "ECU:t\n" ++
+            "JOBNAME:low\nJOBCOMMENT:found\n" ++
+            "JOBNAME:Mix\nJOBCOMMENT:mixed\n" ++
+            "JOBNAME:MIX\nJOBCOMMENT:upper\n" ++
+            "JOBNAME:Two\nJOBCOMMENT:first\n" ++
+            "JOBNAME:tWO\nJOBCOMMENT:second\n" ++
+            "JOBNAME:low\nJOBCOMMENT:not the first of its name\n" ++
+            "JOBNAME:\u{B5}S\nJOBCOMMENT:micro\n", // µ: the builder writes it as Windows-1252 0xB5
+    }});
+    defer t.destroy();
+    try t.resolve("t");
+    t.e.options.job_comments_ignore_case = true;
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "low", "found" }, .{ "LOW", "found" },   .{ "lOw", "found" },
+        .{ "mix", "upper" }, .{ "Mix", "upper" },   .{ "two", "first" },
+        .{ "TWO", "first" }, .{ "\xB5s", "micro" }, .{ "missing", null },
+    }) |c| {
+        try t.e.setArgs(.{ .text = c[0] });
+        try testing.expectEqualStrings("ok", try t.job("_JOBCOMMENTS"));
+        const sets = t.e.resultSets().?;
+        if (c[1]) |want| {
+            testing.expectEqual(2, sets.len) catch |e| {
+                std.debug.print("_JOBCOMMENTS {s}: no block\n", .{c[0]});
+                return e;
+            };
+            try testing.expectEqual(1, sets[1].entries.len);
+            try testing.expectEqualStrings("JOBCOMMENT0", sets[1].entries[0].name);
+            try testing.expectEqualStrings(want, sets[1].entries[0].value.text);
+        } else try testing.expectEqual(1, sets.len);
+    }
+    // Off, upstream's lookup: the lower-case block is not found.
+    t.e.options.job_comments_ignore_case = false;
+    try t.e.setArgs(.{ .text = "low" });
+    try testing.expectEqualStrings("ok", try t.job("_JOBCOMMENTS"));
+    try testing.expectEqual(1, t.e.resultSets().?.len);
 }
 
 test "_VERSIONINFO: BIP_VERSION as a.b.c, AUTHOR, REVISION, FROM, PACKAGE, then the file's comments with ECUCOMMENT and USES numbered" {
