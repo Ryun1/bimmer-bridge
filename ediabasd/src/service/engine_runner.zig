@@ -149,6 +149,8 @@ pub const EngineRunner = struct {
     /// is held across a send, a receive or a job.
     live_box: ?*Box = null,
     box_lock: std.Io.Mutex = .init,
+    /// The last ended request's latency label (libkline's, static).
+    last_latency: ?[]const u8 = null,
     /// For tests: called with `box_lock` held, where `cancel` has read the box and where the
     /// request's end clears it (ruling P5-R32).
     box_probe: ?BoxProbe = null,
@@ -202,10 +204,11 @@ pub const EngineRunner = struct {
         .end = end,
     };
 
-    /// KlineTransport.LastOpenLatency of the request's cable; null before any open.
+    /// KlineTransport.LastOpenLatency: the last live session's open, kept after its request
+    /// ended (the reference's is process-wide); null before any open with a label.
     pub fn latency(self: *const EngineRunner) ?[]const u8 {
-        const b = self.live_box orelse return null;
-        return b.cable_live.?.latency();
+        if (self.live_box) |b| if (b.cable_live.?.latency()) |l| return l;
+        return self.last_latency;
     }
 
     /// A job or ENDE did not finish: the request is stuck.
@@ -363,6 +366,7 @@ pub const EngineRunner = struct {
         }
         self.joinFinished();
         self.latchFrom(&b.cable_live.?, self.live_ecu, "ENDE");
+        if (b.cable_live.?.latency()) |l| self.last_latency = l;
         self.setLiveBox(null);
         self.destroyBox(b);
     }
@@ -1160,6 +1164,19 @@ test "a second job of the request reuses the engine and the open cable; begin dr
     try testing.expectEqual(null, t.r.live_box);
     try testing.expectEqual(0, t.cab.remaining());
     try testing.expectEqual(1, t.cab.closes);
+}
+
+test "latency: the last live session's open, kept after its request ended" {
+    const t = try Rig.create(.{ .events = job_then_ende, .strict = true });
+    defer t.destroy();
+    t.cab.label = "16ms";
+    try testing.expectEqual(null, t.r.latency());
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
+    try testing.expectEqualStrings("16ms", t.r.latency().?);
+    t.rr().end();
+    try testing.expectEqual(null, t.r.live_box);
+    try testing.expectEqualStrings("16ms", t.r.latency().?);
 }
 
 test "an underscore job runs on the offline engine, without INITIALISIERUNG, and opens nothing" {

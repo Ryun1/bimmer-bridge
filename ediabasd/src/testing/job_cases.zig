@@ -1,0 +1,579 @@
+//! dev/golden/job-cases.json through the Zig front: every case's requests sent to a fresh
+//! `front.Front` given a cable over the case's recordings (one per Live, in order, then no
+//! device), as dev/coverage.Tests/JobCasesTests.cs sends them to the .NET front; the answers,
+//! the audit lines, the latch file, the variant cache and the count of Lives are held to the
+//! case's `expect`. A test root of its own, built with `zig build fixtures`' folder (the fixture
+//! SGBDs the reference ran), as testing/fixtures.zig is.
+//!
+//! Time: the service's clock never runs on its own. A poll waits for the job's outcome to be
+//! published (an event, not a deadline), so a job is never timed out by machine load; only the
+//! timeout case lets the service's time pass while its job runs, a poll at a time, until the
+//! service has broken the job off. The engine's clock is a counter that sleeps no real time.
+//! A job that would run for ever fails by the engine's step limit, never by a hang.
+
+const std = @import("std");
+const ediabasd = @import("ediabasd");
+const options = @import("job_cases_options");
+const front_mod = ediabasd.front;
+const config = ediabasd.config;
+const stdio = ediabasd.stdio;
+const cable_mod = ediabasd.service.cable;
+const engine_runner = ediabasd.service.engine_runner;
+const clock = ediabasd.service.service.clock;
+const replay = ediabasd.testing.replay;
+const link_cases = ediabasd.testing.link_cases;
+const live = ediabasd.link.live;
+const Allocator = std.mem.Allocator;
+const Value = std.json.Value;
+const testing = std.testing;
+
+const golden = @embedFile("job_cases");
+
+/// JobCasesTests.Names: the cases, by name, in file order.
+const names = [_][]const u8{
+    "results: every type",
+    "results: two sets, the status from the second",
+    "results: a results filter",
+    "results: a name given twice",
+    "results: a name given twice in another case",
+    "results: _JOBS as a job",
+    "jobs: _JOBCOMMENTS of a job written in lower case",
+    "args: plain",
+    "args: refused by shape",
+    "screen: a term in the description",
+    "screen: no description",
+    "screen: a term in an argument's comment",
+    "screen: arguments that are not described",
+    "screen: a pin that matches",
+    "screen: a pin for another text",
+    "screen: a job the file does not hold",
+    "screen: an exact name is not screened",
+    "screen: a description written in lower case",
+    "screen: a job from a used file",
+    "screen: a used file's description is not read, not even its term (no description)",
+    "screen: shape: a lower-case jobname: line before the job's own block",
+    "screen: shape: a lower-case arg: line as the first argument",
+    "screen: shape: an ARGCOMMENT after a RESULT line",
+    "screen: shape: two blocks whose names differ only in case",
+    "screen: shape: a JOBNAME line ending in CR",
+    "screen: shape: a JOBNAME line ending in NUL",
+    "screen: shape: a JOBNAME line ending in a space",
+    "screen: shape: a JOBNAME line with a leading space, then the name's own block",
+    "screen: shape: a line past 1,097 bytes",
+    "screen: shape: a pinned description whose line ends in CR",
+    "screen: shape: a lower-case jobcomment: line is read by neither",
+    "screen: shape: a lower-case argcomment: line is read by neither",
+    "screen: shape: an info section that ends without a newline",
+    "error: the SGBD raises",
+    "error: a job the file does not hold, by exact name",
+    "error: no such file",
+    "results: _ARGUMENTS with no job named",
+    "results: _ARGUMENTS of STATUS_ARGS",
+    "cable: none",
+    "cable: held by another process",
+    "cable: the holder check fails",
+    "cable: a recording that ends before the send (replay only: IFH-0003)",
+    "cable: answered",
+    "refused: a frame the gate refuses fails the job and latches",
+    "refused: in a batch, the whole request fails and nothing more starts",
+    "refused: during ENDE",
+    "latched: every job is refused, before its params are read",
+    "latched: an unreadable latch file",
+    "latched: describe and health still answer",
+    "group: no cached variant, resolved at the car and stored",
+    "group: a cached variant that the car confirms",
+    "group: a cached variant answers describe without the car",
+    "group: no cached variant, describe needs the car",
+    "group: variant_changed, and the same call again",
+    "group: a stale .grp hash is a miss",
+    "group: IDENTIFIKATION gives no variant",
+    "group: an exact name on a group",
+    "batch: three items, one refused by name, one open and one ENDE",
+    "batch: 20 items",
+    "timeout: STATUS_ENDLOS with timeoutSeconds 1",
+};
+
+/// The cases whose answer here differs from the reference's, each with its reason. A case is
+/// named only when the difference is EdiabasLib's own wording, which this engine does not copy.
+const differs = [_]struct { name: []const u8, reason: []const u8 }{
+    // P5-R14 b: the Zig screen refuses each as having no description (sgbd.zig flags the job);
+    // the reference refuses it with another message, as testing/fixtures.zig's
+    // refused_with_another_message lists with the same reasons.
+    .{ .name = "screen: shape: a lower-case jobname: line before the job's own block", .reason = "P5-R14 b: the reference reads the first block's term (schreib)" },
+    .{ .name = "screen: shape: a lower-case arg: line as the first argument", .reason = "P5-R14 b: the reference reads the argument comment of the row the lower-case arg: starts (setz)" },
+    .{ .name = "screen: shape: an ARGCOMMENT after a RESULT line", .reason = "P5-R14 b: the reference adds the comment to the last ARG row (setz)" },
+    .{ .name = "screen: shape: two blocks whose names differ only in case", .reason = "P5-R14 b: the reference reads the upper-case block's term (schreib)" },
+    .{ .name = "screen: shape: a JOBNAME line with a leading space, then the name's own block", .reason = "P5-R14 b: the reference reads only the second block (schreib)" },
+    .{ .name = "screen: shape: a line past 1,097 bytes", .reason = "P5-R14 b: the reference reads the line's rest as a JOBCOMMENT (schreib)" },
+    .{ .name = "screen: shape: a pinned description whose line ends in CR", .reason = "P5-R14 b: the reference's text keeps the CR, so its hash is not the pin's" },
+    .{ .name = "screen: shape: an info section that ends without a newline", .reason = "P5-R14 b: the reference never reads the last line, so the job has no argument rows" },
+    // D29 (ediabasd/README.md): the interpreter does not port EdiabasLib's virtual _ARGUMENTS
+    // job, so it answers SYS-0008 as for any job the SGBD lacks; the reference answers rows.
+    .{ .name = "results: _ARGUMENTS with no job named", .reason = "D29: _ARGUMENTS is not a virtual job here (SYS-0008)" },
+    .{ .name = "results: _ARGUMENTS of STATUS_ARGS", .reason = "D29: _ARGUMENTS is not a virtual job here (SYS-0008)" },
+};
+
+/// JobCasesTests.GroupHashToken and LatchTime.
+const group_hash_token = "sha256(fix_group.grp)";
+const latch_time = "(the latch's time)";
+const varies = "(varies)";
+/// JobCasesTests.ReplayOnlyCase: the one case whose recording ends before the job's send.
+const replay_only_case = "cable: a recording that ends before the send (replay only: IFH-0003)";
+/// The one case whose job runs until it is broken off.
+const timeout_case = "timeout: STATUS_ENDLOS with timeoutSeconds 1";
+/// The engine's step limit in every other case: a job that would run for ever ends by count.
+const max_steps = 50_000_000;
+
+const SessionPtr = @typeInfo(@typeInfo(@FieldType(live.Opener, "closeFn")).pointer.child).@"fn".params[1].type.?;
+
+/// The case's cable: a Live per call of `next` (the reference's cable factory), its sessions
+/// from the recording of that Live's number, past the list no device; the holder lookup the
+/// case gives; health's own description (JobCasesTests.OwnCable).
+const CaseCable = struct {
+    replays: []replay.Replay,
+    /// Lives made (JobCasesTests' `opens`).
+    lives: u32 = 0,
+    holders: Value,
+    holder_checks: u32 = 0,
+
+    fn cable(self: *CaseCable) cable_mod.Cable {
+        return .{
+            .ctx = self,
+            .opener = .{ .ctx = self, .openFn = openFn, .closeFn = closeFn },
+            .holdersFn = holdersFn,
+            .healthFn = healthFn,
+            .nextFn = nextFn,
+        };
+    }
+
+    fn of(ctx: *anyopaque) *CaseCable {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn current(self: *CaseCable) ?*replay.Replay {
+        if (self.lives == 0 or self.lives > self.replays.len) return null;
+        return &self.replays[self.lives - 1];
+    }
+
+    fn openFn(ctx: *anyopaque) live.OpenResult {
+        const r = of(ctx).current() orelse return .{ .failed = .no_device };
+        return r.openSession();
+    }
+
+    fn closeFn(ctx: *anyopaque, session: SessionPtr) void {
+        if (of(ctx).current()) |r| r.close(session);
+    }
+
+    fn nextFn(ctx: *anyopaque) void {
+        of(ctx).lives += 1;
+    }
+
+    /// EdiabasdHost.CableBusy (:185-207) over the case's holders.
+    fn holdersFn(ctx: *anyopaque, arena: Allocator) Allocator.Error!cable_mod.Holders {
+        const self = of(ctx);
+        self.holder_checks += 1;
+        switch (self.holders) {
+            .array => |list| {
+                if (list.items.len == 0) return .none;
+                var text: std.ArrayList(u8) = .empty;
+                for (list.items, 0..) |h, i| {
+                    if (i > 0) try text.appendSlice(arena, ", ");
+                    try text.print(arena, "{s} (pid {d})", .{ h.object.get("name").?.string, h.object.get("pid").?.integer });
+                }
+                const tail = if (list.items.len == 1) " has the cable open; close it first." else " have the cable open; close them first.";
+                try text.appendSlice(arena, tail);
+                return .{ .busy = text.items };
+            },
+            .string => |message| return .{ .busy = try std.fmt.allocPrint(arena, "Could not check which processes have the cable open ({s}); nothing was opened.", .{message}) },
+            else => return .none,
+        }
+    }
+
+    fn healthFn(ctx: *anyopaque, arena: Allocator) Allocator.Error!Value {
+        _ = ctx;
+        return std.json.parseFromSliceLeaky(Value, arena, "{\"state\":\"replay\",\"port\":\"recordings\",\"latency\":null,\"holders\":[]}", .{}) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return .null,
+        };
+    }
+};
+
+/// The service's clock: a poll waits for the job's outcome (the runner's event), and time
+/// passes only in the timeout case, a poll at a time, until the service has broken the job off.
+const ServiceClock = struct {
+    runner: ?*engine_runner.EngineRunner = null,
+    advance: bool,
+    mono_ms: u64 = 0,
+
+    fn clk(self: *ServiceClock) clock.Clock {
+        return .{ .ctx = self, .nowFn = now, .sleepFn = sleep, .monotonicMsFn = mono };
+    }
+
+    fn of(ctx: *anyopaque) *ServiceClock {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn now(ctx: *anyopaque) clock.Local {
+        return clock.localAt(std.math.cast(i64, of(ctx).mono_ms) orelse std.math.maxInt(i64), 0);
+    }
+
+    fn mono(ctx: *anyopaque) u64 {
+        return of(ctx).mono_ms;
+    }
+
+    fn sleep(ctx: *anyopaque, ms: u64) void {
+        const self = of(ctx);
+        const r = self.runner orelse {
+            self.mono_ms += ms;
+            return;
+        };
+        if (self.advance and !r.abort.load(.acquire)) {
+            self.mono_ms += ms;
+            return;
+        }
+        while (!r.published.load(.acquire)) r.done.waitUncancelable(testing.io);
+    }
+};
+
+/// The engine's clock: a counter, safe from the worker; its sleeps take no real time.
+const EngineClock = struct {
+    mono_ms: std.atomic.Value(u64) = .init(0),
+
+    fn clk(self: *EngineClock) clock.Clock {
+        return .{ .ctx = self, .nowFn = now, .sleepFn = sleep, .monotonicMsFn = mono };
+    }
+
+    fn of(ctx: *anyopaque) *EngineClock {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn now(ctx: *anyopaque) clock.Local {
+        return clock.localAt(std.math.cast(i64, of(ctx).mono_ms.load(.acquire)) orelse std.math.maxInt(i64), 0);
+    }
+
+    fn mono(ctx: *anyopaque) u64 {
+        return of(ctx).mono_ms.load(.acquire);
+    }
+
+    fn sleep(ctx: *anyopaque, ms: u64) void {
+        _ = of(ctx).mono_ms.fetchAdd(ms, .acq_rel);
+    }
+};
+
+const Case = struct { name: []const u8, given: Value, expect: Value };
+
+fn parseCases(a: Allocator) ![]const Case {
+    const root = try std.json.parseFromSliceLeaky(Value, a, golden, .{});
+    const list = root.object.get("cases") orelse return error.NoCases;
+    var cases: std.ArrayList(Case) = .empty;
+    for (list.array.items) |c| {
+        try cases.append(a, .{
+            .name = (c.object.get("name") orelse return error.NoName).string,
+            .given = c.object.get("given") orelse return error.NoGiven,
+            .expect = c.object.get("expect") orelse return error.NoExpect,
+        });
+    }
+    return cases.items;
+}
+
+/// What one case gave, as `expect` is written, and the state folder's entries after it.
+const Outcome = struct {
+    expect: Value,
+    state_files: []const []const u8,
+    /// Each state file's mode is 0600.
+    modes_private: bool,
+    replay_errors: []const u8,
+    stuck: bool,
+};
+
+fn render(a: Allocator, v: Value) ![]const u8 {
+    return std.json.Stringify.valueAlloc(a, v, .{ .whitespace = .indent_2 });
+}
+
+/// Removes every durationMs (JobCasesTests.WithoutDurations).
+fn withoutDurations(v: *Value) void {
+    switch (v.*) {
+        .object => |*o| {
+            _ = o.orderedRemove("durationMs");
+            for (o.values()) |*x| withoutDurations(x);
+        },
+        .array => |*l| for (l.items) |*x| withoutDurations(x),
+        else => {},
+    }
+}
+
+/// JobCasesTests.Redact; and the engine's name, which is each engine's own (docs/api.md:
+/// "ediabasd-zig" here), written as the reference's.
+fn redact(h: *std.json.ObjectMap) void {
+    if (h.getPtr("engine")) |e| if (e.* == .string and std.mem.eql(u8, e.string, "ediabasd-zig")) {
+        e.* = .{ .string = "ediabasd-net" };
+    };
+    for ([_][]const u8{ "version", "kline", "ecuPath", "policySha256", "latchPath", "stateDir" }) |key| {
+        if (h.getPtr(key)) |p| {
+            if (p.* != .null) p.* = .{ .string = varies };
+        }
+    }
+    if (h.getPtr("gate")) |g| if (g.* == .object) if (g.object.getPtr("list")) |l| {
+        if (l.* != .null) l.* = .{ .string = varies };
+    };
+    if (h.getPtr("latch")) |l| if (l.* == .object) {
+        _ = l.object.orderedRemove("at");
+    };
+}
+
+fn sha256Hex(a: Allocator, data: []const u8) ![]const u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
+    return a.dupe(u8, &std.fmt.bytesToHex(digest, .lower));
+}
+
+/// The given state files are written as the engine writes its own: 0600, so the folder check
+/// below sees the engine's modes, not the test's.
+const private: std.Io.File.CreateFlags = .{ .permissions = .fromMode(0o600) };
+
+fn runCase(a: Allocator, c: Case) !Outcome {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const given = c.given.object;
+    const ecu = options.fixtures_ecu;
+    const group_hash = try sha256Hex(a, try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ ecu, "fix_group.grp" }), a, .unlimited));
+
+    // The config: the case's keys, the fixture folder, a state folder of the case's own.
+    const cfg_given = given.get("config").?.object;
+    var cfg_obj: std.json.ObjectMap = .empty;
+    try cfg_obj.put(a, "ecuPath", .{ .string = ecu });
+    var it = cfg_given.iterator();
+    while (it.next()) |kv| try cfg_obj.put(a, kv.key_ptr.*, kv.value_ptr.*);
+    const config_path = try std.fs.path.join(a, &.{ root, "config.json" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = config_path, .data = try std.json.Stringify.valueAlloc(a, Value{ .object = cfg_obj }, .{}) });
+    const env: config.Env = .{ .home = root, .xdg_state_home = try std.fs.path.join(a, &.{ root, "state" }) };
+    const cfg = switch (try config.load(io, a, config_path, env)) {
+        .ok => |x| x,
+        .errors => |e| {
+            std.debug.print("{s}: config: {s}\n", .{ c.name, e[0] });
+            return error.ConfigError;
+        },
+    };
+    try std.Io.Dir.cwd().createDirPath(io, cfg.state_dir);
+    const latch_path = try cfg.latchPath(a);
+    const variants_path = try cfg.variantsPath(a);
+    const audit_path = try cfg.auditPath(a);
+
+    if (given.get("variants")) |v| if (v == .object) {
+        const text = try std.json.Stringify.valueAlloc(a, v, .{});
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = variants_path, .data = try std.mem.replaceOwned(u8, a, text, group_hash_token, group_hash), .flags = private });
+    };
+    const given_latch = given.get("latch") orelse .null;
+    switch (given_latch) {
+        .string => try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = latch_path, .data = "not a latch", .flags = private }),
+        .object => try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = latch_path, .data = try std.json.Stringify.valueAlloc(a, given_latch, .{}), .flags = private }),
+        else => {},
+    }
+
+    // The recordings, one file per Live.
+    const recordings = given.get("recordings").?.array.items;
+    const replays = try a.alloc(replay.Replay, recordings.len);
+    for (recordings, replays, 0..) |rec, *r, i| {
+        const name = try std.fmt.allocPrint(a, "{d:0>2}.jsonl", .{i});
+        const path = try link_cases.writeRecording(a, io, tmp.dir, name, rec.array.items);
+        r.* = .init(testing.allocator, io, path, .{ .strict = false });
+    }
+    var cab: CaseCable = .{ .replays = replays, .holders = given.get("holders") orelse .null };
+    var service_clock: ServiceClock = .{ .advance = std.mem.eql(u8, c.name, timeout_case) };
+    var engine_clock: EngineClock = .{};
+
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    var front = try front_mod.Front.init(io, testing.allocator, cfg, env, "zig-stdio", .{
+        .cable = cab.cable(),
+        .clock = service_clock.clk(),
+        .engine_clock = engine_clock.clk(),
+    });
+    front.logTo(&log.writer);
+    const engine = &front.jobs.engine.?;
+    service_clock.runner = engine;
+    if (!service_clock.advance) engine.max_steps = max_steps;
+
+    var responses = std.json.Array.init(a);
+    for (given.get("requests").?.array.items) |req| {
+        const method = req.object.get("method").?.string;
+        const params = req.object.get("params");
+        const raw: ?[]const u8 = if (params) |p| try std.json.Stringify.valueAlloc(a, p, .{}) else null;
+        const r = try front.handle(a, method, params, raw);
+        var answer: std.json.ObjectMap = .empty;
+        switch (r) {
+            .ok => |v| {
+                try answer.put(a, "ok", .{ .bool = true });
+                try answer.put(a, "result", v);
+            },
+            .failure => |f| {
+                try answer.put(a, "ok", .{ .bool = false });
+                try answer.put(a, "error", try stdio.errorValue(a, f));
+            },
+        }
+        var value: Value = .{ .object = answer };
+        // Through text and back: the answer as a client reads it.
+        value = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, value, .{}), .{});
+        withoutDurations(&value);
+        if (std.mem.eql(u8, method, "health") and r == .ok) redact(&value.object.getPtr("result").?.object);
+        try responses.append(value);
+        if (front.stuck()) break;
+    }
+    const stuck = front.stuck();
+    front.deinit();
+
+    var mismatches: std.ArrayList(u8) = .empty;
+    if (!stuck) {
+        for (replays) |*r| {
+            if (r.mismatch()) |m| try mismatches.print(a, "ediabasd: recording: {s}\n", .{m});
+            r.deinit();
+        }
+    }
+
+    var audit = std.json.Array.init(a);
+    if (std.Io.Dir.cwd().readFileAlloc(io, audit_path, a, .unlimited)) |text| {
+        var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+        while (lines.next()) |line| {
+            if (line.len == 0) continue;
+            var fields: [12][]const u8 = undefined;
+            var n: usize = 0;
+            var f = std.mem.splitScalar(u8, line, '\t');
+            while (f.next()) |x| : (n += 1) {
+                if (n < fields.len) fields[n] = x;
+            }
+            if (n < 10) return error.ShortAuditLine;
+            try audit.append(.{ .string = try std.mem.join(a, " ", &.{ fields[2], fields[4], fields[5], fields[7], fields[8], fields[9] }) });
+        }
+    } else |_| {}
+
+    var latch_after: Value = .null;
+    var written_time: ?[]const u8 = null;
+    if (std.Io.Dir.cwd().readFileAlloc(io, latch_path, a, .unlimited)) |text| {
+        if (std.json.parseFromSliceLeaky(Value, a, text, .{})) |v| {
+            var l = v;
+            if (l == .object) {
+                if (l.object.get("at")) |at| if (at == .string) {
+                    written_time = at.string;
+                };
+                _ = l.object.orderedRemove("at");
+            }
+            latch_after = l;
+        } else |_| latch_after = .{ .string = "unreadable" };
+    } else |_| {}
+
+    var response_value: Value = .{ .array = responses };
+    const given_time: ?[]const u8 = if (given_latch == .object) (if (given_latch.object.get("at")) |at| at.string else null) else null;
+    if (written_time) |t| if (t.len > 0 and !(given_time != null and std.mem.eql(u8, t, given_time.?))) {
+        const text = try std.json.Stringify.valueAlloc(a, response_value, .{});
+        response_value = try std.json.parseFromSliceLeaky(Value, a, try std.mem.replaceOwned(u8, a, text, t, latch_time), .{});
+    };
+
+    const variants_after: Value = if (std.Io.Dir.cwd().readFileAlloc(io, variants_path, a, .unlimited)) |text|
+        try std.json.parseFromSliceLeaky(Value, a, try std.mem.replaceOwned(u8, a, text, group_hash, group_hash_token), .{})
+    else |_|
+        .null;
+
+    var expect: std.json.ObjectMap = .empty;
+    try expect.put(a, "responses", response_value);
+    try expect.put(a, "audit", .{ .array = audit });
+    try expect.put(a, "latch", latch_after);
+    try expect.put(a, "variants", variants_after);
+    try expect.put(a, "opens", .{ .integer = cab.lives });
+
+    // The state folder's entries and their modes.
+    var entries: std.ArrayList([]const u8) = .empty;
+    var all_private = true;
+    var dir = try std.Io.Dir.cwd().openDir(io, cfg.state_dir, .{ .iterate = true });
+    defer dir.close(io);
+    var walk = dir.iterate();
+    while (try walk.next(io)) |e| {
+        try entries.append(a, try a.dupe(u8, e.name));
+        const st = try dir.statFile(io, e.name, .{});
+        if (st.permissions.toMode() & 0o777 != 0o600) all_private = false;
+    }
+    return .{ .expect = .{ .object = expect }, .state_files = entries.items, .modes_private = all_private, .replay_errors = mismatches.items, .stuck = stuck };
+}
+
+fn named(name: []const u8) ?[]const u8 {
+    for (differs) |d| if (std.mem.eql(u8, d.name, name)) return d.reason;
+    return null;
+}
+
+/// Each case's own answer and the reference's, rendered alike; the names of those that differ.
+fn differing(a: Allocator, report: bool) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (try parseCases(a)) |c| {
+        const got = try runCase(a, c);
+        if (got.stuck) return error.CaseWentStuck;
+        const want_text = try render(a, c.expect);
+        const got_text = try render(a, got.expect);
+        if (!std.mem.eql(u8, want_text, got_text)) {
+            try out.append(a, c.name);
+            if (report and named(c.name) == null) std.debug.print("case \"{s}\" differs:\n--- reference\n{s}\n--- zig\n{s}\n", .{ c.name, try std.json.Stringify.valueAlloc(a, c.expect, .{}), try std.json.Stringify.valueAlloc(a, got.expect, .{}) });
+        }
+    }
+    return out.items;
+}
+
+test "job-cases.json reads: the cases JobCasesTests names" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const cases = try parseCases(arena.allocator());
+    try testing.expectEqual(names.len, cases.len);
+    for (names, cases) |n, c| {
+        try testing.expectEqualStrings(n, c.name);
+        for ([_][]const u8{ "config", "variants", "latch", "holders", "recordings", "requests" }) |key| try testing.expect(c.given.object.get(key) != null);
+        for ([_][]const u8{ "responses", "audit", "latch", "variants", "opens" }) |key| try testing.expect(c.expect.object.get(key) != null);
+    }
+}
+
+test "every case of job-cases.json through the front: the responses, the audit lines, the latch, the variants and the opens" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var bad: usize = 0;
+    for (try differing(a, true)) |name| {
+        if (named(name) == null) bad += 1;
+    }
+    try testing.expectEqual(0, bad);
+    // JobCasesTests.Only_the_replay_only_case_mismatches_its_recording.
+    for (try parseCases(a)) |c| {
+        const got = try runCase(a, c);
+        if (std.mem.eql(u8, c.name, replay_only_case)) {
+            try testing.expect(std.mem.indexOf(u8, got.replay_errors, "ediabasd: recording: ") != null);
+        } else {
+            if (got.replay_errors.len != 0) std.debug.print("{s}: {s}\n", .{ c.name, got.replay_errors });
+            try testing.expectEqual(0, got.replay_errors.len);
+        }
+    }
+}
+
+test "the cases that differ from the reference are exactly the named ones" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try differing(a, false);
+    try testing.expectEqual(differs.len, got.len);
+    for (differs, got) |d, g| {
+        try testing.expectEqualStrings(d.name, g);
+        try testing.expect(d.reason.len > 0);
+    }
+}
+
+test "after every case the state folder holds only audit.log, latch.json and variants.json, each 0600" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (try parseCases(a)) |c| {
+        const got = try runCase(a, c);
+        for (got.state_files) |f| {
+            const allowed = std.mem.eql(u8, f, "audit.log") or std.mem.eql(u8, f, "latch.json") or std.mem.eql(u8, f, "variants.json");
+            if (!allowed) std.debug.print("{s}: {s} in the state folder\n", .{ c.name, f });
+            try testing.expect(allowed);
+        }
+        if (!got.modes_private) std.debug.print("{s}: a state file is not 0600\n", .{c.name});
+        try testing.expect(got.modes_private);
+    }
+}

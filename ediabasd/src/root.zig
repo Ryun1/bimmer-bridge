@@ -31,7 +31,8 @@ pub const service = struct {
     pub const engine_runner = @import("service/engine_runner.zig");
 };
 
-/// The BEST/2 interpreter: reached only from tests and the dev runner.
+/// The BEST/2 interpreter: reached from tests, the dev runner, and the job service's files
+/// (service/), which the front builds; the installed binary links it, but is given no cable.
 pub const interp = struct {
     pub const container = @import("interp/container.zig");
     pub const engine = @import("interp/engine.zig");
@@ -65,8 +66,9 @@ pub const interp = struct {
 
 /// The link: what an SGBD's interface opcodes say to the cable, ported from EdiabasLib's
 /// EdInterfaceObd, and the live interface that puts it behind the interpreter's interface table.
-/// Reached only from tests (and, later, the dev runner); with the recording opener under
-/// testing/, the only code that names libkline's session.
+/// Reached from tests and from the job service's engine runner (service/engine_runner.zig),
+/// which the front builds when it is given a cable (main.zig gives none); with the recording
+/// opener under testing/, the only code that names libkline's session.
 pub const link = struct {
     pub const live = @import("link/live.zig");
     pub const obd = @import("link/obd.zig");
@@ -286,7 +288,7 @@ const Imports = struct {
 };
 
 /// The module names a source file may import. Any other is one these tests cannot see into.
-const known_modules = [_][]const u8{ "std", "builtin", "kline", "ediabasd", "build_options", "cli_options" };
+const known_modules = [_][]const u8{ "std", "builtin", "kline", "ediabasd", "build_options", "cli_options", "job_cases_options" };
 
 /// Off only while a test asks `importsOf` for a refusal it expects, so that a passing test prints
 /// nothing (the build reports any output of a test binary as a failed command).
@@ -297,12 +299,18 @@ fn importsSay(comptime fmt: []const u8, args: anytype) void {
 }
 
 fn importsOf(a: std.mem.Allocator, f: Source) !Imports {
+    return importsOfMasked(a, f, null);
+}
+
+/// `importsOf`, leaving out each import whose `@import` token `skip` marks (testOnly's mask).
+fn importsOfMasked(a: std.mem.Allocator, f: Source, skip: ?[]const bool) !Imports {
     const toks = try tokensOf(a, f.text);
     var files: std.ArrayList([]const u8) = .empty;
     var mods: std.ArrayList(@typeInfo(@FieldType(Imports, "modules")).pointer.child) = .empty;
     const here = std.fs.path.dirnamePosix(f.path) orelse "";
     for (toks, 0..) |tok, i| {
         if (tok.tag != .builtin or !std.mem.eql(u8, tokenText(f.text, tok), "@" ++ "import")) continue;
+        if (skip) |m| if (m[i]) continue;
         if (i + 3 >= toks.len or toks[i + 1].tag != .l_paren or toks[i + 2].tag != .string_literal or toks[i + 3].tag != .r_paren) {
             importsSay("{s}: an import this test cannot read\n", .{f.path});
             return error.TestUnexpectedResult;
@@ -780,10 +788,6 @@ test "the replay open is named only in src/testing/replay.zig" {
 /// The folders the installed front reaches nothing of.
 const not_installed = [_][]const u8{ "link", "interp", "dev", "testing" };
 
-/// The test helpers under testing/ that front files import for their own tests: the SGBD
-/// builder (front.zig, describe.zig) and the opener of upstream's test SGBDs (describe.zig).
-const front_test_helpers = [_][]const u8{ "testing/sgbd_builder.zig", "testing/ecu.zig" };
-
 /// Without regard to letter case: on macOS `Link/live.zig` is `link/live.zig`.
 fn inNotInstalled(path: []const u8) bool {
     for (not_installed) |d| {
@@ -792,15 +796,13 @@ fn inNotInstalled(path: []const u8) bool {
     return false;
 }
 
-/// What the installed front may not reach: the folders above, and the engine runner and its
-/// cable (plan 5, task 9), which run the interpreter on the link, until the job service is
-/// wired in. Not what the word scan below skips: that is `inNotInstalled` alone, so the two
-/// engine files are scanned for the word as every other service file is. Without regard to
-/// letter case, as `inNotInstalled`: on macOS `Service/Cable.zig` is `service/cable.zig`.
+/// What the installed front may not reach by a non-test import: the folders above. The engine
+/// runner and its cable (plan 5, task 9) are no longer on it: since task 10 the front builds
+/// the job service, and the engine runner when it is given a cable (main.zig gives none; the
+/// main.zig test holds that). Interp and link stay out but through service/ ("front.zig,
+/// stdio.zig and health.zig …"). Without regard to letter case, as `inNotInstalled`.
 fn unreachableFromFront(path: []const u8) bool {
-    if (inNotInstalled(path)) return true;
-    for (engine_files) |n| if (std.ascii.eqlIgnoreCase(n, path)) return true;
-    return false;
+    return inNotInstalled(path);
 }
 
 test "inNotInstalled: a folder in another letter case is the same folder" {
@@ -841,69 +843,239 @@ fn sourceAt(files: []const Source, path: []const u8) ?Source {
     return null;
 }
 
-test "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp or dev, and of testing only sgbd_builder" {
-    // Catches, in the four files: an import by path of anything under link/, interp/, dev/ or
-    // testing/ (but testing/sgbd_builder.zig), `ediabasd.link` and the like through the engine
-    // module (under any name it is bound to), and an import these tests cannot follow. Then, more
-    // than the four: every file the installed front reaches from main.zig, by path or through the
-    // engine module, transitively, is held to the same (the test helpers front.zig and
-    // describe.zig import for their own tests, sgbd_builder.zig and ecu.zig, are followed too).
-    // A module build.zig binds under another known name (the engine module as `build_options`,
-    // say) is held by what the files write of it: of `build_options` and `cli_options` only an
-    // option build.zig declares, of `kline` only a declaration of libkline's root (final review
-    // B, Minor 1).
-    // Cannot see: an import made only in a test is followed though the executable never holds it
-    // (a false alarm, not a miss); a file wired into the executable by build.zig without an import
-    // (the build.zig test below); what the compiler keeps (the symbol check in src/main.zig).
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const files = try readSources(a);
-    const decls = try rootDecls(a, sourceAt(files, "root.zig") orelse return error.TestUnexpectedResult);
-    const options = try optionNames(a, (try readPackageZig(a))[0]);
-    const kline_decls = try klineRootDecls(a);
-    var found: usize = 0;
-    for ([_][]const u8{ "front.zig", "main.zig", "stdio.zig", "health.zig" }) |path| {
-        const imports = try importsOf(a, sourceAt(files, path) orelse return error.TestUnexpectedResult);
-        for (imports.files) |target| {
-            if (unreachableFromFront(target) and !std.mem.eql(u8, target, front_test_helpers[0])) {
-                found += 1;
-                std.debug.print("{s} imports {s}\n", .{ path, target });
+/// Which tokens of a file lie in code only its tests reach: a `test` block, or a top-level
+/// declaration that no code outside the tests names. A declaration is reached when it is `pub`,
+/// `export` or a `comptime` block, or when a reached one names it: an identifier, or a string
+/// literal's text (for @field), so this errs towards reached. A declaration nested in a struct
+/// is part of its struct. Used so that an import a file makes only for its tests is not counted
+/// as the installed binary's.
+fn testOnly(a: std.mem.Allocator, path: []const u8, text: [:0]const u8, toks: []const std.zig.Token) ![]bool {
+    const Item = struct { start: usize, end: usize, name: ?[]const u8, is_test: bool, root: bool };
+    var items: std.ArrayList(Item) = .empty;
+    var i: usize = 0;
+    while (i < toks.len) {
+        const t = toks[i].tag;
+        if (t == .eof) break;
+        if (t == .doc_comment or t == .container_doc_comment) {
+            i += 1;
+            continue;
+        }
+        const start = i;
+        var root = false;
+        var is_test = false;
+        var block_item = false;
+        var name: ?[]const u8 = null;
+        // The item's head: its keywords and its name.
+        var k = i;
+        while (k < toks.len) : (k += 1) {
+            switch (toks[k].tag) {
+                .keyword_pub, .keyword_export => root = true,
+                .keyword_extern, .keyword_inline, .keyword_noinline, .keyword_threadlocal, .string_literal => {},
+                .keyword_test => {
+                    is_test = true;
+                    block_item = true;
+                    break;
+                },
+                .keyword_comptime => {
+                    root = true;
+                    block_item = true;
+                    break;
+                },
+                .keyword_fn => {
+                    block_item = true;
+                    if (k + 1 < toks.len and toks[k + 1].tag == .identifier) name = try identName(a, tokenText(text, toks[k + 1]));
+                    break;
+                },
+                .keyword_const, .keyword_var => {
+                    if (k + 1 < toks.len and toks[k + 1].tag == .identifier) name = try identName(a, tokenText(text, toks[k + 1]));
+                    break;
+                },
+                else => {
+                    // Something this reading does not know (usingnamespace, a field): reached.
+                    root = true;
+                    break;
+                },
             }
         }
-        for (imports.members("ediabasd")) |m| {
-            if (named(&not_installed, m)) {
-                found += 1;
-                std.debug.print("{s} names ediabasd.{s}\n", .{ path, m });
+        // Its end: a `;` outside any bracket, or for a block item the `}` that closes its first
+        // block (not followed by `;`).
+        // A `{` at depth 0 that opens a type (`struct {`, `union(enum) {`, `error {`, as a
+        // function's return type may) is not the block.
+        var depth: usize = 0;
+        var type_brace = false;
+        var j = k;
+        const end = while (j < toks.len) : (j += 1) {
+            switch (toks[j].tag) {
+                .l_brace => {
+                    if (depth == 0) type_brace = opensType(toks, j);
+                    depth += 1;
+                },
+                .l_paren, .l_bracket => depth += 1,
+                .r_brace => {
+                    depth -|= 1;
+                    if (depth == 0 and block_item and !type_brace and !(j + 1 < toks.len and toks[j + 1].tag == .semicolon)) break j;
+                },
+                .r_paren, .r_bracket => depth -|= 1,
+                .semicolon => if (depth == 0) break j,
+                .eof => break j,
+                else => {},
+            }
+        } else toks.len - 1;
+        const listed = if (name) |n| testOnlyPub(path, n) else false;
+        try items.append(a, .{ .start = start, .end = end, .name = name, .is_test = is_test, .root = root and !is_test and !listed });
+        i = end + 1;
+    }
+    // The fixed point: names reached from reached items.
+    const live = try a.alloc(bool, items.items.len);
+    for (items.items, live) |it, *l| l.* = it.root;
+    var changed = true;
+    while (changed) {
+        changed = false;
+        var names: std.StringHashMapUnmanaged(void) = .empty;
+        for (items.items, live) |it, l| {
+            if (!l) continue;
+            for (toks[it.start .. it.end + 1], it.start..) |tok, ti| switch (tok.tag) {
+                // `x.name` is a member of x, and `name:` a field, a parameter or a label (none
+                // of which may shadow a declaration), not this file's `name`.
+                // A name defined (`fn name`, `const name`, `var name`) is not one used.
+                .identifier => if ((ti == 0 or (toks[ti - 1].tag != .period and toks[ti - 1].tag != .keyword_fn and toks[ti - 1].tag != .keyword_const and toks[ti - 1].tag != .keyword_var)) and
+                    !(ti + 1 < toks.len and toks[ti + 1].tag == .colon))
+                    try names.put(a, try identName(a, tokenText(text, tok)), {}),
+                // A string names a declaration only as @field's name.
+                .string_literal => if (fieldNameAt(text, toks, ti)) try names.put(a, literal(a, tokenText(text, tok)) catch continue, {}),
+                else => {},
+            };
+        }
+        for (items.items, live) |it, *l| {
+            if (l.* or it.is_test) continue;
+            const n = it.name orelse continue;
+            if (names.contains(n)) {
+                l.* = true;
+                changed = true;
             }
         }
     }
-    try std.testing.expectEqual(0, found);
+    const mask = try a.alloc(bool, toks.len);
+    @memset(mask, false);
+    for (items.items, live) |it, l| {
+        if (!l) @memset(mask[it.start .. it.end + 1], true);
+    }
+    return mask;
+}
 
-    // The closure from main.zig.
+/// Whether the `{` at `j` opens a container type: after `struct`, `union`, `enum`, `opaque` or
+/// `error`, or after their `(…)`.
+fn opensType(toks: []const std.zig.Token, j: usize) bool {
+    if (j == 0) return false;
+    var p = j - 1;
+    if (toks[p].tag == .r_paren) {
+        var depth: usize = 0;
+        while (p > 0) : (p -= 1) {
+            switch (toks[p].tag) {
+                .r_paren => depth += 1,
+                .l_paren => {
+                    depth -= 1;
+                    if (depth == 0) break;
+                },
+                else => {},
+            }
+        }
+        if (p == 0) return false;
+        p -= 1;
+    }
+    return switch (toks[p].tag) {
+        .keyword_struct, .keyword_union, .keyword_enum, .keyword_opaque, .keyword_error => true,
+        else => false,
+    };
+}
+
+/// Whether the string literal at `ti` is the second argument of an `@field(` call.
+fn fieldNameAt(text: []const u8, toks: []const std.zig.Token, ti: usize) bool {
+    if (ti == 0 or toks[ti - 1].tag != .comma) return false;
+    var depth: usize = 0;
+    var j = ti - 1;
+    while (j > 0) {
+        j -= 1;
+        switch (toks[j].tag) {
+            .r_paren, .r_brace, .r_bracket => depth += 1,
+            .l_brace, .l_bracket => if (depth == 0) return false else {
+                depth -= 1;
+            },
+            .l_paren => if (depth == 0) {
+                return j > 0 and toks[j - 1].tag == .builtin and std.mem.eql(u8, tokenText(text, toks[j - 1]), "@" ++ "field");
+            } else {
+                depth -= 1;
+            },
+            .comma => if (depth == 0) return false,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// The public declarations that only tests use, though other files' tests name them: each
+/// takes `std.testing.allocator`, which compiles only in a test build, so no binary but a
+/// test holds it. Read as not reached unless the file's own code names them.
+const test_only_pub = [_]struct { path: []const u8, name: []const u8 }{
+    .{ .path = "inter" ++ "p/operand.zig", .name = "TestRig" },
+};
+
+fn testOnlyPub(path: []const u8, name: []const u8) bool {
+    for (test_only_pub) |t| if (std.mem.eql(u8, t.path, path) and std.mem.eql(u8, t.name, name)) return true;
+    return false;
+}
+
+/// The imports of `f` that are not in code only its tests reach.
+fn installedImportsOf(a: std.mem.Allocator, f: Source) !Imports {
+    const toks = try tokensOf(a, f.text);
+    return importsOfMasked(a, f, try testOnly(a, f.path, f.text, toks));
+}
+
+/// Whether `path` is a file that may import the interpreter or the link by a non-test import:
+/// a file of either, or the job service's files that name them (case-blind).
+fn mayReachEngine(path: []const u8) bool {
+    if (std.ascii.startsWithIgnoreCase(path, "inter" ++ "p/") or std.ascii.startsWithIgnoreCase(path, "link/")) return true;
+    for (service_names_interp) |n| if (std.ascii.eqlIgnoreCase(n, path)) return true;
+    for (engine_files) |n| if (std.ascii.eqlIgnoreCase(n, path)) return true;
+    return false;
+}
+
+/// What a non-test import from `from` to `to` breaks, or null: dev/ and testing/ are never
+/// reached; interp/ and link/ only from `mayReachEngine` files.
+fn installedEdge(from: []const u8, to: []const u8) ?[]const u8 {
+    if (std.ascii.startsWithIgnoreCase(to, "dev/")) return "reaches the dev runner";
+    if (std.ascii.startsWithIgnoreCase(to, "testing/")) return "reaches a test helper";
+    const engine = std.ascii.startsWithIgnoreCase(to, "inter" ++ "p/") or std.ascii.startsWithIgnoreCase(to, "link/");
+    if (engine and !mayReachEngine(from)) return "reaches the interpreter or the link other than through service/";
+    return null;
+}
+
+/// The files main.zig reaches by non-test imports, by path or through the engine module,
+/// transitively; each edge checked by `installedEdge` (counted in `found`). A module build.zig
+/// binds under another known name is held by what the files write of it, as before (final
+/// review B, Minor 1).
+fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) !std.StringHashMapUnmanaged(void) {
+    const decls = try rootDecls(a, sourceAt(files, "root.zig") orelse return error.TestUnexpectedResult);
+    const options = try optionNames(a, (try readPackageZig(a))[0]);
+    const kline_decls = try klineRootDecls(a);
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     var queue: std.ArrayList([]const u8) = .empty;
     try queue.append(a, "main.zig");
     try seen.put(a, "main.zig", {});
     while (queue.pop()) |path| {
-        if (unreachableFromFront(path) and !named(&front_test_helpers, path)) {
-            found += 1;
-            std.debug.print("the installed front reaches {s}\n", .{path});
-            continue;
-        }
         const f = sourceAt(files, path) orelse {
             std.debug.print("the installed front imports {s}, which is not a file under src/\n", .{path});
             return error.TestUnexpectedResult;
         };
-        const imports = try importsOf(a, f);
+        const imports = try installedImportsOf(a, f);
         for ([_][]const u8{ "build_options", "cli_options" }) |module| {
             for (imports.members(module)) |m| if (!named(options, m)) {
-                found += 1;
+                found.* += 1;
                 std.debug.print("{s}: {s}.{s} is no option build.zig declares\n", .{ path, module, m });
             };
         }
         for (imports.members("kline")) |m| if (!named(kline_decls, m)) {
-            found += 1;
+            found.* += 1;
             std.debug.print("{s}: kline.{s} is no declaration of libkline's root\n", .{ path, m });
         };
         var next: std.ArrayList([]const u8) = .empty;
@@ -914,27 +1086,225 @@ test "front.zig, main.zig, stdio.zig and health.zig name nothing of link, interp
                 return error.TestUnexpectedResult;
             };
             if (std.mem.endsWith(u8, target, "/")) {
-                found += 1;
+                found.* += 1;
                 std.debug.print("{s} names ediabasd.{s}\n", .{ path, m });
                 continue;
             }
             try next.append(a, target);
         }
         for (next.items) |target| {
+            if (installedEdge(path, target)) |why| {
+                found.* += 1;
+                std.debug.print("{s} {s} ({s})\n", .{ path, why, target });
+                continue;
+            }
             if (seen.contains(target)) continue;
             try seen.put(a, target, {});
             try queue.append(a, target);
         }
     }
+    return seen;
+}
+
+/// What main.zig does that breaks "names nothing of link, interp, dev or testing" or "gives the
+/// front no cable", or null. Every import path (tests too) outside those folders, case-blind;
+/// no `ediabasd.` member and no @field of their names; every `Front.init(` call (at least two)
+/// ends in `.{}`; every `.handle(` call ends in `null`; no `.cable`, `.runner`, `.source`,
+/// `.clock`, `.engine_clock` or `.gate` written as a field (an init or an assignment).
+fn mainBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
+    const f: Source = .{ .path = "main.zig", .text = text, .decoded = text };
+    const toks = try tokensOf(a, text);
+    const imports = importsOf(a, f) catch return "has an import these tests cannot follow";
+    for (imports.files) |p| if (inNotInstalled(p)) return "imports from link/, interp/, dev/ or testing/";
+    for (imports.members("ediabasd")) |m| for (not_installed) |n| if (std.ascii.eqlIgnoreCase(m, n)) return "names ediabasd.link, .interp, .dev or .testing";
+    if (fieldNamed(text, "link") or fieldNamed(text, "inter" ++ "p") or fieldNamed(text, "dev") or fieldNamed(text, "testing")) return "names link, interp, dev or testing by @field";
+    var inits: usize = 0;
+    for (toks, 0..) |t, i| {
+        if (t.tag == .period and i + 2 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .equal) {
+            const field = try identName(a, tokenText(text, toks[i + 1]));
+            for ([_][]const u8{ "cable", "runner", "source", "clock", "engine_clock", "gate" }) |n| {
+                if (std.ascii.eqlIgnoreCase(field, n)) return "sets a front option";
+            }
+        }
+        if (t.tag != .identifier or i < 2 or i + 1 >= toks.len or toks[i - 1].tag != .period or toks[i + 1].tag != .l_paren) continue;
+        const fn_name = try identName(a, tokenText(text, t));
+        const front_init = std.mem.eql(u8, fn_name, "init") and toks[i - 2].tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 2])), "Front");
+        const handle = std.mem.eql(u8, fn_name, "handle");
+        if (!front_init and !handle) continue;
+        // The call's last argument: the tokens after its last top-level comma.
+        var depth: usize = 0;
+        var last_comma: usize = i + 1;
+        var j = i + 2;
+        const close = while (j < toks.len) : (j += 1) {
+            switch (toks[j].tag) {
+                .l_paren, .l_brace, .l_bracket => depth += 1,
+                .r_paren => if (depth == 0) break j else {
+                    depth -= 1;
+                },
+                .r_brace, .r_bracket => depth -|= 1,
+                .comma => if (depth == 0) {
+                    last_comma = j;
+                },
+                else => {},
+            }
+        } else return "has a call this test cannot read";
+        var arg = toks[last_comma + 1 .. close];
+        if (arg.len > 0 and arg[arg.len - 1].tag == .comma) arg = arg[0 .. arg.len - 1];
+        if (front_init) {
+            inits += 1;
+            if (arg.len != 3 or arg[0].tag != .period or arg[1].tag != .l_brace or arg[2].tag != .r_brace) return "gives Front.init options other than .{}";
+        } else {
+            if (arg.len != 1 or arg[0].tag != .identifier or !std.mem.eql(u8, tokenText(text, arg[0]), "null")) return "gives handle params text";
+        }
+    }
+    if (inits < 2) return "has fewer than the two Front.init calls this test knows";
+    return null;
+}
+
+test "main.zig names nothing of link, interp, dev or testing" {
+    // And gives the front no cable: each Front.init call's options are `.{}`, every handle call
+    // passes no params text, and no front option is set by name. Then the same rules on
+    // mutations of main.zig, each of which must be caught.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    const main_text = (sourceAt(files, "main.zig") orelse return error.TestUnexpectedResult).text;
+    if (try mainBreaks(a, main_text)) |why| {
+        std.debug.print("main.zig {s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+    const name = "inter" ++ "p";
+    const Mutation = struct { from: []const u8, to: []const u8 };
+    for ([_]Mutation{
+        .{ .from = "\"zig-stdio\", .{})", .to = "\"zig-stdio\", .{ .cable = undefined })" },
+        .{ .from = "\"zig-cli\", .{})", .to = "\"zig-cli\", .{ .gate = undefined })" },
+        .{ .from = "\"zig-stdio\", .{})", .to = "\"zig-stdio\", opts)" },
+        .{ .from = ".{ .object = p }, null)", .to = ".{ .object = p }, \"{}\")" },
+        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @import(\"testing/cable_rig.zig\");" },
+        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @import(\"Link/live.zig\");" },
+        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @import(\"" ++ name ++ "/clock.zig\");" },
+        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = ediabasd.testing.cable_rig;" },
+        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = ediabasd.Dev.listing;" },
+        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); const t = @field(ediabasd, \"link\");" },
+        .{ .from = "const ediabasd = @import(\"ediabasd\");", .to = "const ediabasd = @import(\"ediabasd\"); fn f(o: *ediabasd.front.Options) void { o.cable = undefined; }" },
+    }) |m| {
+        const at = std.mem.indexOf(u8, main_text, m.from) orelse {
+            std.debug.print("main.zig no longer holds {s}\n", .{m.from});
+            return error.TestUnexpectedResult;
+        };
+        const mutated = try std.mem.concatWithSentinel(a, u8, &.{ main_text[0..at], m.to, main_text[at + m.from.len ..] }, 0);
+        imports_say_why = false;
+        defer imports_say_why = true;
+        if (try mainBreaks(a, mutated) == null) {
+            std.debug.print("not caught: {s}\n", .{m.to});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+/// What a front file does that breaks its rule, or null: an import of dev/ or a `.dev` member
+/// anywhere; outside its tests, a `testing` identifier or an import of testing/, interp/ or
+/// link/; an `ediabasd.` member naming a folder.
+fn frontFileBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
+    const toks = try tokensOf(a, f.text);
+    const mask = try testOnly(a, f.path, f.text, toks);
+    const all = importsOf(a, f) catch return "has an import these tests cannot follow";
+    for (all.files) |p| if (std.ascii.startsWithIgnoreCase(p, "dev/")) return "imports the dev runner";
+    for (all.members("ediabasd")) |m| if (std.ascii.eqlIgnoreCase(m, "dev")) return "names ediabasd.dev";
+    if (fieldNamed(f.text, "dev")) return "names dev by @field";
+    for (toks, 0..) |t, i| {
+        if (mask[i] or t.tag != .identifier) continue;
+        if (std.ascii.eqlIgnoreCase(try identName(a, tokenText(f.text, t)), "testing")) return "names testing outside its tests";
+    }
+    const installed = try importsOfMasked(a, f, mask);
+    for (installed.files) |p| {
+        if (std.ascii.startsWithIgnoreCase(p, "testing/")) return "imports a test helper outside its tests";
+        if (std.ascii.startsWithIgnoreCase(p, "inter" ++ "p/") or std.ascii.startsWithIgnoreCase(p, "link/")) return "reaches the interpreter or the link other than through service/";
+    }
+    for (installed.members("ediabasd")) |m| for (not_installed) |n| if (std.ascii.eqlIgnoreCase(m, n)) return "names a folder of the engine module";
+    return null;
+}
+
+test "front.zig, stdio.zig and health.zig name nothing of dev, reach interp and link only through service, and name testing only inside their tests" {
+    // The three files by the rule above; then every file main.zig reaches by non-test imports,
+    // transitively (`installedClosure`): none reaches dev/ or testing/, and interp/ and link/
+    // only from the service files that name them. Then mutations, each of which must be caught.
+    // Cannot see: what the compiler keeps (the symbol check in src/main.zig); a file wired in
+    // by build.zig without an import (the build.zig test).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    var found: usize = 0;
+    for ([_][]const u8{ "front.zig", "stdio.zig", "health.zig" }) |path| {
+        const f = sourceAt(files, path) orelse return error.TestUnexpectedResult;
+        if (try frontFileBreaks(a, f)) |why| {
+            found += 1;
+            std.debug.print("{s} {s}\n", .{ path, why });
+        }
+    }
+    const seen = try installedClosure(a, files, &found);
     try std.testing.expectEqual(0, found);
-    // The closure holds what the installed front is built from.
-    for ([_][]const u8{ "front.zig", "stdio.zig", "health.zig", "config.zig", "describe.zig", "latch.zig" }) |p| {
+    // The closure holds what the installed front is built from, the job service with it.
+    for ([_][]const u8{ "front.zig", "stdio.zig", "health.zig", "config.zig", "describe.zig", "latch.zig", "shared_log.zig", "service/service.zig", "service/engine_runner.zig", "service/cable.zig", "link/live.zig", "inter" ++ "p/engine.zig" }) |p| {
+        if (!seen.contains(p)) std.debug.print("the closure lacks {s}\n", .{p});
         try std.testing.expect(seen.contains(p));
     }
-    // And the names it holds modules to were read: the options main.zig and the D1 test use, and
-    // what health.zig names of libkline.
-    for ([_][]const u8{ "exe_path", "src_dir", "test_ecu_dir" }) |o| try std.testing.expect(named(options, o));
-    for ([_][]const u8{ "cable_state", "holders", "identity", "Session" }) |d| try std.testing.expect(named(kline_decls, d));
+    // And none of testing/ or dev/: the test helpers the front files import are test-only.
+    var it = seen.keyIterator();
+    while (it.next()) |k| try std.testing.expect(!std.mem.startsWith(u8, k.*, "testing/") and !std.mem.startsWith(u8, k.*, "dev/"));
+
+    const name = "inter" ++ "p";
+    const Mutation = struct { path: []const u8, from: []const u8, to: []const u8 };
+    for ([_]Mutation{
+        // A test helper or the dev runner imported by code the binary holds.
+        .{ .path = "front.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub const t = @import(\"testing/scripted_runner.zig\");" },
+        .{ .path = "stdio.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); const t = @import(\"Testing/cable_rig.zig\"); pub fn f() void { _ = t; }" },
+        .{ .path = "health.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); const d = @import(\"dev/listing.zig\");" },
+        // `testing` named by code the binary holds.
+        .{ .path = "front.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub fn g() void { _ = std.testing; }" },
+        // The interpreter or the link reached other than through service/.
+        .{ .path = "front.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub const l = @import(\"link/live.zig\");" },
+        .{ .path = "health.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub const k = @import(\"" ++ name ++ "/clock.zig\");" },
+        .{ .path = "stdio.zig", .from = "const std = @import(\"std\");", .to = "const std = @import(\"std\"); pub const k = @import(\"ediabasd\").link;" },
+    }) |m| {
+        const f = sourceAt(files, m.path) orelse return error.TestUnexpectedResult;
+        const at = std.mem.indexOf(u8, f.text, m.from) orelse return error.TestUnexpectedResult;
+        const mutated = try std.mem.concatWithSentinel(a, u8, &.{ f.text[0..at], m.to, f.text[at + m.from.len ..] }, 0);
+        imports_say_why = false;
+        defer imports_say_why = true;
+        const caught = (frontFileBreaks(a, .{ .path = f.path, .text = mutated, .decoded = mutated }) catch "refused") != null;
+        if (!caught) std.debug.print("not caught: {s}: {s}\n", .{ m.path, m.to });
+        try std.testing.expect(caught);
+    }
+    // A file the closure reaches importing the interpreter other than from service/.
+    try std.testing.expect(installedEdge("config.zig", name ++ "/clock.zig") != null);
+    try std.testing.expect(installedEdge("Service/Request.zig", "link/live.zig") != null);
+    try std.testing.expect(installedEdge("service/service.zig", "testing/scripted_runner.zig") != null);
+    try std.testing.expect(installedEdge("service/service.zig", name ++ "/clock.zig") == null);
+    try std.testing.expect(installedEdge("service/engine_runner.zig", "link/live.zig") == null);
+}
+
+test "testOnly: a test block and what only tests name are test-only; what the code names is not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text: [:0]const u8 =
+        \\const std = @import("std");
+        \\const a = @import("a.zig");
+        \\const b = @import("b.zig");
+        \\const c = @import("c.zig");
+        \\pub fn f() void { _ = a; g(); }
+        \\fn g() void { _ = @field(@This(), "c"); }
+        \\const H = struct { const x = b; };
+        \\test { _ = H; }
+        \\test { const d = @import("d.zig"); _ = d; }
+    ;
+    const got = try importsOfMasked(a, .{ .path = "x.zig", .text = text, .decoded = text }, try testOnly(a, "x.zig", text, try tokensOf(a, text)));
+    try std.testing.expectEqual(2, got.files.len);
+    try std.testing.expectEqualStrings("a.zig", got.files[0]);
+    try std.testing.expectEqualStrings("c.zig", got.files[1]);
 }
 
 /// The option names build.zig declares: the first string given to each `addOption(…)` or
@@ -1001,7 +1371,7 @@ test "optionNames reads each option's name, whatever its type or value" {
     try std.testing.expectEqualStrings("exe_path", names[2]);
 }
 
-test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig and dev/run_main.zig only" {
+test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig, testing/job_cases.zig and dev/run_main.zig only" {
     // Catches build.zig naming any other source file (testing/replay.zig, a file under link/, ...)
     // in a string, whole or in pieces that end in .zig or start with src: the way a module of it
     // could reach the installed executable's graph without an import the tests above would see.
@@ -1010,7 +1380,7 @@ test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig and de
     defer arena.deinit();
     const a = arena.allocator();
     const build = (try readPackageZig(a))[0];
-    const allowed = [_][]const u8{ "src", "src/root.zig", "src/main.zig", "src/testing/fixtures.zig", "src/dev/run_main.zig" };
+    const allowed = [_][]const u8{ "src", "src/root.zig", "src/main.zig", "src/testing/fixtures.zig", "src/testing/job_cases.zig", "src/dev/run_main.zig" };
     var roots: usize = 0;
     var found: usize = 0;
     for (try tokensOf(a, build.text)) |tok| {
@@ -1168,6 +1538,13 @@ const engine_link_files = [_][]const u8{"link/live.zig"};
 /// The engine runner's tests' helpers: the cable over a recording, and the assembler its test
 /// SGBDs are built with.
 const engine_test_helpers = [_][]const u8{ "testing/cable_rig.zig", "testing/best_asm.zig" };
+
+/// The front's files that build the job service (plan 5, task 10): each may import the service
+/// files on `service_names_interp` and the engine files, and, for its own tests, the service's
+/// and the engine runner's test helpers; nothing of the interpreter or the link itself (rules
+/// (a) and (d) hold for them as for any installed file). health.zig is not on it. Named file
+/// by file, lower case, as every list here.
+const front_job_files = [_][]const u8{ "front.zig", "stdio.zig" };
 
 /// The folders whose files reach src/'s other files as `../NAME.zig` (plan 5's service/, both
 /// the files on `service_names_interp` and the others; merge-p4-report.md). From a file directly
@@ -1329,6 +1706,7 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
     const engine_file = named(&engine_files, path);
     const engine_runner_file = named(&engine_runner_files, path);
     const service_file = named(&service_names_interp, path) or service_helper or engine_runner_file;
+    const front_job_file = named(&front_job_files, path);
     const helper = named(&testing_allowed, path);
     const std_is_std = try stdIsStd(a, code);
     if (if (link_file or service_file) namesDecl(code, "inter" ++ "p", std_is_std) else namesInterp(code, std_is_std)) return "reaches the interpreter";
@@ -1358,13 +1736,13 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
         if (std.mem.startsWith(u8, imported, "inter" ++ "p/") and !(link_file and named(&link_interp_files, imported)) and !(service_file and named(&service_interp_files, imported)) and !(engine_runner_file and named(&engine_interp_files, imported))) return try std.fmt.allocPrint(a, "reaches the interpreter ({s})", .{imported});
         if (std.mem.startsWith(u8, imported, "dev/")) return try std.fmt.allocPrint(a, "imports the dev runner ({s})", .{imported});
         if (std.mem.startsWith(u8, imported, "testing/")) {
-            if (!named(&testing_allowed, imported) and !(link_file and named(&link_test_helpers, imported)) and !(service_file and named(&service_test_helpers, imported)) and !(engine_runner_file and named(&engine_test_helpers, imported))) {
+            if (!named(&testing_allowed, imported) and !(link_file and named(&link_test_helpers, imported)) and !(service_file and named(&service_test_helpers, imported)) and !(engine_runner_file and named(&engine_test_helpers, imported)) and !(front_job_file and (named(&service_test_helpers, imported) or named(&engine_test_helpers, imported)))) {
                 return try std.fmt.allocPrint(a, "imports a test helper that is not on the list ({s})", .{imported});
             }
         }
         if (!link_file and named(&link_names_interp, imported) and !(engine_file and named(&engine_link_files, imported))) return try std.fmt.allocPrint(a, "imports a link file that names the interpreter ({s})", .{imported});
-        if (!service_file and (named(&service_names_interp, imported) or named(&service_test_helpers, imported))) return try std.fmt.allocPrint(a, "imports a service file that names the interpreter ({s})", .{imported});
-        if (!engine_file and named(&engine_files, imported)) return try std.fmt.allocPrint(a, "imports the engine runner ({s})", .{imported});
+        if (!service_file and !front_job_file and (named(&service_names_interp, imported) or named(&service_test_helpers, imported))) return try std.fmt.allocPrint(a, "imports a service file that names the interpreter ({s})", .{imported});
+        if (!engine_file and !front_job_file and named(&engine_files, imported)) return try std.fmt.allocPrint(a, "imports the engine runner ({s})", .{imported});
     }
     return null;
 }
@@ -1484,7 +1862,7 @@ test "R-nointerp: the engine runner's waiver and no more (plan 5, task 9)" {
     for ([_]Case{
         // Another service file imports the engine runner or the cable.
         .{ .path = "service/service.zig", .code = "const r = @import(\"engine_runner.zig\");", .why = "imports the engine runner" },
-        .{ .path = "front.zig", .code = "const c = @import(\"service/cable.zig\");", .why = "imports the engine runner" },
+        .{ .path = "health.zig", .code = "const c = @import(\"service/cable.zig\");", .why = "imports the engine runner" },
         // The engine runner reaches past its list: the interpreter's host, a link file not
         // listed, a test helper not listed.
         .{ .path = "service/engine_runner.zig", .code = "const h = @import(\"../" ++ name ++ "/host.zig\");", .why = "reaches the interpreter" },
@@ -1505,7 +1883,7 @@ test "R-nointerp: the engine runner's waiver and no more (plan 5, task 9)" {
         // the lists are matched without regard to it (final review B, Minor 2, on this branch's
         // lists).
         .{ .path = "service/service.zig", .code = "const r = @import(\"Engine_Runner.zig\");", .why = "imports the engine runner" },
-        .{ .path = "front.zig", .code = "const c = @import(\"Service/Cable.zig\");", .why = "imports the engine runner" },
+        .{ .path = "health.zig", .code = "const c = @import(\"Service/Cable.zig\");", .why = "imports the engine runner" },
         .{ .path = "service/engine_runner.zig", .code = "const h = @import(\"../INTER" ++ "P/host.zig\");", .why = "reaches the interpreter" },
         .{ .path = "service/engine_runner.zig", .code = "const o = @import(\"../Link/Obd.zig\");", .why = "imports a link file" },
         .{ .path = "service/engine_runner.zig", .code = "const r = @import(\"../Testing/Re" ++ "play.zig\");", .why = "imports a test helper" },
@@ -1517,6 +1895,17 @@ test "R-nointerp: the engine runner's waiver and no more (plan 5, task 9)" {
         .{ .path = "sgbd.zig", .code = "const s = @import(\"testing/Scripted_Runner.zig\");", .why = "imports a test helper that is not on the list" },
         .{ .path = "service/service.zig", .code = "const e = @import(\"../Inter" ++ "p/Engine.zig\");", .why = "reaches the interpreter" },
         .{ .path = "service/request.zig", .code = "const l = @import(\"../LINK/live.zig\");", .why = "imports a link file that names the interpreter" },
+        // Task 10: front.zig and stdio.zig may import the service and the engine files, and in
+        // their tests the helpers of both; nothing of the interpreter or the link; health.zig
+        // none of it.
+        .{ .path = "front.zig", .code = "const s = @import(\"service/service.zig\"); const e = @import(\"service/engine_runner.zig\"); const c = @import(\"service/cable.zig\");", .why = null },
+        .{ .path = "stdio.zig", .code = "const r = @import(\"testing/scripted_runner.zig\"); const c = @import(\"testing/cable_rig.zig\");", .why = null },
+        .{ .path = "front.zig", .code = "const l = @import(\"link/live.zig\");", .why = "imports a link file that names the interpreter" },
+        .{ .path = "front.zig", .code = "const k = @import(\"" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "stdio.zig", .code = "const r = @import(\"testing/re" ++ "play.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "front.zig", .code = "_ = ediabasd.link.live;", .why = "names the link" },
+        .{ .path = "health.zig", .code = "const s = @import(\"service/service.zig\");", .why = "imports a service file that names the interpreter" },
+        .{ .path = "main.zig", .code = "const e = @import(\"service/engine_runner.zig\");", .why = "imports the engine runner" },
     }) |c| {
         const got = try breaksNoInterp(a, c.path, c.code);
         if (c.why) |w| {
@@ -1526,12 +1915,11 @@ test "R-nointerp: the engine runner's waiver and no more (plan 5, task 9)" {
             };
         } else try std.testing.expectEqual(null, got);
     }
-    try std.testing.expect(unreachableFromFront("service/engine_runner.zig"));
-    try std.testing.expect(unreachableFromFront("service/cable.zig"));
-    // In another letter case it is the same file (final review B, Minor 2, on this branch's lists).
-    try std.testing.expect(unreachableFromFront("Service/Engine_Runner.zig"));
-    try std.testing.expect(unreachableFromFront("SERVICE/cable.zig"));
+    // Since task 10 the front reaches the engine files (by non-test imports, through service/).
+    try std.testing.expect(!unreachableFromFront("service/engine_runner.zig"));
+    try std.testing.expect(!unreachableFromFront("service/cable.zig"));
     try std.testing.expect(!unreachableFromFront("service/service.zig"));
+    try std.testing.expect(unreachableFromFront("Link/live.zig"));
     // The replay-word scan skips neither (task 9 review, Important 2).
     try std.testing.expect(!inNotInstalled("service/engine_runner.zig"));
     try std.testing.expect(!inNotInstalled("service/cable.zig"));
@@ -1642,8 +2030,9 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "service/service.zig", .code = "const c = @import(\"../../src/" ++ name ++ "/clock.zig\");", .why = "imports a path outside the source folder" },
         .{ .path = "testing/scripted_runner.zig", .code = "const e = @import(\"../" ++ name ++ "/engine.zig\");", .why = "reaches the interpreter" },
         .{ .path = "testing/scripted_runner.zig", .code = "const r = @import(\"../dev/run_jobs.zig\");", .why = "imports the dev runner" },
-        // (d): no other scanned file imports a listed service file or its helper.
-        .{ .path = "front.zig", .code = "const s = @import(\"service/service.zig\");", .why = "imports a service file that names the interpreter" },
+        // (d): no other scanned file imports a listed service file or its helper (front.zig and
+        // stdio.zig may since task 10: front_job_files).
+        .{ .path = "health.zig", .code = "const s = @import(\"service/service.zig\");", .why = "imports a service file that names the interpreter" },
         .{ .path = "describe.zig", .code = "const s = @import(\"service/shaping.zig\");", .why = "imports a service file that names the interpreter" },
         .{ .path = "service/request.zig", .code = "const s = @import(\"runner.zig\");", .why = "imports a service file that names the interpreter" },
         .{ .path = "service/new.zig", .code = "const s = @import(\"job_screen.zig\");", .why = "imports a service file that names the interpreter" },

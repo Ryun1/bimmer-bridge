@@ -106,6 +106,24 @@ pub fn build(b: *std.Build) void {
     if (!fixtures_untested) install_fixtures.step.dependOn(core_tests);
     b.step("fixtures", "Write the test SGBD fixtures to zig-out/fixtures/Ecu").dependOn(&install_fixtures.step);
 
+    // dev/golden/job-cases.json through the Zig front (src/testing/job_cases.zig): a test root of
+    // its own, built with the fixtures folder written above (plan 5, task 10).
+    const job_cases_options = b.addOptions();
+    job_cases_options.addOptionPath("fixtures_ecu", fixtures_dir);
+    const job_cases_mod = b.createModule(.{
+        .root_source_file = b.path("src/testing/job_cases.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = mod },
+            .{ .name = "job_cases_options", .module = job_cases_options.createModule() },
+        },
+    });
+    job_cases_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
+    const job_cases_tests = b.addRunArtifact(b.addTest(.{ .root_module = job_cases_mod }));
+    test_step.dependOn(&job_cases_tests.step);
+    core_tests.dependOn(&job_cases_tests.step);
+
     // The dev runner, ediabasd-run (src/dev/run_main.zig): BESTDIS's listing in Zig, and the
     // interpreter followed against a steps file. Never installed by the default step; `zig build
     // runner` installs zig-out/dev/ediabasd-run once every test passes. Its CLI tests run the

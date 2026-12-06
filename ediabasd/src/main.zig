@@ -130,14 +130,23 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
     if (std.mem.eql(u8, method, "unlatch")) return unlatch(io, arena, try cfg.latchPath(arena), out, err);
 
     if (std.mem.eql(u8, method, "serve")) {
-        var front = try Front.init(io, gpa, cfg, env, "zig-stdio");
-        defer front.deinit();
-        return ediabasd.stdio.run(gpa, &front, in, out);
+        // No cable: the installed binary runs no job (D1).
+        var front = try Front.init(io, gpa, cfg, env, "zig-stdio", .{});
+        errdefer front.deinit();
+        const code = try ediabasd.stdio.run(gpa, &front, in, out);
+        if (code == ediabasd.stdio.exit_stuck) {
+            // Ruling P5-F4: a stuck job's worker may still run; nothing it can reach is freed.
+            out.flush() catch {};
+            err.flush() catch {};
+            std.process.exit(code);
+        }
+        front.deinit();
+        return code;
     }
 
-    var front = try Front.init(io, gpa, cfg, env, "zig-cli");
+    var front = try Front.init(io, gpa, cfg, env, "zig-cli", .{});
     defer front.deinit();
-    const r = try front.handle(arena, method, .{ .object = p });
+    const r = try front.handle(arena, method, .{ .object = p }, null);
     const body: Value = switch (r) {
         .ok => |v| v,
         .failure => |f| blk: {
@@ -446,39 +455,55 @@ test "a HOME that is not an absolute path is a config error, not a state folder"
     try testing.expectEqualStrings("", r.stdout);
 }
 
-test "the installed executable holds nothing of the link, the recording opener, the interpreter or libkline's session" {
+test "the installed executable holds no opener of the cable or of a recording, and no test helper or dev tool" {
     // The compiled ediabasd (the artifact `zig build` installs) is read whole and its symbol table
     // searched: what the compiler kept is what the binary can run, whatever the source looks like
     // (a name built at compile time, an import the structure tests in src/root.zig could not
     // follow, a module build.zig wired in). The words are built from pieces, so that this file
-    // does not hold them. The scan first finds a symbol every build has: without a symbol table
+    // does not hold them. The scan first finds symbols every build has: without a symbol table
     // (a stripped build) it fails, as it could see nothing. A release build that renames or
     // inlines everything would see less; the tests run on the debug build.
+    //
+    // Since plan 5, task 10 the front builds the job service, so the binary holds the engine
+    // runner, the interpreter, the link and libkline's session methods (send, receive, cancel,
+    // and the mode that plays a recording back, which Session's methods switch over): the needles for those were
+    // taken out, each because the binary now links it, never to widen to "anything under
+    // service". What it must still not hold is any way to a cable or a recording: libkline's
+    // device and recording opens and its recording loader, the recording opener under testing/
+    // and every other test helper, and the dev tools. main.zig gives the front no cable (the
+    // main.zig structure test), so nothing can call an opener; this check keeps one from being
+    // linked at all.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const bin = try std.Io.Dir.cwd().readFileAlloc(testing.io, @import("cli_options").exe_path, arena.allocator(), .unlimited);
     try testing.expect(std.mem.indexOf(u8, bin, "front." ++ "Front.dispatch") != null);
+    // The scan sees the job service where it is linked.
+    try testing.expect(std.mem.indexOf(u8, bin, "engine_runner." ++ "EngineRunner") != null);
+    try testing.expect(std.mem.indexOf(u8, bin, "service." ++ "Service.runJob") != null);
     const needles = [_][]const u8{
-        // libkline's session (opens, sends, receives), its port and its recordings.
-        "session." ++ "Session.",
-        "port." ++ "Port.",
-        "recording" ++ ".",
-        // The link, the live interface among it.
-        "ob" ++ "d.",
-        "O" ++ "bd",
-        "params" ++ ".",
-        "live" ++ ".Live",
-        // The recording opener (any spelling of its name).
-        "e" ++ "play",
-        // The interpreter.
-        "machine." ++ "Machine",
-        "iface" ++ ".",
-        "host." ++ "JobHost",
-        "clock" ++ ".",
-        "errors" ++ ".",
-        // The dev tools and the link's golden-file reader.
+        // libkline's recording open and loader (a session plays a recording only through these).
+        // Not `recording.Recording`: a closed session frees the recording it may hold, so the
+        // Linux build keeps `Recording.deinit`, which opens nothing.
+        "open" ++ "Re" ++ "play",
+        "recording" ++ ".load",
+        // The recording opener under testing/ (any spelling of its name) and the cable over it.
+        "re" ++ "play.Re" ++ "play",
+        "Re" ++ "play.openSession",
+        "cable" ++ "_rig",
+        // Every other test helper.
+        "scripted" ++ "_runner",
+        "link" ++ "_cases",
+        "best" ++ "_asm",
+        "sgbd" ++ "_builder",
+        "job" ++ "_cases",
+        "trace" ++ "_follow",
+        "coverage" ++ "_model",
+        "test" ++ "ing.",
+        // The dev tools.
         "listing" ++ ".",
-        "link" ++ "_cases.",
+        "run" ++ "_jobs",
+        "gate" ++ "_screen",
+        "init" ++ "_census",
     };
     var found: usize = 0;
     for (needles) |n| if (std.mem.indexOf(u8, bin, n)) |at| {
@@ -487,8 +512,8 @@ test "the installed executable holds nothing of the link, the recording opener, 
     };
     try testing.expectEqual(0, found);
     // And libkline's device opens by their own names (its C entry point among them), the
-    // needles of src/testing/symbols.zig, which this file cannot import (the front reaches
-    // nothing under testing/ but its two builders).
+    // needles of src/testing/symbols.zig, which this file cannot import (main.zig names nothing
+    // of testing/).
     for (device_opens) |pieces| {
         const n = try std.mem.concat(arena.allocator(), u8, pieces);
         if (std.mem.indexOf(u8, bin, n)) |at| {
@@ -499,9 +524,6 @@ test "the installed executable holds nothing of the link, the recording opener, 
     try testing.expectEqual(0, found);
 }
 
-/// src/testing/symbols.zig's `device_opens`: in pieces, joined at run time, so that no binary holds
-/// them as data. A test in src/root.zig holds this copy equal to that list. (This file's test
-/// binary is held to the symbol check by src/dev/run_main.zig's tests, which can import it.)
 const device_opens = [_][]const []const u8{
     &.{ "session.", "Session.", "open", "Device" },
     &.{ "port.", "Port", ".open" },

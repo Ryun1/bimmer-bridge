@@ -24,6 +24,9 @@ pub const RecordedCable = struct {
     /// The next `fail_opens` opens fail with this reason (none: they open the recording).
     fail_with: live.Reason = .no_device,
     fail_opens: u32 = 0,
+    /// The latency label each session opened gets (a device's open sets one; a recording's
+    /// has none).
+    label: []const u8 = "",
 
     /// `path` must outlive the cable.
     pub fn init(gpa: Allocator, io: std.Io, path: []const u8, strict: bool) RecordedCable {
@@ -66,7 +69,10 @@ pub const RecordedCable = struct {
             return .{ .failed = self.fail_with };
         }
         const r = self.inner.openSession();
-        if (r == .session) self.opens += 1;
+        if (r == .session) {
+            self.opens += 1;
+            r.session.latency_label = self.label;
+        }
         return r;
     }
 
@@ -88,6 +94,36 @@ pub const RecordedCable = struct {
     fn nextFn(ctx: *anyopaque) void {
         const self: *RecordedCable = @ptrCast(@alignCast(ctx));
         self.lives += 1;
+    }
+};
+
+/// A cable no request may reach (the stdio cases': StdioCasesTests' cable and holder lookup
+/// that fail the test if asked): every open and holder lookup is counted, and an open finds no
+/// device.
+pub const NeverCable = struct {
+    opens: u32 = 0,
+    holder_checks: u32 = 0,
+
+    pub fn cable(self: *NeverCable) cable_mod.Cable {
+        return .{ .ctx = self, .opener = .{ .ctx = self, .openFn = openFn, .closeFn = closeFn }, .holdersFn = holdersFn };
+    }
+
+    fn openFn(ctx: *anyopaque) live.OpenResult {
+        const self: *NeverCable = @ptrCast(@alignCast(ctx));
+        self.opens += 1;
+        return .{ .failed = .no_device };
+    }
+
+    fn closeFn(ctx: *anyopaque, session: SessionPtr) void {
+        _ = ctx;
+        _ = session;
+    }
+
+    fn holdersFn(ctx: *anyopaque, arena: Allocator) Allocator.Error!cable_mod.Holders {
+        _ = arena;
+        const self: *NeverCable = @ptrCast(@alignCast(ctx));
+        self.holder_checks += 1;
+        return .none;
     }
 };
 

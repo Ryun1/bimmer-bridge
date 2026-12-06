@@ -56,7 +56,8 @@ const std = @import("std");
 const policy = @import("../policy.zig");
 const screen = @import("../screen.zig");
 const describe = @import("../describe.zig");
-const clock = @import("../interp/clock.zig");
+/// The interpreter's clock, which the service and the front time requests on.
+pub const clock = @import("../interp/clock.zig");
 const request = @import("request.zig");
 const error_map = @import("error_map.zig");
 const shaping = @import("shaping.zig");

@@ -1,7 +1,9 @@
 //! `health`: what docs/api.md gives for the native engine's health, with `engine`
 //! `"ediabasd-zig"`, found as engine/ediabasd-net/Front.cs `Health` finds it. Never opens the
-//! cable: the cable's USB identity, a try-lock of its lock file and the processes that have its
-//! device open only (kline's cable_state, identity and holders).
+//! cable: a cable the front was given that describes itself is reported as it says; otherwise
+//! the cable's USB identity, a try-lock of its lock file and the processes that have its device
+//! open only (kline's cable_state, identity and holders). `gate` is EdiabasdHost.CheckGate:
+//! whether the linked libkline's frame gate is this engine's own.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -29,6 +31,10 @@ pub fn health(
     approvals: *const screen.ApprovalList,
     approvals_problem: ?[]const u8,
     holders_failed: *?[]const u8,
+    /// The front's cable's own description (Cable.healthFn); null: libkline is asked.
+    cable: ?Value,
+    /// KlineTransport.LastOpenLatency: the last live session's open, or null.
+    latency: ?[]const u8,
 ) !Value {
     const latch_path = try cfg.latchPath(arena);
     const latch_value: Value = if (try latch.read(io, arena, latch_path)) |l| try latchValue(arena, l) else .null;
@@ -38,7 +44,7 @@ pub fn health(
         .{ "version", str(version) },
         .{ "kline", str(kline.version) },
         .{ "ecuPath", str(cfg.ecu_path) },
-        .{ "cable", try cableValue(io, arena, cfg.port, holders_failed) },
+        .{ "cable", cable orelse try cableValue(io, arena, cfg.port, latency, holders_failed) },
         .{ "policyVersion", if (loaded and p.version != null) .{ .integer = p.version.? } else .null },
         .{ "policySha256", if (loaded and p.sha256 != null) str(try arena.dupe(u8, &p.sha256.?)) else .null },
         .{ "latch", latch_value },
@@ -56,7 +62,7 @@ pub fn health(
 }
 
 /// The configured port, else the single FTDI cable, else absent or several.
-fn cableValue(io: std.Io, arena: Allocator, configured: ?[]const u8, holders_failed: *?[]const u8) !Value {
+fn cableValue(io: std.Io, arena: Allocator, configured: ?[]const u8, latency: ?[]const u8, holders_failed: *?[]const u8) !Value {
     var state: []const u8 = undefined;
     var port: ?[]const u8 = null;
     var holders: Value = .{ .array = std.json.Array.init(arena) };
@@ -82,8 +88,8 @@ fn cableValue(io: std.Io, arena: Allocator, configured: ?[]const u8, holders_fai
     return object(arena, &.{
         .{ "state", str(state) },
         .{ "port", if (port) |s| str(s) else .null },
-        // What the last live session's open applied: this engine opens none.
-        .{ "latency", .null },
+        // What the last live session's open applied (Front.cs:196).
+        .{ "latency", optStr(latency) },
         .{ "holders", holders },
     });
 }
@@ -153,19 +159,46 @@ fn processName(io: std.Io, arena: Allocator, pid: i32) ![]const u8 {
     }
 }
 
-/// The rule version and allow-list hash the linked kline's frame gate was built with; matches
-/// when both are this engine's own (its embedded policy/telegrams.json).
-fn gateValue(arena: Allocator) !Value {
+/// EdiabasdHost.CheckGate's answer: the linked libkline's rule version and list, whether both
+/// are this engine's own, and if not, why.
+pub const Gate = struct { rule_version: ?i64, list: ?[]const u8, matches: bool, problem: ?[]const u8 };
+
+/// The built engine's gate: the rule version and allow-list hash the linked kline's frame gate
+/// was built with, against this engine's own (its embedded policy/telegrams.json).
+pub fn gate(arena: Allocator) Allocator.Error!Gate {
     const own = @embedFile("telegrams_json");
     var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(own, &digest, .{});
     const own_list = std.fmt.bytesToHex(digest, .lower);
-    const list: []const u8 = kline.gate.list_sha256_12;
-    const matches = std.mem.eql(u8, list, own_list[0..12]) and ownRuleVersion(arena, own) == kline.gate.rule_version;
+    return gateOf(arena, kline.gate.rule_version, kline.gate.list_sha256_12, ownRuleVersion(arena, own), try arena.dupe(u8, own_list[0..12]));
+}
+
+/// EdiabasdHost.CheckGate (:212-244), from libkline's identity and this engine's own (null: it
+/// did not load). Its sentences are the reference's.
+pub fn gateOf(arena: Allocator, kline_version: i64, list: []const u8, own_version: ?i64, own_list: ?[]const u8) Allocator.Error!Gate {
+    const ov = own_version orelse return .{
+        .rule_version = kline_version,
+        .list = list,
+        .matches = false,
+        // EdiabasdHost.cs:228 gives TelegramRule's LoadError here; the embedded file's version
+        // is what this engine could not read.
+        .problem = "this engine's own telegram rule did not load: its version could not be read",
+    };
+    const ol = own_list orelse return .{ .rule_version = kline_version, .list = list, .matches = false, .problem = "this engine's own telegram rule did not load: it has no hash" };
+    var differs: std.ArrayList([]const u8) = .empty;
+    // EdiabasdHost.cs:234 and :239.
+    if (kline_version != ov) try differs.append(arena, try std.fmt.allocPrint(arena, "libkline enforces rule v{d} where this engine has rule v{d}", .{ kline_version, ov }));
+    if (!std.mem.eql(u8, list, ol)) try differs.append(arena, try std.fmt.allocPrint(arena, "libkline's allow-list is list {s} where this engine's is list {s}", .{ list, ol }));
+    const problem: ?[]const u8 = if (differs.items.len == 0) null else try std.mem.join(arena, "; ", differs.items);
+    return .{ .rule_version = kline_version, .list = list, .matches = problem == null, .problem = problem };
+}
+
+fn gateValue(arena: Allocator) !Value {
+    const g = try gate(arena);
     return object(arena, &.{
-        .{ "ruleVersion", .{ .integer = kline.gate.rule_version } },
-        .{ "list", str(list) },
-        .{ "matches", .{ .bool = matches } },
+        .{ "ruleVersion", if (g.rule_version) |v| .{ .integer = v } else .null },
+        .{ "list", optStr(g.list) },
+        .{ "matches", .{ .bool = g.matches } },
     });
 }
 
@@ -236,6 +269,9 @@ const Fixture = struct {
     cfg: config.Config,
     policy: policy.Policy,
     approvals: screen.ApprovalList,
+    /// What the front's cable says of itself (none: libkline is asked) and the last latency.
+    cable: ?Value = null,
+    latency: ?[]const u8 = null,
 
     fn init() !*Fixture {
         const f = try testing.allocator.create(Fixture);
@@ -261,6 +297,8 @@ const Fixture = struct {
         };
         f.policy = try policy.embedded(a);
         f.approvals = try screen.ApprovalList.init(a, reviewed);
+        f.cable = null;
+        f.latency = null;
         return f;
     }
 
@@ -272,7 +310,7 @@ const Fixture = struct {
 
     fn report(f: *Fixture, problem: ?[]const u8) !Value {
         var holders_failed: ?[]const u8 = null;
-        const h = try health(testing.io, f.arena.allocator(), &f.cfg, &f.policy, &f.approvals, problem, &holders_failed);
+        const h = try health(testing.io, f.arena.allocator(), &f.cfg, &f.policy, &f.approvals, problem, &holders_failed, f.cable, f.latency);
         try testing.expectEqual(null, holders_failed);
         return h;
     }
@@ -386,13 +424,13 @@ test "health: the policy's version and the SHA-256 of policy/policy.json" {
 test "health: the gate is the linked kline's and matches the embedded telegrams.json" {
     const f = try Fixture.init();
     defer f.deinit();
-    const gate = try get(try f.report(null), "gate");
-    try expectKeys(&.{ "ruleVersion", "list", "matches" }, gate);
-    try testing.expectEqual(@as(i64, kline.gate.rule_version), (try get(gate, "ruleVersion")).integer);
-    const list = (try get(gate, "list")).string;
+    const g = try get(try f.report(null), "gate");
+    try expectKeys(&.{ "ruleVersion", "list", "matches" }, g);
+    try testing.expectEqual(@as(i64, kline.gate.rule_version), (try get(g, "ruleVersion")).integer);
+    const list = (try get(g, "list")).string;
     try testing.expectEqual(12, list.len);
     for (list) |c| try testing.expect(std.ascii.isDigit(c) or (c >= 'a' and c <= 'f'));
-    try testing.expect((try get(gate, "matches")).bool);
+    try testing.expect((try get(g, "matches")).bool);
 }
 
 test "health: the latch, null until latch.json exists, then unreadable for a file that is not a latch" {
@@ -417,6 +455,41 @@ test "health: a configured port that does not exist is absent, with no holders" 
     try testing.expectEqualStrings("/dev/does-not-exist-ediabasd", (try get(cable, "port")).string);
     try testing.expect((try get(cable, "latency")) == .null);
     try testing.expectEqual(0, (try get(cable, "holders")).array.items.len);
+}
+
+test "health: a cable that describes itself is reported as it says; otherwise libkline is asked, as before" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const own = try std.json.parseFromSliceLeaky(Value, a, "{\"state\":\"given\",\"port\":\"the front's\",\"latency\":null,\"holders\":[]}", .{});
+    f.cable = own;
+    const said = try get(try f.report(null), "cable");
+    var out: std.Io.Writer.Allocating = .init(a);
+    try std.json.Stringify.value(said, .{}, &out.writer);
+    try testing.expectEqualStrings("{\"state\":\"given\",\"port\":\"the front's\",\"latency\":null,\"holders\":[]}", out.written());
+    // None given: libkline is asked about the configured port, which names no device.
+    f.cable = null;
+    const asked = try get(try f.report(null), "cable");
+    try testing.expectEqualStrings("absent", (try get(asked, "state")).string);
+    try testing.expectEqualStrings("/dev/does-not-exist-ediabasd", (try get(asked, "port")).string);
+}
+
+test "health: cable.latency is the last live session's" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    try testing.expect((try get(try get(try f.report(null), "cable"), "latency")) == .null);
+    f.latency = "16ms";
+    try testing.expectEqualStrings("16ms", (try get(try get(try f.report(null), "cable"), "latency")).string);
+}
+
+test "gate: the built engine's gate matches, with no problem" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const g = try gate(arena.allocator());
+    try testing.expect(g.matches);
+    try testing.expectEqual(null, g.problem);
+    try testing.expectEqual(@as(?i64, kline.gate.rule_version), g.rule_version);
+    try testing.expectEqualStrings(kline.gate.list_sha256_12, g.list.?);
 }
 
 test "health: approvals count the config's pinned and ignored entries, and the problem is shown" {
