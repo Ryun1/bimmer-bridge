@@ -2613,3 +2613,209 @@ test "gate-screen tallies the parameter blocks and the IFH-0041 traps around xse
     try testing.expectEqual(1, t.screened.tally.sgbds_trapping);
     try testing.expectEqual(1, t.screened.tally.sgbds_trapping_no_transport);
 }
+
+/// The worker's after_publish hook (a test hook) sets this: the test waits for a started job
+/// on an event, with no deadline and no second way to wait in the runner (ruling P5-R30 c).
+const Published = struct {
+    event: std.Io.Event = .unset,
+
+    fn hooks(self: *Published) ediabasd.service.engine_runner.TestHooks {
+        return .{ .ctx = self, .after_publish = set };
+    }
+
+    fn set(ctx: *anyopaque) void {
+        const self: *Published = @ptrCast(@alignCast(ctx));
+        self.event.set(testing.io);
+    }
+};
+
+/// What the engine runner's `_JOBCOMMENTS` of `job` gives (offline, the lookup in any case).
+const Ran = struct {
+    /// The job sets' entries as the engine made them, values as Windows-1252 bytes.
+    sets: []const ediabasd.interp.results.Set,
+};
+
+fn runJobComments(r: *ediabasd.service.engine_runner.EngineRunner, published: *Published, ecu: []const u8, job: []const u8) ?Ran {
+    const rr = r.runner();
+    published.event.reset();
+    rr.start(.{ .ecu = ecu, .job = "_JOBCOMMENTS", .args = job });
+    published.event.waitUncancelable(testing.io);
+    if (rr.state() != .ready) return null;
+    const sets = rr.sets() orelse return null;
+    return .{ .sets = sets[1..] };
+}
+
+/// The raw set: every entry's text in order (what the engine gives, before any reading).
+fn rawLines(a: std.mem.Allocator, ran: Ran) ![]const []const u8 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    for (ran.sets) |set| for (set.entries) |e| try lines.append(a, try ediabasd.win1252.decodeAlloc(a, e.value.text));
+    return lines.items;
+}
+
+/// The description the reference's screen judges, ported from the C# source (ruling P5-R30 a),
+/// not read through Files, sgbd.zig or job_screen:
+/// - vm-agent/EdiabasAgent.Core/EdiabasService.cs:970-987 ReadDescription: the values of every
+///   job set (sets 1..n, ResultShaping.ReadAll :26-41), in order, as text (AsText :102), those
+///   that are not null and not empty.
+/// - ResultShaping.cs:43-64 ReadSet: for each entry in the set's order (apiResultName,
+///   NativeEdiabasApi.cs:539-550: `dict.Values.ElementAt(i - 1).Name`, the name as written), a
+///   name seen before in the set is skipped; its value is ReadValue(name).
+/// - ResultShaping.cs:66-99 ReadValue and NativeEdiabasApi.cs:552-574, :631-648, :666-670:
+///   apiResultFormat and apiResultText look the name up as `name.ToUpperInvariant()` in the
+///   set's dictionary (upstream's VJobJobComments makes it `new Dictionary<string,
+///   ResultData>()`, ordinal: EdiabasNet.cs:5977). A name not in upper case finds the entry of
+///   its upper case if there is one, else nothing: the value is null and dropped. Text is the
+///   entry's string.
+/// `_JOBCOMMENTS` makes text entries only and ASCII names ("<JOBCOMMENT in any case><n>"); any
+/// other entry fails the test rather than be guessed at.
+fn screenLines(a: std.mem.Allocator, ran: Ran) ![]const []const u8 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    for (ran.sets) |set| {
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        for (set.entries) |e| {
+            if (e.name.len == 0) continue;
+            if (seen.contains(e.name)) continue;
+            try seen.put(a, e.name, {});
+            for (e.name) |c| if (!std.ascii.isAscii(c)) return error.TestUnexpectedResult;
+            const upper = try std.ascii.allocUpperString(a, e.name);
+            const found = for (set.entries) |x| {
+                if (std.mem.eql(u8, x.name, upper)) break x;
+            } else null;
+            const x = found orelse continue; // apiResultFormat fails: null, dropped
+            if (x.type != .S) return error.TestUnexpectedResult;
+            if (x.value.text.len == 0) continue;
+            try lines.append(a, try ediabasd.win1252.decodeAlloc(a, x.value.text));
+        }
+    }
+    return lines.items;
+}
+
+fn sameLines(x: []const []const u8, y: []const []const u8) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |p, q| if (!std.mem.eql(u8, p, q)) return false;
+    return true;
+}
+
+/// The one job whose raw `_JOBCOMMENTS` set holds a line the reference's screen does not read
+/// (ruling P5-R30 b): its key is written in lower case ("jobcomment:"), upstream's
+/// VJobJobComments takes it (EdiabasNet.cs:5986, OrdinalIgnoreCase) under the name
+/// "jobcomment1", and apiResultText finds no "JOBCOMMENT1". dev/golden/job-cases.json's "screen:
+/// shape: a lower-case jobcomment: line is read by neither" holds the .NET service running it: the
+/// hole is the reference's own, held here by name, not missed. No other job may be listed.
+const raw_differs = [_]struct { file: []const u8, job: []const u8, raw: []const []const u8, files: []const []const u8 }{
+    .{ .file = "fix_shapes.prg", .job = "STATUS_KOMMENTAR_KLEIN", .raw = &.{ "Status lesen", "Wert schreiben" }, .files = &.{"Status lesen"} },
+};
+
+/// For each job of each .prg in `ecu_path`: what `Files` gives is the engine's `_JOBCOMMENTS`,
+/// or `absent`. Returns how many jobs were compared line by line; prints each difference.
+fn sameDescriptions(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, ecu_path: []const u8, differences: *usize, raw_listed: *usize) !usize {
+    var state = testing.tmpDir(.{});
+    defer state.cleanup();
+    const root = try state.dir.realPathFileAlloc(io, ".", a);
+    const recording = try ediabasd.testing.cable_rig.writeRecording(a, io, state.dir, "cable.jsonl", "[]");
+    var cab: ediabasd.testing.cable_rig.RecordedCable = .init(testing.allocator, io, recording, false);
+    defer cab.deinit();
+    var lt: ediabasd.latch.Latch = .init(io, testing.allocator, try std.fs.path.join(a, &.{ root, "latch.json" }), null);
+    defer lt.deinit();
+    var fixed: ediabasd.interp.clock.Fixed = .{ .gpa = testing.allocator, .local = .{ .year = 2026, .month = 12, .day = 6, .hour = 12, .minute = 0, .second = 0, .ticks_ms = 0 } };
+    defer fixed.deinit();
+    var r: ediabasd.service.engine_runner.EngineRunner = .init(.{
+        .io = io,
+        .gpa = testing.allocator,
+        .ecu_path = ecu_path,
+        .cable = cab.cable(),
+        .latch = &lt,
+        .variants_path = try std.fs.path.join(a, &.{ root, "variants.json" }),
+        .trace_dir = null,
+        .clock = fixed.clock(),
+        .ende_grace_ms = null,
+    });
+    defer r.deinit();
+    r.runner().begin();
+    defer r.runner().end();
+    var files: ediabasd.service.job_screen.Files = .init(a, io, ecu_path);
+    const src = files.source();
+
+    var published: Published = .{};
+    r.test_hooks = published.hooks();
+    defer r.test_hooks = null;
+
+    var compared: usize = 0;
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file or !std.ascii.endsWithIgnoreCase(entry.name, ".prg")) continue;
+        const ecu = entry.name[0 .. entry.name.len - ".prg".len];
+        var diag: sgbd.Diagnostic = .{};
+        const data = try dir.readFileAlloc(io, entry.name, a, .limited(sgbd.max_file_bytes));
+        const f = sgbd.parse(a, data, &diag) catch continue; // Files answers failed: refused
+        for (f.jobs) |j| {
+            const given = switch (try src.description(a, ecu, j.name)) {
+                .lines => |l| l,
+                .absent, .failed => continue,
+            };
+            compared += 1;
+            const ran = runJobComments(&r, &published, ecu, j.name);
+            const seen = if (ran) |x| try screenLines(a, x) else null;
+            if (seen == null or !sameLines(seen.?, given)) {
+                differences.* += 1;
+                std.debug.print("{s} {s}: Files gives {d} lines, the reference's reading of the engine's _JOBCOMMENTS {?d}\n", .{ entry.name, j.name, given.len, if (seen) |l| l.len else null });
+                for (given) |l| std.debug.print("  Files:  {s}\n", .{l});
+                if (seen) |lines| for (lines) |l| std.debug.print("  engine: {s}\n", .{l});
+            }
+            // The raw set: equal to the reading but for the jobs listed by name, each held to
+            // both of its answers.
+            const raw = if (ran) |x| try rawLines(a, x) else continue;
+            const listed = for (raw_differs) |d| {
+                if (std.mem.eql(u8, d.file, entry.name) and std.mem.eql(u8, d.job, j.name)) break d;
+            } else null;
+            if (listed) |d| {
+                raw_listed.* += 1;
+                if (!sameLines(raw, d.raw) or !sameLines(given, d.files)) {
+                    differences.* += 1;
+                    std.debug.print("{s} {s}: listed, but its answers changed\n", .{ entry.name, j.name });
+                }
+            } else if (seen != null and !sameLines(raw, seen.?)) {
+                // Not a failure of the screen (the reading is what it judges), but no other job
+                // may differ on the raw set unlisted.
+                differences.* += 1;
+                std.debug.print("{s} {s}: the raw set differs from the reference's reading, and the job is not listed\n", .{ entry.name, j.name });
+                for (raw) |l| std.debug.print("  raw:    {s}\n", .{l});
+            }
+        }
+    }
+    return compared;
+}
+
+test "P5-R14 (e): for every job of every fixture and upstream test SGBD, Files' description is the engine runner's _JOBCOMMENTS as the reference's screen reads it, or absent" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    var differences: usize = 0;
+    var raw_listed: usize = 0;
+
+    // The fixtures, as `main` writes them.
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    for ([_]struct { []const u8, []u8 }{
+        .{ "fix_core.prg", fixCore(a) },          .{ "fix_files.prg", fixFiles(a) }, .{ "fix_host.prg", fixHost(a) },
+        .{ "fix_iface.prg", fixIface(a) },        .{ "fix_clock.prg", fixClock(a) }, .{ "fix_gate.prg", fixGate(a) },
+        .{ "fix_gate_dcan.prg", fixGateDcan(a) },
+    }) |w| try tmp.dir.writeFile(io, .{ .sub_path = w[0], .data = w[1] });
+    try writeJobFixtures(io, tmp.dir, a);
+    const fixtures_path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const in_fixtures = try sameDescriptions(a, io, tmp.dir, fixtures_path, &differences, &raw_listed);
+
+    // Upstream's test SGBDs.
+    var ecu_dir = try ediabasd.testing.ecu.openTestEcu(io);
+    defer ecu_dir.close(io);
+    const ecu_path = try ecu_dir.realPathFileAlloc(io, ".", a);
+    const in_upstream = try sameDescriptions(a, io, ecu_dir, ecu_path, &differences, &raw_listed);
+
+    std.debug.print("P5-R14 (e): {d} fixture jobs and {d} upstream test jobs compared\n", .{ in_fixtures, in_upstream });
+    try testing.expectEqual(0, differences);
+    // Every listed job was met.
+    try testing.expectEqual(raw_differs.len, raw_listed);
+    try testing.expect(in_fixtures >= 20);
+    try testing.expect(in_upstream >= 5);
+}
