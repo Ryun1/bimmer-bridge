@@ -490,6 +490,10 @@ fn moveSession(io: std.Io, arena: Allocator, record_dir: []const u8, run_name: [
     const why: ?[]const u8 = why: {
         if (files.items.len != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} files, not one", .{ folder, files.items.len });
         const only = files.items[0];
+        // A regular file past the bound is not read (readText would refuse it as not a file).
+        if (cwd.statFile(io, only, .{})) |st| {
+            if (st.kind == .file and st.size > max_recording) break :why try std.fmt.allocPrint(arena, "{s} is larger than 256 MiB", .{only});
+        } else |_| {}
         const text = replay_mod.readText(io, arena, only, max_recording) orelse break :why try std.fmt.allocPrint(arena, "{s} is not a file", .{only});
         const n = openEvents(arena, text);
         if (n != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} sessions (\"open\" events), not one: split it with node dev/telegrams.ts split", .{ only, n });
@@ -1165,6 +1169,25 @@ fn oneSet(a: Allocator, entries: []const results.Entry, formats: []const []const
 
 fn res(name: []const u8, t: numbers.ResultType, v: numbers.Result) results.Entry {
     return .{ .name = name, .type = t, .value = v };
+}
+
+test "moveSession: a recording over the size bound is said to be larger, not \"not a file\"" {
+    // Final review B, Minor 6. A sparse file one byte past the bound: nothing is read or moved.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "rec/r1");
+    const f = try tmp.dir.createFile(io, "rec/r1/kline-1.jsonl", .{});
+    try f.setLength(io, max_recording + 1);
+    f.close(io);
+    const dir = try tmp.dir.realPathFileAlloc(io, "rec", a);
+    const why = (try moveSession(io, a, dir, "r1")) orelse return error.TestUnexpectedResult;
+    const only = try std.fs.path.join(a, &.{ dir, "r1", "kline-1.jsonl" });
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "r1: its recording was not moved to {s}/r1.jsonl: {s} is larger than 256 MiB; the files stay where they are", .{ dir, only }), why);
+    try tmp.dir.access(io, "rec/r1/kline-1.jsonl", .{});
 }
 
 test "record: a result's type name and value as coverage run writes them, one case per ResultType" {
