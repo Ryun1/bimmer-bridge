@@ -156,7 +156,6 @@ pub fn parAfter(block: []const u32, parsed: Parsed, previous: Par) Par {
     };
 }
 
-/// .NET's IndexOutOfRangeException message (as in src/interp/ops_core.zig).
 /// .NET's IndexOutOfRangeException message (the link's transmit throws it too, Obd:4122).
 pub const index_out_of_range = "Index was outside the bounds of the array.";
 
