@@ -274,16 +274,20 @@ export function notStarted(x: Answer): boolean {
 
 /**
  * How the Zig engine's answer to a job request stands against the .NET engine's (the reference).
- * `ZIG_STARTED_WHAT_NET_REFUSED` is the stopping class: the reference did not start the job
- * (`notStarted`) and the Zig engine's answer does not say so (any other error, the tool's own
- * included, may mean the job was started).
+ * The two sides are judged by different sets (ruling P5-R23 (b)): the .NET side did not start the
+ * job by the wide rule (`notStarted`); the Zig side only when it answers one of the five
+ * `REFUSALS`, and any other Zig answer (`not_run` and `cable_in_use` can follow a job that
+ * started; the tool's own timeout or exit) is taken as possibly started.
+ * `ZIG_STARTED_WHAT_NET_REFUSED`, the stopping class: the .NET side did not start it and the Zig
+ * side did not refuse. `zig_refuses_more`: the Zig side refused and the .NET side did not refuse
+ * by the wide rule. `both_refuse`: both, with different codes.
  */
 export type ScreenClass = "same" | "message_only" | "both_refuse" | "zig_refuses_more" | "ZIG_STARTED_WHAT_NET_REFUSED" | "different";
 
 /** Classifies one job request's two answers; `durationMs` at any depth is not compared, and the
  * tool's own failure on either side is never `same` or `message_only`. */
 export function classifyScreen(net: Answer, zig: Answer): ScreenClass {
-  const [rn, rz] = [notStarted(net), notStarted(zig)];
+  const [rn, rz] = [notStarted(net), !zig.ok && REFUSALS.has(zig.error.code)];
   if (rn && !rz) return "ZIG_STARTED_WHAT_NET_REFUSED";
   if (rz && !rn) return "zig_refuses_more";
   if (rn && rz && !net.ok && !zig.ok && net.error.code !== zig.error.code) return "both_refuse";

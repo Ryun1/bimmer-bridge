@@ -52,15 +52,15 @@
  * seeded; a folder under the owner's ~/.local/state (or $XDG_STATE_HOME) is refused. A file whose
  * `describe` list fails on either side gets a row of its own (job ""). Rows are written as they
  * are made. Both resume past what --out holds (`jobs`: by index and request, refusing an --out
- * made from other requests; `screen`: every file but the last, and the last past its rows), end
- * with a tally by class, and exit 1 when anything differed or nothing was asked, 3 when any row
- * is ZIG_STARTED_WHAT_NET_REFUSED (the plan's stopping class: the Zig engine started a job the
- * .NET engine did not, P5-R23), 2 on a usage error, a refused state folder or --out, an engine
- * that is not a replay build, or listings that differ. An error during a run still tallies
- * --out: 3 when a stopping row is there, else 2. Engine-supplied text is printed with control
- * characters escaped.
+ * made from other requests; `screen`: a request is skipped only when --out holds its row; a torn
+ * last line is reported and asked again), end with a tally by class, and exit 1 when anything
+ * differed or nothing was asked, 3 when any row is ZIG_STARTED_WHAT_NET_REFUSED (the plan's
+ * stopping class: the Zig engine started a job the .NET engine did not, P5-R23), 2 on a usage
+ * error, a refused state folder or --out, an engine that is not a replay build, or listings that
+ * differ. Listings that differ, or an error during a run, still tally --out: 3 when a stopping
+ * row is there, else 2. Engine-supplied text is printed with control characters escaped.
  */
-import { existsSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import {
@@ -388,13 +388,57 @@ function readRequests(path: string): JobRequest[] {
     });
 }
 
-const readLines = <T>(path: string): T[] =>
-  existsSync(path)
-    ? readFileSync(path, "utf8")
-        .split("\n")
-        .filter((l) => l.trim())
-        .map((l) => JSON.parse(l) as T)
-    : [];
+/** --out files whose torn last line has been reported (once a run). */
+const tornReported = new Set<string>();
+
+/**
+ * The rows of an --out file. A last line that does not parse (a run killed or failing in the
+ * middle of a write) is torn: it is reported, left out, and its request is asked again (the next
+ * append cuts it off first, `appendRow`). A line that does not parse with a line after it is an error.
+ */
+function readLines<T>(path: string): T[] {
+  if (!existsSync(path)) return [];
+  const lines = readFileSync(path, "utf8").split("\n");
+  let last = lines.length - 1;
+  while (last >= 0 && !lines[last]!.trim()) last--;
+  const rows: T[] = [];
+  for (let i = 0; i <= last; i++) {
+    const line = lines[i]!;
+    if (!line.trim()) continue;
+    try {
+      rows.push(JSON.parse(line) as T);
+    } catch {
+      if (i !== last) throw new Error(`${path}:${i + 1}: not JSON (a line before the last; the file was changed by something else)`);
+      if (!tornReported.has(path)) say(`warning: the last line of ${path} is torn; it is left out, and its request is asked again`);
+      tornReported.add(path);
+    }
+  }
+  return rows;
+}
+
+/** --out files already checked for a torn end this run. */
+const repaired = new Set<string>();
+
+/** Appends one row to --out; before the first append of a run, a torn last line is cut off and a
+ * last line with no newline is ended, so the row starts a line of its own. */
+function appendRow(out: string, row: unknown): void {
+  if (!repaired.has(out) && existsSync(out)) {
+    const buf = readFileSync(out);
+    let end = buf.length;
+    while (end > 0 && (buf[end - 1] === 0x0a || buf[end - 1] === 0x0d || buf[end - 1] === 0x20)) end--;
+    if (end > 0) {
+      const start = buf.lastIndexOf(0x0a, end - 1) + 1;
+      try {
+        JSON.parse(buf.subarray(start, end).toString("utf8"));
+        if (buf[buf.length - 1] !== 0x0a) appendFileSync(out, "\n");
+      } catch {
+        truncateSync(out, start);
+      }
+    }
+  }
+  repaired.add(out);
+  appendFileSync(out, `${JSON.stringify(row)}\n`);
+}
 
 const codeOf = (x: Answer): string | null => (x.ok ? null : x.error.code);
 
@@ -474,7 +518,7 @@ async function runJobs(net: ReplayEngine, zig: ReplayEngine, args: ReplayArgs, r
       zig: codeOf(b.answer),
       recording: { net: a.recording, zig: b.recording },
     };
-    appendFileSync(args.out, `${JSON.stringify(row)}\n`);
+    appendRow(args.out, row);
     say(`${index}: ${cls}`);
   }
 }
@@ -495,19 +539,20 @@ const jobNames = (x: Answer): string[] => {
 /** The job of the row for a file's `describe` list that failed on either side (no job asked by it). */
 const LIST_ROW = "";
 
-/** A row's place in a file, for resuming inside the file a run stopped in. */
-const rowKey = (r: { job: string; args: boolean }) => `${r.job}\u0000${r.args}`;
+/** A row's request: file, job (LIST_ROW for the file's list), with or without args. Resume skips a
+ * request only when --out holds its row; no file is ever taken as finished from its place. */
+const rowKey = (r: { ecu: string; job: string; args: boolean }) => `${r.ecu}\u0000${r.job}\u0000${r.args}`;
 
 /**
  * Screens one file; each row is appended to --out as it is made, so a row of the stopping class
- * is on disk before anything that can throw. `skip` holds the rows of this file already there (a
- * run that stopped inside it), whose requests are not sent again.
+ * is on disk before anything that can throw. `done` holds the keys of the rows --out already has
+ * (`rowKey`), whose requests are not sent again.
  */
-async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string, out: string, skip: Set<string>): Promise<ScreenRow[]> {
+async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string, out: string, done: Set<string>): Promise<ScreenRow[]> {
   const rows: ScreenRow[] = [];
   const add = (row: ScreenRow) => {
-    if (skip.has(rowKey(row))) return;
-    appendFileSync(out, `${JSON.stringify(row)}\n`);
+    if (done.has(rowKey(row))) return;
+    appendRow(out, row);
     rows.push(row);
   };
   const [ln, lz] = [(await net.ask("describe", { ecu })).answer, (await zig.ask("describe", { ecu })).answer];
@@ -524,13 +569,15 @@ async function screenEcu(net: ReplayEngine, zig: ReplayEngine, ecu: string, out:
   const jobs = [...nn, ...nz.filter((n) => !nn.includes(n))];
   if (ln.ok && lz.ok && (jobs.length !== nn.length || nz.length !== nn.length)) say(`${ecu}: the engines' describe lists differ; every job either lists is screened`);
   for (const job of jobs) {
+    // Both job requests already in --out: nothing of this job is asked again.
+    if (done.has(rowKey({ ecu, job, args: false })) && done.has(rowKey({ ecu, job, args: true }))) continue;
     const [da, db] = [(await net.ask("describe", { ecu, job })).answer, (await zig.ask("describe", { ecu, job })).answer];
     const [na, nb] = [description(da), description(db)];
     const described = diffValues({ descriptionHash: na.descriptionHash, verdict: { review: na.review } }, { descriptionHash: nb.descriptionHash, verdict: { review: nb.review } }, "describe");
     const variants: { args: boolean; params: Record<string, unknown> }[] = [{ args: false, params: { ecu, job } }];
     if (na.argumentCount > 0 || nb.argumentCount > 0) variants.push({ args: true, params: { ecu, job, args: "0" } });
     for (const v of variants) {
-      if (skip.has(rowKey({ job, args: v.args }))) continue;
+      if (done.has(rowKey({ ecu, job, args: v.args }))) continue;
       const a = (await net.ask("job", v.params)).answer;
       const b = (await zig.ask("job", v.params)).answer;
       add({
@@ -559,51 +606,58 @@ async function runScreen(net: ReplayEngine, zig: ReplayEngine, args: ReplayArgs)
   if (list.truncated) say(`warning: ecus lists only the first ${list.files?.length ?? 0} files of the Ecu folder; the rest are not screened`);
   const listed = uniqueEcus((list.files ?? []).map((f) => ({ ecu: f.name.toUpperCase(), type: f.type })));
   for (const name of args.only) if (!listed.some((f) => f.ecu === name)) say(`warning: --only ${name}: no such file in the listing`);
-  // Files are screened in order and rows written as they are made, so every file in --out but the
-  // last is whole; the last may have been stopped inside, and is screened again past its rows.
-  const previous = readLines<ScreenRow>(args.out);
-  const last = previous.at(-1)?.ecu;
-  const done = new Set(previous.map((r) => r.ecu).filter((e) => e !== last));
-  const partial = new Set(previous.filter((r) => r.ecu === last).map(rowKey));
+  // Resume by what was asked: every file's lists are read again, and a request is skipped only
+  // when --out holds its row. --limit counts the files that gained rows in this run.
+  const done = new Set(readLines<ScreenRow>(args.out).map(rowKey));
   let count = 0;
   for (const f of listed.filter((x) => args.only.length === 0 || args.only.includes(x.ecu))) {
-    if (done.has(f.ecu)) continue;
     if (args.limit !== undefined && count >= args.limit) break;
+    const rows = await screenEcu(net, zig, f.ecu, args.out, done);
+    if (rows.length === 0) continue;
     count++;
-    const rows = await screenEcu(net, zig, f.ecu, args.out, f.ecu === last ? partial : new Set());
     say(`${f.ecu}: ${rows.length} rows, ${rows.filter((r) => r.class !== "same").length} not the same`);
   }
   return true;
 }
 
+/** Prints one group of the tally: its count and its classes. */
+function printClasses(what: string, classes: ScreenClass[]): void {
+  print(`${what}: ${classes.length}`);
+  for (const c of RANK) {
+    const n = classes.filter((x) => x === c).length;
+    if (n > 0) print(`  ${c}: ${n}`);
+  }
+}
+
 /**
- * Prints the tally by class of the whole --out file and returns the exit code: 3 on the stopping
- * class; else 1 on any other difference, or when there is nothing to tally (`rows` counts the
- * rows that asked a job: a run that asked none never exits 0); else 0.
+ * Prints the tally by class of the whole --out file (in `screen`, job rows and list rows apart)
+ * and returns the exit code: 3 on the stopping class; else 1 on any other difference, or when no
+ * job was asked (a run that asked none never exits 0); else 0.
  */
-function tallyByClass(classes: ScreenClass[], what: string, rows: number): number {
-  const counts = new Map<ScreenClass, number>();
-  for (const c of classes) counts.set(c, (counts.get(c) ?? 0) + 1);
-  print(`${what}: ${rows}`);
-  for (const c of RANK) if (counts.has(c)) print(`  ${c}: ${counts.get(c)}`);
-  if (counts.has("ZIG_STARTED_WHAT_NET_REFUSED")) {
+function tallyOut(mode: "jobs" | "screen", out: string): number {
+  let asked: ScreenClass[];
+  let all: ScreenClass[];
+  if (mode === "jobs") {
+    asked = readLines<JobsRow>(out).map((r) => r.class);
+    all = asked;
+    printClasses("requests", asked);
+  } else {
+    const rows = readLines<ScreenRow>(out);
+    asked = rows.filter((r) => r.job !== LIST_ROW).map((r) => r.class);
+    const lists = rows.filter((r) => r.job === LIST_ROW).map((r) => r.class);
+    all = [...asked, ...lists];
+    printClasses("job requests", asked);
+    if (lists.length > 0) printClasses("file lists that failed on either side", lists);
+  }
+  if (all.includes("ZIG_STARTED_WHAT_NET_REFUSED")) {
     print("STOP: the Zig engine started a job the .NET engine did not");
     return 3;
   }
-  if (rows === 0) {
-    print(`no ${what === "requests" ? "request was run" : "job request was screened"}`);
+  if (asked.length === 0) {
+    print(`no ${mode === "jobs" ? "request was run" : "job request was screened"}`);
     return 1;
   }
-  return classes.every((c) => c === "same") ? 0 : 1;
-}
-
-function tallyOut(mode: "jobs" | "screen", out: string): number {
-  if (mode === "jobs") {
-    const rows = readLines<JobsRow>(out);
-    return tallyByClass(rows.map((r) => r.class), "requests", rows.length);
-  }
-  const rows = readLines<ScreenRow>(out);
-  return tallyByClass(rows.map((r) => r.class), "job requests", rows.filter((r) => r.job !== LIST_ROW).length);
+  return all.every((c) => c === "same") ? 0 : 1;
 }
 
 async function replayMain(mode: "jobs" | "screen", argv: string[]): Promise<number> {
@@ -646,7 +700,7 @@ async function replayMain(mode: "jobs" | "screen", argv: string[]): Promise<numb
     say(`net: ${net.engineName}, zig: ${zig.engineName}; both replay builds`);
     try {
       if (mode === "jobs") await runJobs(net, zig, args, requests);
-      else if (!(await runScreen(net, zig, args))) return 2;
+      else if (!(await runScreen(net, zig, args))) return tallyOut(mode, args.out) === 3 ? 3 : 2; // the listings differ: --out is still tallied
     } catch (e) {
       // An error inside the run (a replacement engine that is not a replay build, a write that
       // failed) hides nothing already in --out: it is tallied, and a stopping row there is still 3.

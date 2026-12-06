@@ -479,7 +479,8 @@ describe("classifyScreen: P5-R23", () => {
     for (const x of before) {
       expect(notStarted(x)).toBe(true);
       expect(classifyScreen(x, ok({ sets: [] }))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
-      expect(classifyScreen(ok({ sets: [] }), x)).toBe("zig_refuses_more");
+      // P5-R23 (b): the Zig side did not start only by REFUSALS; any other Zig error may have started.
+      expect(classifyScreen(ok({ sets: [] }), x)).toBe(!x.ok && REFUSALS.has(x.error.code) ? "zig_refuses_more" : "different");
     }
     expect(classifyScreen(notFound, err("job_not_allowed"))).toBe("both_refuse");
     // An EDIABAS error with another number, or a frame refused mid-job, came after the job started.
@@ -488,6 +489,35 @@ describe("classifyScreen: P5-R23", () => {
       expect(notStarted(x)).toBe(false);
       expect(classifyScreen(x, ok({ sets: [] }))).toBe("different");
     }
+  });
+});
+
+describe("classifyScreen: P5-R23 (b)", () => {
+  it("classifyScreen: the Zig side did not start only when it answers one of the five REFUSALS", () => {
+    const fail = (code: string, details: unknown = null) => err(code, "m", details);
+    expect(classifyScreen(fail("job_not_allowed"), fail("not_run"))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(fail("job_not_allowed"), fail("cable_in_use"))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    expect(classifyScreen(fail("job_needs_review"), fail("ediabas_error", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" }))).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    // Every .NET answer of the wide set against every Zig answer outside REFUSALS that we can name.
+    const wide = [...[...NOT_STARTED].map((c) => fail(c)), fail("ediabas_error", { errorCode: 98 }), fail("frame_refused", { latched: true })];
+    const zigCodes = [
+      ...[...NOT_STARTED].filter((c) => !REFUSALS.has(c)).map((c) => fail(c)),
+      fail("ediabas_error", { errorCode: 98 }),
+      fail("ediabas_error", { errorCode: 90 }),
+      fail("frame_refused", { latched: true }),
+      fail("frame_refused", { errorCode: 9005 }),
+      fail("job_timeout"),
+      fail("needs_car"),
+      fail("engine_timeout"),
+      fail("engine_exited"),
+      ok({ sets: [] }),
+    ];
+    for (const net of wide) for (const zig of zigCodes) expect(classifyScreen(net, zig), `${JSON.stringify(net)} / ${JSON.stringify(zig)}`).toBe("ZIG_STARTED_WHAT_NET_REFUSED");
+    // Both sides refusing: both_refuse with different codes, as the answers compare with one code.
+    expect(classifyScreen(fail("not_run"), fail("job_not_allowed"))).toBe("both_refuse");
+    expect(classifyScreen(fail("job_not_allowed"), fail("job_not_allowed"))).toBe("same");
+    // The Zig side refuses and the .NET side did not refuse by the wide set.
+    expect(classifyScreen(fail("job_timeout"), fail("job_needs_review"))).toBe("zig_refuses_more");
   });
 });
 
@@ -637,7 +667,7 @@ describe("engine-diff.ts jobs and screen against two fake engines", () => {
 
   // Fix round 1 (task-13-review.md; ruling P5-R23).
 
-  it("screen: a job only the Zig engine lists and runs is the stopping class; the mirror is zig_refuses_more", () => {
+  it("screen: a job only the Zig engine lists and runs is the stopping class; the mirror is different", () => {
     const out = join(dir, "screen.jsonl");
     const r = runMode("screen", fake("net", {}), fake("zig", { FAKE_ENGINE_EXTRA_JOB: "READ_Z" }), out, ["--only", "syn"]);
     expect(r.status, r.stderr).toBe(3);
@@ -645,7 +675,8 @@ describe("engine-diff.ts jobs and screen against two fake engines", () => {
     const mirror = join(dir, "mirror.jsonl");
     const m = runMode("screen", fake("net2", { FAKE_ENGINE_EXTRA_JOB: "READ_Z" }), fake("zig2", {}), mirror, ["--only", "syn"]);
     expect(m.status, m.stderr).toBe(1);
-    expect(lines<ScreenRow>(mirror).find((x) => x.job === "READ_Z")).toMatchObject({ net: null, zig: "ediabas_error", class: "zig_refuses_more" });
+    // P5-R23 (b): the Zig side's ediabas_error 98 is not one of REFUSALS, so it is not judged "did not start".
+    expect(lines<ScreenRow>(mirror).find((x) => x.job === "READ_Z")).toMatchObject({ net: null, zig: "ediabas_error", class: "different" });
   }, 60_000);
 
   it("an error during a run still tallies --out: exit 3 with a stopping row there, 2 without", () => {
@@ -694,6 +725,9 @@ describe("engine-diff.ts jobs and screen against two fake engines", () => {
       { ecu: "SYNG", job: "", args: false, net: "needs_car", zig: "needs_car", class: "same" },
     ]);
     expect(r.stdout).toContain("no job request was screened");
+    // N5: list rows are counted apart from job rows.
+    expect(r.stdout).toContain("job requests: 0\n");
+    expect(r.stdout).toContain("file lists that failed on either side: 2\n  same: 2\n");
     // Two different failures are a difference.
     const out2 = join(dir, "screen2.jsonl");
     const d = runMode("screen", fake("net2", { FAKE_ENGINE_LIST_FAIL: "sgbd_unreadable" }), fake("zig2", { FAKE_ENGINE_LIST_FAIL: "ediabas_error" }), out2, ["--only", "syn"]);
@@ -744,6 +778,60 @@ describe("engine-diff.ts jobs and screen against two fake engines", () => {
     write(["INFO", "READ_B", "READ_C"]);
     expect(runMode("jobs", net, zig, out, ["--requests", requests]).status).toBe(0);
     expect(lines<{ index: number }>(out).map((x) => x.index)).toEqual([0, 1, 2]);
+  }, 60_000);
+
+  // Fix round 2 (task-13-rereview-1.md).
+
+  it("screen: resume skips only what --out holds, whatever order earlier runs wrote it in", () => {
+    const out = join(dir, "screen.jsonl");
+    const net = fake("net", {});
+    // Run 1 stops inside SYN: the Zig side exits on READ_B and its replacement is not a replay build.
+    const r1 = runMode("screen", net, fake("zig1", { FAKE_ENGINE_EXIT_ON_JOB: "READ_B", FAKE_ENGINE_ONE_LIFE: join(dir, "life") }), out, ["--only", "syn"]);
+    expect(r1.status, r1.stderr).toBe(2);
+    // Run 2 screens only SYNG, after SYN in --out.
+    expect(runMode("screen", net, fake("zig2", {}), out, ["--only", "syng"]).status).toBe(1); // no job screened in it
+    // Run 3 screens all: SYN is not finished, whatever its place in --out; SYNG's list row is not asked again.
+    const log = join(dir, "zig3.jsonl");
+    const r3 = runMode("screen", net, fake("zig3", { FAKE_ENGINE_LOG: log }), out);
+    expect(r3.status, r3.stderr).toBe(1);
+    expect(sent(log).filter((q) => q.method === "job").map((q) => q.params?.job)).toEqual(["READ_C"]);
+    const rows = lines<ScreenRow>(out);
+    expect(rows.map((x) => `${x.ecu} ${x.job} ${x.args}`)).toEqual(["SYN INFO false", "SYN READ_A false", "SYN READ_A true", "SYN READ_B false", "SYNG  false", "SYN READ_C false"]);
+  }, 60_000);
+
+  it("a torn last line of --out is reported, left out, and asked again; a bad line before the last is an error", () => {
+    const requests = join(dir, "requests.jsonl");
+    writeFileSync(requests, ["INFO", "READ_B"].map((job) => JSON.stringify({ method: "job", params: { ecu: "SYN", job } })).join("\n") + "\n");
+    const log = join(dir, "zig.jsonl");
+    const [net, zig] = [fake("net", {}), fake("zig", { FAKE_ENGINE_LOG: log })];
+    const out = join(dir, "jobs.jsonl");
+    expect(runMode("jobs", net, zig, out, ["--requests", requests]).status).toBe(0);
+    const text = readFileSync(out, "utf8");
+    const second = text.indexOf("\n") + 1;
+    writeFileSync(out, text.slice(0, second + 25)); // the second row, torn (no newline, not JSON)
+    const r = runMode("jobs", net, zig, out, ["--requests", requests]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain("torn");
+    expect(sent(log).filter((q) => q.method === "job").map((q) => q.params?.job)).toEqual(["INFO", "READ_B", "READ_B"]);
+    expect(lines<{ index: number }>(out).map((x) => x.index)).toEqual([0, 1]);
+    // A line that does not parse with a whole line after it is an error, not a torn end.
+    const whole = readFileSync(out, "utf8");
+    writeFileSync(out, `not json\n${whole}`);
+    const bad = runMode("jobs", net, zig, out, ["--requests", requests]);
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain("not JSON");
+  }, 60_000);
+
+  it("listings that differ still tally --out first: a stopping row there is exit 3, a torn last line left out", () => {
+    const out = join(dir, "screen.jsonl");
+    const net = fake("net", { FAKE_ENGINE_REFUSE: JSON.stringify({ READ_C: "job_not_allowed" }) });
+    expect(runMode("screen", net, fake("zig", {}), out, ["--only", "syn"]).status).toBe(3);
+    writeFileSync(out, `${readFileSync(out, "utf8")}{"ecu":"SY`);
+    const r = runMode("screen", net, fake("zig2", { FAKE_ENGINE_TRUNCATED: "1" }), out);
+    expect(r.status, r.stderr).toBe(3);
+    expect(r.stderr).toContain("listings differ");
+    expect(r.stderr).toContain("torn");
+    expect(r.stdout).toContain("ZIG_STARTED_WHAT_NET_REFUSED: 1");
   }, 60_000);
 
   it("the read-only mode still has no way to send job or jobs", async () => {

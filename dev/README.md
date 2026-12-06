@@ -156,10 +156,13 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   class, differences }`. A file whose `describe` list fails on either side also gets a row with
   `job` `""`: the two list answers compared (two equal failures are `same`, as two group files
   with an empty variant cache are). Rows are written as they are made.
-- Classes (`classifyScreen`): `ZIG_STARTED_WHAT_NET_REFUSED` when the .NET answer says the job
-  was not started and the Zig answer does not; `zig_refuses_more` the other way round;
-  `both_refuse` when both say so with different codes. "Not started" (`notStarted`, ruling P5-R23)
-  is every answer the .NET engine gives before a job runs: the refusals (`REFUSALS`:
+- Classes (`classifyScreen`; ruling P5-R23): the two sides are judged by different sets.
+  `ZIG_STARTED_WHAT_NET_REFUSED` when the .NET answer says the job was not started and the Zig
+  answer is not one of the five `REFUSALS` (any other Zig answer, `not_run` and `cable_in_use`
+  included, may follow a job that started); `zig_refuses_more` when the Zig answer is one of
+  `REFUSALS` and the .NET answer does not say "not started"; `both_refuse` when both do, with
+  different codes. For the .NET side, "not started" (`notStarted`) is every answer it gives
+  before a job runs: the refusals (`REFUSALS`:
   `job_not_allowed`, `job_needs_review`, `ecu_not_found`, `bad_request`, `policy_unavailable`),
   `not_run`, `variant_changed`, `ediabas_unavailable`, the cable-open failures (`cable_not_found`,
   `cable_in_use`, `cable_unsupported`, `cable_permission`), `job_not_found`, `sgbd_unreadable`,
@@ -173,15 +176,20 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   after. A folder under the owner's `~/.local/state` (or `$XDG_STATE_HOME`) is refused, compared
   as resolved paths.
 - Both resume past what `--out` holds. `jobs` matches each row by its index and its request, and
-  refuses an `--out` made from other requests (exit 2, no engine started). `screen` skips every
-  file in `--out` but the last, and finishes the last past the rows it already has.
-- Both end with a tally by class of the whole `--out` and exit 1 when anything differed or when
+  refuses an `--out` made from other requests (exit 2, no engine started). `screen` reads every
+  file's lists again and skips a request only when `--out` holds its row (file, job, with or
+  without args; the file's list row); `--limit` counts the files that gained rows. A torn last
+  line of `--out` (a run stopped mid-write) is reported, left out of the tally, and its request
+  asked again (it is cut off before the next row is written); a line that does not parse with a
+  line after it is an error.
+- Both end with a tally by class of the whole `--out` (in `screen`, job requests and failed file
+  lists counted apart) and exit 1 when anything differed or when
   nothing was asked (no request run; no job request screened), **3 when any row is
   `ZIG_STARTED_WHAT_NET_REFUSED`** (the stopping class: the Zig engine started a job the .NET
   engine did not; 3 wins over 1), 2 on a usage error, a refused `--state`, an `--out` of other
-  requests, an engine that is not a replay build, or listings that differ. An error during the
-  run (a replacement engine that is not a replay build, a failed write) is printed, `--out` is
-  still tallied, and the exit is 3 when a stopping row is there, else 2. At most 20 differences are
+  requests, an engine that is not a replay build, or listings that differ. When the listings
+  differ, or an error stops the run (a replacement engine that is not a replay build, a failed
+  write), `--out` is still tallied, and the exit is 3 when a stopping row is there, else 2. At most 20 differences are
   kept per row.
 - A bare `--net`/`--zig` name is the file in the working folder (never looked up on `PATH`).
   Whatever an engine supplies (a code, a message, a name) reaches the terminal with control
