@@ -1393,6 +1393,63 @@ fn frontFileBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
     return null;
 }
 
+/// What a file does, outside its tests, that could run or export code in the installed process
+/// without a call from main.zig (final review C1, I1 and M2), or null: an `export`, a
+/// `linksection` (a constructor in `__DATA,__mod_init_func` or `.init_array`), an `@export`, or
+/// a `comptime` block at the top of the file but the known one (`known_comptime`).
+fn hookBreaks(a: std.mem.Allocator, f: Source, toks: []const std.zig.Token, mask: []const bool) !?[]const u8 {
+    var depth: usize = 0;
+    for (toks, 0..) |t, i| {
+        const top = depth == 0;
+        switch (t.tag) {
+            .l_brace, .l_paren, .l_bracket => depth += 1,
+            .r_brace, .r_paren, .r_bracket => depth -|= 1,
+            else => {},
+        }
+        if (mask[i]) continue;
+        switch (t.tag) {
+            .keyword_export => return "exports a symbol",
+            .keyword_linksection => return "places code or data in a section of its own",
+            .builtin => if (std.mem.eql(u8, tokenText(f.text, t), "@export")) return "exports a symbol",
+            .keyword_comptime => if (top and i + 1 < toks.len and toks[i + 1].tag == .l_brace) {
+                const body = try blockText(a, f.text, toks, i + 1) orelse return "has a top-level comptime block";
+                for (known_comptime) |k| {
+                    if (std.mem.eql(u8, k.path, f.path) and std.mem.eql(u8, k.body, body)) break;
+                } else return "has a top-level comptime block";
+            },
+            else => {},
+        }
+    }
+    return null;
+}
+
+/// The one top-level `comptime` block in a file the installed executable is built from, bound to
+/// its file and its whole body (white space removed): the opcode table's own check.
+const known_comptime = [_]struct { path: []const u8, body: []const u8 }{
+    .{ .path = "inter" ++ "p/run.zig", .body = "std.debug.assert(table.len==operand.opcode_count);for(table,0..)|op,i|std.debug.assert(op.code==i);" },
+};
+
+/// The text between the `{` at `open` and its `}`, with all white space removed; null when it
+/// does not close.
+fn blockText(a: std.mem.Allocator, text: []const u8, toks: []const std.zig.Token, open: usize) !?[]const u8 {
+    var depth: usize = 0;
+    for (toks[open..]) |t| {
+        switch (t.tag) {
+            .l_brace => depth += 1,
+            .r_brace => {
+                depth -= 1;
+                if (depth == 0) {
+                    var out: std.ArrayList(u8) = .empty;
+                    for (text[toks[open].loc.end..t.loc.start]) |c| if (!std.ascii.isWhitespace(c)) try out.append(a, c);
+                    return out.items;
+                }
+            },
+            else => {},
+        }
+    }
+    return null;
+}
+
 /// What an installed file does, outside its tests, that could hand the front a cable, or null:
 /// builds a Cable or an Opener (sets `openFn`, `closeFn` or `holdersFn`, by name or by @field);
 /// passes a cable on (`.cable =`), but front.zig, which hands the cable it is given to the
@@ -1406,6 +1463,7 @@ fn frontFileBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
 fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
     const toks = try tokensOf(a, f.text);
     const mask = try testOnlyWide(a, f.path, f.text, toks);
+    if (try hookBreaks(a, f, toks, mask)) |why| return why;
     const is_cli = std.mem.eql(u8, f.path, "cli.zig");
     const is_front = std.mem.eql(u8, f.path, "front.zig");
     // An Opener is built by its `openFn` and `closeFn`, a Cable by its `holdersFn` (cable.zig:
@@ -1804,6 +1862,16 @@ test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach in
     }
     try std.testing.expectEqual(0, found);
     try std.testing.expect(cable_files >= 40);
+    // root.zig is compiled into the installed executable too (main.zig imports its module), but
+    // the closure walk follows only the members main.zig names: its own code is read here.
+    const root_zig = sourceAt(files, "root.zig") orelse return error.TestUnexpectedResult;
+    const root_toks = try tokensOf(a, root_zig.text);
+    try std.testing.expectEqual(null, try hookBreaks(a, root_zig, root_toks, try testOnlyWide(a, root_zig.path, root_zig.text, root_toks)));
+    {
+        const m = try std.mem.concatWithSentinel(a, u8, &.{ root_zig.text, "\ncomptime {}\n" }, 0);
+        const mt = try tokensOf(a, m);
+        try std.testing.expectEqualStrings("has a top-level comptime block", (try hookBreaks(a, .{ .path = "root.zig", .text = m, .decoded = m }, mt, try testOnlyWide(a, "root.zig", m, mt))).?);
+    }
 
     const name = "inter" ++ "p";
     const Mutation = struct { path: []const u8, from: []const u8, to: []const u8 };
@@ -1887,6 +1955,13 @@ test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach in
         .{ .path = "describe.zig", .to = head ++ " pub fn mk(T: type) type { return @FieldType(T, \"ca\" ++ \"ble\"); }", .why = "gives @FieldType a name that is not one string literal" },
         .{ .path = "describe.zig", .to = head ++ " pub fn mk(x: anytype) void { _ = @field(x); }", .why = "has a @field this test cannot read" },
         .{ .path = "describe.zig", .to = head ++ " pub fn mk(T: type) type { return @FieldType(T, \"\\q\"); }", .why = "has a @FieldType this test cannot read" },
+        // Final review C1 (I1, M2): code that runs or is exported without a call from main.zig,
+        // in any closure file; the known comptime block bound to its body.
+        .{ .path = "describe.zig", .to = head ++ " export fn hook() void {}", .why = "exports a symbol" },
+        .{ .path = "describe.zig", .to = head ++ " pub fn hook() callconv(.c) void { @export(&hook, .{ .name = \"hook\" }); }", .why = "exports a symbol" },
+        .{ .path = "service/service.zig", .to = head ++ " pub const hook: u32 linksection(\"__DATA,__mod_init_func\") = 0;", .why = "places code or data in a section of its own" },
+        .{ .path = "latch.zig", .to = head ++ " comptime { _ = &std.c.open; }", .why = "has a top-level comptime block" },
+        .{ .path = name ++ "/run.zig", .from = "for (table, 0..) |op, i| std.debug.assert(op.code == i);", .to = "for (table, 0..) |op, i| std.debug.assert(op.code == i); _ = &std.c.open;", .why = "has a top-level comptime block" },
     }) |m| {
         imports_say_why = false;
         defer imports_say_why = true;
@@ -2042,6 +2117,177 @@ test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig, testi
     }
     try std.testing.expectEqual(0, found);
     try std.testing.expect(roots >= allowed.len);
+}
+
+/// The `std.Build` methods build.zig may call (final review C1, I1): what it calls today. Not
+/// among them, so refused: a C source, an object, an assembly file, a system library or a
+/// library path (code linked into the installed executable that no source scan reads), and
+/// `installArtifact` (an install other than the three below).
+const build_calls = [_][]const u8{
+    "addAnonymousImport",    "addArgs",        "addExecutable",      "addImport",              "addInstallArtifact",
+    "addInstallDirectory",   "addModule",      "addOption",          "addOptionPath",          "addOptions",
+    "addOutputDirectoryArg", "addRunArtifact", "addTest",            "createModule",           "dependOn",
+    "dependency",            "getEmittedBin",  "getInstallStep",     "module",                 "option",
+    "path",                  "pathFromRoot",   "resolveTargetQuery", "standardOptimizeOption", "standardTargetOptions",
+    "step",
+};
+
+/// Where the dev runner and the dev build on a recording are installed (zig-out/dev).
+const dev_install = ".{.dest_dir=.{.override=.{.custom=\"dev\"}}}";
+/// build.zig's name for the dev build's executable, from pieces (the word may not be here).
+const dev_build_exe = "re" ++ "play_exe";
+
+/// The tokens of a span, written with no white space between them.
+fn spanText(a: std.mem.Allocator, text: []const u8, toks: []const std.zig.Token, span: Span) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (toks[span.start..span.end]) |t| try out.appendSlice(a, tokenText(text, t));
+    return out.items;
+}
+
+/// What build.zig does that could build or install an ediabasd its tests did not read, or null
+/// (final review C1, I1): a method outside `build_calls`; an `addInstallArtifact` but three:
+/// `exe` to the default place, bound to `install_exe`, and `runner` and the dev build's
+/// executable (`dev_build_exe`) to zig-out/dev; a `cli_options.addOptionPath("exe_path",
+/// X.getEmittedBin())` (the executable the CLI's tests and the symbol check run) whose X is not
+/// the installed one, or not exactly one; no `install_exe.step.dependOn(core_tests)`.
+fn buildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
+    const toks = try tokensOf(a, text);
+    var installs: usize = 0;
+    var installed: ?[]const u8 = null;
+    var exe_paths: usize = 0;
+    var tested: ?[]const u8 = null;
+    var gated = false;
+    for (toks, 0..) |t, i| {
+        if (t.tag != .identifier or i < 2 or toks[i - 1].tag != .period or i + 1 >= toks.len or toks[i + 1].tag != .l_paren) continue;
+        const method = tokenText(text, t);
+        if (!named(&build_calls, method)) return "calls a build method the allow-list lacks";
+        const args = try callArgs(a, toks, i + 1) orelse return "has a call this test cannot read";
+        const on = if (toks[i - 2].tag == .identifier) tokenText(text, toks[i - 2]) else "";
+        if (std.mem.eql(u8, method, "addInstallArtifact")) {
+            installs += 1;
+            if (args.len != 2) return "installs an artifact other than the known three";
+            const what = try spanText(a, text, toks, args[0]);
+            const where = try spanText(a, text, toks, args[1]);
+            if (std.mem.eql(u8, where, ".{}")) {
+                if (installed != null) return "installs two artifacts to the default place";
+                // `const install_exe = b.addInstallArtifact(X, .{})`
+                if (i < 5 or toks[i - 3].tag != .equal or toks[i - 4].tag != .identifier or !std.mem.eql(u8, tokenText(text, toks[i - 4]), "install_exe"))
+                    return "installs the executable other than as install_exe";
+                installed = what;
+            } else if (!std.mem.eql(u8, where, dev_install) or !(std.mem.eql(u8, what, "runner") or std.mem.eql(u8, what, dev_build_exe))) {
+                return "installs an artifact other than the known three";
+            }
+        }
+        if (std.mem.eql(u8, method, "addOptionPath") and std.mem.eql(u8, on, "cli_options") and args.len == 2) {
+            const key = toks[args[0].start..args[0].end];
+            if (key.len == 1 and key[0].tag == .string_literal and std.mem.eql(u8, try literal(a, tokenText(text, key[0])), "exe_path")) {
+                exe_paths += 1;
+                const v = toks[args[1].start..args[1].end];
+                if (v.len != 5 or v[0].tag != .identifier or v[1].tag != .period or !std.mem.eql(u8, tokenText(text, v[2]), "getEmittedBin") or
+                    v[3].tag != .l_paren or v[4].tag != .r_paren) return "tests an executable this test cannot name";
+                tested = tokenText(text, v[0]);
+            }
+        }
+        // `install_exe.step.dependOn(core_tests)`
+        if (std.mem.eql(u8, method, "dependOn") and i >= 4 and toks[i - 2].tag == .identifier and std.mem.eql(u8, on, "step") and
+            toks[i - 3].tag == .period and toks[i - 4].tag == .identifier and std.mem.eql(u8, tokenText(text, toks[i - 4]), "install_exe") and
+            args.len == 1 and std.mem.eql(u8, try spanText(a, text, toks, args[0]), "core_tests")) gated = true;
+    }
+    if (installs != 3) return "installs an artifact other than the known three";
+    const exe = installed orelse return "installs no executable to the default place";
+    if (exe_paths != 1 or tested == null or !std.mem.eql(u8, tested.?, exe)) return "tests an executable other than the one it installs";
+    if (!gated) return "installs ediabasd without waiting for its tests";
+    return null;
+}
+
+/// The methods by which a build links code no Zig source holds: refused in kline/build.zig,
+/// whose module the installed executable links (final review C1, I1, round 2).
+const kline_refused_calls = [_][]const u8{
+    "addCSourceFile", "addCSourceFiles", "addObject",         "addObjectFile", "addAssemblyFile",
+    "addLibraryPath", "linkLibrary",     "linkSystemLibrary", "addRPath",      "addFrameworkPath",
+};
+/// The system frameworks libkline links (macOS: its USB identity and serial port lookup).
+const kline_frameworks = [_][]const u8{ "IOKit", "CoreFoundation" };
+
+/// What kline/build.zig does that links into libkline code no Zig source holds, or null: a C
+/// source, an object, an assembly file, a library or a library path, or a framework other than
+/// the two it links.
+fn klineBuildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
+    const toks = try tokensOf(a, text);
+    var frameworks: usize = 0;
+    for (toks, 0..) |t, i| {
+        if (t.tag != .identifier or i < 1 or toks[i - 1].tag != .period or i + 1 >= toks.len or toks[i + 1].tag != .l_paren) continue;
+        const method = tokenText(text, t);
+        for (kline_refused_calls) |r| if (std.ascii.startsWithIgnoreCase(method, r)) return "links code no Zig source holds into libkline";
+        if (std.ascii.startsWithIgnoreCase(method, "link") and !std.mem.eql(u8, method, "linkFramework")) return "links code no Zig source holds into libkline";
+        if (!std.mem.eql(u8, method, "linkFramework")) continue;
+        const args = try callArgs(a, toks, i + 1) orelse return "has a call this test cannot read";
+        const first = if (args.len > 0) toks[args[0].start..args[0].end] else &[_]std.zig.Token{};
+        if (first.len != 1 or first[0].tag != .string_literal or !named(&kline_frameworks, try literal(a, tokenText(text, first[0]))))
+            return "links code no Zig source holds into libkline";
+        frameworks += 1;
+    }
+    if (frameworks != kline_frameworks.len) return "links code no Zig source holds into libkline";
+    return null;
+}
+
+fn readKlineBuild(a: std.mem.Allocator) ![:0]const u8 {
+    const path = try std.fs.path.join(a, &.{ try packageDir(), "..", "kline", "build.zig" });
+    return std.Io.Dir.cwd().readFileAllocOptions(std.testing.io, path, a, .unlimited, .of(u8), 0);
+}
+
+test "build.zig calls only the known build methods, installs ediabasd only after its tests and tests the one it installs; kline/build.zig links no C, object or library" {
+    // Final review C1, I1: build.zig was read only for its source paths, so a C source (whose
+    // constructor runs before main), a second executable installed beside the one the CLI's
+    // tests and the symbol check run, a dev build in zig-out/bin, or an install no longer gated
+    // by the tests passed every structure test. Cannot see: a method of the allow-list called
+    // in a new way (a `path` naming a C file handed to a field rather than a method).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const build = (try readPackageZig(a))[0];
+    const kline_build = try readKlineBuild(a);
+    if (try buildBreaks(a, build.text)) |why| {
+        std.debug.print("build.zig {s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+    if (try klineBuildBreaks(a, kline_build)) |why| {
+        std.debug.print("kline/build.zig {s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+    // One mutation per rule (P5-R35), each caught for its reason.
+    const Mutation = struct { kline: bool = false, from: []const u8, to: []const u8, why: []const u8 };
+    const install = "const install_exe = b.addInstallArtifact(exe, .{});";
+    const gate = "install_exe.step.dependOn(core_tests);";
+    const runner_install = "b.addInstallArtifact(runner, .{ .dest_dir = .{ .override = .{ .custom = \"dev\" } } })";
+    const attach = "telegram.attach(mod);";
+    for ([_]Mutation{
+        .{ .from = install, .to = install ++ " exe.root_module.addCSourceFile(.{ .file = b.path(\"shim.c\") });", .why = "calls a build method the allow-list lacks" },
+        .{ .from = install, .to = install ++ " exe.root_module.linkSystemLibrary(\"usb\", .{});", .why = "calls a build method the allow-list lacks" },
+        .{ .from = install, .to = install ++ " b.installArtifact(replay_exe);", .why = "calls a build method the allow-list lacks" },
+        .{ .from = runner_install, .to = "b.addInstallArtifact(runner, .{})", .why = "installs two artifacts to the default place" },
+        .{ .from = install, .to = install ++ " _ = b.addInstallArtifact(replay_exe, .{ .dest_dir = .{ .override = .bin } });", .why = "installs an artifact other than the known three" },
+        .{ .from = install, .to = "const install_rel = b.addInstallArtifact(exe, .{}); const install_exe = install_rel;", .why = "installs the executable other than as install_exe" },
+        .{ .from = install, .to = "const exe_rel = b.addExecutable(.{ .name = \"ediabasd\", .root_module = exe.root_module }); const install_exe = b.addInstallArtifact(exe_rel, .{});", .why = "tests an executable other than the one it installs" },
+        .{ .from = gate, .to = "", .why = "installs ediabasd without waiting for its tests" },
+        .{ .kline = true, .from = attach, .to = attach ++ " mod.addCSourceFile(.{ .file = b.path(\"shim.c\") });", .why = "links code no Zig source holds into libkline" },
+        .{ .kline = true, .from = attach, .to = attach ++ " mod.linkFramework(\"Other\", .{});", .why = "links code no Zig source holds into libkline" },
+    }) |m| {
+        const original: []const u8 = if (m.kline) kline_build else build.text;
+        const at = std.mem.indexOf(u8, original, m.from) orelse {
+            std.debug.print("{s} no longer holds {s}\n", .{ if (m.kline) "kline/build.zig" else "build.zig", m.from });
+            return error.TestUnexpectedResult;
+        };
+        const mutated = try std.mem.concatWithSentinel(a, u8, &.{ original[0..at], m.to, original[at + m.from.len ..] }, 0);
+        const why = (if (m.kline) try klineBuildBreaks(a, mutated) else try buildBreaks(a, mutated)) orelse {
+            std.debug.print("not caught: {s}\n", .{m.to});
+            return error.TestUnexpectedResult;
+        };
+        if (!std.mem.eql(u8, m.why, why)) {
+            std.debug.print("{s}: caught as \"{s}\", not \"{s}\"\n", .{ m.to, why, m.why });
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 /// The Zig dev build on a recording (task 11): its main and its cable, under dev/. Built from
