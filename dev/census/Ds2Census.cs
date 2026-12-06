@@ -97,15 +97,19 @@ public static partial class Ds2Census
 
     /// runLimit: the clock limit of each run; Timeout.InfiniteTimeSpan for none (the tests: no test
     /// may depend on machine load). maxOpcodes: the opcode limit of each run, always in force.
+    /// progress: called before each entry with its number and the count, counts only.
     public static Ds2Report Run(string ecuPath, IReadOnlyCollection<string> only = null, TimeSpan? runLimit = null,
-        long maxOpcodes = DefaultMaxOpcodes)
+        long maxOpcodes = DefaultMaxOpcodes, Action<int, int> progress = null)
     {
         var limit = new Limits(runLimit ?? DefaultRunLimit, maxOpcodes);
         var files = new List<Ds2FileRow>();
         var leftOut = new List<Ds2LeftOut>();
-        foreach (var name in InitEntries.Find(ecuPath))
+        var names = InitEntries.Find(ecuPath)
+            .Where(n => only == null || only.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
+        for (int i = 0; i < names.Count; i++)
         {
-            if (only != null && !only.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+            var name = names[i];
+            progress?.Invoke(i + 1, names.Count);
             var reason = OneFile(ecuPath, name, limit, out var row);
             if (row != null) files.Add(row);
             else leftOut.Add(new Ds2LeftOut(name, reason));

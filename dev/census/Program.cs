@@ -267,7 +267,8 @@ public static class Program
         Ds2Report report;
         var clock = runSeconds == null ? Ds2Census.DefaultRunLimit
             : runSeconds == 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(runSeconds.Value);
-        try { report = Ds2Census.Run(ecuPath, onlyList, clock); }
+        // Progress on stderr, counts only, so a run that sits in a job's wait shows at the desk.
+        try { report = Ds2Census.Run(ecuPath, onlyList, clock, progress: (i, n) => Console.Error.WriteLine($"census: file {i} of {n}")); }
         catch (Exception ex)
         {
             // The type only: a message could name a file.

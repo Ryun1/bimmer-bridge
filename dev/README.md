@@ -572,7 +572,7 @@ cmp ~/m3/c/rows-net.jsonl ~/m3/c/rows-zig.jsonl
 ### `census ds2`: what the DS2 files' jobs send
 
 ```sh
-$D run --project dev/census -- ds2 DIR [--json OUT] [--only a.prg,b.prg]
+$D run --project dev/census -- ds2 DIR [--json OUT] [--only a.prg,b.prg] [--run-seconds N]
 ```
 
 The DS2 plan's census (`docs/superpowers/plans/2026-12-05-ds2.md`, task 1): the evidence for which
@@ -586,20 +586,33 @@ and every doubt keeps a job from it.
 - Every job but `INITIALISIERUNG` and `ENDE` runs four times without arguments, each on a fresh
   engine against `Ds2FakeModule`: fillers 00, 55 and FF with answer length 8, then 00 with 12. The
   fake opens nothing and stops nothing; it answers `A LEN A0 f … CS` and records every send
-  (`transmit`, `frequent`, `raw`) and every call that would reach the car. Each run is cut at the
-  engine's job starts: `INITIALISIERUNG`'s and `ENDE`'s sends are their own rows, never a job's.
-  Each run stops at 10 s (the engine's abort).
+  (`transmit`, `frequent`, `raw`) and every call that would reach the car. It answers `xtype`,
+  `xvers` and `xstate` as upstream's K+DCAN interface does (`OBD`, 209, `00 00`). Each run is cut
+  at the engine's job starts: `INITIALISIERUNG`'s and `ENDE`'s sends are their own rows, never a
+  job's.
+- Each run is aborted after 10 s (`--run-seconds N`; 0 for none) or a million opcodes, whichever
+  comes first. The engine checks the abort between opcodes only, so neither limit cuts a `wait`:
+  a run can sit in a job's `wait` for as long as the wait asks. The command prints
+  `census: file N of M` on stderr before each file, so a stall shows; watch it.
 - A job's status is the first that holds: `args` (BESTDIS's listing reads an argument, or the job
   declares one), `reaches` (a raw send, reset, boot, loop test, port, programming voltage or SI
   relay, run or in the listing), `unlisted` (BESTDIS cannot list it), `error` or `incomplete` (a
-  run ended in an error, an exception or the limit, before or after a send), `no_send`,
-  `variable` (the four runs sent different bytes), `constant`.
+  run ended in an error, an exception or a limit, before or after a send), `not_okay` (a run ended
+  normally with a `JOB_STATUS` that is not `OKAY`), `no_send`, `variable` (the four runs sent
+  different bytes), `constant`.
 - A conflict is an address and data, cut as the telegram rule's step D2 cuts a DS2 frame (with or
   without the SGBD's own checksum, under concept 6 only), that a `constant` read, `INITIALISIERUNG`
-  or `ENDE` sent and that any run of any other job sent.
+  or `ENDE` sent and that any run of a job outside the read class sent: a job of class other, or
+  an `INITIALISIERUNG` or `ENDE` that is not `constant`.
+- A possible conflict (ruling P10-R3): a `constant` read's address and first data byte, sent by
+  a job of class other that takes arguments (run without them), whatever the length. It moves no
+  status; it is evidence for whoever decides the list.
 - stdout and stderr carry counts only, always: no file name, job name or telegram. The rows go to
   OUT only, which must be outside DIR and outside any git work tree (a `.git` entry in its folder
-  or above; exit 2), and is written whole beside its real path, then renamed over it.
+  or above; exit 2), and not a link to nothing (exit 2); it is written whole beside its real
+  path, then renamed over it.
+- Limits: BESTDIS lists a job only up to two `eoj` in a row, so code past them, reached by a jump,
+  is in no section: an argument read or a reaching opcode there is seen only if a run executes it.
 
 The tests run it on `fix_ds2.prg`, `fix_ds2i.prg` and `fix_ds2x.prg` (`ediabasd/src/testing/fixtures.zig`).
 On the owner's folder it runs only with Ryan's go; OUT stays outside the repo, and only counts are

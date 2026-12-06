@@ -440,6 +440,9 @@ public class Ds2CensusTests
         Assert.Equal(0, code);
         AssertCountsOnly(stdout + stderr);
         Assert.Contains("files", stdout);
+        // M1: progress on stderr, counts only, so a stall shows at the desk.
+        Assert.Contains("file 1 of 3", stderr);
+        Assert.Contains("file 3 of 3", stderr);
         Assert.Equal(["ds2.json"], Directory.GetFiles(outDir).Select(Path.GetFileName)); // no temp file left
         var doc = JsonDocument.Parse(System.IO.File.ReadAllText(json));
         Assert.Equal(2, doc.RootElement.GetProperty("files").GetArrayLength());
