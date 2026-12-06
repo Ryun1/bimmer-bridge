@@ -23,7 +23,7 @@
  * K-line echo (the recording has it). Recordings and traces stay local under ~/m2/: a
  * C_FA_LESEN reply holds the VIN.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { bestStart, compareExchanges, startCandidates, hex, parseIfhTrace, parseRecording, recordingLines, splitSessions, timing, type Exchange, type Stats } from "./telegrams-lib.ts";
 
@@ -100,11 +100,40 @@ function split(paths: string[], outDir: string): number {
       }
     }
   }
-  mkdirSync(outDir, { recursive: true });
-  for (const { path, stem, sessions } of plan) {
-    sessions.forEach((lines, i) => writeFileSync(target(stem, i + 1), lines.join("\n") + "\n", { flag: "wx" }));
-    console.log(`${path}: ${sessions.length} sessions`);
+  // A write that fails (--out a file, no room, a name the volume folds into another's) removes
+  // what this run wrote, as m2-corpus does, and is one line on stderr: all files or none.
+  const written: string[] = [];
+  const counts: string[] = [];
+  try {
+    mkdirSync(outDir, { recursive: true });
+    for (const { path, stem, sessions } of plan) {
+      sessions.forEach((lines, i) => {
+        const p = target(stem, i + 1);
+        try {
+          writeFileSync(p, lines.join("\n") + "\n", { flag: "wx" });
+        } catch (e) {
+          // Created and then not written whole: ours to remove. EEXIST: not ours.
+          if ((e as NodeJS.ErrnoException).code !== "EEXIST" && existsSync(p)) written.push(p);
+          throw e;
+        }
+        written.push(p);
+      });
+      counts.push(`${path}: ${sessions.length} sessions`);
+    }
+  } catch (e) {
+    const left = written.filter((p) => {
+      try {
+        rmSync(p);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    const message = e instanceof Error ? e.message : String(e);
+    console.error(`telegrams: ${message}: ${left.length === 0 ? "nothing written" : `${left.length} files left: ${left.join(", ")}`}`);
+    return 1;
   }
+  for (const line of counts) console.log(line);
   return 0;
 }
 
