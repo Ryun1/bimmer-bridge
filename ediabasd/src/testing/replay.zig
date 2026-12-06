@@ -157,6 +157,33 @@ pub fn readText(io: std.Io, arena: std.mem.Allocator, path: []const u8, max: usi
     return std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max)) catch null;
 }
 
+/// The empty recording a replay with none named replays (Program.cs: an empty file in
+/// Path.GetTempPath()): a new file in `folder`, made exclusively (so never another's), removed
+/// with `remove`.
+pub const EmptyRecording = struct {
+    path: []const u8,
+
+    pub fn make(io: std.Io, arena: std.mem.Allocator, folder: []const u8) !EmptyRecording {
+        var n: u32 = 0;
+        while (true) : (n += 1) {
+            var rnd: [8]u8 = undefined;
+            io.random(&rnd);
+            const name = try std.fmt.allocPrint(arena, "ediabasd-run-empty-{x}.jsonl", .{std.mem.readInt(u64, &rnd, .little)});
+            const path = try std.fs.path.join(arena, &.{ folder, name });
+            const f = std.Io.Dir.cwd().createFile(io, path, .{ .exclusive = true }) catch |e| switch (e) {
+                error.PathAlreadyExists => if (n < 16) continue else return e,
+                else => return e,
+            };
+            f.close(io);
+            return .{ .path = path };
+        }
+    }
+
+    pub fn remove(self: *const EmptyRecording, io: std.Io) void {
+        std.Io.Dir.cwd().deleteFile(io, self.path) catch {};
+    }
+};
+
 // Tests
 
 const testing = std.testing;

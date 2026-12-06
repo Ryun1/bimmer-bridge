@@ -76,6 +76,8 @@ pub const Setup = struct {
     /// Replay only: each session is recorded in this folder (--record), run R's under DIR/R/ and
     /// then moved to DIR/R.jsonl when the runs each have their recording.
     record_dir: ?[]const u8 = null,
+    /// Where the empty recording is made: TMPDIR, else /tmp (as .NET's Path.GetTempPath).
+    temp_dir: []const u8 = "/tmp",
     /// For tests: what every run's recording saw, summed.
     replay_seen: ?*ReplaySeen = null,
 };
@@ -248,7 +250,7 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
     };
     var replay_dir_real: ?[]const u8 = null;
     if (setup.replay_dir) |p| {
-        var d = cwd.openDir(io, p, .{}) catch return fail(err, "no such folder: {s}", .{p});
+        var d = cwd.openDir(io, p, .{}) catch return fail(err, "{s}: no such folder", .{p});
         defer d.close(io);
         replay_dir_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}", .{ p, @errorName(e) });
     }
@@ -258,16 +260,11 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         if (stale.len > 0) return fail(err, "{s} holds recordings from an earlier run; use an empty folder, or move them away: {s}", .{ setup.record_dir.?, try std.mem.join(arena, "; ", stale) });
     }
 
-    var record_real: ?[]const u8 = null;
-    if (setup.record_dir) |p| {
-        var d = cwd.createDirPathOpen(io, p, .{}) catch |e| return fail(err, "cannot make the folder {s}: {s}", .{ p, @errorName(e) });
-        defer d.close(io);
-        record_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}", .{ p, @errorName(e) });
-    }
-    // With no recording named, the replay is an empty one (Program.cs writes it to a temp file).
-    var empty: ?EmptyRecording = null;
+    // With no recording named, the replay is an empty one, made in the temp folder (Program.cs
+    // writes it to Path.GetTempPath()).
+    var empty: ?replay_mod.EmptyRecording = null;
     if (setup.interface == .replay and setup.recording == null and setup.replay_dir == null) {
-        empty = EmptyRecording.make(io, arena) catch |e| return fail(err, "cannot make an empty recording: {s}", .{@errorName(e)});
+        empty = replay_mod.EmptyRecording.make(io, arena, setup.temp_dir) catch |e| return fail(err, "cannot make an empty recording: {s}", .{@errorName(e)});
     }
     defer if (empty) |*e| e.remove(io);
 
@@ -289,6 +286,14 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
         calls = &calls_out;
     }
     defer if (calls) |c| c.close(io);
+    // The record folder after the outputs: an --out or --calls that cannot be opened leaves none
+    // behind.
+    var record_real: ?[]const u8 = null;
+    if (setup.record_dir) |p| {
+        var d = cwd.createDirPathOpen(io, p, .{}) catch |e| return fail(err, "cannot make the folder {s}: {s}", .{ p, @errorName(e) });
+        defer d.close(io);
+        record_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}", .{ p, @errorName(e) });
+    }
 
     var shared: machine.SharedMemory = .init(gpa);
     defer shared.deinit();
@@ -397,30 +402,8 @@ const RunRecording = struct {
     record_root: ?[]const u8,
 };
 
-/// The empty recording every run replays when none is named: a new file in the temp folder,
-/// made exclusively (so no other runner's), removed at the end.
-pub const EmptyRecording = struct {
-    path: []const u8,
-
-    pub fn make(io: std.Io, arena: Allocator) !EmptyRecording {
-        var n: u32 = 0;
-        while (true) : (n += 1) {
-            var rnd: [8]u8 = undefined;
-            io.random(&rnd);
-            const path = try std.fmt.allocPrint(arena, "/tmp/ediabasd-run-empty-{x}.jsonl", .{std.mem.readInt(u64, &rnd, .little)});
-            const f = std.Io.Dir.cwd().createFile(io, path, .{ .exclusive = true }) catch |e| switch (e) {
-                error.PathAlreadyExists => if (n < 16) continue else return e,
-                else => return e,
-            };
-            f.close(io);
-            return .{ .path = path };
-        }
-    }
-
-    pub fn remove(self: *const EmptyRecording, io: std.Io) void {
-        std.Io.Dir.cwd().deleteFile(io, self.path) catch {};
-    }
-};
+/// The empty recording a run replays when none is named (testing/replay.zig's; the one type).
+pub const EmptyRecording = replay_mod.EmptyRecording;
 
 /// RecordingNames.Problem (Program.cs): null when every run name may name a file in the replay
 /// and record folders, else why not. A name is a plain file name: not empty, not `.` or `..`, no
@@ -1310,4 +1293,41 @@ test "record: formats give each named result its formatted texts" {
 test "isAllowed: upstream's five test SGBDs, any case, with or without .prg or .grp, never in a folder" {
     for ([_][]const u8{ "cmd_test1", "CMD_TEST2", "base1.prg", "Base2.PRG", "cmd_ident.grp", "cmd_ident" }) |n| try testing.expect(isAllowed(n));
     for ([_][]const u8{ "adapter_prg", "cmd_test1.b1v", "x/cmd_test1", "..\\base1", "cmd_test3", "" }) |n| try testing.expect(!isAllowed(n));
+}
+
+test "strictProblem: StrictReplay.Problem's four refusals, in its order, and none when the replay went as recorded" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try std.testing.expectEqual(null, try strictProblem(ar, "r", true, null, 0, 1, null));
+    // Opened more than once (CoverageModel.cs:137): said before the events left over.
+    try std.testing.expectEqualStrings("r: the strict replay opened the recording 2 times: a strict replay is one session, and each open " ++
+        "starts the recording again from its first event, so every session after the first was compared with the first one's events. " ++
+        "A recording that holds several sessions (several \"open\" events) must be split into one file per session first.", (try strictProblem(ar, "r", true, null, 3, 2, "event 4 (send)")).?);
+    // A mismatch is said before the opens.
+    try std.testing.expectEqualStrings("r: the strict replay did not go as recorded: m", (try strictProblem(ar, "r", true, "m", 0, 2, null)).?);
+    // Never opened is said first of all.
+    try std.testing.expect(std.mem.startsWith(u8, (try strictProblem(ar, "r", false, "m", 1, 0, null)).?, "r: the strict replay was never opened: "));
+    // Events left over, the first unused unknown: the count alone.
+    try std.testing.expectEqualStrings("r: the strict replay has 2 events left over: the engine stopped before the recording did", (try strictProblem(ar, "r", true, null, 2, 1, null)).?);
+    try std.testing.expectEqualStrings("r: the strict replay has 1 event left over, the first unused is event 3 (recv): the engine stopped before the recording did", (try strictProblem(ar, "r", true, null, 1, 1, "event 3 (recv)")).?);
+}
+
+test "firstUnused: numbered among the file's events, open close and refused not counted; unknown when it cannot say" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    // A line indented and ended by \r\n, and a blank line: both as Program.cs trims them.
+    const text = "{\"op\":\"open\"}\n\n  {\"op\":\"send\",\"hex\":\"01\"}\r\n{\"op\":\"recv\",\"hex\":\"02\"}\n{\"op\":\"close\"}\n{\"op\":\"dsr\",\"on\":true}\n";
+    // Counted from the end: dsr (event 5), recv (event 3), send (event 2); the blank line is no event.
+    try std.testing.expectEqualStrings("event 5 (dsr)", (try firstUnused(ar, text, 1)).?);
+    try std.testing.expectEqualStrings("event 3 (recv)", (try firstUnused(ar, text, 2)).?);
+    try std.testing.expectEqualStrings("event 2 (send)", (try firstUnused(ar, text, 3)).?);
+    // Nothing left; more left than the text holds; a line that is no event with a known op.
+    try std.testing.expectEqual(null, try firstUnused(ar, text, 0));
+    try std.testing.expectEqual(null, try firstUnused(ar, text, 4));
+    try std.testing.expectEqual(null, try firstUnused(ar, "{\"op\":\"send\"}\n{\"op\":\"wiggle\"}\n", 1));
+    try std.testing.expectEqual(null, try firstUnused(ar, "{\"op\":\"send\"}\nnot json\n", 1));
+    try std.testing.expectEqual(null, try firstUnused(ar, "{\"op\":\"send\"}\n{\"op\":7}\n", 1));
 }

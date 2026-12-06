@@ -1668,7 +1668,7 @@ test "followJobs, corpus a: 424 job lines (128 init, 176 own, 119 exit, 1 ident)
 pub fn followTail(a: Allocator, interface: Interface) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
-    var empty: EmptyRecording = try .init(a);
+    var empty: EmptyReplay = try .init(a);
     defer empty.deinit();
     const f = try follow(a, .dir(&ecu.loader), tailSteps(interface), empty.setup(ecu.setup(interface)));
     try expectNoMismatch(f);
@@ -1679,7 +1679,7 @@ pub fn followTail(a: Allocator, interface: Interface) !Followed {
 pub fn followTailJobs(a: Allocator, interface: Interface) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
-    var empty: EmptyRecording = try .init(a);
+    var empty: EmptyReplay = try .init(a);
     defer empty.deinit();
     const jobs = try coverage_model.readJobList(a, @embedFile("tail_jobs"));
     const f = try followJobs(a, .dir(&ecu.loader), tailSteps(interface), jobs, empty.setup(ecu.setup(interface)));
@@ -1696,25 +1696,26 @@ fn tailSteps(interface: Interface) []const u8 {
     };
 }
 
-/// For tests: an empty recording in a temp folder, the one `coverage run --interface replay`
-/// replays when none is named.
-pub const EmptyRecording = struct {
+/// For tests: the empty recording (testing/replay.zig's, the dev runner's) in a temp folder of
+/// its own, the one `coverage run --interface replay` replays when none is named.
+pub const EmptyReplay = struct {
     tmp: testing.TmpDir,
     path: []const u8,
 
-    pub fn init(a: Allocator) !EmptyRecording {
+    pub fn init(a: Allocator) !EmptyReplay {
         var tmp = testing.tmpDir(.{});
         errdefer tmp.cleanup();
-        try tmp.dir.writeFile(testing.io, .{ .sub_path = "empty.jsonl", .data = "" });
-        return .{ .tmp = tmp, .path = try tmp.dir.realPathFileAlloc(testing.io, "empty.jsonl", a) };
+        const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+        const rec = try replay_mod.EmptyRecording.make(testing.io, a, folder);
+        return .{ .tmp = tmp, .path = rec.path };
     }
 
-    pub fn deinit(self: *EmptyRecording) void {
+    pub fn deinit(self: *EmptyReplay) void {
         self.tmp.cleanup();
     }
 
     /// `setup` replaying this recording when its interface is replay.
-    pub fn setup(self: *const EmptyRecording, s: Setup) Setup {
+    pub fn setup(self: *const EmptyReplay, s: Setup) Setup {
         var with = s;
         if (s.interface == .replay) with.recording = self.path;
         return with;

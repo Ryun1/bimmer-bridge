@@ -132,11 +132,14 @@ pub fn main(init: std.process.Init) !u8 {
     var stderr = std.Io.File.stderr().writerStreaming(io, &err_buf);
     defer stdout.interface.flush() catch {};
     defer stderr.interface.flush() catch {};
-    return run(io, init.gpa, if (argv.len > 0) argv[1..] else argv, &stdout.interface, &stderr.interface);
+    // The temp folder, as .NET's Path.GetTempPath on a Mac or Linux: TMPDIR, else /tmp.
+    const temp_dir = init.environ_map.get("TMPDIR") orelse "";
+    return run(io, init.gpa, if (temp_dir.len > 0) temp_dir else "/tmp", if (argv.len > 0) argv[1..] else argv, &stdout.interface, &stderr.interface);
 }
 
 /// Parses `args` (without the program name), runs the command, returns the exit code.
-pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+/// `temp_dir` is where an empty recording is made.
+pub fn run(io: std.Io, gpa: Allocator, temp_dir: []const u8, args: []const []const u8, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
     if (args.len == 0) return usage(err, "no command", .{});
     const command = args[0];
     if (std.mem.eql(u8, command, "listing")) {
@@ -190,7 +193,7 @@ pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Wr
             std.meta.stringToEnum(trace_follow.Interface, name) orelse return usage(err, "--interface is offline, capture or replay, not {s}", .{name})
         else
             .offline;
-        return withUsage(err, try followCommand(io, gpa, .{ .steps = steps.?, .ecu = ecu.?, .trace = trace, .jobs = jobs, .interface = kind }, trace_follow.max_steps_text, out, err));
+        return withUsage(err, try followCommand(io, gpa, .{ .steps = steps.?, .ecu = ecu.?, .trace = trace, .jobs = jobs, .interface = kind, .temp_dir = temp_dir }, trace_follow.max_steps_text, out, err));
     }
     if (std.mem.eql(u8, command, "run")) {
         var out_path: ?[]const u8 = null;
@@ -258,6 +261,7 @@ pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Wr
             .replay_dir = strict_replay_dir orelse replay_dir,
             .strict = strict_replay != null or strict_replay_dir != null,
             .record_dir = record,
+            .temp_dir = temp_dir,
         }, err));
     }
     if (std.mem.eql(u8, command, "init-census")) {
@@ -460,6 +464,8 @@ const FollowArgs = struct {
     trace: ?[]const u8 = null,
     jobs: ?[]const u8 = null,
     interface: trace_follow.Interface = .offline,
+    /// Where an empty recording is made (replay).
+    temp_dir: []const u8 = "/tmp",
 };
 
 /// `max_text`: the most bytes the steps file may gunzip to (trace_follow.max_steps_text; a test
@@ -545,7 +551,7 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
     // On replay, every run replays an empty recording, as the .NET traces were written.
     var empty: ?run_jobs.EmptyRecording = null;
     if (args.interface == .replay) {
-        empty = run_jobs.EmptyRecording.make(io, arena) catch |e| {
+        empty = run_jobs.EmptyRecording.make(io, arena, args.temp_dir) catch |e| {
             try err.print("ediabasd-run: cannot make an empty recording: {s}\n", .{@errorName(e)});
             try err.flush();
             return exit_error;
@@ -668,10 +674,15 @@ const Cli = struct {
     const Result = struct { code: u8, stdout: []const u8, stderr: []const u8 };
 
     fn run(c: *Cli, args: []const []const u8) !Result {
+        return c.runEnv(args, null);
+    }
+
+    /// `run` with the environment `env` in place of this process's.
+    fn runEnv(c: *Cli, args: []const []const u8, env: ?*const std.process.Environ.Map) !Result {
         const a = c.arena.allocator();
         const exe = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, @import("cli_options").exe_path, a);
         const argv = try std.mem.concat(a, []const u8, &.{ &.{exe}, args });
-        const r = try std.process.run(a, testing.io, .{ .argv = argv, .cwd = .{ .path = c.root } });
+        const r = try std.process.run(a, testing.io, .{ .argv = argv, .cwd = .{ .path = c.root }, .environ_map = env });
         const code = switch (r.term) {
             .exited => |n| n,
             else => return error.NotExited,
@@ -841,6 +852,10 @@ test "ediabasd-run follow on every committed golden trace, with its job list, in
         .{ .steps = o.trace_tail_capture_gz, .ecu = upstream_path, .jobs = o.tail_jobs, .interface = "capture", .totals = "\n2 of 2 runs followed to their end, 20390 steps compared\n", .job_lines = tail_lines },
         .{ .steps = o.trace_fixtures_gz, .ecu = fixtures_ecu, .jobs = o.fixture_jobs, .interface = "offline", .totals = "\n4 of 4 runs followed to their end, 1827 steps compared\n", .job_lines = fixture_lines },
         .{ .steps = o.trace_fixtures_capture_gz, .ecu = fixtures_ecu, .jobs = o.fixture_jobs, .interface = "capture", .totals = "\n4 of 4 runs followed to their end, 1840 steps compared\n", .job_lines = fixture_lines },
+        // On replay every run replays an empty recording, made in the temp folder by the runner
+        // (the pins are test 4's in testing/fixtures.zig, through the command line).
+        .{ .steps = o.trace_tail_replay_gz, .ecu = upstream_path, .jobs = o.tail_jobs, .interface = "replay", .totals = "\n2 of 2 runs followed to their end, 30179 steps compared\n", .job_lines = tail_lines },
+        .{ .steps = o.trace_fixtures_replay_gz, .ecu = fixtures_ecu, .jobs = o.fixture_jobs_replay, .interface = "replay", .totals = "\n4 of 4 runs followed to their end, 1892 steps compared\n", .job_lines = "\n56 job lines (52 own, 4 init, 0 exit, 0 ident), 56 end lines\n" },
     }) |k| {
         const r = try c.run(&.{ "follow", k.steps, "--ecu", k.ecu, "--jobs", k.jobs, "--interface", k.interface });
         if (r.code != 0) std.debug.print("{s}:\n{s}{s}\n", .{ k.steps, r.stdout, r.stderr });
@@ -1871,7 +1886,7 @@ test "ediabasd-run run --replay-dir: each run replays DIR/<run>.jsonl; a run wit
     // A folder that is not there: exit 1 before anything is made.
     const none = try c.run(&.{ "run", "--out", "n.jsonl", "--ecu", s.ecu, "--jobs", "both.json", "--replay-dir", "nope" });
     try testing.expectEqual(@as(u8, 1), none.code);
-    try testing.expectEqualStrings("ediabasd-run: no such folder: nope\n", none.stderr);
+    try testing.expectEqualStrings("ediabasd-run: nope: no such folder\n", none.stderr);
     try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "n.jsonl", .{}));
     // Run names that would share a file there: refused before anything runs (RecordingNames).
     try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "clash.json", .data =
@@ -1951,21 +1966,23 @@ test "ediabasd-run run --record: the recording written replays strictly with the
 test "ediabasd-run run: two recording options, or one with --interface offline, is exit 2" {
     const c = try Cli.init();
     defer c.deinit();
-    for ([_][]const []const u8{
-        &.{ "run", "--out", "x.jsonl", "--replay", "a.jsonl", "--strict-replay", "b.jsonl" },
-        &.{ "run", "--out", "x.jsonl", "--replay-dir", "d", "--replay", "a.jsonl" },
-        &.{ "run", "--out", "x.jsonl", "--strict-replay-dir", "d", "--replay-dir", "e" },
-        &.{ "run", "--out", "x.jsonl", "--interface", "offline", "--replay", "a.jsonl" },
-        &.{ "run", "--out", "x.jsonl", "--interface", "offline", "--strict-replay-dir", "d" },
-        &.{ "run", "--out", "x.jsonl", "--interface", "capture", "--strict-replay", "a.jsonl" },
-        &.{ "run", "--out", "x.jsonl", "--interface", "offline", "--record", "d" },
-        &.{ "run", "--out", "x.jsonl", "--replay" },
-    }) |args| {
-        const r = try c.run(args);
+    // Each refused by the rule it breaks, said on the first line, then the usage.
+    const two = "ediabasd-run: give at most one of --replay, --strict-replay, --replay-dir and --strict-replay-dir\n";
+    const not_replay = "ediabasd-run: --replay, --strict-replay, --replay-dir, --strict-replay-dir and --record need --interface replay\n";
+    for ([_]struct { []const []const u8, []const u8 }{
+        .{ &.{ "run", "--out", "x.jsonl", "--replay", "a.jsonl", "--strict-replay", "b.jsonl" }, two },
+        .{ &.{ "run", "--out", "x.jsonl", "--replay-dir", "d", "--replay", "a.jsonl" }, two },
+        .{ &.{ "run", "--out", "x.jsonl", "--strict-replay-dir", "d", "--replay-dir", "e" }, two },
+        .{ &.{ "run", "--out", "x.jsonl", "--interface", "replay", "--strict-replay", "a.jsonl", "--strict-replay-dir", "d" }, two },
+        .{ &.{ "run", "--out", "x.jsonl", "--interface", "offline", "--replay", "a.jsonl" }, not_replay },
+        .{ &.{ "run", "--out", "x.jsonl", "--interface", "offline", "--strict-replay-dir", "d" }, not_replay },
+        .{ &.{ "run", "--out", "x.jsonl", "--interface", "capture", "--strict-replay", "a.jsonl" }, not_replay },
+        .{ &.{ "run", "--out", "x.jsonl", "--interface", "offline", "--record", "d" }, not_replay },
+    }) |k| {
+        const r = try c.run(k[0]);
         try testing.expectEqual(@as(u8, 2), r.code);
         try testing.expectEqualStrings("", r.stdout);
-        try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd-run: "));
-        try testing.expect(std.mem.endsWith(u8, r.stderr, usage_text));
+        try testing.expectEqualStrings(try std.mem.concat(c.arena.allocator(), u8, &.{ k[1], usage_text }), r.stderr);
     }
     // Nothing was made.
     var dir = try c.tmp.dir.openDir(testing.io, ".", .{ .iterate = true });
@@ -2091,4 +2108,56 @@ test "runJobs on replay: each session a run opened is closed once, whichever way
             try testing.expect(std.mem.indexOf(u8, out, "\"index\":1,") != null);
         };
     }
+}
+
+test "ediabasd-run run --record: an --out that cannot be opened leaves no record folder (made after the outputs)" {
+    const c = try Cli.init();
+    defer c.deinit();
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "iface.json", .data =
+        \\{"runs":[{"run":"iface","sgbd":"cmd_test2","jobs":["TEST_IFACE_FLAGS"]}]}
+    });
+    try c.tmp.dir.createDirPath(testing.io, "adir");
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "nodir/o.jsonl", "ediabasd-run: cannot write nodir/o.jsonl: FileNotFound\n" },
+        .{ "adir", "ediabasd-run: cannot write adir: IsDir\n" },
+    }) |k| {
+        const r = try c.run(&.{ "run", "--out", k[0], "--jobs", "iface.json", "--record", "rec" });
+        try testing.expectEqual(@as(u8, 1), r.code);
+        try testing.expectEqualStrings(k[1], r.stderr);
+        try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "rec", .{}));
+    }
+}
+
+test "ediabasd-run run and follow on an empty replay: the empty recording is made in TMPDIR and removed" {
+    // As Program.cs's Path.GetTempPath: TMPDIR, else /tmp.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "iface.json", .data =
+        \\{"runs":[{"run":"iface","sgbd":"cmd_test2","jobs":["TEST_IFACE_FLAGS"]}]}
+    });
+    var env = std.process.Environ.Map.init(a);
+    try env.put("TMPDIR", try std.fs.path.join(a, &.{ c.root, "nowhere" }));
+    // A TMPDIR that is not there: the empty recording cannot be made there (exit 1, nothing run).
+    const missing = try c.runEnv(&.{ "run", "--out", "o.jsonl", "--jobs", "iface.json", "--interface", "replay" }, &env);
+    try testing.expectEqual(@as(u8, 1), missing.code);
+    try testing.expectEqualStrings("ediabasd-run: cannot make an empty recording: FileNotFound\n", missing.stderr);
+    try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "o.jsonl", .{}));
+    const o = @import("cli_options");
+    var upstream = try ediabasd.testing.ecu.openTestEcu(testing.io);
+    defer upstream.close(testing.io);
+    const upstream_path = try upstream.realPathFileAlloc(testing.io, ".", a);
+    const steps = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.trace_tail_replay_gz, a);
+    const follow_missing = try c.runEnv(&.{ "follow", steps, "--ecu", upstream_path, "--jobs", try std.Io.Dir.cwd().realPathFileAlloc(testing.io, o.tail_jobs, a), "--interface", "replay" }, &env);
+    try testing.expectEqual(@as(u8, 1), follow_missing.code);
+    try testing.expectEqualStrings("ediabasd-run: cannot make an empty recording: FileNotFound\n", follow_missing.stderr);
+    // A TMPDIR that is there: the run replays the recording made in it, which is gone after.
+    try c.tmp.dir.createDirPath(testing.io, "tmpd");
+    try env.put("TMPDIR", try std.fs.path.join(a, &.{ c.root, "tmpd" }));
+    const ok = try c.runEnv(&.{ "run", "--out", "o.jsonl", "--jobs", "iface.json", "--interface", "replay" }, &env);
+    try testing.expectEqual(@as(u8, 0), ok.code);
+    var dir = try c.tmp.dir.openDir(testing.io, "tmpd", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var it = dir.iterate();
+    try testing.expectEqual(null, try it.next(testing.io));
 }

@@ -1256,7 +1256,7 @@ fn followFixturesAs(a: std.mem.Allocator, interface: ediabasd.testing.trace_foll
         .{ .name = "fix_host.prg", .data = fixHost(a) },
         .{ .name = "fix_iface.prg", .data = fixIface(a) },
     } };
-    var empty: trace_follow.EmptyRecording = try .init(a);
+    var empty: trace_follow.EmptyReplay = try .init(a);
     defer empty.deinit();
     const requests = try trace_follow.requestsOf(a, try ediabasd.testing.coverage_model.readJobList(a, fixtureJobs(interface)));
     return trace_follow.follow(a, files.loader(), fixtureSteps(interface), empty.setup(.{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io, .requests = requests, .net_file_outside = !file_outside }));
@@ -1278,7 +1278,7 @@ fn followFixturesJobs(a: std.mem.Allocator, interface: ediabasd.testing.trace_fo
         .{ .name = "fix_host.prg", .data = fixHost(a) },
         .{ .name = "fix_iface.prg", .data = fixIface(a) },
     } };
-    var empty: trace_follow.EmptyRecording = try .init(a);
+    var empty: trace_follow.EmptyReplay = try .init(a);
     defer empty.deinit();
     const jobs = try ediabasd.testing.coverage_model.readJobList(a, fixtureJobs(interface));
     const f = try trace_follow.followJobs(a, files.loader(), fixtureSteps(interface), jobs, empty.setup(.{ .ecu_path = ecu_path, .interface = interface, .files_dir = tmp.dir, .io = io }));
