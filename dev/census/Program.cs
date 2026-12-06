@@ -6,7 +6,7 @@
 //                                              `ediabasd-run init-census` writes too
 //   census opcodes  <ecuPath> [--json <out>]   opcode counts over every .prg/.grp, flagging the
 //                                              ones EdiabasLib does not implement
-//   census ds2      <ecuPath> [--json <out>] [--only a.prg,b.prg] [--run-seconds N]
+//   census ds2      <ecuPath> [--json <out> [--resume]] [--only a.prg,b.prg] [--run-seconds N]
 //                                              what each DS2 file's jobs send, run without arguments
 //                                              against a fake module (the DS2 plan, task 1); counts
 //                                              only on stdout and stderr, names and telegrams in
@@ -17,6 +17,7 @@
 //                                              listing, or "error  <name>"; see Listing.HashLines
 
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Coverage;
@@ -38,6 +39,7 @@ public static class Program
         if (args.Length < 2) return Usage();
         string json = null, rows = null, only = null;
         int? runSeconds = null;
+        bool resume = false;
         var pos = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -56,6 +58,12 @@ public static class Program
                 runSeconds = secs;
                 continue;
             }
+            if (args[i] == "--resume")
+            {
+                if (resume) return Usage();
+                resume = true;
+                continue;
+            }
             if (args[i] == "--only")
             {
                 if (i + 1 >= args.Length || only != null) return Usage();
@@ -66,7 +74,8 @@ public static class Program
         }
         if (pos.Count != 2) return Usage();
         if (rows != null && pos[0] != "concepts") return Usage();
-        if ((only != null || runSeconds != null) && pos[0] != "ds2") return Usage();
+        if ((only != null || runSeconds != null || resume) && pos[0] != "ds2") return Usage();
+        if (resume && json == null) return Usage();
         var ecuPath = Path.GetFullPath(ExpandHome(pos[1]));
         if (!Directory.Exists(ecuPath))
         {
@@ -77,7 +86,7 @@ public static class Program
         switch (pos[0])
         {
             case "concepts": return Concepts(ecuPath, json, rows);
-            case "ds2": return Ds2(ecuPath, json, only, runSeconds);
+            case "ds2": return Ds2(ecuPath, json, only, runSeconds, resume);
             case "opcodes": return Opcodes(ecuPath, json);
             default: return Usage();
         }
@@ -87,7 +96,7 @@ public static class Program
     {
         Console.Error.WriteLine("usage: census concepts <ecuPath> [--json <out>] [--rows FILE]");
         Console.Error.WriteLine("       census opcodes  <ecuPath> [--json <out>]");
-        Console.Error.WriteLine("       census ds2      <ecuPath> [--json <out>] [--only a.prg,b.prg] [--run-seconds N]");
+        Console.Error.WriteLine("       census ds2      <ecuPath> [--json <out> [--resume]] [--only a.prg,b.prg] [--run-seconds N]");
         Console.Error.WriteLine("       census listing FILE");
         Console.Error.WriteLine("       census listing-hashes DIR --out FILE");
         Console.Error.WriteLine();
@@ -114,7 +123,9 @@ public static class Program
         Console.Error.WriteLine("  must be outside the folder and outside any git work tree (exit 2), and is written whole beside");
         Console.Error.WriteLine("  its real path, then renamed over it. --only: the .prg names to read, comma-separated.");
         Console.Error.WriteLine("  --run-seconds: each run's clock limit (default 10; 0: none); a run also stops after a million");
-        Console.Error.WriteLine("  opcodes. Neither cuts a wait: EdiabasLib checks between opcodes.");
+        Console.Error.WriteLine("  opcodes; a run that sleeps in a wait is interrupted at the clock limit. With --json, each");
+        Console.Error.WriteLine("  finished file's row is added to <out>.partial.jsonl as it finishes; --resume goes on from it");
+        Console.Error.WriteLine("  (without --resume an existing one is refused); it is removed when <out> is written."); 
         return 2;
     }
 
@@ -233,7 +244,7 @@ public static class Program
 
     /// `census ds2` (the DS2 plan, task 1; ruling P10-F9): the tally, counts only, on stdout; the
     /// report to --json, refused inside the Ecu folder and inside any git work tree.
-    static int Ds2(string ecuPath, string json, string only, int? runSeconds)
+    static int Ds2(string ecuPath, string json, string only, int? runSeconds, bool resume)
     {
         ecuPath = RealPaths.Of(ecuPath) ?? ecuPath;
         string jsonPath = null;
@@ -263,17 +274,96 @@ public static class Program
                 return 1;
             }
         }
+
+        // The partial file (ruling P10-R6): beside --json's real path, so in the same folder and
+        // under the same refusals; it must not be a link or a folder, and is used only with
+        // --resume, never written over.
+        string partialPath = jsonPath == null ? null : jsonPath + ".partial.jsonl";
+        var resumed = new List<Ds2PartialLine>();
+        long keep = 0;
+        if (partialPath != null)
+        {
+            if (RealPaths.IsLink(partialPath) || Directory.Exists(partialPath))
+            {
+                Console.Error.WriteLine("census: the partial file beside --json is a link or a folder");
+                return 2;
+            }
+            if (File.Exists(partialPath))
+            {
+                if (!resume)
+                {
+                    Console.Error.WriteLine("census: a partial file is beside --json: give --resume to go on from it, or remove it");
+                    return 2;
+                }
+                if (!Ds2Census.ReadPartial(partialPath, out resumed, out keep))
+                {
+                    Console.Error.WriteLine("census: the partial file beside --json cannot be read; it is left as it is");
+                    return 1;
+                }
+            }
+        }
+
         var onlyList = only?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        Ds2Report report;
         var clock = runSeconds == null ? Ds2Census.DefaultRunLimit
             : runSeconds == 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(runSeconds.Value);
-        // Progress on stderr, counts only, so a run that sits in a job's wait shows at the desk.
-        try { report = Ds2Census.Run(ecuPath, onlyList, clock, progress: (i, n) => Console.Error.WriteLine($"census: file {i} of {n}")); }
+        var done = resumed.Select(l => l.File?.File ?? l.LeftOut.File).ToHashSet(StringComparer.Ordinal);
+
+        // Ctrl-C (SIGINT) and SIGTERM stop the census between runs and interrupt a run that
+        // sleeps: the partial file is kept, BESTDIS's temporary copy is removed as its listing
+        // ends, and the exit code is 128 + the signal.
+        using var stop = new CancellationTokenSource();
+        int stopSignal = 0;
+        void OnSignal(PosixSignalContext c)
+        {
+            c.Cancel = true;
+            stopSignal = c.Signal == PosixSignal.SIGINT ? 2 : 15;
+            stop.Cancel();
+        }
+        using var onInt = PosixSignalRegistration.Create(PosixSignal.SIGINT, OnSignal);
+        using var onTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnSignal);
+
+        Ds2Report report;
+        FileStream partial = null;
+        try
+        {
+            if (partialPath != null)
+            {
+                partial = new FileStream(partialPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
+                partial.SetLength(keep); // a cut last line is dropped; its file is run again
+                partial.Seek(0, SeekOrigin.End);
+            }
+            // Progress on stderr, counts only, so a run that sits in a job's wait shows at the desk.
+            var run = Ds2Census.Run(ecuPath, onlyList, clock,
+                progress: (i, n) => Console.Error.WriteLine($"census: file {i} of {n}"),
+                skip: done,
+                onLine: partial == null ? null : line =>
+                {
+                    partial.Write(Encoding.UTF8.GetBytes(Ds2Census.PartialLine(line) + "\n"));
+                    partial.Flush(flushToDisk: true);
+                },
+                cancel: stop.Token);
+            // Conflicts and the tally over every row, resumed and new (P10-R6).
+            report = Ds2Census.Report(
+                resumed.Where(l => l.File != null).Select(l => l.File).Concat(run.Files),
+                resumed.Where(l => l.LeftOut != null).Select(l => l.LeftOut).Concat(run.LeftOut),
+                part: onlyList != null);
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine(partialPath != null
+                ? "census: stopped; the files finished are kept beside --json: run again with --resume"
+                : "census: stopped");
+            return 128 + stopSignal;
+        }
         catch (Exception ex)
         {
-            // The type only: a message could name a file.
+            // The type only: a message could name a file. The partial file is kept.
             Console.Error.WriteLine("census: the DS2 census failed: " + ex.GetType().Name);
             return 1;
+        }
+        finally
+        {
+            partial?.Dispose();
         }
         Console.WriteLine("DS2 CENSUS (counts only)");
         foreach (var (name, count) in Ds2Census.Tally(report))
@@ -282,6 +372,7 @@ public static class Program
         {
             // Streamed to the file, never built as one string (ruling P10-R7).
             WriteBeside(jsonPath, f => JsonSerializer.Serialize(f, report, Ds2Json));
+            File.Delete(partialPath);
             Console.Error.WriteLine("census: the report is written to --json");
         }
         return 0;

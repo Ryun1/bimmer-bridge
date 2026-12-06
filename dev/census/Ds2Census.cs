@@ -57,8 +57,14 @@ public sealed record Ds2LeftOut(string File, string Reason);
 /// ArgumentJobs keeps its name from P10-R3: it holds every such job.
 public sealed record Ds2PossibleConflict(string Address, string FirstByte, string[] ReadJobs, string[] ArgumentJobs);
 
+/// Part: the run was over part of the folder (--only), so Conflicts and PossibleConflicts are
+/// only among the files run (ruling P10-R6); the tally says so.
 public sealed record Ds2Report(IReadOnlyList<Ds2FileRow> Files, IReadOnlyList<Ds2Conflict> Conflicts,
-    IReadOnlyList<Ds2LeftOut> LeftOut, IReadOnlyList<Ds2PossibleConflict> PossibleConflicts);
+    IReadOnlyList<Ds2LeftOut> LeftOut, IReadOnlyList<Ds2PossibleConflict> PossibleConflicts, bool Part = false);
+
+/// One line of the partial file beside --json (ruling P10-R6): a finished file's row, or a file
+/// left out. Exactly one of the two is set.
+public sealed record Ds2PartialLine(Ds2FileRow File, Ds2LeftOut LeftOut);
 
 /// The DS2 census (the DS2 plan, task 1): what each DS2 file's jobs send, run without arguments
 /// against Ds2FakeModule. The evidence for which read jobs may ever be exact telegram entries, so
@@ -104,13 +110,21 @@ public static partial class Ds2Census
     static readonly FieldInfo RequestInit = typeof(EdiabasNet).GetField("_requestInit", BindingFlags.NonPublic | BindingFlags.Instance)
         ?? throw new InvalidOperationException("EdiabasNet._requestInit not found; the DS2 census needs it (check the EdiabasLib pin)");
 
+    /// For the tests: called with each entry's name before it is read, inside the guard that
+    /// turns an exception into a left-out row.
+    internal static Action<string> BeforeFile;
+
     /// runLimit: the clock limit of each run; Timeout.InfiniteTimeSpan for none (the tests: no test
     /// may depend on machine load). maxOpcodes: the opcode limit of each run, always in force.
-    /// progress: called before each entry with its number and the count, counts only.
+    /// progress: called before each entry run with its number and the count, counts only.
+    /// skip: names already done (a resumed run), not run again. onLine: called as each file is
+    /// finished, with its line for the partial file. cancel: stops the census between runs, and
+    /// interrupts a run that sleeps (OperationCanceledException; the file in hand is not finished).
     public static Ds2Report Run(string ecuPath, IReadOnlyCollection<string> only = null, TimeSpan? runLimit = null,
-        long maxOpcodes = DefaultMaxOpcodes, Action<int, int> progress = null)
+        long maxOpcodes = DefaultMaxOpcodes, Action<int, int> progress = null, IReadOnlySet<string> skip = null,
+        Action<Ds2PartialLine> onLine = null, CancellationToken cancel = default)
     {
-        var limit = new Limits(runLimit ?? DefaultRunLimit, maxOpcodes);
+        var limit = new Limits(runLimit ?? DefaultRunLimit, maxOpcodes, cancel);
         var files = new List<Ds2FileRow>();
         var leftOut = new List<Ds2LeftOut>();
         var names = InitEntries.Find(ecuPath)
@@ -118,12 +132,68 @@ public static partial class Ds2Census
         for (int i = 0; i < names.Count; i++)
         {
             var name = names[i];
+            if (skip != null && skip.Contains(name)) continue;
+            cancel.ThrowIfCancellationRequested();
             progress?.Invoke(i + 1, names.Count);
-            var reason = OneFile(ecuPath, name, limit, out var row);
+            Ds2FileRow row;
+            string reason;
+            try
+            {
+                BeforeFile?.Invoke(name);
+                reason = OneFile(ecuPath, name, limit, out row);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception)
+            {
+                // A listing, run or dispose that throws: the file is left out and the census goes
+                // on (P10-R6). The exception's text is not kept: it could name a file.
+                (row, reason) = (null, "failed");
+            }
+            var line = row != null ? new Ds2PartialLine(row, null) : new Ds2PartialLine(null, new Ds2LeftOut(name, reason));
             if (row != null) files.Add(row);
-            else leftOut.Add(new Ds2LeftOut(name, reason));
+            else leftOut.Add(line.LeftOut);
+            onLine?.Invoke(line);
         }
-        return new Ds2Report(files, Conflicts(files), leftOut, PossibleConflicts(files));
+        return Report(files, leftOut, part: only != null);
+    }
+
+    /// The report over every row, resumed and new: files and left-out entries in the folder's
+    /// order (Utf8Order, as InitEntries), jobs in each file's order; the conflicts computed over
+    /// all of them (P10-R6), so two runs on one folder give the same bytes.
+    public static Ds2Report Report(IEnumerable<Ds2FileRow> files, IEnumerable<Ds2LeftOut> leftOut, bool part)
+    {
+        var f = files.OrderBy(x => x.File, InitEntries.Utf8Order.Instance).ToList();
+        var l = leftOut.OrderBy(x => x.File, InitEntries.Utf8Order.Instance).ToList();
+        return new Ds2Report(f, Conflicts(f), l, PossibleConflicts(f), part);
+    }
+
+    static readonly System.Text.Json.JsonSerializerOptions PartialJson = new() { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+
+    /// A finished file's line for the partial file, without its newline.
+    public static string PartialLine(Ds2FileRow row) => System.Text.Json.JsonSerializer.Serialize(new Ds2PartialLine(row, null), PartialJson);
+
+    public static string PartialLine(Ds2PartialLine line) => System.Text.Json.JsonSerializer.Serialize(line, PartialJson);
+
+    /// The partial file's lines: every line ended by a newline; a last line without one (a stop
+    /// during its write) is dropped, and `keep` is the length up to it, so its file is run again.
+    /// False when a whole line cannot be read: then nothing is to be written over it.
+    public static bool ReadPartial(string path, out List<Ds2PartialLine> lines, out long keep)
+    {
+        lines = [];
+        var bytes = System.IO.File.ReadAllBytes(path);
+        int end = Array.LastIndexOf(bytes, (byte)'\n');
+        keep = end + 1;
+        foreach (var text in Encoding.UTF8.GetString(bytes, 0, end + 1).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                var line = System.Text.Json.JsonSerializer.Deserialize<Ds2PartialLine>(text, PartialJson);
+                if (line == null || (line.File == null) == (line.LeftOut == null)) return false;
+                lines.Add(line);
+            }
+            catch (System.Text.Json.JsonException) { return false; }
+        }
+        return true;
     }
 
     /// The file's row, or null and why it is left out.
@@ -283,8 +353,9 @@ public static partial class Ds2Census
 
     /// One run on a fresh engine: the segments of INITIALISIERUNG, the job and ENDE, and the
     /// error that ended each (ruling P10-F5).
-    /// A run's two limits: the clock (InfiniteTimeSpan: none) and the opcodes.
-    sealed record Limits(TimeSpan Clock, long Opcodes);
+    /// A run's two limits, the clock (InfiniteTimeSpan: none) and the opcodes, and the census's
+    /// stop (Ctrl-C), which interrupts a run as the clock does.
+    sealed record Limits(TimeSpan Clock, long Opcodes, CancellationToken Cancel);
 
     /// Interrupts the thread a run is on when its clock limit is reached (ruling P10-R5): the abort
     /// is asked only between opcodes (EdiabasNet.cs:5825), and `wait`/`waitex` are Thread.Sleep
@@ -301,7 +372,7 @@ public static partial class Ds2Census
         /// True once the interrupt was sent for the part now armed (or last armed).
         public bool Fired { get; private set; }
 
-        public void Arm(TimeSpan limit)
+        public void Arm(TimeSpan limit, CancellationToken stop = default)
         {
             lock (_gate)
             {
@@ -309,6 +380,8 @@ public static partial class Ds2Census
                 _armed = true;
                 if (limit != Timeout.InfiniteTimeSpan) _timer = new Timer(_ => Fire(), null, limit, Timeout.InfiniteTimeSpan);
             }
+            // A stop that came before the arm (its own Fire found nothing armed).
+            if (stop.IsCancellationRequested) Fire();
         }
 
         public void Fire()
@@ -341,6 +414,7 @@ public static partial class Ds2Census
     {
         var fake = new Ds2FakeModule(plan.Filler, plan.Length);
         var clock = new Interrupter();
+        using var onStop = limit.Cancel.Register(clock.Fire);
         long opcodes = 0;
         bool aborted = false, interrupted = false;
         string runError = null, exitError = null, jobStatus = null;
@@ -361,7 +435,7 @@ public static partial class Ds2Census
             {
                 ed.ResolveSgbdFile(sgbd);
                 opcodes = 0;
-                clock.Arm(limit.Clock);
+                clock.Arm(limit.Clock, limit.Cancel);
                 ed.ExecuteJob(job);
                 jobStatus = JobStatusOf(ed); // before ENDE runs a job of its own
             }
@@ -383,7 +457,7 @@ public static partial class Ds2Census
             {
                 aborted = false;
                 opcodes = 0;
-                clock.Arm(limit.Clock);
+                clock.Arm(limit.Clock, limit.Cancel);
                 try { CloseSgbdFs.Invoke(ed, null); }
                 catch (TargetInvocationException tie) { exitError = fake.Capped ? "capped" : ErrorName(tie.InnerException ?? tie, ed, aborted || clock.Fired); }
                 finally
@@ -405,6 +479,9 @@ public static partial class Ds2Census
         {
             try { ed?.Dispose(); } catch (Exception) { /* ENDE already ran above, or must not run */ }
         }
+
+        // A stopped census: the file in hand is not finished (it is run again on --resume).
+        limit.Cancel.ThrowIfCancellationRequested();
 
         // Segment 0 is before any job start; 1 is INITIALISIERUNG's; 2 on, up to the exit mark, the
         // job's; from the mark on, ENDE's (whose own job start opens one more).
@@ -646,8 +723,10 @@ public static partial class Ds2Census
             t.Add(("fault-memory jobs " + g.Key, g.Count()));
         t.Add(("files whose init or exit job sends and is not constant", r.Files.Count(f =>
             f.Jobs.Any(j => j.Class is "init" or "exit" && j.Status != "constant" && j.Runs.Any(x => x.Sends.Length > 0)))));
-        t.Add(("conflicts", r.Conflicts.Count));
-        t.Add(("possible conflicts with an other job that is not constant", r.PossibleConflicts.Count));
+        // A run over part of the folder: its conflicts are among the files run only (P10-R6).
+        var among = r.Part ? ", among the files run only (--only)" : "";
+        t.Add(("conflicts" + among, r.Conflicts.Count));
+        t.Add(("possible conflicts with an other job that is not constant" + among, r.PossibleConflicts.Count));
         return t;
     }
 }

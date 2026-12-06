@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -283,7 +284,8 @@ public class Ds2CensusTests
         // And STEUERN_RAW (reaches) with IDENT's 0D (P10-R8).
         var raw = Assert.Single(Extra.Value.PossibleConflicts, p => p.FirstByte == "0D");
         Assert.Equal(["fix_ds2x.prg:STEUERN_RAW"], raw.ArgumentJobs);
-        Assert.Equal(2, Tally(Extra.Value, "possible conflicts with an other job that is not constant"));
+        // Extra is a run over part of the fixtures folder (--only): its tally says so.
+        Assert.Equal(2, Tally(Extra.Value, "possible conflicts with an other job that is not constant, among the files run only (--only)"));
     }
 
     [Fact]
@@ -504,7 +506,7 @@ public class Ds2CensusTests
         Assert.Equal(1, Tally(Extra.Value, "read constant telegrams whose data starts with F1"));
         Assert.Equal(1, Tally(Extra.Value, "files that set par[9] with bit 0 clear or bit 1 set"));
         Assert.Equal(1, Tally(Ds2.Value, "files"));
-        Assert.Equal(1, Tally(Ds2.Value, "conflicts"));
+        Assert.Equal(1, Tally(Ds2.Value, "conflicts, among the files run only (--only)"));
         Assert.Equal(2, Tally(Ds2.Value, "jobs with a non-default answer length"));
         Assert.Equal(1, Tally(Ds2.Value, "jobs with UsesFrequent"));
         Assert.Equal(1, Tally(Ds2.Value, "jobs read variable"));
@@ -675,6 +677,145 @@ public class Ds2CensusTests
         Assert.Equal("old", System.IO.File.ReadAllText(other));
         Assert.StartsWith("{", System.IO.File.ReadAllText(json));
         Assert.Equal(["ds2.json", "other-name"], Directory.GetFiles(outDir).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    // P10-R6: a stopped run is not lost; conflicts are over every row; the bytes are the same.
+
+    [Fact]
+    public void AFileThatThrows_IsLeftOut_AndTheCensusGoesOn()
+    {
+        var dir = FixtureCopy("fix_ds2.prg", "fix_ds2i.prg");
+        Ds2Census.BeforeFile = name => { if (name == "fix_ds2.prg") throw new InvalidOperationException("a listing, run or dispose that throws"); };
+        try
+        {
+            var r = Census(dir);
+            Assert.Equal("fix_ds2i.prg", Assert.Single(r.Files).File);
+            Assert.Equal(new Ds2LeftOut("fix_ds2.prg", "failed"), Assert.Single(r.LeftOut));
+            Assert.Equal(1, Tally(r, "left out: failed"));
+        }
+        finally { Ds2Census.BeforeFile = null; }
+    }
+
+    [Fact]
+    public void APartialFileBesideTheJson_IsUsedOnlyWithResume()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg");
+        var outDir = TestFiles.EmptyDir();
+        var json = Path.Combine(outDir, "ds2.json");
+        var partial = json + ".partial.jsonl";
+        System.IO.File.WriteAllText(partial, "kept\n");
+        var (code, stdout, stderr) = Command(["ds2", ecu, "--json", json, .. NoClock]);
+        Assert.Equal(2, code);
+        AssertCountsOnly(stdout + stderr);
+        Assert.Equal("kept\n", System.IO.File.ReadAllText(partial)); // never overwritten silently
+        Assert.False(System.IO.File.Exists(json));
+
+        // A partial file that is a link is refused, as --json's own links are.
+        System.IO.File.Delete(partial);
+        System.IO.File.CreateSymbolicLink(partial, Path.Combine(ecu, "x.partial.jsonl"));
+        Assert.Equal(2, Command(["ds2", ecu, "--json", json, "--resume", .. NoClock]).Code);
+        Assert.Equal(["fix_ds2.prg"], Directory.GetFiles(ecu).Select(Path.GetFileName));
+
+        // --resume needs --json.
+        Assert.Equal(2, Command(["ds2", ecu, "--resume", .. NoClock]).Code);
+    }
+
+    [Fact]
+    public void Resume_SkipsWhatThePartialHolds_DropsACutLine_AndGivesOneRunsBytes()
+    {
+        var ecu = FixtureCopy("fix_ds2i.prg", "fix_ds2x.prg");
+        var whole = Path.Combine(TestFiles.EmptyDir(), "ds2.json");
+        Assert.Equal(0, Command(["ds2", ecu, "--json", whole, .. NoClock]).Code);
+
+        // A stop after fix_ds2i.prg, during the write of fix_ds2x.prg's line.
+        var json = Path.Combine(TestFiles.EmptyDir(), "ds2.json");
+        var partial = json + ".partial.jsonl";
+        var first = Assert.Single(Census(ecu, "fix_ds2i.prg").Files);
+        System.IO.File.WriteAllText(partial, Ds2Census.PartialLine(first) + "\n" + "{\"file\":{\"file\":\"fix_ds2x.prg\",\"par");
+
+        var (code, stdout, stderr) = Command(["ds2", ecu, "--json", json, "--resume", .. NoClock]);
+        Assert.Equal(0, code);
+        AssertCountsOnly(stdout + stderr);
+        Assert.DoesNotContain("file 1 of 2", stderr); // fix_ds2i.prg is not run again
+        Assert.Contains("file 2 of 2", stderr);      // fix_ds2x.prg is, its cut line dropped
+        Assert.False(System.IO.File.Exists(partial));
+        // Conflicts over every row: fix_ds2i's IDENT (resumed) against fix_ds2x's STEUERN_IDENT (new).
+        Assert.Equal(System.IO.File.ReadAllBytes(whole), System.IO.File.ReadAllBytes(json));
+        var c = JsonDocument.Parse(System.IO.File.ReadAllText(json)).RootElement.GetProperty("conflicts").EnumerateArray()
+            .Single(c => c.GetProperty("data").GetString() == "00");
+        Assert.Equal("fix_ds2x.prg:STEUERN_IDENT", Assert.Single(c.GetProperty("otherJobs").EnumerateArray()).GetString());
+    }
+
+    [Fact]
+    public void ARunOverPartOfTheFolder_SaysItsConflictsAreAmongTheFilesRun()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg", "fix_ds2i.prg");
+        var part = Command(["ds2", ecu, "--only", "fix_ds2.prg", .. NoClock]).Out;
+        Assert.Contains("  conflicts, among the files run only (--only)", part);
+        Assert.Contains("  possible conflicts with an other job that is not constant, among the files run only (--only)", part);
+        var all = Command(["ds2", ecu, .. NoClock]).Out;
+        Assert.Matches(new Regex(@"\d  conflicts\n"), all);
+    }
+
+    /// dev/census's own build of the census, beside this test project's.
+    static string CensusDll()
+    {
+        var dll = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory.Replace("census.Tests", "census"), "census.dll"));
+        Assert.True(System.IO.File.Exists(dll), dll);
+        return dll;
+    }
+
+    static async Task Until(Func<bool> done, string what)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(2);
+        while (!done())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException(what);
+            await Task.Delay(100);
+        }
+    }
+
+    /// The census as a process, stopped while a run waits for ever. Ctrl-C (SIGINT) and SIGTERM take
+    /// one path; the test sends SIGTERM, because a child can inherit SIGINT ignored (a background
+    /// job of a non-interactive shell), and .NET then keeps it ignored.
+    [Fact]
+    public async Task AStop_KeepsThePartialFile_LeavesNoTempCopy_AndResumeFinishes()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg", "fix_ds2w.prg");
+        var json = Path.Combine(TestFiles.EmptyDir(), "ds2.json");
+        var partial = json + ".partial.jsonl";
+        var tmp = TestFiles.EmptyDir();
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var a in new[] { CensusDll(), "ds2", ecu, "--json", json, "--run-seconds", "0" }) start.ArgumentList.Add(a);
+        start.Environment["TMPDIR"] = tmp + "/";
+        using var census = Process.Start(start)!;
+        var stdout = census.StandardOutput.ReadToEndAsync();
+        var stderr = census.StandardError.ReadToEndAsync();
+        try
+        {
+            // fix_ds2.prg's row is written; fix_ds2w.prg's second run then waits for ever (no clock).
+            await Until(() => System.IO.File.Exists(partial) && System.IO.File.ReadAllText(partial).Count(ch => ch == '\n') == 1, "the first row");
+            using (var kill = Process.Start("/bin/kill", ["-TERM", census.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)])!)
+                await kill.WaitForExitAsync();
+            await census.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
+        }
+        finally { if (!census.HasExited) census.Kill(); }
+        Assert.Equal(143, census.ExitCode); // 128 + SIGTERM
+        AssertCountsOnly(await stdout + await stderr);
+        Assert.Single(System.IO.File.ReadAllLines(partial));
+        Assert.False(System.IO.File.Exists(json));
+        Assert.Empty(Directory.GetFileSystemEntries(tmp)); // no BESTDIS copy left
+
+        // With a clock, the wait is cut and the run finishes from the partial file.
+        var (code, _, err) = Command(["ds2", ecu, "--json", json, "--resume", "--run-seconds", "5"]);
+        Assert.Equal(0, code);
+        Assert.DoesNotContain("file 1 of 2", err);
+        Assert.False(System.IO.File.Exists(partial));
+        Assert.Equal(2, JsonDocument.Parse(System.IO.File.ReadAllText(json)).RootElement.GetProperty("files").GetArrayLength());
     }
 
     // P10-F10: the file walk opens no link and no empty file.
