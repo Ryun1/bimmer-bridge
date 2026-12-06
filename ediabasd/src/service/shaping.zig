@@ -383,7 +383,8 @@ test "service-cases.json reads: the shaping list and the cases, the counts task 
     const root = try readServiceCases(arena.allocator());
     // ServiceCasesTests.Every_case_name_is_unique_and_the_named_cases_are_there pins both.
     try testing.expectEqual(10, (try list(try field(root, "shaping"))).len);
-    try testing.expectEqual(45, (try list(try field(root, "cases"))).len);
+    // 47 since task 7's review added two (P5-R17).
+    try testing.expectEqual(47, (try list(try field(root, "cases"))).len);
     for (try list(try field(root, "shaping"))) |c| _ = try string(try field(c, "name"));
     for (try list(try field(root, "cases"))) |c| _ = try string(try field(c, "name"));
 }

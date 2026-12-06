@@ -20,17 +20,33 @@
 //! service is stuck for good. `end` is called once, when the request ends, if `begin` was and
 //! no job is stuck.
 //!
-//! Left out, as "What this plan changes in the roadmap" lists (a native request never meets
-//! them): the queue wait (`WaitedTooLong`), a client that has gone (the CancellationToken), the
-//! BMW-tool conflict check (`ConflictFailure`, `ToolStartedSince` and their messages), loading
-//! and releasing the DLL (`TryLoad`, the idle release). Also left out, because the native host
-//! (engine/ediabasd-net/EdiabasdHost.cs:42) builds its service without them: the telegram check
-//! of the IFH trace (`TelegramCheck`, `requireGate`, `RequestRefusal`; the Zig front's latch and
-//! gate identity are front.zig's), `apiInitExt` and a failing apiInit (NativeEdiabasApi.Init
-//! answers true), `ApprovalReloader.Refresh` (the front gives each request its approvals),
-//! `CableUse.Mark` and `DllLoadState`. The screen's own reads of a plain file and of a resolved
-//! group's variant are file reads (job_screen.zig), not jobs: they take no time and pass no
-//! budget check of their own.
+//! Left out of EdiabasService.cs, statement by statement (line numbers at this branch):
+//!
+//! - Listed in "What this plan changes in the roadmap" (a native request never meets them):
+//!   - the queue wait: `WaitedTooLong` (:1362; called :236, :283) and `queuedMs` in the
+//!     Session (:1392-1396);
+//!   - a client that has gone: every `ct.IsCancellationRequested` (:787, :1084, :1110);
+//!   - the BMW-tool conflict check: `ConflictFailure` (:1304; called :241, :288),
+//!     `ToolStartedSince` (:1317; called :817, :1098, :1129-1147, :1461), `ToolStartedNotRun`
+//!     (:1343), `ToolStartedFailure` (:1350; called :265), `ConflictRecheckMs` (:66),
+//!     `LastConflictCheckMs`, `ToolStarted`, `ToolStoppedJob`;
+//!   - the DLL: `TryLoad` (:1445-1457), the idle release (:148-194; `_loaded`, `_openSessions`
+//!     :1400 and :1530, `_lastUseMs` :1529, `_handleMayBeOpen` :1189), `DllLoadState`
+//!     (`_dll.Stuck` :1190, `_dll.Loaded`), an `apiEnd` that throws (:1513-1524).
+//! - Dead on the native host, which builds its service without them
+//!   (engine/ediabasd-net/EdiabasdHost.cs:46-58; NativeEdiabasApi.Init, NativeEdiabasApi.cs:115,
+//!   answers true for no interface): `RequestRefusal` (:1276; called :231, :278: the telegram
+//!   check's latch and `requireGate`; the Zig front's latch and gate identity are front.zig's),
+//!   `TelegramCheck` Begin (:1470-1479) and End (`InSession` :1254-1267), `apiInitExt` and the
+//!   failing apiInit (:1483-1495), `_approvals?.Refresh()` (:228, :272; the front gives each
+//!   request its approvals), `CableUse.Mark` (:1481), `session.JobStarted` (:1103; only the
+//!   telegram check reads it), Execute's `Initialised` guard (:1076-1080; `runItem` begins
+//!   before anything starts) and its "unexpected apiState" warning (:1154-1157; `runner.State`
+//!   has no other states).
+//!
+//! The screen's own reads of a plain file and of a resolved group's variant are file reads
+//! (job_screen.zig), not jobs: they take no time, but each passes the reference's budget check
+//! before it (`ReadGate`, P5-R17).
 //!
 //! Memory: every response and audit string is allocated in the request's arena (or is the
 //! caller's request text); results and failure texts are copied out of the runner before its
@@ -241,9 +257,11 @@ pub const Service = struct {
     /// under the item's timeout and the request's budget, its failure kept as the screen's.
     fn screenItem(self: *Service, session: *Session, arena: Allocator, source: job_screen.Source, ecu: []const u8, job: []const u8, args: ?[]const u8, timeout: i32) Allocator.Error!?Failure {
         const runs = self.options.runner;
+        var gate: ReadGate = .{ .service = self, .session = session };
         const file = switch (try runs.file(arena, ecu)) {
             .file => |f| f,
             .at_car => file: {
+                gate.resolved_here = true;
                 if (session.poisoned) return notRun(earlier_job_message);
                 if (try job_screen.agentJobRefusal(arena, self.options.policy, ecu, resolution_job, job)) |refusal| return refusal;
                 switch (try self.execute(session, arena, ecu, resolution_job, .{ .ecu = ecu, .job = null }, timeout, false)) {
@@ -258,7 +276,7 @@ pub const Service = struct {
                 };
             },
         };
-        return switch (try job_screen.screenJob(arena, self.options.policy, self.options.approvals, source, file, ecu, job, args)) {
+        return switch (try job_screen.screenJobGated(arena, self.options.policy, self.options.approvals, source, file, ecu, job, args, gate.gate())) {
             .pass => null,
             .refuse => |f| f,
         };
@@ -285,12 +303,18 @@ pub const Service = struct {
         var state = runs.state();
         while (state == .busy) : (state = runs.state()) {
             if (self.nowMs() -| started >= limit_ms) {
-                const why = if (limit_ms < timeout_ms)
+                // Broken off before anything is allocated: an allocation that fails must not
+                // leave the job running for the request's end (`end` on a busy job).
+                const budget_bound = limit_ms < timeout_ms;
+                if (budget_bound)
+                    self.warn("{s} {s}: still busy when the request reached its {d} s limit; calling apiBreak", .{ ecu, job, self.max_timeout_seconds })
+                else
+                    self.warn("{s} {s}: still busy after {d} s; calling apiBreak", .{ ecu, job, timeout_seconds });
+                self.breakAndSettle(session, ecu, job);
+                const why = if (budget_bound)
                     try std.fmt.allocPrint(arena, "when the request reached its {d} s limit", .{self.max_timeout_seconds})
                 else
                     try std.fmt.allocPrint(arena, "after {d} s", .{timeout_seconds});
-                self.warn("{s} {s}: still busy {s}; calling apiBreak", .{ ecu, job, why });
-                self.breakAndSettle(session, ecu, job);
                 var details: std.json.ObjectMap = .empty;
                 try details.put(arena, "timeoutSeconds", .{ .integer = timeout_seconds });
                 return .{ .failure = .{
@@ -363,6 +387,30 @@ pub const Service = struct {
 
     fn elapsedSince(self: *const Service, start: i64) u64 {
         return std.math.cast(u64, self.sinceSigned(start)) orelse 0;
+    }
+};
+
+/// Execute's budget check (:1091-1095) for the screen's reads, which are file reads here and
+/// take no time (P5-R17): before `_JOBCOMMENTS` and before `_ARGUMENTS`, after each one's
+/// policy check, a request whose budget is used up answers not_run "…before _ARGUMENTS
+/// started." as the reference does. The description read of a group resolved in this item is
+/// the resolution itself, which `execute` checked under the name `_JOBCOMMENTS`: it is not
+/// checked twice. (AgentJob's poisoned check, before the policy, cannot be true here: a
+/// resolution that poisons the request answers its own failure.)
+const ReadGate = struct {
+    service: *Service,
+    session: *Session,
+    resolved_here: bool = false,
+
+    fn gate(self: *ReadGate) job_screen.Gate {
+        return .{ .ctx = self, .beforeFn = before };
+    }
+
+    fn before(ctx: *anyopaque, arena: Allocator, info_job: []const u8) Allocator.Error!?Failure {
+        const self: *ReadGate = @ptrCast(@alignCast(ctx));
+        if (self.resolved_here and std.mem.eql(u8, info_job, resolution_job)) return null;
+        if (self.session.budgetLeftMs() > 0) return null;
+        return notRun(try std.fmt.allocPrint(arena, "The request reached its {d} s limit before {s} started.", .{ self.service.max_timeout_seconds, info_job }));
     }
 };
 
@@ -475,7 +523,8 @@ pub fn errorValue(arena: Allocator, f: Failure) Allocator.Error!Value {
 
 const testing = std.testing;
 const audit_log = @import("../audit.zig");
-const Scripted = @import("../testing/scripted_runner.zig").Scripted;
+const scripted_mod = @import("../testing/scripted_runner.zig");
+const Scripted = scripted_mod.Scripted;
 const SgbdBuilder = @import("../testing/sgbd_builder.zig").SgbdBuilder;
 
 fn field(v: Value, key: []const u8) !Value {
@@ -587,7 +636,7 @@ const Case = struct {
 };
 
 /// What one request did, as a case's `expect` (or `expect.next`) has it, plus the sleeps.
-const Observed = struct { expect: Value, sleeps: []const u64 };
+const Observed = struct { expect: Value, sleeps: []const u64, items: []const request.JobRequest = &.{}, started_with: []const scripted_mod.Args = &.{} };
 
 fn jobRequest(item: Value) !request.JobRequest {
     return .{
@@ -636,13 +685,16 @@ fn runRequest(c: *Case, ra: Allocator, method: []const u8, req: Value) !Observed
     const start_ms = c.fixed.mono_ms;
     var audit: Audit = .{};
     const timeout: ?i32 = if (optField(req, "timeoutSeconds")) |t| @intCast(try integer(t)) else null;
-    const outcome = if (std.mem.eql(u8, method, "job"))
-        try c.service.runJob(ra, .{ .request = try jobRequest(req), .timeout_seconds = timeout }, &audit)
-    else if (std.mem.eql(u8, method, "jobs")) blk: {
+    var asked: []request.JobRequest = undefined;
+    const outcome = if (std.mem.eql(u8, method, "job")) blk: {
+        asked = try ra.alloc(request.JobRequest, 1);
+        asked[0] = try jobRequest(req);
+        break :blk try c.service.runJob(ra, .{ .request = asked[0], .timeout_seconds = timeout }, &audit);
+    } else if (std.mem.eql(u8, method, "jobs")) blk: {
         const raw = try list(try field(req, "items"));
-        const items = try ra.alloc(request.JobRequest, raw.len);
-        for (raw, items) |r, *i| i.* = try jobRequest(r);
-        break :blk try c.service.runJobs(ra, .{ .items = items, .timeout_seconds = timeout }, &audit);
+        asked = try ra.alloc(request.JobRequest, raw.len);
+        for (raw, asked) |r, *i| i.* = try jobRequest(r);
+        break :blk try c.service.runJobs(ra, .{ .items = asked, .timeout_seconds = timeout }, &audit);
     } else return error.UnknownMethod;
 
     var started = std.json.Array.init(ra);
@@ -674,7 +726,7 @@ fn runRequest(c: *Case, ra: Allocator, method: []const u8, req: Value) !Observed
     try e.put(ra, "stuck", .{ .bool = c.service.stuck() });
     try e.put(ra, "elapsedMs", .{ .integer = @intCast(c.fixed.mono_ms - start_ms) });
     try e.put(ra, "audit", .{ .object = audit_value });
-    return .{ .expect = .{ .object = e }, .sleeps = c.fixed.slept.items[sleeps_before..] };
+    return .{ .expect = .{ .object = e }, .sleeps = c.fixed.slept.items[sleeps_before..], .items = asked, .started_with = s.started_with.items[started_before..] };
 }
 
 /// `want` (a case's expect, `next` left out) is `got`, key by key.
@@ -704,7 +756,7 @@ const describe_next = "stuck: a describe after a stuck job is refused and reads 
 
 /// Every request of every case of service-cases.json, through `check` (the case, which request,
 /// what was observed, and what the case expects of it). Counts what it ran.
-fn forEveryRequest(comptime check: fn (c: *Case, observed: Observed, want: Value) anyerror!void) !struct { first: usize, next: usize, skipped: usize } {
+fn forEveryRequest(state: anytype, comptime check: fn (@TypeOf(state), *Case, Observed, Value) anyerror!void) !struct { first: usize, next: usize, skipped: usize } {
     var root_arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer root_arena.deinit();
     const root = try shaping.readServiceCases(root_arena.allocator());
@@ -721,7 +773,7 @@ fn forEveryRequest(comptime check: fn (c: *Case, observed: Observed, want: Value
             var req_arena = std.heap.ArenaAllocator.init(testing.allocator);
             defer req_arena.deinit();
             const observed = runRequest(&c, req_arena.allocator(), try string(try field(c.given, "method")), try field(c.given, "request")) catch |e| return report(c.name, e);
-            check(&c, observed, c.expect) catch |e| return report(c.name, e);
+            check(state, &c, observed, c.expect) catch |e| return report(c.name, e);
             firsts += 1;
         }
         const next = optField(c.given, "next") orelse continue;
@@ -734,22 +786,44 @@ fn forEveryRequest(comptime check: fn (c: *Case, observed: Observed, want: Value
         var req_arena = std.heap.ArenaAllocator.init(testing.allocator);
         defer req_arena.deinit();
         const observed = runRequest(&c, req_arena.allocator(), method, try field(next, "request")) catch |e| return report(c.name, e);
-        check(&c, observed, try field(c.expect, "next")) catch |e| return report(c.name, e);
+        check(state, &c, observed, try field(c.expect, "next")) catch |e| return report(c.name, e);
         nexts += 1;
     }
     return .{ .first = firsts, .next = nexts, .skipped = skipped };
 }
 
-fn checkWhole(c: *Case, observed: Observed, want: Value) anyerror!void {
+fn checkWhole(_: void, c: *Case, observed: Observed, want: Value) anyerror!void {
     try expectSameExpect(c.name, want, observed.expect);
+    try expectStartedWithTheirArgs(observed);
+}
+
+/// The golden file's `started` holds `ECU JOB` only (ServiceCasesTests.RunRequest drops the
+/// `[parameters] [results]` of the fake's call): each job started is matched, in order, to the
+/// request item it came from, and was started with that item's args and results ("" when
+/// absent, as RunItem passes `request.Args ?? ""`).
+fn expectStartedWithTheirArgs(observed: Observed) !void {
+    const started = try list(try field(observed.expect, "started"));
+    try testing.expectEqual(started.len, observed.started_with.len);
+    var next: usize = 0;
+    for (started, observed.started_with) |s, with| {
+        const name = try string(s);
+        const item = while (next < observed.items.len) : (next += 1) {
+            const i = observed.items[next];
+            const space = std.mem.indexOfScalar(u8, name, ' ') orelse return error.BadStarted;
+            if (std.ascii.eqlIgnoreCase(i.ecu, name[0..space]) and std.ascii.eqlIgnoreCase(i.job, name[space + 1 ..])) break i;
+        } else return error.TestStartedJobNotAsked;
+        next += 1;
+        try testing.expectEqualStrings(item.args orelse "", with.args);
+        try testing.expectEqualStrings(item.results orelse "", with.results);
+    }
 }
 
 test "every case of service-cases.json: the response, the jobs started, the breaks, ended, stuck and the audit" {
-    // The 45 cases' first requests and 5 of their 6 next requests (the sixth is a describe:
+    // The 47 cases' first requests and 5 of their 6 next requests (the sixth is a describe:
     // describe_next), each compared whole with its expect: response, started, breaks, begins,
     // ended, ends, stuck, elapsedMs and audit.
-    const ran = try forEveryRequest(checkWhole);
-    try testing.expectEqual(45, ran.first);
+    const ran = try forEveryRequest({}, checkWhole);
+    try testing.expectEqual(47, ran.first);
     try testing.expectEqual(5, ran.next);
     try testing.expectEqual(1, ran.skipped);
 
@@ -782,14 +856,14 @@ test "every case of service-cases.json: the response, the jobs started, the brea
     try testing.expectEqual(10, shaped);
 }
 
-var refusals_seen: usize = 0;
-
-/// Anti-goal 3: no job the case's reference did not start is started (as a multiset: a job the
-/// reference started once is started at most once), and no refused job is among them.
-fn checkStarted(c: *Case, observed: Observed, want: Value) anyerror!void {
+/// Anti-goal 3, on what one request did (`ours`, an expect-shaped value) against the case's
+/// reference (`want`): no job the reference did not start is started (as a multiset: a job the
+/// reference started once is started at most once), and no refused job is among those started.
+/// Counts the refusals it saw in `refusals`.
+fn checkStartedIn(a: Allocator, refusals: *usize, ours_expect: Value, want: Value) !void {
     const reference = try list(try field(want, "started"));
-    const ours = try list(try field(observed.expect, "started"));
-    var used = try c.a.alloc(bool, reference.len);
+    const ours = try list(try field(ours_expect, "started"));
+    const used = try a.alloc(bool, reference.len);
     @memset(used, false);
     for (ours) |o| {
         for (reference, 0..) |r, i| {
@@ -797,39 +871,64 @@ fn checkStarted(c: *Case, observed: Observed, want: Value) anyerror!void {
                 used[i] = true;
                 break;
             }
-        } else {
-            std.debug.print("started, not by the reference: {s}\n", .{try string(o)});
-            return error.TestStartedAJobTheReferenceDidNot;
-        }
+        } else return error.TestStartedAJobTheReferenceDidNot;
     }
     // Each refusal (job_not_allowed, job_needs_review: the request's or an item's) names a job
     // that was not started.
-    const response = try field(observed.expect, "response");
+    const response = try field(ours_expect, "response");
     var errors: std.ArrayList(Value) = .empty;
     if (!(try field(response, "ok")).bool) {
-        try errors.append(c.a, try field(response, "error"));
+        try errors.append(a, try field(response, "error"));
     } else if (optField(try field(response, "result"), "items")) |items| {
-        for (try list(items)) |i| if (optField(i, "error")) |e| try errors.append(c.a, e);
+        for (try list(items)) |i| if (optField(i, "error")) |e| try errors.append(a, e);
     }
     for (errors.items) |e| {
         const code = try string(try field(e, "code"));
         if (!std.mem.eql(u8, code, "job_not_allowed") and !std.mem.eql(u8, code, job_needs_review)) continue;
-        refusals_seen += 1;
+        refusals.* += 1;
         const details = try field(e, "details");
-        const job = try std.fmt.allocPrint(c.a, "{s} {s}", .{ try string(try field(details, "ecu")), try string(try field(details, "job")) });
+        const job = try std.fmt.allocPrint(a, "{s} {s}", .{ try string(try field(details, "ecu")), try string(try field(details, "job")) });
         for (ours) |o| if (std.ascii.eqlIgnoreCase(try string(o), job)) return error.TestStartedARefusedJob;
     }
 }
 
-test "started never holds a job the case's reference did not start" {
-    refusals_seen = 0;
-    _ = try forEveryRequest(checkStarted);
-    // As ServiceCasesTests.Started_never_holds_a_job_the_response_refused measured on the
-    // reference: 12 screen refusals, 3 by policy, 4 batch items.
-    try testing.expectEqual(19, refusals_seen);
+fn checkStarted(refusals: *usize, c: *Case, observed: Observed, want: Value) anyerror!void {
+    try checkStartedIn(c.a, refusals, observed.expect, want);
 }
 
-fn checkClock(c: *Case, observed: Observed, want: Value) anyerror!void {
+test "started never holds a job the case's reference did not start" {
+    var refusals: usize = 0;
+    const ran = try forEveryRequest(&refusals, checkStarted);
+    try testing.expectEqual(52, ran.first + ran.next);
+    // As ServiceCasesTests.Started_never_holds_a_job_the_response_refused measured on the
+    // reference: 12 screen refusals, 3 by policy, 4 batch items.
+    try testing.expectEqual(19, refusals);
+
+    // Positive controls: a planted extra start, and a refused job that was started anyway
+    // (named in another case than the engine was asked: the policy upper-cases), are found.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parse = struct {
+        fn f(x: Allocator, t: []const u8) !Value {
+            return std.json.parseFromSliceLeaky(Value, x, t, .{ .parse_numbers = false });
+        }
+    }.f;
+    var n: usize = 0;
+    const want = try parse(a, "{\"started\": [\"E1 IDENT\"]}");
+    try checkStartedIn(a, &n, try parse(a, "{\"response\": {\"ok\": true, \"result\": {}}, \"started\": [\"E1 IDENT\"]}"), want);
+    try testing.expectError(error.TestStartedAJobTheReferenceDidNot, checkStartedIn(a, &n, try parse(a, "{\"response\": {\"ok\": true, \"result\": {}}, \"started\": [\"E1 IDENT\", \"E1 IDENT\"]}"), want));
+    try testing.expectError(error.TestStartedAJobTheReferenceDidNot, checkStartedIn(a, &n, try parse(a, "{\"response\": {\"ok\": true, \"result\": {}}, \"started\": [\"E1 FS_LESEN\"]}"), want));
+    const refused = try parse(a,
+        \\{"response": {"ok": true, "result": {"items": [{"ok": false, "error": {"code": "job_needs_review", "details": {"ecu": "e1", "job": "status_x"}}}]}},
+        \\ "started": ["E1 STATUS_X"]}
+    );
+    n = 0;
+    try testing.expectError(error.TestStartedARefusedJob, checkStartedIn(a, &n, refused, try parse(a, "{\"started\": [\"E1 STATUS_X\"]}")));
+    try testing.expectEqual(1, n);
+}
+
+fn checkClock(_: void, c: *Case, observed: Observed, want: Value) anyerror!void {
     try testing.expectEqual(0, c.counted.nows);
     var total: i64 = 0;
     for (observed.sleeps) |ms| {
@@ -865,8 +964,8 @@ fn collect(a: Allocator, out: *std.ArrayList(i64), v: Value) !void {
 }
 
 test "the clock is only slept on, 50 ms at a time, and each durationMs is the reference's" {
-    const ran = try forEveryRequest(checkClock);
-    try testing.expectEqual(50, ran.first + ran.next);
+    const ran = try forEveryRequest({}, checkClock);
+    try testing.expectEqual(52, ran.first + ran.next);
 }
 
 /// A case of the file by name, in `a`.
@@ -1135,4 +1234,76 @@ test "two requests on one service each screen the SGBD as it is on disk at that 
     try testing.expectEqual(2, scripted.started.items.len);
     try testing.expectEqual(3, scripted.begun);
     try testing.expectEqual(3, scripted.ended);
+}
+
+test "an allocation that fails while a job or a group's resolution runs never leaves it busy under an end" {
+    // At every allocation index of a request that starts a job (or resolves a group at the car)
+    // and breaks it off at its limit: the runner sees no start, or the start then its cancel
+    // and a settled state before the end. An end on a job still busy would be ENDE and the
+    // cable's close under a running job.
+    const Run = struct { script: []const u8, ecus: []const u8, ecu: []const u8, job: []const u8 };
+    const runs = [_]Run{
+        .{ .script = "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": 100}}", .ecus = "[\"E1\"]", .ecu = "E1", .job = "IDENT" },
+        .{ .script = "{\"G1 _JOBCOMMENTS\": {\"busyMs\": null, \"stopsAfterBreakMs\": 100}, \"G1 STATUS_X\": {\"description\": [\"Status lesen\"]}}", .ecus = "[\"G1.grp\"]", .ecu = "G1", .job = "STATUS_X" },
+    };
+    for (runs) |r| {
+        var index: usize = 0;
+        while (true) : (index += 1) {
+            var setup = std.heap.ArenaAllocator.init(testing.allocator);
+            defer setup.deinit();
+            var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+            defer fixed.deinit();
+            var b = try bare(setup.allocator(), &fixed, r.script, r.ecus, 30, 60);
+            var request_arena = std.heap.ArenaAllocator.init(testing.allocator);
+            defer request_arena.deinit();
+            var failing = std.testing.FailingAllocator.init(request_arena.allocator(), .{ .fail_index = index });
+            var audit: Audit = .{};
+            const got = b.service.runJob(failing.allocator(), .{ .request = .{ .ecu = r.ecu, .job = r.job }, .timeout_seconds = 1 }, &audit);
+            testing.expectEqual(0, b.scripted.ended_busy) catch |e| {
+                std.debug.print("{s} {s}: allocation {d}: ended while busy\n", .{ r.ecu, r.job, index });
+                return e;
+            };
+            try testing.expect(!b.service.stuck());
+            try testing.expect(b.scripted.ended <= b.scripted.begun);
+            if (got) |outcome| {
+                try testing.expect(!failing.has_induced_failure);
+                try testing.expectEqualStrings(job_timeout, outcome.failure.code);
+                try testing.expectEqual(1, b.scripted.breaks);
+                try testing.expectEqual(1, b.scripted.ended);
+                break;
+            } else |e| try testing.expectEqual(error.OutOfMemory, e);
+        }
+        // Every allocation of the request was made to fail once, the timeout's among them.
+        try testing.expect(index > 5);
+    }
+}
+
+test "a group still at the car after its resolution is screened as the group's own file, which fails closed" {
+    var setup = std.heap.ArenaAllocator.init(testing.allocator);
+    defer setup.deinit();
+    const sa = setup.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(testing.io, ".", sa);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "G1.grp", .data = "a group" });
+
+    var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+    defer fixed.deinit();
+    var scripted = try Scripted.init(sa, try std.json.parseFromSliceLeaky(Value, sa, "{\"G1 STATUS_X\": {\"description\": [\"Status lesen\"]}}", .{ .parse_numbers = false }), try std.json.parseFromSliceLeaky(Value, sa, "[\"G1.grp\"]", .{}), &fixed);
+    // The resolution ends ready but stores no variant: `file` still answers at_car.
+    scripted.stores_variant = false;
+    var maker: job_screen.Files.Maker = .{ .io = testing.io, .ecu_path = path };
+    const p = try policy.embedded(sa);
+    const none = try screen.ApprovalList.init(sa, &.{});
+    var svc: Service = .init(.{ .policy = &p, .approvals = &none, .sources = maker.sources(), .runner = scripted.runner(), .clock = fixed.clock(), .job_timeout_seconds = 30, .max_job_timeout_seconds = 60 });
+
+    var audit: Audit = .{};
+    const f = (try svc.runJob(sa, .{ .request = .{ .ecu = "G1", .job = "STATUS_X" }, .timeout_seconds = null }, &audit)).failure;
+    try testing.expectEqualStrings("sgbd_unreadable", f.code);
+    try testing.expectEqualStrings("G1's SGBD file could not be read as one (a group file is not an SGBD; the screen reads its variant). Nothing was sent.", f.message);
+    try testing.expectEqual(null, audit.rule);
+    try testing.expectEqual(0, scripted.started.items.len);
+    try testing.expectEqual(1, scripted.begun);
+    try testing.expectEqual(1, scripted.ended);
+    try testing.expectEqual(0, scripted.ended_busy);
 }

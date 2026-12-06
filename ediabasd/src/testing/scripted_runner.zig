@@ -13,8 +13,12 @@
 //! - `G _JOBCOMMENTS`, G a group (`G.grp` in `ecus`): the timing and error of the read that
 //!   resolves the group at the car. On the reference that read is the screen's `_JOBCOMMENTS`;
 //!   here it is the runner's `Call` with `job` null, which the service makes when `file` answers
-//!   `at_car`. Once it ends ready the group is resolved (its variant stored), and `file` answers
-//!   the group's name from then on, for this and every later request, as a stored variant is.
+//!   `at_car`. As the fake times every `_JOBCOMMENTS` read of a job of G, every screen of a job
+//!   of G reads at the car: `file` answers `at_car` for G each time, and once a resolution ends
+//!   ready, the next `file` (the service's, right after it) answers the group's name. No variant
+//!   is kept for a later item or request (unlike the engine's variant store: the golden file
+//!   times each read). `stores_variant` false makes a resolution store nothing, so `file` keeps
+//!   answering `at_car` (the service's fail-closed branch).
 //! - `G _ARGUMENTS`: the error of the screen's argument read of every job of the group, which
 //!   the source answers. It may carry no time (P5-R13 a: on the native engine that read is a
 //!   file read, reaching the car only when the variant could not be stored): a `busyMs` or
@@ -25,9 +29,11 @@
 //! read as time on the clock the service sleeps on (its polls are 50 ms apart).
 //!
 //! What it records: `started`, every job started whose name does not start with `_`, as `ECU
-//! JOB` (the case's `expect.started`); `breaks`, `begun` and `ended`, the cancels, begins and
-//! ends; `calls`, every call of the runner; `makes`, how often its source maker was asked. All
-//! of it lives in the arena it is given, which outlives the service's requests.
+//! JOB` (the case's `expect.started`), and `started_with`, the `args` and `results` each was
+//! started with; `breaks`, `begun` and `ended`, the cancels, begins and ends; `ended_busy`, the
+//! ends while a job was still busy (never right: a job is ended only once it stopped);
+//! `calls`, every call of the runner; `makes`, how often its source maker was asked. All of it
+//! lives in the arena it is given, which outlives the service's requests.
 
 const std = @import("std");
 const clock = @import("../interp/clock.zig");
@@ -64,6 +70,9 @@ const Job = struct {
     sets: []const results.Set = &.{},
 };
 
+/// What a started job was given besides its names.
+pub const Args = struct { args: []const u8, results: []const u8 };
+
 const Running = struct {
     job: Job,
     started_ms: u64,
@@ -83,13 +92,18 @@ pub const Scripted = struct {
     reads: std.StringHashMapUnmanaged(Job) = .empty,
     /// The Ecu folder's names as given (`NAME.grp` for a group).
     ecus: []const []const u8,
-    /// The groups, upper case, and those resolved.
+    /// The groups, upper case, and those whose resolution just ended ready (for the next
+    /// `file` only).
     groups: std.StringHashMapUnmanaged(void) = .empty,
     resolved: std.StringHashMapUnmanaged(void) = .empty,
+    /// False: a resolution stores no variant, and `file` keeps answering `at_car`.
+    stores_variant: bool = true,
     current: ?Running = null,
 
     started: std.ArrayList([]const u8) = .empty,
+    started_with: std.ArrayList(Args) = .empty,
     breaks: u32 = 0,
+    ended_busy: u32 = 0,
     begun: u32 = 0,
     ended: u32 = 0,
     calls: u32 = 0,
@@ -193,6 +207,9 @@ pub const Scripted = struct {
         const self = of(ctx);
         self.calls += 1;
         self.ended += 1;
+        if (self.current) |r| {
+            if (stateAt(r, self.fixed.mono_ms) == .busy) self.ended_busy += 1;
+        }
     }
 
     /// A group not resolved yet is at the car; anything else is screened against its own name.
@@ -200,7 +217,7 @@ pub const Scripted = struct {
         const self = of(ctx);
         self.calls += 1;
         const upper = try std.ascii.allocUpperString(arena, ecu);
-        if (self.groups.contains(upper) and !self.resolved.contains(upper)) return .at_car;
+        if (self.groups.contains(upper) and !self.resolved.remove(upper)) return .at_car;
         return .{ .file = upper };
     }
 
@@ -215,7 +232,14 @@ pub const Scripted = struct {
             return;
         };
         const key = self.keyOf(call.ecu, name);
-        if (name.len == 0 or name[0] != '_') self.started.append(self.arena, key) catch @panic("scripted runner: out of memory");
+        if (name.len == 0 or name[0] != '_') {
+            self.started.append(self.arena, key) catch @panic("scripted runner: out of memory");
+            const with: Args = .{
+                .args = self.arena.dupe(u8, call.args) catch @panic("scripted runner: out of memory"),
+                .results = self.arena.dupe(u8, call.results) catch @panic("scripted runner: out of memory"),
+            };
+            self.started_with.append(self.arena, with) catch @panic("scripted runner: out of memory");
+        }
         self.current = .{ .job = self.jobs.get(key) orelse .{ .err = no_such_job }, .started_ms = now };
     }
 
@@ -226,17 +250,22 @@ pub const Scripted = struct {
     fn state(ctx: *anyopaque) seam.State {
         const self = of(ctx);
         self.calls += 1;
-        const r = &(self.current orelse return .failed);
-        const now = self.fixed.mono_ms;
+        const r = self.current orelse return .failed;
+        const st = stateAt(r, self.fixed.mono_ms);
+        if (st == .ready and self.stores_variant) {
+            if (r.resolves) |g| self.resolved.put(self.arena, g, {}) catch @panic("scripted runner: out of memory");
+        }
+        return st;
+    }
+
+    fn stateAt(r: Running, now: u64) seam.State {
         if (r.broken_ms) |b| {
             const stops = r.job.stops_after_break_ms orelse return .busy;
             return if (now - b < stops) .busy else .failed;
         }
         const busy = r.job.busy_ms orelse return .busy;
         if (now - r.started_ms < busy) return .busy;
-        if (r.job.err != null) return .failed;
-        if (r.resolves) |g| self.resolved.put(self.arena, g, {}) catch @panic("scripted runner: out of memory");
-        return .ready;
+        return if (r.job.err != null) .failed else .ready;
     }
 
     fn cancel(ctx: *anyopaque) void {
@@ -436,6 +465,8 @@ test "Scripted: busy while less than busyMs has passed; after a break, while les
     fixed.mono_ms += 50;
     try testing.expectEqual(seam.State.ready, r.state());
     try testing.expectEqualStrings("G1", (try r.file(a, "g1")).file);
+    // Only once: the next screen of a job of G1 reads at the car again, as the fake times it.
+    try testing.expect(try r.file(a, "G1") == .at_car);
     try testing.expectEqualStrings("E1", (try r.file(a, "e1")).file);
 
     try testing.expectEqual(4, s.started.items.len);

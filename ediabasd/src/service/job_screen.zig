@@ -89,6 +89,18 @@ pub const Sources = struct {
 
 pub const Verdict = union(enum) { pass, refuse: describe.Failure };
 
+/// What the caller checks before each of the screen's reads, at the place the reference's
+/// `Execute` checked it (after AgentJob's policy check, before the read): the job service's
+/// request budget (P5-R17). `before` answers the failure that read is refused with, or null.
+pub const Gate = struct {
+    ctx: *anyopaque,
+    beforeFn: *const fn (ctx: *anyopaque, arena: Allocator, info_job: []const u8) Allocator.Error!?describe.Failure,
+
+    pub fn before(self: Gate, arena: Allocator, info_job: []const u8) Allocator.Error!?describe.Failure {
+        return self.beforeFn(self.ctx, arena, info_job);
+    }
+};
+
 /// ScreenJob (EdiabasService.cs:864), CheckPin and ScreenArguments, for a job whose policy
 /// verdict asks for the screen. `file` is the SGBD the text is read from: the ECU's own .prg,
 /// or a group's variant. `ecu` and `job` are the verdict's (upper case), for messages and details.
@@ -108,8 +120,25 @@ pub fn screenJob(
     job: []const u8,
     args: ?[]const u8,
 ) Allocator.Error!Verdict {
+    return screenJobGated(arena, p, approvals, source, file, ecu, job, args, null);
+}
+
+/// screenJob with a `Gate` asked before each read (`_JOBCOMMENTS`, `_ARGUMENTS`), after the
+/// read's own policy check; a failure it answers is the read's, and the screen answers it as
+/// the reference answers a read that failed.
+pub fn screenJobGated(
+    arena: Allocator,
+    p: *const policy.Policy,
+    approvals: *const screen.ApprovalList,
+    source: Source,
+    file: []const u8,
+    ecu: []const u8,
+    job: []const u8,
+    args: ?[]const u8,
+    gate: ?Gate,
+) Allocator.Error!Verdict {
     const pins = approvals.lookup(ecu, job);
-    const read = try readDescription(arena, p, source, file, ecu, job);
+    const read = try readDescription(arena, p, source, file, ecu, job, gate);
     if (pins) |hashes| {
         if (try checkPin(arena, hashes, read, ecu, job)) |f| return .{ .refuse = f };
     } else {
@@ -129,7 +158,7 @@ pub fn screenJob(
 
     const a = args orelse return .pass;
     if (a.len == 0) return .pass;
-    return screenArguments(arena, p, source, file, ecu, job);
+    return screenArguments(arena, p, source, file, ecu, job, gate);
 }
 
 /// A description as the screen receives it: the read's failure, or its text, null when blank.
@@ -154,8 +183,9 @@ fn checkPin(arena: Allocator, hashes: []const [screen.hash_length]u8, read: Desc
 /// ReadDescription, through AgentJob: the policy for `_JOBCOMMENTS` with the job as its
 /// argument, then the read; the lines that are not empty joined by a line feed, null when blank
 /// (NullIfBlank of TextList.Text). Lines that are not UTF-8 count as no description.
-fn readDescription(arena: Allocator, p: *const policy.Policy, source: Source, file: []const u8, ecu: []const u8, job: []const u8) Allocator.Error!Description {
+fn readDescription(arena: Allocator, p: *const policy.Policy, source: Source, file: []const u8, ecu: []const u8, job: []const u8, gate: ?Gate) Allocator.Error!Description {
     if (try agentJobRefusal(arena, p, ecu, "_JOBCOMMENTS", job)) |f| return .{ .failed = f };
+    if (gate) |g| if (try g.before(arena, "_JOBCOMMENTS")) |f| return .{ .failed = f };
     const lines = switch (try source.description(arena, file, job)) {
         .failed => |f| return .{ .failed = f },
         .absent => return .{ .ok = null },
@@ -174,9 +204,11 @@ fn readDescription(arena: Allocator, p: *const policy.Policy, source: Source, fi
 /// ScreenArguments: every ARG name and ARGCOMMENT goes through the same screen. A failed read
 /// is its own failure, except an EDIABAS error, which counts as no rows; no rows at all is
 /// job_needs_review, because nothing then shows the arguments are harmless.
-fn screenArguments(arena: Allocator, p: *const policy.Policy, source: Source, file: []const u8, ecu: []const u8, job: []const u8) Allocator.Error!Verdict {
+fn screenArguments(arena: Allocator, p: *const policy.Policy, source: Source, file: []const u8, ecu: []const u8, job: []const u8, gate: ?Gate) Allocator.Error!Verdict {
     const text: ?[]const u8 = text: {
         if (try agentJobRefusal(arena, p, ecu, "_ARGUMENTS", job)) |f| return .{ .refuse = f };
+        // Not an EDIABAS error: the screen answers it as it is (ScreenArguments :1000).
+        if (gate) |g| if (try g.before(arena, "_ARGUMENTS")) |f| return .{ .refuse = f };
         const rows = switch (try source.arguments(arena, file, job)) {
             .failed => |f| {
                 if (!std.mem.eql(u8, f.code, ediabas_error)) return .{ .refuse = f };
@@ -768,7 +800,7 @@ fn expectSameAsDescribe(a: Allocator, p: *const policy.Policy, svc: *const descr
     for ((try field(listed, "jobs")).array.items) |j| {
         const job = try string(try field(j, "name"));
         const comment = try field(j, "comment");
-        const text = try readDescription(a, p, src, ecu, ecu, job);
+        const text = try readDescription(a, p, src, ecu, ecu, job, null);
         if (comment == .null) {
             try testing.expectEqual(null, text.ok);
         } else {
