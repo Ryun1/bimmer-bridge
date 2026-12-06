@@ -37,6 +37,8 @@ const interp = struct {
     const run = @import("../interp/run.zig");
 };
 const coverage_model = @import("coverage_model.zig");
+const replay_mod = @import("replay.zig");
+const link_live = @import("../link/live.zig");
 const win1252 = @import("../win1252.zig");
 const run = interp.run;
 const container = interp.container;
@@ -112,8 +114,10 @@ pub const Followed = struct {
     }
 };
 
-/// Which interface each run gets, a fresh one per run.
-pub const Interface = enum { offline, capture };
+/// Which interface each run gets, a fresh one per run. `replay` is the live interface
+/// (link/live.zig) over a lenient replay of Setup.recording, as `coverage run --interface replay`
+/// gives each run a KlineInterface over its own KlineTransport.Replay.
+pub const Interface = enum { offline, capture, replay };
 
 /// One own job's results request (a job string's third part, ResultsRequests).
 pub const Request = struct { job: []const u8, results: []const u8 };
@@ -126,6 +130,10 @@ pub const Setup = struct {
     /// .NET runs had it (a `cfgsg "EcuPath"` line shows `{<ECU>}` and nothing after it).
     ecu_path: []const u8,
     interface: Interface = .offline,
+    /// The recording each run's live interface replays, leniently, on `.replay` (opened afresh
+    /// at each connect, through testing/replay.zig, so only a regular file); needs `io`. The
+    /// golden traces were written on an empty one.
+    recording: ?[]const u8 = null,
     /// The Ecu folder, for the user files (fopen); with no folder or no io, every fopen fails.
     files_dir: ?std.Io.Dir = null,
     io: ?std.Io = null,
@@ -228,18 +236,49 @@ const fixed_local: interp.clock.Local = .{ .year = 2026, .month = 1, .day = 1, .
 /// golden file holds no path, so it is this word.
 const trace_path = "trace";
 
-/// A fresh interface of `kind`, as RunOne makes one per run.
-fn freshInterface(arena: Allocator, kind: Interface) !interp.iface.Interface {
-    return switch (kind) {
+/// A run's fresh interface, as RunOne makes one per run. On replay it is a Live over a Replay of
+/// its own (KlineInterface over KlineTransport.Replay), which `close` closes once the run's engine
+/// has closed (Dispose: ENDE first, then the interface): the opener's close runs once for each
+/// session the run opened, whichever way the run ends.
+const Fresh = struct {
+    interface: interp.iface.Interface,
+    live: ?*link_live.Live = null,
+    replay: ?*replay_mod.Replay = null,
+
+    /// The config properties the live interface reads (RetryComm): the run's engine's, which
+    /// exist only once the engine, given this interface, does.
+    fn useProps(self: Fresh, p: *const interp.props.Props) void {
+        if (self.live) |l| l.props = p;
+    }
+
+    fn close(self: Fresh) void {
+        if (self.live) |l| l.close();
+        if (self.replay) |r| r.deinit();
+    }
+};
+
+/// A fresh interface of `setup.interface`. `clk` is the run's clock; `p` the config properties
+/// the live interface reads until `Fresh.useProps` names the engine's.
+fn freshInterface(arena: Allocator, setup: Setup, clk: interp.clock.Clock, p: *const interp.props.Props) !Fresh {
+    return switch (setup.interface) {
         .offline => offline: {
             const o = try arena.create(interp.iface_offline.Offline);
             o.* = .{};
-            break :offline o.interface();
+            break :offline .{ .interface = o.interface() };
         },
         .capture => capture: {
             const c = try arena.create(interp.iface_capture.Capture);
             c.* = .init(arena);
-            break :capture c.interface();
+            break :capture .{ .interface = c.interface() };
+        },
+        .replay => live: {
+            const path = setup.recording orelse return error.NoRecording;
+            const io = setup.io orelse return error.NoRecording;
+            const r = try arena.create(replay_mod.Replay);
+            r.* = .init(arena, io, path, .{});
+            const l = try arena.create(link_live.Live);
+            l.* = .init(arena, r.opener(), clk, p);
+            break :live .{ .interface = l.interface(), .live = l, .replay = r };
         },
     };
 }
@@ -269,6 +308,8 @@ const RunEngine = struct {
     props: *interp.props.Props,
     files: *interp.files.Files,
     interface: interp.iface.Interface,
+    /// The interface's owner: `close` at the run's end.
+    fresh: Fresh,
     clock: interp.clock.Clock,
     m: Machine,
     /// The SGBD open and its host: replaced when a job line names another file.
@@ -277,9 +318,11 @@ const RunEngine = struct {
     requests: []const Request = &.{},
 
     fn init(arena: Allocator, setup: Setup, run_name: []const u8, shared: *interp.machine.SharedMemory, clock: interp.clock.Clock) !RunEngine {
-        const interface = try freshInterface(arena, setup.interface);
         const p = try arena.create(interp.props.Props);
         p.* = try .init(arena, setup.ecu_path);
+        const fresh = try freshInterface(arena, setup, clock, p);
+        errdefer fresh.close();
+        const interface = fresh.interface;
         // EdiabasFactory.Create: the interface, then EcuPath (Props.init's); then the tracing.
         try interp.host.setInterface(p, interface);
         try setTracing(arena, p, run_name);
@@ -289,7 +332,12 @@ const RunEngine = struct {
         for (setup.requests) |r| {
             if (std.mem.eql(u8, r.run, run_name)) requests = r.jobs;
         }
-        return .{ .props = p, .files = f, .interface = interface, .clock = clock, .m = try .init(arena, shared), .requests = requests };
+        return .{ .props = p, .files = f, .interface = interface, .fresh = fresh, .clock = clock, .m = try .init(arena, shared), .requests = requests };
+    }
+
+    /// The run is over: its interface is closed (a replay session it opened goes back).
+    fn close(self: *RunEngine) void {
+        self.fresh.close();
     }
 
     /// The host of `file`'s program: the open one, or a new one (the SGBD changed: a fresh
@@ -350,6 +398,7 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
         // (Net:3409), as followJobs' and `run`'s engines do.
         shared.clear();
         var engine: RunEngine = try .init(arena, setup, run_name, shared, fixed.clock());
+        defer engine.close();
         var stopped: ?[]const u8 = null;
         var complete = true;
         while (lines.peek()) |l| {
@@ -533,6 +582,9 @@ pub fn followJobsTextTo(arena: Allocator, loader: container.Loader, steps: []con
     shared.* = .init(arena);
     const fixed = try arena.create(interp.clock.Fixed);
     fixed.* = .{ .gpa = arena, .local = fixed_local };
+    // What a live interface reads until its run's engine exists (Fresh.useProps).
+    const no_props = try arena.create(interp.props.Props);
+    no_props.* = try .init(arena, setup.ecu_path);
     for (jobs) |r| {
         if (!r.trace) continue;
         const want = try std.fmt.allocPrint(arena, "run {s}", .{r.run});
@@ -549,19 +601,22 @@ pub fn followJobsTextTo(arena: Allocator, loader: container.Loader, steps: []con
         var lines_sink: JobLines = .{ .cmp = &cmp, .arena = arena, .f = &f };
 
         // RunOne: EdiabasFactory.Create (the interface; EcuPath the folder), the run's config,
-        // the tracing.
+        // the tracing. The interface is closed after the engine (Dispose), on every way out.
+        const fresh = try freshInterface(arena, setup, fixed.clock(), no_props);
+        defer fresh.close();
         var e: interp.engine.Engine = try .init(arena, .{
             .gpa = arena,
             .loader = loader,
             .ecu_path = setup.ecu_path,
             .files_io = setup.io orelse std.Io.failing,
             .files_dir = setup.files_dir orelse std.Io.Dir.cwd(),
-            .interface = try freshInterface(arena, setup.interface),
+            .interface = fresh.interface,
             .clock = fixed.clock(),
             .shared = shared,
             .sink = lines_sink.sink(),
         });
         defer e.deinit();
+        fresh.useProps(e.props());
         for (r.config) |c| try e.props().set(c.name, c.value, false);
         try setTracing(arena, e.props(), r.run);
 
@@ -1609,14 +1664,13 @@ test "followJobs, corpus a: 424 job lines (128 init, 176 own, 119 exit, 1 ident)
 }
 
 /// The tail (dev/coverage/tail-jobs.json) followed on `interface`: its steps file and its opcodes.
+/// On replay, each run replays an empty recording, as the .NET trace was written.
 pub fn followTail(a: Allocator, interface: Interface) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
-    const gz = switch (interface) {
-        .offline => @embedFile("trace_tail_offline_gz"),
-        .capture => @embedFile("trace_tail_capture_gz"),
-    };
-    const f = try follow(a, .dir(&ecu.loader), gz, ecu.setup(interface));
+    var empty: EmptyReplay = try .init(a);
+    defer empty.deinit();
+    const f = try follow(a, .dir(&ecu.loader), tailSteps(interface), empty.setup(ecu.setup(interface)));
     try expectNoMismatch(f);
     return f;
 }
@@ -1625,15 +1679,48 @@ pub fn followTail(a: Allocator, interface: Interface) !Followed {
 pub fn followTailJobs(a: Allocator, interface: Interface) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
-    const gz = switch (interface) {
-        .offline => @embedFile("trace_tail_offline_gz"),
-        .capture => @embedFile("trace_tail_capture_gz"),
-    };
+    var empty: EmptyReplay = try .init(a);
+    defer empty.deinit();
     const jobs = try coverage_model.readJobList(a, @embedFile("tail_jobs"));
-    const f = try followJobs(a, .dir(&ecu.loader), gz, jobs, ecu.setup(interface));
+    const f = try followJobs(a, .dir(&ecu.loader), tailSteps(interface), jobs, empty.setup(ecu.setup(interface)));
     try expectNoMismatch(f);
     return f;
 }
+
+/// The tail's steps file on `interface`, as the .NET engine traced it.
+fn tailSteps(interface: Interface) []const u8 {
+    return switch (interface) {
+        .offline => @embedFile("trace_tail_offline_gz"),
+        .capture => @embedFile("trace_tail_capture_gz"),
+        .replay => @embedFile("trace_tail_replay_gz"),
+    };
+}
+
+/// For tests: the empty recording (testing/replay.zig's, the dev runner's) in a temp folder of
+/// its own, the one `coverage run --interface replay` replays when none is named.
+pub const EmptyReplay = struct {
+    tmp: testing.TmpDir,
+    path: []const u8,
+
+    pub fn init(a: Allocator) !EmptyReplay {
+        var tmp = testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+        const rec = try replay_mod.EmptyRecording.make(testing.io, a, folder);
+        return .{ .tmp = tmp, .path = rec.path };
+    }
+
+    pub fn deinit(self: *EmptyReplay) void {
+        self.tmp.cleanup();
+    }
+
+    /// `setup` replaying this recording when its interface is replay.
+    pub fn setup(self: *const EmptyReplay, s: Setup) Setup {
+        var with = s;
+        if (s.interface == .replay) with.recording = self.path;
+        return with;
+    }
+};
 
 test "the tail on offline and on capture: every run to its end, the steps task 1 pinned, no mismatch" {
     // dev/golden/trace-tail-*.txt.gz: results11_tail (results11's 21 jobs after TEST_CFG_FLAGS)

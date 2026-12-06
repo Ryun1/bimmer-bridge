@@ -445,3 +445,65 @@ test "a HOME that is not an absolute path is a config error, not a state folder"
     try testing.expectEqualStrings("ediabasd: config: no state folder: HOME is not set or not an absolute path, and XDG_STATE_HOME is not an absolute path\n", r.stderr);
     try testing.expectEqualStrings("", r.stdout);
 }
+
+test "the installed executable holds nothing of the link, the recording opener, the interpreter or libkline's session" {
+    // The compiled ediabasd (the artifact `zig build` installs) is read whole and its symbol table
+    // searched: what the compiler kept is what the binary can run, whatever the source looks like
+    // (a name built at compile time, an import the structure tests in src/root.zig could not
+    // follow, a module build.zig wired in). The words are built from pieces, so that this file
+    // does not hold them. The scan first finds a symbol every build has: without a symbol table
+    // (a stripped build) it fails, as it could see nothing. A release build that renames or
+    // inlines everything would see less; the tests run on the debug build.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const bin = try std.Io.Dir.cwd().readFileAlloc(testing.io, @import("cli_options").exe_path, arena.allocator(), .unlimited);
+    try testing.expect(std.mem.indexOf(u8, bin, "front." ++ "Front.dispatch") != null);
+    const needles = [_][]const u8{
+        // libkline's session (opens, sends, receives), its port and its recordings.
+        "session." ++ "Session.",
+        "port." ++ "Port.",
+        "recording" ++ ".",
+        // The link, the live interface among it.
+        "ob" ++ "d.",
+        "O" ++ "bd",
+        "params" ++ ".",
+        "live" ++ ".Live",
+        // The recording opener (any spelling of its name).
+        "e" ++ "play",
+        // The interpreter.
+        "machine." ++ "Machine",
+        "iface" ++ ".",
+        "host." ++ "JobHost",
+        "clock" ++ ".",
+        "errors" ++ ".",
+        // The dev tools and the link's golden-file reader.
+        "listing" ++ ".",
+        "link" ++ "_cases.",
+    };
+    var found: usize = 0;
+    for (needles) |n| if (std.mem.indexOf(u8, bin, n)) |at| {
+        found += 1;
+        std.debug.print("the executable holds \"{s}\" at {d}\n", .{ n, at });
+    };
+    try testing.expectEqual(0, found);
+    // And libkline's device opens by their own names (its C entry point among them), the
+    // needles of src/testing/symbols.zig, which this file cannot import (the front reaches
+    // nothing under testing/ but its two builders).
+    for (device_opens) |pieces| {
+        const n = try std.mem.concat(arena.allocator(), u8, pieces);
+        if (std.mem.indexOf(u8, bin, n)) |at| {
+            found += 1;
+            std.debug.print("the executable holds \"{s}\" at {d}\n", .{ n, at });
+        }
+    }
+    try testing.expectEqual(0, found);
+}
+
+/// src/testing/symbols.zig's `device_opens`: in pieces, joined at run time, so that no binary holds
+/// them as data. A test in src/root.zig holds this copy equal to that list. (This file's test
+/// binary is held to the symbol check by src/dev/run_main.zig's tests, which can import it.)
+const device_opens = [_][]const []const u8{
+    &.{ "session.", "Session.", "open", "Device" },
+    &.{ "port.", "Port", ".open" },
+    &.{ "kline", "_open" },
+};

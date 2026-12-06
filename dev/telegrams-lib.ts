@@ -277,3 +277,39 @@ export function timing(exchanges: Exchange[]): { echo: Stats; reply: Stats } {
 export function hex(bytes: number[] | null): string {
   return bytes === null ? "--" : bytes.map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
 }
+
+function isOpen(line: string): boolean {
+  try {
+    const e: unknown = JSON.parse(line);
+    return typeof e === "object" && e !== null && (e as { op?: unknown }).op === "open";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One array of lines per session: a session starts at each "open" event. Lines before the first
+ * open go with the first session. No line is dropped, changed or parsed beyond its `op`: a line
+ * that is not JSON, or blank, stays in its session. No lines is no session; lines with no open
+ * are one session.
+ */
+export function splitSessions(lines: string[]): string[][] {
+  const sessions: string[][] = [];
+  // Whether the last session has its open yet.
+  let opened = false;
+  for (const line of lines) {
+    const open = isOpen(line);
+    const current = sessions.at(-1);
+    if (current === undefined || (open && opened)) sessions.push([line]);
+    else current.push(line);
+    opened ||= open;
+  }
+  return sessions;
+}
+
+/** A file's text as lines: split on "\n", without the empty piece after its last newline; "" is no lines. */
+export function recordingLines(text: string): string[] {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
+}

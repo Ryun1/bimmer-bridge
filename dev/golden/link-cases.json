@@ -1,5 +1,5 @@
 {
-  "comment": "BMW-FAST link cases. given (params, a libkline recording, the calls) is written by hand; expect is what the .NET engine (EdiabasLib on libkline) gives on a lenient replay of the recording: the results, the transport\u0027s last reason, and strict, every cable call it made (the recording of the replay, open and close dropped, t_us and start_us removed), which replays strictly. Written and checked by engine/EdiabasLib.Native.Tests/LinkCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).",
+  "comment": "BMW-FAST (0x010F) and KWP2000* (0x010D) link cases. given (params, a libkline recording, the calls) is written by hand; expect is what the .NET engine (EdiabasLib on libkline) gives on a lenient replay of the recording: the results, the transport\u0027s last reason, and strict, every cable call it made (the recording of the replay, open and close dropped, t_us and start_us removed), which replays strictly. Written and checked by engine/EdiabasLib.Native.Tests/LinkCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).",
   "cases": [
     {
       "name": "ident answered",
@@ -652,6 +652,255 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
           { "op": "refused", "hex": "8312F114FFFF98", "what": "send", "reason": "service", "concept": 271 }
+        ]
+      }
+    },
+    {
+      "name": "KWP2000*: answered",
+      "given": {
+        "params": [269, 9600, 1200, 20, 10, 5, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B8F112025A8083" }
+        ],
+        "calls": [ { "transmit": "B812F1021A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "B8F112025A8083" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 5 },
+          { "op": "purge" },
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A80C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "B8F11202", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "5A8083", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "KWP2000*: no answer",
+      "given": {
+        "params": [269, 9600, 1200, 20, 10, 5, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A80C3" }
+        ],
+        "calls": [ { "transmit": "B812F1021A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0009" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 5 },
+          { "op": "purge" },
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A80C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "KWP2000*: wrong echo",
+      "given": {
+        "params": [269, 9600, 1200, 20, 10, 5, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A81C3" },
+          { "op": "recv", "hex": "B8F112025A8083" }
+        ],
+        "calls": [ { "transmit": "B812F1021A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0003" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 5 },
+          { "op": "purge" },
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A81C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "KWP2000*: bad checksum",
+      "given": {
+        "params": [269, 9600, 1200, 20, 10, 5, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B8F112025A8084" }
+        ],
+        "calls": [ { "transmit": "B812F1021A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0009" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 5 },
+          { "op": "purge" },
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A80C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "B8F11202", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "5A8084", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
+        ]
+      }
+    },
+    {
+      "name": "KWP2000*: response pending, then the answer",
+      "given": {
+        "params": [269, 9600, 1200, 20, 10, 5, 2, 5000],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B8F112037F1A7845" },
+          { "op": "recv", "hex": "B8F112025A8083" }
+        ],
+        "calls": [ { "transmit": "B812F1021A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "B8F112025A8083" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2, 5000] },
+          { "op": "line", "baud": 9600, "bits": 8, "parity": "even" },
+          { "op": "dtr", "on": false },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 5 },
+          { "op": "purge" },
+          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "recv", "hex": "B812F1021A80C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "B8F11203", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "7F1A7845", "want": 4, "timeout_ms": 30, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "B8F11202", "want": 4, "timeout_ms": 5020, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "5A8083", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "checksum flags 0: the request is sent as given",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000, 0],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A80AA" },
+          { "op": "recv", "hex": "8212F11A80AA" },
+          { "op": "recv", "hex": "82F1125A805F" }
+        ],
+        "calls": [ { "transmit": "8212F11A80AA" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "82F1125A805F" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000, 0] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A80AA" },
+          { "op": "recv", "hex": "8212F11A80AA", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "checksum flags 2: a wrong checksum is taken",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000, 2],
+        "repeats": 0,
+        "recording": [
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "82F1125A8000" }
+        ],
+        "calls": [ { "transmit": "8212F11A801F" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": true, "hex": "82F1125A8000" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000, 2] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "purge" },
+          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
+          { "op": "recv", "hex": "8000", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
+        ]
+      }
+    },
+    {
+      "name": "a refused block after a block: no transmit",
+      "given": {
+        "params": [271, 115200, 1200, 20, 10, 2, 5000],
+        "repeats": 0,
+        "recording": [],
+        "calls": [ { "params": [271, 115200, 1200] }, { "transmit": "8212F11A80" } ]
+      },
+      "expect": {
+        "results": [
+          { "ok": false, "error": "EDIABAS_IFH_0041" },
+          { "ok": false, "error": "EDIABAS_IFH_0006" }
+        ],
+        "lastReason": "Ok",
+        "strict": [
+          { "op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000] },
+          { "op": "line", "baud": 115200, "bits": 8, "parity": "none" },
+          { "op": "dtr", "on": true },
+          { "op": "rts", "on": false },
+          { "op": "interbyte", "ms": 0 },
+          { "op": "concept", "params": [271, 115200, 1200] }
         ]
       }
     }

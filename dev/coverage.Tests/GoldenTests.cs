@@ -120,6 +120,10 @@ public static class Golden
     /// dev/coverage/fixture-jobs.json.
     public static string FixtureJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs.json");
 
+    /// dev/coverage/fixture-jobs-replay.json: the fixture job list as run on the replay interface,
+    /// fix_iface's jobs ordered so the ones that latch the transport come last.
+    public static string FixtureJobsReplay() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs-replay.json");
+
     /// dev/coverage/tail-jobs.json: results11's jobs after TEST_CFG_FLAGS, and a group resolved twice.
     public static string TailJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "tail-jobs.json");
 
@@ -436,6 +440,41 @@ public sealed class GoldenTests : IDisposable
 
         Golden.Check("tail-capture.jsonl", fromSubmodule);
         Golden.Check("tail-capture-calls.jsonl", callsText);
+    }
+
+    /// The tail jobs on an empty libkline replay: an xconnect opens the recording, which holds no
+    /// event, so the interface opcodes reach EdiabasLib's own EdInterfaceObd over libkline (the
+    /// live interface the Zig link layer ports) and every send fails.
+    [Fact]
+    public void Tail_replay_is_what_the_engine_gives()
+    {
+        var fromSubmodule = Cli("tail-replay.jsonl", "run", "--interface", "replay", "--jobs", Golden.TailJobs());
+        Assert.Equal(24, fromSubmodule.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var copy = Golden.CopyEcu(_dir, Golden.UpstreamTestEcu(), Golden.CorpusFiles);
+        Assert.Equal(fromSubmodule, Cli("tail-replay-copy.jsonl", "run", "--interface", "replay", "--jobs", Golden.TailJobs(), "--ecu", copy));
+
+        Golden.Check("tail-replay.jsonl", fromSubmodule);
+    }
+
+    /// The fixture jobs on an empty libkline replay, from the replay job list
+    /// (fixture-jobs-replay.json). A concept the gate refuses latches the transport for the rest of
+    /// the run, so that list runs fix_iface's connected jobs first: each of the 23 interface
+    /// opcodes on a connected EdInterfaceObd with no concept but the empty one (the transmits stop
+    /// at IFH-0006 before any cable call), then a 7-value KWP2000* block upstream reads past its
+    /// end, then the refused DS1 block, after which two more connects get IFH-0018.
+    [Fact]
+    public void Fixtures_replay_is_what_the_engine_gives()
+    {
+        var fromBuild = Cli("fixtures-replay.jsonl", "run", "--interface", "replay", "--ecu", Golden.FixtureEcu(), "--jobs", Golden.FixtureJobsReplay());
+        var jobs = JobList.Load(Golden.FixtureJobsReplay(), checkSgbds: false).Sum(r => r.Jobs.Count);
+        Assert.Equal(53, jobs);
+        Assert.Equal(jobs, fromBuild.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var copy = Golden.CopyEcu(_dir, Golden.FixtureEcu(), Golden.FixtureFiles);
+        Assert.Equal(fromBuild, Cli("fixtures-replay-copy.jsonl", "run", "--interface", "replay", "--ecu", copy, "--jobs", Golden.FixtureJobsReplay()));
+
+        Golden.Check("fixtures-replay.jsonl", fromBuild);
     }
 
     /// The group map stores the name the group was asked for by where the family belongs

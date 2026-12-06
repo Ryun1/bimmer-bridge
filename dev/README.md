@@ -36,24 +36,82 @@ whose arguments are optional. `--refused` writes the refused pairs for `dev/m2/g
 (names and service bytes only), which the job-list test checks every M2 list against. Results:
 [m2-results.md](../docs/native/m2-results.md), section 2.
 
+`--rows FILE` writes one JSON line per probe (format: [golden/README.md](golden/README.md),
+`gate-rows.jsonl`); `ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]...
+SGBD...` (`ediabasd/src/dev/gate_screen.zig`) writes the same rows for the Zig engine, so `diff`
+compares the two engines. Where they differ by design: a row whose job sets D-CAN (decision J,
+the Zig engine answers IFH-0014), `nothing_sent` when nothing was sent before, else with the
+first telegram's outcome. The Zig tool also prints, totals only, the longest parameter block
+an `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked, counted on the
+paths the probes reached. Each writes only its own files, and each refuses an output inside
+DIR (exit 2).
+
 ```sh
 DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build dev/gate-screen
 DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec dev/gate-screen/bin/Debug/net10.0/gate-screen \
   --ecu ~/ediabas-ecu/Ecu --out ~/m2/gate-screen.json --refused dev/m2/gate-refused.json \
   --with-args E60:IDENT_FUNKTIONAL --with-args E60:FS_LESEN_FUNKTIONAL NVE_65 CAS …
+(cd ediabasd && zig build runner)
+ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu ~/ediabas-ecu/Ecu --rows ~/m3/d/zig.jsonl \
+  --with-args E60:IDENT_FUNKTIONAL --with-args E60:FS_LESEN_FUNKTIONAL NVE_65 CAS …
 ```
 
 ## Telegrams (`telegrams.ts`, M2)
 
-Reads files only. `compare` sets EDIABAS's IFH trace from the VM (`IfhTrace = 3`) against a
+Talks to nothing. `compare` sets EDIABAS's IFH trace from the VM (`IfhTrace = 3`) against a
 `libkline` recording of the same read: one exchange per `SENDECUTEL` block on the VM side, one
 per `send` natively, checksums and the K-line echo aside; it prints the first exchange where they
 diverge, with both sides' bytes. `timing` prints, per recording, its latency label, echo and
-reply times (min / median / max ms), short reads and refusals.
+reply times (min / median / max ms), short reads and refusals. `split` writes each recording's
+sessions (a session starts at each `open` event; lines before the first open go with the first
+session) to `DIR/<stem>-s<N>.jsonl`, N from 1, even for a recording of one session, and prints
+`<file>: N sessions` for each. An empty file has no session and writes nothing; a file with no
+`open` is one session. It never changes its inputs and never overwrites: if an output file exists,
+two inputs share a stem, or an input cannot be read, it writes nothing and exits 1 (2 on a usage
+error).
 
 ```sh
 node dev/telegrams.ts compare ~/m2/b-ifh.trc ~/m2/b/kline-….jsonl
 node dev/telegrams.ts timing ~/m2/b/*.jsonl
+node dev/telegrams.ts split ~/m2/b/kline-….jsonl --out ~/m3/sessions
+```
+
+## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
+
+Talks to nothing. `build` splits every `*.jsonl` of `--recordings` (but names starting with `.`,
+such as macOS's `._` files) into sessions (as `telegrams.ts split`), in file-name order then
+session order, and pairs session k with job k of `--jobs` (an M2 job list,
+`dev/m2/session-*.json`), the list taken `--repeat N` times over (default 1). It writes
+`OUT/sessions/<trip>-<kk>.jsonl` (kk from 01) and then `OUT/jobs-<trip>.json`, a `coverage run`
+job list of one run per session (`run` `<trip>-<kk>`, `sgbd` the job's `ecu`, `jobs` its one
+job), and prints counts only: sessions per file, then the totals. It writes nothing unless the
+sessions and jobs are the same number, and never overwrites: an output that exists or an input it
+cannot read writes nothing and exits 1 (2 on a usage error). The job list is written last, so a
+folder that holds it holds the whole build; if a write fails, it says so in one line, writes no
+job list, removes the session files it wrote (naming any it could not) and exits 1. Trip D's
+`first` and `second` each ran `session-b.json`'s one job; `session-b.json` ran twice on trip B
+(`--repeat 2`).
+
+What the trips' recordings hold, counted by key name (2026-12-06): no `open` event carries a
+format version `v`, so all predate libkline's recording format 2, the first that writes a DSR
+read; and only trip D's receives carry `want`, which a strict replay needs (trips B and C's have
+none). So the .NET engine replays each session leniently with `--record`, which writes a derived
+recording per run, and both engines then replay the derived recordings strictly and are compared
+exactly. Trip D's sessions were also replayed strictly as recorded (`--strict-replay-dir
+~/m3/e/sessions`, both engines): 3 of its 4 go as recorded; in the fourth the job reads DSR, and
+the recording ends where the engine asks for it. A lenient-mismatch warning on the first command
+means the pairing is wrong or the job did not run here as it ran at the car. Everything stays
+under `~/m3/e`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
+
+```sh
+node dev/m2-corpus.ts build --trip c --recordings ~/m2/c --jobs dev/m2/session-c.json --out ~/m3/e
+$D run --project dev/coverage -- run --jobs ~/m3/e/jobs-c.json --ecu ~/ediabas-ecu/Ecu --interface replay \
+  --replay-dir ~/m3/e/sessions --record ~/m3/e/derived --out ~/m3/e/net-c.jsonl
+$D run --project dev/coverage -- run --jobs ~/m3/e/jobs-c.json --ecu ~/ediabas-ecu/Ecu --interface replay \
+  --strict-replay-dir ~/m3/e/derived --out ~/m3/e/net-c-strict.jsonl
+ediabasd/zig-out/dev/ediabasd-run run --jobs ~/m3/e/jobs-c.json --ecu ~/ediabas-ecu/Ecu --interface replay \
+  --strict-replay-dir ~/m3/e/derived --out ~/m3/e/zig-c.jsonl
+$D run --project dev/coverage -- compare ~/m3/e/net-c.jsonl ~/m3/e/zig-c.jsonl --labels net,zig --exact
 ```
 
 ## Describe comparison (`describe-diff.ts`)
@@ -133,7 +191,8 @@ In the commands below, `D=/opt/homebrew/opt/dotnet@10/bin/dotnet` with
 
 ```sh
 $D run --project dev/coverage -- run --out FILE [--jobs FILE] [--ecu DIR] [--interface replay|offline|capture] \
-  [--replay FILE | --strict-replay FILE] [--record DIR] [--trace DIR] [--calls FILE]
+  [--replay FILE | --strict-replay FILE | --replay-dir DIR | --strict-replay-dir DIR] [--record DIR] \
+  [--trace DIR] [--calls FILE]
 ```
 
 Runs a job list through the .NET engine, using a fresh EdiabasNet for each run of the list. It
@@ -164,12 +223,28 @@ has its type, its value and the formatted text of each format the run asks for.
 - `--strict-replay FILE`: a strict replay. Every cable call must be the recording's next event,
   with the same values. The rules are in [kline/README.md](../kline/README.md). At the end of
   each run, the replay must have been opened, have had no mismatch, and have no event left over.
+- `--replay-dir DIR`, `--strict-replay-dir DIR`: the same, but each run has its own recording:
+  run `R` replays `DIR/R.jsonl`. A run whose file is missing is not run and writes no record;
+  it is an error (exit 1 at the end), and the other runs still run. Every run name must be a plain
+  file name (not empty, not `.` or `..`, no `/`, `\` or control character), and no two runs may
+  claim one name, ignoring case and Unicode form: run `R` claims `R.jsonl` and `R`, so `a` and
+  `A`, or `a` and `a.jsonl`, cannot be in one list. A list that breaks this is refused before any
+  job (exit 1). The same rule holds with `--trace`, which names a file by the run too.
 - `--record DIR`: record each replay session to `DIR/kline-<time>-<pid>.jsonl`. This is a
   version-2 recording, in which every receive has its `want` and timeouts. A missing DIR is
   created; a DIR that is a file is a usage error (exit 2, "could not record to DIR"), before any
   job. libkline refuses to open a replay it cannot record, so if the file cannot be created in
   DIR (a folder it may not write to), no session opens: a strict replay reports "never opened"
-  (exit 3), and on a lenient one every job that connects fails.
+  (exit 3), and on a lenient one every job that connects fails. With `--replay-dir` or
+  `--strict-replay-dir`, run `R`'s session is recorded under `DIR/R/` and, when that folder ends
+  up holding exactly one file with one `open` event, moved to `DIR/R.jsonl` (the folder is
+  removed). A run is only ever given a recording this command wrote: if, before any job, a run's
+  `DIR/R.jsonl` exists, or its `DIR/R` is anything but an empty folder (an earlier command's
+  recording, say), the command is refused (exit 1) and nothing is run or written; use an empty
+  folder. When the folder does not end up holding one session (no session, several files, several
+  sessions in one file) nothing moves, nothing is overwritten, and the run is reported with exit
+  3. A run that never connects records no session, so a job list with such runs exits 3 here
+  even when every replay went well: read the message, it says "holds 0 files".
 - `--trace DIR`: write EdiabasLib's level-3 job trace (`IfhTrace 3`) for each run to
   `DIR/<run>.trc`, but for a run with `"trace": false` in the job list (it is run and recorded,
   not traced: `fix_clock`, whose steps would hold the clock).
@@ -180,23 +255,41 @@ has its type, its value and the formatted text of each format the run asks for.
   set the parameters in that time, the last parameter array once the job has ended, and the last
   answer-length array `xawlen` set, as given (each null before any).
 
-`--replay` and `--strict-replay` cannot be used together. Neither of them, nor `--record`, goes
-with `--interface offline` or `capture`. `--calls` with any interface but `capture` is a usage
-error (exit 2). So is an output inside the Ecu folder (ruling R-outreal, as `ediabasd-run run`
-refuses it): `--out`, `--calls`, the `--trace` folder or a traced run's trace file whose real
-path (links resolved, ASCII case folded; `dev/coverage/RealPaths.cs`) is the folder or under it,
-checked before anything is made.
+At most one of `--replay`, `--strict-replay`, `--replay-dir` and `--strict-replay-dir` may be
+given. None of them, nor `--record`, goes with `--interface offline` or `capture`. `--calls` with
+any interface but `capture` is a usage error (exit 2), as are these. So is an output inside the Ecu
+folder (ruling R-outreal, as `ediabasd-run run` refuses it): `--out`, `--calls`, the `--trace`
+folder, a traced run's trace file or the `--record` folder (ruling P4-R15) whose real path
+(links resolved, ASCII case folded; `dev/coverage/RealPaths.cs`) is the folder or under it,
+checked before anything is made. `--out`, `--calls` and `--record` that are a link to nothing are
+refused too (exit 1).
+
+A lenient replay (`--replay`, `--replay-dir`) that mismatched in a run prints a warning to stderr
+and leaves the exit code as it was: `coverage: <run>: the lenient replay mismatched: <text>`
+(libkline's text for the first mismatch, which never holds `; `). With `--record`, the text is
+followed on the same line by `; the recording written lacks this send and every later send of the
+session (the other calls are written): do not replay it strictly`. That is what libkline does: a
+broken lenient replay refuses every later send of the session before it is recorded, while every
+other call, receives included, is still recorded; a session after a reconnect is a fresh replay,
+recorded whole. The empty replay used when no recording is named does not warn.
 
 The output holds no path and no time. The Ecu folder is written `<ECU>` in every text, and a
 result named in its run's `volatile` list is written `<volatile>`. A real that is not finite is
 written as the text `NaN`, `Infinity` or `-Infinity`.
 
-Exit codes: 0 written; 1 an error (a missing recording, folder or job list, or an SGBD outside
-the guard); 2 usage; 3 a strict replay did not go as recorded. With exit 3 the output is still
-written. Each problem is printed to stderr with its run's name: the replay was never opened, it
-mismatched (with the event's index), it opened the recording more than once ("opened the
+Exit codes: 0 written; 1 an error (a missing recording, folder or job list, an SGBD outside
+the guard, a run name that cannot name a file, a record folder holding an earlier recording, or a
+run whose recording `--replay-dir` or `--strict-replay-dir` lacks);
+2 usage; 3 a run's replay or recording is not as it must be: a strict replay did not go as
+recorded, or a run's recording could not be moved to `DIR/R.jsonl`. With exit 3 the output is
+still written; when a run has an error and another a problem, the exit is 1. Each error, problem
+and warning is printed to stderr with its run's name, also when a later run ends the command
+with an error. A strict replay's problems: the replay was
+never opened, it mismatched (with the event's index), it opened the recording more than once ("opened the
 recording N times"), or events were left over, with the first one the engine did not reach
-("has 2 events left over, the first unused is event 7 (send)", numbered as a mismatch is).
+("has 2 events left over, the first unused is event 7 (send)", numbered as a mismatch is). A
+recording that was not moved: "its recording was not moved to DIR/R.jsonl: …; the files stay
+where they are".
 
 ### `coverage compare`
 
@@ -281,9 +374,11 @@ The Zig interpreter's developer runner (H1). It is never installed by `zig build
 (cd ediabasd && zig build runner)       # runs every test first, then zig-out/dev/ediabasd-run
 ediabasd/zig-out/dev/ediabasd-run listing FILE
 ediabasd/zig-out/dev/ediabasd-run listing-hashes DIR --out FILE
-ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture] [--trace DIR]
-ediabasd/zig-out/dev/ediabasd-run run --out FILE [--jobs FILE] [--ecu DIR] [--interface offline|capture] [--calls FILE] [--trace DIR]
+ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture|replay] [--trace DIR]
+ediabasd/zig-out/dev/ediabasd-run run --out FILE [--jobs FILE] [--ecu DIR] [--interface offline|capture|replay] \
+  [--replay FILE | --strict-replay FILE | --replay-dir DIR | --strict-replay-dir DIR] [--record DIR] [--calls FILE] [--trace DIR]
 ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
+ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]... SGBD...
 ```
 
 - `listing` and `listing-hashes`: BESTDIS's listing in Zig (`ediabasd/src/dev/listing.zig`), with
@@ -302,8 +397,8 @@ ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
 
 - `follow`: runs each job of a steps file (any `dev/golden/trace-*.txt.gz`) on the Zig
   interpreter's job host (`ediabasd/src/interp/host.zig`, all 71 host opcodes) over the SGBDs of
-  `--ecu DIR`, in the file's order, on a fresh `--interface` per run (`offline`, the default, or
-  `capture`, as the trace was made), and holds every line the run loop writes (`>`, `<` and
+  `--ecu DIR`, in the file's order, on a fresh `--interface` per run (`offline`, the default,
+  `capture` or `replay`, as the trace was made), and holds every line the run loop writes (`>`, `<` and
   `SetError:`) and each job's end to the file's. Each run gets what `coverage run --trace` gives the .NET engine: EcuPath the folder's
   real path (also where `fopen` reads), `IfhTrace` 3, a fresh interface; the folder in a line is
   written `<ECU>` before it is compared, as `TraceSteps.cs` writes it. It prints a line per run,
@@ -356,17 +451,40 @@ ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
   (cd ediabasd && zig build fixtures)
   $R follow dev/golden/trace-fixtures.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs dev/coverage/fixture-jobs.json  # 4 of 4, 1827
   $R follow dev/golden/trace-fixtures-capture.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs dev/coverage/fixture-jobs.json --interface capture  # 4 of 4, 1840
+  $R follow dev/golden/trace-tail-replay.txt.gz --ecu $U --jobs dev/coverage/tail-jobs.json --interface replay  # 2 of 2, 30179
+  $R follow dev/golden/trace-fixtures-replay.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs dev/coverage/fixture-jobs-replay.json --interface replay  # 4 of 4, 1892
   ```
 
-  The fixtures' counts are the file's but FILE_OUTSIDE's last three steps.
+  The fixtures' counts are the file's but FILE_OUTSIDE's last three steps. `--interface replay`
+  is the live interface (`ediabasd/src/link/live.zig`) over an empty libkline recording, made in
+  `$TMPDIR` (else `/tmp`) and removed at the end, as the .NET traces were made.
 
 - `run`: `coverage run` on the Zig engine. It runs a job list (default `dev/coverage/jobs.json`)
   over the SGBDs of `--ecu DIR` (default upstream's test folder, where only its five test SGBDs
   may be named). Each run gets a fresh engine, one shared memory serves the whole process, and
   each job goes through `Engine.call`, the per-job sequence `follow --jobs` uses. It writes the
   same records as `coverage run`, byte for byte.
-  - `--interface` is `offline` (the default) or `capture`. `replay` is a usage error until plan
-    4 brings the cable.
+  - `--interface` is `offline` (the default), `capture` or `replay`: the live interface
+    (`ediabasd/src/link/live.zig`) over a libkline recording, a fresh one per run, as `coverage
+    run --interface replay` gives `KlineInterface`. With no recording named, every run replays an
+    empty one: a connect opens it, and every send fails. A recording option or `--record` with no
+    `--interface` implies `replay`. The default differs from `coverage run`'s, which is `replay`
+    (README D47): a plain `run --out FILE` runs offline, as before plan 4.
+  - `--replay FILE`, `--strict-replay FILE`, `--replay-dir DIR`, `--strict-replay-dir DIR` and
+    `--record DIR` work as `coverage run`'s ([above](#coverage-run)): the same verdicts with the
+    same texts (a strict replay never opened, mismatched, opened more than once, or with events
+    left over, exit 3), the same per-run recording under `--replay-dir` and `--record`, moved to
+    `DIR/R.jsonl`, the same refusal of a record folder that holds an earlier recording, and the
+    same lenient-mismatch warning, with `--record` ending in `; the recording written lacks this
+    send and every later send of the session (the other calls are written): do not replay it
+    strictly`. A recording must be a regular file: a folder, a device or a pipe is refused before
+    anything opens it (exit 1; README D45). Under a replay folder run names must be ASCII (README
+    D47). At most one of the four recording options, and none of them nor `--record` with
+    `offline` or `capture` (exit 2). `--record DIR` inside the Ecu folder is exit 2, a link to
+    nothing exit 1, a file exit 2, each before anything is made (ruling P4-R15).
+  - Each run gets a fresh replay, a fresh live interface and a fresh engine, which share one
+    clock; the interface's last reason is cleared before each job, as the .NET service does; the
+    interface is closed after the run's `ENDE`, whichever way the run ends.
   - `--calls FILE` (capture only) writes the calls file.
   - `--trace DIR` writes each traced run's lines as `follow --trace` writes them (this engine's
     run-loop lines with the folder as `<ECU>`, not EdiabasLib's IFH trace). It skips the runs
@@ -378,9 +496,10 @@ ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
   - A run whose config sets EcuPath to anything but DIR's real path, byte for byte, is refused
     before anything runs (README D24). The other runs run, and the exit is 1.
   - Exit 0 when every job ran, whatever its result. Exit 1 on an I/O or job-list error, an
-    output that is a folder or a link to nothing, or a refused run. An error after the runs began
-    leaves FILE holding the whole records of the jobs before it, and stderr says it is
-    INCOMPLETE.
+    output that is a folder or a link to nothing, a refused run, or a run with no recording. Exit
+    3 when a replay or a recording was not as it must be (and no error). An error after the runs
+    began leaves FILE holding the whole records of the jobs before it, and stderr says it is
+    INCOMPLETE; so does a `--record` folder that cannot be made.
   - The summary line goes to stderr.
 
   The comparison, as run in task 12:
@@ -393,7 +512,12 @@ ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
   cmp dev/golden/tail-capture-calls.jsonl /tmp/t-calls.jsonl
   $R run --jobs dev/coverage/fixture-jobs.json --ecu ediabasd/zig-out/fixtures/Ecu --out /tmp/f.jsonl
   $D run --project dev/coverage -- compare dev/golden/fixtures-offline.jsonl /tmp/f.jsonl --exact --labels net,zig   # 50 of 51: FILE_OUTSIDE, decision C
+  $R run --out /tmp/a-replay.jsonl --interface replay              # corpus a on an empty replay (plan 4, task 9)
+  $D run --project dev/coverage -- compare dev/golden/coverage-replay.jsonl /tmp/a-replay.jsonl --exact --labels net,zig   # 217 of 217
   ```
+
+  Corpus e (M2's recordings, one job and one recording per run) is run with `--strict-replay-dir`:
+  [below](#m2s-recordings-as-a-corpus-m2-corpusts-m3-corpus-e).
 
 - `init-census DIR --out FILE`: `census concepts DIR --rows FILE` on the Zig engine. It writes the
   same rows, byte for byte, with the same refusals and the same temp-file-and-rename
@@ -402,6 +526,13 @@ ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
   is not written, or, when the rows of the files before the failure could be written, stderr
   says FILE is INCOMPLETE and how many rows it holds), 2 on a usage error or an output inside
   DIR.
+- `gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]... SGBD...`: `gate-screen --rows` on
+  the Zig engine (`ediabasd/src/dev/gate_screen.zig`), each probe on a fresh empty replay, live
+  interface and engine, the first frame taken from the interface's `firstSent`. It writes the
+  .NET tool's rows (format: [golden/README.md](golden/README.md), `gate-rows.jsonl`), but for a
+  row whose job set D-CAN (README D41), and prints, totals only, the longest parameter block an
+  `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked. A FILE inside DIR
+  is exit 2. How to run both tools: [Gate screen](#gate-screen-gate-screen-m2).
 
 ### Golden files (`dev/golden/`)
 
@@ -411,9 +542,9 @@ changes: [dev/golden/README.md](golden/README.md). Each file is written by a .NE
 edited by hand; only the `given` part of the link and request cases is. To regenerate them:
 
 ```sh
-BIMMER_WRITE_FIXTURES=1 $D test dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests|FullyQualifiedName~TraceGoldenTests|FullyQualifiedName~JsonEscapingTests"
+BIMMER_WRITE_FIXTURES=1 $D test dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests|FullyQualifiedName~TraceGoldenTests|FullyQualifiedName~JsonEscapingTests|FullyQualifiedName~GateRowsTests"
 BIMMER_WRITE_FIXTURES=1 $D test dev/census.Tests --filter "FullyQualifiedName~ListingTests|FullyQualifiedName~InitRowsTests"
-BIMMER_WRITE_FIXTURES=1 $D test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"
+BIMMER_WRITE_FIXTURES=1 $D test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests|FullyQualifiedName~ConceptCasesTests"
 BIMMER_WRITE_FIXTURES=1 $D test vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"
 git diff dev/golden
 ```
@@ -474,14 +605,19 @@ $D run --project dev/coverage -- run --jobs ONE-RUN.json --ecu ECU --replay OLD.
 $D run --project dev/coverage -- run --jobs ONE-RUN.json --ecu ECU --strict-replay /tmp/rec/kline-*.jsonl --out /tmp/r2.jsonl
 ```
 
+If the old recording does not cover what the engine did, the first command says so: `coverage:
+<run>: the lenient replay mismatched: <text>; the recording written lacks this send and every
+later send of the session (the other calls are written): do not replay it strictly`, with
+libkline's text for the first mismatch. Its exit code stays 0.
+
 The glob must name one file. The new recording may be more than one file (one per second in
 which a session opened), or one file with more than one session (several `open` events) if the
 run connected more than once: a strict replay is one session (see "Known limits"), so split it
-first. The second command must exit 0. The new recording holds only the calls the lenient replay
-accepted. A send the old recording does not hold is a mismatch, and it is not written; every
-later send fails too. In that case the strict replay stops at the first missing send (exit 3,
-`the strict replay did not go as recorded: event N …`). The old recording did not cover what
-the engine did.
+first (`node dev/telegrams.ts split`). The second command must exit 0. A send the old recording
+does not hold is a mismatch: it is not written, and no later send of that session is either,
+though the session's other calls and receives are. In that case the strict replay stops at the
+first missing send (exit 3, `the strict replay did not go as recorded: event N …`). The old
+recording did not cover what the engine did.
 
 ### Known limits
 
@@ -492,8 +628,9 @@ the engine did.
   command exits 3. A strict recording is for a one-run job list whose run connects once. A
   recording file can also hold several sessions (libkline appends every session a process opens
   within the same second to one file, each beginning with an `open` event): split it into one
-  file per session before replaying it strictly ([kline/README.md](../kline/README.md), replay
-  rule 7).
+  file per session (`node dev/telegrams.ts split`) before replaying it strictly
+  ([kline/README.md](../kline/README.md), replay rule 7). For a job list of several runs, give
+  each run its own recording with `--strict-replay-dir`.
 - The SGBD guard of `--ecu` compares full paths without resolving symlinks. A symlink to
   upstream's folder lifts the guard.
 

@@ -62,11 +62,50 @@ engines are judged against it.
 - `trace-tail-offline.txt.gz` and `trace-tail-capture.txt.gz`: the same for
   `dev/coverage/tail-jobs.json`: 2 runs each, 10,991 and 20,390 `>` lines (on capture
   `TEST_IFACE_FLAGS` connects and runs on to its first `xsend`). Written by `TraceGoldenTests.cs`.
+- `tail-replay.jsonl` and `fixtures-replay.jsonl`: `dev/coverage/tail-jobs.json` and
+  `dev/coverage/fixture-jobs-replay.json` (on the fixture SGBDs) on an empty libkline replay
+  (`coverage run --interface replay`), 24 and 53 records: the interface opcodes on EdiabasLib's own
+  `EdInterfaceObd` over libkline, the live interface the Zig link layer ports. `cmd_test2`'s
+  `TEST_IFACE_FLAGS` connects, sets BMW-FAST parameters and runs to its end (its two `xsend`s set
+  IFH-0003: the recording holds no send).
+
+  The fixtures use their own job list, not `fixture-jobs.json` (whose offline and capture files
+  stay as they are), because on the replay a concept the gate refuses latches the transport for the
+  rest of the run, and in `fixture-jobs.json` fix_iface's second job sets DS1. The replay list holds
+  the same runs; only fix_iface differs: every job that runs connected comes first (each of the 23
+  interface opcodes on a connected interface with no concept but the empty one; `xsend`, `xsendf`
+  and `xrequf` stop at IFH-0006, no parameters, before any cable call), then `xsetpar` of a 7-value
+  KWP2000\* block, which upstream reads past its end (the job fails whatever its trap mask), then
+  `xsend` again (its `xconnect` has cleared the parameters: IFH-0006), and last the three refused
+  blocks of the fixture list: DS1 latches, and the two jobs after it get IFH-0018 at `xconnect`.
+  Written by `GoldenTests.cs`. `ediabasd-run run --interface replay` is compared with them record
+  by record (below).
+- `trace-tail-replay.txt.gz` and `trace-fixtures-replay.txt.gz`: the steps files of the same two
+  runs (as `trace-offline.txt.gz`): 2 runs and 30,179 `>` lines (`TEST_IFACE_FLAGS` 19,822), and
+  4 runs and 1,895 (`fix_iface` 315 in 29 jobs). `TraceGoldenTests.cs` writes them, pins both
+  counts, and checks that each of the 23 interface opcodes has a `>` line on a connected interface
+  in fix_iface's run before the first refused block, and that two IFH-0018 follow it. The Zig live
+  interface is followed against them (below).
 - `bestdis-listings.json`: for each of upstream's five test SGBDs, the SHA-256 and length of
   upstream BESTDIS's listing of it (`census listing`). The Zig listing (`ediabasd/src/dev/listing.zig`)
   must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
   header 0x94 or 0x7C, and the fixture writer leaves both at -1. Written by
   `dev/census.Tests/ListingTests.cs`.
+- `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the gate fixtures
+  `fix_gate.prg` (a BMW-FAST SGBD), `fix_gate_dcan.prg` (the same jobs, D-CAN), `fix_gate_grp.grp`
+  (a group whose identification sends), `fix_gate_grp_dcan.grp` (a group whose identification sends,
+  then sets D-CAN and sends again), `fix_gate_sends.prg` (its `INITIALISIERUNG` sends) and
+  `fix_gate_trap.prg` (its `INITIALISIERUNG` masks IFH-0041 and sets DS2) over an empty recording:
+  `{"policyVersion":N}`, then one row per probe sorted by the bytes of the SGBD, then of the job:
+  `{"sgbd","job","outcome","frame","service","refusal","error"}` (outcome `refused`, `let_through`
+  or `nothing_sent`; job `<init>` for `INITIALISIERUNG`, `<ident>` for a group's identification;
+  error null, the EDIABAS error's name or `"failed"`). `ediabasd-run gate-screen`
+  (`ediabasd/src/dev/gate_screen.zig`) must write `fix_gate`'s, `fix_gate_grp`'s, `fix_gate_sends`'
+  and `fix_gate_trap`'s rows byte for byte; the D-CAN fixtures' differ (decision J,
+  `ediabasd/README.md` D41: this engine answers a D-CAN block with IFH-0014): each of
+  `fix_gate_dcan`'s rows is `nothing_sent` with error `EDIABAS_IFH_0014`, and `fix_gate_grp_dcan`'s
+  `<ident>` keeps its outcome, frame and service with error `EDIABAS_IFH_0014`. Written by
+  `dev/coverage.Tests/GateRowsTests.cs`.
 - `init-rows.jsonl`: `census concepts DIR --rows FILE` (`dev/census/ConceptCensus.cs`) on a copy
   of upstream's five test SGBDs: each `.prg`'s `INITIALISIERUNG` run on the capture interface,
   one row per file, sorted by the bytes of the name: `{"file","status","concept","params","calls",
@@ -113,8 +152,12 @@ engines are judged against it.
   expressions: day, month, year % 100, .NET's week of the year (`GetWeekOfYear`,
   `FirstFourDayWeek`, Monday: 2007-12-31 is week 53, where ISO 8601 says week 1) and the weekday
   with Sunday 7. No golden trace can hold a clock value, so `date`'s arithmetic is held here.
-- `link-cases.json`: 20 hand-written BMW-FAST link scenarios. Each case's `given` (the
-  parameters, a libkline recording, the calls) is written by hand; `expect` is what the engine
+- `link-cases.json`: 28 hand-written link scenarios, 23 on BMW-FAST (`0x010F`) and 5 on KWP2000\*
+  (`0x010D`, parameters `[269, 9600, 1200, 20, 10, 5, 2, 5000]`: answered, no answer, wrong echo,
+  bad checksum, response pending then the answer). Three BMW-FAST cases hold what no other does:
+  checksum flags 0 (the request sent as given) and 2 (a wrong checksum taken), and a second block,
+  refused, set after the case's own (a `params` call; no transmit follows). Each case's `given`
+  (the parameters, a libkline recording, the calls) is written by hand; `expect` is what the engine
   gives on a lenient replay of the recording: the results, the transport's last reason, and
   `strict`, every cable call it made (the replay's own recording, `open` and `close` dropped,
   `t_us` and `start_us` removed), which replays strictly with the same results. Written by
@@ -122,6 +165,20 @@ engines are judged against it.
   engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"`), which keeps
   each `given` byte for byte, replaces only `expect`, and builds the text twice in separate temp
   folders to prove it the same.
+- `concept-cases.json`: 42 hand-written communication parameter blocks (`given.params`, what an
+  SGBD's `xsetpar` hands the interface) and what the engine answers when `CommParameter` is set to
+  each on an interface connected to an empty lenient replay: `error` (`ErrorCodeLast`), `failed`
+  (the setter threw: an EDIABAS error, or the `IndexOutOfRangeException` of the 7-value KWP2000\*
+  block upstream reads past its end), `lastReason` (the transport's), `refusal` (the reason
+  libkline's gate gave when the transport latched, else null) and `strict`, every cable call the
+  setter made, as in `link-cases.json`. The blocks cover the length checks, BMW-FAST and KWP2000\*
+  at their lengths and checksum flags 0 to 4, D-CAN short and full, every other concept EdiabasLib
+  names short and long enough, four concepts of the default branch, one above `0xFFFF`
+  (`0x0001010F`), a baud of 0 and a TimeoutStd of `0xFFFFFFFF`.
+  Written by `engine/EdiabasLib.Native.Tests/ConceptCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1
+  dotnet test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~ConceptCasesTests"`),
+  which keeps each `given` byte for byte, replays each case's `strict` strictly to the same
+  answers, and builds the text twice to prove it the same. The Zig link reads it (below).
 - `request-cases.json`: 46 job and jobs request bodies and what the agent's parser
   (`RequestParsing.ParseJob`, `ParseJobs`) gives for each. Each case's `given` is written by hand:
   `body`, the body as text (parsed as its UTF-8 bytes), or `bodyHex`, the bytes as hex for a body
@@ -156,6 +213,21 @@ runs in the job list). They read the rest of plan 3's files as well:
   `fixtures-*.jsonl` and both calls files, byte for byte. `FILE_OUTSIDE` is the one record
   allowed to differ (decision C).
 - `init-census`'s test compares its rows with `init-rows.jsonl`.
+- The link (`ediabasd/src/testing/link_cases.zig`) reads `link-cases.json` and
+  `concept-cases.json`. Each link case runs on a strict replay of its `expect.strict` and on a
+  lenient replay of its `given.recording`, through `link/obd.zig` and through the live interface's
+  table, and must give `expect`'s results and last reason with no mismatch and no event left over.
+  Each concept case must give its `error` and make exactly its `strict` calls, through both as
+  well; five of them are answered by another layer than the parameter parse (the
+  binding's baud guard, the gate's refusal of DS1, DS2 and `0x010C`, and D-CAN, decision J), each
+  named in the test.
+- On an empty replay, `ediabasd-run run` compares its records with `coverage-replay.jsonl` and
+  `tail-replay.jsonl` byte for byte, and with `fixtures-replay.jsonl` but `FILE_OUTSIDE`; the
+  follower (`trace_follow.zig`, `fixtures.zig` and `ediabasd-run follow --interface replay`)
+  follows `trace-tail-replay.txt.gz` and `trace-fixtures-replay.txt.gz` with their job lists.
+- The gate screen's tests (`src/testing/fixtures.zig` and `run_main.zig`) compare its rows with
+  `gate-rows.jsonl`: `fix_gate`'s and `fix_gate_grp`'s byte for byte, the D-CAN fixtures' as the
+  D-CAN difference.
 - The two Zig JSON writers take their escaping from `json-escaping.txt` at compile time, and a
   test holds them to its every case.
 
@@ -198,7 +270,8 @@ dotnet test dev/coverage.Tests --filter
 whose `~GoldenTests` also matches `TraceGoldenTests`), `bestdis-listings.json` by
 `dev/census.Tests/ListingTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests --filter
 "FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by `dev/census.Tests/ConceptCensusTests.cs`
-(the filter `FullyQualifiedName~InitRowsTests`). Otherwise they check that the engine still gives exactly these
+(the filter `FullyQualifiedName~InitRowsTests`), and `gate-rows.jsonl` by
+`dev/coverage.Tests/GateRowsTests.cs` (the filter `FullyQualifiedName~GateRowsTests`). Otherwise they check that the engine still gives exactly these
 files. Never edit them by hand (`health-folders.json` apart, which no test writes).
 
 The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a and the tail,
@@ -224,7 +297,10 @@ Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this or
    variable both .NET test projects build the fixtures with
    `zig build fixtures -Dfixtures_untested=true`, which writes them without running the Zig tests
    first. The run writes the new `trace-fixtures.txt.gz`, `trace-fixtures-capture.txt.gz`,
-   `fixtures-offline.jsonl`, `fixtures-capture.jsonl` and `fixtures-capture-calls.jsonl`.
+   `fixtures-offline.jsonl`, `fixtures-capture.jsonl` and `fixtures-capture-calls.jsonl`, and from
+   `fixture-jobs-replay.json` `fixtures-replay.jsonl` and `trace-fixtures-replay.txt.gz`. A job
+   added to `fixture-jobs.json` goes into the replay list too, before fix_iface's refused blocks
+   if it runs on the interface.
 3. Read `git diff dev/golden` and check that only the jobs the edit meant to change moved.
 4. Run the Zig suite (`zig build test -Drequire_test_ecu=true` in `ediabasd/`). A pin or an
    expected value that depends on the changed code fails now. Update it with the reason. Then run
