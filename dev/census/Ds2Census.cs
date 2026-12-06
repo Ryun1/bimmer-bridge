@@ -16,8 +16,9 @@ namespace Census;
 public sealed record Ds2Send(string Hex, string Kind, uint? Concept, string Address, string Data, bool Malformed);
 
 /// One run of a job: the fake's filler and default answer length, what the job's segment sent,
-/// every interface call in it, and how the segment ended (null, "aborted", an EDIABAS error's
-/// name, or "exception: TYPE"). JobStatus: the job's JOB_STATUS result when it ended normally
+/// every interface call in it (at most Ds2FakeModule.RecordCap of each), and how the segment
+/// ended (null, "aborted", "capped" (the record cap), an EDIABAS error's name, or
+/// "exception: TYPE"). JobStatus: the job's JOB_STATUS result when it ended normally
 /// (the first that is not OKAY if a result set has one), null when it has none (ruling P10-R4);
 /// always null on INITIALISIERUNG's and ENDE's rows.
 public sealed record Ds2Run(int Filler, int AnswerLength, Ds2Send[] Sends, string[] Calls, string Error, string JobStatus = null);
@@ -350,7 +351,7 @@ public static partial class Ds2Census
             // is aborted (P10-F8). The clock's interrupt ends a sleep the abort cannot (P10-R5).
             ed.AbortJobFunc = () =>
             {
-                bool past = ++opcodes > limit.Opcodes || clock.Fired;
+                bool past = ++opcodes > limit.Opcodes || clock.Fired || fake.Capped;
                 if (past) aborted = true;
                 return past;
             };
@@ -362,7 +363,7 @@ public static partial class Ds2Census
                 ed.ExecuteJob(job);
                 jobStatus = JobStatusOf(ed); // before ENDE runs a job of its own
             }
-            catch (Exception ex) { runError = ErrorName(ex, ed, aborted || clock.Fired); }
+            catch (Exception ex) { runError = fake.Capped ? "capped" : ErrorName(ex, ed, aborted || clock.Fired); }
             finally
             {
                 interrupted = clock.Fired;
@@ -382,7 +383,7 @@ public static partial class Ds2Census
                 opcodes = 0;
                 clock.Arm(limit.Clock);
                 try { CloseSgbdFs.Invoke(ed, null); }
-                catch (TargetInvocationException tie) { exitError = ErrorName(tie.InnerException ?? tie, ed, aborted || clock.Fired); }
+                catch (TargetInvocationException tie) { exitError = fake.Capped ? "capped" : ErrorName(tie.InnerException ?? tie, ed, aborted || clock.Fired); }
                 finally
                 {
                     if (clock.Fired) RequestInit.SetValue(ed, true);
@@ -611,6 +612,7 @@ public static partial class Ds2Census
         t.Add(("files whose exit job sends", r.Files.Count(f => f.Jobs.Any(j => j.Class == "exit" && j.Runs.Any(x => x.Sends.Length > 0)))));
         t.Add(("jobs that ended not OKAY", jobs.Count(j => j.Status == "not_okay")));
         t.Add(("runs aborted at the limit", jobs.Sum(j => j.Runs.Count(x => x.Error == "aborted"))));
+        t.Add(("runs stopped at the record cap", jobs.Sum(j => j.Runs.Count(x => x.Error == "capped"))));
         t.Add(("read constant telegrams whose data starts with F1",
             jobs.Where(j => j.Class == "read" && j.Status == "constant").Sum(j => j.Sends.Count(s => s.Data != null && s.Data.StartsWith("F1", StringComparison.Ordinal)))));
         t.Add(("files that set par[9] with bit 0 clear or bit 1 set", r.Files.Count(f => ChecksumFlags(f.Params))));

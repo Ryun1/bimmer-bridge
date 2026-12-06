@@ -280,7 +280,8 @@ public static class Program
             Console.WriteLine($"{count,7}  {name}");
         if (jsonPath != null)
         {
-            WriteBeside(jsonPath, JsonSerializer.Serialize(report, Ds2Json));
+            // Streamed to the file, never built as one string (ruling P10-R7).
+            WriteBeside(jsonPath, f => JsonSerializer.Serialize(f, report, Ds2Json));
             Console.Error.WriteLine("census: the report is written to --json");
         }
         return 0;
@@ -302,14 +303,18 @@ public static class Program
     /// path (a hard link to a file elsewhere among them) is replaced, never written through. path
     /// is --rows' real path (RealPaths.WouldBe), the one checked: for a --rows that is a link,
     /// the link's target is replaced and the link stays; a link to nothing is replaced itself.
-    static void WriteBeside(string path, string text)
+    static void WriteBeside(string path, string text) =>
+        WriteBeside(path, f => f.Write(new UTF8Encoding(false).GetBytes(text)));
+
+    /// The same, the bytes written by `write` to the new file's stream.
+    static void WriteBeside(string path, Action<Stream> write)
     {
         var tmp = Path.Combine(Path.GetDirectoryName(path) ?? ".", "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             using (var f = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
             {
-                f.Write(new UTF8Encoding(false).GetBytes(text));
+                write(f);
             }
             File.Move(tmp, path, overwrite: true);
         }

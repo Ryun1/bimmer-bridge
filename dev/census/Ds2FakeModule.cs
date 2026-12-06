@@ -48,6 +48,16 @@ public sealed class Ds2FakeModule : EdInterfaceBase
 
     public const long VoltageMillivolts = 12000;
 
+    /// The most sends, and the most calls, one run records before ENDE, and again in ENDE (ruling
+    /// P10-R7): past it nothing more is recorded and Capped is set, which the census's abort reads
+    /// at the next opcode. A job that loops sending is then `incomplete`, never `constant`.
+    public const int RecordCap = 4096;
+
+    int _sendCount, _callCount;
+
+    /// The run reached RecordCap; reset when ENDE's part starts (MarkExit).
+    public bool Capped { get; private set; }
+
     readonly byte _filler;
     readonly int _defaultLength;
     readonly List<Ds2Segment> _segments = [new Ds2Segment()];
@@ -69,6 +79,8 @@ public sealed class Ds2FakeModule : EdInterfaceBase
     /// The segment ENDE's calls go to: called after ExecuteJob returns, before Dispose.
     public Ds2Segment MarkExit()
     {
+        _sendCount = _callCount = 0;
+        Capped = false;
         _segments.Add(new Ds2Segment());
         return Current;
     }
@@ -79,11 +91,18 @@ public sealed class Ds2FakeModule : EdInterfaceBase
 
     void Record(string what)
     {
+        if (_callCount >= RecordCap) { Capped = true; return; }
+        _callCount++;
         Current.Calls.Add(what);
         if (Array.IndexOf(Reaching, what) >= 0) Current.Reaching.Add(what);
     }
 
-    void Send(string kind, byte[] data) => Current.Sends.Add(Ds2Census.MakeSend(kind, Concept, data ?? []));
+    void Send(string kind, byte[] data)
+    {
+        if (_sendCount >= RecordCap) { Capped = true; return; }
+        _sendCount++;
+        Current.Sends.Add(Ds2Census.MakeSend(kind, Concept, data ?? []));
+    }
 
     /// `A LEN A0 f … CS`, `length` bytes (see the class comment).
     public static byte[] Answer(byte address, byte filler, int length)

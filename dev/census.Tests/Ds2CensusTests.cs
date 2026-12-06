@@ -354,8 +354,25 @@ public class Ds2CensusTests
         var j = Job(ExtraFile(), "STATUS_LOOP");
         Assert.Equal("error", j.Status);
         Assert.All(j.Runs, run => Assert.Equal("aborted", run.Error));
-        Assert.Equal(8, Tally(Extra.Value, "runs aborted at the limit")); // STATUS_LOOP's 4 and STATUS_SPIN's 4
+        Assert.Equal(4, Tally(Extra.Value, "runs aborted at the limit"));
         Assert.Equal(("exit", "constant"), (Job(ExtraFile(), "ENDE").Class, Job(ExtraFile(), "ENDE").Status)); // ENDE still ran
+    }
+
+    // P10-R7: what a run records is bounded.
+
+    [Fact]
+    public void AJobThatSendsForEver_IsCutAtTheRecordCap()
+    {
+        var j = Job(ExtraFile(), "STATUS_SPIN");
+        Assert.Equal("incomplete", j.Status);
+        Assert.All(j.Runs, run =>
+        {
+            Assert.Equal("capped", run.Error);
+            // Each send is also a call, and INITIALISIERUNG's calls count too: the calls reach the cap first.
+            Assert.InRange(run.Sends.Length, Ds2FakeModule.RecordCap - 8, Ds2FakeModule.RecordCap);
+            Assert.InRange(run.Calls.Length, 1, Ds2FakeModule.RecordCap);
+        });
+        Assert.Equal(4, Tally(Extra.Value, "runs stopped at the record cap"));
     }
 
     // P10-R5: a run that sleeps in a wait is interrupted at the clock limit.
