@@ -172,7 +172,7 @@ up to 20 data differences and their count. Labels default to `a,b`.
 Exit 0 only when both sides have as many sessions, at least one call was compared and nothing
 differs: two sides with no session, or with sessions holding no call, are not the same (exit 1,
 "Nothing was compared"). Exit 1 when they differ; exit 2 on a usage error (no file on a side,
-`--labels` not two names, an unknown flag, the same file on both sides through any path, link or
+`--labels` not two different names, an unknown flag, the same file on both sides through any path, link or
 hard link: a recording is never compared with itself) or a file it cannot read or parse (an event before the
 file's first `open` or after a `close`, a line that is not an event; the error names the file and
 the line).

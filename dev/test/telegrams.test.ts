@@ -617,6 +617,15 @@ describe("telegrams.ts recordings and timing", () => {
     expect(err.every((l) => l.startsWith("usage: "))).toBe(true);
   });
 
+  // Final review Minor 6: two sides with one name could not be told apart (car-compare refuses it too).
+  it("--labels with the same name twice is exit 2 and compares nothing", () => {
+    const a = input("a.jsonl", session());
+    const b = input("b.jsonl", session());
+    expect(main(["recordings", a, "--with", b, "--labels", "net,net"])).toBe(2);
+    expect(log).toEqual([]);
+    expect(err.every((l) => l.startsWith("usage: "))).toBe(true);
+  });
+
   it("a file that cannot be read or parsed is exit 2, naming the file and the line", () => {
     const a = input("a.jsonl", session());
     const bad = input("bad.jsonl", rec(session()) + "nope\n");

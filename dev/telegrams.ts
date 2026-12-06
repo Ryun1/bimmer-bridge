@@ -99,7 +99,7 @@ function timingTable(paths: string[]): number {
   return code;
 }
 
-/** The recordings command line: A… --with B… [--requests] [--labels a,b], in any order; null on a usage error. */
+/** The recordings command line: A… --with B… [--requests] [--labels a,b] (two different names), in any order; null on a usage error. */
 function parseRecordingsArgs(args: string[]): { a: string[]; b: string[]; requestsOnly: boolean; labels: [string, string] } | null {
   const a: string[] = [];
   const b: string[] = [];
@@ -115,7 +115,7 @@ function parseRecordingsArgs(args: string[]): { a: string[]; b: string[]; reques
       requestsOnly = true;
     } else if (arg === "--labels") {
       const names = args[i + 1]?.split(",");
-      if (labels !== null || names === undefined || names.length !== 2 || names.some((n) => n === "" || n.startsWith("--"))) return null;
+      if (labels !== null || names === undefined || names.length !== 2 || names.some((n) => n === "" || n.startsWith("--")) || names[0] === names[1]) return null;
       labels = [names[0]!, names[1]!];
       i++;
     } else if (arg.startsWith("--")) {
