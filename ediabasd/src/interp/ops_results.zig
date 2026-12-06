@@ -1,7 +1,8 @@
 //! The result opcodes (ergb ergw ergd ergi ergr ergs ergy ergc ergl enewset ergsysi etag) and
 //! the progress opcodes (iupdate irange iincpos), each a 1:1 port of its EdOperations.cs function,
 //! quirks included, named in its doc comment. They write results.zig's Store and Progress and the
-//! engine's _requestInit; the JobHost owns all three and hands them in as a Ctx.
+//! engine's _requestInit; the JobHost owns all three and hands them in as a Ctx, with the arena
+//! the progress text grows in (the JobHost's own, never the machine's: ruling R-hostarena).
 //!
 //! Every erg* opcode is `SetResultData(new ResultData(type, arg0.GetStringData(), value))`: the
 //! name is read first, then the value, so a failure of the name's operand comes first. No flag is
@@ -21,7 +22,13 @@ const OpError = machine.OpError;
 const Instruction = operand.Instruction;
 
 /// The JobHost's parts these opcodes write.
-pub const Ctx = struct { store: *results.Store, progress: *results.Progress, request_init: *bool };
+pub const Ctx = struct {
+    store: *results.Store,
+    progress: *results.Progress,
+    request_init: *bool,
+    /// Where the progress text grows: as long-lived as `progress` (the JobHost's arena).
+    arena: std.mem.Allocator,
+};
 
 pub const mnemonics = [_][]const u8{ "ergb", "ergw", "ergd", "ergi", "ergr", "ergs", "ergy", "ergc", "ergl", "enewset", "ergsysi", "etag", "iupdate", "irange", "iincpos" };
 
@@ -175,7 +182,7 @@ pub fn irange(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
 /// range stay.
 pub fn iupdate(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
     const text = try ins.a0.string(m);
-    try ctx.progress.setText(m.arena, text);
+    try ctx.progress.setText(ctx.arena, text);
 }
 
 const testing = std.testing;
@@ -206,7 +213,7 @@ const Rig = struct {
     }
 
     fn ctx(r: *Rig) Ctx {
-        return .{ .store = &r.store, .progress = &r.progress, .request_init = &r.request_init };
+        return .{ .store = &r.store, .progress = &r.progress, .request_init = &r.request_init, .arena = r.t.arena.allocator() };
     }
 
     /// Runs the instruction at m.pc as the run loop does: decode, pc past it, exec.

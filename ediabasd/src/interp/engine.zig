@@ -993,6 +993,7 @@ const best_asm = @import("../testing/best_asm.zig");
 const SgbdBuilder = @import("../testing/sgbd_builder.zig").SgbdBuilder;
 const FilesLoader = @import("../testing/trace_follow.zig").FilesLoader;
 const iface_offline = @import("iface_offline.zig");
+const iface_capture = @import("iface_capture.zig");
 const sgbd = @import("../sgbd.zig");
 const reg = best_asm.reg;
 
@@ -1157,6 +1158,11 @@ const Rig = struct {
     e: Engine,
 
     fn create(specs: []const Spec) !*Rig {
+        return createOn(specs, null);
+    }
+
+    /// As create, on `interface` instead of the offline one whose connect sets a flag.
+    fn createOn(specs: []const Spec, interface: ?iface.Interface) !*Rig {
         const t = try testing.allocator.create(Rig);
         errdefer testing.allocator.destroy(t);
         t.* = undefined;
@@ -1179,7 +1185,7 @@ const Rig = struct {
             .ecu_path = "/ecu",
             .files_io = testing.io,
             .files_dir = std.Io.Dir.cwd(),
-            .interface = t.flag_iface.interface(),
+            .interface = interface orelse t.flag_iface.interface(),
             .clock = t.fixed.clock(),
             .shared = &t.shared,
             .sink = t.steps.sink(),
@@ -1882,7 +1888,9 @@ test "R-hostgrowth: the engine's memory after 200 jobs is what it was after 20" 
     // Two SGBDs in turn (each job closes one, ENDE and all, and opens the other, INITIALISIERUNG
     // and all), arguments, a results request and a config path set each time, results kept
     // across an open, and a failure message: the open SGBD's memory and the kept results are
-    // reused, the config's paths reuse their room (props.zig), and nothing else grows.
+    // reused, the config's paths reuse their room (props.zig), and nothing else grows. These jobs
+    // touch neither the interface's arrays nor the progress text: "R-hostgrowth: a connected
+    // interface's parameters ..." holds those.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2732,6 +2740,37 @@ test "the virtual jobs on upstream's test SGBDs give the golden records' sets (r
         try e.close();
     }
     try testing.expectEqual(9, compared);
+}
+
+test "R-hostgrowth: a connected interface's parameters and answer lengths and the progress text, over 200 opens, take no more of the engine's memory than over 20" {
+    // Two SGBDs in turn on the capture interface (connected, so xsetpar and xawlen reach it):
+    // each open makes a new host, and INITIALISIERUNG and the job set the parameters, the answer
+    // lengths and the progress text again. They live with the host (the open SGBD's memory,
+    // reused at each open), not in the engine's own arena.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const block = "\x00\xFF" ++ "\x01" ** 510;
+    var io_job = asm_(a);
+    _ = io_job.op("xconnect", .none, .none).op("xsetpar", .{ .imm_str = block }, .none).op("xawlen", .{ .imm_str = block }, .none)
+        .op("iupdate", str("progress " ++ "p" ** 500), .none);
+    var init_job = asm_(a);
+    _ = init_job.op("xconnect", .none, .none).op("xsetpar", .{ .imm_str = block }, .none).op("xawlen", .{ .imm_str = block }, .none)
+        .op("iupdate", str("init " ++ "i" ** 500), .none).op("move", .{ .reg_l = reg.L0 }, .{ .imm32 = 1 }).op("ergl", str("DONE"), .{ .reg_l = reg.L0 });
+    const jobs = &.{ .{ "INITIALISIERUNG", eoj(&init_job) }, .{ "ENDE", plain(a) }, .{ "J", eoj(&io_job) } };
+    var capture: iface_capture.Capture = .init(a);
+    const t = try Rig.createOn(&.{ .{ .name = "a.prg", .jobs = jobs }, .{ .name = "b.prg", .jobs = jobs } }, capture.interface());
+    defer t.destroy();
+    t.e.options.sink = null;
+    var after_20: usize = 0;
+    for (0..200) |i| {
+        try t.resolve(if (i % 2 == 0) "a" else "b");
+        try testing.expectEqualStrings("ok", try t.job("J"));
+        if (i == 19) after_20 = t.engine_arena.queryCapacity();
+    }
+    try testing.expectEqual(after_20, t.engine_arena.queryCapacity());
+    try testing.expectEqual(@as(u32, 400), capture.parameter_sets);
+    try testing.expectEqual(@as(usize, 256), capture.lastCommAnswerLen().?.len);
 }
 
 test "R-hostgrowth: groups, the group map and the virtual jobs: the engine's memory after 200 rounds is what it was after 20" {

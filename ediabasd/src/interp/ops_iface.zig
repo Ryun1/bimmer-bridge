@@ -25,14 +25,16 @@ const Instruction = operand.Instruction;
 const Error = iface.Error;
 
 /// Buffers xsetpar and xawlen build their arrays in, reused from one call to the next, so a job
-/// that sets them in a loop holds one of each (in the machine's arena).
+/// that sets them in a loop holds one of each. They grow in Ctx.arena, the memory of their owner
+/// (the JobHost's: the open SGBD's, dropped with it at the next open; ruling R-hostarena).
 pub const Buffers = struct {
     params: std.ArrayList(u32) = .empty,
     lens: std.ArrayList(i16) = .empty,
 };
 
-/// The engine's part these opcodes use: the job's interface, and the buffers.
-pub const Ctx = struct { interface: iface.Interface, buffers: *Buffers };
+/// The engine's part these opcodes use: the job's interface, and the buffers with the arena they
+/// grow in, which lives as long as they do (never the machine's, which outlives every host).
+pub const Ctx = struct { interface: iface.Interface, buffers: *Buffers, arena: std.mem.Allocator };
 
 pub const mnemonics = [_][]const u8{ "xconnect", "xhangup", "xsetpar", "xawlen", "xsend", "xsendf", "xrequf", "xstopf", "xkeyb", "xstate", "xboot", "xreset", "xtype", "xvers", "xreps", "xbatt", "xgetport", "xignit", "xloopt", "xprog", "xraw", "xsetport", "xsireset" };
 
@@ -112,7 +114,7 @@ pub fn xawlen(ctx: Ctx, m: *Machine, ins: *const Instruction) Error!void {
     if (!try connectedOrIfh0056(ctx, m)) return;
     const data = try ins.a0.array(m);
     if (data.len & 1 != 0) return m.fail("OpXawlen: Invalid data length");
-    const lens = try answerLens(m.arena, &ctx.buffers.lens, data);
+    const lens = try answerLens(ctx.arena, &ctx.buffers.lens, data);
     return ctx.interface.setCommAnswerLen(m, lens);
 }
 
@@ -243,7 +245,7 @@ pub fn xsendf(ctx: Ctx, m: *Machine, ins: *const Instruction) Error!void {
 pub fn xsetpar(ctx: Ctx, m: *Machine, ins: *const Instruction) Error!void {
     if (!try connectedOrIfh0056(ctx, m)) return;
     const block = try ins.a0.array(m);
-    const params = try commParams(m.arena, &ctx.buffers.params, block);
+    const params = try commParams(ctx.arena, &ctx.buffers.params, block);
     return ctx.interface.setCommParameter(m, params);
 }
 
@@ -558,7 +560,7 @@ const Rig = struct {
 
     /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
     fn step(r: *Rig) !void {
-        return r.t.stepHost(exec, Ctx{ .interface = r.interface, .buffers = &r.buffers });
+        return r.t.stepHost(exec, Ctx{ .interface = r.interface, .buffers = &r.buffers, .arena = r.t.arena.allocator() });
     }
 };
 

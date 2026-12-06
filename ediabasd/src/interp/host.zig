@@ -131,7 +131,9 @@ pub const Ended = struct {
 /// What one job reaches outside the machine. Lives as long as the SGBD is open.
 pub const JobHost = struct {
     /// What is kept from job to job: the results request (store.long), as upstream keeps
-    /// ResultsRequests.
+    /// ResultsRequests, and the room of `progress` and `buffers` (ruling R-hostarena: they grow
+    /// here, never in the machine's arena, which outlives the host). The engine gives the open
+    /// SGBD's memory, which it resets at the next open, together with the host that holds them.
     arena: Allocator,
     /// Each job's results, set 0, failure message and names: reset when the next job begins,
     /// as upstream drops _resultSets then (:5768). Its room is kept, so jobs of the same size
@@ -142,12 +144,14 @@ pub const JobHost = struct {
     carry: std.heap.ArenaAllocator,
     options: Options,
     store: results.Store,
+    /// The progress text's room grows in `arena` and is reused from job to job.
     progress: results.Progress = .{},
     selection: tables.Selection = .{},
     /// _requestInit: true when the SGBD is opened (OpenSgbdFs, Net:3947); ergsysi
     /// "!INITIALISIERUNG" sets it again. The engine runs INITIALISIERUNG before a job while it
     /// is set and clears it when DONE is 1 (Net:5489).
     request_init: bool = true,
+    /// xsetpar's and xawlen's arrays: their room grows in `arena` and is reused from job to job.
     buffers: ops_iface.Buffers = .{},
     /// The job running, between beginJob and endJob (tabset asks whether it runs from a used
     /// file).
@@ -339,7 +343,7 @@ pub const JobHost = struct {
         const o = self.options;
         const group = groups[op.code] orelse return error.NotPorted;
         return switch (group) {
-            .results => ops_results.exec(.{ .store = &self.store, .progress = &self.progress, .request_init = &self.request_init }, m, op, ins),
+            .results => ops_results.exec(.{ .store = &self.store, .progress = &self.progress, .request_init = &self.request_init, .arena = self.arena }, m, op, ins),
             .tables => ops_tables.exec(.{
                 .program = o.program,
                 .job = self.job orelse return m.fail("JobHost: a table opcode outside a job"),
@@ -351,7 +355,7 @@ pub const JobHost = struct {
             .files => ops_files.exec(.{ .files = o.files }, m, op, ins),
             // error.Canceled is handed on: the run loop ends the job as cancelled
             // (R-cancelcable, R-cancelhost).
-            .iface => ops_iface.exec(.{ .interface = o.interface, .buffers = &self.buffers }, m, op, ins),
+            .iface => ops_iface.exec(.{ .interface = o.interface, .buffers = &self.buffers, .arena = self.arena }, m, op, ins),
         };
     }
 };
