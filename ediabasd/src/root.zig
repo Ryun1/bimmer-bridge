@@ -1505,9 +1505,9 @@ fn callArgs(a: std.mem.Allocator, toks: []const std.zig.Token, open: usize) !?[]
 /// service/cable.zig for the Cable type its setup's function returns (R-nointerp,
 /// `cli_cable_files`).
 const cli_files = [_][]const u8{ "config.zig", "front.zig", "health.zig", "latch.zig", "stdio.zig", "service/cable.zig" };
-/// The builtins cli.zig does not use outside its tests (task 10 re-review, N1 and N2): those that
-/// reach a field by a name built at compile time, or memory by address.
-const cli_refused_builtins = [_][]const u8{ "@field", "@call", "@FieldType", "@offsetOf", "@ptrFromInt", "@intFromPtr", "@typeInfo", "@ptrCast", "@bitCast", "@Type", "@fieldParentPtr", "@TypeOf" };
+/// The builtins cli.zig may use outside its tests (task 11 fix round 1, S2): an allow-list, as
+/// main.zig's, so that no reflection, pointer cast, `@This` or `@export` is there to read.
+const cli_builtins = [_][]const u8{ "@import", "@errorName", "@as" };
 
 /// What cli.zig does, outside its tests, that could make a cable, or hand the front any but the
 /// one its setup's function makes, or null (task 11). It imports only `cli_files` and `std`;
@@ -1540,6 +1540,24 @@ fn cliBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
             return true;
         }
     };
+    // The span of `const Setup = struct { … }`, whose field `cable` is the cable function.
+    const setup_span: Span = for (toks, 0..) |t, i| {
+        if (t.tag == .keyword_const and i + 4 < toks.len and toks[i + 1].tag == .identifier and std.mem.eql(u8, tokenText(text, toks[i + 1]), "Setup") and
+            toks[i + 2].tag == .equal and toks[i + 3].tag == .keyword_struct and toks[i + 4].tag == .l_brace)
+        {
+            var depth: usize = 0;
+            var j = i + 4;
+            while (j < toks.len) : (j += 1) switch (toks[j].tag) {
+                .l_brace => depth += 1,
+                .r_brace => {
+                    depth -= 1;
+                    if (depth == 0) break;
+                },
+                else => {},
+            };
+            break .{ .start = i + 4, .end = j };
+        }
+    } else .{ .start = 0, .end = 0 };
     // Tokens a pattern below has read: `cable`, `setup.cable`, `make` and `Front` there are allowed.
     const read = try a.alloc(bool, toks.len);
     @memset(read, false);
@@ -1570,7 +1588,7 @@ fn cliBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     }
     for (toks, 0..) |t, i| {
         if (mask[i]) continue;
-        if (t.tag == .builtin and named(&cli_refused_builtins, tokenText(text, t))) return "uses a builtin that reaches a field by a built name or memory by address";
+        if (t.tag == .builtin and !named(&cli_builtins, tokenText(text, t))) return "uses a builtin other than @import, @errorName or @as";
         if (t.tag != .identifier) continue;
         const id = try identName(a, tokenText(text, t));
         for ([_][]const u8{ "jobs", "options", "opener", "meta" }) |n| {
@@ -1591,8 +1609,9 @@ fn cliBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
                 std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 2])), "setup") and i + 2 < toks.len and
                 (toks[i + 1].tag == .bang_equal or toks[i + 1].tag == .equal_equal) and toks[i + 2].tag == .identifier and
                 std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 2])), "null");
-            // The field of Setup, declared in the struct: `cable: ?CableFn = null,`.
-            const field = i + 1 < toks.len and toks[i + 1].tag == .colon;
+            // The field of Setup, declared in the struct: `cable: ?CableFn = null,` (no
+            // parameter, field or label of that name elsewhere: fix round 1, M1).
+            const field = i + 1 < toks.len and toks[i + 1].tag == .colon and i > setup_span.start and i < setup_span.end;
             if (!compared and !field) return "names cable other than where its one cable is made and handed to the front";
         } else if (std.mem.eql(u8, id, "make")) {
             return "calls the setup's cable function other than in its one declaration";
@@ -1637,11 +1656,33 @@ test "cli.zig makes no cable and hands the front only the one its setup's functi
         .{ .to = head ++ " pub fn g(x: anytype) void { _ = x.opener; }", .why = "names jobs, Options, opener or meta" },
         .{ .to = head ++ " pub fn g(x: anytype) void { _ = x.jobs; }", .why = "names jobs, Options, opener or meta" },
         .{ .to = head ++ " pub fn g(x: type) void { _ = std.meta.fields(x); }", .why = "names jobs, Options, opener or meta" },
-        .{ .to = head ++ " pub fn g(x: anytype) void { @field(x, \"ca\" ++ \"ble\") = undefined; }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
-        .{ .to = head ++ " pub fn g(x: anytype) void { _ = @FieldType(x, \"x\"); }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
-        .{ .to = head ++ " pub fn g(x: *anyopaque) *u8 { return @ptrCast(x); }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
-        .{ .to = head ++ " pub fn g(x: type) void { _ = @typeInfo(x); }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
-        .{ .to = head ++ " pub fn g(x: anytype) void { _ = @call(.auto, x, .{}); }", .why = "uses a builtin that reaches a field by a built name or memory by address" },
+        .{ .to = head ++ " pub fn g(x: anytype) void { @field(x, \"ca\" ++ \"ble\") = undefined; }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g(x: anytype) void { _ = @FieldType(x, \"x\"); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g(x: *anyopaque) *u8 { return @ptrCast(x); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g(x: type) void { _ = @typeInfo(x); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g(x: anytype) void { _ = @call(.auto, x, .{}); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        // Fix round 1 (S2, S4): an allow-list; each builtin the old list named, and @This and
+        // @export, which it did not.
+        .{ .to = head ++ " pub fn g(T: type) usize { return @offsetOf(T, \"x\"); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g(n: usize) *u8 { return @ptrFromInt(n); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g(p: *u8) usize { return @intFromPtr(p); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g(x: u32) f32 { return @bitCast(x); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g() type { return @Type(.{ .int = .{ .signedness = .unsigned, .bits = 8 } }); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g(p: *u8) *u8 { return @fieldParentPtr(\"x\", p); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g(x: anytype) void { _ = @TypeOf(x); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " pub fn g() void { @export(&g, .{ .name = \"g\" }); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        // Fix round 1 (S1): another name for this file reaches a private function: refused
+        // as a builtin, and as an import of a file not on the list.
+        .{ .to = head ++ " const Me = @This(); fn hidden() void {} pub fn g() void { Me.hidden(); }", .why = "uses a builtin other than @import, @errorName or @as" },
+        .{ .to = head ++ " fn hidden() void {} pub fn g() void { @import(\"cli.zig\").hidden(); }", .why = "imports a file other than the front's and service/cable.zig" },
+        // Fix round 1 (S3, M1): `cable:` only as Setup's field; a parameter would let one
+        // Front.init be handed any value.
+        .{ .to = head ++ " pub fn tail(io: std.Io, gpa: Allocator, cfg: config.Config, env: config.Env, cable: anytype) !void { var front = try Front.init(io, gpa, cfg, env, \"x\", .{ .cable = cable }); front.deinit(); }", .why = "names cable other than where its one cable is made and handed to the front" },
+        // Fix round 1 (S4): the other names and allowances.
+        .{ .to = head ++ " pub fn g(x: anytype) void { _ = x.options; }", .why = "names jobs, Options, opener or meta" },
+        .{ .to = head ++ " pub fn g(f: []Front) void { _ = f; }", .why = "names Front other than to call Front.init or as *Front" },
+        .{ .from = decl, .to = "", .why = "makes its cable other than in the one declaration this test knows" },
+        .{ .to = head ++ " pub const k = @import(\"std\" ++ \"\");", .why = "has an import these tests cannot follow" },
     }) |m| {
         const at = std.mem.indexOf(u8, cli_text, m.from) orelse {
             std.debug.print("cli.zig no longer holds {s}\n", .{m.from});
@@ -1659,6 +1700,9 @@ test "cli.zig makes no cable and hands the front only the one its setup's functi
             return error.TestUnexpectedResult;
         }
     }
+    // A Front.init call that does not close (at the file's end).
+    const open_call = try std.mem.concatWithSentinel(a, u8, &.{ cli_text, "\npub fn z() void { _ = Front.init(" }, 0);
+    try std.testing.expectEqualStrings("has a call this test cannot read", (try cliBreaks(a, open_call)).?);
 }
 
 /// The files with `path` given `to` in place of `from`.
