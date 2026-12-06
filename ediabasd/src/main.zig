@@ -434,6 +434,61 @@ test "serve answers JSON lines on stdin" {
     try testing.expectEqual(1, std.mem.count(u8, out, "\n"));
 }
 
+test "serve: job and jobs answer no_interpreter, and nothing is left in the state folder" {
+    // The compiled installed binary, black-box (fix round 1, S2): whatever main.zig's source
+    // says, its front is given no cable, so job and jobs answer no_interpreter, and no latch or
+    // variant file is written. Every folder the engine is given is under the test's temp folder,
+    // which deinit removes. Waits on the process's own output and exit, never on a time bound.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.env.put("XDG_DATA_HOME", try std.fs.path.join(a, &.{ c.root, "data" }));
+    try c.env.put("XDG_CACHE_HOME", try std.fs.path.join(a, &.{ c.root, "cache" }));
+    var child = try std.process.spawn(testing.io, .{
+        .argv = &.{ @import("cli_options").exe_path, "serve", "--config", c.config_path },
+        .environ_map = &c.env,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer child.kill(testing.io);
+    try child.stdin.?.writeStreamingAll(testing.io,
+        \\{"id": 1, "method": "job", "params": {"ecu": "TESTECU", "job": "INFO"}}
+        \\{"id": 2, "method": "jobs", "params": {"items": [{"ecu": "TESTECU", "job": "INFO"}]}}
+        \\{"id": 3, "method": "job"}
+        \\{"id": 4, "method": "jobs"}
+        \\
+    );
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    var buf: [4096]u8 = undefined;
+    var reader = child.stdout.?.readerStreaming(testing.io, &buf);
+    const out = try reader.interface.allocRemaining(a, .unlimited);
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, out, "\n"), '\n');
+    var n: usize = 0;
+    while (lines.next()) |line| : (n += 1) {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, a, line, .{});
+        try testing.expectEqual(@as(i64, @intCast(n + 1)), v.object.get("id").?.integer);
+        try testing.expectEqual(false, v.object.get("ok").?.bool);
+        const e = v.object.get("error").?.object;
+        try testing.expectEqualStrings("ediabas_unavailable", e.get("code").?.string);
+        try testing.expectEqualStrings("no_interpreter", e.get("details").?.object.get("reason").?.string);
+    }
+    try testing.expectEqual(4, n);
+    // Nothing but the audit log in the state folder: no latch, no variant cache.
+    var dir = try c.tmp.dir.openDir(testing.io, "state/bimmer-bridge", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var it = dir.iterate();
+    while (try it.next(testing.io)) |entry| try testing.expectEqualStrings("audit.log", entry.name);
+    for ([_][]const u8{ "data", "cache" }) |sub| {
+        if (c.tmp.dir.access(testing.io, sub, .{})) |_| {
+            std.debug.print("serve made {s}/\n", .{sub});
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+}
+
 test "an argument that is not UTF-8 comes back as a string with U+FFFD" {
     const c = try Cli.init();
     defer c.deinit();
