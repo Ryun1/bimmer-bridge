@@ -478,6 +478,64 @@ public class Ds2CensusTests
         }
     }
 
+    [Fact] // M2: a link as --json, or a link above it, is followed before the Ecu check
+    public void TheJson_IsRefusedThroughALinkIntoTheEcuFolder()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg");
+        var outDir = TestFiles.EmptyDir();
+        var fileLink = Path.Combine(outDir, "ds2.json");
+        System.IO.File.CreateSymbolicLink(fileLink, Path.Combine(ecu, "ds2.json")); // dangling, into the folder
+        var dirLink = Path.Combine(outDir, "into");
+        Directory.CreateSymbolicLink(dirLink, ecu);
+        foreach (var json in new[] { fileLink, Path.Combine(dirLink, "ds2.json") })
+        {
+            var (code, stdout, stderr) = Command(["ds2", ecu, "--json", json, .. NoClock]);
+            Assert.Equal(2, code);
+            AssertCountsOnly(stdout + stderr);
+            Assert.Equal(["fix_ds2.prg"], Directory.GetFiles(ecu).Select(Path.GetFileName));
+        }
+    }
+
+    [Fact] // M2: a relative --json is taken from the working folder
+    public void ARelativeJson_IsCheckedAndWrittenAsItsFullPath()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg");
+        var inside = Path.GetRelativePath(Environment.CurrentDirectory, Path.Combine(ecu, "ds2.json"));
+        Assert.Equal(2, Command(["ds2", ecu, "--json", inside, .. NoClock]).Code);
+        Assert.Equal(["fix_ds2.prg"], Directory.GetFiles(ecu).Select(Path.GetFileName));
+
+        var outside = Path.Combine(TestFiles.EmptyDir(), "ds2.json");
+        Assert.Equal(0, Command(["ds2", ecu, "--json", Path.GetRelativePath(Environment.CurrentDirectory, outside), .. NoClock]).Code);
+        Assert.True(System.IO.File.Exists(outside));
+    }
+
+    [Fact] // M2
+    public void AJsonWhoseFolderIsMissing_IsExit1_AndNothingIsWritten()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg");
+        var outDir = TestFiles.EmptyDir();
+        var (code, stdout, stderr) = Command(["ds2", ecu, "--json", Path.Combine(outDir, "missing", "ds2.json"), .. NoClock]);
+        Assert.Equal(1, code);
+        AssertCountsOnly(stdout + stderr);
+        Assert.Empty(Directory.GetFileSystemEntries(outDir));
+    }
+
+    [Fact] // M2: written beside, then renamed: a second name of the old file keeps the old bytes
+    public void TheJson_ReplacesItsTargetByARename_NotByWritingIntoIt()
+    {
+        var ecu = FixtureCopy("fix_ds2.prg");
+        var outDir = TestFiles.EmptyDir();
+        var json = Path.Combine(outDir, "ds2.json");
+        var other = Path.Combine(outDir, "other-name");
+        System.IO.File.WriteAllText(json, "old");
+        using (var ln = System.Diagnostics.Process.Start("/bin/ln", [json, other])!) { ln.WaitForExit(); Assert.Equal(0, ln.ExitCode); }
+
+        Assert.Equal(0, Command(["ds2", ecu, "--json", json, .. NoClock]).Code);
+        Assert.Equal("old", System.IO.File.ReadAllText(other));
+        Assert.StartsWith("{", System.IO.File.ReadAllText(json));
+        Assert.Equal(["ds2.json", "other-name"], Directory.GetFiles(outDir).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
     // P10-F10: the file walk opens no link and no empty file.
 
     [Fact]

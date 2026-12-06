@@ -245,6 +245,13 @@ public static class Program
                 Console.Error.WriteLine("census: --json must be outside the folder it reads and outside any git work tree");
                 return 2;
             }
+            // A link to nothing: writing it would replace the link, not make its target, which may
+            // be anywhere (inside the folder too); refused, as coverage run refuses one.
+            if (RealPaths.IsLink(jsonPath))
+            {
+                Console.Error.WriteLine("census: --json is a link to nothing");
+                return 2;
+            }
             if (Directory.Exists(jsonPath))
             {
                 Console.Error.WriteLine("census: --json is a folder");
