@@ -637,6 +637,19 @@ describe("main", () => {
     expect((await runMain(["--engine", "ediabasd-zig", "--tool", "ediabas_read_faults", "--args", "{}", "--out", join(dir, "b.txt")], failed)).code).toBe(0);
   });
 
+  // Final review Minor 8: an answer with no text measured nothing.
+  it("--must-pass: an answer with no text, or only blank lines, is exit 4; without the flag exit 0 as before", async () => {
+    for (const [i, toolText] of ["", "\n  \n"].entries()) {
+      stderr = [];
+      const s = await stub({ health: ENGINE, toolText });
+      expect((await runMain(["--engine", "ediabasd-zig", "--must-pass", "--tool", "ediabas_read_faults", "--args", "{}", "--out", join(dir, `e${i}.txt`)], s)).code).toBe(4);
+      expect(stderr.join("\n")).toMatch(/the call was made and its answer is empty/);
+      expect(s.calls).toHaveLength(1);
+      const t = await stub({ health: ENGINE, toolText });
+      expect((await runMain(["--engine", "ediabasd-zig", "--tool", "ediabas_read_faults", "--args", "{}", "--out", join(dir, `f${i}.txt`)], t)).code).toBe(0);
+    }
+  });
+
   it("--must-pass: an error result is still exit 1", async () => {
     const s = await stub({ health: ENGINE, toolError: true, toolText: faultText(NO_ANSWER) });
     expect((await runMain(["--engine", "ediabasd-zig", "--must-pass", "--tool", "ediabas_read_faults", "--args", "{}", "--out", join(dir, "r.txt")], s)).code).toBe(1);

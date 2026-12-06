@@ -32,7 +32,8 @@
  * --must-pass: the server answers an item that did not read (a fault read of an ECU that gave no
  * answer) inside a result that is not an error, as an indented "<label>: error: …" or
  * "<label>: no result returned" line (mac-mcp/src/formatEdiabas.ts, itemSection). With the flag,
- * such a line makes the exit 4, after the result is printed and filed (ruling P6-R10).
+ * such a line, or an answer with no text, makes the exit 4, after the result is printed and filed
+ * (ruling P6-R10).
  *
  * Exit codes: 0 the tool answered a result, 1 it answered an error result or anything was thrown
  * (a missing tool, a server that does not start, a health that failed to answer, a timeout),
@@ -54,7 +55,7 @@ const USAGE =
   "usage: node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --engine NAME --tool NAME --args JSON --out FILE [--allow-warning TEXT]… [--must-pass]\n" +
   '  --engine (required) must be the one engine bridge_health names: exactly one line starting "Engine: NAME ".\n' +
   '  --args is a JSON object; --allow-warning (starting "WARNING:") matches the start of a health line exactly, e.g. "WARNING: this engine is a replay build".\n' +
-  "  --must-pass: an answer with a line where an item did not read (\"<label>: error: …\", \"<label>: no result returned\") exits 4.\n" +
+  "  --must-pass: an answer with no text, or a line where an item did not read (\"<label>: error: …\", \"<label>: no result returned\"), exits 4.\n" +
   "  Exit 0 a result, 1 an error result or a failure, 2 a usage error, 3 the health blocked the call,\n" +
   "  4 (--must-pass) the call was made and an item of its answer failed,\n" +
   "  5 the call was made and its result printed, but --out could not be written (a blocked call is 3).";
@@ -200,6 +201,10 @@ export async function main(argv: string[], deps: McpCallDeps = defaultDeps): Pro
   if (outcome.blockedBy.length > 0) return 3;
   if (outcome.isError) return 1;
   if (a.mustPass && outcome.result !== null) {
+    if (outcome.result.trim() === "") {
+      deps.err("the call was made and its answer is empty (--must-pass): nothing was read. Do not repeat it.");
+      return 4;
+    }
     const failed = failedItems(outcome.result);
     if (failed.length > 0) {
       deps.err(`the call was made and an item failed (--must-pass): ${failed.map((l) => l.trim()).join("; ")}. Do not repeat it.`);
