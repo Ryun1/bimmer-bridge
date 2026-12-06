@@ -15,8 +15,22 @@ const c = std.c;
 
 pub const E = c.E;
 
-/// Which step of a write failed.
-pub const Step = enum { path, mkdir, create, write, close, link, rename };
+/// Which step of a write failed. `hard_link` is link(2), written `link` in a warning (the name
+/// keeps the structure tests' `.link`, the module's link, out of this file).
+pub const Step = enum {
+    path,
+    mkdir,
+    create,
+    write,
+    close,
+    hard_link,
+    rename,
+
+    /// The step as a warning names it: the system call's name.
+    fn word(step: Step) []const u8 {
+        return if (step == .hard_link) "link" else @tagName(step);
+    }
+};
 
 /// A write that failed: the step and its errno.
 pub const Failure = struct {
@@ -26,9 +40,9 @@ pub const Failure = struct {
     /// `step: NAME` (the errno's name, or its number when it has none here), for a warning.
     pub fn format(self: Failure, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (std.enums.tagName(E, self.errno)) |name| {
-            try w.print("{s}: E{s}", .{ @tagName(self.step), name });
+            try w.print("{s}: E{s}", .{ self.step.word(), name });
         } else {
-            try w.print("{s}: errno {d}", .{ @tagName(self.step), @intFromEnum(self.errno) });
+            try w.print("{s}: errno {d}", .{ self.step.word(), @intFromEnum(self.errno) });
         }
     }
 };
@@ -38,13 +52,13 @@ pub const Failure = struct {
 pub const Steps = struct {
     /// link(2) the temp file to the path: EEXIST when anything is at the path (a dangling
     /// symbolic link included); never replaces. .NET's LinkOrCopyFile starts the same way.
-    link: *const fn (temp: [*:0]const u8, path: [*:0]const u8) E,
+    hard_link: *const fn (temp: [*:0]const u8, path: [*:0]const u8) E,
     /// rename(2) the temp file over the path, replacing what is there: .NET's
     /// File.Move(overwrite: true) on Unix (FileSystem.Unix.cs MoveFile, Interop.Sys.Rename).
     rename: *const fn (temp: [*:0]const u8, path: [*:0]const u8) E,
 };
 
-pub const system_steps: Steps = .{ .link = sysLink, .rename = sysRename };
+pub const system_steps: Steps = .{ .hard_link = sysLink, .rename = sysRename };
 
 fn sysLink(temp: [*:0]const u8, path: [*:0]const u8) E {
     while (true) {
@@ -330,14 +344,14 @@ test "Temp: 0700 directories, a 0600 temp file, link refuses what is there, rena
     try testing.expectEqual(null, t.create(io, p, "target", "one"));
     try testing.expectEqual(0o700, try s.mode("a"));
     try testing.expectEqual(0o700, try s.mode("a/b"));
-    try testing.expectEqual(E.SUCCESS, system_steps.link(t.tempZ(), t.pathZ()));
+    try testing.expectEqual(E.SUCCESS, system_steps.hard_link(t.tempZ(), t.pathZ()));
     t.remove();
     try testing.expectEqualStrings("one", try s.readText("a/b/target.json"));
     try testing.expectEqual(0o600, try s.mode("a/b/target.json"));
 
     var u: Temp = .{};
     try testing.expectEqual(null, u.create(io, p, "target", "two"));
-    try testing.expectEqual(E.EXIST, system_steps.link(u.tempZ(), u.pathZ()));
+    try testing.expectEqual(E.EXIST, system_steps.hard_link(u.tempZ(), u.pathZ()));
     try testing.expectEqualStrings("one", try s.readText("a/b/target.json"));
     try testing.expectEqual(E.SUCCESS, system_steps.rename(u.tempZ(), u.pathZ()));
     u.remove();

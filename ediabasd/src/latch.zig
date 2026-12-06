@@ -232,7 +232,7 @@ pub const Latch = struct {
         var temp: state_files.Temp = .{};
         if (temp.create(self.io, path, "latch", text)) |f| return self.keepUnwritten(info, path, null, f);
         defer temp.remove();
-        const linked = self.steps.link(temp.tempZ(), temp.pathZ());
+        const linked = self.steps.hard_link(temp.tempZ(), temp.pathZ());
         if (linked == .SUCCESS) return;
 
         _ = scratch.reset(.retain_capacity);
@@ -243,7 +243,7 @@ pub const Latch = struct {
         }
         const renamed = self.steps.rename(temp.tempZ(), temp.pathZ());
         if (renamed == .SUCCESS) return;
-        self.keepUnwritten(info, path, if (linked == .EXIST) null else .{ .step = .link, .errno = linked }, .{ .step = .rename, .errno = renamed });
+        self.keepUnwritten(info, path, if (linked == .EXIST) null else .{ .step = .hard_link, .errno = linked }, .{ .step = .rename, .errno = renamed });
     }
 
     const Probe = enum { absent, latch, unreadable };
@@ -1076,8 +1076,8 @@ const FakeSteps = struct {
         return .IO;
     }
 
-    const no_link: state_files.Steps = .{ .link = refuseLink, .rename = state_files.system_steps.rename };
-    const nothing_works: state_files.Steps = .{ .link = refuseLink, .rename = failRename };
+    const no_link: state_files.Steps = .{ .hard_link = refuseLink, .rename = state_files.system_steps.rename };
+    const nothing_works: state_files.Steps = .{ .hard_link = refuseLink, .rename = failRename };
 };
 
 test "set: where the link step fails, the path is read again: a latch there stands, else the temp is renamed as the reference does" {
