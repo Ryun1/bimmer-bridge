@@ -1144,10 +1144,14 @@ for [m3-results.md](../../native/m3-results.md) part 6 (task 20).
 - For plans 6 to 11, what each assumed and what plan 5 gives: [plan 5, "For the plans that follow"](../plans/2026-12-05-zig-job-service.md#for-the-plans-that-follow).
   Two lines there need reading with this section: plan 6's A2 ("the installed Zig engine runs
   jobs on a real device") holds only once task 15 is built, and plan 11's
-  `grep -c no_interpreter ediabasd/src/front.zig` is 0 only after task 15. Plan 7's line
-  references to `ediabasd/src/main.zig` need re-reading (`run` moved to `ediabasd/src/cli.zig`),
+  `grep -c no_interpreter ediabasd/src/front.zig` is 0 only after task 15. Plan 7's references
+  to `main.zig`'s `run` need re-reading (`run` moved to `ediabasd/src/cli.zig`),
   and its step that deletes `docs/safety.md`'s "The describe engine (opt-in)" leaves the new
   paragraph "The Zig engine" beside it.
+- For task 15: when `service/device.zig` lands, these turn false and change in the same commit,
+  beyond step 4's README and `docs/api.md` D1 bullet: `docs/safety.md` rule 4's and rule 7's
+  Zig cells, the paragraph "The Zig engine" (it says the Zig engine cannot open the device), and
+  the describe-engine paragraph if plan 7 has not yet removed it.
 
 ## Left to the builder
 

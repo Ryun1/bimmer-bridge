@@ -14,7 +14,7 @@ read (D1, and [the barrier](#what-keeps-the-installed-binary-from-the-cable)). T
 runs in the tests and in the dev build on a recording, `ediabasd-replay`
 ([below](#the-dev-build-on-a-recording-ediabasd-replay)). The device opener that would give the
 installed binary a cable, `src/service/device.zig`, is plan 5's task 15 and is not yet built.
-It never opens the cable, sets a line, sends anything or writes a latch. `health` asks the cable
+The installed binary never opens the cable, sets a line, sends anything or writes a latch. `health` asks the cable
 layer (`kline`) only for the cable's state, its holders and the frame gate's identity, none of
 which opens the device. `unlatch` removes a latch the .NET engine wrote.
 
