@@ -1,14 +1,16 @@
 //! The installed `ediabasd`: the command line of src/cli.zig with the installed binary's setup,
-//! which is the default one: no extra config key and no cable function, so `job` is a usage
-//! error naming the .NET engine and the front answers `job` and `jobs` no_interpreter (D1).
-//! Nothing here can make a cable or name one (the structure test "main.zig names nothing of
-//! link, interp, dev or testing" in src/root.zig, and the symbol check below).
+//! whose one field is the cable function: the device (src/service/device.zig), behind the
+//! latch, the frame gate's identity and the holder check (plan 5, task 15). No extra config key,
+//! the installed audit origins. Nothing here names link, interp, dev or testing, and the only
+//! cable made here is the device's (the structure test "main.zig names nothing of link, interp,
+//! dev or testing" in src/root.zig, and the symbol check below).
 //!
 //! The commands, their options and their exit codes are src/cli.zig's.
 
 const std = @import("std");
 const ediabasd = @import("ediabasd");
 const config = ediabasd.config;
+const device = ediabasd.device;
 
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
@@ -27,7 +29,24 @@ pub fn main(init: std.process.Init) !u8 {
     var stdin = std.Io.File.stdin().readerStreaming(io, &in_buf);
     defer stdout.interface.flush() catch {};
     defer stderr.interface.flush() catch {};
-    return ediabasd.cli.run(io, init.gpa, arena, if (argv.len > 0) argv[1..] else argv, env, &stdin.interface, &stdout.interface, &stderr.interface, .{});
+    return ediabasd.cli.run(io, init.gpa, arena, if (argv.len > 0) argv[1..] else argv, env, &stdin.interface, &stdout.interface, &stderr.interface, .{ .cable = deviceCable });
+}
+
+/// The installed binary's cable (cli.CableFn): the device, given libkline's device open, the
+/// holder check, a latch over the state folder's latch.json and the built engine's gate
+/// identity. Made once per command (not for `unlatch`), as Cli.Run calls its host factory; it
+/// lives as long as the process (`arena`). The latch is read here, never written: the front's
+/// own latch writes it. This latch is the device's own, over latch.json: it reads the file, so
+/// a refusal the front's latch holds only in memory (its write failed) is not seen here. The
+/// front's latch check and the engine runner's `latchedText` are the first lock, over the
+/// front's latch, memory included; this one is the second, at the open. ResolvePort's warning
+/// goes to stderr (`err`).
+fn deviceCable(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, cfg: config.Config, err: *std.Io.Writer) anyerror!?device.Cable {
+    const l = try arena.create(ediabasd.latch.Latch);
+    l.* = .init(io, gpa, try cfg.latchPath(arena), null);
+    const d = try arena.create(device.Device);
+    d.* = .init(io, gpa, cfg, l, try ediabasd.health.gate(arena), err, device.holders, device.open_device);
+    return d.cable();
 }
 
 // ---- tests: the built executable, run as a child process ------------------------------------
@@ -130,47 +149,80 @@ test "usage errors exit 2" {
     try testing.expectEqual(@as(u8, 2), (try c.run(&.{"describe"})).code);
 }
 
-test "ediabasd job is still a usage error naming the .NET engine" {
-    // Until task 15. The twin of the black-box serve test below, for the CLI's job: the compiled
-    // installed binary, with a job and every option the job command takes, answers the usage
-    // error before it reads the config, sends nothing and leaves no file. Every folder it is
-    // given is under the test's temp folder.
+/// Every file the state folder holds, by name.
+fn stateFiles(c: *Cli) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var dir = try c.tmp.dir.openDir(testing.io, "state/bimmer-bridge", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var it = dir.iterate();
+    while (try it.next(testing.io)) |entry| try names.append(c.arena.allocator(), try c.arena.allocator().dupe(u8, entry.name));
+    return names.items;
+}
+
+// The job tests below run the compiled installed binary, which can open the device. Each
+// request is refused before any open (P5-F2): the config pins `port` to a path that names no
+// device, so the configured port is the one that would be opened and no cable lookup is made,
+// and the Ecu folder is the test's own empty one. Each test's refusal comes before the service
+// would ask for the cable: the usage error before the config is read, the latch before the
+// params are looked at, the policy's verdict and the missing file before a job is started.
+
+test "ediabasd job NO_FILE IDENT: ecu_not_found, exit 1" {
     const c = try Cli.init();
     defer c.deinit();
-    const a = c.arena.allocator();
-    try c.env.put("XDG_DATA_HOME", try std.fs.path.join(a, &.{ c.root, "data" }));
-    try c.env.put("XDG_CACHE_HOME", try std.fs.path.join(a, &.{ c.root, "cache" }));
+    const r = try c.run(&.{ "job", "NO_FILE", "IDENT", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, c.arena.allocator(), r.stdout, .{});
+    try testing.expectEqualStrings("ecu_not_found", v.object.get("error").?.object.get("code").?.string);
+}
+
+test "ediabasd job with a job the policy refuses: job_not_allowed, exit 1, and nothing in the state folder but audit.log" {
+    const c = try Cli.init();
+    defer c.deinit();
+    const r = try c.run(&.{ "job", "NO_FILE", "FS_LOESCHEN", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, c.arena.allocator(), r.stdout, .{});
+    try testing.expectEqualStrings("job_not_allowed", v.object.get("error").?.object.get("code").?.string);
+    const names = try stateFiles(c);
+    try testing.expectEqual(1, names.len);
+    try testing.expectEqualStrings("audit.log", names[0]);
+}
+
+test "ediabasd job, latched: frame_refused, exit 1" {
+    const c = try Cli.init();
+    defer c.deinit();
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = c.latch_path, .data = "{\"at\":\"2026-12-01T12:00:00Z\",\"ecu\":\"FIX_JOB\",\"job\":\"STATUS_VERBOTEN\",\"what\":\"send\",\"reason\":\"service\",\"concept\":\"010F\",\"frame\":\"83 12 F1 14 FF FF 98\",\"frameLength\":7}" });
+    // An allowed job on a file that is not there: the latch answers first, before the params.
+    const r = try c.run(&.{ "job", "NO_FILE", "IDENT", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, c.arena.allocator(), r.stdout, .{});
+    try testing.expectEqualStrings("frame_refused", v.object.get("error").?.object.get("code").?.string);
+    // The latch is the one written, untouched.
+    try testing.expect(std.mem.indexOf(u8, try std.Io.Dir.cwd().readFileAlloc(testing.io, c.latch_path, c.arena.allocator(), .unlimited), "STATUS_VERBOTEN") != null);
+}
+
+test "ediabasd job with one name is usage, exit 2" {
+    // Cli.cs:108-121: before the config is read, so nothing is written.
+    const c = try Cli.init();
+    defer c.deinit();
     for ([_][]const []const u8{
-        &.{ "job", "X", "Y", "--config", c.config_path },
-        &.{ "job", "TESTECU", "INFO", "--args", "1;2", "--results", "R", "--timeout", "5", "--config", c.config_path },
         &.{ "job", "TESTECU", "--config", c.config_path },
+        &.{ "job", "--config", c.config_path },
+        &.{ "job", "A", "B", "C", "--config", c.config_path },
         &.{ "job", "TESTECU", "INFO", "--timeout", "x", "--config", c.config_path },
     }) |args| {
         const r = try c.run(args);
         try testing.expectEqual(@as(u8, 2), r.code);
-        try testing.expect(std.mem.startsWith(u8, r.stderr, "ediabasd: this engine (ediabasd-zig) runs no job; use the .NET engine's ediabasd for job\nusage: ediabasd serve"));
+        try testing.expect(std.mem.endsWith(u8, r.stderr, "       job ECU JOB [--args A] [--results R] [--timeout N] | health | unlatch   [--config PATH]\n"));
         try testing.expectEqualStrings("", r.stdout);
     }
-    // Nothing in the state folder (not even an audit line: the usage error comes before the
-    // config is read), and no data or cache folder.
-    var dir = try c.tmp.dir.openDir(testing.io, "state/bimmer-bridge", .{ .iterate = true });
-    defer dir.close(testing.io);
-    var it = dir.iterate();
-    while (try it.next(testing.io)) |entry| {
-        std.debug.print("job left {s} in the state folder\n", .{entry.name});
-        return error.TestUnexpectedResult;
-    }
-    for ([_][]const u8{ "data", "cache" }) |sub| {
-        if (c.tmp.dir.access(testing.io, sub, .{})) |_| {
-            std.debug.print("job made {s}/\n", .{sub});
-            return error.TestUnexpectedResult;
-        } else |_| {}
-    }
+    try testing.expectEqual(0, (try stateFiles(c)).len);
 }
 
-test "ediabasd: a config that names a recording is a config error" {
-    // Anti-goal 2: the dev build's two keys are unknown keys to the installed binary, as to the
-    // .NET ediabasd. Their names are built from pieces, so that this file does not hold the word.
+test "ediabasd: a config that names a recording is still a config error" {
+    // Anti-goal 2, on the binary that can now open the device: the dev build's two keys are
+    // unknown keys to the installed binary, as to the .NET ediabasd, for every command that
+    // reads the config, `job` among them. Their names are built from pieces, so that this file
+    // does not hold the word.
     const c = try Cli.init();
     defer c.deinit();
     const a = c.arena.allocator();
@@ -180,7 +232,7 @@ test "ediabasd: a config that names a recording is a config error" {
         const value = if (std.mem.endsWith(u8, key, "Strict")) "true" else "\"/nowhere/r.jsonl\"";
         const text = try std.fmt.allocPrint(a, "{{\"ecuPath\": \"{s}/ecu\", \"port\": \"/dev/does-not-exist-ediabasd\", \"{s}\": {s}}}", .{ c.root, key, value });
         try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = c.config_path, .data = text });
-        for ([_][]const []const u8{ &.{ "health", "--config", c.config_path }, &.{ "serve", "--config", c.config_path } }) |args| {
+        for ([_][]const []const u8{ &.{ "health", "--config", c.config_path }, &.{ "serve", "--config", c.config_path }, &.{ "job", "TESTECU", "IDENT", "--config", c.config_path } }) |args| {
             const r = try c.run(args);
             try testing.expectEqual(@as(u8, 78), r.code);
             try testing.expectEqualStrings(try std.fmt.allocPrint(a, "ediabasd: config: unknown key \"{s}\" (keys: " ++ keys ++ ")\n", .{key}), r.stderr);
@@ -317,61 +369,6 @@ test "serve answers JSON lines on stdin" {
     try testing.expectEqual(1, std.mem.count(u8, out, "\n"));
 }
 
-test "serve: job and jobs answer no_interpreter, and nothing is left in the state folder" {
-    // The compiled installed binary, black-box (fix round 1, S2): whatever main.zig's source
-    // says, its front is given no cable, so job and jobs answer no_interpreter, and no latch or
-    // variant file is written. Every folder the engine is given is under the test's temp folder,
-    // which deinit removes. Waits on the process's own output and exit, never on a time bound.
-    const c = try Cli.init();
-    defer c.deinit();
-    const a = c.arena.allocator();
-    try c.env.put("XDG_DATA_HOME", try std.fs.path.join(a, &.{ c.root, "data" }));
-    try c.env.put("XDG_CACHE_HOME", try std.fs.path.join(a, &.{ c.root, "cache" }));
-    var child = try std.process.spawn(testing.io, .{
-        .argv = &.{ @import("cli_options").exe_path, "serve", "--config", c.config_path },
-        .environ_map = &c.env,
-        .stdin = .pipe,
-        .stdout = .pipe,
-        .stderr = .ignore,
-    });
-    defer child.kill(testing.io);
-    try child.stdin.?.writeStreamingAll(testing.io,
-        \\{"id": 1, "method": "job", "params": {"ecu": "TESTECU", "job": "INFO"}}
-        \\{"id": 2, "method": "jobs", "params": {"items": [{"ecu": "TESTECU", "job": "INFO"}]}}
-        \\{"id": 3, "method": "job"}
-        \\{"id": 4, "method": "jobs"}
-        \\
-    );
-    child.stdin.?.close(testing.io);
-    child.stdin = null;
-    var buf: [4096]u8 = undefined;
-    var reader = child.stdout.?.readerStreaming(testing.io, &buf);
-    const out = try reader.interface.allocRemaining(a, .unlimited);
-    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
-    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, out, "\n"), '\n');
-    var n: usize = 0;
-    while (lines.next()) |line| : (n += 1) {
-        const v = try std.json.parseFromSliceLeaky(std.json.Value, a, line, .{});
-        try testing.expectEqual(@as(i64, @intCast(n + 1)), v.object.get("id").?.integer);
-        try testing.expectEqual(false, v.object.get("ok").?.bool);
-        const e = v.object.get("error").?.object;
-        try testing.expectEqualStrings("ediabas_unavailable", e.get("code").?.string);
-        try testing.expectEqualStrings("no_interpreter", e.get("details").?.object.get("reason").?.string);
-    }
-    try testing.expectEqual(4, n);
-    // Nothing but the audit log in the state folder: no latch, no variant cache.
-    var dir = try c.tmp.dir.openDir(testing.io, "state/bimmer-bridge", .{ .iterate = true });
-    defer dir.close(testing.io);
-    var it = dir.iterate();
-    while (try it.next(testing.io)) |entry| try testing.expectEqualStrings("audit.log", entry.name);
-    for ([_][]const u8{ "data", "cache" }) |sub| {
-        if (c.tmp.dir.access(testing.io, sub, .{})) |_| {
-            std.debug.print("serve made {s}/\n", .{sub});
-            return error.TestUnexpectedResult;
-        } else |_| {}
-    }
-}
-
 test "an argument that is not UTF-8 comes back as a string with U+FFFD" {
     const c = try Cli.init();
     defer c.deinit();
@@ -393,7 +390,7 @@ test "a HOME that is not an absolute path is a config error, not a state folder"
     try testing.expectEqualStrings("", r.stdout);
 }
 
-test "the installed executable holds no opener of the cable or of a recording, and no test helper or dev tool" {
+test "the installed executable holds the device opener and no opener of a recording, and no test helper or dev tool" {
     // The compiled ediabasd (the artifact `zig build` installs) is read whole and its symbol table
     // searched: what the compiler kept is what the binary can run, whatever the source looks like
     // (a name built at compile time, an import the structure tests in src/root.zig could not
@@ -402,39 +399,44 @@ test "the installed executable holds no opener of the cable or of a recording, a
     // (a stripped build) it fails, as it could see nothing. A release build that renames or
     // inlines everything would see less; the tests run on the debug build.
     //
-    // Since plan 5, task 10 the front builds the job service, so the binary holds the engine
-    // runner, the interpreter, the link and libkline's session methods (send, receive, cancel,
-    // and the mode that plays a recording back, which Session's methods switch over): the needles for those were
-    // taken out, each because the binary now links it, never to widen to "anything under
-    // service". What it must still not hold is any way to a cable or a recording: libkline's
-    // device and recording opens and its recording loader, the recording opener under testing/
-    // and every other test helper, and the dev tools. main.zig gives the front no cable (the
-    // main.zig structure test), so nothing can call an opener; this check keeps one from being
-    // linked at all.
+    // Since plan 5, task 15 the binary opens the device: it holds libkline's session open of a
+    // device and the port's open under it, the recording writer that open makes for recordDir,
+    // and the device opener (service/device.zig), whose open is the one implementation of an
+    // Opener it holds. The needles for those were taken out, each because the binary now links
+    // it. What it must still not hold is any way to a recording in place of the cable
+    // (libkline's opens of a recording and its recording loader, the recording opener under
+    // testing/), libkline's C entry point that opens a device, every other test helper, and
+    // the dev tools.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const bin = try std.Io.Dir.cwd().readFileAlloc(testing.io, @import("cli_options").exe_path, arena.allocator(), .unlimited);
+    const a = arena.allocator();
+    const bin = try std.Io.Dir.cwd().readFileAlloc(testing.io, @import("cli_options").exe_path, a, .unlimited);
     try testing.expect(std.mem.indexOf(u8, bin, "front." ++ "Front.dispatch") != null);
     // The scan sees the job service where it is linked.
     try testing.expect(std.mem.indexOf(u8, bin, "engine_runner." ++ "EngineRunner") != null);
     try testing.expect(std.mem.indexOf(u8, bin, "service." ++ "Service.runJob") != null);
     // And libkline's session in the spelling the device needles below use (fix round 1, S6).
     try testing.expect(std.mem.indexOf(u8, bin, "session." ++ "Session.send") != null);
+    // The device opener is linked, and its open is libkline's session open of a device.
+    try testing.expect(std.mem.indexOf(u8, bin, "device." ++ "Device.openFn") != null);
+    try testing.expect(std.mem.indexOf(u8, bin, try std.mem.concat(a, u8, device_opens[0])) != null);
+    // Every implementation of an Opener the binary holds (each names its open `openFn`; the
+    // field name alone, in DWARF, has no leading dot) is the device opener's.
+    var found: usize = 0;
+    const open_symbol = "." ++ "openFn";
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, bin, at, open_symbol)) |i| : (at = i + 1) {
+        const owner = "device." ++ "Device";
+        if (i >= owner.len and std.mem.eql(u8, bin[i - owner.len .. i], owner)) continue;
+        found += 1;
+        std.debug.print("the executable holds an opener other than the device's at {d}: {s}\n", .{ i, bin[i -| 40..i] });
+    }
+    try testing.expectEqual(0, found);
     const needles = [_][]const u8{
-        // libkline's recording open and loader (a session plays a recording only through these).
-        // Not `recording.Recording`: a closed session frees the recording it may hold, so the
-        // Linux build keeps `Recording.deinit`, which opens nothing.
+        // libkline's opens of a recording and its recording loader (a session plays a recording
+        // only through these).
         "open" ++ "Re" ++ "play",
         "recording" ++ ".load",
-        // Any open of a libkline session or port, not only the three named below (a later
-        // `openFd` too), and the recording writer only an open creates; and any implementation
-        // of an Opener (each names its open `openFn`; the field name alone, in DWARF, has no
-        // leading dot). Fix round 1, S6: in place of the broad `session.Session.` and
-        // `port.Port.` the link now needs.
-        "session." ++ "Session.open",
-        "port.Po" ++ "rt.open",
-        "recording" ++ ".Writer.create",
-        "." ++ "openFn",
         // The recording opener under testing/ (any spelling of its name) and the cable over it.
         "re" ++ "play.Re" ++ "play",
         "Re" ++ "play.openSession",
@@ -460,23 +462,19 @@ test "the installed executable holds no opener of the cable or of a recording, a
         "re" ++ "play_main",
         "from" ++ "Config",
     };
-    var found: usize = 0;
-    for (needles) |n| if (std.mem.indexOf(u8, bin, n)) |at| {
+    for (needles) |n| if (std.mem.indexOf(u8, bin, n)) |i| {
         found += 1;
-        std.debug.print("the executable holds \"{s}\" at {d}\n", .{ n, at });
+        std.debug.print("the executable holds \"{s}\" at {d}\n", .{ n, i });
     };
     try testing.expectEqual(0, found);
-    // And libkline's device opens by their own names (its C entry point among them), the
-    // needles of src/testing/symbols.zig, which this file cannot import (main.zig names nothing
-    // of testing/).
-    for (device_opens) |pieces| {
-        const n = try std.mem.concat(arena.allocator(), u8, pieces);
-        if (std.mem.indexOf(u8, bin, n)) |at| {
-            found += 1;
-            std.debug.print("the executable holds \"{s}\" at {d}\n", .{ n, at });
-        }
+    // libkline's C entry point that opens a device (the last of src/testing/symbols.zig's
+    // needles, which this file cannot import: main.zig names nothing of testing/) is not linked:
+    // the binary opens the device through the session, as service/device.zig names it.
+    const c_open = try std.mem.concat(a, u8, device_opens[2]);
+    if (std.mem.indexOf(u8, bin, c_open)) |i| {
+        std.debug.print("the executable holds \"{s}\" at {d}\n", .{ c_open, i });
+        return error.TestUnexpectedResult;
     }
-    try testing.expectEqual(0, found);
 }
 
 /// libkline's device opens; a test in src/root.zig holds this copy equal to the list in

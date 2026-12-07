@@ -859,15 +859,11 @@ refusal of one cannot fail the fixed readings).
 **The Zig engine.** `ediabasd/` builds the second `ediabasd`, whose `health` gives
 `"engine": "ediabasd-zig"`. It serves `ecus`, `describe`, `describeFile` and `health` on the same
 stdio lines and the same command line (with `unlatch`), reading SGBD files directly. Its job
-service (`ediabasd/src/service/`, plan 5) answers `job` and `jobs` as the .NET engine does, on a
-cable it is given (`ediabasd/src/front.zig`, `Options.cable`). What it differs in:
-- D1: the installed binary runs no job. Its `main.zig` gives the front no cable, so `job` and
-  `jobs` answer `ediabas_unavailable` with `details.reason` `no_interpreter` before their params
-  are read, and `ediabasd job` is a usage error naming the .NET engine. The job service runs
-  only in the tests and in the dev replay build `ediabasd-replay`, whose cable is a recording.
-  The device opener that would give the installed binary a cable (`ediabasd/src/service/device.zig`,
-  plan 5's task 15) is not yet built, and no source file of the engine names libkline's device
-  open (`ediabasd/src/root.zig`, `test "no source file names libkline's device open"`).
+service (`ediabasd/src/service/`, plan 5) runs `job` and `jobs` as the .NET engine does, on the
+device (since plan 5, task 15): `ediabasd/src/service/device.zig` opens it only when no latch is
+held, the frame gate is this engine's own, a port is configured (`port`, else the one cable
+libkline finds; none is `no_device`) and no other process holds the cable (`cable_in_use`).
+`ediabasd job` runs one, as the .NET engine's does. What it differs in:
 - D4: the job policy's patterns must be in a small subset (`ediabasd/src/pattern.zig`); any other
   pattern makes every verdict `policy_unavailable`.
 - D5: policy text outside Windows-1252 is refused, and a `reviewedJobs` entry holding such a
@@ -967,8 +963,7 @@ The .NET engine keeps it in `engine/ediabasd-net/RefusalLatch.cs`; the Zig engin
 (`ediabasd/src/service/engine_runner.zig`: at the refusal, after the job, after `ENDE`) and once
 more before a stuck exit (`ediabasd/src/stdio.zig`, `ediabasd/src/cli.zig`). The two
 engines read and write one file, in one format (`dev/golden/state-files.json` holds the bytes);
-the installed Zig binary, which runs no job (D1), only reads it (in `health`) and removes it
-(`unlatch`). A replay build of either engine keeps its own latch in its own state folder.
+the installed Zig binary also reads it in `health` and removes it in `unlatch`. A replay build of either engine keeps its own latch in its own state folder.
 
 An `ediabas_error` for IFH-0003 with no cable-layer reason says to check the cable switch is on
 K-line. In `details`, `errorCode` is EDIABAS's code, or one of 9001–9008 when the cable layer
@@ -1009,8 +1004,8 @@ config error (exit 78 from the command line).
 The same methods run from a shell: `ediabasd ecus [FILTER]`, `ediabasd describe ECU [JOB]
 [--filter X] [--no-comments]`, `ediabasd job ECU JOB [--args A] [--results R] [--timeout N]`,
 `ediabasd health`, `ediabasd describe-file ECU [JOB] [--table T] [--filter X] [--code]`, each with `--config PATH`.
-Exit 0 ok, 1 error response, 2 usage, 3 stuck, 78 config error. The installed Zig binary has no
-`job` command (a usage error, D1); its replay build has.
+Exit 0 ok, 1 error response, 2 usage, 3 stuck, 78 config error. Both engines have every one of
+them, the Zig one since plan 5, task 15.
 
 `ediabasd unlatch [--config PATH]` is a command line only, for the owner. It prints the latch as
 JSON and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`, and exits 0. A latch

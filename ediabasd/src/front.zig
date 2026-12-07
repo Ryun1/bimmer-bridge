@@ -4,13 +4,11 @@
 //! before every request (EdiabasdHost.RefreshApprovals), and every request writes one audit
 //! line; a `jobs` request one more per item (Front.cs:77-80).
 //!
-//! `job` and `jobs` run on the job service (service/service.zig) over the runner the front is
-//! given, or the engine runner on the cable it is given. A front given neither (the installed
-//! binary: main.zig passes no cable) answers them `ediabas_unavailable` with `details.reason`
-//! `no_interpreter`, without reading their params, and nothing opens a cable. With one, in
-//! Front.cs's order (:156-176): the latch, before the params are looked at; the frame gate's
-//! identity (`telegram_check_unavailable`, `gate_mismatch`); the parser, on the params' own
-//! text (absent params are `{}`); the service. The front's log lines, the latch's, the
+//! `job` and `jobs` run on the job service (service/service.zig) over the engine runner on the
+//! cable the front is given (the installed binary's is the device, service/device.zig; a test
+//! may give a runner in its place). In Front.cs's order (:156-176): the latch, before the params
+//! are looked at; the frame gate's identity (`telegram_check_unavailable`, `gate_mismatch`); the
+//! parser, on the params' own text (absent params are `{}`); the service. The front's log lines, the latch's, the
 //! service's and the engine runner's go through one locked writer (shared_log.zig, P5-R20 c).
 
 const std = @import("std");
@@ -44,12 +42,11 @@ const ecus_keys = [_][]const u8{"filter"};
 const describe_keys = [_][]const u8{ "ecu", "job", "filter", "comments" };
 const describe_file_keys = [_][]const u8{ "ecu", "job", "table", "filter", "code", "detail" };
 
-const no_job_message = "This engine (ediabasd-zig) describes SGBD files and runs no job; jobs go to the .NET engine. Nothing was sent.";
-
-/// What the front runs `job` and `jobs` with. All null (main.zig's): no job runs.
+/// What the front runs `job` and `jobs` with: the cable, and in a test build what may stand in
+/// for the rest.
 pub const Options = struct {
     /// The cable the engine runner opens its sessions on; it must outlive the Front.
-    cable: ?cable_mod.Cable = null,
+    cable: cable_mod.Cable,
     /// A runner in place of the engine runner (the stuck test's scripted one); with it, `cable`
     /// is not used. Tests only: outside a test build this field is `void` (P5-F3).
     runner: TestOnly(runner_mod.Runner) = unset(runner_mod.Runner),
@@ -99,7 +96,7 @@ const Jobs = struct {
     system: clock.System = undefined,
     files: job_screen.Files.Maker = undefined,
     engine: ?engine_runner.EngineRunner = null,
-    service: ?service.Service = null,
+    service: service.Service = undefined,
 };
 
 pub const Front = struct {
@@ -124,14 +121,14 @@ pub const Front = struct {
     /// EdiabasdHost.GateProblem: the frame gate's identity, read once at start.
     gate: health.Gate,
     /// The cable health describes, when it describes itself.
-    cable: ?cable_mod.Cable,
+    cable: cable_mod.Cable,
     jobs: *Jobs,
     /// Tests only: how many times `latchIfRefused` ran (the stuck exit's backstop).
     latch_backstops: TestOnly(u32) = unset(u32),
 
     /// Loads the built-in policy, saying on stderr once when it did not load (every verdict is
-    /// then `policy_unavailable`), and builds the job service when `options` gives a runner or
-    /// a cable.
+    /// then `policy_unavailable`), and builds the job service: on the engine runner over the
+    /// cable, or on the runner a test gives.
     pub fn init(io: std.Io, gpa: Allocator, cfg: config.Config, env: config.Env, origin: []const u8, options: Options) !Front {
         var state = std.heap.ArenaAllocator.init(gpa);
         errdefer state.deinit();
@@ -167,12 +164,12 @@ pub const Front = struct {
             .jobs = jobs,
         };
         const engine_clock = given(clock.Clock, options.engine_clock);
-        const run: ?runner_mod.Runner = given(runner_mod.Runner, options.runner) orelse if (options.cable) |c| blk: {
+        const run: runner_mod.Runner = given(runner_mod.Runner, options.runner) orelse blk: {
             jobs.engine = .init(.{
                 .io = io,
                 .gpa = gpa,
                 .ecu_path = cfg.ecu_path,
-                .cable = c,
+                .cable = options.cable,
                 .latch = &jobs.latch,
                 .variants_path = self.variants_path,
                 .trace_dir = cfg.trace_dir,
@@ -181,13 +178,13 @@ pub const Front = struct {
                 .ende_grace_ms = if (engine_clock != null) null else 10_000,
             });
             break :blk jobs.engine.?.runner();
-        } else null;
-        if (run) |r| jobs.service = .init(.{
+        };
+        jobs.service = .init(.{
             // Set again before each request: the Front is moved once init returns.
             .policy = &self.policy,
             .approvals = &self.approvals,
             .sources = given(job_screen.Sources, options.source) orelse jobs.files.sources(),
-            .runner = r,
+            .runner = run,
             .clock = given(clock.Clock, options.clock) orelse jobs.system.clock(),
             .job_timeout_seconds = std.math.cast(i32, cfg.job_timeout_seconds) orelse std.math.maxInt(i32),
             .max_job_timeout_seconds = std.math.cast(i32, cfg.max_job_timeout_seconds) orelse std.math.maxInt(i32),
@@ -202,7 +199,7 @@ pub const Front = struct {
     /// A job did not stop after its cancel and the grace: the process must answer and exit
     /// (StdioServer: exit 3), freeing nothing.
     pub fn stuck(self: *const Front) bool {
-        if (self.jobs.service) |*s| if (s.stuck()) return true;
+        if (self.jobs.service.stuck()) return true;
         if (self.jobs.engine) |*e| if (e.stuck()) return true;
         return false;
     }
@@ -287,10 +284,7 @@ pub const Front = struct {
     /// `job` and `jobs` (Front.cs:156-176).
     fn runJobs(self: *Front, arena: Allocator, method: []const u8, p: ?Value, raw: ?[]const u8, a: *describe.Audit, items: *[]const service.ItemAudit) !Response {
         const jobs = self.jobs;
-        if (jobs.service == null) {
-            return .{ .failure = .{ .code = "ediabas_unavailable", .message = no_job_message, .details = try object(arena, &.{.{ "reason", .{ .string = "no_interpreter" } }}) } };
-        }
-        const svc = &jobs.service.?;
+        const svc = &jobs.service;
         // Front.Latched (:256), before the params are looked at.
         if (try jobs.latch.current(arena)) |held| return .{ .failure = try latch.failure(arena, held) };
         // Front.GateMismatch (:260-266).
@@ -406,7 +400,7 @@ pub const Front = struct {
                 .bad => |b| return b,
             }
             var holders_failed: ?[]const u8 = null;
-            const own: ?Value = if (self.cable) |c| (if (c.healthFn) |f| try f(c.ctx, arena) else null) else null;
+            const own: ?Value = if (self.cable.healthFn) |f| try f(self.cable.ctx, arena) else null;
             const latency: ?[]const u8 = if (self.jobs.engine) |*e| e.latency() else null;
             // Front.cs:224: the latch jobs are refused by; out of memory is internal_error (P5-R34).
             const held = try self.jobs.latch.current(arena);
@@ -556,6 +550,7 @@ fn object(arena: Allocator, fields: []const struct { []const u8, Value }) Alloca
 const testing = std.testing;
 const SgbdBuilder = @import("testing/sgbd_builder.zig").SgbdBuilder;
 const scripted_runner = @import("testing/scripted_runner.zig");
+const cable_rig = @import("testing/cable_rig.zig");
 
 const status_aktiv_comment = "Aktiviert die Pumpe";
 
@@ -570,15 +565,17 @@ const Fixture = struct {
     log: std.Io.Writer.Allocating,
     latch_path: []const u8,
     scripted: ?*scripted_runner.Scripted,
+    /// The cable the front is given: no request here may open it (counted).
+    never: cable_rig.NeverCable,
     front: Front,
 
     fn init() !*Fixture {
         return initWith(.{});
     }
 
-    /// What the front runs jobs with: none (the installed binary's), or a scripted runner on
-    /// `script` (testing/scripted_runner.zig: "ECU JOB" entries; E1.prg is the one file) and a
-    /// fixed clock; and the gate.
+    /// What the front runs jobs with: the engine runner on a cable no request may open, or a
+    /// scripted runner on `script` (testing/scripted_runner.zig: "ECU JOB" entries; E1.prg is
+    /// the one file) and a fixed clock; and the gate.
     const Setup = struct { script: ?[]const u8 = null, gate: ?health.Gate = null, reviewed: []const []const u8 = &.{"X:Y@111111111111"}, dev_keys: []const []const u8 = &.{} };
 
     fn initWith(setup: Setup) !*Fixture {
@@ -603,7 +600,8 @@ const Fixture = struct {
         };
         f.latch_path = try cfg.latchPath(al);
         f.scripted = null;
-        var options: Options = .{ .gate = setup.gate };
+        f.never = .{};
+        var options: Options = .{ .cable = f.never.cable(), .gate = setup.gate };
         if (setup.script) |script| {
             const fixed = try al.create(clock.Fixed);
             fixed.* = .{ .gpa = al, .local = clock.localAt(0, 0) };
@@ -744,17 +742,17 @@ test "ecus, describe, describeFile and health answer" {
     _ = try ok(try f.call("health", "null"));
 }
 
-test "job and jobs with no cable answer no_interpreter" {
+test "job and jobs reach the parser on every front: there is no front without a cable" {
+    // Plan 5, task 15: Options.cable has no default, so `job` and `jobs` always reach the job
+    // service. Params that are not an object are bad_request, and nothing asks the cable.
     const f = try Fixture.init();
     defer f.deinit();
     for ([_][]const u8{ "job", "jobs" }) |method| {
-        for ([_]?[]const u8{ null, "{\"ecu\": \"TESTECU\", \"job\": \"INFO\"}", "[1]" }) |params| {
-            const refusal = try failed(try f.call(method, params));
-            try testing.expectEqualStrings("ediabas_unavailable", refusal.code);
-            try testing.expectEqualStrings("This engine (ediabasd-zig) describes SGBD files and runs no job; jobs go to the .NET engine. Nothing was sent.", refusal.message);
-            try testing.expectEqualStrings("no_interpreter", (try get(refusal.details, "reason")).string);
-        }
+        const refusal = try failed(try f.call(method, "[1]"));
+        try testing.expectEqualStrings("bad_request", refusal.code);
     }
+    try testing.expectEqual(0, f.never.opens);
+    try testing.expectEqual(0, f.never.holder_checks);
 }
 
 /// A latch file as the reference writes one (job-cases.json's "latched:" cases).
@@ -1073,7 +1071,8 @@ test "one audit line per request, with the rule for a refusal" {
     try testing.expect(std.mem.indexOf(u8, lines[0], "\tTESTECU\t-\t-\t-\t-") != null);
     try testing.expect(std.mem.indexOf(u8, lines[1], "\t403\tjob_not_allowed\t") != null);
     try testing.expect(std.mem.endsWith(u8, lines[1], "\t../x\t-\tshape.ecu\t-\t-"));
-    try testing.expect(std.mem.indexOf(u8, lines[2], "\tjob\tjob\t503\tediabas_unavailable\t") != null);
+    // A job request with no params: `{}`, refused by the parser (it names no ecu).
+    try testing.expect(std.mem.indexOf(u8, lines[2], "\tjob\tjob\t400\tbad_request\t") != null);
     try testing.expect(std.mem.indexOf(u8, lines[3], "\t-\t-\t400\tbad_request\t") != null);
 }
 
