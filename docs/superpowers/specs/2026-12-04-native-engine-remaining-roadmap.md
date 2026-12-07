@@ -23,12 +23,12 @@ differ from the first.
 | M0 census and cable bring-up | done (Linux hardware half deferred) | `docs/native/m0-results.md` |
 | M1 `.NET ediabasd` at the desk | done | `docs/native/m1-results.md` |
 | M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
-| Native as default backend | done: PR #49, on `main` | one line of `mac-mcp/src/config.ts` plus docs |
+| Native as default backend | done: PR #49 (the .NET engine is the default; `vm` stays selectable). The owner's `config.local.json` keeps `"backend": "vm"` until the first full sweep has run (decision I) | one line of `mac-mcp/src/config.ts` plus docs |
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
-| M3.3 interpreter in Zig | **core built** (I1 to I5, plan 2, PR #61, on `main` 2026-12-05), I6 to I8 **not started** | `docs/native/m3-results.md` part 3: 97 opcodes, 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions followed with no mismatch. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig:187`) |
-| M3.4 BMW-FAST and DS2 in Zig | **not started** | |
-| Zig job service (the `job`/`jobs` path) | **not started**; parts exist for `describe` and `health` | table in phase 4 |
-| M4 publish | **not started** | no CI, no native install docs, `release.sh` knows only the VM agent |
+| M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside. The installed Zig binary's `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig`): the job service (plan 5, PR #76) runs only in tests and the replay build until task 15 gives it a device |
+| M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md), merged as PR #73 on 2026-12-06; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
+| Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, merged as PR #76 on 2026-12-07. It runs in the tests and in the dev replay build `ediabasd-replay`; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`. Task 14 (the owner's screen) not done; task 15 (the device opener, `ediabasd/src/service/device.zig`) held until after the supervised trip (PROG-R1). The desk gate (tasks 16 to 20) is being built on `native/zig-8-desk-gate` | table in phase 4; "Amendments from plan 5" below |
+| M4 publish | **not started**; planned: [plan 11](../plans/2026-12-05-publish.md) | CI exists since 2026-12-05 (`.github/workflows/ci.yml`); no native install docs; `release.sh` knows only the VM agent |
 | `design/native-engine` → `main` | done: `main` holds all of it (0 commits ahead as of 2026-12-05) and is GPL-3.0 | reached `main` with PR #55, which carried the #51 to #54 review merges |
 
 Facts that shape the plan:
@@ -207,7 +207,7 @@ recordings hold.
 
 | Unit | Contents |
 |---|---|
-| L1. Parameters | `xsetpar`'s element width, the `0x010F` table (baud, TimeoutStd, Regen, TelEnd, RetryNr78, TimeoutNr78, optional checksum flags), `IFH-0041`/`IFH-0014`/`IFH-0006`. Any concept other than `0x010F` is refused here before libkline is asked |
+| L1. Parameters | `xsetpar`'s element width, the `0x010F` table (baud, TimeoutStd, Regen, TelEnd, RetryNr78, TimeoutNr78, optional checksum flags), `IFH-0041`/`IFH-0014`/`IFH-0006`. Every block is declared to libkline first, then parsed; every concept but `0x010F` and `0x010D` answers what EdiabasLib answers on this cable, but D-CAN (corrected by plan 4, see its amendments) |
 | L2. Link | Concept declared before the line is touched; 8N1, DTR on, RTS off; purge before send; the regeneration wait; +20 ms on receive timeouts; the echo timeout of 100 ms; first failure reason kept |
 | L3. Transact | Length from the header (three forms), sum checksum, echo read and compare, the receive loop, `7F xx 78` counted per source address, receive-only calls for further functional answers, `IFH-0003`/`IFH-0009` |
 | L4. Retries and constants | `CommRepeats`; `xbatt`/`xignit`/`xstate` from DSR; `xtype`, `xvers`, `xraw`, `xreset`, `xkeyb` as EdiabasLib answers them on this cable |
@@ -230,7 +230,10 @@ replay, `D_PGS`'s KWP2000\* attempt included; corpus f.
 
 ### P4. The job service and front
 
-What a native `job` or `jobs` request goes through, and what the Zig side has:
+What a native `job` or `jobs` request goes through, and what the Zig side had when this roadmap
+was written. Plan 5 (PR #76) built every row in `ediabasd/src/service/` and the front, reached
+only from the tests and the dev replay build; the real device open (task 15) is not built. See
+"Amendments from plan 5" below.
 
 | Behaviour | Zig today |
 |---|---|
@@ -398,20 +401,29 @@ Blocked on decision B. When it runs:
 6. **The long-lived branch**, until decision A.
 7. **DS2**, until decision B.
 
-## The plans to write, in order
+## The plans, in order
 
-1. Parity harness (P1). It starts with decision K, which shapes H1 and H2.
-2. Zig interpreter, core: I1 to I5.
-3. Zig interpreter, jobs and the outside: I6 to I8.
-4. BMW-FAST link (P3).
-5. Job service and front (P4), ending with the desk gate (P5).
-6. Trip E (P6), as a section of `docs/native/m3-results.md`, like M2's trips. Trip F (P9)
-   likewise, later.
-7. Switch-over (P7).
-8. Native replacements (P8). Its design is short; decisions E and F first.
-9. Linux (P9).
-10. DS2 (P10): its own design first.
-11. Publish (P11).
+Plans 1 and 2 are built and on `main`. Plans 3 to 11 were all written on 2026-12-05, before the
+phases they plan had started; see "Amendments from the plans written ahead" below for what that
+means and for what they found.
+
+| | Phase | Plan | State |
+|---|---|---|---|
+| 1 | P1 parity harness | [parity-harness](../plans/2026-12-04-parity-harness.md) | built (PR #55) |
+| 2 | P2, I1 to I5: interpreter core | [zig-interpreter-core](../plans/2026-12-05-zig-interpreter-core.md) | built (PR #61) |
+| 3 | P2, I6 to I8: jobs and the outside | [zig-interpreter-jobs-outside](../plans/2026-12-05-zig-interpreter-jobs-outside.md) | merged as PR #72 on 2026-12-06; see "Amendments from plan 3" below |
+| 4 | P3 BMW-FAST and KWP2000\* link | [zig-bmw-fast-link](../plans/2026-12-05-zig-bmw-fast-link.md) | merged as PR #73 on 2026-12-06; see "Amendments from plan 4" below |
+| 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | tasks 1 to 13 merged as PR #76 on 2026-12-07; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`; task 14 (the owner's screen) not done, task 15 (the device opener) held until after the supervised trip (PROG-R1). See "Amendments from plan 5" below |
+| 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | being built on `native/zig-8-desk-gate`: task 18's tool and task 19's documents; the desk runs of tasks 16 to 18 (outside the repo, `~/m3/p5/`) and task 20's write-up not yet done |
+| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; the rest waits on plan 5 and the desk gate |
+| 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | written |
+| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (proposed), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66, #69, #70, #71, 2026-12-05); part E (the order from the car, job policy version 8) waits on Ryan's approval of the design. See "Amendments from plan 8" below |
+| 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. See "Amendments from plan 9" below |
+| 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; it stops there until the design is approved |
+| 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written |
+
+Build order: 3, 4, 5, 6, 7, then 11. Plan 8's parts A to D and plan 9's part A depend on none
+of them and can be built at any time; plan 10 follows 11 (decision B).
 
 ## Amendments from the P1 plan (2026-12-04)
 
@@ -567,7 +579,7 @@ says otherwise, these hold. Each is recorded as built. The counts and the findin
   branches repeat five lines. The tests tasks 10 and 11's reviews asked for (a successful
   self-aliasing string operation, mixed-width and indexed second operands) were added after the
   final review.
-- A header's string register size makes every job allocate and clear 16 buffers of up to 2 GiB.
+- (Settled 2026-12-05 by D13, a 1 MiB cap, PR #62; kept here as the review wrote it.) A header's string register size makes every job allocate and clear 16 buffers of up to 2 GiB.
   The cap for it must be decided before the interpreter is reachable from the installed binary
   (final review, Minor 1).
 - The test helpers `step`, `rigOf`, `flagsOf` and the register readers are copied across the five
@@ -576,6 +588,570 @@ says otherwise, these hold. Each is recorded as built. The counts and the findin
   the folder once per open and match the names against that list (final review, Minor 6).
 - The listing's time grows with the square of a hostile file's job and table counts, though its
   memory stays bounded. For a dev tool that is stated, not fixed (final review, Minor 7).
+
+## Amendments from the plans written ahead (2026-12-05)
+
+Plans 3 to 11 were written in one pass, before plan 3 was built. Plans 1 and 2 each changed
+this roadmap while they were being built, and these will too: each plan from 5 on has a
+"Depends on" section naming exactly what it assumes of the plans before it, and its first task
+checks those lines against what was built. The names the plans share were checked against each
+other when they were written: the interface table of `interp/iface.zig` is identical in plans 3
+and 4; plan 5's "Names later plans depend on" (the engine name `ediabasd-zig`, the CLI form,
+the replay builds and their `replay` and `replayStrict` keys) is what plans 6, 7 and 9 use; and
+plan 11's removal follows plan 8's choice that the watch agent stays in `vm-agent/`.
+
+Each plan's own "What this plan changes in the roadmap" section is the full list. What changes
+the picture above:
+
+- **CI exists** (`.github/workflows/ci.yml`, 2026-12-05). P11's "there is none" and the P1
+  amendment's "the repo has no CI yet" are out of date; plans 9 and 11 add only what is missing
+  (a Linux job for the Zig suites, pinned skip counts, the decision K rewrite check, a release
+  build from the source archive).
+- **The repo is already public**, with releases v0.6.2 to v0.14.0. P11 is the first release
+  without the VM backend, not a first publication: a setting that asks for the VM becomes a
+  configuration error that names the last VM release (plan 11).
+- **P2: corpus a does not prove I6 to I8.** Its trace runs 26 of the 71 host opcodes and no
+  interface opcode, and 38 host opcodes have no step-level reference at all. Plan 3 adds one
+  for each, with fixture SGBDs for what no corpus reaches.
+- **P3, L1** says any concept other than `0x010F` is refused before libkline is asked. That
+  contradicts "Other concepts" and decision J: every concept is declared to libkline first, as
+  the .NET binding does (plan 4). No KWP2000\* link case existed; plan 4 adds five.
+- **Corpus d cannot be byte-identical** as P3 asks: the report carries .NET exception text, and
+  an SGBD that sets D-CAN differs by decision J. Plan 4 compares rows.
+- **M2's recordings** are 14 files holding 26 sessions (8 files hold more than one), not "8 of
+  21"; only trip D's sessions carry what a strict replay needs (plan 4).
+- **P4's table lists paths only the VM has** (queue wait, a client that has gone, the BMW-tool
+  conflict check, DLL load); they are not ported (plan 5).
+- **P5 asks for a warning on a replay build.** Plan 5 goes further: on a replay build the Mac
+  server refuses every `ediabas_*` tool unless the data directory and history file are set
+  elsewhere, so a rehearsal's reads cannot land in the owner's store.
+- **A defect in the reference is not ported.** `NativeEdiabasApi.Dispose` could skip `ENDE`, the
+  latch check and the cable close when it ran between the job's end and its worker's exit
+  (fixed in the reference by PR #64, `154ebf4`). The Zig service joins the worker first (plan
+  5, task 9).
+- **P6 gains two steps:** a desk run on the real cable with nothing plugged in, because P1 to P5
+  never open a device and the Zig engine's first real open would otherwise be at the car; and a
+  .NET voltage read first, because P6 says "voltage logged" and lists no job that reads one
+  (plan 6).
+- **P7:** the pre-flight cache is stamped with the engine's name, so the switch empties it;
+  `EDIABASD_DESCRIBE_PATH` goes with `describeEnginePath`; `dev/update-mac.sh` builds no .NET
+  today, so nothing is removed from it (plan 7).
+- **P8: `CAS C_FA_LESEN` is allowed today, but its answer is a packed stream.** BMW's decoder is
+  the offline job `FA` `FA_STREAM2STRUCT`, which job policy 7 refuses. Reading the vehicle
+  order from the car therefore needs job policy version 8 (the telegram rule is untouched);
+  until Ryan approves that, native takes the order from a copied `fa.trc` (plan 8).
+- **P9: libkline and the Zig engine already have a Linux arm for every call.** The phase proves
+  them on a cable more than it writes them. A root daemon opening the cable on plug
+  (ModemManager, brltty) is a hazard the holder check cannot see; it becomes a bench check and a
+  trip condition (plan 9).
+- **P11 deletes `vm-setup/` and only "`vm-agent/`'s EDIABAS path"**, which would leave the watch
+  agent without an installer. Plan 11 removes the EDIABAS path alone and splits
+  `EdiabasAgent.Core` between `engine/Core` and the agent, file by file.
+
+### Decisions waiting for Ryan
+
+Each is spelled out in the plan named. None blocks plans 3 and 4.
+
+- **Plan 3:** built. What it leaves for Ryan (README D17 to D34, among them the result caps,
+  the four virtual jobs that answer `SYS-0008`, and D32, the SGBD name rule corpus c's five
+  differing rows wait on) is listed in
+  [m3-results.md, section 27](../../native/m3-results.md#27-for-ryan-what-to-decide).
+- **Plan 5:** keep the replay-build store refusal or warn only; what `traceDir` holds on Zig.
+- **Plan 6:** the real-cable desk run; the voltage floor of 11.8 V; the at-car tripwire (session
+  C runs only if both Zig `IDENT`s match the .NET one call for call).
+- **Plan 7:** rollback as a wrapper script; whether the switch ships under a new version number.
+- **Plan 8:** job policy version 8 for the decoder job and its argument cap; traces and
+  recordings returned unmasked with a notice; where `vm-watch/` lives at publish.
+- **Plan 9:** which Linux machine does the bench and reaches the car for trip F (R1);
+  refusing two SGBD files that differ only by case (R2) and `systemd-inhibit` as the Linux
+  keep-awake (R3), both built as proposed in part A, each removable alone if ruled otherwise;
+  x86_64 Linux in the support table as "passes the suites in CI; never on a cable" (R4).
+- **Plan 10:** the nine decisions of the DS2 design, first among them whether telegram bytes
+  taken from BMW SGBD files may be committed as reviewed list entries.
+- **Plan 11:** the version number of the first release without the VM backend; keep or retire
+  the .NET reference; where the Homebrew tap lives; everything outward (tags, the release).
+
+## Amendments from plan 9 (2026-12-05)
+
+Found while writing and building part A of the [Linux plan](../plans/2026-12-05-linux.md) (its
+"What this plan changes in the roadmap's P9"). Where the P9 section above says otherwise, these
+hold. **Part A is code built, bench pending:** tasks 1 to 3 and 6 to 8 are built and reviewed on
+the branch `native/linux`; tasks 4 and 5, the cable on a Linux machine with nothing on its OBD
+plug, are Ryan's and have not run, so nothing here is a result from a cable on Linux, a udev
+rule, a daemon on a real machine, or the owner's Ecu folder on Linux. A bench run without
+`loopback` would count as incomplete against decision G. Trip F (part B) waits on P7.
+
+- **kline's Linux half was written, not missing.** termios2, `TIOCSSERIAL` and the modem ioctls
+  (`kline/src/sys/linux.zig`, checked at compile time against the kernel headers Zig ships), the
+  USB identity through sysfs, holders through `/proc/<pid>/fd`, `ASYNC_LOW_LATENCY` and the
+  `/dev/ttyUSB*` listing were all there. Part A runs kline's suite on Linux; P9's "hardware
+  half" is the bench, which proves them on a cable.
+- **The latency is read back, not set through sysfs.** `latency_timer` is writable by root only;
+  kline asks for 1 ms through `ASYNC_LOW_LATENCY`. On Linux it now reads
+  `/sys/class/tty/<name>/device/latency_timer` after the set: the open's latency label (the
+  recording's `open` event and `kline_latency`) is `unsupported` when the driver reports another
+  value than was asked, and `kline probe` and `loopback` print what the driver reports. The
+  event's shape and its three labels are unchanged, and so is macOS, which cannot report the
+  value. The read-back has never met a real driver.
+- **The Zig engine is compiled and tested on Linux.** `zig build check-linux` in `ediabasd/`
+  compiles the tests reached from `src/root.zig` for x86_64 and aarch64 (not the CLI's and the
+  dev runner's); `dev/linux-suite.sh` runs the kline, gate and ediabasd suites in a Debian
+  container with no network and no device. On Linux aarch64 all three pass, ediabasd with no
+  test skipped.
+- **Two SGBD names that differ only by letter case are refused** (decision R2, built as
+  proposed; Ryan has not ruled). `describe` and `describeFile` answer `sgbd_unreadable`, and an
+  SGBD whose main file or used file is such a pair fails to open through its own error
+  (`Ambiguous` in `interp/container.zig`), rather than one file being picked by directory order
+  or a used file being left out. One file is still found whatever the case of its name. What
+  EdiabasLib does instead is in `ediabasd/README.md`, D16, checked against the pinned source: it
+  asks for the name lower-cased and opens the file of exactly that name if there is one,
+  otherwise the first match in the folder's listing (the plan's sentence about it was wrong).
+  The tests that need a case-sensitive folder skip on the Mac and run on Linux. The owner's
+  folder holds no such pair (1,604 files).
+- **The MCP server's default paths follow XDG on Linux**: the audit log
+  `$XDG_STATE_HOME/ediabas-bridge/audit.log`, the data folder `$XDG_DATA_HOME/ediabas-bridge` and
+  the history file `last-reads.json` in it (`~/.local/state`, `~/.local/share` when the variable
+  is not an absolute path, the engine's rule for the XDG variables; unlike the engine, the server
+  does not refuse a HOME that is relative or empty). The history file's default does not move with
+  `EDIABAS_DATA_DIR`, on either system, as before on the Mac. The macOS defaults are unchanged.
+- **Keep-awake on Linux is `systemd-inhibit`** (decision R3, built as proposed; Ryan has not
+  ruled, and it has not run on a real machine): `--what=idle:sleep --mode=block` around
+  `/usr/bin/sleep` for the session gap, held and renewed as `caffeinate -i` is on the Mac. A
+  keep-awake child that exits with an error by itself is now logged once on both systems, as a
+  missing one already was; before, it was dropped and a new one started every 30 s.
+- **CI has a Linux job for the Zig suites** (`zig-linux` in `.github/workflows/ci.yml`). It runs
+  `dev/linux-suite.sh` on x86_64, so the Zig version and its SHA-256 are pinned in one place, and
+  fails if any ediabasd test is skipped. When this was written the branch had not been pushed:
+  the job exists and has not run.
+- **The root daemon that opens the cable on plug** (ModemManager, brltty) is still from memory;
+  it is the bench's check and a condition of trip F. Trip F still runs `IDENT` twice.
+
+What failed on Linux, and why (tasks 1 and 8):
+
+- `health` gave every cable holder's name as `?`: `/proc/<pid>/comm` reports a size of 0, and
+  the engine read it as a file of that size. Fixed in `ediabasd/src/health.zig` by reading it as
+  a stream (task 1). kline's own `/proc` and sysfs reads were not affected.
+- A latch test fails when the suites run as root, which can read a file of mode 0. The engine is
+  not meant to run as root; `dev/linux-suite.sh` runs the suites as uid 1000.
+- kline's x86_64 test build cannot run under Rosetta on an Apple Silicon Mac (Zig's `translate-c`
+  stops with an emulator fault); gate and ediabasd pass there. x86_64 is the CI job's to prove.
+- Task 8 found nothing more.
+
+### Open for the Linux machine (tasks 4, 5 and 10)
+
+- Which machine (R1), and which udev rule gives a login, with a seat or without one, the cable.
+- Whether a root daemon opens the cable when it is plugged in.
+- Whether the FTDI driver reports 1 ms in `latency_timer` after `ASYNC_LOW_LATENCY`; if not, the
+  open's label is `unsupported`.
+- The Zig engine against the owner's Ecu folder on a case-sensitive file system (task 5).
+- `systemd-inhibit`: that stopping it releases the hold and ends its `sleep` child (`systemd-inhibit
+  --list`), what `idle:sleep` holds off, including whether a suspend the user asks for is
+  refused, and that `/usr/bin/sleep` is the path (a missing one is now logged, not silent).
+
+## Amendments from plan 8 (2026-12-05)
+
+Found while writing and building parts A to D of the [native replacements plan](../plans/2026-12-05-native-replacements.md)
+(its "What this plan changes in the roadmap's P8"; its task 19). Where the P8 section above says
+otherwise, these hold. Parts A to D are merged (PRs #66, #69, #70, #71); part E is not started.
+The [design](2026-12-05-native-replacements-design.md) is still proposed: its decisions are
+Ryan's.
+
+- **The vehicle order from the car needs job policy version 8.** `CAS` `C_FA_LESEN` is allowed,
+  but its answer is a packed stream; BMW's decoder, the offline job `FA` `FA_STREAM2STRUCT`, is
+  refused by job policy 7. The telegram rule is not involved. Part E, the order read from the
+  car, waits for Ryan's yes to version 8; the policy is still version 7.
+- **The copied `fa.trc` is the first step, not only the fallback** (part A, PR #66). The key
+  `vehicleOrder.file` in `config.local.json` names a copy on the Mac; it gives the native backend
+  option modules now, and every answer that uses the order says where it came from
+  (`mac-mcp/src/vehicleOrder.ts`).
+- **`bridge_logs` is two tools**, `bridge_logs_list` and `bridge_logs_read` (part B, PR #70), and
+  both engines' `health` gained three fields, `stateDir`, `traceDir` and `recordDir`, held to one
+  file, `dev/golden/health-folders.json`. The Mac reads the files itself
+  (`mac-mcp/src/bridgeLogs.ts`; [docs/tools.md](../../tools.md)).
+- **`detail` was missing in the .NET engine's front as well**, not only in the Zig engine
+  (part C, PR #69). Both fronts accept it now (`engine/ediabasd-net/Front.cs`,
+  `ediabasd/src/front.zig`), and `ediabas_find_jobs` searches arguments and results on native.
+- **The watch server is its own package with its own copies**, `vm-watch/` (part D, PR #71): the
+  five `vm_*` tools, six `GET` paths and no EDIABAS path ([vm-watch/README.md](../../../vm-watch/README.md),
+  [safety.md](../../safety.md#native-engine)). The agent in the VM was not changed.
+
+## Amendments from plan 3 (2026-12-06)
+
+Found while writing and building the [jobs and the outside plan](../plans/2026-12-05-zig-interpreter-jobs-outside.md)
+(its "What this plan changes in the roadmap's P2"). Where the P2 section above says otherwise,
+these hold. Each is recorded as built. The counts and the findings are in
+[m3-results.md, part 4](../../native/m3-results.md#part-4-jobs-and-the-outside).
+
+- **No interface opcode had a step-level reference.** Corpus a's trace runs 26 of the 71 host
+  opcodes, and the fixtures trace added 7 file opcodes. That left 38 without a reference: the 23
+  interface opcodes, `date time ticks wait etag ergsysi`, and the 9 plugin opcodes. I6's "10
+  plugin ops" is 9 host opcodes plus `pcall`, which upstream leaves unimplemented. Plan 3 gave
+  35 of the 38 a trace reference, through `tail-jobs.json` and the fixtures `fix_host` and
+  `fix_iface` (one job per interface opcode that ends its job), so 165 of the 168 implemented
+  opcodes now run under comparison with a .NET trace. The other three, `date`, `time` and
+  `ticks`, cannot have one (a golden trace holds no clock value); their reference is
+  `numeric-cases.json`, Zig tests on a fixed clock, and `fix_clock`'s record.
+- **The capture interface is a second reference interface**, beside offline. It is the "scripted
+  fake" I8 asks for. `coverage run` gained `--interface capture` and `--calls FILE`. The calls
+  line carries what `CaptureInterface` exposes: the calls, a count of parameter sets, the last
+  parameter array, and the last answer-length array. To expose the last of these, the C# class
+  (this repo's code) was changed to keep it. The Zig mirror records the same, nothing more.
+- **`results11` after `TEST_CFG_FLAGS`** gets its reference from `dev/coverage/tail-jobs.json`:
+  its last 21 jobs run on a fresh engine, traced, on offline and on capture. The same list
+  resolves the group `cmd_ident`, another SGBD, then the group again. That shows the group map's
+  file-name-as-family quirk (`EdiabasNet.cs:5368`), which corpus a cannot.
+- **The clock opcodes have no golden trace.** `date`'s arithmetic is held by `numeric-cases.json`
+  (.NET's week of the year: 2007-12-31 is week 53). All three opcodes are held by Zig tests on a
+  fixed clock. `fix_clock` is recorded with its values `<volatile>` and left out of the trace
+  files, through a new job-list key, `trace`.
+- **Orchestration is proven by the steps file's `job` and `end` lines.** The follower's second
+  mode (`followJobs`, `ediabasd-run follow --jobs`) lets the engine decide which jobs run. Corpus
+  a's 424 job lines (176 own, 128 init, 119 exit, 1 ident) and 423 end lines match. A steps
+  file's `exit` line now names the file the `ENDE` closes.
+- **Corpus c has result sets.** `census concepts --rows` and `ediabasd-run init-census` write one
+  row format (with no .NET exception text) for every `.prg`. On the owner's folder, 1,246 of
+  1,251 rows are identical. The other 5 are files whose names the engine's SGBD name rule refuses
+  (a hyphen, a space, parentheses; README D32). The P2 pass line's "c identical for every file"
+  waits on Ryan's ruling there.
+- **Three virtual jobs are ported** (`_JOBS`, `_JOBCOMMENTS`, `_VERSIONINFO`). The other four
+  answer `SYS-0008` without running `INITIALISIERUNG` (decision D; README D29).
+- **Bounds and differences EdiabasLib does not have**, each numbered in `ediabasd/README.md` and
+  proposed to Ryan, none confirmed:
+  - D17, D18: the result caps.
+  - D19: the config cap.
+  - D20: `tabsetex`'s names.
+  - D21: a wait of at most 60 s.
+  - D22: user files, under decision C.
+  - D23: the capture call cap.
+  - D24: the one Ecu folder.
+  - D25: `step_limit`.
+  - D26: a failed open leaves nothing open.
+  - D27: a cancelled base-file job or `ENDE` ends cancelled.
+  - D28: one folder listing per open.
+  - D29: the virtual jobs.
+  - D30: a variant's name.
+  - D31: no SGBD through a symbolic link.
+  - D32: the SGBD name rule a caller's name follows (numbered in task 15's fix round).
+- **One shared memory per process**, as upstream keeps it, in the runner and the follower. It is
+  emptied when the last engine is disposed, as upstream's is. Corpus c found that.
+- **`ediabasd-run run`** writes `coverage run`'s records. Corpus a gives 217 of 217
+  byte-identical, the tail 24 of 24 on each interface, the fixtures 50 of 51 (`FILE_OUTSIDE`,
+  decision C). Both calls files are byte-identical.
+- **The follow-ups for plan 3 above are done**, but one. Done:
+  - the pins raised to 125 runs and 58,920 steps, and `fix_files` followed to its end;
+  - run-time tables, `date`, and `run --jobs … --out`;
+  - `<ECU>`, `CompatMode`, and the file the exit job closes;
+  - one shared memory per process, and one folder listing per open (D28);
+  - `Machine.scratch` no longer aliases, the flags functions fail with a message, and the test
+    helpers are methods of `operand.TestRig`.
+
+  The listing's time on a hostile file stays stated, not fixed. The string-register-cap item
+  stays as it stands, marked settled.
+- **The installed `ediabasd` is unchanged.** `job` and `jobs` answer `no_interpreter`, and
+  nothing under `src/interp/` or `src/dev/` imports the cable layer.
+
+### Follow-ups for plan 4
+
+- The live interface implements `interp/iface.zig`'s table unchanged.
+- Every slice passed into an interface member is valid only during the call. An implementation
+  that keeps one copies it (ruling R-seamlife).
+- `error.Canceled` from the cable layer is the job being cancelled, never a cable failure (ruling
+  R-cancelcable). A cancelled job calls `transmitCancel(true)`, which on the cable stops a
+  transmission in flight (ruling R-canceltx).
+- `ediabasd-run run --interface replay` is refused (exit 2) until plan 4 brings the cable.
+- `Props.retryComm` is there for `CommRepeats` (`EdInterfaceObd.cs:3653`).
+- Failure messages are still not compared: an `end failed` line has no message, and a failed
+  job's record is SYS-0000 on both sides.
+- `interp/iface.zig`'s file comment states the contract the cable implements beyond the
+  signatures (the final fix wave): the sizes a member may be handed (a request up to a whole
+  1 MiB string register, a parameter array up to 1,048,576 elements, an answer-length array up
+  to 524,288) and that it bounds its own telegram; what a member returns after a masked
+  SetError; that neither fake keeps CommRepeats, so the cable keeps it for its own retries; and
+  that the owner disconnects the interface after `Engine.close`, never before.
+- The store paths of `xsend`, `xraw`, `xrequf`, `xgetport`, `xloopt`, `xkeyb`/`xstate` with an
+  answer and `xbatt`/`xignit` without a voltage are held only by Zig `Script` tests: the first
+  live reference should store an answer for each.
+- D34: no simulation file (`<SimulationPath>/<sgbd>.sim`) is loaded at an open or unloaded at a
+  close. If Ryan rejects it, the table gains the two members here.
+
+### Follow-ups for plan 5
+
+- The result caps (D17, D18) and every other difference D17 to D34 await Ryan.
+- The structure test "R-nointerp" (`ediabasd/src/root.zig`) fails on any reference to the
+  interpreter, the dev runner (`dev/`, `.dev`) or the module's test helpers (`.testing`, a
+  `testing/` import other than `ecu.zig` and `sgbd_builder.zig`) from a file outside `interp/`,
+  `dev/`, `testing/` and `root.zig`, and holds those two helpers to the same. The job service
+  widens its allow-list (`interp_allowed`) on purpose, in the commit that gives the installed
+  binary `job`, and names there which files may reach the interpreter.
+- Cancel:
+  - The engine's cancel is a flag checked before each instruction, and it does not end a wait.
+  - An `std.Io` cancel does end `clock.System.sleep` early.
+  - Plan 5 decides whether `clock.System.sleep` sleeps in slices, so that a job's timeout can end
+    a wait (one wait is at most 60 s, D21).
+- A job's `cfgis EcuPath` can leave the engine unable to open SGBDs until EcuPath is set back
+  (ruling R-cfgisecupath: it fails closed). The job service must not let a job's config change
+  outlive the request: set the folder back, or give each request a fresh config.
+- `SharedMemory.attach` and `detach` need one lock (with `set` and `get`) if engines are made on
+  more than one thread. An engine kept alive keeps the memory.
+- `JobSink` callbacks must not call back into the engine: a callback that does could reset SGBD
+  memory an outer call holds (`JobSink`'s doc says so since the final fix wave).
+- `Options.ecu_path` (the folder D24 compares) and the loader's and user files' folder handles
+  (what is read) are separate inputs; the service keeps them naming one folder, as the dev
+  runner does.
+- A job's results are valid until the next job begins on the same host (ruling R-resultlife). The
+  service copies what it keeps. `Engine.resultSets()` gives them, and `JobResult` keeps its shape.
+- Failure messages are still not compared.
+- For Ryan: D31 and the readers that still follow links. The engine loads no SGBD through a
+  symbolic link, but `describe` and `ecus` in the installed binary (`src/describe.zig`,
+  `ecu_folder.zig`'s `list` and `readSgbd`) still read a link to a file.
+
+## Amendments from plan 4 (2026-12-06)
+
+Found while writing and building the [BMW-FAST link plan](../plans/2026-12-05-zig-bmw-fast-link.md)
+(its "What this plan changes in the roadmap's P3"). Where the P3 section above says otherwise,
+these hold. Each is recorded as built. The counts and the findings are in
+[m3-results.md, part 5](../../native/m3-results.md#part-5-the-bmw-fast-link).
+
+### What this plan changes in the roadmap's P3
+
+- **L1's last sentence was wrong, and is corrected in the table above.** It said any concept
+  other than `0x010F` is refused before libkline is asked, which contradicted "Other concepts"
+  and decision J. As built (`ediabasd/src/link/params.zig`, `obd.zig`): every parameter block is
+  declared to libkline first, as `KlineInterface.cs:27` does, then parsed. `0x010F` (BMW-FAST) and
+  `0x010D` (KWP2000\*) have a transport. Every other concept answers what EdiabasLib answers on
+  this cable, held block by block by `dev/golden/concept-cases.json` (42 blocks): `0x0000`,
+  `0x010B` and any concept it does not name `IFH-0014`, `0x0001` to `0x0003` `IFH-0006`, and DS1,
+  DS2 and `0x010C` `IFH-0041`. The gate refuses and latches every one of these concepts when it is
+  declared; DS1, DS2 and `0x010C` are the three whose own checks pass. D-CAN (`0x0110`) answers
+  `IFH-0014` at every block length, with nothing sent and no latch (decision J; README D41):
+  upstream runs the BMW-FAST transact for it, at 115200 baud with its timeouts at indices 7 to 10,
+  so taking it on would be a parameter-table branch, not a new transport. What follows a
+  refused DS1, DS2 or `0x010C` block in the same job differs from upstream, with nothing on the
+  wire (README D42).
+- **`xsetpar`'s element width is plan 3's** (`ops_iface.commParams`). L1 starts at the parsed
+  block, and a block of more than 1,024 elements is refused (README D40).
+- **KWP2000\* has link cases.** `dev/golden/link-cases.json` gained 5, hand-written and answered
+  by the .NET engine, and 3 BMW-FAST cases in the final fix wave (checksum flags 0 and 2, a refused
+  block after a block): 28 in all. Upstream reads a KWP2000\* block one element past the length it
+  checks (`EdInterfaceObd.cs:775` checks 7, `:795` reads index 7): a block of exactly 7 fails the
+  job with .NET's own exception, whatever its trap mask. Copied, with a test named for it.
+- **The interface opcodes have a step-level reference on the live interface**: the .NET engine's
+  traces of the tail and the fixtures on an empty replay (`trace-tail-replay.txt.gz`,
+  `trace-fixtures-replay.txt.gz`), with a replay-only fixtures job list so that each of the 23
+  interface opcodes runs on a connected interface before the gate's first refusal.
+- **L4: one transmit makes at most 256 attempts** (README D44). Upstream's retry loop has no end
+  from `0x7FFFFFFF` repeats. **L3: a BMW-FAST request whose header fills the 0x800 send buffer**
+  fails the job, where upstream's comm thread throws uncaught and ends the .NET process (README
+  D43).
+- **M2's recordings, as counted on disk:** 26 sessions in 14 files (trip B 2, C 20, D 4), all made
+  before libkline's recording format 2. Only trip D's receives carry `want`. B and C (and D) are
+  replayed through recordings the .NET engine derived from them (`--record`), on which both
+  engines' 26 records are identical. Trip D was also replayed strictly as recorded: 3 of its 4
+  sessions go as recorded in both engines; the fourth reads DSR, which its recording predates.
+- **`coverage run` and `ediabasd-run run` take a recording per run** (`--replay-dir`,
+  `--strict-replay-dir`; `--record` writes `DIR/R.jsonl` per run), and `telegrams split` splits a
+  recording by session. A lenient replay that mismatched is a warning, which says that the
+  recording written lacks the mismatched send and every later send of the session and must not be
+  replayed strictly. `dev/m2-corpus.ts` builds corpus e's job lists and sessions.
+- **Corpus d is compared by rows**, not byte for byte: `gate-screen --rows FILE` and `ediabasd-run
+  gate-screen` write one row format (no .NET exception text). On the owner's folder: 948 rows on
+  each side under job policy 7 (not the 908 jobs of the version 5 screen), the same outcome on
+  every row, one row differing in its error: the D-CAN class, listed for Ryan under `~/m3/d`.
+- **The link is handed its session by an opener.** The only opener is
+  `ediabasd/src/testing/replay.zig`'s, which opens a regular file only (README D45). The D1
+  structure test is narrowed to "only `src/link/` and `src/testing/replay.zig` name the parts of
+  libkline that open the cable", not removed, with tests beside it: no source file names the device
+  open, the replay open is named in one file, `link/` names only a stated list of libkline's names
+  and no reflection, the installed front reaches nothing of `link/`, and symbol checks on the
+  installed binary, the dev runner and every test binary. The installed `ediabasd` is unchanged:
+  `job` and `jobs` answer `no_interpreter`.
+- **Synchronous, as P3 says**: no comm thread. NR21 and NR23 are ported, though no case reaches
+  them (their parameters are 0 for BMW-FAST).
+- **The P3 pass line:** corpus a on an empty replay 217 of 217, byte-identical; corpus d 947 of
+  948 rows identical, the other the D-CAN difference decision J plans; corpus e 26 of 26 on the
+  derived recordings, the KWP2000\* attempt's session among them, though that session's job is
+  the one of the 26 that failed, in both engines, so no KWP2000\* exchange that succeeded was
+  replayed; corpus f, the 28 link cases and 42 concept cases on strict replay, the tail and the
+  fixtures on an empty replay. Decision J (D-CAN) is still proposed, so corpus d's one row waits
+  on Ryan.
+- **The follow-ups for plan 4 above are done**, but where said. The live interface implements
+  the interface table unchanged and copies what it keeps; a cancel from the cable is
+  `error.Canceled`; `transmit_cancel` reaches the session; `run --interface replay` runs;
+  `Props.retryComm` is read at each transmit; with D40 the contract on sizes holds as written.
+  Still open: failure messages are not compared; no step-level reference stores an answer from the
+  live interface (the link cases hold `xsend`'s answer, the state bytes and the voltages through
+  the interface table, and corpus e holds real answers at the result level); D34 awaits Ryan.
+- **New differences, each numbered in `ediabasd/README.md` and proposed to Ryan, none
+  confirmed:** D40 (1,024 parameter elements), D41 (D-CAN), D42 (after a refused concept with no
+  transport), D43 (a request the send buffer cannot hold), D44 (256 attempts), D45 (the opener
+  opens a regular file only), D46 (a job name the SGBD reader refuses), D47 (the dev runner's
+  departures from `coverage run`) and, from the final review, D48 (4,096 response-pending answers
+  per transmit). D35 to D39 are unused.
+
+### Follow-ups for plan 5, from plan 4
+
+- **The device opener is the one place** the latch write, the gate identity check and the holder
+  check go. It lives outside `src/link/`, which must still not name the device open: the link is
+  handed its session through `Opener`, as the replay opener hands it now. The structure tests'
+  needles and the symbol checks must then admit exactly that file.
+- **`Live.clearReason` before each job**, as the .NET service does (`NativeEdiabasApi.cs:302`); it
+  also forgets `firstSent`. The dev runner does it today.
+- **`Live.refusal` is what `frame_refused` is built from**, and `Live.firstSent` gives the first
+  telegram handed to the send, a refused one too.
+- **A wait or a receive in progress is cancelled through `transmit_cancel`**: a blocked receive
+  on a device is interrupted only by `transmit_cancel(true)` from another thread (ruling P4-F2),
+  and that call needs the lock in the next bullet first: as built, the link is not safe for it.
+  The link looks at the job's `std.Io` cancel before each cable call, each repeat and each slice
+  of the regeneration wait, so the job's timeout must cancel through `std.Io`: the regeneration
+  wait can be up to `int.MaxValue` ms, and a silent module takes about 49 attempts a minute at a
+  TimeoutStd of 1,200 ms (task 6's review), so 256 attempts take about five minutes.
+- **Threading: the link has no lock.** `Obd.transmitCancel` reads the session pointer that
+  `Obd.disconnect` (from `xhangup`, `close`, or a connect whose declaration is refused) sets to
+  null before the opener frees the session; a `transmit_cancel` from another thread can then use a
+  freed session. Either guard the pointer as the binding's `_handleLock` guards `_handle`
+  (`KlineTransport.cs:142-148`, `:255`, `:266-288`: connect, disconnect, cancel), which is plan 5's
+  (P5-R26), or call `kline.Session.cancel` on a session the cancelling thread holds itself, never
+  through `Obd` while `disconnect` can run. `link/live.zig` and `link/obd.zig` say so.
+- **A job's cancel does not reach a receive in progress** (final review A1, Minor 4). The link
+  looks at the `std.Io` cancel before each cable call, not during one, so a receive waits out its
+  SGBD-given timeout (TimeoutStd, TimeoutNr78 or TimeoutTelEnd plus 20 ms: up to about 24.8 days).
+  The job's timeout must also call `transmit_cancel(true)`, as EdiabasNet's abort does in the .NET
+  engine.
+- **The request's lifecycle, for whoever makes a `Live`** (task 8's review):
+  - no `Live` at all while the refusal latch file is set (the .NET service's rule);
+  - the `Live` is kept in stable storage: it must not move after `interface()`;
+  - the opener and its context outlive `close`, and nothing but the `Live` hands a session back
+    to the opener;
+  - `lastReason` and `refusal` are read after ENDE, for the latch file (both survive `close`);
+  - `close` once, from a `defer` that covers every path out;
+  - a counting-opener test over a whole request (INIT, two jobs, ENDE, close; and a request whose
+    job fails or is cancelled) showing opens equal closes.
+- **libkline's recording load has no size bound** (final review A2, Minor 6): it reads the whole
+  file and keeps every line's parsed tree, several times the file's size, and every connect that
+  finds no session reads and parses it again. And libkline records a block's parameter list
+  through a 1,024-byte buffer, so a block of roughly 90 to 1,024 elements is recorded cut (A2,
+  Minor 3; README D40). Both are `kline/src` changes, which plan 4 did not make.
+- **The .NET binding's replay open takes any path** (`KlineTransport`, under every .NET tool):
+  `coverage run` now refuses a recording that is not a regular file before handing it over (the
+  final fix wave), and the TS readers (`m2-corpus.ts`, `telegrams split`) do not check. A check in
+  the shared binding, or in libkline's own recording open, would cover every caller.
+- **Whether libkline should write one recording file per session** instead of one per second in
+  which a session opened, which `telegrams split` and `m2-corpus.ts` work around. It is a
+  device-path change (`kline/src`), which this plan did not make.
+- **One `Live` per request, closed after `Engine.close`, never before and never skipped**
+  (ruling P4-R11 c): `NativeEdiabasApi` makes one `KlineInterface` per request, and the persistent
+  send buffer's stale bytes match upstream only with that lifetime.
+- **What the structure tests cannot see**: a raw OS open of a device node; a call a release build
+  inlines away (the symbol checks read Debug builds); the window between the opener's file-kind
+  check and its open. The device opener needs its own test for each. libkline's own recording open
+  has no regular-file check (`kline/src/recording.zig`); for Ryan.
+- **R-nointerp's rule (e)** refuses an import path with a `..` segment from any installed file,
+  so an installed file in a subfolder importing a sibling of `src/` is refused: the job service
+  widens the rule on purpose, as it widens `interp_allowed`.
+- **The link keeps the gate's refusal for the interface's life**, one request (P4-F3). The latch
+  file that stops later requests, which the .NET engine writes today, is plan 5's to write.
+- **For P10 (DS2), or any change to the gate's rule:** the link takes DS1, DS2 and `0x010C` as
+  always refused by the gate. If the rule ever let one through, the setter would record an I/O
+  failure where upstream sets that concept's line (task 4's report); that path needs a transport
+  first.
+- For Ryan: README D40 to D48 and decision J (corpus d's D-CAN row, listed under `~/m3/d`).
+
+## Amendments from plan 5 (2026-12-07)
+
+Found while writing and building tasks 1 to 13 of the [job-service plan](../plans/2026-12-05-zig-job-service.md),
+merged as PR #76 (its "What this plan changes in the roadmap" and "Amended by rulings"). Where the
+P4 and P5 sections above say otherwise, these hold. **What is built:** the job service
+(`ediabasd/src/service/`), the latch's writes, the variant cache, `job` and `jobs` in the front,
+the stdio and CLI fronts, the two replay builds and `engine-diff`'s `jobs` and `screen`. **What
+is not:** task 14 (the screen over every job of the owner's files) and task 15, the device opener
+(`ediabasd/src/service/device.zig`), held until after the supervised trip (PROG-R1). Until task
+15 the installed Zig binary is given no cable and answers `job` and `jobs` with
+`no_interpreter`; the job service runs only in the tests and in `ediabasd-replay`. The counts are
+for [m3-results.md](../../native/m3-results.md) part 6 (task 20).
+
+### What plan 5 changes in the roadmap, as built
+
+- **P4's table lists paths only the VM has.** A native request never meets the queue wait, a
+  client that has gone, the BMW-tool conflict check or a DLL that fails to load; none is ported
+  (`ediabasd/src/service/service.zig`'s doc comment lists each statement left out). `not_run` has
+  two reasons natively: an earlier job that did not stop, and the request's time budget.
+- **The gate's identity is fixed when the engine is built.** `kline/` is a linked module, so
+  "could not be asked" cannot happen; `gate_mismatch` still fires when the `policy/telegrams.json`
+  built into `ediabasd` is not the one built into its libkline (`ediabasd/src/front.zig`).
+- **The Zig screen reads the file, but a group still needs the car.** For a group with no cached
+  variant the engine runner resolves it at the car first (the same `IDENTIFIKATION`, under the
+  job's timeout), stores it, and the screen reads the variant's file. Before the read the
+  service evaluates `_JOBCOMMENTS` and `_ARGUMENTS` under the policy, as the reference does. A
+  job whose description the two readings read differently is refused, pinned or not (D61,
+  P5-R41, P5-R44): task 14 counts them on the owner's files.
+- **`_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` as a client's `job`** answer `SYS-0008`
+  (D29). The Mac server sends none of them. Ryan decides in task 20 whether it stays.
+- **H7 is two golden files.** `dev/golden/service-cases.json` (10 shaping cases and 47 others,
+  a scripted engine and a fixed clock on both sides) and `dev/golden/job-cases.json` (60 cases,
+  the .NET engine's whole front on fixture SGBDs and hand-written recordings). Who writes and who
+  reads each: [dev/golden/README.md](../../../dev/golden/README.md).
+- **Every request case is used twice**: its body by the parser (`request-cases.json`, 157
+  cases), and spliced into a stdio line (`stdio-cases.json`), which the Zig stdio front answers as
+  the .NET one does but for the differences D60, D63 and D64.
+- **The replay source is a config key only the dev binaries read**, `"replay"` and
+  `"replayStrict"`. Both installed engines refuse them as unknown keys (exit 78). Plan 6's A3 as
+  written.
+- **The .NET engine has three seams for its replay build** (`NativeConfig.Load`'s extra keys,
+  `Cli.Run`'s host factory, `EdiabasdHost`'s cable health); `Program.Main` passes none
+  ([engine/README.md](../../../engine/README.md#the-replay-builds-three-seams)).
+- **"First telegrams" for the sweep's and the census's lists do not exist at the service level**:
+  an empty lenient replay records no send. Their first frames are corpus d's rows; P5 compares
+  those rows and the service's answers through `engine-diff` (desk-gate task 17).
+- **The sweep and the census may not walk their lists on an empty replay** (both stop at a low
+  voltage reading); through the MCP server each is called once on each engine (desk-gate task 18).
+- **Plans 3 and 4 gained four members**: `interp.engine.Engine.sgbdName`, and
+  `link.live.Live.onRefused`, `cancel` and `latency`.
+- **The write-up is part 6 of `docs/native/m3-results.md`**, not "part 2" as P5 says.
+- **A replay build's reads do not reach the owner's store.** On native the Mac server refuses
+  every `ediabas_*` tool on a replay build unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and
+  `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder (P5-R21 b: three
+  variables, where some plans still name two); P5 asked only for a warning, which it also gives.
+- **The reference's dispose defect is not ported**: in Zig a job has finished only when its
+  worker has been joined (`ediabasd/src/service/engine_runner.zig`).
+- **D4 to D7 are stated as the Zig engine's rules** in [docs/api.md](../../api.md#ediabasd-stdio-native-engine),
+  "The Zig engine", beside what its `job` does differently, as P4 asked. `docs/api.md`,
+  `docs/safety.md` and the READMEs name both engines and the file that enforces each rule in each
+  (desk-gate task 19).
+
+### Names later plans depend on, as built
+
+| What | Value |
+|---|---|
+| Engine name in `health` | `ediabasd-zig`, from the installed binary and from its replay build |
+| Installed binary | `ediabasd/zig-out/bin/ediabasd`, built by `(cd ediabasd && zig build -Doptimize=ReleaseSafe)`; runs no job until task 15 |
+| CLI | `ediabasd job ECU JOB [--args A] [--results R] [--timeout N] [--config PATH]`; exit 0 ok, 1 error response, 2 usage, 3 stuck, 78 config error. Today only the replay build has `job`; the installed binary answers it as a usage error |
+| Config keys | `ecuPath`, `port`, `jobTimeoutSeconds`, `maxJobTimeoutSeconds`, `reviewedJobs`, `traceDir`, `recordDir`, `latencyMs`: unchanged, strict JSON |
+| State directory | `latch.json`, `variants.json`, `audit.log`, shared with the .NET engine; audit origin `zig-stdio` or `zig-cli` (a replay build: `replay-` before it) |
+| Zig replay build | `ediabasd/zig-out/dev/ediabasd-replay`, built by `(cd ediabasd && zig build replay)`; never installed by the default step |
+| .NET replay build | `dev/ediabasd-replay/bin/Release/net10.0/ediabasd-replay`, built by `dotnet build -c Release dev/ediabasd-replay` |
+| Replay config keys (replay builds only) | `"replay"` (a recording file, or a folder with one recording per open in name order; required), `"replayStrict": true` (optional); `XDG_STATE_HOME` must name a state folder of the build's own |
+| A replay build's `health` | the installed engine's `engine` name, `"cable": { "state": "replay", "port": <the source>, "latency": null, "holders": [] }` |
+| The Mac server's line in `bridge_health` | starts `WARNING: this engine is a replay build` (`REPLAY_WARNING`, `mac-mcp/src/format.ts`); every `ediabas_*` answer from it then carries `REPLAY BUILD: …` |
+| `health` keys | unchanged by plan 5, `stateDir`, `traceDir` and `recordDir` (plan 8) included, from both replay builds too |
+
+### Follow-ups
+
+- For tasks 14 to 20 and for Ryan: [plan 5, "Follow-ups for tasks 14 to 20"](../plans/2026-12-05-zig-job-service.md#follow-ups-for-tasks-14-to-20).
+  In short: task 14 tallies the jobs `sgbd.zig` flags and decides D61's fuller fix; task 15
+  writes the `_JOBCOMMENTS`-after-a-trap difference and closes the device under `handle_lock`;
+  task 18 matches `REPLAY_WARNING` at line start; task 20 adds the audit line for an `ENDE`
+  refusal and takes Ryan's decisions on D60 to D68.
+- For plans 6 to 11, what each assumed and what plan 5 gives: [plan 5, "For the plans that follow"](../plans/2026-12-05-zig-job-service.md#for-the-plans-that-follow).
+  Two lines there need reading with this section: plan 6's A2 ("the installed Zig engine runs
+  jobs on a real device") holds only once task 15 is built, and plan 11's
+  `grep -c no_interpreter ediabasd/src/front.zig` is 0 only after task 15. Plan 7's references
+  to `main.zig`'s `run` need re-reading (`run` moved to `ediabasd/src/cli.zig`),
+  and its step that deletes `docs/safety.md`'s "The describe engine (opt-in)" leaves the new
+  paragraph "The Zig engine" beside it.
+- For task 15: when `service/device.zig` lands, these turn false and change in the same commit,
+  beyond step 4's README and `docs/api.md` D1 bullet: `docs/safety.md` rule 4's and rule 7's
+  Zig cells, the paragraph "The Zig engine" (it says the Zig engine cannot open the device), and
+  the describe-engine paragraph if plan 7 has not yet removed it.
 
 ## Left to the builder
 

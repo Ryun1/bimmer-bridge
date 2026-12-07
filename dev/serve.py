@@ -66,7 +66,8 @@ LOCAL_CONFIG_PATH = REPO_ROOT / "config.local.json"
 NATIVE_KEYS = ("backend", "ediabasdPath", "ediabasdConfig", "dotnetRoot", "describeEnginePath")
 LOCAL_KEYS = ("vmName", "vmMac", "agentPort", "voltageSources", "odometerOffsets", "battery",
               "expectedSilent", "pinNotes", "capturesDir", "expectedModules", "preflight",
-              "preflightExceptions", "trend", "moduleLabels", "optionChecks") + NATIVE_KEYS
+              "preflightExceptions", "trend", "moduleLabels", "optionChecks") + NATIVE_KEYS + (
+              "vehicleOrder",)
 MCP_ONLY_KEYS = LOCAL_KEYS[3:]
 UTM_DOCUMENTS = Path.home() / "Library" / "Containers" / "com.utmapp.UTM" / "Data" / "Documents"
 

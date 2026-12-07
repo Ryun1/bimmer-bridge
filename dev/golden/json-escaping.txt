@@ -1,0 +1,500 @@
+# What coverage run's writers escape (dev/coverage.Tests/JsonEscapingTests.cs); never edited by hand.
+calls 0000-001F
+calls 0022-0022
+calls 0026-0027
+calls 002B-002B
+calls 003C-003C
+calls 003E-003E
+calls 005C-005C
+calls 0060-0060
+calls 007F-FFFF
+record 0000-001F
+record 0022-0022
+record 005C-005C
+record 007F-00A0
+record 0378-0379
+record 0380-0383
+record 038B-038B
+record 038D-038D
+record 03A2-03A2
+record 0530-0530
+record 0557-0558
+record 058B-058C
+record 0590-0590
+record 05C8-05CF
+record 05EB-05EE
+record 05F5-05FF
+record 070E-070E
+record 074B-074C
+record 07B2-07BF
+record 07FB-07FC
+record 082E-082F
+record 083F-083F
+record 085C-085D
+record 085F-085F
+record 086B-086F
+record 088F-088F
+record 0892-0896
+record 0984-0984
+record 098D-098E
+record 0991-0992
+record 09A9-09A9
+record 09B1-09B1
+record 09B3-09B5
+record 09BA-09BB
+record 09C5-09C6
+record 09C9-09CA
+record 09CF-09D6
+record 09D8-09DB
+record 09DE-09DE
+record 09E4-09E5
+record 09FF-0A00
+record 0A04-0A04
+record 0A0B-0A0E
+record 0A11-0A12
+record 0A29-0A29
+record 0A31-0A31
+record 0A34-0A34
+record 0A37-0A37
+record 0A3A-0A3B
+record 0A3D-0A3D
+record 0A43-0A46
+record 0A49-0A4A
+record 0A4E-0A50
+record 0A52-0A58
+record 0A5D-0A5D
+record 0A5F-0A65
+record 0A77-0A80
+record 0A84-0A84
+record 0A8E-0A8E
+record 0A92-0A92
+record 0AA9-0AA9
+record 0AB1-0AB1
+record 0AB4-0AB4
+record 0ABA-0ABB
+record 0AC6-0AC6
+record 0ACA-0ACA
+record 0ACE-0ACF
+record 0AD1-0ADF
+record 0AE4-0AE5
+record 0AF2-0AF8
+record 0B00-0B00
+record 0B04-0B04
+record 0B0D-0B0E
+record 0B11-0B12
+record 0B29-0B29
+record 0B31-0B31
+record 0B34-0B34
+record 0B3A-0B3B
+record 0B45-0B46
+record 0B49-0B4A
+record 0B4E-0B54
+record 0B58-0B5B
+record 0B5E-0B5E
+record 0B64-0B65
+record 0B78-0B81
+record 0B84-0B84
+record 0B8B-0B8D
+record 0B91-0B91
+record 0B96-0B98
+record 0B9B-0B9B
+record 0B9D-0B9D
+record 0BA0-0BA2
+record 0BA5-0BA7
+record 0BAB-0BAD
+record 0BBA-0BBD
+record 0BC3-0BC5
+record 0BC9-0BC9
+record 0BCE-0BCF
+record 0BD1-0BD6
+record 0BD8-0BE5
+record 0BFB-0BFF
+record 0C0D-0C0D
+record 0C11-0C11
+record 0C29-0C29
+record 0C3A-0C3B
+record 0C45-0C45
+record 0C49-0C49
+record 0C4E-0C54
+record 0C57-0C57
+record 0C5B-0C5C
+record 0C5E-0C5F
+record 0C64-0C65
+record 0C70-0C76
+record 0C8D-0C8D
+record 0C91-0C91
+record 0CA9-0CA9
+record 0CB4-0CB4
+record 0CBA-0CBB
+record 0CC5-0CC5
+record 0CC9-0CC9
+record 0CCE-0CD4
+record 0CD7-0CDC
+record 0CDF-0CDF
+record 0CE4-0CE5
+record 0CF0-0CF0
+record 0CF4-0CFF
+record 0D0D-0D0D
+record 0D11-0D11
+record 0D45-0D45
+record 0D49-0D49
+record 0D50-0D53
+record 0D64-0D65
+record 0D80-0D80
+record 0D84-0D84
+record 0D97-0D99
+record 0DB2-0DB2
+record 0DBC-0DBC
+record 0DBE-0DBF
+record 0DC7-0DC9
+record 0DCB-0DCE
+record 0DD5-0DD5
+record 0DD7-0DD7
+record 0DE0-0DE5
+record 0DF0-0DF1
+record 0DF5-0E00
+record 0E3B-0E3E
+record 0E5C-0E80
+record 0E83-0E83
+record 0E85-0E85
+record 0E8B-0E8B
+record 0EA4-0EA4
+record 0EA6-0EA6
+record 0EBE-0EBF
+record 0EC5-0EC5
+record 0EC7-0EC7
+record 0ECF-0ECF
+record 0EDA-0EDB
+record 0EE0-0EFF
+record 0F48-0F48
+record 0F6D-0F70
+record 0F98-0F98
+record 0FBD-0FBD
+record 0FCD-0FCD
+record 0FDB-0FFF
+record 10C6-10C6
+record 10C8-10CC
+record 10CE-10CF
+record 1249-1249
+record 124E-124F
+record 1257-1257
+record 1259-1259
+record 125E-125F
+record 1289-1289
+record 128E-128F
+record 12B1-12B1
+record 12B6-12B7
+record 12BF-12BF
+record 12C1-12C1
+record 12C6-12C7
+record 12D7-12D7
+record 1311-1311
+record 1316-1317
+record 135B-135C
+record 137D-137F
+record 139A-139F
+record 13F6-13F7
+record 13FE-13FF
+record 1680-1680
+record 169D-169F
+record 16F9-16FF
+record 1716-171E
+record 1737-173F
+record 1754-175F
+record 176D-176D
+record 1771-1771
+record 1774-177F
+record 17DE-17DF
+record 17EA-17EF
+record 17FA-17FF
+record 181A-181F
+record 1879-187F
+record 18AB-18AF
+record 18F6-18FF
+record 191F-191F
+record 192C-192F
+record 193C-193F
+record 1941-1943
+record 196E-196F
+record 1975-197F
+record 19AC-19AF
+record 19CA-19CF
+record 19DB-19DD
+record 1A1C-1A1D
+record 1A5F-1A5F
+record 1A7D-1A7E
+record 1A8A-1A8F
+record 1A9A-1A9F
+record 1AAE-1AAF
+record 1ACF-1AFF
+record 1B4D-1B4D
+record 1BF4-1BFB
+record 1C38-1C3A
+record 1C4A-1C4C
+record 1C8B-1C8F
+record 1CBB-1CBC
+record 1CC8-1CCF
+record 1CFB-1CFF
+record 1F16-1F17
+record 1F1E-1F1F
+record 1F46-1F47
+record 1F4E-1F4F
+record 1F58-1F58
+record 1F5A-1F5A
+record 1F5C-1F5C
+record 1F5E-1F5E
+record 1F7E-1F7F
+record 1FB5-1FB5
+record 1FC5-1FC5
+record 1FD4-1FD5
+record 1FDC-1FDC
+record 1FF0-1FF1
+record 1FF5-1FF5
+record 1FFF-200A
+record 2028-2029
+record 202F-202F
+record 205F-205F
+record 2065-2065
+record 2072-2073
+record 208F-208F
+record 209D-209F
+record 20C1-20CF
+record 20F1-20FF
+record 218C-218F
+record 242A-243F
+record 244B-245F
+record 2B74-2B75
+record 2B96-2B96
+record 2CF4-2CF8
+record 2D26-2D26
+record 2D28-2D2C
+record 2D2E-2D2F
+record 2D68-2D6E
+record 2D71-2D7E
+record 2D97-2D9F
+record 2DA7-2DA7
+record 2DAF-2DAF
+record 2DB7-2DB7
+record 2DBF-2DBF
+record 2DC7-2DC7
+record 2DCF-2DCF
+record 2DD7-2DD7
+record 2DDF-2DDF
+record 2E5E-2E7F
+record 2E9A-2E9A
+record 2EF4-2EFF
+record 2FD6-2FEF
+record 3000-3000
+record 3040-3040
+record 3097-3098
+record 3100-3104
+record 3130-3130
+record 318F-318F
+record 31E6-31EE
+record 321F-321F
+record A48D-A48F
+record A4C7-A4CF
+record A62C-A63F
+record A6F8-A6FF
+record A7CE-A7CF
+record A7D2-A7D2
+record A7D4-A7D4
+record A7DD-A7F1
+record A82D-A82F
+record A83A-A83F
+record A878-A87F
+record A8C6-A8CD
+record A8DA-A8DF
+record A954-A95E
+record A97D-A97F
+record A9CE-A9CE
+record A9DA-A9DD
+record A9FF-A9FF
+record AA37-AA3F
+record AA4E-AA4F
+record AA5A-AA5B
+record AAC3-AADA
+record AAF7-AB00
+record AB07-AB08
+record AB0F-AB10
+record AB17-AB1F
+record AB27-AB27
+record AB2F-AB2F
+record AB6C-AB6F
+record ABEE-ABEF
+record ABFA-ABFF
+record D7A4-D7AF
+record D7C7-D7CA
+record D7FC-F8FF
+record FA6E-FA6F
+record FADA-FAFF
+record FB07-FB12
+record FB18-FB1C
+record FB37-FB37
+record FB3D-FB3D
+record FB3F-FB3F
+record FB42-FB42
+record FB45-FB45
+record FBC3-FBD2
+record FD90-FD91
+record FDC8-FDCE
+record FDD0-FDEF
+record FE1A-FE1F
+record FE53-FE53
+record FE67-FE67
+record FE6C-FE6F
+record FE75-FE75
+record FEFD-FF00
+record FFBF-FFC1
+record FFC8-FFC9
+record FFD0-FFD1
+record FFD8-FFD9
+record FFDD-FFDF
+record FFE7-FFE7
+record FFEF-FFF8
+record FFFE-FFFF
+case 0000	"\u0000"	"\u0000"
+case 0001	"\u0001"	"\u0001"
+case 0002	"\u0002"	"\u0002"
+case 0003	"\u0003"	"\u0003"
+case 0004	"\u0004"	"\u0004"
+case 0005	"\u0005"	"\u0005"
+case 0006	"\u0006"	"\u0006"
+case 0007	"\u0007"	"\u0007"
+case 0008	"\b"	"\b"
+case 0009	"\t"	"\t"
+case 000A	"\n"	"\n"
+case 000B	"\u000B"	"\u000B"
+case 000C	"\f"	"\f"
+case 000D	"\r"	"\r"
+case 000E	"\u000E"	"\u000E"
+case 000F	"\u000F"	"\u000F"
+case 0010	"\u0010"	"\u0010"
+case 0011	"\u0011"	"\u0011"
+case 0012	"\u0012"	"\u0012"
+case 0013	"\u0013"	"\u0013"
+case 0014	"\u0014"	"\u0014"
+case 0015	"\u0015"	"\u0015"
+case 0016	"\u0016"	"\u0016"
+case 0017	"\u0017"	"\u0017"
+case 0018	"\u0018"	"\u0018"
+case 0019	"\u0019"	"\u0019"
+case 001A	"\u001A"	"\u001A"
+case 001B	"\u001B"	"\u001B"
+case 001C	"\u001C"	"\u001C"
+case 001D	"\u001D"	"\u001D"
+case 001E	"\u001E"	"\u001E"
+case 001F	"\u001F"	"\u001F"
+case 0020	" "	" "
+case 0021	"!"	"!"
+case 0022	"\u0022"	"\""
+case 0023	"#"	"#"
+case 0024	"$"	"$"
+case 0025	"%"	"%"
+case 0026	"\u0026"	"&"
+case 0027	"\u0027"	"'"
+case 0028	"("	"("
+case 0029	")"	")"
+case 002A	"*"	"*"
+case 002B	"\u002B"	"+"
+case 002C	","	","
+case 002D	"-"	"-"
+case 002E	"."	"."
+case 002F	"/"	"/"
+case 0030	"0"	"0"
+case 0031	"1"	"1"
+case 0032	"2"	"2"
+case 0033	"3"	"3"
+case 0034	"4"	"4"
+case 0035	"5"	"5"
+case 0036	"6"	"6"
+case 0037	"7"	"7"
+case 0038	"8"	"8"
+case 0039	"9"	"9"
+case 003A	":"	":"
+case 003B	";"	";"
+case 003C	"\u003C"	"<"
+case 003D	"="	"="
+case 003E	"\u003E"	">"
+case 003F	"?"	"?"
+case 0040	"@"	"@"
+case 0041	"A"	"A"
+case 0042	"B"	"B"
+case 0043	"C"	"C"
+case 0044	"D"	"D"
+case 0045	"E"	"E"
+case 0046	"F"	"F"
+case 0047	"G"	"G"
+case 0048	"H"	"H"
+case 0049	"I"	"I"
+case 004A	"J"	"J"
+case 004B	"K"	"K"
+case 004C	"L"	"L"
+case 004D	"M"	"M"
+case 004E	"N"	"N"
+case 004F	"O"	"O"
+case 0050	"P"	"P"
+case 0051	"Q"	"Q"
+case 0052	"R"	"R"
+case 0053	"S"	"S"
+case 0054	"T"	"T"
+case 0055	"U"	"U"
+case 0056	"V"	"V"
+case 0057	"W"	"W"
+case 0058	"X"	"X"
+case 0059	"Y"	"Y"
+case 005A	"Z"	"Z"
+case 005B	"["	"["
+case 005C	"\\"	"\\"
+case 005D	"]"	"]"
+case 005E	"^"	"^"
+case 005F	"_"	"_"
+case 0060	"\u0060"	"`"
+case 0061	"a"	"a"
+case 0062	"b"	"b"
+case 0063	"c"	"c"
+case 0064	"d"	"d"
+case 0065	"e"	"e"
+case 0066	"f"	"f"
+case 0067	"g"	"g"
+case 0068	"h"	"h"
+case 0069	"i"	"i"
+case 006A	"j"	"j"
+case 006B	"k"	"k"
+case 006C	"l"	"l"
+case 006D	"m"	"m"
+case 006E	"n"	"n"
+case 006F	"o"	"o"
+case 0070	"p"	"p"
+case 0071	"q"	"q"
+case 0072	"r"	"r"
+case 0073	"s"	"s"
+case 0074	"t"	"t"
+case 0075	"u"	"u"
+case 0076	"v"	"v"
+case 0077	"w"	"w"
+case 0078	"x"	"x"
+case 0079	"y"	"y"
+case 007A	"z"	"z"
+case 007B	"{"	"{"
+case 007C	"|"	"|"
+case 007D	"}"	"}"
+case 007E	"~"	"~"
+case 007F	"\u007F"	"\u007F"
+case 0080	"\u0080"	"\u0080"
+case 009F	"\u009F"	"\u009F"
+case 00A0	"\u00A0"	"\u00A0"
+case 00AD	"\u00AD"	"­"
+case 00E4	"\u00E4"	"ä"
+case 00FF	"\u00FF"	"ÿ"
+case 0100	"\u0100"	"Ā"
+case 2028	"\u2028"	"\u2028"
+case 2029	"\u2029"	"\u2029"
+case 20AC	"\u20AC"	"€"
+case FEFF	"\uFEFF"	"\uFEFF"
+case FFFD	"\uFFFD"	"�"
+case FFFF	"\uFFFF"	"\uFFFF"
+case D83DDE00	"\uD83D\uDE00"	"\uD83D\uDE00"
+case D800	"\uFFFD"	"\uFFFD"
+case DC00	"\uFFFD"	"\uFFFD"
+case 006100220062005C0063003C0064003E00260027002B006000E4D83DDE00007A	"a\u0022b\\c\u003Cd\u003E\u0026\u0027\u002B\u0060\u00E4\uD83D\uDE00z"	"a\"b\\c<d>&'+`ä\uD83D\uDE00z"

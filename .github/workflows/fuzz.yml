@@ -1,0 +1,85 @@
+# The engine's three fuzz targets (ediabasd/src/testing/fuzz.zig: `fuzz sgbd.parse`,
+# `fuzz container.open`, `fuzz every job`), weekly and by hand, on Linux in ReleaseSafe. Each
+# input is a builder-made seed SGBD or one of upstream's five test SGBDs (the submodule) with a
+# few edits; a panic, a tripped safety check, a leak or more than 64 MiB held for one input is a
+# finding. No BMW file is read. Not required for a pull request: ci.yml runs the same property
+# over the structured mutations on every push.
+#
+# A finding is handled as ediabasd/README.md ("Mutation and fuzzing") says; the input that found
+# it is uploaded as the run's artifact.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Run counts for about 5 minutes each on the dev Mac (M-series, 2026-12-07: about 3,200
+        # runs/s for the first two, 465 for the third), so that a runner three times slower
+        # still ends well inside the 30-minute window with its build.
+        include:
+          - target: "fuzz sgbd.parse"
+            runs: 1M
+          - target: "fuzz container.open"
+            runs: 1M
+          - target: "fuzz every job"
+            runs: 150K
+    env:
+      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-fuzz-cache
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # upstream's test SGBDs: seeds, and -Drequire_test_ecu=true reads them
+          submodules: true
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          cache-key: fuzz
+      - name: Fuzz
+        working-directory: ediabasd
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          RUNS: ${{ matrix.runs }}
+        # Zig 0.16's fuzzer has no limit per input, and with --fuzz=N it stops a target at a
+        # finding but still exits 0. So the verdict is read from the output: a finding's lines
+        # fail it; a run that ends without "FUZZING REPORT" (printed once the N runs are done)
+        # fails it; and `timeout` (exit 124) means no report within 30 minutes: an input that
+        # hangs, or a fuzzer too slow for its count, which also fails. The output goes to a
+        # file, not a pipe, which a fuzzer process left by `timeout` would hold open.
+        run: |
+          set +e
+          timeout 30m zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true \
+            -Dtest-filter="$TARGET" --fuzz="$RUNS" --summary all > fuzz.log 2>&1
+          code=$?
+          cat fuzz.log
+          if grep -Eq "input saved to|test process unexpectedly|failed with error|error logs detected" fuzz.log; then
+            echo "::error::finding: see the log and the artifact"; exit 1
+          fi
+          if [ "$code" -eq 124 ]; then
+            echo "::error::no report after 30 minutes: an input that hangs, or a fuzzer too slow for $RUNS runs"; exit 1
+          fi
+          if [ "$code" -ne 0 ]; then exit "$code"; fi
+          if ! grep -q "======= FUZZING REPORT =======" fuzz.log; then
+            echo "::error::the run ended without a fuzzing report"; exit 1
+          fi
+          echo "no finding in $RUNS runs"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-finding-${{ strategy.job-index }}
+          path: |
+            ${{ env.ZIG_LOCAL_CACHE_DIR }}/f/crash
+            ediabasd/fuzz.log
+          if-no-files-found: ignore

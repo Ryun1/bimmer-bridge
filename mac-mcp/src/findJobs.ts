@@ -1,9 +1,11 @@
 /**
  * ediabas_find_jobs: keyword search over the job names, descriptions, arguments and results of
- * several SGBD files. A desk lookup: the agent reads the .prg files, nothing is sent to the car.
+ * several SGBD files. A desk lookup: the agent or the engine reads the .prg files, nothing is
+ * sent to the car.
  */
 
-import type { AgentClient, AgentVerdict, DescribeFileList } from "./agentClient.js";
+import type { AgentVerdict, DescribeFileList } from "./agentClient.js";
+import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
 import { cleanName } from "./formatCommon.js";
 import type { PolicyGuard, Verdict } from "./policy.js";
@@ -12,10 +14,19 @@ import type { PolicyGuard, Verdict } from "./policy.js";
 const JOBS_MAX = 25;
 /** At most this many matching results print per job. */
 const RESULTS_MAX = 6;
-const NOT_SEARCHED = "results not searched: the agent in the VM is older than 0.12.0 (run the Update line)";
+/** Said when the reader has no `detail`, so arguments and results were not searched; by backend. */
+const NOT_SEARCHED = {
+  vm: "results not searched: the agent in the VM is older than 0.12.0 (run the Update line)",
+  native: "results not searched: this ediabasd's describeFile has no detail (rebuild ediabasd from this checkout and restart Claude (Cmd+Q))",
+} as const;
+/** Where the SGBD file was read, in the per-ECU line; by backend. */
+const READ_FROM = {
+  vm: "read from the SGBD file in the VM; nothing sent to the car",
+  native: "read from the SGBD file; nothing sent to the car",
+} as const;
 
 export interface FindJobsDeps {
-  client: Pick<AgentClient, "describeFileJobs">;
+  client: Pick<EdiabasBackend, "describeFileJobs" | "kind">;
   policy: Pick<PolicyGuard, "checkShape" | "evaluate">;
 }
 
@@ -92,7 +103,7 @@ function jobLines(h: Hit, searchedDetail: boolean): string[] {
   return out;
 }
 
-/** Reads one ECU's job list with detail; an agent older than 0.12.0 rejects it, so ask again without. */
+/** Reads one ECU's job list with detail; an agent older than 0.12.0 or an engine without detail rejects it, so ask again without. */
 async function read(deps: FindJobsDeps, ecu: string): Promise<{ list: DescribeFileList; detail: boolean }> {
   try {
     return { list: await deps.client.describeFileJobs({ ecu, detail: true }), detail: true };
@@ -128,9 +139,9 @@ export async function findJobs(deps: FindJobsDeps, ecus: string[], terms: string
     const dropped = matched - hits.length;
     out.push(
       `${cleanName(r.list.ecu)}: ${matched} of ${r.list.jobs.length} jobs match ${up.map((t) => cleanText(t, 40)).join(", ")}` +
-        `${allowedOnly ? ` (${dropped} refused hidden)` : ""} (read from the SGBD file in the VM; nothing sent to the car).`,
+        `${allowedOnly ? ` (${dropped} refused hidden)` : ""} (${READ_FROM[deps.client.kind]}).`,
     );
-    if (!r.detail) out.push(`  ${NOT_SEARCHED}`);
+    if (!r.detail) out.push(`  ${NOT_SEARCHED[deps.client.kind]}`);
     for (const h of hits.slice(0, JOBS_MAX)) out.push(...jobLines(h, r.detail));
     if (hits.length > JOBS_MAX) out.push(`  … ${hits.length - JOBS_MAX} more; add a term or narrow ecus`);
     if (hits.length) out.push(`  ediabas_describe ${cleanName(ecu)} job=<JOB> shows what a job sends.`);

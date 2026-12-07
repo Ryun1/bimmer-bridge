@@ -24,5 +24,6 @@
   "preflightExceptions": [],
   "_optionChecks": "optionChecks: option codes ediabas_module_check looks up in the vehicle order (fa.trc), at most 20, each {\"code\": 3 letters or digits, \"label\": 1 to 120 characters, your own}, e.g. [{\"code\": \"322\", \"label\": \"Comfort Access\"}]. 'not in the vehicle order' means not ordered, not 'not fitted'; the bridge never maps codes to meanings, so the code is yours to find; none by default.",
   "optionChecks": [],
+  "_vehicleOrder": "vehicleOrder: where the vehicle order (the car's option codes, for expectedModules.byOption and optionChecks) comes from. file: a copy on this Mac of NCS Expert's C:\\NCSEXPER\\WORK\\fa.trc, absolute or starting with ~/, e.g. {\"file\": \"~/Documents/car/fa.trc\"}. It is a copy: it goes stale when the car is recoded, so copy it again after any coding. None by default.",
   "_capturesDir": "capturesDir: where ediabas_session_report saves with save: true, absolute or starting with ~/, e.g. \"~/Documents/ediabas-captures\". Default is the captures folder in the data directory."
 }

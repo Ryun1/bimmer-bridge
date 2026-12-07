@@ -16,7 +16,10 @@ namespace Coverage;
 /// KIND is <c>own</c> (the job ExecuteJob was asked for), <c>init</c> (INITIALISIERUNG, run by
 /// ExecuteInitJob inside a job), <c>exit</c> (ENDE, run by ExecuteExitJob when the SGBD is closed:
 /// inside the next job when the SGBD changed, or at dispose) or <c>ident</c> (IDENTIFIKATION, run
-/// by ExecuteIdentJob while ResolveSgbdFile resolves a group file). ARGS is the upper-case hex of
+/// by ExecuteIdentJob while ResolveSgbdFile resolves a group file). FILE is the file whose code the
+/// job runs; for <c>exit</c> that is the file being closed, which upstream's log does not name on
+/// the ENDE line (it names SgbdFileName, already the new file when the SGBD changed): it is the
+/// file the last job before it opened. ARGS is the upper-case hex of
 /// what GetActiveArgBinary returns while the job runs (the job's arguments for <c>own</c>, the
 /// standard arguments for the others), <c>-</c> when empty. The Ecu folder in a step, as text or
 /// as a string register's bytes (<c>$2F.B,…</c>), is written <c>&lt;ECU&gt;</c>.
@@ -60,6 +63,10 @@ public static class TraceSteps
         byte[] args = [], argsStd = [];
         var ownPending = false;  // ResolveSgbdFile resolved: the next job ExecuteJob opens is the own one
         var lastWasOpen = false;
+        // The file ExecuteJobPrivate has open (OpenSgbdFs follows each executeJob line but an
+        // exit's), and the one it had open before the last executeJob line: the file an ENDE
+        // nested in that job closes.
+        string? openFile = null, openFileBefore = null;
 
         // Jobs that never logged their end: an exception thrown before their loop (a missing job,
         // INITIALISIERUNG failing, a version too new) leaves no line. They ran no step. As
@@ -120,7 +127,20 @@ public static class TraceSteps
                 // after a job opened is that job closing the SGBD it replaces. Anything else opens
                 // when no job is running.
                 if (!(kind == "init" || (kind == "exit" && wasOpen))) Abandon();
-                stack.Push(new Frame(open.Groups[1].Value, name, kind, kind == "own" ? args : argsStd));
+                var file = open.Groups[1].Value;
+                if (kind == "exit")
+                {
+                    // CloseSgbdFs runs ENDE of the file open before the job this exit is nested
+                    // in (EdiabasNet.cs:5637), or at dispose of the file open now.
+                    file = (wasOpen ? openFileBefore : openFile) ?? file;
+                }
+                else
+                {
+                    openFileBefore = openFile;
+                    openFile = file;
+                }
+
+                stack.Push(new Frame(file, name, kind, kind == "own" ? args : argsStd));
                 lastWasOpen = true;
             }
             else if (line == "executeJob successfull")
@@ -164,6 +184,22 @@ public static class TraceSteps
 
         // A trace that stops inside a job (the SGBD set IfhTrace or TracePath, which closes the
         // trace: cmd_test2's TEST_CFG_FLAGS does) leaves that job's steps without an end line.
+        return sb.ToString();
+    }
+
+    /// The steps file of a job list's runs, from the folder `coverage run --trace DIR` wrote
+    /// (DIR/RUN.trc per run), in list order. A run with Trace false is left out: it was not
+    /// traced. Throws FileNotFoundException when a traced run has no trace file.
+    public static string FromRuns(IEnumerable<CoverageRun> runs, string traceDir, string? ecuPath = null)
+    {
+        var sb = new StringBuilder();
+        foreach (var run in runs.Where(r => r.Trace))
+        {
+            var file = Path.Combine(traceDir, run.Run + ".trc");
+            if (!File.Exists(file)) throw new FileNotFoundException(file + " was not written", file);
+            sb.Append(FromTrace(run.Run, File.ReadAllText(file), ecuPath));
+        }
+
         return sb.ToString();
     }
 

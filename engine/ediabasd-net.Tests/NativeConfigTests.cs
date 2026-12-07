@@ -207,4 +207,45 @@ public sealed class NativeConfigTests : IDisposable
         Assert.Null(c);
         Assert.Contains("config: key \"reviewedJobs\" is given twice", errors);
     }
+
+    const string InstalledKeys = "ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs";
+
+    [Fact]
+    public void A_dev_key_is_an_unknown_key_unless_it_is_asked_for()
+    {
+        var path = WriteConfig(Json(", \"replay\": \"/nowhere/a.jsonl\""));
+        var (c, errors) = NativeConfig.Load(path, Env());
+        Assert.Null(c);
+        Assert.Equal($"config: unknown key \"replay\" (keys: {InstalledKeys})", Assert.Single(errors));
+
+        // Asked for a different key, it is still unknown.
+        (c, errors) = NativeConfig.Load(path, Env(), ["replayStrict"]);
+        Assert.Null(c);
+        Assert.Equal($"config: unknown key \"replay\" (keys: {InstalledKeys})", Assert.Single(errors));
+    }
+
+    [Fact]
+    public void A_dev_key_that_is_asked_for_is_returned_and_not_validated()
+    {
+        // Wrong types on purpose: the dev build validates its own keys.
+        var path = WriteConfig(Json(", \"replay\": 7, \"replayStrict\": \"no\""));
+        var (c, errors) = NativeConfig.Load(path, Env(), ["replay", "replayStrict"]);
+        Assert.Empty(errors);
+        Assert.Equal(7, c!.Dev["replay"].GetInt32());
+        Assert.Equal("no", c.Dev["replayStrict"].GetString());
+        Assert.Equal(2, c.Dev.Count);
+
+        // An extra key that was not asked for is still an error, and the message lists the
+        // installed engine's keys only.
+        path = WriteConfig(Json(", \"replay\": \"x\", \"recording\": \"y\""));
+        (c, errors) = NativeConfig.Load(path, Env(), ["replay", "replayStrict"]);
+        Assert.Null(c);
+        Assert.Equal($"config: unknown key \"recording\" (keys: {InstalledKeys})", Assert.Single(errors));
+
+        // The installed engine's load returns no dev keys.
+        WriteConfig(Json());
+        (c, errors) = NativeConfig.Load(null, Env());
+        Assert.Empty(errors);
+        Assert.Empty(c!.Dev);
+    }
 }

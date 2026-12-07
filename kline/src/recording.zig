@@ -63,7 +63,9 @@ pub const LoadError = error{ NoDevice, Io, BadRecording, OutOfMemory };
 /// Reads a recording. A missing file is NoDevice; a line that is not a recording event is
 /// BadRecording, as is a field of the wrong JSON type. Absent fields stay null; unknown fields
 /// are ignored, so later versions can add them.
-pub fn load(gpa: std.mem.Allocator, path: []const u8) LoadError!Recording {
+/// `noinline`: a needle of the installed executable's symbol check (ediabasd/src/main.zig),
+/// found by name in the dev build by ediabasd/src/dev/replay_main.zig's test, ReleaseSafe included.
+pub noinline fn load(gpa: std.mem.Allocator, path: []const u8) LoadError!Recording {
     var arena = std.heap.ArenaAllocator.init(gpa);
     errdefer arena.deinit();
     const a = arena.allocator();
@@ -168,7 +170,9 @@ pub const Writer = struct {
     start_ns: u64,
     failed: bool = false,
 
-    pub fn create(dir: []const u8) error{Io}!Writer {
+    /// `noinline`: a needle of the dev build's symbol test (ediabasd/src/dev/replay_main.zig),
+    /// found by name, ReleaseSafe included.
+    pub noinline fn create(dir: []const u8) error{Io}!Writer {
         var ts: std.c.timespec = undefined;
         if (std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts) != 0) return error.Io;
         const es = std.time.epoch.EpochSeconds{ .secs = @intCast(ts.sec) };
@@ -178,8 +182,8 @@ pub const Writer = struct {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const trimmed = std.mem.trimEnd(u8, dir, "/");
         const path = std.fmt.bufPrintZ(&buf, "{s}/kline-{d:0>4}{d:0>2}{d:0>2}T{d:0>2}{d:0>2}{d:0>2}Z-{d}.jsonl", .{
-            trimmed,                         day.year,                  md.month.numeric(),          @as(u32, md.day_index) + 1,
-            secs.getHoursIntoDay(),          secs.getMinutesIntoHour(), secs.getSecondsIntoMinute(), std.c.getpid(),
+            trimmed,                day.year,                  md.month.numeric(),          @as(u32, md.day_index) + 1,
+            secs.getHoursIntoDay(), secs.getMinutesIntoHour(), secs.getSecondsIntoMinute(), std.c.getpid(),
         }) catch return error.Io;
         const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
         if (fd < 0) return error.Io;

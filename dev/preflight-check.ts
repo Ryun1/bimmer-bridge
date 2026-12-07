@@ -17,7 +17,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentClient } from "../mac-mcp/src/agentClient.ts";
-import { DEFAULT_LOCAL_CONFIG_PATH, loadConfig } from "../mac-mcp/src/config.ts";
+import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "../mac-mcp/src/config.ts";
 import { defaultDeps } from "../mac-mcp/src/deps.ts";
 import { vehicleBatch } from "../mac-mcp/src/formatEdiabas.ts";
 import { createPreflight } from "../mac-mcp/src/preflight.ts";
@@ -109,7 +109,7 @@ async function main(): Promise<number> {
     return 2;
   }
   const log = (m: string) => console.error(m);
-  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH);
+  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
   for (const w of warnings) log(`warning: ${w}`);
   const deps = defaultDeps();
   deps.keepAwake?.stop();

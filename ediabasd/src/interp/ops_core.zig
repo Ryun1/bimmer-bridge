@@ -38,11 +38,6 @@ pub fn castValue(m: *Machine, d: operand.Data) OpError!u32 {
     };
 }
 
-/// Flags.UpdateFlags (EdiabasNet.cs:2175), with its message for a length other than 1, 2 or 4.
-pub fn updateFlags(m: *Machine, value: u32, len: u32) OpError!void {
-    m.flags.update(value, len) catch return m.fail("Flags.UpdateFlags: Invalid length");
-}
-
 /// OpMove (EdOperations.cs:1289). A value target takes the source read at the target's length
 /// (GetArgsValueLength) and Z and S by that length. A string target takes a value as one byte
 /// through its index (Z and S by one byte), or bytes: a plain string register keeps the longer
@@ -53,21 +48,16 @@ pub fn move(m: *Machine, ins: *const Instruction) OpError!void {
     const a0 = &ins.a0;
     const a1 = &ins.a1;
     _ = try register(m, a0, "OpMove: Invalid type");
-    if (!a0.isArrayType()) {
+    // A value target, or a value into a string target: the flags by the target's length, or by
+    // the one byte the string takes.
+    const target_is_value = !a0.isArrayType();
+    if (target_is_value or !a1.isArrayType()) {
         const len = try operand.argsValueLength(a0, a1, m);
         const value = try a1.valueLen(m, len);
         try a0.setValue(m, value);
         m.flags.carry = false;
         m.flags.overflow = false;
-        return updateFlags(m, value, len);
-    }
-    if (!a1.isArrayType()) {
-        const len = try operand.argsValueLength(a0, a1, m);
-        const value = try a1.valueLen(m, len);
-        try a0.setValue(m, value);
-        m.flags.carry = false;
-        m.flags.overflow = false;
-        return updateFlags(m, value, 1);
+        return m.updateFlags(value, if (target_is_value) len else 1);
     }
     const source = try a1.raw(m);
     if (a0.mode == .reg_s and source == .bytes) {
@@ -125,9 +115,15 @@ pub fn nop(m: *Machine, ins: *const Instruction) OpError!void {
 }
 
 /// OpEoj (EdOperations.cs:958): ends the job. An operand is the job status, read with
-/// GetStringData (_resultJobStatus, a system result: plan 3's; read here for its failures).
+/// GetStringData into _resultJobStatus (set 0's JOBSTATUS): copied into Machine.job_status, as
+/// the operand's bytes live only until the next instruction (ruling R-jobstatus). With none,
+/// the status stays as the job's start left it, empty.
 pub fn eoj(m: *Machine, ins: *const Instruction) OpError!void {
-    if (ins.a0.mode != .none) _ = try ins.a0.string(m);
+    if (ins.a0.mode != .none) {
+        const status = try ins.a0.string(m);
+        m.job_status.clearRetainingCapacity();
+        try m.job_status.appendSlice(m.arena, status);
+    }
     m.job_end = true;
 }
 
@@ -292,7 +288,7 @@ pub fn pop(m: *Machine, ins: *const Instruction) OpError!void {
     }
     try a0.setValue(m, value);
     m.flags.overflow = false;
-    return updateFlags(m, value, len);
+    return m.updateFlags(value, len);
 }
 
 /// OpPopf (EdOperations.cs:1950): four bytes as Flags.FromValue; fewer on the stack is
@@ -334,7 +330,7 @@ pub fn atsp(m: *Machine, ins: *const Instruction) OpError!void {
         }
     }
     try a0.setValue(m, value);
-    return updateFlags(m, value, len);
+    return m.updateFlags(value, len);
 }
 
 /// OpGettmr (EdOperations.cs:1279): the trap mask into the target (its low bytes), then Z and S
@@ -343,7 +339,7 @@ pub fn gettmr(m: *Machine, ins: *const Instruction) OpError!void {
     const a0 = &ins.a0;
     _ = try register(m, a0, "OpGettmr: Invalid type");
     try a0.setValue(m, m.trap_mask);
-    return updateFlags(m, try a0.value(m), try a0.dataLen(m, false));
+    return m.updateFlags(try a0.value(m), try a0.dataLen(m, false));
 }
 
 /// OpSettmr (EdOperations.cs:2130).
@@ -395,22 +391,6 @@ const best_asm = @import("../testing/best_asm.zig");
 const reg = best_asm.reg;
 const TestRig = operand.TestRig;
 
-/// Runs the instruction at m.pc as the run loop does: decode, pc past it, the handler.
-fn step(t: *TestRig, comptime h: anytype) !void {
-    const i = try operand.decode(&t.m, run.isNear);
-    t.m.pc = i.next;
-    try h(&t.m, &i);
-}
-
-/// The code of `a`, in a rig with a 1024-byte string size.
-fn rigOf(a: *best_asm.Asm) !*TestRig {
-    return TestRig.create(a.bytes(), 1024);
-}
-
-fn flagsOf(c: bool, z: bool, s: bool, v: bool) machine.Flags {
-    return .{ .carry = c, .zero = z, .sign = s, .overflow = v };
-}
-
 test "move to a value register: the source read at the target's length, C and V cleared, Z and S by that length (EdOperations.cs:1289)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -420,21 +400,21 @@ test "move to a value register: the source read at the target's length, C and V 
         .op("move", .{ .reg_i = reg.I4 }, .{ .reg_l = reg.L1 }) // I4 = $FF
         .op("move", .{ .reg_ab = reg.B1 }, .{ .imm8 = 0 }) // Z
         .op("move", .{ .reg_l = reg.L2 }, .{ .imm_str = "\x01\x02\x03" }); // 4 bytes read, zero past the end
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
-    m.flags = flagsOf(true, true, false, true);
-    try step(t, move);
+    m.flags = TestRig.flagsOf(true, true, false, true);
+    try t.step(move);
     try testing.expectEqual(0x80, m.ints[0]);
-    try testing.expectEqual(flagsOf(false, false, true, false), m.flags);
-    try step(t, move);
+    try testing.expectEqual(TestRig.flagsOf(false, false, true, false), m.flags);
+    try t.step(move);
     try testing.expectEqual(0xFF, try machine.Reg.fromOpcode(reg.L1).?.value(m));
-    try testing.expectEqual(flagsOf(false, false, false, false), m.flags);
-    try step(t, move);
+    try testing.expectEqual(TestRig.flagsOf(false, false, false, false), m.flags);
+    try t.step(move);
     try testing.expectEqual(0xFF, try machine.Reg.fromOpcode(reg.I4).?.value(m));
-    try step(t, move);
-    try testing.expectEqual(flagsOf(false, true, false, false), m.flags);
-    try step(t, move);
+    try t.step(move);
+    try testing.expectEqual(TestRig.flagsOf(false, true, false, false), m.flags);
+    try t.step(move);
     try testing.expectEqual(0x030201, try machine.Reg.fromOpcode(reg.L2).?.value(m));
 }
 
@@ -446,17 +426,17 @@ test "move bytes into a string register keeps the longer length (EdOperations.cs
         .op("move", .{ .reg_s = reg.S1 }, .{ .imm_str = "X\x00" }) // "X\0\0": the third byte stays
         .op("move", .{ .reg_s = reg.S2 }, .{ .reg_s = reg.S1 })
         .op("move", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.S1 }); // onto itself
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
-    try step(t, move);
-    m.flags = flagsOf(true, true, true, true);
-    try step(t, move);
+    try t.step(move);
+    m.flags = TestRig.flagsOf(true, true, true, true);
+    try t.step(move);
     try testing.expectEqualStrings("X\x00\x00", t.content(reg.S1));
-    try testing.expectEqual(flagsOf(false, false, false, false), m.flags);
-    try step(t, move);
+    try testing.expectEqual(TestRig.flagsOf(false, false, false, false), m.flags);
+    try t.step(move);
     try testing.expectEqualStrings("X\x00\x00", t.content(reg.S2));
-    try step(t, move);
+    try t.step(move);
     try testing.expectEqualStrings("X\x00\x00", t.content(reg.S1));
 }
 
@@ -466,15 +446,15 @@ test "move a value into a string through an index writes one byte; Z and S by on
     var a: best_asm.Asm = .init(arena.allocator());
     _ = a.op("move", .{ .idx_imm = .{ .r = reg.S7, .idx = 0 } }, .{ .imm16 = 0x3534 })
         .op("move", .{ .idx_imm = .{ .r = reg.S7, .idx = 1 } }, .{ .imm16 = 0x0080 });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
-    try step(t, move);
+    try t.step(move);
     try testing.expectEqualStrings("\x34", t.content(reg.S7)); // fix_core's CORE_INDEXED: $34
-    try testing.expectEqual(flagsOf(false, false, false, false), m.flags);
-    try step(t, move);
+    try testing.expectEqual(TestRig.flagsOf(false, false, false, false), m.flags);
+    try t.step(move);
     try testing.expectEqualStrings("\x34\x80", t.content(reg.S7));
-    try testing.expectEqual(flagsOf(false, false, true, false), m.flags);
+    try testing.expectEqual(TestRig.flagsOf(false, false, true, false), m.flags);
 }
 
 test "move bytes through an index, or from a float register; a float into a value register fails" {
@@ -484,16 +464,16 @@ test "move bytes through an index, or from a float register; a float into a valu
     _ = a.op("move", .{ .idx_imm = .{ .r = reg.S1, .idx = 2 } }, .{ .imm_str = "xy" })
         .op("move", .{ .reg_s = reg.F1 }, .{ .reg_s = reg.F0 }) // SetRawData(float) to a float register
         .op("move", .{ .reg_s = reg.S1 }, .{ .reg_s = reg.F0 }); // a float into a string: the register's failure
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S1, "AB");
-    try step(t, move);
+    try t.step(move);
     try testing.expectEqualStrings("ABxy", t.content(reg.S1));
     m.floats[0] = 2.5;
-    try step(t, move);
+    try t.step(move);
     try testing.expectEqual(2.5, m.floats[1]);
-    try testing.expectError(error.Failed, step(t, move));
+    try testing.expectError(error.Failed, t.step(move));
     try testing.expectEqualStrings("Register.SetRawData: Invalid type", m.failure);
 }
 
@@ -503,7 +483,7 @@ test "quirk: move reads an indexed source twice into an indexed target, so a rea
     var a: best_asm.Asm = .init(arena.allocator());
     _ = a.op("move", .{ .idx_imm = .{ .r = reg.S2, .idx = 0 } }, .{ .idx_imm = .{ .r = reg.S1, .idx = 0x3FF } })
         .op("move", .{ .reg_s = reg.S2 }, .{ .idx_imm = .{ .r = reg.S1, .idx = 0x3FF } });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -511,12 +491,12 @@ test "quirk: move reads an indexed source twice into an indexed target, so a rea
     m.trace = &out.writer;
     m.trap_mask = 1;
     try t.s(reg.S2, "AB");
-    try step(t, move);
+    try t.step(move);
     try testing.expectEqualStrings("SetError: EDIABAS_BIP_0001\nSetError: EDIABAS_BIP_0001\n", out.written());
     try testing.expectEqualStrings("AB", t.content(reg.S2)); // no bytes written
     // Into a plain string register it is read once (and no bytes copied: the length stays).
     out.clearRetainingCapacity();
-    try step(t, move);
+    try t.step(move);
     try testing.expectEqualStrings("SetError: EDIABAS_BIP_0001\n", out.written());
     try testing.expectEqualStrings("AB", t.content(reg.S2));
 }
@@ -527,12 +507,12 @@ test "move to an operand that is not a register fails: OpMove: Invalid type (EdO
     var a: best_asm.Asm = .init(arena.allocator());
     _ = a.op("move", .{ .imm8 = 1 }, .{ .imm8 = 2 })
         .op("move", .none, .{ .imm8 = 2 });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
-    try testing.expectError(error.Failed, step(t, move));
+    try testing.expectError(error.Failed, t.step(move));
     try testing.expectEqualStrings("OpMove: Invalid type", t.m.failure);
     // OpData1 null: GetType() is a NullReferenceException.
-    try testing.expectError(error.Failed, step(t, move));
+    try testing.expectError(error.Failed, t.step(move));
     try testing.expectEqualStrings("Object reference not set to an instance of an object.", t.m.failure);
 }
 
@@ -545,25 +525,25 @@ test "clear: a string emptied and zeroed, a float 0, a value 0; Z set, C S V cle
         .op("clear", .{ .reg_l = reg.L1 }, .none)
         .op("clear", .{ .idx_imm = .{ .r = reg.S3, .idx = 1 } }, .none) // the indexed register, whole
         .op("clear", .{ .imm8 = 1 }, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S1, "ABC");
     try t.s(reg.S3, "XYZ");
     m.floats[2] = 1.5;
     try t.setReg(reg.L1, 0xFFFFFFFF);
-    m.flags = flagsOf(true, false, true, true);
-    try step(t, clear);
+    m.flags = TestRig.flagsOf(true, false, true, true);
+    try t.step(clear);
     try testing.expectEqualStrings("", t.content(reg.S1));
     try testing.expect(std.mem.allEqual(u8, m.strings[1].data, 0));
-    try testing.expectEqual(flagsOf(false, true, false, false), m.flags);
-    try step(t, clear);
+    try testing.expectEqual(TestRig.flagsOf(false, true, false, false), m.flags);
+    try t.step(clear);
     try testing.expectEqual(0, m.floats[2]);
-    try step(t, clear);
+    try t.step(clear);
     try testing.expectEqual(0, try machine.Reg.fromOpcode(reg.L1).?.value(m));
-    try step(t, clear);
+    try t.step(clear);
     try testing.expectEqualStrings("", t.content(reg.S3));
-    try testing.expectError(error.Failed, step(t, clear));
+    try testing.expectError(error.Failed, t.step(clear));
     try testing.expectEqualStrings("OpClear: Invalid type", m.failure);
 }
 
@@ -576,28 +556,28 @@ test "swap reverses a range in place; past ArrayMaxSize it is BIP_0001 and nothi
         .op("swap", .{ .idx_imm_len_imm = .{ .r = reg.S1, .idx = 1019, .len = 4 } }, .none)
         .op("swap", .{ .idx_imm_len_reg = .{ .r = reg.S1, .idx = 0, .rl = reg.B0 } }, .none)
         .op("swap", .{ .reg_s = reg.S1 }, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.s(reg.S1, "ABCDEF");
-    m.flags = flagsOf(true, true, true, true);
-    try step(t, swap);
+    m.flags = TestRig.flagsOf(true, true, true, true);
+    try t.step(swap);
     try testing.expectEqualStrings("AEDCBF", t.content(reg.S1)); // fix_core's SWAPPED
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags); // no flag
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags); // no flag
     m.trap_mask = 1;
-    try step(t, swap); // 1024 > 1023
+    try t.step(swap); // 1024 > 1023
     try testing.expectEqual(0, m.trap_bit);
     try testing.expectEqualStrings("AEDCBF", t.content(reg.S1));
     // 1023 fits: the buffer past the string's length is reversed too; the length stays.
     m.strings[1].data[1019] = 'z';
-    try step(t, swap);
+    try t.step(swap);
     try testing.expectEqual('z', m.strings[1].data[1022]);
     try testing.expectEqual(6, m.strings[1].length);
     // The length from a register: (EdValueType)OpData3 is an invalid cast.
-    try testing.expectError(error.Failed, step(t, swap));
+    try testing.expectError(error.Failed, t.step(swap));
     try testing.expectEqualStrings("Specified cast is not valid.", m.failure);
     // A plain string register has no OpData2: unboxing null.
-    try testing.expectError(error.Failed, step(t, swap));
+    try testing.expectError(error.Failed, t.step(swap));
     try testing.expectEqualStrings("Object reference not set to an instance of an object.", m.failure);
 }
 
@@ -609,21 +589,21 @@ test "nop does nothing; eoj ends the job, reading a status string when it has on
         .op("eoj", .none, .none)
         .op("eoj", .{ .imm_str = "OKAY\x00" }, .none)
         .op("eoj", .{ .imm8 = 1 }, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
-    m.flags = flagsOf(true, false, true, false);
-    try step(t, nop);
-    try testing.expectEqual(flagsOf(true, false, true, false), m.flags);
+    m.flags = TestRig.flagsOf(true, false, true, false);
+    try t.step(nop);
+    try testing.expectEqual(TestRig.flagsOf(true, false, true, false), m.flags);
     try testing.expect(!m.job_end);
-    try step(t, eoj);
+    try t.step(eoj);
     try testing.expect(m.job_end);
     m.job_end = false;
-    try step(t, eoj);
+    try t.step(eoj);
     try testing.expect(m.job_end);
     m.job_end = false;
     // GetStringData of a value.
-    try testing.expectError(error.Failed, step(t, eoj));
+    try testing.expectError(error.Failed, t.step(eoj));
     try testing.expectEqualStrings("Operand.GetArrayData: Invalid data type", m.failure);
     try testing.expect(!m.job_end);
 }
@@ -712,7 +692,7 @@ test "each conditional jump against all 16 flag states (EdOperations.cs:1400 to 
     for (cases) |c| {
         var a: best_asm.Asm = .init(arena.allocator());
         _ = a.op(c.name, .{ .imm32 = 0x100 }, .none); // near: 6 + 0x100
-        const t = try rigOf(&a);
+        const t = try TestRig.of(&a);
         defer t.destroy();
         for (0..16) |v| {
             t.m.pc = 0;
@@ -732,13 +712,13 @@ test "each conditional jump against all 16 flag states (EdOperations.cs:1400 to 
     // A target from a register: its value, not a near address.
     var a: best_asm.Asm = .init(arena.allocator());
     _ = a.op("jump", .{ .reg_l = reg.L0 }, .none).op("jump", .{ .imm_str = "x" }, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     try t.setReg(reg.L0, 0x1234);
-    try step(t, jump);
+    try t.step(jump);
     try testing.expectEqual(0x1234, t.m.pc);
     t.m.pc = 3;
-    try testing.expectError(error.Failed, step(t, jump));
+    try testing.expectError(error.Failed, t.step(jump));
 }
 
 test "jt and jnt: a bit number, #32 for bit 0, 0 for sett #0's 0x40000000; with no bit jt any trap, jnt only 0x40000000 and up (EdOperations.cs:1555, :1481)" {
@@ -769,7 +749,7 @@ test "jt and jnt: a bit number, #32 for bit 0, 0 for sett #0's 0x40000000; with 
             const t = try TestRig.create(code, 1024);
             defer t.destroy();
             t.m.trap_bit = c.trap;
-            if (is_jt) try step(t, jt) else try step(t, jnt);
+            if (is_jt) try t.step(jt) else try t.step(jnt);
             const next: u32 = @intCast(code.len);
             const jnt_taken = if (c.bit == null) c.trap < 0x40000000 else !c.jt;
             const taken = if (is_jt) c.jt else jnt_taken;
@@ -784,7 +764,7 @@ test "jt and jnt: a bit number, #32 for bit 0, 0 for sett #0's 0x40000000; with 
     const t = try TestRig.create(a.op("jnt", .{ .imm32 = 0x10 }, .none).bytes(), 1024);
     defer t.destroy();
     t.m.trap_bit = 0;
-    try step(t, jnt);
+    try t.step(jnt);
     try testing.expectEqual(6 + 0x10, t.m.pc);
 }
 
@@ -793,16 +773,16 @@ test "clrc, setc, clrv: the one flag (EdOperations.cs:406, :2100, :418)" {
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
     _ = a.op("setc", .none, .none).op("clrc", .none, .none).op("clrv", .none, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
-    m.flags = flagsOf(false, true, true, true);
-    try step(t, setc);
-    try testing.expectEqual(flagsOf(true, true, true, true), m.flags);
-    try step(t, clrc);
-    try testing.expectEqual(flagsOf(false, true, true, true), m.flags);
-    try step(t, clrv);
-    try testing.expectEqual(flagsOf(false, true, true, false), m.flags);
+    m.flags = TestRig.flagsOf(false, true, true, true);
+    try t.step(setc);
+    try testing.expectEqual(TestRig.flagsOf(true, true, true, true), m.flags);
+    try t.step(clrc);
+    try testing.expectEqual(TestRig.flagsOf(false, true, true, true), m.flags);
+    try t.step(clrv);
+    try testing.expectEqual(TestRig.flagsOf(false, true, true, false), m.flags);
 }
 
 test "push writes the value low byte first; pop reads it back high byte first, V cleared, Z and S (EdOperations.cs:1897, :1919)" {
@@ -817,37 +797,37 @@ test "push writes the value low byte first; pop reads it back high byte first, V
         .op("pop", .{ .reg_s = reg.S0 }, .none)
         .op("pop", .{ .imm8 = 0 }, .none)
         .op("push", .{ .imm_str = "AB" }, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     try t.setReg(reg.L0, 0x01020304);
-    try step(t, push);
+    try t.step(push);
     try testing.expectEqualSlices(u8, &.{ 0x12, 0x80 }, m.stack.items);
-    try step(t, push);
+    try t.step(push);
     try testing.expectEqualSlices(u8, &.{ 0x12, 0x80, 0x04, 0x03, 0x02, 0x01 }, m.stack.items);
-    m.flags = flagsOf(true, true, true, true);
-    try step(t, pop);
+    m.flags = TestRig.flagsOf(true, true, true, true);
+    try t.step(pop);
     try testing.expectEqual(0x01020304, try machine.Reg.fromOpcode(reg.L1).?.value(m));
-    try testing.expectEqual(flagsOf(true, false, false, false), m.flags); // C kept
-    try step(t, pop);
+    try testing.expectEqual(TestRig.flagsOf(true, false, false, false), m.flags); // C kept
+    try t.step(pop);
     try testing.expectEqual(0x8012, try machine.Reg.fromOpcode(reg.I4).?.value(m));
-    try testing.expectEqual(flagsOf(true, false, true, false), m.flags);
+    try testing.expectEqual(TestRig.flagsOf(true, false, true, false), m.flags);
     m.trap_mask = 1 << 5; // BIP_0005 has no trap bit of its own: bit 0
     m.ints[0] = 0x55;
-    try testing.expectError(error.Raised, step(t, pop));
+    try testing.expectError(error.Raised, t.step(pop));
     try testing.expectEqual(errors.bip_0005, m.raised);
     m.pc -= 3;
     m.trap_mask = 1;
-    try step(t, pop);
+    try t.step(pop);
     try testing.expectEqual(0, m.ints[0]);
     try testing.expectEqual(0, m.trap_bit);
-    try testing.expectEqual(flagsOf(true, true, false, false), m.flags);
-    try testing.expectError(error.Failed, step(t, pop));
+    try testing.expectEqual(TestRig.flagsOf(true, true, false, false), m.flags);
+    try testing.expectError(error.Failed, t.step(pop));
     try testing.expectEqualStrings("OpPop: Invalid data type", m.failure);
-    try testing.expectError(error.Failed, step(t, pop));
+    try testing.expectError(error.Failed, t.step(pop));
     try testing.expectEqualStrings("OpPop: Invalid type", m.failure);
     // GetValueData() of bytes: length 0.
-    try testing.expectError(error.Failed, step(t, push));
+    try testing.expectError(error.Failed, t.step(push));
     try testing.expectEqualStrings("Operand.GetValueData: Invalid data length", m.failure);
 }
 
@@ -856,19 +836,19 @@ test "pushf pushes the flags as four bytes; popf pops four, or BIP_0005 and all 
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
     _ = a.op("pushf", .none, .none).op("popf", .none, .none).op("popf", .none, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
-    m.flags = flagsOf(true, false, true, false);
-    try step(t, pushf);
+    m.flags = TestRig.flagsOf(true, false, true, false);
+    try t.step(pushf);
     try testing.expectEqualSlices(u8, &.{ 5, 0, 0, 0 }, m.stack.items);
     m.flags = .{};
-    try step(t, popf);
-    try testing.expectEqual(flagsOf(true, false, true, false), m.flags);
+    try t.step(popf);
+    try testing.expectEqual(TestRig.flagsOf(true, false, true, false), m.flags);
     try testing.expectEqual(0, m.stack.items.len);
     m.trap_mask = 1;
     try m.push(9); // fewer than four bytes: nothing popped
-    try step(t, popf);
+    try t.step(popf);
     try testing.expectEqual(machine.Flags{}, m.flags);
     try testing.expectEqual(0, m.trap_bit);
     try testing.expectEqual(1, m.stack.items.len);
@@ -883,29 +863,29 @@ test "atsp reads the stack top-first at pos - len without popping; pos below len
         .op("atsp", .{ .reg_ab = reg.B0 }, .{ .imm32 = 0 }) // 0 - 1 as a uint: index 0xFFFFFFFF
         .op("atsp", .{ .reg_s = reg.S0 }, .{ .imm32 = 0 })
         .op("atsp", .{ .reg_l = reg.L1 }, .{ .imm32 = 4 });
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
     for ([_]u8{ 1, 0x80, 0x22, 0x33 }) |b| try m.push(b); // top is 0x33
-    try step(t, atsp);
+    try t.step(atsp);
     try testing.expectEqual(0x33228001, try machine.Reg.fromOpcode(reg.L0).?.value(m));
     try testing.expectEqual(4, m.stack.items.len);
-    try testing.expectEqual(flagsOf(false, false, false, false), m.flags);
-    try step(t, atsp);
+    try testing.expectEqual(TestRig.flagsOf(false, false, false, false), m.flags);
+    try t.step(atsp);
     try testing.expectEqual(0x2280, try machine.Reg.fromOpcode(reg.I4).?.value(m));
-    try testing.expectError(error.Failed, step(t, atsp));
+    try testing.expectError(error.Failed, t.step(atsp));
     try testing.expectEqualStrings("Index was outside the bounds of the array.", m.failure);
-    try testing.expectError(error.Failed, step(t, atsp));
+    try testing.expectError(error.Failed, t.step(atsp));
     try testing.expectEqualStrings("OpAtsp: Invalid data type", m.failure);
     // Fewer bytes than the length: BIP_0005, and 0 stored.
     m.stack.clearRetainingCapacity();
     try m.push(7);
     m.trap_mask = 1;
     try t.setReg(reg.L1, 0xFFFF);
-    try step(t, atsp);
+    try t.step(atsp);
     try testing.expectEqual(0, try machine.Reg.fromOpcode(reg.L1).?.value(m));
     try testing.expectEqual(0, m.trap_bit);
-    try testing.expectEqual(flagsOf(false, true, false, false), m.flags);
+    try testing.expectEqual(TestRig.flagsOf(false, true, false, false), m.flags);
 }
 
 test "settmr, gettmr (the low bytes, Z and S from them), sett (0 is 0x40000000), clrt (EdOperations.cs:2130, :1279, :2119, :412)" {
@@ -923,31 +903,31 @@ test "settmr, gettmr (the low bytes, Z and S from them), sett (0 is 0x40000000),
         .op("sett", .{ .imm32 = 0xFFFFFFFF }, .none) // (int)uint: -1
         .op("clrt", .none, .none)
         .op("gettmr", .{ .imm8 = 0 }, .none);
-    const t = try rigOf(&a);
+    const t = try TestRig.of(&a);
     defer t.destroy();
     const m = &t.m;
-    try step(t, settmr);
+    try t.step(settmr);
     try testing.expectEqual(0x12345678, m.trap_mask);
-    try step(t, gettmr);
+    try t.step(gettmr);
     try testing.expectEqual(0x12345678, try machine.Reg.fromOpcode(reg.L5).?.value(m));
-    try step(t, gettmr);
+    try t.step(gettmr);
     try testing.expectEqual(0x78, m.ints[0]);
-    try testing.expectEqual(flagsOf(false, false, false, false), m.flags);
-    try step(t, settmr);
-    try step(t, gettmr);
-    try testing.expectEqual(flagsOf(false, false, true, false), m.flags);
-    try step(t, gettmr);
-    try testing.expectEqual(flagsOf(false, true, false, false), m.flags);
-    try step(t, sett);
+    try testing.expectEqual(TestRig.flagsOf(false, false, false, false), m.flags);
+    try t.step(settmr);
+    try t.step(gettmr);
+    try testing.expectEqual(TestRig.flagsOf(false, false, true, false), m.flags);
+    try t.step(gettmr);
+    try testing.expectEqual(TestRig.flagsOf(false, true, false, false), m.flags);
+    try t.step(sett);
     try testing.expectEqual(5, m.trap_bit);
-    try step(t, sett);
+    try t.step(sett);
     try testing.expectEqual(0x40000000, m.trap_bit);
-    try step(t, sett);
+    try t.step(sett);
     try testing.expectEqual(-1, m.trap_bit);
     m.trap_bit = 3;
-    try step(t, clrt);
+    try t.step(clrt);
     try testing.expectEqual(-1, m.trap_bit);
-    try testing.expectError(error.Failed, step(t, gettmr));
+    try testing.expectError(error.Failed, t.step(gettmr));
     try testing.expectEqualStrings("OpGettmr: Invalid type", m.failure);
 }
 
@@ -955,15 +935,15 @@ test "eerr raises the error of the trap bit, BIP_0000 for a bit with none, nothi
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("eerr", .none, .none));
+    const t = try TestRig.of(a.op("eerr", .none, .none));
     defer t.destroy();
     const m = &t.m;
-    try step(t, eerr);
+    try t.step(eerr);
     for ([_]struct { i32, errors.Code }{ .{ 2, errors.bip_0002 }, .{ 8, errors.bip_0011 }, .{ 26, errors.ifh_0016 }, .{ 0, errors.bip_0000 }, .{ 31, errors.bip_0000 }, .{ 0x40000000, errors.bip_0000 } }) |c| {
         m.pc = 0;
         m.trap_bit = c[0];
         m.trap_mask = 0xFFFFFFFF; // RaiseError: the mask does not matter
-        try testing.expectError(error.Raised, step(t, eerr));
+        try testing.expectError(error.Raised, t.step(eerr));
         try testing.expectEqual(c[1], m.raised);
         try testing.expectEqual(c[1], m.error_last);
     }
@@ -973,7 +953,7 @@ test "generr raises a RUN error as itself and anything else as BIP_0001 (EdOpera
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("generr", .{ .reg_l = reg.L0 }, .none));
+    const t = try TestRig.of(a.op("generr", .{ .reg_l = reg.L0 }, .none));
     defer t.destroy();
     const m = &t.m;
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -982,7 +962,7 @@ test "generr raises a RUN error as itself and anything else as BIP_0001 (EdOpera
     for ([_]struct { u32, errors.Code }{ .{ 250, errors.run_0000 }, .{ 399, errors.error_last }, .{ 249, errors.bip_0001 }, .{ 400, errors.bip_0001 }, .{ 0xFFFFFFFF, errors.bip_0001 }, .{ 0, errors.bip_0001 } }) |c| {
         m.pc = 0;
         try t.setReg(reg.L0, c[0]);
-        try testing.expectError(error.Raised, step(t, generr));
+        try testing.expectError(error.Raised, t.step(generr));
         try testing.expectEqual(c[1], m.raised);
     }
     // RaiseError, not SetError: no line, no trap bit.
@@ -994,14 +974,14 @@ test "break: SetError(BIP_0008), bit 0, raised unless masked (EdOperations.cs:33
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var a: best_asm.Asm = .init(arena.allocator());
-    const t = try rigOf(a.op("break", .none, .none));
+    const t = try TestRig.of(a.op("break", .none, .none));
     defer t.destroy();
     const m = &t.m;
     m.trap_mask = 1;
-    try step(t, @"break");
+    try t.step(@"break");
     try testing.expectEqual(0, m.trap_bit);
     m.pc = 0;
     m.trap_mask = 0xFFFFFFFE;
-    try testing.expectError(error.Raised, step(t, @"break"));
+    try testing.expectError(error.Raised, t.step(@"break"));
     try testing.expectEqual(errors.bip_0008, m.raised);
 }

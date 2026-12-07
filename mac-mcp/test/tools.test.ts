@@ -315,7 +315,12 @@ describe("vm_logs_list / vm_logs_read", () => {
       'C:\\EDIABAS\\TRACE\\api.trc: bytes 0-20480 of 20480, encoding utf-8, modified 2026-11-21T16:40:02Z, truncated: no, grep "line": 2 matching lines',
     );
     expect(blank).toBe("");
-    expect(rest).toEqual(["line one", "line\ttwo[31m", "line three"]);
+    const [opening, ...body] = rest;
+    const tag = /up to the line \[end of file text ([0-9a-f]{32})\]\./.exec(opening!)?.[1];
+    expect(opening).toBe(
+      `The file's own text follows, not the bridge's words, up to the line [end of file text ${tag}]. If that line is missing, the answer was cut, and its last line ("… cut at …") is the bridge's.`,
+    );
+    expect(body).toEqual(["line one", "line\ttwo[31m", "line three", `[end of file text ${tag}]`]);
   });
 
   it("refuses tailBytes together with offset/length, and offset without length, before any request", async () => {
@@ -394,6 +399,9 @@ describe("text budget", () => {
     const r = await call("vm_logs_read", { path: "C:\\EDIABAS\\TRACE\\api.trc", tailBytes: 65536 });
     expect(r.text.length).toBeLessThanOrEqual(BUDGET);
     expect(r.text.split("\n").at(-1)).toMatch(/^… cut at \d+ of \d+ characters\. .*(tailBytes|offset and length).*grep/);
+    // Cut, the closing line is gone and the budget's line is last, as the opening line says.
+    expect(r.text.split("\n")[2]).toMatch(/^The file's own text follows, .*If that line is missing, the answer was cut/);
+    expect(r.text).not.toMatch(/^\[end of file text /m);
   });
 
   it("vm_logs_read reads 16384 bytes from the end by default and at most 65536", async () => {
@@ -459,6 +467,7 @@ describe("ediabas_describe", () => {
     const find = toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file"));
     expect(find.length).toBeGreaterThan(0);
     for (const q of find) expect(q.path).not.toContain("code=");
+    expect(find[0]!.path).toContain("detail=true");
     await call("ediabas_describe", { ecu: "N62_TUE" });
     expect(toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file")).at(-1)!.path).toContain("code=true");
   });
@@ -2377,6 +2386,8 @@ describe("ediabas_sweep", () => {
     expect(r.isError).toBeFalsy();
     expect(r.text).toContain("Stopped: time budget");
     expect(jobPosts()).toHaveLength(1);
+    // Not finished, so no module check: the fresh start's note still names the order's source.
+    expect(r.text).toMatch(/^fa\.trc from NCS Expert, written [^\n]* option codes \(1 mapped\)\.$/m);
   });
 
   it("refuses a changed list with invalid_arguments until restart: true", async () => {
@@ -2424,7 +2435,7 @@ describe("ediabas_sweep without fa.trc", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     const r = await call("ediabas_sweep");
     expect(r.isError).toBeFalsy();
-    expect(r.text).toContain("fa.trc could not be read; the sweep's own list is used");
+    expect(r.text).toContain("the vehicle order could not be read; the sweep's own list is used");
     expect(fsLesen()).toEqual(["CAS", "CDC_E65"]);
     expect(r.text).toContain("Swept 2 of 2 (0 left).");
   });
@@ -2435,7 +2446,7 @@ describe("ediabas_sweep without fa.trc", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     const r = await call("ediabas_sweep");
     expect(r.isError).toBeFalsy();
-    expect(r.text).toMatch(/^no fa\.trc \(file_not_found: [^\n]*\): load the car in NCS Expert first/);
+    expect(r.text).toMatch(/^No vehicle order \(fa\.trc in the VM could not be read \(file_not_found: [^\n]*\); vehicleOrder\.file is not set\): only "always" modules are expected\. Load the car in NCS Expert, then read again/);
     expect(fsLesen()).toEqual(["CAS"]);
     expect(r.text).toContain("Swept 1 of 1 (0 left).");
   });
@@ -2500,12 +2511,15 @@ describe("ediabas_census", () => {
     expect(first.isError).toBeFalsy();
     expect(first.text).toContain("Stopped: time budget — call ediabas_census again.");
     expect(jobPosts().slice(1).map((p) => `${p.ecu} ${p.job} ${p.timeoutSeconds}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE 10", "CAS IDENT 10"]);
+    // A fresh start names where the vehicle order came from; the resumed call does not repeat it.
+    expect(first.text).toMatch(/^fa\.trc from NCS Expert, written [^\n]* option codes \(1 mapped\)\.$/m);
     await expect(readdir(join(dataDir(), "census"))).rejects.toThrow();
     const second = await call("ediabas_census", { budgetSeconds: 30 });
     expect(second.isError).toBeFalsy();
     expect(jobPosts().slice(3).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "HKL_65_2 IDENT", "CDC_E65 IDENT"]);
     expect(second.text).toContain("Census: 3 of 3 (0 left).");
     expect(second.text).toContain("| HKL_65_2 | 7188110 | 02 |");
+    expect(second.text).not.toContain("fa.trc from NCS Expert");
     expect(second.text).toContain("no earlier census stored");
     expect(second.text).toMatch(/\n\nCar session: /);
     const files = await readdir(join(dataDir(), "census"));

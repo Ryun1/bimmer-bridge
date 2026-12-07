@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError, engineError } from "../src/errors.js";
@@ -38,9 +39,13 @@ interface LogEntry {
   pid?: number;
 }
 
+/** Whole lines only: tests poll this while the fake may be between creating the file and
+ * finishing its line. */
 function readLog(): LogEntry[] {
   if (!existsSync(logPath)) return [];
-  return readFileSync(logPath, "utf8")
+  const text = readFileSync(logPath, "utf8");
+  return text
+    .slice(0, text.lastIndexOf("\n") + 1)
     .split("\n")
     .filter((l) => l.trim())
     .map((l) => JSON.parse(l) as LogEntry);
@@ -104,11 +109,24 @@ describe("NativeClient", () => {
     ]);
   });
 
-  it("a job list with detail is bad_request before anything is sent, as from an agent before 0.12.0", async () => {
-    const c = client([]);
-    const e = await rejection(c.describeFileJobs({ ecu: "NVE_65", detail: true }));
+  it("describeFileJobs sends detail when asked, and not otherwise", async () => {
+    const fileList = { ecu: "CAS", variant: "CAS", jobCount: 0, jobs: [], file: "cas.prg", source: "file", info: {}, tables: [] };
+    const c = client([{ answer: { ok: true, result: fileList } }, { answer: { ok: true, result: fileList } }]);
+    await c.describeFileJobs({ ecu: "CAS", detail: true });
+    await c.describeFileJobs({ ecu: "CAS", detail: false });
+    const requests = readLog()
+      .filter((e) => e.kind === "req")
+      .map((e) => JSON.parse(e.line!) as { method: string; params: unknown });
+    expect(requests.map((r) => r.method)).toEqual(["describeFile", "describeFile"]);
+    expect(requests.map((r) => r.params)).toEqual([{ ecu: "CAS", detail: true }, { ecu: "CAS" }]);
+  });
+
+  it("an engine without detail answers bad_request, which reaches the caller as it is", async () => {
+    const c = client([{ answer: { ok: false, error: { code: "bad_request", message: "unknown key", details: { parameter: "detail" } } } }]);
+    const e = await rejection(c.describeFileJobs({ ecu: "CAS", detail: true }));
     expect(e.code).toBe("bad_request");
-    expect(readLog()).toEqual([]);
+    const sent = readLog().filter((l) => l.kind === "req");
+    expect(sent.map((l) => (JSON.parse(l.line!) as { params: unknown }).params)).toEqual([{ ecu: "CAS", detail: true }]);
   });
 
   it("passes --config when a config path is set", async () => {
@@ -182,14 +200,33 @@ describe("NativeClient", () => {
   });
 
   it("no answer within the timeout during a job is ediabas_request_lost, and the child is killed", async () => {
+    // The test owns the client's clock: only setTimeout/clearTimeout are faked, so the 200 ms
+    // budget passes when the test says, after the fake has the request, and never while the fake
+    // is starting (Node plus type stripping took over 300 ms with the pre-push suites starting
+    // together; the client's timer starts at "spawn", before that).
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const c = client([{ hang: true }, { answer: { ok: true, result: ecus } }], { requestTimeoutMs: 200 });
-    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
-    expect(e.code).toBe("ediabas_request_lost");
+    let settled: unknown;
+    void c.runJob({ ecu: "NVE_65", job: "IDENT" }).then(
+      (r) => (settled = r),
+      (e: unknown) => (settled = e),
+    );
+    // Real time (node:timers/promises is not faked), as long as the fake takes to start and log
+    // the request; the deadline is only a hang guard.
+    for (const end = Date.now() + 30_000; readLog().length === 0 && Date.now() < end; ) await sleep(20);
+    expect(readLog().map((x) => x.kind)).toEqual(["req"]);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBeInstanceOf(BridgeError);
+    expect((settled as BridgeError).code).toBe("ediabas_request_lost");
     const hungPid = readLog()[0]!.pid!;
-    await new Promise((r) => setTimeout(r, 50));
+    for (const end = Date.now() + 30_000; alive(hungPid) && Date.now() < end; ) await sleep(20);
     expect(alive(hungPid)).toBe(false);
+    // The clock stands still, so the fresh child answers however long it takes to start.
     expect((await c.listEcus()).count).toBe(1);
-  });
+    expect(readLog().filter((x) => x.kind === "req")[1]!.pid).not.toBe(hungPid);
+  }, 60_000);
 
   it("the child exiting during describe is engine_unavailable", async () => {
     const c = client([{ exit: 3 }]);
@@ -300,6 +337,22 @@ describe("NativeClient", () => {
     const nulls = await c.health();
     expect(nulls.approvalsProblem).toBeNull();
     expect(nulls.latchPath).toBeNull();
+  });
+
+  it("health parses the state, trace and record folders: absent from an older engine, else null or a string", async () => {
+    const health = {
+      engine: "ediabasd-zig",
+      version: "0.1.0",
+      kline: "0.1.0",
+      ecuPath: "/ecu",
+      cable: { state: "absent", port: null, latency: null },
+    };
+    const folders = { latchPath: "/state/bimmer-bridge/latch.json", stateDir: "/state/bimmer-bridge", traceDir: null, recordDir: "/rec" };
+    const c = client([{ answer: { ok: true, result: health } }, { answer: { ok: true, result: { ...health, ...folders } } }]);
+    const older = await c.health();
+    expect([older.stateDir, older.traceDir, older.recordDir]).toEqual([undefined, undefined, undefined]);
+    const h = await c.health();
+    expect([h.stateDir, h.traceDir, h.recordDir]).toEqual(["/state/bimmer-bridge", null, "/rec"]);
   });
 
   it("kind is native", () => {

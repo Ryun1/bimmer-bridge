@@ -261,6 +261,20 @@ pub const RefusalInfo = struct {
     frame: [64]u8,
 };
 
+/// The open's latency label: "1ms" or "16ms" when that was asked, the driver took it, and
+/// the driver reports that value back or reports nothing (macOS never does); "unsupported"
+/// when the set failed, the value asked is neither 1 nor 16, or the driver reports another
+/// value than was asked (a udev rule or another tool set it, or the driver ignored the flag).
+fn labelFor(asked_ms: u8, set_ok: bool, reported_ms: ?u8) []const u8 {
+    if (!set_ok) return "unsupported";
+    if (reported_ms) |r| if (r != asked_ms) return "unsupported";
+    return switch (asked_ms) {
+        1 => "1ms",
+        16 => "16ms",
+        else => "unsupported",
+    };
+}
+
 pub const Session = struct {
     alloc: std.mem.Allocator,
     device: union(enum) { port: Port, replay: Replay },
@@ -278,18 +292,22 @@ pub const Session = struct {
 
     /// Opens the cable (FTDI 0403:6001 only) with its lock, exclusive access and the latency
     /// asked for (1 or 16 ms; the caller checks the value).
-    pub fn openDevice(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, latency_ms: u8) OpenError!*Session {
+    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+    /// (ediabasd/src/testing/symbols.zig).
+    pub noinline fn openDevice(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, latency_ms: u8) OpenError!*Session {
         return openDeviceOpts(alloc, path, record_dir, lock_dir, true, latency_ms);
     }
 
     /// openDevice, with the FTDI check optional (tests open ptys).
-    pub fn openDeviceOpts(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, require_ftdi: bool, latency_ms: u8) OpenError!*Session {
+    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+    /// (ediabasd/src/testing/symbols.zig).
+    pub noinline fn openDeviceOpts(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, require_ftdi: bool, latency_ms: u8) OpenError!*Session {
         var p = try Port.open(path, .{ .require_ftdi = require_ftdi, .lock_dir = lock_dir });
         errdefer p.close();
         const latency_ok = if (p.setLatency(latency_ms)) |_| true else |_| false;
         const s = try alloc.create(Session);
         s.* = .{ .alloc = alloc, .device = .{ .port = p } };
-        s.latency_label = if (!latency_ok) "unsupported" else if (latency_ms == 1) "1ms" else if (latency_ms == 16) "16ms" else "unsupported";
+        s.latency_label = labelFor(latency_ms, latency_ok, port_mod.reportedLatencyMs(path));
         if (record_dir) |d| {
             if (recording.Writer.create(d)) |w| s.rec = w else |_| {}
         }
@@ -301,12 +319,16 @@ pub const Session = struct {
     }
 
     /// The latency the open applied ("1ms", "16ms" or "unsupported"); "" for a replay.
+    /// On Linux "applied" is what the driver reports back, when it reports (labelFor).
     pub fn latencyLabel(self: *const Session) []const u8 {
         return self.latency_label;
     }
 
     /// Opens a recording in place of the cable, replayed leniently. A missing file is NoDevice.
-    pub fn openReplay(alloc: std.mem.Allocator, recording_path: []const u8) recording.LoadError!*Session {
+    /// `noinline`: a needle of the installed executable's symbol check (ediabasd/src/main.zig),
+    /// found by name in the dev build (ediabasd/src/dev/replay_main.zig) and the root test
+    /// binary (ediabasd/src/testing/symbols.zig), ReleaseSafe included.
+    pub noinline fn openReplay(alloc: std.mem.Allocator, recording_path: []const u8) recording.LoadError!*Session {
         return openReplayOpts(alloc, recording_path, .{});
     }
 
@@ -315,7 +337,10 @@ pub const Session = struct {
     /// device session's does. A strict open of a recording with a recv that has no want (one
     /// from before 2026-12-04) is BadRecording. Unlike a device open, a replay asked to record
     /// fails (Io) when its recording cannot be created: on a replay the recording is the point.
-    pub fn openReplayOpts(alloc: std.mem.Allocator, recording_path: []const u8, opts: ReplayOptions) recording.LoadError!*Session {
+    /// `noinline`: a needle of the installed executable's symbol check (ediabasd/src/main.zig),
+    /// found by name in the dev build (ediabasd/src/dev/replay_main.zig) and the root test
+    /// binary (ediabasd/src/testing/symbols.zig), ReleaseSafe included.
+    pub noinline fn openReplayOpts(alloc: std.mem.Allocator, recording_path: []const u8, opts: ReplayOptions) recording.LoadError!*Session {
         var r = try recording.load(alloc, recording_path);
         errdefer r.deinit();
         if (opts.strict) {
@@ -825,17 +850,51 @@ test "inter-byte pacing" {
     try testing.expectEqual(Reason.ok, s.setInterByte(5));
     var arrivals = Arrivals{ .fd = pty.master };
     const t = try std.Thread.spawn(.{}, Arrivals.run, .{ &arrivals, 4 });
+    const start = libc.monotonicNs();
     try testing.expectEqual(Reason.ok, s.send(&.{ 0x81, 0x12, 0xF1, 0x3E }));
     t.join();
     try testing.expectEqual(@as(usize, 4), arrivals.count);
-    const spread_ms = (arrivals.times[3] - arrivals.times[0]) / std.time.ns_per_ms;
-    try testing.expect(spread_ms >= 3 * 5 - 1);
+    // Byte i is due i steps (the 5 ms inter-byte time plus a byte time) after the send starts,
+    // so it cannot be seen sooner. Timed from the send's start, not from the first arrival: a
+    // reader thread that starts or wakes late reads several bytes at once and gives them one
+    // time, which squeezed the old first-to-last spread under its bound on a busy machine.
+    // Measured this way, lateness only adds.
+    for (1..4) |i| try testing.expect(arrivals.times[i] - start >= i * 5 * std.time.ns_per_ms);
 }
 
-fn cancelAfter(s: *Session, ms: u64) void {
-    libc.sleepNs(ms * std.time.ns_per_ms);
-    s.cancel(true);
-}
+/// Cancels s after ms and keeps the times just before and just after it did, so a test can
+/// check that what was cancelled returned after the cancel, and how soon after.
+const Canceller = struct {
+    s: *Session,
+    before_ns: u64 = 0,
+    after_ns: u64 = 0,
+
+    fn run(self: *Canceller, ms: u64) void {
+        libc.sleepNs(ms * std.time.ns_per_ms);
+        self.before_ns = libc.monotonicNs();
+        self.s.cancel(true);
+        self.after_ns = libc.monotonicNs();
+    }
+
+    /// What a cancel test shows besides the cancelled reason; end is when the call returned.
+    fn check(self: *const Canceller, end: u64) !void {
+        // It returned because of the cancel: not before the cancel was being set...
+        try testing.expect(end >= self.before_ns);
+        // ... and soon after it was set, as kline/README.md promises (about 10 ms: one poll or
+        // sleep slice). Timed from the cancel, so the thread start and its late wake-up from
+        // the 50 ms sleep (which took a CI runner over 200 ms) are outside the window; what
+        // is left is one slice and this thread's own wake-up, which the slack is for. A call
+        // that ran on to its own end (seconds here) fails this too, so the time from the call's
+        // start, which a late thread start stretches, is not checked.
+        try testing.expect(end -| self.after_ns < cancel_slack_ns);
+    }
+};
+
+/// Slack over the 10 ms cancel promise for a busy machine's wake-up (see Canceller.check).
+/// Under background priority beside another suite a cancel took at most 18 ms in a receive and
+/// 214 ms in a paced send, whose 10 ms sleeps macOS stretches for a background process (48
+/// runs); a 1000 ms poll or sleep slice (about 950 ms here) still fails.
+const cancel_slack_ns: u64 = 500 * std.time.ns_per_ms;
 
 test "cancel interrupts a blocked receive" {
     var pty = try Pty.open();
@@ -844,13 +903,15 @@ test "cancel interrupts a blocked receive" {
     defer lock.cleanup();
     const s = try openPty(&pty, &lock, null);
     defer s.close();
-    const t = try std.Thread.spawn(.{}, cancelAfter, .{ s, 50 });
-    const start = libc.monotonicNs();
+    var c = Canceller{ .s = s };
+    const t = try std.Thread.spawn(.{}, Canceller.run, .{ &c, 50 });
     var buf: [4]u8 = undefined;
     const r = s.receive(&buf, 5000, 100);
+    const end = libc.monotonicNs();
     t.join();
     try testing.expectEqual(Reason.cancelled, r);
-    try testing.expect(libc.monotonicNs() - start < 200 * std.time.ns_per_ms);
+    // Nothing is ever written, so the only other way out is the receive's 5000 ms timeout.
+    try c.check(end);
     // Cleared by the caller; then the port works again.
     s.cancel(false);
     try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
@@ -865,13 +926,14 @@ test "cancel interrupts a paced send during a long inter-byte time" {
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
     try testing.expectEqual(Reason.ok, s.setInterByte(5000));
-    const t = try std.Thread.spawn(.{}, cancelAfter, .{ s, 50 });
-    const t0 = libc.monotonicNs();
+    var c = Canceller{ .s = s };
+    const t = try std.Thread.spawn(.{}, Canceller.run, .{ &c, 50 });
     const r = s.send(&ident);
-    const elapsed = libc.monotonicNs() - t0;
+    const end = libc.monotonicNs();
     t.join();
     try testing.expectEqual(Reason.cancelled, r);
-    try testing.expect(elapsed < 500 * std.time.ns_per_ms);
+    // Uncancelled, the second byte is not due until 5000 ms after the first (25 s for the frame).
+    try c.check(end);
     // The first byte goes at once; the cancel lands while waiting for the second.
     var buf: [16]u8 = undefined;
     try testing.expect(readMaster(pty.master, &buf, 50) <= 1);
@@ -963,6 +1025,19 @@ test "open records the latency asked for, or unsupported" {
     const n = std.c.read(fd, &buf, buf.len);
     try testing.expect(n > 0);
     try testing.expect(std.mem.indexOf(u8, buf[0..@intCast(n)], "\"latency\":\"unsupported\"") != null);
+}
+
+test "labelFor: the label is what the driver reports when it reports, else what was set" {
+    try testing.expectEqualStrings("1ms", labelFor(1, true, null));
+    try testing.expectEqualStrings("1ms", labelFor(1, true, 1));
+    try testing.expectEqualStrings("16ms", labelFor(16, true, 16));
+    try testing.expectEqualStrings("16ms", labelFor(16, true, null));
+    try testing.expectEqualStrings("unsupported", labelFor(1, true, 16));
+    try testing.expectEqualStrings("unsupported", labelFor(16, true, 1));
+    try testing.expectEqualStrings("unsupported", labelFor(1, false, 1));
+    try testing.expectEqualStrings("unsupported", labelFor(1, false, null));
+    try testing.expectEqualStrings("unsupported", labelFor(5, true, 5));
+    try testing.expectEqualStrings("unsupported", labelFor(0, true, null));
 }
 
 test "a replay has no latency label" {
@@ -1154,7 +1229,10 @@ test "replay runs out" {
     var more: [1]u8 = undefined;
     const start = libc.monotonicNs();
     try testing.expectEqual(Reason.timeout, s.receive(&more, 5000, 50));
-    try testing.expect(libc.monotonicNs() - start < 50 * std.time.ns_per_ms);
+    // The same reason would come from waiting out the 5000 ms timeout, so time tells them apart:
+    // a replay answers from memory at once, and under half the timeout leaves a busy machine
+    // all the room it needs (the old 50 ms bound could be lost to one preemption).
+    try testing.expect(libc.monotonicNs() - start < 2500 * std.time.ns_per_ms);
     try testing.expectEqual(Reason.replay_mismatch, s.send(&ident));
 }
 

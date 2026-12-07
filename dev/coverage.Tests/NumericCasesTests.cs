@@ -193,6 +193,39 @@ public sealed class NumericCasesTests
                ?? throw new InvalidOperationException("EdiabasNet._trapBitDict is not a Dictionary<ErrorCodes, uint>");
     }
 
+    /// The dates of the date section: three where ISO 8601 and .NET's FirstFourDayWeek rule part
+    /// at the year's end (2007-12-31, 2008-12-29, 2024-12-30: .NET counts week 53, ISO 8601 week
+    /// 1), two Sundays in a year's first days (2010-01-03, 2021-01-03: weekday 7, week 53 of the
+    /// year before), a 29 February (2024-02-29), a Sunday late in a year (2026-12-06), a New
+    /// Year's Day that is a Thursday (2026-01-01, week 1) and a day in the middle of a year
+    /// (2000-06-15, year byte 00).
+    static readonly string[] DateInputs =
+        ["2007-12-31", "2008-12-29", "2010-01-03", "2021-01-03", "2024-12-30", "2024-02-29", "2026-12-06", "2026-01-01", "2000-06-15"];
+
+    /// The five bytes OpDate (EdOperations.cs:436) stores for a date, by its expressions: day,
+    /// month, year % 100, GetWeekOfYear(FirstFourDayWeek, Monday) on the invariant calendar, and
+    /// the weekday with Sunday as 7.
+    static byte[] OpDateBytes(DateTime saveNow)
+    {
+        byte[] resultArray = new byte[5];
+        resultArray[0] = (byte)saveNow.Day;
+        resultArray[1] = (byte)saveNow.Month;
+        resultArray[2] = (byte)(saveNow.Year % 100);
+        resultArray[3] = (byte)CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(saveNow, CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday);
+        byte dayOfWeek = (byte)saveNow.DayOfWeek;
+        if (dayOfWeek == 0)
+        {
+            dayOfWeek = 7;
+        }
+
+        resultArray[4] = dayOfWeek;
+        return resultArray;
+    }
+
+    static List<string> DateCases() => DateInputs.Select(d =>
+        "\"date\": " + Str(d) + ", \"bytes\": " + Str(Convert.ToHexString(OpDateBytes(DateTime.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture)))))
+        .ToList();
+
     static List<string> TrapBitCases() => TrapBitDict()
         .OrderBy(kv => kv.Value)
         .Select(kv => "\"name\": " + Str(kv.Key.ToString()) + ", \"bit\": " + kv.Value.ToString(CultureInfo.InvariantCulture))
@@ -212,6 +245,7 @@ public sealed class NumericCasesTests
             + "errorTexts: EdiabasNet.GetErrorDescription for every ErrorCodes member, in numeric order. "
             + "errorNames: for every distinct ErrorCodes number, ascending, the name ((ErrorCodes)code).ToString() gives (code a JSON number). "
             + "trapBits: EdiabasNet's private _trapBitDict, the errors with their own trap bit (every other error sets bit 0), in bit order (bit a JSON number). "
+            + "date: the five bytes OpDate (EdOperations.cs:436) stores on that date, as upper-case hex: day, month, year % 100, the week of the year by .NET's GetWeekOfYear(FirstFourDayWeek, Monday) on the invariant calendar (not ISO 8601 at the year's end), the weekday with Sunday 7. "
             + "\"throws\" names the exception a case threw.")).Append(",\n");
         Section(sb, "stringToValue", StringToValueCases());
         Section(sb, "stringToFloat", StringToFloatCases());
@@ -220,7 +254,8 @@ public sealed class NumericCasesTests
         Section(sb, "casts", CastCases());
         Section(sb, "errorTexts", ErrorTextCases());
         Section(sb, "errorNames", ErrorNameCases());
-        Section(sb, "trapBits", TrapBitCases(), last: true);
+        Section(sb, "trapBits", TrapBitCases());
+        Section(sb, "date", DateCases(), last: true);
         sb.Append("}\n");
         return sb.ToString();
     }
@@ -266,6 +301,20 @@ public sealed class NumericCasesTests
         var errorTexts = ErrorTextCases();
         Assert.Equal(Enum.GetValues<EdiabasNet.ErrorCodes>().Length, errorTexts.Count);
         Assert.DoesNotContain(errorTexts, c => c.Contains("\"throws\"", StringComparison.Ordinal));
+    }
+
+    /// The date section is OpDate's expressions on each date: 2007-12-31 is a Monday in .NET's
+    /// week 53 (ISO 8601 says week 1 of 2008), 2010-01-03 a Sunday (weekday 7) in week 53 of 2009.
+    [Fact]
+    public void Date_cases_are_what_OpDate_computes()
+    {
+        var cases = DateCases();
+        Assert.Equal(DateInputs.Length, cases.Count);
+        Assert.Contains("\"date\": \"2007-12-31\", \"bytes\": \"1F0C073501\"", cases);
+        Assert.Contains("\"date\": \"2010-01-03\", \"bytes\": \"03010A3507\"", cases);
+        Assert.Contains("\"date\": \"2024-02-29\", \"bytes\": \"1D02180904\"", cases);
+        Assert.Contains(DateInputs, d => DateTime.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture).DayOfWeek == DayOfWeek.Sunday);
+        Assert.Contains(DateInputs, d => d.EndsWith("-02-29", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -28,9 +28,16 @@ const ecu_folder = @import("../ecu_folder.zig");
 const win1252 = @import("../win1252.zig");
 const Allocator = std.mem.Allocator;
 
-pub const Error = error{ NotSgbd, FileNotFound, OutOfMemory };
+/// Ambiguous: two files in the folder have the name asked for in different letter case (a
+/// case-sensitive folder, Linux; ecu_folder.ReadError.Ambiguous). Unlike NotSgbd and
+/// FileNotFound it is never left out: a used file that is ambiguous fails the open, so a job
+/// never runs without base jobs it would have had, nor with one of the two picked by the listing.
+/// Canceled: the task's cancel request was delivered to one of the loader's Io calls; it is
+/// handed on, never taken for a missing file (ruling R-fopencancel: tabsetex in a job ends it
+/// cancelled), and an open it reaches fails with it.
+pub const Error = error{ NotSgbd, FileNotFound, Ambiguous, OutOfMemory, Canceled };
 
-/// Why open() failed, for the file opened: the reason it is NotSgbd or FileNotFound.
+/// Why open() failed, for the file opened: the reason it is NotSgbd, FileNotFound or Ambiguous.
 pub const Diagnostic = struct { message: []const u8 = "" };
 
 /// One file: the SGBD itself or one it uses.
@@ -81,32 +88,76 @@ pub const Program = struct {
 
 /// Reads a file of the Ecu folder by the name EdiabasLib opens it by (`name.prg` or
 /// `name.grp`, lower-cased). FileNotFound when there is none; NotSgbd when it cannot be one
-/// (larger than sgbd.max_file_bytes).
+/// (larger than sgbd.max_file_bytes); Ambiguous when two files differ only by letter case.
 pub const Loader = struct {
     ctx: *anyopaque,
     loadFn: *const fn (ctx: *anyopaque, arena: Allocator, name: []const u8) Error![]const u8,
+    /// A new open begins (the engine calls it before it resolves or opens an SGBD): a loader
+    /// that answers from a listing of the folder lists it again at its next lookup. Null: the
+    /// loader keeps nothing between lookups.
+    forgetFn: ?*const fn (ctx: *anyopaque) void = null,
 
     pub fn dir(d: *DirLoader) Loader {
-        return .{ .ctx = d, .loadFn = DirLoader.load };
+        return .{ .ctx = d, .loadFn = DirLoader.load, .forgetFn = DirLoader.forget };
     }
 
     fn load(self: Loader, arena: Allocator, name: []const u8) Error![]const u8 {
         return self.loadFn(self.ctx, arena, name);
     }
+
+    pub fn forget(self: Loader) void {
+        if (self.forgetFn) |f| f(self.ctx);
+    }
 };
 
 /// The Ecu folder on disk: the file `name` names, matched without case as ecu_folder.zig matches
 /// names (ecu_folder.readFile). `dir` must be open for iteration.
+///
+/// With `cache` set, the folder is listed at most once per open SGBD (ruling F16): at the first
+/// lookup after Loader.forget, into `cache` (reset there), and every later lookup (the uses list,
+/// tabsetex) is answered from that listing; only the file found is opened and read. So an SGBD
+/// whose uses list names thousands of files costs one listing, not one per name. A file added
+/// or removed after the listing is not seen until the next open (README D28). Without
+/// `cache`, each lookup lists the folder (ecu_folder.readFile).
 pub const DirLoader = struct {
     io: std.Io,
     dir: std.Io.Dir,
+    cache: ?*std.heap.ArenaAllocator = null,
+    /// The listing `cache` holds, null until a lookup takes it.
+    names: ?[]const []const u8 = null,
+    /// How many times the folder was listed for a lookup (the F16 test counts them).
+    listings: usize = 0,
+
+    fn forget(ctx: *anyopaque) void {
+        const self: *DirLoader = @ptrCast(@alignCast(ctx));
+        self.names = null;
+    }
 
     fn load(ctx: *anyopaque, arena: Allocator, name: []const u8) Error![]const u8 {
         const self: *DirLoader = @ptrCast(@alignCast(ctx));
-        const data = ecu_folder.readFile(self.io, arena, self.dir, name) catch |e| return switch (e) {
+        const read = if (self.cache) |cache| listed: {
+            const names = self.names orelse names: {
+                _ = cache.reset(.retain_capacity);
+                self.listings += 1;
+                const n = ecu_folder.listFiles(self.io, cache.allocator(), self.dir) catch |e| return switch (e) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    error.Canceled => error.Canceled,
+                    error.FolderUnreadable, error.Ambiguous => error.FileNotFound,
+                };
+                self.names = n;
+                break :names n;
+            };
+            break :listed ecu_folder.readListed(self.io, arena, self.dir, names, name);
+        } else direct: {
+            self.listings += 1;
+            break :direct ecu_folder.readFile(self.io, arena, self.dir, name);
+        };
+        const data = read catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.NotSgbd,
+            error.Ambiguous => error.Ambiguous,
             error.Unreadable, error.FolderUnreadable => error.FileNotFound,
+            error.Canceled => error.Canceled,
         };
         return data orelse error.FileNotFound;
     }
@@ -130,7 +181,35 @@ pub fn open(arena: Allocator, loader: Loader, name: []const u8, diag: *Diagnosti
         },
         else => |other| return loadFailed(arena, diag, other, prg),
     };
+    return openData(arena, loader, file_name, data, diag);
+}
 
+/// OpenSgbdFs (:3926) as the engine runs it: exactly `file_name`, SgbdFileName with its
+/// extension (`x.prg`, or `x.grp` while a group's IDENTIFIKATION runs), lower-cased; no other
+/// extension is tried, as Path.Combine(EcuPath, SgbdFileName) tries none. So a group whose
+/// IDENTIFIKATION names the group itself (SgbdFileName `x.prg`, with only `x.grp` in the folder)
+/// opens nothing, as upstream's. The name goes through the loader's lookup like any other: a
+/// name that is not a plain file name of the folder is FileNotFound.
+pub fn openFile(arena: Allocator, loader: Loader, file_name: []const u8, diag: *Diagnostic) Error!Program {
+    const name = try lowerAlloc(arena, file_name);
+    const data = loader.load(arena, name) catch |e| return loadFailed(arena, diag, e, name);
+    return openData(arena, loader, name, data, diag);
+}
+
+/// GetJobList's names (:4897) of `unit`, in its job table's order, every entry: what ReadAllJobs'
+/// JobInfoArray holds of the file (:4887), repeated names included (Program.jobs leaves them
+/// out; `_JOBS` lists them). Read from the bytes the open read the same table from.
+pub fn jobNames(arena: Allocator, unit: *const Unit) Error![]const []const u8 {
+    var diag: Diagnostic = .{};
+    const r: Reader = .{ .data = unit.data, .arena = arena, .diag = &diag, .file = unit.name };
+    const list = try readJobList(r);
+    const out = try arena.alloc([]const u8, list.jobs.len);
+    for (out, list.jobs) |*n, j| n.* = j.name;
+    return out;
+}
+
+/// The rest of open and openFile: `data` is `file_name`'s.
+fn openData(arena: Allocator, loader: Loader, file_name: []const u8, data: []const u8, diag: *Diagnostic) Error!Program {
     // OpenSgbdFs's order (:3942): uses, version, then the jobs; GetFileType ran before it.
     const r: Reader = .{ .data = data, .arena = arena, .diag = diag, .file = file_name };
     if (data.len > sgbd.max_file_bytes) return r.fail("the file is larger than {d} bytes", .{sgbd.max_file_bytes});
@@ -150,7 +229,7 @@ pub fn open(arena: Allocator, loader: Loader, name: []const u8, diag: *Diagnosti
         const used_name = try std.mem.concat(arena, u8, &.{ try lowerAlloc(arena, used), ".prg" });
         const gop = try loaded.getOrPut(arena, try foldAlloc(arena, used_name));
         if (gop.found_existing) continue;
-        const unit, const list = try openUsed(arena, loader, used_name) orelse continue;
+        const unit, const list = (openUsed(arena, loader, used_name) catch |e| return loadFailed(arena, diag, e, used_name)) orelse continue;
         if (units.items.len > std.math.maxInt(u16)) return r.fail("it uses more than {d} files", .{std.math.maxInt(u16)});
         try units.append(arena, unit);
         try lists.append(arena, list);
@@ -173,10 +252,10 @@ pub fn open(arena: Allocator, loader: Loader, name: []const u8, diag: *Diagnosti
 }
 
 /// A used file and its jobs, or null when ReadAllJobs would leave it out: not found (:4862) or
-/// GetJobList failing on it (:4855).
+/// GetJobList failing on it (:4855). Ambiguous is not left out: the open fails.
 fn openUsed(arena: Allocator, loader: Loader, name: []const u8) Error!?struct { Unit, []const RawJob } {
     const data = loader.load(arena, name) catch |e| switch (e) {
-        error.OutOfMemory => return error.OutOfMemory,
+        error.OutOfMemory, error.Ambiguous, error.Canceled => |fatal| return fatal,
         error.FileNotFound, error.NotSgbd => return null,
     };
     if (data.len > sgbd.max_file_bytes) return null;
@@ -194,8 +273,10 @@ fn openUsed(arena: Allocator, loader: Loader, name: []const u8) Error!?struct { 
 fn loadFailed(arena: Allocator, diag: *Diagnostic, e: Error, file_name: []const u8) Error {
     return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
+        error.Canceled => error.Canceled,
         error.NotSgbd => report(arena, diag, error.NotSgbd, "{s}: the file is larger than {d} bytes", .{ file_name, sgbd.max_file_bytes }),
         error.FileNotFound => report(arena, diag, error.FileNotFound, "{s} is not in the folder", .{file_name}),
+        error.Ambiguous => report(arena, diag, error.Ambiguous, "{s}: two files in the folder have this name in different letter case", .{file_name}),
     };
 }
 
@@ -252,7 +333,7 @@ fn readJobList(r: Reader) Error!JobList {
 
 /// `utf8` lower-cased code point by code point by win1252.zig's table (others kept), as
 /// ToLower(InvariantCulture) lower-cases a Windows-1252 name.
-fn lowerAlloc(a: Allocator, utf8: []const u8) Allocator.Error![]u8 {
+pub fn lowerAlloc(a: Allocator, utf8: []const u8) Allocator.Error![]u8 {
     return mapAlloc(a, utf8, win1252.lower);
 }
 
@@ -331,6 +412,7 @@ const Reader = struct {
 const testing = std.testing;
 const SgbdBuilder = @import("../testing/sgbd_builder.zig").SgbdBuilder;
 const test_ecu = @import("../testing/ecu.zig");
+const caseSensitive = test_ecu.caseSensitive;
 
 /// Files by name, as a folder would hold them; also records the names asked for.
 const MemLoader = struct {
@@ -619,6 +701,58 @@ test "a used group file is missing: a used file is only ever a .prg" {
     try testing.expectError(error.FileNotFound, open(a, .dir(&d), "notes", &diag));
     try testing.expectEqualStrings("notes.prg and notes.grp are not in the folder", diag.message);
     try testing.expectError(error.FileNotFound, open(a, .dir(&d), "../top", &diag));
+}
+
+test "the Ecu folder on disk: a main file and a used file are found whatever their case on disk" {
+    // On Linux this is the proof that a used file named in another case than its uses entry is
+    // found; on a Mac's default volume any case would be.
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var b0: SgbdBuilder = .init(a);
+    var b1: SgbdBuilder = .init(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "MAIN.PRG", .data = b0.uses(&.{"BASE1"}).job("A", "", null).build() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "Base1.PRG", .data = b1.job("B", "", null).build() });
+    var d: DirLoader = .{ .io = io, .dir = tmp.dir };
+    var diag: Diagnostic = .{};
+    const p = try open(a, .dir(&d), "main", &diag);
+    try testing.expectEqual(2, p.units.len);
+    try testing.expectEqualStrings("main.prg", p.units[0].name);
+    try testing.expectEqualStrings("base1.prg", p.units[1].name);
+    try testing.expectEqual(1, p.job("B").?.unit);
+}
+
+test "two files that differ only by letter case fail the open, a main file or a used one" {
+    // Not left out as a used file that is missing is: the job would run without base jobs it
+    // has with either file, or with one of the two picked by the listing.
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    if (!try caseSensitive(io, tmp.dir)) return error.SkipZigTest;
+    var b0: SgbdBuilder = .init(a);
+    var b1: SgbdBuilder = .init(a);
+    var b2: SgbdBuilder = .init(a);
+    const base = b1.job("B", "", null).build();
+    try tmp.dir.writeFile(io, .{ .sub_path = "top.prg", .data = b0.uses(&.{"Base1"}).job("A", "", null).build() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "base1.prg", .data = base });
+    try tmp.dir.writeFile(io, .{ .sub_path = "BASE1.PRG", .data = base });
+    try tmp.dir.writeFile(io, .{ .sub_path = "Dup.prg", .data = b2.job("D", "", null).build() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "dup.PRG", .data = b2.build() });
+    var d: DirLoader = .{ .io = io, .dir = tmp.dir };
+    var diag: Diagnostic = .{};
+
+    try testing.expectError(error.Ambiguous, open(a, .dir(&d), "top", &diag));
+    try testing.expectEqualStrings("base1.prg: two files in the folder have this name in different letter case", diag.message);
+    try testing.expectError(error.Ambiguous, open(a, .dir(&d), "DUP", &diag));
+    try testing.expectEqualStrings("dup.prg: two files in the folder have this name in different letter case", diag.message);
+    // Opened itself, the used file is refused the same way.
+    try testing.expectError(error.Ambiguous, open(a, .dir(&d), "base1", &diag));
 }
 
 test "a file that uses itself: uses are read one level deep, as upstream" {

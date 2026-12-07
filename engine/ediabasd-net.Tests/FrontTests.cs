@@ -67,6 +67,34 @@ public sealed class FrontTests : IDisposable
     }
 
     [Fact]
+    public void DescribeFile_Detail_ListsEachJobsArgumentsAndResults()
+    {
+        var r = Call("describeFile", "{\"ecu\":\"cmd_test1\",\"detail\":true}");
+        Assert.True(r.Ok);
+        var json = JsonSerializer.Serialize(r.Result, ApiJson.Options);
+        Assert.Contains("\"arguments\":[", json);
+        Assert.Contains("\"results\":[", json);
+    }
+
+    [Fact]
+    public void DescribeFile_WithoutDetail_HasNeitherKey()
+    {
+        var json = JsonSerializer.Serialize(Call("describeFile", "{\"ecu\":\"cmd_test1\"}").Result, ApiJson.Options);
+        Assert.DoesNotContain("\"arguments\"", json);
+        Assert.DoesNotContain("\"results\"", json);
+    }
+
+    [Theory]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"job\":\"TEST_MATH\",\"detail\":true}", "detail applies to the job list, not one job or a table.")]
+    [InlineData("{\"ecu\":\"cmd_test1\",\"detail\":\"yes\"}", "detail must be true or false.")]
+    public void DescribeFile_Detail_Misused_IsBadRequest(string body, string message)
+    {
+        var r = Call("describeFile", body);
+        Assert.Equal(ApiErrors.BadRequest, r.Error!.Code);
+        Assert.Equal(message, r.Error.Message);
+    }
+
+    [Fact]
     public void DescribeFile_OneJob_HasArgumentsAndResults()
     {
         var b = Body(Call("describeFile", "{\"ecu\":\"cmd_test2\",\"job\":\"INFO\"}"));
@@ -385,6 +413,86 @@ public sealed class FrontTests : IDisposable
     }
 
     [Fact]
+    public void Health_ReportsItsFolders()
+    {
+        var c = HostTests.Config(_state);
+        c.TraceDir = Directory.CreateDirectory(Path.Combine(_state, "trace")).FullName;
+        c.RecordDir = Directory.CreateDirectory(Path.Combine(_state, "record")).FullName;
+        using var host = TestHost.Create(c);
+        var health = Assert.IsType<NativeHealth>(new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null).Result);
+        Assert.Equal(Path.GetDirectoryName(health.LatchPath), health.StateDir);
+        Assert.Equal(_state, health.StateDir);
+        Assert.Equal(Path.Combine(_state, "trace"), health.TraceDir);
+        Assert.Equal(Path.Combine(_state, "record"), health.RecordDir);
+    }
+
+    [Fact]
+    public void Health_WithALatchInMemory_HasNoStateFolder()
+    {
+        var c = HostTests.Config("");
+        c.TraceDir = _state;
+        using var host = TestHost.Create(c);
+        var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
+        var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.Null(health.LatchPath);
+        Assert.Null(health.StateDir);
+        Assert.Equal(_state, health.TraceDir);
+        Assert.Null(health.RecordDir);
+        var b = Body(r);
+        Assert.Equal(JsonValueKind.Null, b.GetProperty("stateDir").ValueKind);
+        Assert.Equal(JsonValueKind.Null, b.GetProperty("recordDir").ValueKind);
+    }
+
+    /// dev/golden/health-folders.json, which ediabasd/src/health.zig's "health: the shared
+    /// folder cases" reads too: the same config and environment give both engines the same keys,
+    /// in the same order, and the same folders.
+    [Fact]
+    public void Health_FolderCases()
+    {
+        var text = File.ReadAllText(GoldenFile("health-folders.json"));
+        using var file = JsonDocument.Parse(text);
+        var keys = file.RootElement.GetProperty("keys").EnumerateArray().Select(k => k.GetString()).ToArray();
+        var n = 0;
+        foreach (var c in file.RootElement.GetProperty("cases").EnumerateArray())
+        {
+            var name = c.GetProperty("name").GetString();
+            var root = Directory.CreateDirectory(Path.Combine(_state, "case" + n++)).FullName;
+            string Rooted(string s) => s.Replace("$ROOT", root);
+            var path = Path.Combine(root, "config.json");
+            File.WriteAllText(path, Rooted(c.GetProperty("config").GetRawText()));
+            var env = c.GetProperty("env").EnumerateObject().ToDictionary(p => p.Name, p => (string?)Rooted(p.Value.GetString()!));
+            var (config, errors) = NativeConfig.Load(path, env);
+            Assert.True(config != null, name + ": " + string.Join("; ", errors));
+            using var host = TestHost.Create(config!);
+            var b = Body(new Front(host, new AuditLog(Path.Combine(root, "audit.log"))).Handle("health", null));
+            Assert.Equal(keys, b.EnumerateObject().Select(p => p.Name).ToArray());
+            Assert.Equal(["latchPath", "stateDir", "traceDir", "recordDir"], c.GetProperty("expect").EnumerateObject().Select(p => p.Name).ToArray());
+            foreach (var want in c.GetProperty("expect").EnumerateObject())
+            {
+                var got = b.GetProperty(want.Name);
+                Assert.True(want.Value.ValueKind == got.ValueKind, $"{name}: {want.Name} is {got.GetRawText()}");
+                if (want.Value.ValueKind == JsonValueKind.String)
+                {
+                    Assert.Equal(Rooted(want.Value.GetString()!), got.GetString());
+                }
+            }
+        }
+
+        Assert.Equal(6, n);
+    }
+
+    static string GoldenFile(string name)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "dev", "golden", name);
+            if (File.Exists(candidate)) return candidate;
+        }
+
+        throw new FileNotFoundException("dev/golden/" + name + " not found above " + AppContext.BaseDirectory);
+    }
+
+    [Fact]
     public void Health_ListsCableHolders()
     {
         var c = HostTests.Config(_state);
@@ -400,6 +508,49 @@ public sealed class FrontTests : IDisposable
         var holder = doc.RootElement.GetProperty("cable").GetProperty("holders")[0];
         Assert.Equal(4242, holder.GetProperty("pid").GetInt32());
         Assert.Equal("screen", holder.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public void Health_gives_the_hosts_own_cable_when_it_has_one()
+    {
+        // A configured port: the installed engine's health asks libkline about it and for its
+        // holders. The control below shows that path counts.
+        var c = HostTests.Config(_state);
+        c.Port = TestHost.NoPort;
+        var holders = 0;
+        var own = 0;
+        using var host = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"), new MemoryLatch(), TestHost.OwnGate,
+            _ => { holders++; return []; }, () => { own++; return new CableHealth("replay", "/recordings/one.jsonl", null, []); });
+        var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
+        var cable = Assert.IsType<NativeHealth>(r.Result).Cable;
+        Assert.Equal("replay", cable.State);
+        Assert.Equal("/recordings/one.jsonl", cable.Port);
+        Assert.Null(cable.Latency);
+        Assert.Empty(cable.Holders);
+        Assert.Equal(1, own);
+        Assert.Equal(0, holders);
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options)))
+        {
+            Assert.Equal("{\"state\":\"replay\",\"port\":\"/recordings/one.jsonl\",\"latency\":null,\"holders\":[]}", doc.RootElement.GetProperty("cable").GetRawText());
+        }
+
+        // With no port configured, a host with its own cable has no port to resolve: it does
+        // not look for an FTDI cable, so a job's holder check asks nothing.
+        c.Port = null;
+        Assert.Null(host.ResolvePort());
+        Assert.Null(host.CableBusy());
+        Assert.Equal(0, holders);
+
+        // The control: the same config and holder lookup without an own cable asks for the
+        // port's holders, and the cable is not the replay's.
+        c.Port = TestHost.NoPort;
+        using var installed = new EdiabasdHost(c, () => throw new InvalidOperationException("no cable"), new MemoryLatch(), TestHost.OwnGate,
+            _ => { holders++; return []; });
+        var control = Assert.IsType<NativeHealth>(new Front(installed, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null).Result);
+        Assert.Equal(1, holders);
+        Assert.NotEqual("replay", control.Cable.State);
+        Assert.Null(installed.OwnCable);
+        Assert.Equal(1, own);
     }
 
     [Fact]

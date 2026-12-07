@@ -17,8 +17,11 @@ pub const Listing = struct { ecuPath: []const u8, count: usize, truncated: bool,
 pub const SgbdBytes = struct { name: []const u8, type: []const u8, data: []u8 };
 
 /// `FolderUnreadable`: the Ecu folder itself cannot be listed. `Unreadable`: the listing showed
-/// the file, but it cannot be opened or read.
-pub const ReadError = error{ TooLarge, Unreadable, FolderUnreadable, OutOfMemory };
+/// the file, but it cannot be opened or read. `Ambiguous`: two or more files of the name and type
+/// asked for differ only by letter case (a case-sensitive folder, Linux): none is chosen, because
+/// the case of a request comes from the caller or a group file, not from the folder, and the
+/// engine's approvals are pinned to one file's contents.
+pub const ReadError = error{ TooLarge, Unreadable, FolderUnreadable, Ambiguous, OutOfMemory };
 
 /// The .prg and .grp files in `ecu_path` whose name contains `filter` (without ASCII case; the
 /// caller has checked it is printable ASCII), ordered by name without case and then by type,
@@ -44,53 +47,235 @@ pub fn list(io: std.Io, arena: Allocator, ecu_path: []const u8, filter: ?[]const
 
 /// The bytes of `ecu`.prg, else `ecu`.grp, matched without ASCII case, read-only. Null when
 /// neither exists or `ecu` is not a plain SGBD name (1 to 64 of A-Z, a-z, 0-9, _), so nothing
-/// with a path separator or a dot reaches the file system. One listing, so the file chosen is
-/// the file opened. Allocated in `arena`.
+/// with a path separator or a dot reaches the file system. Ambiguous when two or more files of
+/// the type chosen match (a .prg still wins over two .grp files). One listing, so the file
+/// chosen is the file opened. Allocated in `arena`.
 pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8) ReadError!?SgbdBytes {
+    return readSgbdLinks(io, arena, ecu_path, ecu, .follow);
+}
+
+/// How a symbolic link in the Ecu folder is judged. `follow`: as the file it points to (the
+/// listing and describe, as EcuFolder.cs reads the folder). `missing`: it is not there, wherever
+/// it points, as the interpreter's loader judges it (README D31, sgbdEntry): the job service's
+/// screen and the engine runner's group check use this, so that what is screened is the file
+/// the engine runs (ruling P5-R25).
+pub const Links = enum { follow, missing };
+
+/// readSgbd, with symbolic links judged as `links` says. With `missing` the chosen file is
+/// opened as the loader opens it (O_NOFOLLOW, O_NONBLOCK; anything but a regular file is
+/// Unreadable).
+pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8, links: Links) ReadError!?SgbdBytes {
     if (!plainName(ecu)) return null;
     var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return error.FolderUnreadable;
     defer dir.close(io);
 
-    var found: ?struct { entry: []const u8, file: EcuFile } = null;
+    // The first match of each type, and how many there are.
+    var prg: Matches = .{};
+    var grp: Matches = .{};
     var it = dir.iterate();
     while (it.next(io) catch return error.FolderUnreadable) |entry| {
         const f = ecuFile(entry.name) orelse continue;
-        if (!std.ascii.eqlIgnoreCase(f.name, ecu) or !isFile(io, dir, entry)) continue;
-        // A .prg wins over a .grp of the same name, as when EDIABAS loads it.
-        if (found) |prev| if (std.mem.eql(u8, prev.file.type, "prg") or std.mem.eql(u8, f.type, "grp")) continue;
-        const name = try arena.dupe(u8, entry.name);
-        found = .{ .entry = name, .file = .{ .name = name[0..f.name.len], .type = f.type } };
+        if (!std.ascii.eqlIgnoreCase(f.name, ecu) or !isThere(io, dir, entry, links)) continue;
+        try (if (std.mem.eql(u8, f.type, "prg")) &prg else &grp).add(arena, entry.name);
     }
-    const chosen = found orelse return null;
-    return .{ .name = chosen.file.name, .type = chosen.file.type, .data = try readEntry(io, arena, dir, chosen.entry) };
+    // A .prg wins over a .grp of the same name, as when EDIABAS loads it.
+    const chosen, const kind: []const u8 = if (prg.count > 0) .{ prg, "prg" } else if (grp.count > 0) .{ grp, "grp" } else return null;
+    const entry = try chosen.only();
+    const data = switch (links) {
+        .follow => try readEntry(io, arena, dir, entry),
+        .missing => readSgbdEntry(io, arena, dir, entry) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.TooLarge => return error.TooLarge,
+            else => return error.Unreadable,
+        },
+    };
+    return .{ .name = entry[0 .. entry.len - ".prg".len], .type = kind, .data = data };
 }
+
+/// EcuFolder.Exists: whether the folder holds `ecu`.prg or `ecu`.grp, matched without ASCII
+/// case as readSgbd matches it, a file or a link to one (never a directory). Two that differ
+/// only by case count: reading one then refuses them as Ambiguous. False for a name readSgbd
+/// would not take, or a folder that cannot be listed.
+pub fn exists(io: std.Io, ecu_path: []const u8, ecu: []const u8) bool {
+    return existsLinks(io, ecu_path, ecu, .follow);
+}
+
+/// exists, with symbolic links judged as `links` says (readSgbdLinks).
+pub fn existsLinks(io: std.Io, ecu_path: []const u8, ecu: []const u8, links: Links) bool {
+    if (!plainName(ecu)) return false;
+    var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return false;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch return false) |entry| {
+        const f = ecuFile(entry.name) orelse continue;
+        if (std.ascii.eqlIgnoreCase(f.name, ecu) and isThere(io, dir, entry, links)) return true;
+    }
+    return false;
+}
+
+/// Whether `entry` counts as a file: isFile when links are followed, sgbdEntry when a link is
+/// missing. A cancel is an entry that is not there.
+fn isThere(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry, links: Links) bool {
+    return switch (links) {
+        .follow => isFile(io, dir, entry),
+        .missing => sgbdEntry(io, dir, entry) catch false,
+    };
+}
+
+/// readFile's errors: ReadError's, and Canceled, the task's cancel request delivered to one of
+/// its Io calls, handed on as it is (the interpreter's job ends cancelled; ruling R-fopencancel).
+pub const FileReadError = ReadError || error{Canceled};
 
 /// The bytes of the file `file_name` (`NAME.prg` or `NAME.grp`, NAME a plain SGBD name as
 /// readSgbd takes it) in `dir`, the name and the extension matched without ASCII case,
-/// read-only. Null when there is no such file or `file_name` is not of that form. `dir` must be
-/// open for iteration. Allocated in `arena`.
-pub fn readFile(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []const u8) ReadError!?[]u8 {
+/// read-only: the interpreter's SGBD loader. Null when there is no such file or `file_name` is
+/// not of that form; Ambiguous when two or more match. An entry that is a symbolic link, wherever
+/// it points, is not there (README D31, sgbdEntry). `dir` must be open for iteration. Allocated
+/// in `arena`.
+pub fn readFile(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []const u8) FileReadError!?[]u8 {
     const want = ecuFile(file_name) orelse return null;
     if (!plainName(want.name)) return null;
-    var it = dir.iterate();
-    while (it.next(io) catch return error.FolderUnreadable) |entry| {
-        const f = ecuFile(entry.name) orelse continue;
-        if (!std.mem.eql(u8, f.type, want.type) or !std.ascii.eqlIgnoreCase(f.name, want.name) or !isFile(io, dir, entry)) continue;
-        return try readEntry(io, arena, dir, try arena.dupe(u8, entry.name));
-    }
-    return null;
+    const entry = try findWith(io, dir, file_name, try arena.alloc(u8, file_name.len), sgbdEntry) orelse return null;
+    return readSgbdEntry(io, arena, dir, entry) catch |e| switch (e) {
+        error.NotRegular => null,
+        else => |other| other,
+    };
 }
 
-/// The bytes of the file `entry` names in `dir`.
+/// Canceled: the task's cancel request was delivered to one of findFile's Io calls; it is
+/// handed on, never taken for a folder that cannot be listed or a file that is not there.
+pub const FindError = error{ FolderUnreadable, Ambiguous, Canceled };
+
+/// The one entry of `dir` whose name is `file_name` matched without ASCII case, a regular file
+/// or a link to one (never a directory): its name as on disk, written into `out` (at least
+/// `file_name.len` bytes: a match has its length). Null when there is none; Ambiguous when two
+/// or more match (names that differ only by letter case, a case-sensitive folder). `dir` must be
+/// open for iteration. The lookup readFile (the interpreter's SGBD loader) and the interpreter's
+/// user files (interp/files.zig) share, so both follow one rule for case.
+pub fn findFile(io: std.Io, dir: std.Io.Dir, file_name: []const u8, out: []u8) FindError!?[]u8 {
+    return findWith(io, dir, file_name, out, fileEntry);
+}
+
+/// findFile, the entries that count chosen by `usable`: fileEntry (user files, D22) or sgbdEntry
+/// (SGBD and group files, D31). The case rule (D16) is the same for both.
+fn findWith(io: std.Io, dir: std.Io.Dir, file_name: []const u8, out: []u8, comptime usable: fn (std.Io, std.Io.Dir, std.Io.Dir.Entry) error{Canceled}!bool) FindError!?[]u8 {
+    var count: usize = 0;
+    var it = dir.iterate();
+    while (it.next(io) catch |e| return canceledOr(e, error.FolderUnreadable)) |entry| {
+        if (!std.ascii.eqlIgnoreCase(entry.name, file_name) or !try usable(io, dir, entry)) continue;
+        if (count == 0) @memcpy(out[0..entry.name.len], entry.name); // as long as file_name
+        count += 1;
+    }
+    if (count == 0) return null;
+    if (count > 1) return error.Ambiguous;
+    return out[0..file_name.len];
+}
+
+/// The names of `dir`'s entries that are regular files and not symbolic links (sgbdEntry), as on
+/// disk: what readListed looks an SGBD or group file up in, taken once so that many lookups list
+/// the folder once (interp/container.zig's DirLoader keeps it for an open SGBD; SGBD lookups
+/// only, never user files). `dir` must be open for iteration. Allocated in `arena`.
+pub fn listFiles(io: std.Io, arena: Allocator, dir: std.Io.Dir) (FindError || Allocator.Error)![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (it.next(io) catch |e| return canceledOr(e, error.FolderUnreadable)) |entry| {
+        if (!try sgbdEntry(io, dir, entry)) continue;
+        try names.append(arena, try arena.dupe(u8, entry.name));
+    }
+    return names.items;
+}
+
+/// findFile over a listing listFiles took: the one name matched without ASCII case, null when
+/// none, Ambiguous when two or more.
+pub fn findListed(names: []const []const u8, file_name: []const u8) error{Ambiguous}!?[]const u8 {
+    var found: ?[]const u8 = null;
+    for (names) |n| {
+        if (!std.ascii.eqlIgnoreCase(n, file_name)) continue;
+        if (found != null) return error.Ambiguous;
+        found = n;
+    }
+    return found;
+}
+
+/// readFile, the name looked up in a listing listFiles took of `dir` instead of in the folder.
+pub fn readListed(io: std.Io, arena: Allocator, dir: std.Io.Dir, names: []const []const u8, file_name: []const u8) FileReadError!?[]u8 {
+    const want = ecuFile(file_name) orelse return null;
+    if (!plainName(want.name)) return null;
+    const entry = try findListed(names, file_name) orelse return null;
+    return readSgbdEntry(io, arena, dir, entry) catch |e| switch (e) {
+        error.NotRegular => null,
+        else => |other| other,
+    };
+}
+
+/// The entries of a listing that match one name and type without case: the first, kept, and
+/// how many.
+const Matches = struct {
+    first: []const u8 = "",
+    count: usize = 0,
+
+    fn add(m: *Matches, arena: Allocator, entry: []const u8) Allocator.Error!void {
+        if (m.count == 0) m.first = try arena.dupe(u8, entry);
+        m.count += 1;
+    }
+
+    /// The one entry; Ambiguous when there are more (names that differ only by letter case).
+    fn only(m: Matches) error{Ambiguous}![]const u8 {
+        return if (m.count == 1) m.first else error.Ambiguous;
+    }
+};
+
+/// The bytes of the file `entry` names in `dir`. describe's reads (readSgbd): a cancel there is
+/// an unreadable file, as it always was.
 fn readEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) ReadError![]u8 {
-    var file = dir.openFile(io, entry, .{}) catch return error.Unreadable;
+    return readEntryCancelable(io, arena, dir, entry) catch |e| switch (e) {
+        error.Canceled => error.Unreadable,
+        else => |other| other,
+    };
+}
+
+/// The bytes of the SGBD or group file `entry` names in `dir`, opened without following a
+/// symbolic link (O_NOFOLLOW on Linux and macOS alike: a link swapped in after the listing fails
+/// the open, ELOOP, Unreadable; it is never followed) and without blocking (O_NONBLOCK: a FIFO
+/// swapped in opens at once instead of waiting for a writer). NotRegular when what was opened is
+/// not a regular file (a FIFO or a device swapped in after the listing): the callers answer it as
+/// a missing file. README D31. The open is a plain openat, not an Io call, so a cancel is not
+/// delivered to it (it does not wait); the stat right after it is the first cancelation point.
+fn readSgbdEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) (FileReadError || error{NotRegular})![]u8 {
+    const fd = std.posix.openat(dir.handle, entry, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true }, 0) catch
+        return error.Unreadable;
+    // O_NONBLOCK stays set, which changes nothing for the regular file that alone is read.
+    var file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
     defer file.close(io);
-    const len = file.length(io) catch return error.Unreadable;
+    const st = file.stat(io) catch |e| return canceledOr(e, error.Unreadable);
+    if (st.kind != .file) return error.NotRegular;
+    return readOpen(io, arena, file);
+}
+
+/// readEntry with a cancel handed on.
+fn readEntryCancelable(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) FileReadError![]u8 {
+    var file = dir.openFile(io, entry, .{}) catch |e| return canceledOr(e, error.Unreadable);
+    defer file.close(io);
+    return readOpen(io, arena, file);
+}
+
+/// The bytes of the open file `file`, at most sgbd.max_file_bytes of them (TooLarge past that,
+/// before anything is read), allocated in `a`. Canceled: the task's cancel request was
+/// delivered to a read, handed on.
+pub fn readOpen(io: std.Io, a: Allocator, file: std.Io.File) error{ TooLarge, Unreadable, OutOfMemory, Canceled }![]u8 {
+    const len = file.length(io) catch |e| return canceledOr(e, error.Unreadable);
     if (len > sgbd.max_file_bytes) return error.TooLarge;
-    const data = try arena.alloc(u8, @intCast(len));
-    const got = file.readPositionalAll(io, data, 0) catch return error.Unreadable;
+    const data = try a.alloc(u8, @intCast(len)); // at most max_file_bytes
+    errdefer a.free(data);
+    const got = file.readPositionalAll(io, data, 0) catch |e| return canceledOr(e, error.Unreadable);
     if (got != data.len) return error.Unreadable;
     return data;
+}
+
+/// error.Canceled when `e` is it (a cancel is handed on, never mistaken for a failure of the
+/// file system), else the error `otherwise`.
+pub fn canceledOr(e: anyerror, otherwise: anytype) (@TypeOf(otherwise) || error{Canceled}) {
+    return if (e == error.Canceled) error.Canceled else otherwise;
 }
 
 /// The name and type of a .prg or .grp file name (the extension matched without ASCII case,
@@ -102,18 +287,57 @@ fn ecuFile(file_name: []const u8) ?EcuFile {
     return .{ .name = file_name[0..dot], .type = kind };
 }
 
-/// A regular file, or a link to one; never a directory.
+/// A regular file, or a link to one; never a directory. list and readSgbd (describe's): a
+/// cancel there is an entry that is not a file, as it always was.
 fn isFile(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) bool {
+    return fileEntry(io, dir, entry) catch false;
+}
+
+/// isFile, a cancel delivered to the stat handed on.
+fn fileEntry(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) error{Canceled}!bool {
     return switch (entry.kind) {
         .file => true,
-        .sym_link, .unknown => (dir.statFile(io, entry.name, .{}) catch return false).kind == .file,
+        .sym_link, .unknown => (dir.statFile(io, entry.name, .{}) catch |e| {
+            if (e == error.Canceled) return error.Canceled;
+            return false;
+        }).kind == .file,
+        else => false,
+    };
+}
+
+/// An entry the SGBD loader may open (README D31): a regular file, never a symbolic link,
+/// wherever it points (in the folder, outside it, to a folder, a device or nothing). The kind
+/// the listing gives, or, when it gives none, the entry's own (not followed). A cancel delivered
+/// to the stat is handed on.
+fn sgbdEntry(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) error{Canceled}!bool {
+    return switch (entry.kind) {
+        .file => true,
+        .unknown => (dir.statFile(io, entry.name, .{ .follow_symlinks = false }) catch |e| {
+            if (e == error.Canceled) return error.Canceled;
+            return false;
+        }).kind == .file,
         else => false,
     };
 }
 
 fn plainName(name: []const u8) bool {
+    return plainChars(name, "");
+}
+
+/// A user file's name as the interpreter's fopen may open it (interp/files.zig): NAME or
+/// NAME.EXT, each part 1 to 64 of A-Z, a-z, 0-9, `_` and `-`. So no path separator of either
+/// kind, no `.` or `..`, no drive letter, no NUL and no empty name reaches the file system.
+pub fn plainFileName(name: []const u8) bool {
+    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return plainChars(name, "-");
+    return plainChars(name[0..dot], "-") and plainChars(name[dot + 1 ..], "-");
+}
+
+/// 1 to 64 of A-Z, a-z, 0-9, `_` and the bytes of `more`.
+fn plainChars(name: []const u8, comptime more: []const u8) bool {
     if (name.len < 1 or name.len > 64) return false;
-    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    for (name) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_' and std.mem.indexOfScalar(u8, more, c) == null) return false;
+    }
     return true;
 }
 
@@ -133,6 +357,7 @@ fn before(_: void, a: EcuFile, b: EcuFile) bool {
 // ---- tests ---------------------------------------------------------------------------------
 
 const testing = std.testing;
+const caseSensitive = @import("testing/ecu.zig").caseSensitive;
 
 /// A fresh folder under .zig-cache/tmp, with its absolute path.
 const Folder = struct {
@@ -309,4 +534,181 @@ test "readSgbd: a file over the SGBD size limit is refused before it is read" {
     defer big.close(testing.io);
     try big.setLength(testing.io, sgbd.max_file_bytes + 1);
     try testing.expectError(error.TooLarge, readSgbd(testing.io, a, f.path, "big"));
+}
+
+test "readSgbd: one file is found whatever the case of its name or its extension" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    try f.file("E60.PRG", &.{1});
+    try f.file("TMode.prg", &.{2});
+    try testing.expectEqualStrings("E60", (try readSgbd(testing.io, a, f.path, "e60")).?.name);
+    try testing.expectEqualSlices(u8, &.{2}, (try readSgbd(testing.io, a, f.path, "TMODE")).?.data);
+}
+
+test "readSgbd: two .prg files that differ only by case are Ambiguous" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("nve_65.prg", &.{1});
+    try f.file("NVE_65.PRG", &.{2});
+    // Neither the case of the request nor the order of the listing picks one.
+    try testing.expectError(error.Ambiguous, readSgbd(testing.io, a, f.path, "NVE_65"));
+    try testing.expectError(error.Ambiguous, readSgbd(testing.io, a, f.path, "nve_65"));
+}
+
+test "readSgbd: a .prg still wins over two .grp files that differ only by case" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("x.grp", &.{1});
+    try f.file("X.GRP", &.{2});
+    try f.file("X.prg", &.{3});
+    try testing.expectEqualSlices(u8, &.{3}, (try readSgbd(testing.io, a, f.path, "x")).?.data);
+    try f.tmp.dir.deleteFile(testing.io, "X.prg");
+    try testing.expectError(error.Ambiguous, readSgbd(testing.io, a, f.path, "x"));
+}
+
+test "readFile: two files of the name and type that differ only by case are Ambiguous" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("base1.prg", &.{1});
+    try f.file("BASE1.prg", &.{2});
+    try f.file("base1.grp", &.{3});
+    try testing.expectError(error.Ambiguous, readFile(testing.io, a, f.tmp.dir, "base1.prg"));
+    try testing.expectEqualSlices(u8, &.{3}, (try readFile(testing.io, a, f.tmp.dir, "BASE1.GRP")).?);
+}
+
+test "list: files that differ only by case are both listed" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("x.prg", "");
+    try f.file("X.prg", "");
+    try testing.expectEqual(@as(usize, 2), (try list(testing.io, a, f.path, null, max_entries)).?.count);
+}
+
+test "README D31: the SGBD loader takes no symbolic link, wherever it points; user files' lookup still follows one" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    try f.tmp.dir.createDirPath(testing.io, "ecu/sub.prg");
+    try f.tmp.dir.createDirPath(testing.io, "outside");
+    try f.file("ecu/real.prg", &.{1});
+    try f.file("ecu/real.grp", &.{2});
+    try f.file("outside/far.prg", &.{3});
+    var ecu = try f.tmp.dir.openDir(testing.io, "ecu", .{ .iterate = true });
+    defer ecu.close(testing.io);
+    try ecu.symLink(testing.io, "real.prg", "inside.prg", .{});
+    try ecu.symLink(testing.io, "../outside/far.prg", "out.prg", .{});
+    try ecu.symLink(testing.io, "sub.prg", "dir.prg", .{ .is_directory = true });
+    try ecu.symLink(testing.io, "/dev/null", "null.prg", .{});
+    try ecu.symLink(testing.io, "nowhere.prg", "dangling.prg", .{});
+    try ecu.symLink(testing.io, "real.grp", "group.grp", .{});
+
+    // The regular files are found, by both lookups.
+    try testing.expectEqualSlices(u8, &.{1}, (try readFile(testing.io, a, ecu, "REAL.PRG")).?);
+    try testing.expectEqualSlices(u8, &.{2}, (try readFile(testing.io, a, ecu, "real.grp")).?);
+    const names = try listFiles(testing.io, a, ecu);
+    std.mem.sort([]const u8, @constCast(names), {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.order(u8, x, y) == .lt;
+        }
+    }.lt);
+    try testing.expectEqual(@as(usize, 2), names.len);
+    try testing.expectEqualStrings("real.grp", names[0]);
+    try testing.expectEqualStrings("real.prg", names[1]);
+    // Every link is a file that is not there, as is the folder.
+    for ([_][]const u8{ "inside.prg", "out.prg", "dir.prg", "null.prg", "dangling.prg", "group.grp", "sub.prg" }) |n| {
+        try testing.expectEqual(null, try readFile(testing.io, a, ecu, n));
+        try testing.expectEqual(null, try readListed(testing.io, a, ecu, names, n));
+    }
+    // A link swapped in after the listing is not followed: the open fails.
+    try testing.expectError(error.Unreadable, readSgbdEntry(testing.io, a, ecu, "inside.prg"));
+    try testing.expectError(error.Unreadable, readSgbdEntry(testing.io, a, ecu, "out.prg"));
+    // D22 is unchanged: the user files' lookup takes a link to a file (files.zig checks where it
+    // leads on the handle it opens).
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("inside.prg", (try findFile(testing.io, ecu, "INSIDE.PRG", &buf)).?);
+    try testing.expectEqualStrings("out.prg", (try findFile(testing.io, ecu, "out.prg", &buf)).?);
+}
+
+test "README D31: a FIFO swapped in under an SGBD's name after the listing is a missing file, and its open does not wait for a writer" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    try f.file("x.prg", &.{1});
+    const names = try listFiles(testing.io, a, f.tmp.dir);
+    try testing.expectEqual(@as(usize, 1), names.len);
+    try f.tmp.dir.deleteFile(testing.io, "x.prg");
+    const fifo = try std.fmt.allocPrintSentinel(a, "{s}/x.prg", .{f.path}, 0);
+    try testing.expectEqual(@as(c_int, 0), mkfifo(fifo, 0o600));
+    // A loader that waits in open (no O_NONBLOCK) for a writer would hang the test: after a
+    // second the watchdog opens the FIFO for writing, which only succeeds while a reader has it
+    // open, and closes it again, which ends that reader's wait; then the test fails on `waited`.
+    var w: Watchdog = .{ .path = fifo };
+    const thread = try std.Thread.spawn(.{}, Watchdog.run, .{&w});
+    const got = readListed(testing.io, a, f.tmp.dir, names, "x.prg");
+    w.done.store(true, .release);
+    thread.join();
+    try testing.expect(!w.waited.load(.acquire));
+    try testing.expectEqual(null, try got);
+    // readFile lists the folder again, and its listing (sgbdEntry) already leaves the FIFO out,
+    // so it never opens it: its NotRegular branch is reached only when the swap falls between
+    // its own listing and its open, which no test times. That open is readSgbdEntry, the one
+    // readListed took above; called directly, it refuses the FIFO without waiting.
+    try testing.expectError(error.NotRegular, readSgbdEntry(testing.io, a, f.tmp.dir, "x.prg"));
+}
+
+extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+
+/// Ends a reader's wait in a FIFO's open: after about a second, and every 20 ms after that
+/// until `done`, it opens the FIFO for writing without blocking (which succeeds only while a
+/// reader holds it open) and closes it at once, setting `waited`.
+const Watchdog = struct {
+    path: [:0]const u8,
+    done: std.atomic.Value(bool) = .init(false),
+    waited: std.atomic.Value(bool) = .init(false),
+
+    fn run(w: *Watchdog) void {
+        var ticks: usize = 0;
+        while (!w.done.load(.acquire)) : (ticks += 1) {
+            testing.io.sleep(.fromMilliseconds(20), .awake) catch {};
+            if (ticks < 50 or w.done.load(.acquire)) continue;
+            const fd = std.posix.openatZ(std.posix.AT.FDCWD, w.path, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true }, 0) catch continue;
+            w.waited.store(true, .release);
+            _ = std.c.close(fd);
+        }
+    }
+};
+
+test "README D31: a link beside a regular file of the same name in another case does not make it Ambiguous" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    if (!try caseSensitive(testing.io, f.tmp.dir)) return error.SkipZigTest;
+    try f.file("x.prg", &.{1});
+    try f.tmp.dir.symLink(testing.io, "x.prg", "X.PRG", .{});
+    try testing.expectEqualSlices(u8, &.{1}, (try readFile(testing.io, a, f.tmp.dir, "X.prg")).?);
 }

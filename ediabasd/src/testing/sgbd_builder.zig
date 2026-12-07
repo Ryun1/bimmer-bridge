@@ -22,6 +22,7 @@ pub const SgbdBuilder = struct {
     file_type: u32 = 1,
     string_size: u32 = 0,
     uses_names: []const []const u8 = &.{},
+    is_listable: bool = false,
 
     pub fn init(arena: Allocator) SgbdBuilder {
         return .{ .arena = arena };
@@ -46,6 +47,14 @@ pub const SgbdBuilder = struct {
     /// A job in the job table that the info section does not describe.
     pub fn bareJob(self: *SgbdBuilder, name: []const u8) *SgbdBuilder {
         self.jobs.append(self.arena, .{ .name = name, .code = null, .of = null }) catch oom();
+        return self;
+    }
+
+    /// A job in the job table with this code (null: one zero byte), whose description, if any,
+    /// the caller writes with info(): for blocks job() cannot write (a name not as the table
+    /// has it, two blocks for one name).
+    pub fn codeJob(self: *SgbdBuilder, name: []const u8, code: ?[]const u8) *SgbdBuilder {
+        self.jobs.append(self.arena, .{ .name = name, .code = code, .of = null }) catch oom();
         return self;
     }
 
@@ -82,6 +91,16 @@ pub const SgbdBuilder = struct {
     /// The SGBDs this one uses (their jobs join its own), at 0x7C. Default none.
     pub fn uses(self: *SgbdBuilder, names: []const []const u8) *SgbdBuilder {
         self.uses_names = names;
+        return self;
+    }
+
+    /// A version-info block (0x6C bytes, all zero) at 0x94 and, when the file uses nothing, an
+    /// empty uses list at 0x7C, both after everything else, so that upstream's BESTDIS lists the
+    /// file (its dumpInfo and dumpUses seek to those offsets unchecked and throw on -1). For the
+    /// DS2 census fixtures only (ruling P10-F1): without it the bytes are what they always were,
+    /// so no other fixture, trace or golden file moves.
+    pub fn listable(self: *SgbdBuilder) *SgbdBuilder {
+        self.is_listable = true;
         return self;
     }
 
@@ -143,6 +162,18 @@ pub const SgbdBuilder = struct {
             for (self.uses_names) |name| w.xorField(name, 0x100);
         }
 
+        // listable(): the version info (EdiabasNet.ReadVersionInfos and BESTDIS dumpInfo read
+        // 0x6C XOR'd bytes), then, with no uses, a plain count of none (ReadAllUses, dumpUses).
+        var version_at: i32 = -1;
+        if (self.is_listable) {
+            version_at = w.here();
+            w.xorBytes(&([_]u8{0} ** 0x6C));
+            if (uses_at == -1) {
+                uses_at = w.here();
+                w.plainInt(0);
+            }
+        }
+
         const out = a.alloc(u8, plain_header + w.bytes.items.len) catch oom();
         @memset(out[0..plain_header], 0);
         @memcpy(out[0..magic.len], magic);
@@ -151,7 +182,7 @@ pub const SgbdBuilder = struct {
         std.mem.writeInt(u32, out[0x10..][0..4], self.file_type, .little);
         std.mem.writeInt(u32, out[0x18..][0..4], self.string_size, .little);
         std.mem.writeInt(i32, out[0x7C..][0..4], uses_at, .little);
-        std.mem.writeInt(i32, out[0x94..][0..4], -1, .little);
+        std.mem.writeInt(i32, out[0x94..][0..4], version_at, .little);
         std.mem.writeInt(i32, out[0x84..][0..4], table_index_at, .little);
         std.mem.writeInt(i32, out[0x88..][0..4], job_table_at, .little);
         std.mem.writeInt(i32, out[0x90..][0..4], info_at, .little);
@@ -261,4 +292,41 @@ test "file type, string size and uses are written where EdiabasLib reads them" {
     var diag: sgbd.Diagnostic = .{};
     const f = try sgbd.parse(a, data, &diag);
     try testing.expectEqualStrings("A", f.jobs[0].name);
+}
+
+test "listable() adds a version-info block at 0x94 and an empty uses list at 0x7C, and changes nothing else" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var plain: SgbdBuilder = .init(a);
+    const before = plain.info("ECU:X\n").job("INITIALISIERUNG", "", &.{ 0x1D, 0x00 }).job("A", "ARG:N\n", null).build();
+    var opt: SgbdBuilder = .init(a);
+    const after = opt.info("ECU:X\n").job("INITIALISIERUNG", "", &.{ 0x1D, 0x00 }).job("A", "ARG:N\n", null).listable().build();
+
+    // The default is untouched: both offsets -1 (the reason BESTDIS cannot list a fixture).
+    try testing.expectEqual(-1, headerI32(before, 0x7C));
+    try testing.expectEqual(-1, headerI32(before, 0x94));
+    // The opt-in only appends: the version info, then a plain count of no uses.
+    try testing.expectEqual(before.len + 0x6C + 4, after.len);
+    try testing.expectEqual(@as(i32, @intCast(before.len)), headerI32(after, 0x94));
+    try testing.expectEqual(@as(i32, @intCast(before.len + 0x6C)), headerI32(after, 0x7C));
+    try testing.expectEqual(0, headerI32(after, before.len + 0x6C));
+    for (after[before.len..][0..0x6C]) |x| try testing.expectEqual(xor, x);
+    var same = try a.dupe(u8, after[0..before.len]);
+    std.mem.writeInt(i32, same[0x7C..][0..4], -1, .little);
+    std.mem.writeInt(i32, same[0x94..][0..4], -1, .little);
+    try testing.expectEqualSlices(u8, before, same);
+
+    var diag: sgbd.Diagnostic = .{};
+    const f = try sgbd.parse(a, after, &diag);
+    try testing.expectEqual(2, f.jobs.len);
+
+    // A file that uses others keeps its uses list; only the version info is added.
+    var uses: SgbdBuilder = .init(a);
+    const with_uses = uses.uses(&.{"base1"}).job("A", "", null).listable().build();
+    var uses_plain: SgbdBuilder = .init(a);
+    const without = uses_plain.uses(&.{"base1"}).job("A", "", null).build();
+    try testing.expectEqual(without.len + 0x6C, with_uses.len);
+    try testing.expectEqual(headerI32(without, 0x7C), headerI32(with_uses, 0x7C));
+    try testing.expectEqual(@as(i32, @intCast(without.len)), headerI32(with_uses, 0x94));
 }

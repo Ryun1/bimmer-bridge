@@ -1,4 +1,7 @@
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using Coverage;
 using EdiabasAgent.Core;
 using EdiabasLib;
 using EdiabasLib.Native;
@@ -7,7 +10,7 @@ namespace GateScreen;
 
 /// <summary>
 /// <code>
-/// gate-screen --ecu ~/ediabas-ecu/Ecu --out ~/m2/gate-screen.json [--refused dev/m2/gate-refused.json] [--with-args SGBD:JOB]... SGBD...
+/// gate-screen --ecu ~/ediabas-ecu/Ecu --out ~/m2/gate-screen.json [--rows FILE] [--refused dev/m2/gate-refused.json] [--with-args SGBD:JOB]... SGBD...
 /// </code>
 /// M2 task 7b. For each SGBD: every job the policy allows (by name) that takes no argument is
 /// run through EdiabasLib and KlineInterface on an empty libkline replay, so nothing reaches a
@@ -17,12 +20,34 @@ namespace GateScreen;
 /// INITIALISIERUNG's and the SGBD is reported as not screened past it. A group name is
 /// screened by its identification only. Output: a JSON report, and optionally the refused
 /// (ECU, job) pairs for dev/m2/gate-refused.json. Names and service bytes only, no SGBD content.
+///
+/// <c>--rows FILE</c> (plan 4, task 10): one JSON line per probe, the format `ediabasd-run
+/// gate-screen` writes for the Zig engine, so the two can be compared with diff. The first line
+/// is <c>{"policyVersion":N}</c>; then a row per probe, sorted by the SGBD's UTF-8 bytes, then the
+/// job's: <c>{"sgbd","job","outcome","frame","service","refusal","error"}</c>. A group's (or an
+/// unreadable SGBD's) identification is job <c>&lt;ident&gt;</c>, an INITIALISIERUNG probe
+/// <c>&lt;init&gt;</c>. <c>refusal</c> is the gate's reason for a refused probe; <c>error</c> is
+/// null when the job ran without an exception, else ErrorCodeLast's name when one is set, else the
+/// EDIABAS exception's code name, else "failed": never an exception's text.
 /// </summary>
 public static class Program
 {
-    sealed record Probe(string Outcome, string? Frame, string? Error);
+    /// <param name="ErrorName">The row's error (see --rows); not in the report.</param>
+    /// <param name="Refusal">The gate's reason when refused; not in the report.</param>
+    sealed record Probe(
+        string Outcome,
+        string? Frame,
+        string? Error,
+        [property: JsonIgnore] string? ErrorName = null,
+        [property: JsonIgnore] string? Refusal = null);
 
-    sealed record JobRow(string Job, string Outcome, string? Frame, string? Service);
+    sealed record JobRow(
+        string Job,
+        string Outcome,
+        string? Frame,
+        string? Service,
+        [property: JsonIgnore] string? ErrorName = null,
+        [property: JsonIgnore] string? Refusal = null);
 
     sealed record SgbdReport(
         string Sgbd,
@@ -36,7 +61,7 @@ public static class Program
 
     public static int Main(string[] args)
     {
-        string? ecu = null, outPath = null, refusedPath = null;
+        string? ecu = null, outPath = null, refusedPath = null, rowsPath = null;
         var sgbds = new List<string>();
         var extra = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < args.Length; i++)
@@ -46,6 +71,7 @@ public static class Program
                 case "--ecu": ecu = Expand(args[++i]); break;
                 case "--out": outPath = Expand(args[++i]); break;
                 case "--refused": refusedPath = args[++i]; break;
+                case "--rows": rowsPath = Expand(args[++i]); break;
                 case "--with-args": extra.Add(args[++i]); break;
                 default: sgbds.Add(args[i]); break;
             }
@@ -53,8 +79,21 @@ public static class Program
 
         if (ecu == null || outPath == null || sgbds.Count == 0)
         {
-            Console.Error.WriteLine("usage: gate-screen --ecu DIR --out FILE.json [--refused FILE.json] [--with-args SGBD:JOB]... SGBD...");
+            Console.Error.WriteLine("usage: gate-screen --ecu DIR --out FILE.json [--rows FILE] [--refused FILE.json] [--with-args SGBD:JOB]... SGBD...");
             return 2;
+        }
+
+        // As ediabasd-run gate-screen and coverage run (R-outreal, P4-R15): no output in the Ecu
+        // folder, by the real path each has or will have (links resolved, ASCII case folded),
+        // checked before anything is written. A mistyped path there would truncate an SGBD.
+        var ecuReal = RealPaths.Of(ecu) ?? ecu;
+        foreach (var (flag, path) in new[] { ("--out", outPath), ("--rows", rowsPath), ("--refused", refusedPath) })
+        {
+            if (path != null && RealPaths.IsInside(ecuReal, RealPaths.WouldBe(path)))
+            {
+                Console.Error.WriteLine($"gate-screen: {flag} must be outside the Ecu folder it reads: {RealPaths.WouldBe(path)}");
+                return 2;
+            }
         }
 
         var empty = Path.Combine(Path.GetTempPath(), $"gate-screen-empty-{Environment.ProcessId}.jsonl");
@@ -70,6 +109,11 @@ public static class Program
                 var refused = r.Screened.Count(j => j.Outcome == "refused");
                 Console.WriteLine($"{r.Sgbd}: {r.Jobs} jobs, {r.Allowed} allowed, {r.WithArguments} with arguments, {r.Screened.Count} run, {refused} refused" +
                     (r.Error != null ? $"; {r.Error}" : r.InitSends ? $"; INITIALISIERUNG sends first ({r.Init?.Outcome})" : ""));
+            }
+
+            if (rowsPath != null)
+            {
+                File.WriteAllText(rowsPath, Rows(policy.Version ?? 0, reports), new UTF8Encoding(false));
             }
 
             if (refusedPath != null)
@@ -91,6 +135,65 @@ public static class Program
         {
             File.Delete(empty);
         }
+    }
+
+    /// The --rows text: the policy's version, then one line per probe, sorted.
+    static string Rows(int policyVersion, List<SgbdReport> reports)
+    {
+        var rows = new List<(string Sgbd, string Job, string Outcome, string? Frame, string? Service, string? Refusal, string? Error)>();
+        foreach (var r in reports)
+        {
+            if (r.Error != null)
+            {
+                rows.Add((r.Sgbd, "<ident>", r.Init!.Outcome, r.Init.Frame, ServiceOf(r.Init.Frame), r.Init.Refusal, r.Init.ErrorName));
+                continue;
+            }
+
+            if (r.Init != null) rows.Add((r.Sgbd, "<init>", r.Init.Outcome, r.Init.Frame, ServiceOf(r.Init.Frame), r.Init.Refusal, r.Init.ErrorName));
+            rows.AddRange(r.Screened.Select(j => (r.Sgbd, j.Job, j.Outcome, j.Frame, j.Service, j.Refusal, j.ErrorName)));
+        }
+
+        var text = new StringBuilder();
+        text.Append("{\"policyVersion\":").Append(policyVersion).Append("}\n");
+        foreach (var row in rows.OrderBy(x => x.Sgbd, Utf8Order.Instance).ThenBy(x => x.Job, Utf8Order.Instance))
+        {
+            text.Append("{\"sgbd\":").Append(JsonString(row.Sgbd))
+                .Append(",\"job\":").Append(JsonString(row.Job))
+                .Append(",\"outcome\":").Append(JsonString(row.Outcome))
+                .Append(",\"frame\":").Append(JsonString(row.Frame))
+                .Append(",\"service\":").Append(JsonString(row.Service))
+                .Append(",\"refusal\":").Append(JsonString(row.Refusal))
+                .Append(",\"error\":").Append(JsonString(row.Error))
+                .Append("}\n");
+        }
+
+        return text.ToString();
+    }
+
+    /// A JSON string as ediabasd-run's gate-screen writes it: " and \ escaped, a control
+    /// character as \uXXXX (upper-case hex), every other character as it is. Null as null.
+    static string JsonString(string? s)
+    {
+        if (s == null) return "null";
+        var b = new StringBuilder("\"");
+        foreach (var c in s)
+        {
+            if (c == '"') b.Append("\\\"");
+            else if (c == '\\') b.Append("\\\\");
+            else if (c < 0x20) b.Append("\\u").Append(((int)c).ToString("X4"));
+            else b.Append(c);
+        }
+
+        return b.Append('"').ToString();
+    }
+
+    /// Strings ordered by their UTF-8 bytes.
+    sealed class Utf8Order : IComparer<string>
+    {
+        public static readonly Utf8Order Instance = new();
+
+        public int Compare(string? x, string? y) =>
+            ((ReadOnlySpan<byte>)Encoding.UTF8.GetBytes(x ?? "")).SequenceCompareTo(Encoding.UTF8.GetBytes(y ?? ""));
     }
 
     static string Expand(string p) => p.StartsWith("~/", StringComparison.Ordinal)
@@ -141,7 +244,7 @@ public static class Program
 
             if (initSends) continue;
             var p = Run(ecuPath, sgbd, job, empty);
-            rows.Add(new JobRow(job, p.Outcome, p.Frame, ServiceOf(p.Frame)));
+            rows.Add(new JobRow(job, p.Outcome, p.Frame, ServiceOf(p.Frame), p.ErrorName, p.Refusal));
         }
 
         return new SgbdReport(sgbd, jobs.Count(j => !j.StartsWith('_')), allowed, withArgs, init, initSends, null, rows);
@@ -170,7 +273,7 @@ public static class Program
     static Probe Run(string ecuPath, string sgbd, string? job, string empty)
     {
         var t = new Capture(empty);
-        string? error = null;
+        string? error = null, errorName = null;
         using (var ed = EdiabasFactory.Create(ecuPath, t.Iface, noInitForVJobs: true))
         {
             try
@@ -184,13 +287,17 @@ public static class Program
             catch (Exception ex)
             {
                 error = Short(ex);
+                errorName = ed.ErrorCodeLast != EdiabasNet.ErrorCodes.EDIABAS_ERR_NONE
+                    ? ed.ErrorCodeLast.ToString()
+                    : ex is EdiabasNet.EdiabasNetException ene ? ene.ErrorCode.ToString() : "failed";
             }
 
             var reason = t.Iface.Transport.LastReason;
             var outcome = reason == KlineReason.GateRefused ? "refused"
                 : t.FirstFrame != null ? "let_through"
                 : "nothing_sent";
-            return new Probe(outcome, t.FirstFrame == null ? null : Convert.ToHexString(t.FirstFrame), error);
+            var refusal = outcome == "refused" ? t.Iface.Transport.Refusal?.Reason : null;
+            return new Probe(outcome, t.FirstFrame == null ? null : Convert.ToHexString(t.FirstFrame), error, errorName, refusal);
         }
     }
 

@@ -4,8 +4,9 @@ A read-only bridge that lets Claude read diagnostics from a BMW through EDIABAS.
 reached through a Windows VM in UTM on a Mac, where BMW Standard Tools (INPA, Tool32, NCS
 Expert, WinKFP) and EDIABAS talk to the car over a K+DCAN cable. A small agent in the VM
 (`vm-agent/`, C#) runs allowlisted read-only EDIABAS jobs; a local MCP server on the Mac
-(`mac-mcp/`, TypeScript) offers twenty-one tools to Claude Code and the Claude desktop app; skills in
-`skills/` teach Claude how to run a diagnostic session.
+(`mac-mcp/`, TypeScript) offers twenty-one tools on the VM backend (nineteen on native) to Claude Code and the Claude desktop app; skills in
+`skills/` teach Claude how to run a diagnostic session. On the native backend a second, small
+MCP server (`vm-watch/`, TypeScript) offers the five `vm_*` tools that only watch the VM.
 
 > [!WARNING]
 > **Disclaimer: use at your own risk.** This is a personal project, provided as is, with no
@@ -79,7 +80,7 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.14.0, job policy version 7, telegram rule version 2, twenty-one MCP tools. The first session
+Version 0.14.0, job policy version 7, telegram rule version 2, twenty-one MCP tools on the VM backend, nineteen on native. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
@@ -184,9 +185,10 @@ Open: a run without the skills that does worse for evals 07 and 08. Earlier vers
 | [docs/install.md](docs/install.md) | setup, updating, uninstalling, troubleshooting, logs |
 | [docs/safety.md](docs/safety.md) | the layers a call passes (diagram), each read-only guarantee and what enforces it; approving one job |
 | [docs/architecture.md](docs/architecture.md) | diagrams and text: components, the request path, trust boundaries, the planned native engine |
-| [docs/tools.md](docs/tools.md) | the twenty-one MCP tools and every error code |
+| [docs/tools.md](docs/tools.md) | the MCP tools (twenty-one on the VM backend, nineteen on native) and every error code |
 | [docs/at-the-car.md](docs/at-the-car.md) | checklist for a session at the car |
 | [docs/development.md](docs/development.md) | building and testing without the car, fixtures, releasing |
+| [vm-watch/README.md](vm-watch/README.md) | the watch server for the native backend: the five `vm_*` tools, what it shares with the bridge, installing it |
 | [docs/api.md](docs/api.md), [docs/deploy.md](docs/deploy.md) | the agent's HTTP contract; the Mac-to-VM deploy contract |
 | [skills/README.md](skills/README.md) | the skills, their evals and how to install them |
 | [docs/history/](docs/history/) | the build plans, phase results and earlier release notes, kept as written |

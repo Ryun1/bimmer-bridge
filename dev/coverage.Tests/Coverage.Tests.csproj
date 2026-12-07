@@ -13,6 +13,11 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../coverage/Coverage.csproj" />
+    <!-- ReplayBuildTests: the installed .NET engine and its replay build, in process. -->
+    <ProjectReference Include="../../engine/ediabasd-net/Ediabasd.csproj" />
+    <ProjectReference Include="../ediabasd-replay/EdiabasdReplay.csproj" />
+    <!-- GateRowsTests: gate-screen's rows of the gate fixtures (dev/golden/gate-rows.jsonl). -->
+    <ProjectReference Include="../gate-screen/GateScreen.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

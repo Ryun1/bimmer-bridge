@@ -33,7 +33,14 @@ public static class Cli
 
     static readonly JsonSerializerOptions Pretty = new(ApiJson.Options) { WriteIndented = true };
 
-    public static int Run(string[] args, TextReader input, TextWriter output, TextWriter error, IReadOnlyDictionary<string, string?> env)
+    /// The installed engine passes the first five arguments only (Program.Main). A dev build
+    /// (dev/ediabasd-replay) passes the extra config keys it accepts (devKeys, see
+    /// <see cref="NativeConfig.Load"/>), its own host factory (makeHost; a
+    /// <see cref="NativeConfigException"/> from it is a config error, exit 78) and a prefix
+    /// for its audit lines' origin, so they cannot be read as the installed engine's.
+    /// <c>unlatch</c> builds no host.
+    public static int Run(string[] args, TextReader input, TextWriter output, TextWriter error, IReadOnlyDictionary<string, string?> env,
+        IReadOnlyList<string>? devKeys = null, Func<NativeConfig, EdiabasdHost>? makeHost = null, string auditOriginPrefix = "")
     {
         var positional = new List<string>();
         var options = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -123,7 +130,7 @@ public static class Cli
                 return UsageError(error, $"unknown command {command}");
         }
 
-        var (config, errors) = NativeConfig.Load(options.GetValueOrDefault("--config"), env);
+        var (config, errors) = NativeConfig.Load(options.GetValueOrDefault("--config"), env, devKeys);
         if (config is null)
         {
             foreach (var e in errors)
@@ -139,14 +146,25 @@ public static class Cli
             return Unlatch(new RefusalLatch(config.LatchPath), output, error);
         }
 
-        using var host = new EdiabasdHost(config);
+        EdiabasdHost made;
+        try
+        {
+            made = makeHost != null ? makeHost(config) : new EdiabasdHost(config);
+        }
+        catch (NativeConfigException ex)
+        {
+            error.WriteLine("ediabasd: " + ex.Message);
+            return ConfigError;
+        }
+
+        using var host = made;
         if (method == "serve")
         {
-            var server = new StdioServer(new Front(host, new AuditLog(config.AuditPath, "stdio")), host);
+            var server = new StdioServer(new Front(host, new AuditLog(config.AuditPath, auditOriginPrefix + "stdio")), host);
             return server.Run(input, output);
         }
 
-        var front = new Front(host, new AuditLog(config.AuditPath, "cli"));
+        var front = new Front(host, new AuditLog(config.AuditPath, auditOriginPrefix + "cli"));
         using var doc = JsonDocument.Parse(p.ToJsonString());
         var r = front.Handle(method, doc.RootElement);
         output.WriteLine(r.Ok

@@ -25,6 +25,9 @@ pub const OpenOptions = struct {
     /// Where the lock file goes; for tests. The default is always /tmp, never taken from the
     /// environment, so a run under sudo or another session still meets the same lock.
     lock_dir: ?[]const u8 = null,
+    /// How long a held lock is tried again before the open is Locked, in nanoseconds; for
+    /// tests, which give a lock released by another thread room for a slow scheduler.
+    lock_wait: u64 = lock_wait_ns,
 };
 pub const OpenError = error{ NoDevice, Locked, NotFtdi, Permission, Io };
 pub const LineError = error{ Unsupported, Io };
@@ -39,7 +42,9 @@ pub const Port = struct {
 
     /// Opens a serial device for exclusive use: identity check, lock file, open, TIOCEXCL,
     /// raw mode. A missing device is NoDevice, a device another process holds is Locked.
-    pub fn open(path: []const u8, opts: OpenOptions) OpenError!Port {
+    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+    /// (ediabasd/src/testing/symbols.zig).
+    pub noinline fn open(path: []const u8, opts: OpenOptions) OpenError!Port {
         var given_buf: [std.fs.max_path_bytes]u8 = undefined;
         const given_z = std.fmt.bufPrintZ(&given_buf, "{s}", .{path}) catch return error.NoDevice;
 
@@ -73,7 +78,7 @@ pub const Port = struct {
         const lock_path = lockPath(&lock_buf, opts.lock_dir orelse default_lock_dir, path_z) catch return error.Io;
         const lock_fd = try openLockFile(lock_path);
         errdefer _ = std.c.close(lock_fd);
-        try takeLock(lock_fd);
+        try takeLock(lock_fd, opts.lock_wait);
 
         // 4. The device itself.
         const fd = std.c.open(path_z, .{ .ACCMODE = .RDWR, .NOCTTY = true, .NONBLOCK = true, .CLOEXEC = true });
@@ -364,6 +369,47 @@ pub const Port = struct {
     }
 };
 
+/// The latency timer the driver reports for a device, in ms: on Linux the ftdi_sio
+/// `latency_timer` in sysfs (what the chip was set to, whatever kline asked for); null when
+/// the device or the file is missing or unreadable. macOS: always null, Apple's driver does
+/// not report it (docs/native/m0-results.md, section 9). Opens nothing but the sysfs file.
+pub fn reportedLatencyMs(device: []const u8) ?u8 {
+    if (!is_linux) return null;
+    var given: [std.fs.max_path_bytes]u8 = undefined;
+    const given_z = std.fmt.bufPrintZ(&given, "{s}", .{device}) catch return null;
+    var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const real = std.c.realpath(given_z, &real_buf) orelse return null;
+    return readLatencyMsFrom("/sys", std.fs.path.basename(std.mem.span(real)));
+}
+
+/// The number in <sysfs_root>/class/tty/<tty_name>/device/latency_timer, or null when the file
+/// is missing, is not a decimal number from 0 to 255 followed by at most a newline, or
+/// tty_name is not a plain name (empty, ".", ".." or holding a '/').
+pub fn readLatencyMsFrom(sysfs_root: []const u8, tty_name: []const u8) ?u8 {
+    if (tty_name.len == 0 or std.mem.indexOfScalar(u8, tty_name, '/') != null) return null;
+    if (std.mem.eql(u8, tty_name, ".") or std.mem.eql(u8, tty_name, "..")) return null;
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const p = std.fmt.bufPrintZ(&pbuf, "{s}/class/tty/{s}/device/latency_timer", .{ sysfs_root, tty_name }) catch return null;
+    const fd = std.c.open(p, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    if (fd < 0) return null;
+    defer _ = std.c.close(fd);
+    // "255\n" is four bytes; anything that fills the buffer is not a latency.
+    var buf: [8]u8 = undefined;
+    var len: usize = 0;
+    while (len < buf.len) {
+        const n = std.c.read(fd, buf[len..].ptr, buf.len - len);
+        if (n < 0) return null;
+        if (n == 0) break;
+        len += @intCast(n);
+    }
+    if (len == buf.len) return null;
+    var text: []const u8 = buf[0..len];
+    if (std.mem.endsWith(u8, text, "\n")) text = text[0 .. text.len - 1];
+    if (text.len == 0) return null;
+    for (text) |c| if (c < '0' or c > '9') return null;
+    return std.fmt.parseInt(u8, text, 10) catch null;
+}
+
 fn isStandard(baud: u32) bool {
     return switch (baud) {
         9600, 19200, 38400, 57600, 115200 => true,
@@ -378,10 +424,10 @@ pub const default_lock_dir = "/tmp";
 pub const lock_wait_ns: u64 = 50 * std.time.ns_per_ms;
 const lock_retry_ns: u64 = 5 * std.time.ns_per_ms;
 
-/// Takes the flock on fd, trying every lock_retry_ns until lock_wait_ns has passed on the
-/// monotonic clock; the last try is at the deadline. Locked if it is still held then.
-fn takeLock(fd: c_int) OpenError!void {
-    const deadline = libc.monotonicNs() + lock_wait_ns;
+/// Takes the flock on fd, trying every lock_retry_ns until wait has passed on the monotonic
+/// clock; the last try is at the deadline. Locked if it is still held then.
+fn takeLock(fd: c_int, wait: u64) OpenError!void {
+    const deadline = libc.monotonicNs() + wait;
     while (true) {
         if (std.c.flock(fd, std.c.LOCK.EX | std.c.LOCK.NB) == 0) return;
         if (libc.errno() != .AGAIN) return error.Io;
@@ -608,15 +654,33 @@ const GapWriter = struct {
     }
 };
 
+/// Slack over timeout_tel_end for a busy machine's wake-up (see the gap-longer test). Under
+/// background priority beside another suite the gap ended at most 38 ms after the receive
+/// started (48 runs); 20 + 300 ms still fails a gap timeout that runs 16 times long.
+const gap_slack_ns: u64 = 300 * std.time.ns_per_ms;
+
 test "receive times out on a gap longer than timeout_tel_end" {
     var pty = try Pty.open();
     defer pty.close();
     var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
     defer p.close();
-    const t = try std.Thread.spawn(.{}, GapWriter.run, .{ &pty, 60 });
-    defer t.join();
+    // The second byte never comes, so the gap after the first is longer than any
+    // timeout_tel_end. (A writer thread sending it 60 ms later could, on a busy machine, have it
+    // ready by the time a late-woken receive looked again, and the receive then succeeded.)
+    try writeMaster(&pty, "\x01");
     var buf: [2]u8 = undefined;
-    try std.testing.expectError(error.Timeout, p.receive(&buf, 100, 20));
+    var got: usize = 0;
+    const t0 = libc.monotonicNs();
+    try std.testing.expectError(error.Timeout, p.receiveCancellable(&buf, 5000, 20, null, &got));
+    const elapsed = libc.monotonicNs() - t0;
+    try std.testing.expectEqual(@as(usize, 1), got);
+    // The gap ended it no sooner than timeout_tel_end after the first byte (read after t0)...
+    try std.testing.expect(elapsed >= 20 * std.time.ns_per_ms);
+    // ... and soon after: every telegram's end waits on this timeout, so an overshoot is added
+    // to each one. The first byte is written before the receive starts, so no thread start is
+    // in the window; the slack is for this thread's own wake-up on a busy machine. (It also
+    // rules out the gap being held to the 5000 ms first-byte timeout.)
+    try std.testing.expect(elapsed < 20 * std.time.ns_per_ms + gap_slack_ns);
 }
 
 test "receive spans a gap shorter than timeout_tel_end" {
@@ -627,7 +691,10 @@ test "receive spans a gap shorter than timeout_tel_end" {
     const t = try std.Thread.spawn(.{}, GapWriter.run, .{ &pty, 5 });
     defer t.join();
     var buf: [2]u8 = undefined;
-    try p.receive(&buf, 100, 50);
+    // A 5 ms gap against a 1000 ms timeout_tel_end, and 5000 ms for the thread to start and
+    // write the first byte: the old 100 ms and 50 ms also had to cover a busy machine's late
+    // thread start and wake-up, which are not what this test is about.
+    try p.receive(&buf, 5000, 1000);
     try std.testing.expectEqualSlices(u8, "\x01\x02", &buf);
 }
 
@@ -648,7 +715,10 @@ test "purge drops unread input" {
     var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
     defer p.close();
     try writeMaster(&pty, "\xaa\xbb");
-    libc.sleepNs(10 * std.time.ns_per_ms);
+    // Waits until the bytes are there to drop, rather than sleeping 10 ms and hoping: a Linux
+    // pty hands written bytes to the other side from a work queue, which a busy machine runs late.
+    var fds = [_]std.c.pollfd{.{ .fd = p.fd, .events = std.c.POLL.IN, .revents = 0 }};
+    try std.testing.expectEqual(@as(c_int, 1), std.c.poll(&fds, 1, 5000));
     try p.purge();
     var buf: [1]u8 = undefined;
     try std.testing.expectError(error.Timeout, p.receive(&buf, 30, 20));
@@ -823,7 +893,10 @@ test "an open that meets a lock released within the wait succeeds" {
     defer _ = std.c.close(fd);
     const t = try std.Thread.spawn(.{}, releaseLockAfter, .{ fd, 10 });
     defer t.join();
-    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path });
+    // A wait far longer than the 10 ms release: with the default 50 ms, a busy CI runner
+    // starting the thread and waking it late (measured up to 44 ms locally under load) failed
+    // this test. The default wait itself is covered by the held-throughout test below.
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path, .lock_wait = 5 * std.time.ns_per_s });
     p.close();
 }
 
@@ -837,6 +910,87 @@ test "an open that meets a lock held throughout is Locked after the bounded wait
     const start = libc.monotonicNs();
     try std.testing.expectError(error.Locked, Port.open(pty.slave_path, .{ .require_ftdi = false, .lock_dir = dir.path }));
     const elapsed = libc.monotonicNs() - start;
+    // The promise: Port.open keeps trying for the whole lock_wait_ns before it gives up.
     try std.testing.expect(elapsed >= lock_wait_ns);
-    try std.testing.expect(elapsed < lock_wait_ns + 500 * std.time.ns_per_ms);
+    // And then it gives up, rather than waiting on a lock held throughout (the test would hang)
+    // or misreading the wait's unit (50 s for 50 ms). The deadline is absolute, so anything past
+    // lock_wait_ns is the machine waking the last 5 ms retry sleep late or preempting the loop,
+    // which a busy machine stretches as it likes: not part of the promise. 2 s is 40 times the wait.
+    try std.testing.expect(elapsed < 2 * std.time.ns_per_s);
+}
+
+// ---- Linux P9 task 3: what the driver reports for the latency timer ----
+
+/// A fake sysfs for readLatencyMsFrom: <root>/class/tty/ttyUSB7/device/latency_timer.
+const FakeSysfs = struct {
+    tmp: TmpDir,
+    file: [std.fs.max_path_bytes]u8 = undefined,
+    file_len: usize = 0,
+
+    const dirs = [_][]const u8{ "class", "class/tty", "class/tty/ttyUSB7", "class/tty/ttyUSB7/device" };
+
+    fn create() !FakeSysfs {
+        var f: FakeSysfs = .{ .tmp = try TmpDir.create() };
+        errdefer f.tmp.cleanup();
+        for (dirs) |d| {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const p = try std.fmt.bufPrintZ(&buf, "{s}/{s}", .{ f.tmp.path, d });
+            if (std.c.mkdir(p, 0o700) != 0) return error.MkdirFailed;
+        }
+        f.file_len = (try std.fmt.bufPrintZ(&f.file, "{s}/class/tty/ttyUSB7/device/latency_timer", .{f.tmp.path})).len;
+        return f;
+    }
+
+    fn write(self: *FakeSysfs, content: []const u8) !void {
+        const p: [:0]const u8 = self.file[0..self.file_len :0];
+        const fd = std.c.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(std.c.mode_t, 0o600));
+        if (fd < 0) return error.OpenFailed;
+        defer _ = std.c.close(fd);
+        if (std.c.write(fd, content.ptr, content.len) != @as(isize, @intCast(content.len))) return error.WriteFailed;
+    }
+
+    /// TmpDir.cleanup removes only a flat folder: take the file and the folders off first.
+    fn cleanup(self: *FakeSysfs) void {
+        _ = std.c.unlink(self.file[0..self.file_len :0]);
+        var i: usize = dirs.len;
+        while (i > 0) {
+            i -= 1;
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const p = std.fmt.bufPrintZ(&buf, "{s}/{s}", .{ self.tmp.path, dirs[i] }) catch continue;
+            _ = std.c.rmdir(p);
+        }
+        self.tmp.cleanup();
+    }
+};
+
+test "readLatencyMsFrom reads the driver's latency_timer, and nothing else" {
+    var fs = try FakeSysfs.create();
+    defer fs.cleanup();
+    const root: []const u8 = fs.tmp.path;
+    try fs.write("1\n");
+    try std.testing.expectEqual(@as(?u8, 1), readLatencyMsFrom(root, "ttyUSB7"));
+    try fs.write("16");
+    try std.testing.expectEqual(@as(?u8, 16), readLatencyMsFrom(root, "ttyUSB7"));
+    try fs.write("255\n");
+    try std.testing.expectEqual(@as(?u8, 255), readLatencyMsFrom(root, "ttyUSB7"));
+    for ([_][]const u8{ "abc\n", "300\n", "1 2\n", "", "\n", "1\n\n", " 1\n", "-1\n", "+1\n", "1\r\n", "00000000000000000001\n" }) |bad| {
+        try fs.write(bad);
+        try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, "ttyUSB7"));
+    }
+    try fs.write("1\n");
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, "ttyUSB8")); // no such device
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, "../ttyUSB7")); // not a name
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, "tty/ttyUSB7"));
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, ".."));
+    try std.testing.expectEqual(@as(?u8, null), readLatencyMsFrom(root, ""));
+}
+
+test "reportedLatencyMs of a pty is null" {
+    var pty = try Pty.open();
+    defer pty.close();
+    try std.testing.expectEqual(@as(?u8, null), reportedLatencyMs(pty.slave_path));
+}
+
+test "reportedLatencyMs of a missing device is null" {
+    try std.testing.expectEqual(@as(?u8, null), reportedLatencyMs("/dev/kline-no-such-device"));
 }

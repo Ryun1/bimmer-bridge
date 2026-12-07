@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_LOCAL_CONFIG_PATH, loadConfig, voltageSourceErrors } from "../src/config.js";
+import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig, voltageSourceErrors } from "../src/config.js";
 import { PolicyGuard } from "../src/policy.js";
 
 describe("loadConfig", () => {
@@ -21,6 +21,7 @@ describe("loadConfig", () => {
       keychainAccount: "agent",
       dataDir: "/Users/test/Library/Application Support/ediabas-bridge",
       capturesDir: "/Users/test/Library/Application Support/ediabas-bridge/captures",
+      ownerStore: true,
       odometerOffsets: {},
       battery: {},
       expectedSilent: [],
@@ -165,6 +166,31 @@ describe("config.local.json", () => {
 
   const write = (value: unknown) => writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
 
+  it("vehicleOrder.file: a ~/ path is kept, expanded", () => {
+    write({ vehicleOrder: { file: "~/car/fa.trc" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.vehicleOrder).toEqual({ file: "/h/car/fa.trc" });
+    expect(warnings).toEqual([]);
+  });
+  it("vehicleOrder.file: a relative path is ignored with a warning", () => {
+    write({ vehicleOrder: { file: "fa.trc" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.vehicleOrder).toBeUndefined();
+    expect(warnings).toEqual([`${path}: vehicleOrder.file must be an absolute path or start with ~/; it is ignored.`]);
+  });
+  it("vehicleOrder: not an object, or an unknown key in it, is a warning", () => {
+    write({ vehicleOrder: { file: "/car/fa.trc", vin: "x" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.vehicleOrder).toEqual({ file: "/car/fa.trc" });
+    expect(warnings).toEqual([`${path}: vehicleOrder.vin is not a known key; it is ignored (known: file).`]);
+  });
+  it("vehicleOrder that is not an object is ignored with a warning", () => {
+    write({ vehicleOrder: "~/car/fa.trc" });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.vehicleOrder).toBeUndefined();
+    expect(warnings).toEqual([`${path}: vehicleOrder must be an object such as {"file": "~/car/fa.trc"}; it is ignored.`]);
+  });
+
   it("is at the repo root", () => {
     expect(DEFAULT_LOCAL_CONFIG_PATH).toBe(join(import.meta.dirname, "..", "..", "config.local.json"));
   });
@@ -227,7 +253,7 @@ describe("config.local.json", () => {
     expect(config.vmMac).toBeUndefined();
     expect(config.agentPort).toBe(8765);
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels, optionChecks, backend, ediabasdPath, ediabasdConfig, dotnetRoot, describeEnginePath).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels, optionChecks, backend, ediabasdPath, ediabasdConfig, dotnetRoot, describeEnginePath, vehicleOrder).`,
       `${path}: vmMac must be a non-empty string; it is ignored.`,
       `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
     ]);
@@ -419,6 +445,49 @@ describe("new config.local.json keys", () => {
     const devWithDir = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_DATA_DIR: "/d" }, "/h").config;
     expect(devWithDir.dataDir).toBe("/d");
     expect(devWithDir.capturesDir).toBe("/d/captures");
+  });
+
+  it("ownerStore is false only when EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE are both set", () => {
+    const own = (env: Record<string, string>) => loadConfig({ EDIABAS_BACKEND: "native", ...env }, "/h").config.ownerStore;
+    expect(own({})).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "/r/data" })).toBe(true);
+    expect(own({ EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "  ", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "" })).toBe(true);
+    // An agent URL changes where a VM server files its reads, not whether the two are set.
+    expect(own({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" })).toBe(true);
+    // The audit log must be the rehearsal's own too (the test below); set here so both variables decide.
+    const audit = { EDIABAS_AUDIT_LOG: "/r/audit.log" };
+    expect(own({ ...audit, EDIABAS_DATA_DIR: "/r/data" })).toBe(true);
+    expect(own({ ...audit, EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
+    expect(own({ ...audit, EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(false);
+    expect(own({ ...audit, EDIABAS_DATA_DIR: "~/r", EDIABAS_HISTORY_FILE: "~/r/last-reads.json" })).toBe(false);
+    expect(loadConfig({ ...audit, EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" }, "/h").config.ownerStore).toBe(false);
+  });
+
+  it("ownerStore stays true without EDIABAS_AUDIT_LOG, even with both data variables set", () => {
+    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" };
+    expect(loadConfig(both, "/h").config.ownerStore).toBe(true);
+    expect(loadConfig({ ...both, EDIABAS_AUDIT_LOG: "  " }, "/h").config.ownerStore).toBe(true);
+    expect(loadConfig({ ...both, EDIABAS_AUDIT_LOG: "/r/audit.log" }, "/h").config.ownerStore).toBe(false);
+  });
+
+  it("ownerStore stays true when config.local.json's capturesDir is outside EDIABAS_DATA_DIR, even with both variables set", () => {
+    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json", EDIABAS_AUDIT_LOG: "/r/audit.log" };
+    const own = (capturesDir: string, env: Record<string, string> = both) => {
+      write({ capturesDir });
+      return loadConfig(env, "/h", path).config.ownerStore;
+    };
+    expect(own("/owner/captures")).toBe(true);
+    expect(own("~/captures")).toBe(true);
+    expect(own("/r/data/../captures")).toBe(true);
+    expect(own("/r/database")).toBe(true);
+    expect(own("/r/data")).toBe(false);
+    expect(own("/r/data/captures")).toBe(false);
+    expect(own("/r/data/./reports/../caps")).toBe(false);
+    expect(own("~/r/caps", { ...both, EDIABAS_DATA_DIR: "~/r" })).toBe(false);
+    // A relative capturesDir is ignored (a warning), so the default under the data folder stands.
+    expect(own("relative/caps")).toBe(false);
   });
 
   it("capturesDir defaults under dataDir and expands ~", () => {
@@ -623,5 +692,79 @@ describe("voltageSourceErrors", () => {
 
   it("says nothing when the policy did not load (that is reported on its own)", () => {
     expect(voltageSourceErrors([{ ecu: "NVE_65", job: "STEUERN_X" }], PolicyGuard.load("/nonexistent/policy.json"))).toEqual([]);
+  });
+});
+
+describe("path style", () => {
+  it("xdg: the store and the audit log are under ~/.local", () => {
+    const { config } = loadConfig({}, "/home/t", undefined, "xdg");
+    expect(config.auditLogPath).toBe("/home/t/.local/state/ediabas-bridge/audit.log");
+    expect(config.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
+    expect(config.historyPath).toBe("/home/t/.local/share/ediabas-bridge/last-reads.json");
+    expect(config.capturesDir).toBe("/home/t/.local/share/ediabas-bridge/captures");
+  });
+  it("xdg: absolute XDG_DATA_HOME and XDG_STATE_HOME win; a relative or blank one is ignored", () => {
+    const abs = loadConfig({ XDG_DATA_HOME: "/d", XDG_STATE_HOME: "/s" }, "/home/t", undefined, "xdg").config;
+    expect(abs.dataDir).toBe("/d/ediabas-bridge");
+    expect(abs.historyPath).toBe("/d/ediabas-bridge/last-reads.json");
+    expect(abs.auditLogPath).toBe("/s/ediabas-bridge/audit.log");
+    const rel = loadConfig({ XDG_DATA_HOME: "d", XDG_STATE_HOME: " " }, "/home/t", undefined, "xdg").config;
+    expect(rel.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
+    expect(rel.historyPath).toBe("/home/t/.local/share/ediabas-bridge/last-reads.json");
+    expect(rel.auditLogPath).toBe("/home/t/.local/state/ediabas-bridge/audit.log");
+    const empty = loadConfig({ XDG_DATA_HOME: "", XDG_STATE_HOME: "~/s" }, "/home/t", undefined, "xdg").config;
+    expect(empty.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
+    expect(empty.auditLogPath).toBe("/home/t/.local/state/ediabas-bridge/audit.log");
+  });
+  it("xdg: the explicit variables still win, and a replay agent still has no store", () => {
+    const c = loadConfig({ EDIABAS_DATA_DIR: "~/x", EDIABAS_AUDIT_LOG: "/a.log" }, "/home/t", undefined, "xdg").config;
+    expect(c.dataDir).toBe("/home/t/x");
+    expect(c.capturesDir).toBe("/home/t/x/captures");
+    expect(c.auditLogPath).toBe("/a.log");
+    expect(loadConfig({ EDIABAS_HISTORY_FILE: "~/h.json" }, "/home/t", undefined, "xdg").config.historyPath).toBe("/home/t/h.json");
+    const replay = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:1" }, "/home/t", undefined, "xdg").config;
+    expect(replay.dataDir).toBeUndefined();
+    expect(replay.historyPath).toBeUndefined();
+  });
+  it("EDIABAS_DATA_DIR does not move the history file, in either style", () => {
+    // The history file's default is the style's default data folder, as it was on macOS before
+    // path styles existed, not wherever EDIABAS_DATA_DIR points.
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/x" }, "/home/t", undefined, "xdg").config.historyPath).toBe(
+      "/home/t/.local/share/ediabas-bridge/last-reads.json",
+    );
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/x" }, "/Users/test").config.historyPath).toBe(
+      "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
+    );
+  });
+  it("the default style is macos whatever the host, and XDG variables mean nothing to it", () => {
+    const c = loadConfig({ XDG_DATA_HOME: "/d", XDG_STATE_HOME: "/s" }, "/Users/test").config;
+    expect(c.dataDir).toBe("/Users/test/Library/Application Support/ediabas-bridge");
+    expect(c.historyPath).toBe("/Users/test/Library/Application Support/ediabas-bridge/last-reads.json");
+    expect(c.auditLogPath).toBe("/Users/test/Library/Logs/ediabas-bridge/audit.log");
+    expect(loadConfig({ XDG_DATA_HOME: "/d" }, "/Users/test", undefined, "macos").config).toEqual(c);
+  });
+  it("hostPathStyle: linux is xdg, everything else macos", () => {
+    expect(hostPathStyle("linux")).toBe("xdg");
+    expect(hostPathStyle("darwin")).toBe("macos");
+    expect(hostPathStyle("win32")).toBe("macos");
+  });
+  it("every caller that loads the real environment passes hostPathStyle()", () => {
+    // A new caller that forgot the style would get macOS paths on Linux without anyone noticing.
+    const callers = [
+      "../src/index.ts",
+      "../../dev/car-compare.ts",
+      "../../dev/preflight-check.ts",
+      "../../dev/describe-diff.ts",
+      "../../dev/record-server.ts",
+    ];
+    const lines = callers.flatMap((rel) =>
+      readFileSync(new URL(rel, import.meta.url), "utf8")
+        .split("\n")
+        .filter((line) => /loadConfig\(process\.env/.test(line))
+        .map((line) => ({ rel, line })),
+    );
+    expect(lines).toHaveLength(5);
+    for (const { rel, line } of lines) expect(line, rel).toContain("hostPathStyle()");
+    expect(new Set(lines.map((l) => l.rel)).size).toBe(5);
   });
 });

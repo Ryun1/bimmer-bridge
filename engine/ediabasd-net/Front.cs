@@ -31,7 +31,11 @@ public sealed record GateHealth(int? RuleVersion, string? List, bool Matches);
 /// ApprovalsProblem: why the config could not be re-read (Approvals is then the last good
 /// list); null when the last re-read was good or the config is never re-read.
 /// LatchPath: the latch file this process reads and writes; null for a latch kept in memory.
-public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch, GateHealth Gate, ApprovalCounts Approvals, string? ApprovalsProblem, string? LatchPath);
+/// StateDir: the configured state folder LatchPath is in (the audit log's too), as the config
+/// holds it (not normalised, so the Zig engine gives the same string), null with no latch file. TraceDir and
+/// RecordDir: the config's <c>traceDir</c> and <c>recordDir</c> as written, null when not set
+/// (whether the folder exists is not checked here).
+public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch, GateHealth Gate, ApprovalCounts Approvals, string? ApprovalsProblem, string? LatchPath, string? StateDir, string? TraceDir, string? RecordDir);
 
 /// <summary>
 /// Dispatches the stdio and CLI methods to EdiabasService: <c>ecus</c>, <c>describe</c>,
@@ -48,7 +52,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
     static readonly string[] NoKeys = [];
     static readonly string[] EcusKeys = ["filter"];
     static readonly string[] DescribeKeys = ["ecu", "job", "filter", "comments"];
-    static readonly string[] DescribeFileKeys = ["ecu", "job", "table", "filter", "code"];
+    static readonly string[] DescribeFileKeys = ["ecu", "job", "table", "filter", "code", "detail"];
 
     public FrontResponse Handle(string? method, JsonElement? parameters)
     {
@@ -136,9 +140,17 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
                 }
 
                 if (code && table is not null) return Bad("code", "code applies to the job list or one job, not a table.");
+                var detail = false;
+                if (o.TryGetValue("detail", out var d))
+                {
+                    if (d.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return Bad("detail", "detail must be true or false.");
+                    detail = d.GetBoolean();
+                }
+
+                if (detail && (job is not null || table is not null)) return Bad("detail", "detail applies to the job list, not one job or a table.");
                 if (job is not null) return Answer(host.Service.DescribeJobFromFile(ecu, job, a, code));
                 if (table is not null) return Answer(host.Service.ReadTableFromFile(ecu, table, filter, a));
-                return Answer(host.Service.DescribeListFromFile(ecu, filter, a, code));
+                return Answer(host.Service.DescribeListFromFile(ecu, filter, a, code, detail));
             }
 
             case "job":
@@ -175,7 +187,8 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
     }
 
     /// Never opens the cable: its USB identity, a try-lock of its lock file and which
-    /// processes have its device open only.
+    /// processes have its device open only. A host with its own cable (a dev build's source)
+    /// gives that, and libkline is asked for its version only.
     NativeHealth Health()
     {
         string kline;
@@ -184,7 +197,11 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
         try
         {
             kline = KlineLibrary.Version();
-            if (!string.IsNullOrEmpty(host.Config.Port))
+            if (host.OwnCable is { } own)
+            {
+                cable = own();
+            }
+            else if (!string.IsNullOrEmpty(host.Config.Port))
             {
                 cable = new CableHealth(KlineLibrary.CableState(host.Config.Port), host.Config.Port, latency, Holders(host.Config.Port));
             }
@@ -198,13 +215,14 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
             kline = "unavailable: " + ex.Message;
-            cable = new CableHealth("unknown", host.Config.Port, latency, []);
+            cable = host.OwnCable is { } own ? own() : new CableHealth("unknown", host.Config.Port, latency, []);
         }
 
         var (ruleVersion, list) = host.GateIdentity;
         var gate = new GateHealth((int?)ruleVersion, list, host.GateProblem == null);
+        var latchPath = (host.Latch as RefusalLatch)?.FilePath;
         return new NativeHealth("ediabasd-net", Version, kline, host.Config.EcuPath, cable, host.Policy.Version, host.Policy.Sha256, host.Latch.Current, gate, host.Approvals.Current.Counts,
-            host.ApprovalsProblem, (host.Latch as RefusalLatch)?.FilePath);
+            host.ApprovalsProblem, latchPath, latchPath == null ? null : host.Config.StateDir, host.Config.TraceDir, host.Config.RecordDir);
     }
 
     bool _holdersWarned;

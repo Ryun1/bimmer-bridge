@@ -1,0 +1,1 @@
+{ "tool": "ediabas_read_faults", "args": { "ecus": ["NVE_65"] } }

@@ -88,7 +88,9 @@ public static class Sgbds
 }
 
 /// Volatile: results whose value depends on the clock or the machine, written as
-/// <see cref="Stable.VolatileMark"/>; the run's note says why.
+/// <see cref="Stable.VolatileMark"/>; the run's note says why. Trace false: the run is executed
+/// and recorded, but `coverage run --trace` does not trace it, so it is in no steps file (a run
+/// whose steps would hold the clock).
 public sealed record CoverageRun(
     string Run,
     string Sgbd,
@@ -96,7 +98,8 @@ public sealed record CoverageRun(
     List<string>? Formats = null,
     Dictionary<string, string>? Config = null,
     string? Note = null,
-    List<string>? Volatile = null);
+    List<string>? Volatile = null,
+    bool Trace = true);
 
 /// What makes a run's output the same on every machine and at every time.
 public static class Stable
@@ -238,7 +241,8 @@ public sealed record JobRecord(string Run, int Index, string Sgbd, string Job, b
 
 public static class Jsonl
 {
-    static readonly JsonSerializerOptions Options = new()
+    /// The records' serializer settings; `census concepts --rows` writes its rows with them too.
+    internal static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.Never,
