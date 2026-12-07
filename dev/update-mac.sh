@@ -1,17 +1,36 @@
 #!/usr/bin/env bash
-# Brings this Mac's bridge server up to date in one step: pull, install, check, build.
-# Usage: dev/update-mac.sh [--no-pull]
+# Brings this Mac's bridge up to date in one step. In this order:
+#   1. pull (unless --no-pull);
+#   2. the native engine: kline/, then ediabasd/, each `zig build -Doptimize=ReleaseSafe`, which runs
+#      its tests first and installs nothing if one fails (skipped with --no-engine: a VM-only setup
+#      needs no Zig);
+#   3. the Mac server: install, typecheck, test, build mac-mcp/dist (skipped with --engine-only).
+# The Mac server is built last on purpose: a failed engine build stops the script before it, so a
+# new Mac server never runs beside an old engine; the old server stays in place.
+# Usage: dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]
 # Never edits any config; it prints what Claude Desktop must run.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+zig_wanted="0.16.0"
+
+usage() {
+  echo "usage: dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]" >&2
+  exit 2
+}
 
 pull=1
-case "${1:-}" in
-  "") ;;
-  --no-pull) pull=0 ;;
-  *) echo "usage: dev/update-mac.sh [--no-pull]" >&2; exit 2 ;;
-esac
+engine=1
+server=1
+for arg in "$@"; do
+  case "$arg" in
+    --no-pull) pull=0 ;;
+    --no-engine) engine=0 ;;
+    --engine-only) server=0 ;;
+    *) usage ;;
+  esac
+done
+if [ "$engine" = 0 ] && [ "$server" = 0 ]; then usage; fi
 
 if [ "$pull" = 1 ]; then
   if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
@@ -21,12 +40,30 @@ if [ "$pull" = 1 ]; then
   git -C "$repo" pull --ff-only
 fi
 
-cd "$repo/mac-mcp"
-npm ci
-npm run typecheck
-npm test
-npm run build
+if [ "$engine" = 1 ]; then
+  if ! command -v zig >/dev/null 2>&1; then
+    echo "update-mac.sh: zig not found. The native engine needs Zig $zig_wanted (brew install zig), or pass --no-engine for a VM-only setup." >&2
+    exit 1
+  fi
+  zig_version="$(zig version)"
+  if [ "$zig_version" != "$zig_wanted" ]; then
+    echo "update-mac.sh: zig is $zig_version; the engine needs $zig_wanted." >&2
+    exit 1
+  fi
+  (cd "$repo/kline" && zig build -Doptimize=ReleaseSafe)
+  (cd "$repo/ediabasd" && zig build -Doptimize=ReleaseSafe)
+  echo
+  echo "Built: $repo/ediabasd/zig-out/bin/ediabasd"
+fi
 
-echo
-echo "Built: $repo/mac-mcp/dist/index.js"
-echo "Quit Claude (Cmd+Q) and open it again; Claude Desktop must start \`node $repo/mac-mcp/dist/index.js\` (claude_desktop_config.json, mcpServers.bimmer-bridge)."
+if [ "$server" = 1 ]; then
+  cd "$repo/mac-mcp"
+  npm ci
+  npm run typecheck
+  npm test
+  npm run build
+
+  echo
+  echo "Built: $repo/mac-mcp/dist/index.js"
+  echo "Quit Claude (Cmd+Q) and open it again; Claude Desktop must start \`node $repo/mac-mcp/dist/index.js\` (claude_desktop_config.json, mcpServers.bimmer-bridge)."
+fi
