@@ -2149,7 +2149,8 @@ fn spanText(a: std.mem.Allocator, text: []const u8, toks: []const std.zig.Token,
 /// `exe` to the default place, bound to `install_exe`, and `runner` and the dev build's
 /// executable (`dev_build_exe`) to zig-out/dev; a `cli_options.addOptionPath("exe_path",
 /// X.getEmittedBin())` (the executable the CLI's tests and the symbol check run) whose X is not
-/// the installed one, or not exactly one; no `install_exe.step.dependOn(core_tests)`.
+/// the installed one, or not exactly one; no `install_exe.step.dependOn(core_tests)`; a
+/// `dependency` on any package but "kline".
 fn buildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const toks = try tokensOf(a, text);
     var installs: usize = 0;
@@ -2163,6 +2164,13 @@ fn buildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
         if (!named(&build_calls, method)) return "calls a build method the allow-list lacks";
         const args = try callArgs(a, toks, i + 1) orelse return "has a call this test cannot read";
         const on = if (toks[i - 2].tag == .identifier) tokenText(text, toks[i - 2]) else "";
+        // `b.dependency("kline", …)`: the one package the build may take, whose build.zig
+        // klineBuildBreaks reads (fix wave 2, item 15).
+        if (std.mem.eql(u8, method, "dependency")) {
+            const name = if (args.len > 0) toks[args[0].start..args[0].end] else &[_]std.zig.Token{};
+            if (name.len != 1 or name[0].tag != .string_literal or !std.mem.eql(u8, try literal(a, tokenText(text, name[0])), "kline"))
+                return "depends on a package other than kline";
+        }
         if (std.mem.eql(u8, method, "addInstallArtifact")) {
             installs += 1;
             if (args.len != 2) return "installs an artifact other than the known three";
@@ -2270,6 +2278,7 @@ test "build.zig calls only the known build methods, installs ediabasd only after
         .{ .from = install, .to = "const install_rel = b.addInstallArtifact(exe, .{}); const install_exe = install_rel;", .why = "installs the executable other than as install_exe" },
         .{ .from = install, .to = "const exe_rel = b.addExecutable(.{ .name = \"ediabasd\", .root_module = exe.root_module }); const install_exe = b.addInstallArtifact(exe_rel, .{});", .why = "tests an executable other than the one it installs" },
         .{ .from = gate, .to = "", .why = "installs ediabasd without waiting for its tests" },
+        .{ .from = install, .to = install ++ " _ = b.dependency(\"usb\", .{});", .why = "depends on a package other than kline" },
         .{ .kline = true, .from = attach, .to = attach ++ " mod.addCSourceFile(.{ .file = b.path(\"shim.c\") });", .why = "links code no Zig source holds into libkline" },
         .{ .kline = true, .from = attach, .to = attach ++ " mod.linkFramework(\"Other\", .{});", .why = "links code no Zig source holds into libkline" },
     }) |m| {
