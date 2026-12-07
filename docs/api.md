@@ -779,9 +779,13 @@ format characters (U+202E, U+200B, U+2066 …) in a field are replaced with `_`.
 
 ## `ediabasd` stdio (native engine)
 
-`ediabasd` (`engine/ediabasd-net`, stage 1 of the native engine) runs the same service as the
-VM agent's `/ediabas/*` endpoints, on EdiabasLib and the cable layer `libkline` instead of
-`api32.dll` in a VM. It has no listener: the MCP server starts `ediabasd serve` as a child
+Two engines answer these lines, and `health`'s `engine` says which: `ediabasd-net` is
+`engine/ediabasd-net`, which runs the VM agent's service (`vm-agent/EdiabasAgent.Core`) on
+EdiabasLib and the cable layer `libkline` instead of `api32.dll` in a VM; `ediabasd-zig` is
+`ediabasd/`, a port of that engine to Zig, which reads SGBD files itself and calls libkline as a
+Zig module. Both are called `ediabasd`, take the same command line and config, and share the
+state directory. Where they differ is under "The Zig engine" below. Neither has a listener: the
+MCP server starts the `ediabasd` its `ediabasdPath` names, as `ediabasd serve`, as a child
 process and speaks JSON lines on its stdin and stdout, one request at a time. A job is never
 resent. Log lines go to stderr.
 
@@ -797,12 +801,14 @@ request object gets `bad_request` with `"id": null`; the server carries on.
 | `describeFile` | `{ "ecu", "job"?, "table"?, "filter"?, "code"?: bool, "detail"?: bool }` | as `GET /ediabas/describe-file` (the SGBD file read directly; `code` and `detail` are JSON booleans). `detail: true` means what `detail=true` means there (each job in the list carries `arguments` and `results`; with `job` or `table` it is `bad_request`); an engine from before it answers `bad_request` for the unknown key, as an agent before 0.12.0 does |
 | `job` | the body of `POST /ediabas/job` | as `POST /ediabas/job` |
 | `jobs` | the body of `POST /ediabas/jobs` | as `POST /ediabas/jobs` |
-| `health` | `{}` | `{ "engine": "ediabasd-net", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "traceDir", "recordDir" }` |
+| `health` | `{}` | `{ "engine": "ediabasd-net" \| "ediabasd-zig", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown" \| "replay", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "traceDir", "recordDir" }` |
 
 Unknown params are `bad_request`. `health` never opens the cable: it reads USB identities and
 try-locks the cable's lock file in `/tmp`, releasing it at once. `locked` means another session
 holds the cable; `unsupported`, that the device is not an FTDI FT232R. `latency` is what the
 last live session in this process applied (`"1ms"`, `"16ms"`, `"unsupported"`), null before any.
+`replay` is reported only by a dev replay build, whose cable is a recording (`port` is then its config's `replay` value as written, `latency` null, `holders` empty; [dev/README.md](../dev/README.md#the-replay-builds-ediabasd-replay));
+no installed engine can report it.
 `policySha256` is the SHA-256 of the embedded policy file, as the VM agent's `/health` gives it.
 - `cable.holders`: this user's other processes that have the cable's device open (libkline's
   `kline_cable_holders`; `name` is `"?"` when it cannot be read). Empty when there are none,
@@ -850,21 +856,30 @@ There is no `vehicle` method, as the agent has no vehicle endpoint: the MCP serv
 status as `jobs` batches (one on the VM; on native two, the voltage sources apart, so a gate
 refusal of one cannot fail the fixed readings).
 
-**The Zig engine.** `ediabasd/` builds a second `ediabasd`, whose `health` gives
+**The Zig engine.** `ediabasd/` builds the second `ediabasd`, whose `health` gives
 `"engine": "ediabasd-zig"`. It serves `ecus`, `describe`, `describeFile` and `health` on the same
-stdio lines and the same command line (with `unlatch`), reading SGBD files directly, and opens
-no cable. It differs from the .NET engine in these ways:
-- D1: it runs no job. `job` and `jobs` answer `ediabas_unavailable` with `details.reason`
-  `no_interpreter`, and `ediabasd job` is a usage error.
-- D4: the job policy's patterns must be in a small subset; any other pattern makes every verdict
-  `policy_unavailable`.
+stdio lines and the same command line (with `unlatch`), reading SGBD files directly. Its job
+service (`ediabasd/src/service/`, plan 5) answers `job` and `jobs` as the .NET engine does, on a
+cable it is given (`ediabasd/src/front.zig`, `Options.cable`). What it differs in:
+- D1: the installed binary runs no job. Its `main.zig` gives the front no cable, so `job` and
+  `jobs` answer `ediabas_unavailable` with `details.reason` `no_interpreter` before their params
+  are read, and `ediabasd job` is a usage error naming the .NET engine. The job service runs
+  only in the tests and in the dev replay build `ediabasd-replay`, whose cable is a recording.
+  The device opener that would give the installed binary a cable (`ediabasd/src/service/device.zig`,
+  plan 5's task 15) is not yet built, and no source file of the engine names libkline's device
+  open (`ediabasd/src/root.zig`, `test "no source file names libkline's device open"`).
+- D4: the job policy's patterns must be in a small subset (`ediabasd/src/pattern.zig`); any other
+  pattern makes every verdict `policy_unavailable`.
 - D5: policy text outside Windows-1252 is refused, and a `reviewedJobs` entry holding such a
   character is counted as ignored.
 - D6: `config.json` must be strict JSON; comments and trailing commas are refused with a message
   that says so.
-- D7: in audit lines every character outside printable ASCII becomes `_`.
+- D7: in audit lines every byte outside printable ASCII becomes `_`.
+- D4 to D7 all fail closed. They are this engine's rules, not faults to be fixed: once the .NET
+  engine is retired they are the only behaviour.
 - Its audit lines give `zig-stdio` or `zig-cli` as the remote address, so that the log both
-  engines append to tells them apart.
+  engines append to tells them apart. A replay build puts `replay-` before the address
+  (`replay-zig-stdio`, and the .NET replay build's `replay-stdio`).
 - `describe` of a file the Ecu folder's listing shows but that cannot be read or cannot be
   parsed as an SGBD file answers `sgbd_unreadable` (reason as `describeFile` gives it), where the
   .NET engine answers `ediabas_error` (EdiabasLib's error 90 for a file that is not an SGBD). Both refuse; the Zig
@@ -873,6 +888,35 @@ no cable. It differs from the .NET engine in these ways:
   section 4); accepted 2026-12-01. An Ecu folder that cannot be listed is `ecu_not_found` from
   `describe` and `sgbd_unreadable` ("the file could not be read") from `describeFile`, as from
   the .NET engine.
+
+Where its job service answers otherwise than the .NET engine's (each a numbered difference in
+[ediabasd/README.md](../ediabasd/README.md#how-it-differs-from-the-net-engine), most of them
+proposed and Ryan's to confirm):
+- **The four virtual jobs.** `_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` sent as a client's
+  `job` are allowed by the policy and answer `ediabas_error` (`SYS-0008`), where EdiabasLib
+  answers them from the SGBD (D29). `_JOBS`, `_JOBCOMMENTS` and `_VERSIONINFO` run. The Mac
+  server sends none of the four.
+- **`traceDir`** holds `ifh.trc` only, one job's trace cut at 64 MiB (D67). The .NET engine sets
+  EdiabasLib's `TracePath` there, which writes its API trace too.
+- **The screen reads the SGBD file.** The run-time description and argument screen reads the
+  job's description from the file, as `describe` does (`ediabasd/src/service/job_screen.zig`),
+  where the .NET engine runs `_JOBCOMMENTS` and `_ARGUMENTS`. Both first evaluate those two names
+  under the policy, so a policy that refuses them refuses the job on both. A job whose description
+  the two readings read differently is refused whatever is approved (D61), and three file
+  answers differ (D62).
+- **A group with no cached variant** is resolved at the car before the screen, by the same
+  `IDENTIFIKATION`, under the job's timeout, and stored; the screen then reads the variant's file.
+  The .NET engine resolves it inside its `_JOBCOMMENTS` run.
+- **The gate's identity is fixed when the engine is built.** libkline is a linked module, so it
+  cannot fail to answer; `telegram_check_unavailable` (`gate_mismatch`) still fires when the
+  `policy/telegrams.json` built into `ediabasd` is not the one built into its libkline.
+- **What a native request never meets** is not ported: the VM's queue wait, a client that has
+  gone, the BMW-tool conflict check and a DLL that fails to load. `not_run` has two reasons: an
+  earlier job that did not stop, and the request's time budget.
+- **Stdio lines and threads**: a line is measured in bytes (D60), ill-formed UTF-8 is not a
+  request (D63), a lone surrogate escape reads as U+FFFD (D64); a job's waits end at a cancel
+  (D65), `ENDE` has the same 10 s grace as a job (D66), and a worker thread that cannot start
+  runs nothing (D68).
 
 **What differs from the VM.**
 - **Describe never touches the cable.** `_` jobs (`_JOBS`, `_JOBCOMMENTS`, `_ARGUMENTS`,
@@ -918,23 +962,38 @@ refusal is met (an unreadable file is left as it is), the process stays latched 
 says so on stderr; that latch ends with the process. There is no stdio method
 to clear it: the owner runs `ediabasd unlatch` in a terminal (below). Any other process of the
 same user can remove the file too; the bridge does not stop that ([safety.md](safety.md#native-engine)).
+The .NET engine keeps it in `engine/ediabasd-net/RefusalLatch.cs`; the Zig engine in
+`ediabasd/src/latch.zig`, written by its job service's engine runner
+(`ediabasd/src/service/engine_runner.zig`: at the refusal, after the job, after `ENDE`) and once
+more before a stuck exit (`ediabasd/src/stdio.zig`, `ediabasd/src/cli.zig`). The two
+engines read and write one file, in one format (`dev/golden/state-files.json` holds the bytes);
+the installed Zig binary, which runs no job (D1), only reads it (in `health`) and removes it
+(`unlatch`). A replay build of either engine keeps its own latch in its own state folder.
 
 An `ediabas_error` for IFH-0003 with no cable-layer reason says to check the cable switch is on
 K-line. In `details`, `errorCode` is EDIABAS's code, or one of 9001–9008 when the cable layer
 or the engine gave the reason (`no_device`, `locked` or another process holding the cable,
 `not_ftdi`, `permission`, `gate_refused`, a group with no cached variant, an echo mismatch, a
-changed variant; `NativeErrorCodes` in `vm-agent/EdiabasAgent.Core/EdiabasErrorMap.cs`).
+changed variant; `NativeErrorCodes` in `vm-agent/EdiabasAgent.Core/EdiabasErrorMap.cs`, and
+`ediabasd/src/service/error_map.zig` in the Zig engine, held to the same answers by
+`dev/golden/error-cases.json`).
 
 **A job that does not stop.** If a job is still busy 10 s after it was broken off
-(`EdiabasService.BreakGraceMs`), `ediabasd` writes that request's response, latches any refusal
-its cable holds, and exits with code 3; the next request starts a fresh one.
+(`EdiabasService.BreakGraceMs`; in the Zig engine `break_grace_ms` in
+`ediabasd/src/service/service.zig`), `ediabasd` writes that request's response, latches any
+refusal its cable holds, and exits with code 3 (`engine/ediabasd-net/StdioServer.cs`;
+`exit_stuck` in `ediabasd/src/stdio.zig`); the next request starts a fresh one.
 
 **Config** (`$XDG_CONFIG_HOME/bimmer-bridge/config.json`, default `~/.config/…`): `ecuPath`
 (required), `port` (optional when exactly one cable is present), `jobTimeoutSeconds` (30),
 `maxJobTimeoutSeconds` (60, at most 60), `reviewedJobs`,
 `traceDir`, `recordDir`, `latencyMs` (1 or 16, default 1: the FTDI latency timer set when the
-cable opens; 16 is for M2's echo measurement). Unknown keys are errors, and so is a key given
-twice. `reviewedJobs` is re-read from the file before every request, `health` included, so an
+cable opens; 16 is for M2's echo measurement). These are both engines' keys
+(`engine/ediabasd-net/NativeConfig.cs`, `ediabasd/src/config.zig`). Unknown keys are errors, and
+so is a key given twice. A dev replay build reads two more, `replay` (the recording, or a folder
+of them) and `replayStrict`, and refuses to start unless `XDG_STATE_HOME` names a state folder
+of its own; an installed engine of either kind refuses both as unknown keys (exit 78), so a
+config that names a recording stops it. `reviewedJobs` is re-read from the file before every request, `health` included, so an
 approval added or removed applies without a restart; nothing else is taken from the re-read.
 The whole file must still be valid: if it is not (an `ecuPath` that does not exist, say), the
 previous list stays in force, with a warning on stderr, until the file validates. The audit log is
@@ -949,8 +1008,9 @@ config error (exit 78 from the command line).
 
 The same methods run from a shell: `ediabasd ecus [FILTER]`, `ediabasd describe ECU [JOB]
 [--filter X] [--no-comments]`, `ediabasd job ECU JOB [--args A] [--results R] [--timeout N]`,
-`ediabasd health`, each with `--config PATH`. Exit 0 ok, 1 error response,
-2 usage, 3 stuck, 78 config error.
+`ediabasd health`, `ediabasd describe-file ECU [JOB] [--table T] [--filter X] [--code]`, each with `--config PATH`.
+Exit 0 ok, 1 error response, 2 usage, 3 stuck, 78 config error. The installed Zig binary has no
+`job` command (a usage error, D1); its replay build has.
 
 `ediabasd unlatch [--config PATH]` is a command line only, for the owner. It prints the latch as
 JSON and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`, and exits 0. A latch

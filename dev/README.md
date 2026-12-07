@@ -278,6 +278,60 @@ either way, but it says two things: an error result, or a timeout or lost server
 read may have reached the car), means the call was made; a missing tool, a server that did not
 start or a health that did not answer means nothing was called.
 
+## A desk session through the MCP server (`mcp-desk.ts`)
+
+The desk gate's sessions (plan 5, task 18): a list of tool calls through this checkout's built
+MCP server (`mac-mcp/dist/index.js`, started with the same Node over stdio), **on a replay build
+only**. Build `mac-mcp` first (`npm --prefix mac-mcp run build`): what runs is the build in
+`mac-mcp/dist`. The server gets this process's whole environment, as with `mcp-call.ts` (whose
+server start, result text and 120 s per-call limit this tool reuses), so the caller chooses the
+backend, the engine (`EDIABASD_PATH`, a replay build) and every folder the server writes. Before
+the server starts it requires `EDIABAS_BACKEND=native` and `EDIABASD_PATH`, `EDIABAS_AUDIT_LOG`,
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` set, else exit 2 naming what is missing, so a forgotten
+export cannot write to the owner's audit log (`~/Library/Logs/ediabas-bridge/audit.log`) or state
+folders. `EDIABAS_DATA_DIR` and `EDIABAS_HISTORY_FILE` are not required: without a data folder a
+replay build's server answers every `ediabas_*` call `[config_error]`, which the desk gate checks
+once on purpose. To show nothing reached the owner's folders, list
+`~/.local/state/bimmer-bridge`, `~/Library/Application Support/ediabas-bridge` and
+`~/Library/Logs/ediabas-bridge` before and after a run.
+
+```sh
+EDIABAS_BACKEND=native EDIABASD_PATH=$ZIGR XDG_CONFIG_HOME=… XDG_STATE_HOME=… EDIABAS_DATA_DIR=… \
+  EDIABAS_HISTORY_FILE=… EDIABAS_AUDIT_LOG=… \
+  node --import ./dev/ts-resolve.mjs dev/mcp-desk.ts --calls calls.json --out DIR
+```
+
+`--calls` is a JSON array of `{ "tool": NAME, "args": { … } }` (`args` may be left out). It lists
+the server's tools first: a server without `bridge_health` (another backend, another server, an
+older build) or without a tool of the list is refused, and nothing is called. Then it calls
+`bridge_health`, and **nothing else unless a line of its text starts, at its first character, with
+`WARNING: this engine is a replay build`** (`REPLAY_WARNING`, `mac-mcp/src/format.ts`; the words
+inside another line, such as a path or a holder line, do not count). An installed engine, reached
+by a wrong `EDIABASD_PATH` or an unset one (the server then falls back to the .NET build), never
+shows it. Then each call once, in order: a tool the server tells a model to repeat
+(`ediabas_sweep`, `ediabas_census`: "repeat until done") is still called once per entry, so to
+run one to the end, repeat its entry in the list until the last text says it is done (or pass
+the same explicit `budgetSeconds` to each; where a slice ends depends on wall time). A call
+that throws (a timeout, a lost server) stops the rest, which are recorded as skipped, so a
+half-run is never read as a whole one. An error result is not a throw: its text is recorded and
+the run goes on.
+
+`--out DIR` must not exist and its folder must be writable, checked before the server starts.
+After the run DIR holds `00-bridge_health.txt`, then `<nn>-<tool>.txt` per call: the tool's text
+as it came (so `diff -r` of two engines' folders compares the answers), or `(skipped: …)` or
+`(no result: …)`. One line per call on stdout says what happened to it, an error result included.
+A run that fails before `bridge_health` answers writes nothing.
+
+Exit codes: 0 every call was made (error results included), 1 a call threw (the rest skipped),
+the server did not start, `bridge_health` or a listed tool is missing, or DIR could not be
+written, 2 a usage error or an incomplete environment (nothing was started), 3 `bridge_health` did not show the replay warning
+(nothing else was called; DIR holds its text and the skipped calls).
+
+For the .NET replay build the caller sets `DOTNET_ROOT`, which the server passes on to the engine
+today (`CHILD_ENV_KEYS`, `mac-mcp/src/nativeClient.ts`). Plan 7 takes `DOTNET_ROOT` out of the
+engine's environment; after it, a .NET desk run needs a wrapper script around the replay build
+that sets it.
+
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
 
 Talks to nothing. `build` splits every `*.jsonl` of `--recordings` (but names starting with `.`,

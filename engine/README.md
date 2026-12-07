@@ -9,6 +9,10 @@ and policy as the VM agent (`vm-agent/EdiabasAgent.Core`).
 | `EdiabasLib.Native` | EdiabasLib's interpreter and `EdInterfaceObd`, with `KlineInterface` binding its transport to `libkline`; `OfflineInterface` and `CaptureInterface` open nothing |
 | `ediabasd-net` | `ediabasd`: the native `IEdiabasApi`, its config, the JSON-lines stdio front and the CLI (docs/api.md, "`ediabasd` stdio") |
 
+`ediabasd-net` is the reference for the Zig engine in `ediabasd/` (`ediabasd-zig`), a port of it
+that answers the same stdio lines and command line ([ediabasd/README.md](../ediabasd/README.md)).
+The golden files in `dev/golden/` hold this engine's answers, and the Zig engine is held to them.
+
 Building runs `zig build` in `kline/` (which runs libkline's tests first and installs nothing
 if one fails) and copies `libkline` beside the assembly (Zig 0.16; `/opt/homebrew/bin/zig` if
 present, else `zig` on the PATH; override with `-p:ZigExe=…`). `libkline` is loaded only from
@@ -28,6 +32,23 @@ Tests use upstream's test SGBDs in place (`cmd_test1`, `cmd_test2`, `base1`, `ba
 `cmd_ident` only) and never open a real cable: they use replay recordings, fakes, or a device
 path that does not exist. Never run `ediabasd job` or `jobs` with the cable in a car
 unless you mean to read that car.
+
+## The replay build's three seams
+
+`dev/ediabasd-replay` is this engine on a libkline recording in place of the cable, for golden
+files and engine comparisons ([dev/README.md](../dev/README.md#the-replay-builds-ediabasd-replay)).
+It is not a project of this folder and is never installed. Plan 5 gave `ediabasd-net` three
+seams that only it uses:
+
+- `NativeConfig.Load` takes a list of extra config keys (`devKeys`): the replay build's `replay`
+  and `replayStrict`. With none, as `Program.Main` loads it, both are unknown keys and the
+  config is refused (exit 78).
+- `Cli.Run` takes a host factory (`makeHost`) and an audit origin prefix: the replay build's
+  host has the recording as its cable and writes `replay-stdio` or `replay-cli`.
+- `EdiabasdHost` takes the cable's `health` state (`cableHealth`): the replay build's is
+  `replay`, with the recording as its port.
+
+`Program.Main` passes none of them, so the installed `ediabasd` has no way to a recording.
 
 ## The latch and the state files
 

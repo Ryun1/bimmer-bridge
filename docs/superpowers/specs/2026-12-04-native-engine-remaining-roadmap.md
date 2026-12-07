@@ -25,9 +25,9 @@ differ from the first.
 | M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
 | Native as default backend | PR #49 **open** against `main`; no conflict left (checked 2026-12-05). The owner's `config.local.json` needs `"backend": "vm"` before it merges, until the first full sweep has run (decision I) | one line of `mac-mcp/src/config.ts` plus docs |
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
-| M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig`) until the job service (plan 5) |
+| M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside. The installed Zig binary's `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig`): the job service (plan 5, PR #76) runs only in tests and the replay build until task 15 gives it a device |
 | M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md), merged as PR #73 on 2026-12-06; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
-| Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, branch `native/zig-7-job-service` (PR not yet opened); the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`. Task 14 (the owner's screen) and task 15 (the device opener, after the supervised trip, PROG-R1) not done | table in phase 4; "Follow-ups for tasks 14 to 20, from plan 5 tasks 1 to 13" below |
+| Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, merged as PR #76 on 2026-12-07. It runs in the tests and in the dev replay build `ediabasd-replay`; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`. Task 14 (the owner's screen) not done; task 15 (the device opener, `ediabasd/src/service/device.zig`) held until after the supervised trip (PROG-R1). The desk gate (tasks 16 to 20) is being built on `native/zig-8-desk-gate` | table in phase 4; "Amendments from plan 5" below |
 | M4 publish | **not started**; planned: [plan 11](../plans/2026-12-05-publish.md) | CI exists since 2026-12-05 (`.github/workflows/ci.yml`); no native install docs; `release.sh` knows only the VM agent |
 | `design/native-engine` → `main` | done: `main` holds all of it (0 commits ahead as of 2026-12-05) and is GPL-3.0 | reached `main` with PR #55, which carried the #51 to #54 review merges |
 
@@ -230,7 +230,10 @@ replay, `D_PGS`'s KWP2000\* attempt included; corpus f.
 
 ### P4. The job service and front
 
-What a native `job` or `jobs` request goes through, and what the Zig side has:
+What a native `job` or `jobs` request goes through, and what the Zig side had when this roadmap
+was written. Plan 5 (PR #76) built every row in `ediabasd/src/service/` and the front, reached
+only from the tests and the dev replay build; the real device open (task 15) is not built. See
+"Amendments from plan 5" below.
 
 | Behaviour | Zig today |
 |---|---|
@@ -410,11 +413,11 @@ means and for what they found.
 | 2 | P2, I1 to I5: interpreter core | [zig-interpreter-core](../plans/2026-12-05-zig-interpreter-core.md) | built (PR #61) |
 | 3 | P2, I6 to I8: jobs and the outside | [zig-interpreter-jobs-outside](../plans/2026-12-05-zig-interpreter-jobs-outside.md) | merged as PR #72 on 2026-12-06; see "Amendments from plan 3" below |
 | 4 | P3 BMW-FAST and KWP2000\* link | [zig-bmw-fast-link](../plans/2026-12-05-zig-bmw-fast-link.md) | merged as PR #73 on 2026-12-06; see "Amendments from plan 4" below |
-| 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | built, tasks 1 to 13 (branch `native/zig-7-job-service`, PR not yet opened); the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`; task 14 (the owner's screen) and task 15 (the device opener, after the supervised trip, PROG-R1) not done |
-| 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | written |
+| 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | tasks 1 to 13 merged as PR #76 on 2026-12-07; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`; task 14 (the owner's screen) not done, task 15 (the device opener) held until after the supervised trip (PROG-R1). See "Amendments from plan 5" below |
+| 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | being built on `native/zig-8-desk-gate`: task 18's tool and task 19's documents; the desk runs of tasks 16 to 18 (outside the repo, `~/m3/p5/`) and task 20's write-up not yet done |
 | 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; the rest waits on plan 5 and the desk gate |
 | 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | written |
-| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (proposed), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66, #69, #70, #71, 2026-12-05); the design's remaining parts are Ryan's to approve |
+| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (proposed), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66, #69, #70, #71, 2026-12-05); part E (the order from the car, job policy version 8) waits on Ryan's approval of the design. See "Amendments from plan 8" below |
 | 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. See "Amendments from plan 9" below |
 | 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; it stops there until the design is approved |
 | 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written |
@@ -745,6 +748,33 @@ What failed on Linux, and why (tasks 1 and 8):
   --list`), what `idle:sleep` holds off, including whether a suspend the user asks for is
   refused, and that `/usr/bin/sleep` is the path (a missing one is now logged, not silent).
 
+## Amendments from plan 8 (2026-12-05)
+
+Found while writing and building parts A to D of the [native replacements plan](../plans/2026-12-05-native-replacements.md)
+(its "What this plan changes in the roadmap's P8"; its task 19). Where the P8 section above says
+otherwise, these hold. Parts A to D are merged (PRs #66, #69, #70, #71); part E is not started.
+The [design](2026-12-05-native-replacements-design.md) is still proposed: its decisions are
+Ryan's.
+
+- **The vehicle order from the car needs job policy version 8.** `CAS` `C_FA_LESEN` is allowed,
+  but its answer is a packed stream; BMW's decoder, the offline job `FA` `FA_STREAM2STRUCT`, is
+  refused by job policy 7. The telegram rule is not involved. Part E, the order read from the
+  car, waits for Ryan's yes to version 8; the policy is still version 7.
+- **The copied `fa.trc` is the first step, not only the fallback** (part A, PR #66). The key
+  `vehicleOrder.file` in `config.local.json` names a copy on the Mac; it gives the native backend
+  option modules now, and every answer that uses the order says where it came from
+  (`mac-mcp/src/vehicleOrder.ts`).
+- **`bridge_logs` is two tools**, `bridge_logs_list` and `bridge_logs_read` (part B, PR #70), and
+  both engines' `health` gained three fields, `stateDir`, `traceDir` and `recordDir`, held to one
+  file, `dev/golden/health-folders.json`. The Mac reads the files itself
+  (`mac-mcp/src/bridgeLogs.ts`; [docs/tools.md](../../tools.md)).
+- **`detail` was missing in the .NET engine's front as well**, not only in the Zig engine
+  (part C, PR #69). Both fronts accept it now (`engine/ediabasd-net/Front.cs`,
+  `ediabasd/src/front.zig`), and `ediabas_find_jobs` searches arguments and results on native.
+- **The watch server is its own package with its own copies**, `vm-watch/` (part D, PR #71): the
+  five `vm_*` tools, six `GET` paths and no EDIABAS path ([vm-watch/README.md](../../../vm-watch/README.md),
+  [safety.md](../../safety.md#native-engine)). The agent in the VM was not changed.
+
 ## Amendments from plan 3 (2026-12-06)
 
 Found while writing and building the [jobs and the outside plan](../plans/2026-12-05-zig-interpreter-jobs-outside.md)
@@ -1026,14 +1056,102 @@ these hold. Each is recorded as built. The counts and the findings are in
   first.
 - For Ryan: README D40 to D48 and decision J (corpus d's D-CAN row, listed under `~/m3/d`).
 
-## Follow-ups for tasks 14 to 20, from plan 5 tasks 1 to 13 (2026-12-07)
+## Amendments from plan 5 (2026-12-07)
 
-The items the job service's rulings and review ledger (untracked) defer to tasks 14 to 20, or to
-Ryan, are listed in [plan 5, "Follow-ups for tasks 14 to 20"](../plans/2026-12-05-zig-job-service.md#follow-ups-for-tasks-14-to-20).
-In short: task 14 tallies the jobs `sgbd.zig` flags and decides D61's fuller fix; task 15 writes
-the `_JOBCOMMENTS`-after-a-trap difference and closes the device under `handle_lock`; task 18
-matches `REPLAY_WARNING` at line start; task 20 adds the audit line for an `ENDE` refusal and
-takes Ryan's decisions on D60 to D68; a replay build needs three variables, not two (P5-R21 b).
+Found while writing and building tasks 1 to 13 of the [job-service plan](../plans/2026-12-05-zig-job-service.md),
+merged as PR #76 (its "What this plan changes in the roadmap" and "Amended by rulings"). Where the
+P4 and P5 sections above say otherwise, these hold. **What is built:** the job service
+(`ediabasd/src/service/`), the latch's writes, the variant cache, `job` and `jobs` in the front,
+the stdio and CLI fronts, the two replay builds and `engine-diff`'s `jobs` and `screen`. **What
+is not:** task 14 (the screen over every job of the owner's files) and task 15, the device opener
+(`ediabasd/src/service/device.zig`), held until after the supervised trip (PROG-R1). Until task
+15 the installed Zig binary is given no cable and answers `job` and `jobs` with
+`no_interpreter`; the job service runs only in the tests and in `ediabasd-replay`. The counts are
+for [m3-results.md](../../native/m3-results.md) part 6 (task 20).
+
+### What plan 5 changes in the roadmap, as built
+
+- **P4's table lists paths only the VM has.** A native request never meets the queue wait, a
+  client that has gone, the BMW-tool conflict check or a DLL that fails to load; none is ported
+  (`ediabasd/src/service/service.zig`'s doc comment lists each statement left out). `not_run` has
+  two reasons natively: an earlier job that did not stop, and the request's time budget.
+- **The gate's identity is fixed when the engine is built.** `kline/` is a linked module, so
+  "could not be asked" cannot happen; `gate_mismatch` still fires when the `policy/telegrams.json`
+  built into `ediabasd` is not the one built into its libkline (`ediabasd/src/front.zig`).
+- **The Zig screen reads the file, but a group still needs the car.** For a group with no cached
+  variant the engine runner resolves it at the car first (the same `IDENTIFIKATION`, under the
+  job's timeout), stores it, and the screen reads the variant's file. Before the read the
+  service evaluates `_JOBCOMMENTS` and `_ARGUMENTS` under the policy, as the reference does. A
+  job whose description the two readings read differently is refused, pinned or not (D61,
+  P5-R41, P5-R44): task 14 counts them on the owner's files.
+- **`_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` as a client's `job`** answer `SYS-0008`
+  (D29). The Mac server sends none of them. Ryan decides in task 20 whether it stays.
+- **H7 is two golden files.** `dev/golden/service-cases.json` (10 shaping cases and 47 others,
+  a scripted engine and a fixed clock on both sides) and `dev/golden/job-cases.json` (60 cases,
+  the .NET engine's whole front on fixture SGBDs and hand-written recordings). Who writes and who
+  reads each: [dev/golden/README.md](../../../dev/golden/README.md).
+- **Every request case is used twice**: its body by the parser (`request-cases.json`, 157
+  cases), and spliced into a stdio line (`stdio-cases.json`), which the Zig stdio front answers as
+  the .NET one does but for the differences D60, D63 and D64.
+- **The replay source is a config key only the dev binaries read**, `"replay"` and
+  `"replayStrict"`. Both installed engines refuse them as unknown keys (exit 78). Plan 6's A3 as
+  written.
+- **The .NET engine has three seams for its replay build** (`NativeConfig.Load`'s extra keys,
+  `Cli.Run`'s host factory, `EdiabasdHost`'s cable health); `Program.Main` passes none
+  ([engine/README.md](../../../engine/README.md#the-replay-builds-three-seams)).
+- **"First telegrams" for the sweep's and the census's lists do not exist at the service level**:
+  an empty lenient replay records no send. Their first frames are corpus d's rows; P5 compares
+  those rows and the service's answers through `engine-diff` (desk-gate task 17).
+- **The sweep and the census may not walk their lists on an empty replay** (both stop at a low
+  voltage reading); through the MCP server each is called once on each engine (desk-gate task 18).
+- **Plans 3 and 4 gained four members**: `interp.engine.Engine.sgbdName`, and
+  `link.live.Live.onRefused`, `cancel` and `latency`.
+- **The write-up is part 6 of `docs/native/m3-results.md`**, not "part 2" as P5 says.
+- **A replay build's reads do not reach the owner's store.** On native the Mac server refuses
+  every `ediabas_*` tool on a replay build unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and
+  `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder (P5-R21 b: three
+  variables, where some plans still name two); P5 asked only for a warning, which it also gives.
+- **The reference's dispose defect is not ported**: in Zig a job has finished only when its
+  worker has been joined (`ediabasd/src/service/engine_runner.zig`).
+- **D4 to D7 are stated as the Zig engine's rules** in [docs/api.md](../../api.md#ediabasd-stdio-native-engine),
+  "The Zig engine", beside what its `job` does differently, as P4 asked. `docs/api.md`,
+  `docs/safety.md` and the READMEs name both engines and the file that enforces each rule in each
+  (desk-gate task 19).
+
+### Names later plans depend on, as built
+
+| What | Value |
+|---|---|
+| Engine name in `health` | `ediabasd-zig`, from the installed binary and from its replay build |
+| Installed binary | `ediabasd/zig-out/bin/ediabasd`, built by `(cd ediabasd && zig build -Doptimize=ReleaseSafe)`; runs no job until task 15 |
+| CLI | `ediabasd job ECU JOB [--args A] [--results R] [--timeout N] [--config PATH]`; exit 0 ok, 1 error response, 2 usage, 3 stuck, 78 config error. Today only the replay build has `job`; the installed binary answers it as a usage error |
+| Config keys | `ecuPath`, `port`, `jobTimeoutSeconds`, `maxJobTimeoutSeconds`, `reviewedJobs`, `traceDir`, `recordDir`, `latencyMs`: unchanged, strict JSON |
+| State directory | `latch.json`, `variants.json`, `audit.log`, shared with the .NET engine; audit origin `zig-stdio` or `zig-cli` (a replay build: `replay-` before it) |
+| Zig replay build | `ediabasd/zig-out/dev/ediabasd-replay`, built by `(cd ediabasd && zig build replay)`; never installed by the default step |
+| .NET replay build | `dev/ediabasd-replay/bin/Release/net10.0/ediabasd-replay`, built by `dotnet build -c Release dev/ediabasd-replay` |
+| Replay config keys (replay builds only) | `"replay"` (a recording file, or a folder with one recording per open in name order; required), `"replayStrict": true` (optional); `XDG_STATE_HOME` must name a state folder of the build's own |
+| A replay build's `health` | the installed engine's `engine` name, `"cable": { "state": "replay", "port": <the source>, "latency": null, "holders": [] }` |
+| The Mac server's line in `bridge_health` | starts `WARNING: this engine is a replay build` (`REPLAY_WARNING`, `mac-mcp/src/format.ts`); every `ediabas_*` answer from it then carries `REPLAY BUILD: …` |
+| `health` keys | unchanged by plan 5, `stateDir`, `traceDir` and `recordDir` (plan 8) included, from both replay builds too |
+
+### Follow-ups
+
+- For tasks 14 to 20 and for Ryan: [plan 5, "Follow-ups for tasks 14 to 20"](../plans/2026-12-05-zig-job-service.md#follow-ups-for-tasks-14-to-20).
+  In short: task 14 tallies the jobs `sgbd.zig` flags and decides D61's fuller fix; task 15
+  writes the `_JOBCOMMENTS`-after-a-trap difference and closes the device under `handle_lock`;
+  task 18 matches `REPLAY_WARNING` at line start; task 20 adds the audit line for an `ENDE`
+  refusal and takes Ryan's decisions on D60 to D68.
+- For plans 6 to 11, what each assumed and what plan 5 gives: [plan 5, "For the plans that follow"](../plans/2026-12-05-zig-job-service.md#for-the-plans-that-follow).
+  Two lines there need reading with this section: plan 6's A2 ("the installed Zig engine runs
+  jobs on a real device") holds only once task 15 is built, and plan 11's
+  `grep -c no_interpreter ediabasd/src/front.zig` is 0 only after task 15. Plan 7's references
+  to `main.zig`'s `run` need re-reading (`run` moved to `ediabasd/src/cli.zig`),
+  and its step that deletes `docs/safety.md`'s "The describe engine (opt-in)" leaves the new
+  paragraph "The Zig engine" beside it.
+- For task 15: when `service/device.zig` lands, these turn false and change in the same commit,
+  beyond step 4's README and `docs/api.md` D1 bullet: `docs/safety.md` rule 4's and rule 7's
+  Zig cells, the paragraph "The Zig engine" (it says the Zig engine cannot open the device), and
+  the describe-engine paragraph if plan 7 has not yet removed it.
 
 ## Left to the builder
 

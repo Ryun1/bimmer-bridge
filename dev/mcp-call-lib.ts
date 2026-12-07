@@ -25,13 +25,14 @@ export interface CallOutcome {
   isError: boolean;
 }
 
-interface ToolResult {
+/** A tool result as the client returns it, before its fields are checked (mcp-desk-lib.ts uses it too). */
+export interface ToolResult {
   content?: unknown;
   isError?: unknown;
 }
 
-/** The text items of a tool result, one per line. */
-function textOf(r: ToolResult): string {
+/** The text items of a tool result, one per line (mcp-desk-lib.ts uses it too). */
+export function textOf(r: ToolResult): string {
   if (!Array.isArray(r.content)) return "";
   return r.content
     .filter((c): c is { type: "text"; text: string } => typeof c === "object" && c !== null && c.type === "text" && typeof c.text === "string")

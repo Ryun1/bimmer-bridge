@@ -4,6 +4,17 @@ What the .NET engine (EdiabasLib on libkline, the reference) gives. The Zig engi
 against these files. One file is the exception: `health-folders.json` is written by hand, and both
 engines are judged against it.
 
+Who owns a file: the .NET test named with it writes its `expect` (under
+`BIMMER_WRITE_FIXTURES=1`) and checks it without the variable; `given` is written by hand. A
+Zig test reads it and never writes it. So a change to an answer is made on the .NET side and
+then holds the Zig side; a Zig test that disagrees is a finding, never a reason to edit the file.
+The job service's two files are the clearest case:
+
+| File | Written by (.NET) | Read by (Zig) |
+|---|---|---|
+| `service-cases.json` | `vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs`, the agent's `EdiabasService` over a scripted engine | `ediabasd/src/service/shaping.zig` (`readServiceCases`), `service.zig` and `job_screen.zig`, over `ediabasd/src/testing/scripted_runner.zig` |
+| `job-cases.json` | `dev/coverage.Tests/JobCasesTests.cs`, the .NET engine's whole front on fixtures and recordings | `ediabasd/src/testing/job_cases.zig` (through the Zig front), `ediabasd/src/latch.zig`, `ediabasd/src/testing/fixtures.zig`, and the replay build's tests (`ediabasd/src/dev/replay_main.zig`) |
+
 - `coverage-offline.jsonl`: `dev/coverage/jobs.json` (upstream's coverage jobs) run by
   `coverage run --interface offline`, one JSON record per job (217 jobs in 125 runs).
 - `coverage-replay.jsonl`: the same jobs on an empty libkline replay (`coverage run --interface
@@ -204,8 +215,9 @@ engines are judged against it.
   the line as text, `lineHex` its bytes for a line that is not UTF-8 or holds a line end. The
   front runs over an empty Ecu folder with the cable and holder lookup failing the test if asked
   for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
-  test engine/ediabasd-net.Tests --filter "FullyQualifiedName~StdioCasesTests"`); the Zig front's
-  job and jobs tests are to read it.
+  test engine/ediabasd-net.Tests --filter "FullyQualifiedName~StdioCasesTests"`); the Zig stdio
+  front reads it (`ediabasd/src/stdio.zig`, `test "stdio-cases.json: …"`), its named differences
+  D60, D63 and D64 in `ediabasd/README.md`.
 - `job-cases.json`: 60 cases of job requests and what the .NET engine's whole front (`Front`
   over `EdiabasdHost`, as the installed engine builds it) answers on this repo's job fixtures
   (`fix_job.prg`, `fix_job2.prg`, `fix_ende.prg`, `fix_group.grp`, `fix_job_uses.prg` and
@@ -231,7 +243,7 @@ engines are judged against it.
   `dev/coverage.Tests/JobCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests
   --filter "FullyQualifiedName~JobCasesTests"`), which keeps each `given` byte for byte and
   builds the text twice to prove it the same; one case (`timeout:`) runs a real second. The Zig
-  job service (plan 5, task 10) is held to it case by case.
+  job service (plan 5, task 10) is held to it case by case (`ediabasd/src/testing/job_cases.zig`).
 
   One case is a replay-only path: `cable: a recording that ends before the send (replay only:
   IFH-0003)`. A lenient replay with no event left answers the send with `replay_mismatch`,
@@ -250,7 +262,8 @@ engines are judged against it.
   `vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
   vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~ServiceCasesTests"`; without the
   variable it only compares), which keeps each `given` byte for byte; the Zig job service (plan
-  5, task 7) is held to it case by case. The rules a runner needs, in full:
+  5, task 7) is held to it case by case (`ediabasd/src/service/service.zig`, `shaping.zig`,
+  `job_screen.zig`). The rules a runner needs, in full:
 
   - **`shaping`** (10 cases). Each runs as job `E1 IDENT`. `given.sets` is the job's result
     sets, set 0 (the system results) first; each result is `{name, format, value}`. `format` is
