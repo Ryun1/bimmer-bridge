@@ -1123,7 +1123,7 @@ test "ediabasd: a config that names a recording is still a config error" {}     
 | Plan | What it assumed | What this plan gives |
 |---|---|---|
 | 6, A2 | the installed Zig engine runs jobs on a real device; `ediabasd-zig`; `recordDir`, `latencyMs` | as assumed (task 15) |
-| 6, A3 | replay builds; `cable.state` `replay`; the config key `"replay"`; a `WARNING` line holding the word `replay` | as assumed (tasks 3, 11, 12). New for plan 6: the Mac server refuses a replay build unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder (amended, P5-R21 b); its rehearsal sets both |
+| 6, A3 | replay builds; `cable.state` `replay`; the config key `"replay"`; a `WARNING` line holding the word `replay` | as assumed (tasks 3, 11, 12). New for plan 6: the Mac server refuses a replay build unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder (amended, P5-R21 b); its rehearsal sets all three |
 | 6, A4 | "a way to run either engine over one run's recordings" | plan 4's runner, unchanged; also `engine-diff.ts jobs` through the service |
 | 6, task 3 | creates `dev/mcp-call.ts` | still plan 6's. `dev/mcp-desk-lib.ts` (task 18) exists and can carry it, or it stays apart |
 | 7 | `job`, `jobs`, `describe`, `describeFile`, `ecus`, `health`, `unlatch`, `--config`; the config keys; `zig build` installs only when the tests pass | as assumed. `main.zig`'s `run` moved to `cli.zig`: plan 7's line references to `ediabasd/src/main.zig` need re-reading |

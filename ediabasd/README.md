@@ -761,8 +761,12 @@ The job service (plan 5) adds these:
   (a thread limit, no memory; `engine_runner.zig`, `spawn`), nothing runs on the request thread,
   where no timeout, cancel or grace could bound it. A job answers SYS-0000 and runs nothing; an
   `ENDE` that cannot start is skipped, and the request's end goes on to the refusal latch's read
-  and the cable's close. The reference sets its state to busy before `Thread.Start`, so a start
-  that throws leaves the job's exception and a busy state the service ends as timeout, then
-  stuck; it runs `ENDE` on the request thread, so it never skips it. The cost if rejected: a job
-  or an `ENDE` would run inline, unbounded, with the cable open. Kept wrongly: on a machine that
-  cannot start a thread, the session ends without `ENDE`, where the reference runs it.
+  and the cable's close. The reference sets its state to busy before `Thread.Start`
+  (`NativeEdiabasApi.cs`, `Job`), so a start that throws leaves `_api.Job` with the exception
+  before the service's wait loop (`EdiabasService.cs`, no timeout, no stuck exit), and the front
+  answers `internal_error`; its `End()` then throws at `EnsureIdle`, which the service catches and
+  logs, so `ENDE` does not run, the latch is not read and the cable stays open; the state stays
+  busy, so every later job fails the same way until a restart. The cost if rejected: a job or an
+  `ENDE` would run inline, unbounded, with the cable open. Kept wrongly: the Zig engine answers
+  SYS-0000 where the reference answers `internal_error`, and closes the cable where the reference
+  leaves it open.
