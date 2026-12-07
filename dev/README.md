@@ -499,6 +499,11 @@ DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/
 (cd ediabasd && zig build replay)   # every test first; then zig-out/dev/ediabasd-replay
 ```
 
+The `dotnet build dev/ediabasd-replay -c Release` line also rebuilds
+`engine/ediabasd-net/bin/Release/net10.0/ediabasd`, the installed engine's default path, from
+whatever branch the checkout holds: run it in a worktree of its own, never in the shared main
+checkout.
+
 - `"replay"` (required): a recording file, which every Live replays from its first event (a
   file of no bytes is the empty replay: every open succeeds and nothing answers), or a folder
   whose `*.jsonl` files the Lives take in name order, one per Live, every Live past the last
