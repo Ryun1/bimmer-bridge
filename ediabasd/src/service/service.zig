@@ -134,7 +134,9 @@ pub const Service = struct {
     }
 
     /// RunJob (:226) and RunJobIn (:249).
-    pub fn runJob(self: *Service, arena: Allocator, body: request.JobBody, audit: *Audit) Allocator.Error!describe.Outcome(Value) {
+    /// `noinline`: a canary of the installed executable's symbol check (src/main.zig), found
+    /// by name, ReleaseSafe included.
+    pub noinline fn runJob(self: *Service, arena: Allocator, body: request.JobBody, audit: *Audit) Allocator.Error!describe.Outcome(Value) {
         audit.ecu = body.request.ecu;
         audit.job = body.request.job;
         var session: Session = .init(self);

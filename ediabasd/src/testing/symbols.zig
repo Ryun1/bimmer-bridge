@@ -6,9 +6,12 @@
 //! src/root.zig cannot (ruling P4-R10 a).
 //!
 //! Each check first finds a symbol the binary must have (a canary): without a symbol table (a
-//! stripped build) it fails, as it could see nothing. A release build could inline a call away;
-//! the checks run on the build the tests run on, and the canary is the defence against a build
-//! that keeps no names at all. The words are built from pieces, so that no source file holds them.
+//! stripped build) it fails, as it could see nothing. A release build (ReleaseSafe, which the
+//! car and the release run) inlines a function into its caller and its name leaves the symbol
+//! table: so every function a check looks for, a canary or a needle, is declared `noinline`
+//! (the test "every function the symbol checks look for is noinline" in src/root.zig holds the
+//! needles' to it), and the checks mean the same in Debug and in ReleaseSafe. The words are
+//! built from pieces, so that no source file holds them.
 //!
 //! It imports nothing but std. The installed executable's own check is src/main.zig's (main.zig
 //! cannot import this file); its needles are held equal to these by a test in src/root.zig.
@@ -90,7 +93,9 @@ fn sectionHeader(bin: []const u8, shoff: u64, shentsize: u16, k: u64) !*const [6
 
 /// Fails if the symbol table of the binary at `path` lacks `canary` (a stripped build, or one
 /// this check cannot read), and counts the `needles` it holds, printing each if `say`.
-pub fn count(io: std.Io, a: std.mem.Allocator, path: []const u8, canary: []const u8, needles: []const []const u8, say: bool) !usize {
+/// `noinline`: the canary of "the check sees what it looks for" (below), found by name,
+/// ReleaseSafe included.
+pub noinline fn count(io: std.Io, a: std.mem.Allocator, path: []const u8, canary: []const u8, needles: []const []const u8, say: bool) !usize {
     const bin = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .unlimited);
     const names = symbolNames(bin) catch |e| {
         std.debug.print("{s}: no symbol table this check can read\n", .{path});
@@ -114,8 +119,9 @@ pub fn expectNoDeviceOpen(io: std.Io, a: std.mem.Allocator, path: []const u8, ca
 }
 
 /// The running test binary holds no device open. Its canary is this function, which is compiled
-/// into every binary that calls it.
-pub fn expectNoDeviceOpenInSelf(io: std.Io, a: std.mem.Allocator) !void {
+/// into every binary that calls it (`noinline`: inlined into its one caller, its name would be
+/// gone in ReleaseSafe).
+pub noinline fn expectNoDeviceOpenInSelf(io: std.Io, a: std.mem.Allocator) !void {
     const self = try std.process.executablePathAlloc(io, a);
     try expectNoDeviceOpen(io, a, self, "symbols.expectNoDeviceOpenInSelf");
 }
@@ -127,13 +133,16 @@ test "the root test binary holds no device open" {
 }
 
 test "the check sees what it looks for: this binary's symbols hold the session's own functions" {
-    // The root test binary runs the link over recordings, so libkline's session is in it; its
-    // device opens are not. A needle that could never match would pass every binary.
+    // The root test binary runs the link over recordings, so libkline's session is in it, with
+    // its open of a recording; its device opens are not. A needle that could never match would
+    // pass every binary. The recording open is spelled as the device needles are and declared
+    // `noinline` as they are, so this holds in ReleaseSafe as in Debug: a session method that is
+    // not (`setConcept`, before) is inlined away there.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const self = try std.process.executablePathAlloc(std.testing.io, a);
-    try std.testing.expectEqual(1, try count(std.testing.io, a, self, "symbols.count", try joined(a, &.{&.{ "session.", "Session.", "setConcept" }}), false));
+    try std.testing.expectEqual(1, try count(std.testing.io, a, self, "symbols.count", try joined(a, &.{&.{ "session.", "Session.", "open", "Replay" }}), false));
 }
 
 test "a malformed binary is an error, not a panic: every offset and size read from it is checked" {

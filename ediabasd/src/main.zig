@@ -61,7 +61,9 @@ const Cli = struct {
     latch_path: []const u8,
     env: std.process.Environ.Map,
 
-    fn init() !*Cli {
+    // `noinline`: the runner's symbol check finds it by name in this test binary, ReleaseSafe
+    // included (src/dev/run_main.zig).
+    noinline fn init() !*Cli {
         const c = try testing.allocator.create(Cli);
         errdefer testing.allocator.destroy(c);
         c.tmp = testing.tmpDir(.{});
@@ -396,8 +398,9 @@ test "the installed executable holds the device opener and no opener of a record
     // (a name built at compile time, an import the structure tests in src/root.zig could not
     // follow, a module build.zig wired in). The words are built from pieces, so that this file
     // does not hold them. The scan first finds symbols every build has: without a symbol table
-    // (a stripped build) it fails, as it could see nothing. A release build that renames or
-    // inlines everything would see less; the tests run on the debug build.
+    // (a stripped build) it fails, as it could see nothing. A release build inlines a function
+    // into its caller, and its name is gone: libkline's opens and Service.runJob are `noinline`,
+    // so this sees in ReleaseSafe what it sees in Debug (src/testing/symbols.zig).
     //
     // Since plan 5, task 15 the binary opens the device: it holds libkline's session open of a
     // device and the port's open under it, the recording writer that open makes for recordDir,

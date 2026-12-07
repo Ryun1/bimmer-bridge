@@ -139,7 +139,9 @@ const usage_text =
     \\
 ;
 
-pub fn main(init: std.process.Init) !u8 {
+/// `noinline`: the canary of this file's symbol check on ediabasd-run, found by name,
+/// ReleaseSafe included.
+pub noinline fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
     const argv = try init.minimal.args.toSlice(arena);

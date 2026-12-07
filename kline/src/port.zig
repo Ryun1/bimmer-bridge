@@ -42,7 +42,9 @@ pub const Port = struct {
 
     /// Opens a serial device for exclusive use: identity check, lock file, open, TIOCEXCL,
     /// raw mode. A missing device is NoDevice, a device another process holds is Locked.
-    pub fn open(path: []const u8, opts: OpenOptions) OpenError!Port {
+    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+    /// (ediabasd/src/testing/symbols.zig).
+    pub noinline fn open(path: []const u8, opts: OpenOptions) OpenError!Port {
         var given_buf: [std.fs.max_path_bytes]u8 = undefined;
         const given_z = std.fmt.bufPrintZ(&given_buf, "{s}", .{path}) catch return error.NoDevice;
 
