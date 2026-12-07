@@ -279,12 +279,19 @@ export function formatHealth(
 /** Each engine field printed before the gate and latch warnings is cut to this, so they always fit. */
 const ENGINE_FIELD_MAX = 200;
 
+/** The start of bridge_health's line for an engine whose cable is a recording (a dev build): never an engine's own text. */
+export const REPLAY_WARNING = "WARNING: this engine is a replay build";
+/** The first line of every ediabas_* tool's text while the engine is a replay build. */
+export const REPLAY_NOTICE = "REPLAY BUILD: this answer comes from a recording, not from the car.";
+
 /** The cable's line in bridge_health, with what to do when it is not free. */
 function cableLine(c: NativeHealth["cable"]): string {
   const field = (x: string) => truncate(clean(x), ENGINE_FIELD_MAX);
   const port = c.port ? field(c.port) : null;
   const latency = c.latency ? `latency ${field(c.latency)}` : "latency not applied yet (no session since the engine started)";
   switch (c.state) {
+    case "replay":
+      return `${REPLAY_WARNING}: its cable is a recording (${port ?? "source unknown"}), not the car. Nothing it reads comes from the car. It must never be the installed engine.`;
     case "free":
       return `cable: free (${port ?? "port unknown"}, ${latency})`;
     case "locked":

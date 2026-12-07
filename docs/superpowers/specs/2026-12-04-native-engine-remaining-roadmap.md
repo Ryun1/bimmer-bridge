@@ -26,8 +26,8 @@ differ from the first.
 | Native as default backend | PR #49 **open** against `main`; no conflict left (checked 2026-12-05). The owner's `config.local.json` needs `"backend": "vm"` before it merges, until the first full sweep has run (decision I) | one line of `mac-mcp/src/config.ts` plus docs |
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
 | M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside. Zig `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig`) until the job service (plan 5) |
-| M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md) on branch `native/zig-6-bmw-fast-link`, in review, not yet merged; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
-| Zig job service (the `job`/`jobs` path) | **not started**; parts exist for `describe` and `health`; planned: [plan 5](../plans/2026-12-05-zig-job-service.md) | table in phase 4 |
+| M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md), merged as PR #73 on 2026-12-06; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
+| Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, branch `native/zig-7-job-service` (PR not yet opened); the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`. Task 14 (the owner's screen) and task 15 (the device opener, after the supervised trip, PROG-R1) not done | table in phase 4; "Follow-ups for tasks 14 to 20, from plan 5 tasks 1 to 13" below |
 | M4 publish | **not started**; planned: [plan 11](../plans/2026-12-05-publish.md) | CI exists since 2026-12-05 (`.github/workflows/ci.yml`); no native install docs; `release.sh` knows only the VM agent |
 | `design/native-engine` → `main` | done: `main` holds all of it (0 commits ahead as of 2026-12-05) and is GPL-3.0 | reached `main` with PR #55, which carried the #51 to #54 review merges |
 
@@ -409,14 +409,14 @@ means and for what they found.
 | 1 | P1 parity harness | [parity-harness](../plans/2026-12-04-parity-harness.md) | built (PR #55) |
 | 2 | P2, I1 to I5: interpreter core | [zig-interpreter-core](../plans/2026-12-05-zig-interpreter-core.md) | built (PR #61) |
 | 3 | P2, I6 to I8: jobs and the outside | [zig-interpreter-jobs-outside](../plans/2026-12-05-zig-interpreter-jobs-outside.md) | merged as PR #72 on 2026-12-06; see "Amendments from plan 3" below |
-| 4 | P3 BMW-FAST and KWP2000\* link | [zig-bmw-fast-link](../plans/2026-12-05-zig-bmw-fast-link.md) | built on branch `native/zig-6-bmw-fast-link`, in review, not yet merged; see "Amendments from plan 4" below |
-| 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | written |
+| 4 | P3 BMW-FAST and KWP2000\* link | [zig-bmw-fast-link](../plans/2026-12-05-zig-bmw-fast-link.md) | merged as PR #73 on 2026-12-06; see "Amendments from plan 4" below |
+| 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | built, tasks 1 to 13 (branch `native/zig-7-job-service`, PR not yet opened); the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`; task 14 (the owner's screen) and task 15 (the device opener, after the supervised trip, PROG-R1) not done |
 | 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | written |
-| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | written |
+| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; the rest waits on plan 5 and the desk gate |
 | 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | written |
-| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (proposed), [native-replacements](../plans/2026-12-05-native-replacements.md) | written; the design is Ryan's to approve |
-| 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A: code built (tasks 1 to 3 and 6 to 8, branch `native/linux`); its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. See "Amendments from plan 9" below |
-| 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | written; stops after its census until the design is approved |
+| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (proposed), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66, #69, #70, #71, 2026-12-05); the design's remaining parts are Ryan's to approve |
+| 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. See "Amendments from plan 9" below |
+| 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; it stops there until the design is approved |
 | 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written |
 
 Build order: 3, 4, 5, 6, 7, then 11. Plan 8's parts A to D and plan 9's part A depend on none
@@ -1025,6 +1025,15 @@ these hold. Each is recorded as built. The counts and the findings are in
   failure where upstream sets that concept's line (task 4's report); that path needs a transport
   first.
 - For Ryan: README D40 to D48 and decision J (corpus d's D-CAN row, listed under `~/m3/d`).
+
+## Follow-ups for tasks 14 to 20, from plan 5 tasks 1 to 13 (2026-12-07)
+
+The items the job service's rulings and review ledger (untracked) defer to tasks 14 to 20, or to
+Ryan, are listed in [plan 5, "Follow-ups for tasks 14 to 20"](../plans/2026-12-05-zig-job-service.md#follow-ups-for-tasks-14-to-20).
+In short: task 14 tallies the jobs `sgbd.zig` flags and decides D61's fuller fix; task 15 writes
+the `_JOBCOMMENTS`-after-a-trap difference and closes the device under `handle_lock`; task 18
+matches `REPLAY_WARNING` at line start; task 20 adds the audit line for an `ENDE` refusal and
+takes Ryan's decisions on D60 to D68; a replay build needs three variables, not two (P5-R21 b).
 
 ## Left to the builder
 

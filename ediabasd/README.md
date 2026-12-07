@@ -5,11 +5,13 @@ describes SGBD files (their jobs, arguments, results, tables and verdicts under 
 and reports its health, on the same JSON lines and command line as the .NET engine in
 `engine/ediabasd-net` ([docs/api.md](../docs/api.md#ediabasd-stdio-native-engine)).
 
-It reads the SGBD files themselves and runs no job: its interpreter core exists but no command
-reaches it ([below](#the-interpreter-core-not-reachable-from-ediabasd)). It never opens the
-cable, sets a line, sends anything or writes a latch. `health` asks the cable layer (`kline`)
-only for the cable's state, its holders and the frame gate's identity, none of which opens the
-device. `unlatch` removes a latch the .NET engine wrote.
+It reads the SGBD files themselves and runs no job. Since plan 5, task 10 the binary links the
+job service, the interpreter core ([below](#the-interpreter-core)) and the link
+([below](#the-link)), but its front is given no cable, so `job` and `jobs` answer
+`no_interpreter` before their params are read (D1, and [the barrier](#what-keeps-the-installed-binary-from-the-cable)).
+It never opens the cable, sets a line, sends anything or writes a latch. `health` asks the cable
+layer (`kline`) only for the cable's state, its holders and the frame gate's identity, none of
+which opens the device. `unlatch` removes a latch the .NET engine wrote.
 
 ## Build and test
 
@@ -62,7 +64,7 @@ error. The config, the audit log and the state folder are the .NET engine's. Bot
 to the same audit log; this one writes `zig-stdio` (serve) or `zig-cli` (a command) as a line's
 origin where the .NET engine writes `stdio` or `cli`, so the two can be told apart.
 
-## The interpreter core (not reachable from `ediabasd`)
+## The interpreter core
 
 `src/interp/` holds the BEST/2 interpreter, ported 1:1 from EdiabasLib at the submodule's
 commit, quirks included: the run-time view of an SGBD (`container.zig`), error codes and .NET's
@@ -72,34 +74,39 @@ upstream's 184 opcodes (`run.zig`, `ops_*.zig`; the other 16 upstream leaves uni
 The 71 that reach outside the machine run through the job host: results (`results.zig`), the
 config properties (`props.zig`), tables (`tables.zig`), the clock (`clock.zig`), user files
 (`files.zig`) and the interface table (`iface.zig`) with its offline and capture
-implementations; the live one is the link's ([below](#the-link-not-reachable-from-ediabasd)).
-Nothing in the installed `ediabasd` calls any of it: `job` and `jobs` still answer
-`no_interpreter` (D1), and nothing under `src/interp/` or `src/dev/` imports the cable layer:
-only `src/link/` and `src/testing/replay.zig` name libkline's session (and `health.zig` asks it
-for the cable's state). A structure test in `src/root.zig` (ruling R-nointerp) holds the
-first, by reading the source text: a file outside `src/interp/`, `src/dev/`, `src/testing/` and
-`root.zig` itself names no `interp/` import path, `.interp` declaration or `"interp"` string; no
-`dev/` import, `.dev` declaration or `"dev"` string; no `.testing` declaration or `"testing"` string
-(`std.testing` aside); from `src/testing/` it imports only `ecu.zig` and `sgbd_builder.zig`,
-which are held to the same rules; it imports none of the three link files that name the
-interpreter (`link/live.zig`, `link/obd.zig`, `link/params.zig`) and names no `.link` declaration
-(`@"link"` and `@field(x, "link")` included);
-and it imports no path that leaves `src/` (an absolute one included), and, if it is not one of
-those helpers or link files, no path with a `..` segment at all (so `../src/dev/run_jobs.zig`
-from `main.zig` is refused, not resolved back into `src/`); import paths are read with their
-escapes decoded. The three link files, and the two helpers their own tests use
-(`testing/link_cases.zig`, `testing/replay.zig`; ruling P4-R15), are scanned with one waiver
-(plan 4, ruling P4-R13): they may import the link files, those two helpers and, of the
-interpreter, only `errors.zig`, `clock.zig`, `iface.zig`, `machine.zig` and `props.zig`; every
-other rule holds for them. So no import
-path or declaration reference written in `main.zig`, `front.zig` or another file so scanned leads
-to the interpreter, directly or through the dev runner, a test helper or the link. What a text scan
-cannot see (a name built at comptime, a new name in `root.zig`, a
-module from `build.zig`) is in section 28. The D1 test holds the second. The tests that hold this
-are in
+implementations; the live one is the link's ([below](#the-link)).
+The installed `ediabasd` links it (the front builds the job service) but runs none of it: its
+front is given no cable, so `job` and `jobs` answer `no_interpreter` (D1;
+[the barrier](#what-keeps-the-installed-binary-from-the-cable)). Nothing under `src/interp/` or
+`src/dev/` imports the cable layer: only `src/link/` and `src/testing/replay.zig` name libkline's
+session (and `health.zig` asks it for the cable's state). A structure test in `src/root.zig`
+(ruling R-nointerp) holds who may import the interpreter, by reading the source text: a file
+outside `src/interp/`, `src/dev/`, `src/testing/` and `root.zig` itself names no `interp/` import
+path, `.interp` declaration or `"interp"` string; no `dev/` import, `.dev` declaration or `"dev"`
+string; no `.testing` declaration or `"testing"` string (`std.testing` aside); from
+`src/testing/` it imports only `ecu.zig` and `sgbd_builder.zig`, which are held to the same
+rules, but for the waivers below; it imports none of the three link files that name the
+interpreter (`link/live.zig`, `link/obd.zig`, `link/params.zig`) and names no `.link`
+declaration (`@"link"` and `@field(x, "link")` included); and it imports no path that leaves
+`src/` (an absolute one included), and, if it is not one of those helpers or link files, no
+path with a `..` segment at all (so `../src/dev/run_jobs.zig` from `main.zig` is refused, not
+resolved back into `src/`); import paths are read with their escapes decoded. The waivers, each
+a named list of files: the three link files and the two helpers their own tests use
+(`testing/link_cases.zig`, `testing/replay.zig`; ruling P4-R15) may import the link files, those
+two helpers and, of the interpreter, only `errors.zig`, `clock.zig`, `iface.zig`, `machine.zig`
+and `props.zig` (plan 4, ruling P4-R13); the job service's files that name the interpreter and
+the engine runner and its cable (`service/`) may import their own few interpreter files and
+their test helpers; `front.zig` may import the service files and the engine runner and its
+cable, and its tests `testing/scripted_runner.zig`; `stdio.zig`'s tests may import
+`testing/scripted_runner.zig` and `testing/cable_rig.zig`. Every other rule holds for them. What a
+text scan cannot see (a name built at comptime, a new name in `root.zig`, a module from
+`build.zig`) is in section 28, and the symbol check in `src/main.zig` reads what the compiler
+kept. The tests that hold this are in
 [m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
 
-It is reached only from tests and from the dev runner `ediabasd-run` (`src/dev/run_main.zig`),
+It is reached from tests, from the job service's files under `src/service/` (which the front
+builds; the installed binary is given no cable, so it runs no job: D1), and from the dev runner
+`ediabasd-run` (`src/dev/run_main.zig`),
 which `zig build` does not build: `zig build runner` runs every test and installs
 `zig-out/dev/ediabasd-run`. The default install waits for the `core-tests` step, every test but
 the runner's CLI tests, so it never compiles the runner. The proof is the .NET engine's level-3
@@ -117,7 +124,7 @@ c's rows. Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-t
 and [part 4](../docs/native/m3-results.md#part-4-jobs-and-the-outside). The runner:
 [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
 
-## The link (not reachable from `ediabasd`)
+## The link
 
 `src/link/` ports the external-transport path of EdiabasLib's `EdInterfaceObd` and the .NET
 binding over it (`engine/EdiabasLib.Native/KlineInterface.cs`, `KlineTransport.cs`), 1:1, quirks
@@ -133,25 +140,129 @@ event whose reason is `cancelled` replays here as a cancelled job, where the .NE
 it as the first failure and a failed call (`KlineTransport.Check`): a recording made while a .NET
 job was being cancelled pairs as a difference.
 
-The link never opens a session: it is handed an `Opener`. The only opener that exists is
-`src/testing/replay.zig`'s, which opens a libkline recording, so the link is only ever given a
-replay. It is reached only from tests and from the dev runner (`ediabasd-run run --interface
-replay`, `follow --interface replay`, `gate-screen`). The structure tests in `src/root.zig` hold
-this (plan 4 narrowed the D1 test to it): only `src/link/` and `src/testing/replay.zig` name the
-parts of libkline that open the cable, and they name only a stated list of its names, with no
-reflection; no source file names libkline's device open; the replay open is named only in
-`src/testing/replay.zig`; and the installed front reaches nothing of `link/`, `interp/` or `dev/`.
-The symbol checks read the compiled binaries: the installed `ediabasd`, `ediabasd-run` and every
-test binary hold no device open, and the installed `ediabasd` nothing of the link, the recording
-opener or the interpreter. What these cannot see, and each test, is in
-[m3-results.md, section 37](../docs/native/m3-results.md#37-what-this-does-not-cover). The device
-opener, the latch write, the gate identity check and the holder check are plan 5's. Results:
+Threads (plan 5, ruling P5-R26). Every member of the live interface is called from the job's
+thread but one: `Live.cancel`, which the job service's engine runner
+(`src/service/engine_runner.zig`) calls from the request's thread while a job runs. It cancels the
+open session, so a send or a receive already waiting returns at once, and a session taken after
+it is cancelled as it is taken. As the binding's `_handleLock` does, one lock in `obd.zig`
+(`handle_lock`) is held by every step that takes, drops or frees the session and by both cancels,
+and by none across a send or a receive.
+
+The link never opens a session: it is handed an `Opener`. Every opener that exists opens a
+libkline recording (`src/testing/replay.zig`'s, and `src/testing/cable_rig.zig`'s over it), so
+the link is only ever given a replay. It is reached from tests, from the dev runner
+(`ediabasd-run run --interface replay`, `follow --interface replay`, `gate-screen`) and from the
+job service's engine runner and its cable (`src/service/engine_runner.zig`, `cable.zig`), which
+the front builds when it is given a cable; the installed binary links them and is given none.
+The structure tests in `src/root.zig` hold that (plan 4 narrowed the D1 test to it): only
+`src/link/` and `src/testing/replay.zig` name the parts of libkline that open the cable, and
+they name only a stated list of its names, with no reflection; no source file names libkline's
+device open; the replay open is named only in `src/testing/replay.zig`. The device opener and
+the holder lookup at the car are task 15's. Results:
 [m3-results.md, part 5](../docs/native/m3-results.md#part-5-the-bmw-fast-link).
+
+## What keeps the installed binary from the cable
+
+Since plan 5, task 10 the installed `ediabasd` links the job service, the engine runner, the
+interpreter, the link and libkline's session methods. It is given no cable, and holds no way
+the checks below know of to make one. Since task 11 its `main.zig` is the command line of
+`src/cli.zig` with the default setup (no cable function, no extra config key); the dev build
+on a recording (`src/dev/replay_main.zig`, below) is the same command line with another setup.
+Six checks hold that, each seeing what the others cannot:
+
+- "main.zig names nothing of link, interp, dev or testing" (`src/root.zig`) reads `main.zig`:
+  it imports no file, and no module but `std`, `ediabasd` (bound to that name, and that name to
+  nothing else) and `cli_options`; of the engine module it names only `cli` and `config`, and
+  `cli` only to call
+  `ediabasd.cli.run(`, whose every call passes the setup `.{}`; it uses no builtin but
+  `@import`, `@as` and `@intCast` (so no `@field`, `@call`, `@FieldType`, `@typeInfo`,
+  `@offsetOf`, `@ptrFromInt`, `@intFromPtr`, `@ptrCast` or `@bitCast`); it names no `jobs`,
+  `Options`, `Cable`, `opener`, `meta`, `Front`, `Setup`, `CableFn`, `cable`, `dev_keys` or
+  `origin_prefix`, and sets no front option or setup field by name. Fifty-seven mutations, each
+  with the reason it must be caught for, are in the test. It reads text: a spelling it does not
+  know is the next test's.
+- "cli.zig makes no cable and hands the front only the one its setup's function makes"
+  (`src/root.zig`) reads `cli.zig` outside its tests: it imports only the front's files and
+  `service/cable.zig` (for the `Cable` type), uses no builtin but `@import`, `@errorName` and
+  `@as` (so no `@This`, reflection or pointer cast), makes its one cable in one declaration
+  from `setup.cable` and hands it to both `Front.init` calls as `.{ .cable = cable }`, declares
+  `cable` as a field only inside `Setup`, and names `Front` (but as `*Front` and in
+  `Front.init`), `cable_mod`, `options` and `setup.cable` nowhere else. Thirty-eight mutations,
+  each with its reason. It holds which value reaches the front by the names it reads; it does
+  not follow values, so it trusts that `cable` in the two calls is the one declaration's (Zig
+  refuses a second declaration of that name in scope, and a parameter of that name is refused).
+- "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach interp and link only
+  through service, and name testing only inside their tests" (`src/root.zig`) walks the files
+  `main.zig` reaches by non-test imports: none reaches `dev/` or `testing/`; `interp/` and
+  `link/` only from the service files; and none, outside its tests, builds a `Cable` or an
+  `Opener`, passes a cable on (but `front.zig` and `cli.zig`), calls `Front.init` (but
+  `cli.zig`), names `Front` other than as a pointer type `*x.Front` (but `front.zig` and
+  `cli.zig`), gives `@field` or `@FieldType` a name that is not one string literal (but three
+  known lines, each bound to its file and its whole text), uses `@typeInfo` (but config.zig's
+  one known line), names the front's or the cable's fields in `@FieldType`, or, in a file that
+  names `Front`, unwraps a type (`std.meta`, `@TypeOf`). Forty mutations of the walk, each with
+  its reason. What is test code is read two ways. The import walks use a narrow heuristic
+  (`testOnly`): a test block, or a top-level declaration nothing outside the tests names, where
+  a name counts bare or as a member of `self`, `Self`, `@This()`, a name bound by exactly
+  `const X = @This();`, an inline `@import` of the file's own path, or a decl-literal call. The
+  readers that refuse cable construction (this one, the cli.zig check and the front files' rule)
+  use a wide one (`testOnlyWide`): any name outside the test blocks reached, a member of
+  anything included, counts as a use of the declaration of that name, so another name for the
+  file (`const Me = @import("front.zig")`, `const Me: type = @This()`, `(@This())`, a function
+  returning `@This()`) hides nothing from them. What can still be live in the installed binary
+  and unread by these text rules: code the compiler reaches by a name no token spells (a
+  `@field` name, refused outside its known lines; `usingnamespace` is gone from Zig 0.16), and a
+  front handed to a file as `anytype` that names no `Front` (`@TypeOf(x.*).init`): no text rule
+  here sees it. Such a front could not be given a cable by these files (`.cable =` and the
+  cable's fields are refused in each, wide-masked); a cable made some other way is for the
+  symbol check below and the black-box tests of the binary.
+- The front's test-only options (`runner`, `source`, `clock`, `gate`, `engine_clock`) are `void`
+  outside a test build (`src/front.zig`, `TestOnly`): the compiler, not a scan, keeps the
+  installed binary from overriding the gate or the runner. Only `cable` is a field there.
+- "serve: job and jobs answer no_interpreter, and nothing is left in the state folder" and
+  "ediabasd job is still a usage error naming the .NET engine" (`src/main.zig`) run the
+  compiled binary: `job` and `jobs` answer `no_interpreter` in `serve`, `ediabasd job` is a
+  usage error whatever its options, and no latch, variant file or data folder is written; a
+  config that holds the dev build's keys is a config error (an unknown key). They see what the
+  binary does, not what it could do with another input.
+- "the installed executable holds no opener of the cable or of a recording, and no test helper
+  or dev tool" (`src/main.zig`) reads the compiled binary's symbols: no libkline session or
+  port open, no recording loader or writer, no `Opener` implementation (`.openFn`), no test
+  helper, no dev tool, and nothing of the dev build on a recording. Of its needles, only those
+  for the dev build, the recording opener and libkline's recording open, loader and writer are
+  shown to match a real symbol, each found in the dev build's own binary by its test (a test in
+  `src/root.zig` holds the two lists together). The needles for a device open (libkline's
+  session and port opens, `.openFn`) are found by no binary of this repo; they were shown to
+  match only by a build that linked their thing once (task 10, fix round 1), and `job` +
+  `_cases` never, which only the build.zig roots test keeps out. It cannot
+  see a raw OS open of a device node written by hand, or a call a release build inlines (the
+  tests read Debug builds).
+
+The dev build itself is held by "dev/replay_main.zig and dev/replay_cable.zig name nothing
+under service/ but cable.zig" (`src/root.zig`, ten mutations): it imports nothing of libkline
+by name, and of the engine module names only the command line, the config, the cable type and
+the recording opener.
+
+## The dev build on a recording (`ediabasd-replay`)
+
+`zig build replay` runs every test and installs `zig-out/dev/ediabasd-replay`; the default
+step never builds it, and `zig-out/bin` holds only `ediabasd`. It is the command line of
+`src/cli.zig` with the config keys `replay` and `replayStrict` and a cable that replays a
+recording (`src/dev/replay_cable.zig`), as `dev/ediabasd-replay` is the .NET engine's: what
+each key means, the stderr lines and what it refuses are in
+[dev/README.md](../dev/README.md#the-replay-builds-ediabasd-replay). Its tests run the compiled
+build on the fixtures and `dev/golden/job-cases.json`'s recordings.
 
 ## How it differs from the .NET engine
 
 - D1: it runs no job. `job` and `jobs` answer `ediabas_unavailable` with `details.reason`
-  `no_interpreter`; `ediabasd job` is a usage error naming the .NET engine.
+  `no_interpreter`; `ediabasd job` is a usage error naming the .NET engine (`ediabasd-replay job` runs
+  one). The front runs them
+  on the job service when it is given a cable (`src/front.zig`, `Options`; the tests and
+  `src/testing/job_cases.zig` give one over recordings); `main.zig` gives none, which the
+  structure test "main.zig names nothing of link, interp, dev or testing" holds, and the
+  binary holds no opener of a device or a recording (the symbol check in `src/main.zig`).
+  `serve` exits 3 after answering a request whose job did not stop (StdioServer's exit).
 - D4: the job policy's patterns must be in the subset `src/pattern.zig` reads; any other
   pattern makes the policy unavailable, and every verdict is then `policy_unavailable`.
 - D5: policy text outside Windows-1252 is refused, and a `reviewedJobs` entry holding such a
@@ -220,9 +331,10 @@ interpreter reachable:
   a job is ever given (`maxJobTimeoutSeconds`' limit). A longer one, or `waitex $FFFFFFFF` (which
   EdiabasLib passes to `Thread.Sleep` as -1, a sleep without end), fails the job and sleeps
   nothing (`src/interp/clock.zig`'s `max_wait_ms`). EdiabasLib sleeps up to 24.8 days, and a wait
-  is not interruptible, so the job's own timeout could not end it. The cap only bounds that: a job
-  given a shorter timeout can still be held up to 60 s by one wait, until plan 5 decides whether a
-  wait sleeps in slices. A sleep below -1 (`wait`'s
+  is not interruptible, so the job's own timeout could not end it. The cap only bounds that. Under
+  the job service (plan 5) a wait sleeps in slices and ends at the service's cancel (D65), so there
+  the job's own timeout ends it; outside the job service (the dev runner) one wait can still hold a
+  job up to 60 s. A sleep below -1 (`wait`'s
   seconds times 1000 wrap as a 32-bit unsigned number, then are read as signed) fails as
   EdiabasLib's does.
 - D22 (the roadmap's decision C; the name rule and the size cap proposed, to be confirmed by Ryan):
@@ -476,8 +588,8 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   until the job's timeout, or for ever where there is none; an SGBD that asks for more than 255
   repeats gets an error here where upstream would go on trying.
 - D45 (ruling P4-R10 b, safety; proposed, to be confirmed by Ryan): the recording opener
-  (`src/testing/replay.zig`, the only opener of a session there is) opens a regular file only. A
-  path that names a folder, a device node, a pipe, or a link to one is refused before libkline is
+  (`src/testing/replay.zig`, which every opener of a session there is opens through) opens a
+  regular file only. A path that names a folder, a device node, a pipe, or a link to one is refused before libkline is
   asked (a link to a recording is followed and opened); a missing path is "no device". The dev
   runner's recording options inherit it (exit 1). Since the final fix wave `coverage run` makes the
   same check before it hands a recording to libkline. libkline's own replay open has no such check
@@ -527,3 +639,134 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   without end holds the job until its timeout, or for ever where there is none. Kept wrongly: a
   job whose module answers pending more than 4,096 times in one transmit gets the pending telegram
   as its answer where the reference would wait on.
+
+The job service (plan 5) adds these:
+
+- D60 (proposed, to be confirmed by Ryan): a stdio request line is measured in bytes, at most
+  65,536; the .NET engine measures it in UTF-16 units (`StdioServer.cs`, `line.Length`). A line of
+  non-ASCII text longer than 65,536 bytes but shorter than 65,536 UTF-16 units is read by the .NET
+  engine and refused here with "a request line must be at most 65536 bytes.": this engine fails
+  closed. `dev/golden/stdio-cases.json` holds two such lines (`line: 40,000 é in args (80,000
+  bytes)`, which the reference then refuses as a body larger than 64 KB, and `line: params of
+  65,536 bytes, mostly é (65,569 bytes)`, which it parses and hands to the service). The cost if
+  rejected: the line limit would be counted in UTF-16 units, so a line of up to about 196 KB of
+  UTF-8 would be read whole. Kept wrongly: a caller that sends a long non-ASCII line gets a
+  line-level refusal where the reference reads it.
+- D61 (proposed for the owner, P5-R14, P5-R41, P5-R44; the job service is not yet reachable,
+  D1): the run-time screen refuses, whatever the agent config approves, a job whose description
+  the info section lets two readers read differently. `src/sgbd.zig` reads a job's description
+  and argument rows as the VM agent's `SgbdFile.cs` does, and `describe` shows that reading. The
+  reference's run-time screen reads them through EdiabasLib's `_JOBCOMMENTS` and `_ARGUMENTS`
+  (`EdiabasNet.ReadDescriptions`, `JobDescriptions.IgnoreCase`, the result getters), which read
+  some shapes otherwise: a key such as `jobname:` or `arg:` in another case (it starts a block or
+  a row but its value is not read), an `ARGCOMMENT` after `RESULT` lines (it joins the last
+  argument), two blocks whose names differ only in case (the upper-case one wins, not the first),
+  a `JOBNAME` line with a CR, NUL or space around the name (never found), a line past 1,097 bytes
+  (cut, its rest read as a line of its own), a CR or NUL at a line's end (kept), and a last line
+  without a newline (not read). `sgbd.zig` reads the info section a second time as EdiabasLib
+  does and flags each job (`screen_differs`) whose description lines or argument rows differ;
+  `describe` never reads the flag. A flagged job does not run through the job service, pinned or
+  not: the screen refuses it before any approval is looked at (`job_needs_review`), with "JOB's
+  description is written in a form this engine and EdiabasLib read differently, so it cannot be
+  shown to be a read, and no approval in the agent config can change that.", details `{ ecu,
+  job, description: null, matched: [], screenDiffers: true }`. `screenDiffers` is this engine's
+  own field: the reference never sends it, and no other refusal carries it; mac-mcp reads it to
+  say that no approval can help (P5-R44). A pin of the hash `describe` shows matches nothing
+  here, since `describe`'s reading is not the one the reference screens. Only a job the policy
+  names exactly (not screened) runs. `dev/golden/job-cases.json`'s `screen: shape:` cases hold
+  the reference's answer for each shape on `fix_shapes.prg`: it refuses eleven, all named in
+  `src/testing/fixtures.zig` and `src/testing/job_cases.zig` as refused with another message
+  (P5-R36 b, widened by P5-R44 to `details.screenDiffers`): eight for what its own reading finds,
+  three as having no description. It runs the two controls (a lower-case `jobcomment:` or
+  `argcomment:`, which neither reads). The cost: a job in an oddly written SGBD cannot be run
+  through the job service at all until the owner decides (task 14, when the flagged jobs on his
+  files are counted), also where the reference runs it. Task 13's screen of the fixtures shows
+  four such rows (`zig_refuses_more`): the flag covers description and argument rows alike, so
+  the three jobs flagged only for their argument rows (a lower-case `arg:`, an `ARGCOMMENT` after
+  `RESULT`, a last line without a newline) are refused also when called with no arguments, where
+  the reference runs them; and a job whose two readings differ only by a CR at a comment line's
+  end, which the reference's screen passes. Nothing is let through that the reference refuses.
+  The fuller fix, for the owner: the screen reads a flagged job's description as EdiabasLib does,
+  so a pin of that reading holds. The installed `describe` reads these shapes as the VM agent's
+  static reader does, so it can show "passed" for a job the run-time screen refuses; its review
+  is advisory.
+- D62 (proposed, to be confirmed by Ryan): three answers of the screen's file reading
+  (`src/service/job_screen.zig` `Files`) are not the reference's. A group file given as the file
+  to read is `sgbd_unreadable` ("a group file is not an SGBD; the screen reads its variant"):
+  the reference's screen runs `_JOBCOMMENTS` on the SGBD the engine loaded, which for a group is
+  its variant, so it has no such answer; only a caller's mistake reaches this. A file that is
+  gone between the folder check and the read is `ecu_not_found`, where the reference's
+  `_JOBCOMMENTS` fails with the engine's own error for a missing object file. A file `sgbd.zig`'s
+  structural checks reject (a job name outside `[A-Za-z0-9_]`, D46; a table it judges not a
+  table; the 32 MiB cap) is `sgbd_unreadable` with the parser's reason, where the reference's
+  screen reads `_JOBCOMMENTS` through the engine that loaded the file. All three refuse the job.
+  The cost if rejected: the screen would read descriptions through the interpreter, as the
+  reference does, for these files too. Kept wrongly: a job of such a file is refused where the
+  reference might screen and run it.
+- D63 (proposed, to be confirmed by Ryan; P5-R8, P5-R9 c): a stdio line that holds ill-formed
+  UTF-8 is not a request here: it is answered `bad_request` ("each line must be one JSON object
+  …", `"id": null`). The .NET engine reads stdin as UTF-8 with each bad sequence replaced by
+  U+FFFD and answers the line as a request. `dev/golden/stdio-cases.json` holds seven such
+  lines, each named in `src/stdio.zig`'s cases test: three inside `ecu`, with no `job` (the
+  reference: "job is required and must be a string."), three inside `ecu` and one inside the
+  `args` of an otherwise well-formed `job` (`line: C0 AF (ill-formed UTF-8) in the args of a
+  well-formed job`; the reference: `job_not_allowed` by the shape rule, `shape.ecu` or
+  `shape.args`, which no U+FFFD passes). On every line on file both refuse and nothing runs;
+  the reference refuses by its shape rule after reading the line, this engine before. Off the
+  file, for `ecus` or `describe` (P5-R36 a): an ill-formed `filter` or `ecu` is read by the
+  reference as U+FFFD, and it answers a listing or `ecu_not_found` (a file read; nothing reaches
+  the car), where this engine refuses the line. The cost
+  if rejected: the line reader would read ill-formed UTF-8 as U+FFFD, and the shape rule alone
+  would keep such a job from running. Kept wrongly: a caller that sends Latin-1 bytes gets a
+  line-level refusal where the reference names the parameter.
+- D64 (proposed, to be confirmed by Ryan; task 10, fix round 1): a lone surrogate escape
+  (`\ud800`) is read as U+FFFD before the line is parsed (`src/stdio.zig`,
+  `withoutLoneSurrogates`). Inside `job` and `jobs` params this is the reference's reading: their
+  parser is given the line's own text and judges the escape as the reference's does, and the 12
+  such cases on file match. Elsewhere it is not: the reference's process ends with an unhandled
+  InvalidOperationException on a lone surrogate in `method`, in `id` or in a root key (nothing in
+  `StdioServer` or `Program` catches it), and answers `internal_error` to one in `describe`'s
+  `ecu` (the front's catch). This engine answers each line: an unknown method, the id as U+FFFD
+  with the method's answer, an unknown key, and `job_not_allowed` (`shape.ecu`) for describe's
+  U+FFFD ecu. `dev/golden/stdio-cases.json` holds the four (`line: lone surrogate escape in …`),
+  each named. Nothing runs on any of them. This changes the installed Zig engine's own answer,
+  not only the comparison with the reference: before task 10 its `std.json` refused any line
+  holding a lone surrogate escape as `bad_request` with `id: null`. The cost if rejected: the stdio front would have to
+  end the process, or answer `internal_error`, where it now answers. Kept wrongly: a caller that
+  relies on the process ending sees an answer instead.
+- D65 (proposed, to be confirmed by Ryan; preflight P5-F7): under the job service, a job's
+  `wait` or `waitex` sleeps in slices of at most 50 ms (`src/service/engine_runner.zig`,
+  `sleep_slice_ms`, `slicedSleep`) and stops sleeping once the job is cancelled (the service's
+  break at the job's timeout); the job then ends cancelled at its next instruction. The slices
+  add up to the wait asked for. The reference's `Thread.Sleep` is never cut short, so a job in a
+  wait longer than its timeout and the 10 s grace leaves the request stuck (exit 3). The cost if
+  rejected: such a job makes the process exit 3 where it would have stopped. Kept wrongly: a
+  cancelled job ends inside its wait, where the reference ends it only after the wait.
+- D66 (proposed, to be confirmed by Ryan; preflight P5-F8): a request's `end` runs `ENDE` on the
+  job's worker thread under the same 10 s grace as a job (`ende_grace_ms`); an `ENDE` that has
+  not finished by then leaves the request stuck, as a job that did not stop does (the answer,
+  the refusal latch checked, exit 3). The reference runs `ENDE` (`DisposeLive`,
+  `_live.Dispose()`) on the request thread with no bound, so an `ENDE` that loops or waits
+  blocks it for ever with the cable open, until the Mac kills the process at 75 s. A cancelled
+  job's flag is cleared before `ENDE`, so `ENDE` keeps its full waits, as upstream's `Dispose`
+  does. The cost if rejected: `ENDE` unbounded again, outside the grace and the stuck exit. Kept
+  wrongly: an `ENDE` that needs more than 10 s is cut off, and the cable is closed by the exit.
+- D67 (proposed, to be confirmed by Ryan; preflight P5-F9): with `traceDir` set, one job's trace
+  in `ifh.trc` stops at 64 MiB (`trace_cap_bytes`), followed by one line, `ediabasd: the trace of
+  this job was cut at 64 MiB`. EdiabasLib's trace has no bound, and a job that loops until its
+  timeout writes gigabytes at interpreter speed. The cost if rejected: one such job with
+  `traceDir` set can fill the disk. Kept wrongly: a trace longer than 64 MiB that someone needed
+  is cut.
+- D68 (proposed, to be confirmed by Ryan; P5-R43): when the job's worker thread cannot be started
+  (a thread limit, no memory; `engine_runner.zig`, `spawn`), nothing runs on the request thread,
+  where no timeout, cancel or grace could bound it. A job answers SYS-0000 and runs nothing; an
+  `ENDE` that cannot start is skipped, and the request's end goes on to the refusal latch's read
+  and the cable's close. The reference sets its state to busy before `Thread.Start`
+  (`NativeEdiabasApi.cs`, `Job`), so a start that throws leaves `_api.Job` with the exception
+  before the service's wait loop (`EdiabasService.cs`, no timeout, no stuck exit), and the front
+  answers `internal_error`; its `End()` then throws at `EnsureIdle`, which the service catches and
+  logs, so `ENDE` does not run, the latch is not read and the cable stays open; the state stays
+  busy, so every later job fails the same way until a restart. The cost if rejected: a job or an
+  `ENDE` would run inline, unbounded, with the cable open. Kept wrongly: the Zig engine answers
+  SYS-0000 where the reference answers `internal_error`, and closes the cable where the reference
+  leaves it open.

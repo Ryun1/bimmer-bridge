@@ -20,8 +20,13 @@ const max_depth = 64;
 
 const not_a_request = "each line must be one JSON object: {\"id\", \"method\", \"params\"}.";
 
-/// Serves until end of input; returns the process exit code (0). A line is held in a buffer
-/// of `max_line` bytes: a longer one is read past, never kept whole.
+/// StdioServer.StuckExitCode: a job did not stop; the process exits so a fresh one is started.
+pub const exit_stuck = 3;
+
+/// Serves until end of input; returns the process exit code: 0, or `exit_stuck` once a request
+/// left the front stuck (ruling P5-R18): that request is answered, a refusal is latched from
+/// the cable once more, the reference's warning goes to stderr and nothing more is read. A
+/// line is held in a buffer of `max_line` bytes: a longer one is read past, never kept whole.
 pub fn run(gpa: Allocator, front: *front_mod.Front, in: *std.Io.Reader, out: *std.Io.Writer) !u8 {
     const buf = try gpa.alloc(u8, max_line);
     defer gpa.free(buf);
@@ -36,6 +41,12 @@ pub fn run(gpa: Allocator, front: *front_mod.Front, in: *std.Io.Reader, out: *st
         else
             try handleLine(a, front, line.text);
         try write(a, out, answer);
+        if (front.stuck()) {
+            // StdioServer.cs:31-38.
+            front.latchIfRefused();
+            front.warn("a job did not stop after Break; exiting so a fresh ediabasd is started", .{});
+            return exit_stuck;
+        }
     }
     return 0;
 }
@@ -100,7 +111,12 @@ fn handleLine(arena: Allocator, front: *front_mod.Front, line: []const u8) Alloc
     if (tooDeep(arena, line)) return .{ .id = .null, .response = try bad(arena, not_a_request) };
     // Numbers are kept as written, so the id is echoed exactly; a key given twice is read as
     // its last value, as JsonElement.TryGetProperty reads it.
-    const root = std.json.parseFromSliceLeaky(Value, arena, line, .{ .duplicate_field_behavior = .use_last, .parse_numbers = false }) catch |e| switch (e) {
+    // A lone surrogate escape is read here as U+FFFD, at the same offsets, so the line is a
+    // request and job's and jobs' parser is given the line's own text, which it judges as the
+    // reference's does. Elsewhere (method, id, a root key, other methods' params) this is not
+    // the reference's reading: its process ends, or it answers internal_error (README D64).
+    const readable = try withoutLoneSurrogates(arena, line);
+    const root = std.json.parseFromSliceLeaky(Value, arena, readable, .{ .duplicate_field_behavior = .use_last, .parse_numbers = false }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return .{ .id = .null, .response = try bad(arena, not_a_request) },
     };
@@ -117,7 +133,85 @@ fn handleLine(arena: Allocator, front: *front_mod.Front, line: []const u8) Alloc
     }
     const method = o.get("method") orelse return .{ .id = id, .response = try bad(arena, "method is required (a string).") };
     if (method != .string) return .{ .id = id, .response = try bad(arena, "method is required (a string).") };
-    return .{ .id = id, .response = try front.handle(arena, method.string, o.get("params")) };
+    return .{ .id = id, .response = try front.handle(arena, method.string, o.get("params"), try rawParams(arena, readable, line)) };
+}
+
+/// The text of the request's `params` member as the line holds it (the last, when given twice,
+/// as the parse above reads it), which `job` and `jobs` parse as the reference parses the
+/// params' raw text (Front.Body); null when absent. Called on a line that parsed.
+fn rawParams(arena: Allocator, readable: []const u8, line: []const u8) Allocator.Error!?[]const u8 {
+    var scanner = std.json.Scanner.initCompleteInput(arena, readable);
+    defer scanner.deinit();
+    const first = scanner.next() catch |e| return scanFailed(e);
+    if (first != .object_begin) return null;
+    var found: ?[]const u8 = null;
+    while (true) {
+        const token = scanner.nextAllocMax(arena, .alloc_if_needed, readable.len) catch |e| return scanFailed(e);
+        const key = switch (token) {
+            .string, .allocated_string => |k| k,
+            else => return found,
+        };
+        const from = scanner.cursor;
+        scanner.skipValue() catch |e| return scanFailed(e);
+        if (std.mem.eql(u8, key, "params")) found = std.mem.trim(u8, line[from..scanner.cursor], " \t\r\n:");
+    }
+}
+
+fn scanFailed(e: anyerror) Allocator.Error!?[]const u8 {
+    return if (e == error.OutOfMemory) error.OutOfMemory else null;
+}
+
+/// `line` with each `\u` escape of a lone surrogate (a high one not followed by a low one's
+/// escape, or a low one not after a high one) written `\ufffd`: the same length, so offsets
+/// into one are offsets into the other. `line` itself when it holds none.
+fn withoutLoneSurrogates(arena: Allocator, line: []const u8) Allocator.Error![]const u8 {
+    var out: ?[]u8 = null;
+    var in_string = false;
+    var i: usize = 0;
+    while (i < line.len) : (i += 1) {
+        const c = line[i];
+        if (!in_string) {
+            if (c == '"') in_string = true;
+            continue;
+        }
+        if (c == '"') {
+            in_string = false;
+            continue;
+        }
+        if (c != '\\' or i + 1 >= line.len) continue;
+        if (line[i + 1] != 'u') {
+            i += 1;
+            continue;
+        }
+        const unit = escapeUnit(line, i) orelse {
+            i += 1;
+            continue;
+        };
+        const high = unit >= 0xD800 and unit <= 0xDBFF;
+        const low = unit >= 0xDC00 and unit <= 0xDFFF;
+        if (high) {
+            if (escapeUnit(line, i + 6)) |next| if (next >= 0xDC00 and next <= 0xDFFF) {
+                i += 11;
+                continue;
+            };
+        }
+        if (high or low) {
+            const o = out orelse blk: {
+                const copy = try arena.dupe(u8, line);
+                out = copy;
+                break :blk copy;
+            };
+            @memcpy(o[i .. i + 6], "\\ufffd");
+        }
+        i += 5;
+    }
+    return out orelse line;
+}
+
+/// The code unit of the `\uXXXX` escape at `i`, or null.
+fn escapeUnit(line: []const u8, i: usize) ?u16 {
+    if (i + 6 > line.len or line[i] != '\\' or line[i + 1] != 'u') return null;
+    return std.fmt.parseInt(u16, line[i + 2 .. i + 6], 16) catch null;
 }
 
 /// Whether `line` nests arrays and objects deeper than JsonDocument reads. Text that does not
@@ -221,6 +315,12 @@ const Fixture = struct {
     log: std.Io.Writer.Allocating,
 
     fn init() !*Fixture {
+        return initWith(.{}, testing.allocator);
+    }
+
+    /// A front given `options`, allocating with `gpa` (a stuck front frees nothing, so a stuck
+    /// test gives one that does not count leaks).
+    fn initWith(options: front_mod.Options, gpa: Allocator) !*Fixture {
         const f = try testing.allocator.create(Fixture);
         errdefer testing.allocator.destroy(f);
         f.tmp = testing.tmpDir(.{});
@@ -236,9 +336,9 @@ const Fixture = struct {
             .ok => |c| c,
             .errors => return error.ConfigError,
         };
-        f.front = try front_mod.Front.init(testing.io, testing.allocator, cfg, env, "zig-stdio");
+        f.front = try front_mod.Front.init(testing.io, gpa, cfg, env, "zig-stdio", options);
         f.log = .init(testing.allocator);
-        f.front.log = &f.log.writer;
+        f.front.logTo(&f.log.writer);
         return f;
     }
 
@@ -253,8 +353,14 @@ const Fixture = struct {
     /// The response lines for `input`, each parsed.
     fn serve(f: *Fixture, input: []const u8) ![]const Value {
         var in: std.Io.Reader = .fixed(input);
+        const got = try f.serveFrom(&in);
+        try testing.expectEqual(@as(u8, 0), got.code);
+        return got.lines;
+    }
+
+    fn serveFrom(f: *Fixture, in: *std.Io.Reader) !struct { code: u8, lines: []const Value } {
         var out: std.Io.Writer.Allocating = .init(f.arena.allocator());
-        try testing.expectEqual(@as(u8, 0), try run(testing.allocator, &f.front, &in, &out.writer));
+        const code = try run(testing.allocator, &f.front, in, &out.writer);
         const text = out.written();
         if (text.len > 0) try testing.expect(text[text.len - 1] == '\n');
         var lines: std.ArrayList(Value) = .empty;
@@ -263,7 +369,7 @@ const Fixture = struct {
             if (line.len == 0) continue;
             try lines.append(f.arena.allocator(), try std.json.parseFromSliceLeaky(Value, f.arena.allocator(), line, .{}));
         }
-        return lines.items;
+        return .{ .code = code, .lines = lines.items };
     }
 };
 
@@ -468,4 +574,165 @@ test "a response line holding a string that is not UTF-8 is still all strings" {
     var out: std.Io.Writer.Allocating = .init(a);
     try write(a, &out.writer, .{ .id = .{ .integer = 1 }, .response = .{ .failure = .{ .code = "x", .message = "m\xFF", .details = .{ .object = details } } } });
     try testing.expectEqualStrings("{\"id\":1,\"ok\":false,\"error\":{\"code\":\"x\",\"message\":\"m\u{FFFD}\",\"details\":{\"ecu\":\"A\u{FFFD}B\"}}}\n", out.written());
+}
+
+const cable_rig = @import("testing/cable_rig.zig");
+const scripted_runner = @import("testing/scripted_runner.zig");
+
+/// This engine's answer to a line D63 refuses (ill-formed UTF-8) and to one D60 refuses (over
+/// 65,536 bytes): a line-level bad_request with id null.
+const d63_answer = "[{\"id\":null,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"each line must be one JSON object: {\\\"id\\\", \\\"method\\\", \\\"params\\\"}.\",\"details\":{\"parameter\":\"request\"}}}]";
+const d60_answer = "[{\"id\":null,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"a request line must be at most 65536 bytes.\",\"details\":{\"parameter\":\"request\"}}}]";
+
+/// The stdio cases whose answer here differs from the reference's, each with its reason and the
+/// answer this engine gives (the README's), compact, with the Ecu folder's path redacted.
+const stdio_differs = [_]struct { name: []const u8, reason: []const u8, zig: []const u8 }{
+    // P5-R8, P5-R9 c (README D63): a line holding ill-formed UTF-8 is not a request here; the
+    // reference reads each bad sequence as U+FFFD and answers the request.
+    .{ .name = "job: invalid UTF-8: overlong slash", .reason = "D63: ill-formed UTF-8 refuses the line", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: encoded surrogate", .reason = "D63: ill-formed UTF-8 refuses the line", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: above U+10FFFF", .reason = "D63: ill-formed UTF-8 refuses the line", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: overlong 3-byte slash in a string", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed)", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: overlong 4-byte slash in a string", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed)", .zig = d63_answer },
+    .{ .name = "job: invalid UTF-8: stray continuation byte in a string", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed)", .zig = d63_answer },
+    // P5-F18 (README D60): the line limit is in bytes, the reference's in UTF-16 units.
+    .{ .name = "line: 40,000 \u{E9} in args (80,000 bytes)", .reason = "D60: the line is over 65,536 bytes", .zig = d60_answer },
+    .{ .name = "line: params of 65,536 bytes, mostly \u{E9} (65,569 bytes)", .reason = "D60: the line is over 65,536 bytes", .zig = d60_answer },
+    .{ .name = "line: C0 AF (ill-formed UTF-8) in the args of a well-formed job", .reason = "D63: ill-formed UTF-8 refuses the line (the reference: job_not_allowed, shape.args)", .zig = d63_answer },
+    // README D64: a lone surrogate escape outside a job's params. The reference's process ends
+    // on the first three (an unhandled InvalidOperationException) and answers internal_error to
+    // the fourth; this engine reads U+FFFD there and answers.
+    .{ .name = "line: lone surrogate escape in method", .reason = "D64: the reference's process ends", .zig = "[{\"id\":7,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"unknown method \\\"\u{FFFD}\\\"; use ecus, describe, describeFile, job, jobs or health.\",\"details\":{\"parameter\":\"method\"}}}]" },
+    .{ .name = "line: lone surrogate escape in id", .reason = "D64: the reference's process ends", .zig = "[{\"id\":\"\u{FFFD}\",\"ok\":true,\"result\":{\"ecuPath\":\"(the Ecu folder)\",\"count\":0,\"truncated\":false,\"files\":[]}}]" },
+    .{ .name = "line: lone surrogate escape in a root key", .reason = "D64: the reference's process ends", .zig = "[{\"id\":7,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"unknown key \\\"\u{FFFD}\\\" in the request.\",\"details\":{\"parameter\":\"request\"}}}]" },
+    .{ .name = "line: lone surrogate escape in describe's ecu", .reason = "D64: the reference answers internal_error", .zig = "[{\"id\":7,\"ok\":false,\"error\":{\"code\":\"job_not_allowed\",\"message\":\"The job policy refuses this job (rule shape.ecu).\",\"details\":{\"ecu\":\"\u{FFFD}\",\"job\":\"_JOBS\",\"rule\":\"shape.ecu\"}}}]" },
+};
+
+test "stdio-cases.json: every line gets the reference's answer whole, and the named differences this engine's own" {
+    // StdioCasesTests' host: an empty Ecu folder, the latch (none), this engine's own gate, and
+    // a cable and holder lookup that are never asked for (counted here).
+    var never: cable_rig.NeverCable = .{};
+    const f = try Fixture.initWith(.{ .cable = never.cable() }, testing.allocator);
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const root = try std.json.parseFromSliceLeaky(Value, a, @embedFile("stdio_cases"), .{});
+    const cases = (try get(root, "cases")).array.items;
+    // Task 1's count, and StdioCasesTests.LineLevelRefusals: the cases the reader or the line
+    // parse refuses (the first answer's id null and details.parameter "request").
+    // 162, and fix round 1's five (P5-R8's C0 AF case; four lone surrogate escapes, B5 b).
+    try testing.expectEqual(167, cases.len);
+    var line_level: usize = 0;
+    var differing: std.ArrayList([]const u8) = .empty;
+    var named_changed: usize = 0;
+    for (cases) |c| {
+        const name = (try get(c, "name")).string;
+        const expect = (try get(c, "expect")).array.items;
+        const first_error = expect[0].object.get("error");
+        const first_id = expect[0].object.get("id");
+        if (first_id != null and first_id.? == .null and first_error != null and first_error.? == .object) {
+            if (first_error.?.object.get("details")) |d| if (d == .object) if (d.object.get("parameter")) |p| if (p == .string and std.mem.eql(u8, p.string, "request")) {
+                line_level += 1;
+            };
+        }
+        const bytes: []const u8 = if (c.object.get("line")) |l| l.string else blk: {
+            const hex = (try get(c, "lineHex")).string;
+            const out = try a.alloc(u8, hex.len / 2);
+            break :blk try std.fmt.hexToBytes(out, hex);
+        };
+        const input = try std.mem.concat(a, u8, &.{ bytes, "\n" });
+        var in: std.Io.Reader = .fixed(input);
+        const served = try f.serveFrom(&in);
+        // StdioCasesTests.cs:223: every case's run ends 0 (none leaves the front stuck).
+        try testing.expectEqual(0, served.code);
+        // Each answer whole, its durations removed (the C# writer nulls them).
+        var got_v: Value = .{ .array = .fromOwnedSlice(a, try a.dupe(Value, served.lines)) };
+        withoutDurations(&got_v);
+        // The temp Ecu folder's path (no reference answer on file holds one).
+        for (got_v.array.items) |*line| if (line.object.getPtr("result")) |r| if (r.* == .object) if (r.object.getPtr("ecuPath")) |e| {
+            e.* = .{ .string = "(the Ecu folder)" };
+        };
+        var want_v: Value = .{ .array = .fromOwnedSlice(a, try a.dupe(Value, expect)) };
+        withoutDurations(&want_v);
+        const want = try std.json.Stringify.valueAlloc(a, want_v, .{});
+        const got = try std.json.Stringify.valueAlloc(a, got_v, .{});
+        if (std.mem.eql(u8, want, got)) continue;
+        try differing.append(a, name);
+        const named = for (stdio_differs) |d| {
+            if (std.mem.eql(u8, d.name, name)) break d;
+        } else null;
+        if (named) |d| {
+            // A named difference is held to the answer the README gives this engine.
+            if (!std.mem.eql(u8, d.zig, got)) {
+                std.debug.print("stdio case \"{s}\" (named): this engine's answer changed:\n  named {s}\n  zig   {s}\n", .{ name, d.zig, got });
+                named_changed += 1;
+            }
+        } else std.debug.print("stdio case \"{s}\" differs:\n  reference {s}\n  zig       {s}\n", .{ name, want, got });
+    }
+    try testing.expectEqual(0, named_changed);
+    try testing.expectEqual(60, line_level);
+    try testing.expectEqual(stdio_differs.len, differing.items.len);
+    for (stdio_differs, differing.items) |d, n| try testing.expectEqualStrings(d.name, n);
+    try testing.expectEqual(0, never.opens);
+    try testing.expectEqual(0, never.holder_checks);
+}
+
+/// Removes every durationMs (JobCasesTests.WithoutDurations; testing/job_cases.zig's copy).
+fn withoutDurations(v: *Value) void {
+    switch (v.*) {
+        .object => |*o| {
+            _ = o.orderedRemove("durationMs");
+            for (o.values()) |*x| withoutDurations(x);
+        },
+        .array => |*l| for (l.items) |*x| withoutDurations(x),
+        else => {},
+    }
+}
+
+/// A front on a scripted runner whose IDENT never stops, even after its break, on a fixed
+/// clock: the service judges the request stuck after the timeout and the grace.
+fn stuckFixture(arena: *std.heap.ArenaAllocator) !struct { f: *Fixture, scripted: *scripted_runner.Scripted } {
+    const a = arena.allocator();
+    const fixed = try a.create(scripted_runner.clock.Fixed);
+    fixed.* = .{ .gpa = a, .local = scripted_runner.clock.localAt(0, 0) };
+    const sc = try a.create(scripted_runner.Scripted);
+    sc.* = try .init(a, try std.json.parseFromSliceLeaky(Value, a, "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": null}}", .{ .parse_numbers = false }), try std.json.parseFromSliceLeaky(Value, a, "[\"E1\"]", .{}), fixed);
+    // The front frees nothing once stuck: its allocations go to the arena.
+    const f = try Fixture.initWith(.{ .runner = sc.runner(), .source = sc.sources(), .clock = fixed.clock() }, a);
+    return .{ .f = f, .scripted = sc };
+}
+
+test "stdio: a job that does not stop is answered, any refusal is latched, and run returns 3" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const t = try stuckFixture(&arena);
+    defer t.f.deinit();
+    var in: std.Io.Reader = .fixed("{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"E1\", \"job\": \"IDENT\", \"timeoutSeconds\": 1}}\n");
+    const got = try t.f.serveFrom(&in);
+    try testing.expectEqual(exit_stuck, got.code);
+    try testing.expectEqual(1, got.lines.len);
+    try testing.expectEqual(@as(i64, 1), (try get(got.lines[0], "id")).integer);
+    try testing.expect(t.f.front.stuck());
+    // The service broke the job off once, judged it stuck, and never ended the request.
+    try testing.expectEqual(1, t.scripted.breaks);
+    try testing.expectEqual(1, t.scripted.begun);
+    try testing.expectEqual(0, t.scripted.ended);
+    try testing.expect(std.mem.indexOf(u8, t.f.log.written(), "ediabasd: warning: a job did not stop after Break; exiting so a fresh ediabasd is started\n") != null);
+    // The backstop ran once, before run returned (StdioServer.cs:34). Its effect on a refused
+    // frame: testing/job_cases.zig's "stdio: a stuck job whose cable refused …".
+    try testing.expectEqual(@as(?u32, 1), t.f.front.latch_backstops);
+}
+
+test "stdio: after a stuck request nothing more is read" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const t = try stuckFixture(&arena);
+    defer t.f.deinit();
+    const first = "{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"E1\", \"job\": \"IDENT\", \"timeoutSeconds\": 1}}\n";
+    var in: std.Io.Reader = .fixed(first ++ "{\"id\": 2, \"method\": \"health\"}\n{\"id\": 3, \"method\": \"ecus\"}\n");
+    const got = try t.f.serveFrom(&in);
+    try testing.expectEqual(exit_stuck, got.code);
+    try testing.expectEqual(1, got.lines.len);
+    // The reader stopped at the end of the stuck request's line.
+    try testing.expectEqual(first.len, in.seek);
+    try testing.expectEqual(0, t.scripted.ended);
 }

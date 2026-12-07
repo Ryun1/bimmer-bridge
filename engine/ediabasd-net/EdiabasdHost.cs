@@ -18,15 +18,20 @@ public sealed class EdiabasdHost : IDisposable
 
     /// With no state directory (a config built in code) the latch is kept in memory, so it
     /// never lands in the working directory. gateIdentity (libkline's rule version and list
-    /// hash) and cableHolders default to asking the loaded libkline.
+    /// hash) and cableHolders default to asking the loaded libkline. cableHealth, when set, is
+    /// health's cable (a dev build's own source in place of a device), and then neither health
+    /// nor the port's resolution asks libkline about a device; null, as the installed engine
+    /// passes, keeps both asking libkline.
     public EdiabasdHost(
         NativeConfig config,
         Func<ILiveCable>? liveCable = null,
         IRefusalLatch? latch = null,
         Func<(uint Version, string List)>? gateIdentity = null,
-        Func<string, IReadOnlyList<CableHolder>>? cableHolders = null)
+        Func<string, IReadOnlyList<CableHolder>>? cableHolders = null,
+        Func<CableHealth>? cableHealth = null)
     {
         Config = config;
+        OwnCable = cableHealth;
         Latch = latch ?? (string.IsNullOrEmpty(config.StateDir) ? new MemoryLatch() : new RefusalLatch(config.LatchPath));
         _cableHolders = cableHolders ?? Holders;
         (GateIdentity, GateProblem) = CheckGate(gateIdentity ?? (() => (KlineLibrary.RuleVersion(), KlineLibrary.ListSha256_12())));
@@ -56,6 +61,10 @@ public sealed class EdiabasdHost : IDisposable
 
     public NativeConfig Config { get; }
 
+    /// Health's cable when the host was given one (a dev build's own source); null for the
+    /// installed engine, whose health asks libkline about the device.
+    public Func<CableHealth>? OwnCable { get; }
+
     public JobPolicy Policy { get; }
 
     public ApprovalState Approvals { get; }
@@ -79,7 +88,7 @@ public sealed class EdiabasdHost : IDisposable
 
         try
         {
-            var (loaded, errors) = NativeConfig.Load(Config.ConfigPath, NativeConfig.ProcessEnv());
+            var (loaded, errors) = NativeConfig.Load(Config.ConfigPath, NativeConfig.ProcessEnv(), Config.DevKeys);
             if (loaded is null)
             {
                 KeepApprovals(string.Join("; ", errors));
@@ -139,12 +148,18 @@ public sealed class EdiabasdHost : IDisposable
     public bool Stuck => Dll.Stuck;
 
     /// The configured port, else the single FTDI cable present, else null (then opening the
-    /// port fails with no_device; the reason is logged).
+    /// port fails with no_device; the reason is logged). A host given its own cable
+    /// (<see cref="OwnCable"/>) never looks for an FTDI cable: without a configured port it has none.
     public string? ResolvePort()
     {
         if (!string.IsNullOrEmpty(Config.Port))
         {
             return Config.Port;
+        }
+
+        if (OwnCable != null)
+        {
+            return null;
         }
 
         var found = KlineLibrary.FindCable(out var count);

@@ -10,9 +10,11 @@
 //! Errors. A member that takes the machine may set an EDIABAS error on it (Machine.setError, as
 //! upstream's EdiabasProtected.SetError) or fail the job (Machine.fail, as an exception does: no
 //! trap mask catches it, ruling F3). It may also return error.Canceled: the job was cancelled
-//! while the member used the cable. link/live.zig looks at the job's cancel before each cable
-//! call, not during one: a receive already waiting runs its whole timeout (which an SGBD sets),
-//! and only the interface's own transmit_cancel ends it sooner. Canceled is never a cable failure
+//! while the member used the cable. link/live.zig looks at the job's std.Io cancel before each
+//! cable call, not during one: on that alone a receive already waiting runs its whole timeout
+//! (which an SGBD sets). What ends it sooner is a cancel of the cable session: the interface's
+//! own transmit_cancel, or `Live.cancel` from another thread (the engine runner's cancel, under
+//! the link's handle lock, ruling P5-R26). Canceled is never a cable failure
 //! (ruling R-cancelcable): the opcodes hand it on untouched, nothing stored and no EDIABAS error
 //! set, and whoever runs the job (the JobHost) ends the job as cancelled. The offline and
 //! capture implementations never return it; link/live.zig does.

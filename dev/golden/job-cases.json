@@ -1,0 +1,3500 @@
+{
+  "comment": "Job requests and what the .NET engine's front (engine/ediabasd-net Front over EdiabasdHost) answers to them on the fixture SGBDs (ediabasd/src/testing/fixtures.zig: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp, fix_job_uses.prg, fix_shapes.prg) and hand-written recordings. given is written by hand: config holds the keys the case sets (ecuPath is the fixture folder; port names no device); variants and latch are the state files' contents before the first request (null for no file; latch \"unreadable\" for a file that is not JSON; a variant's sha256 \"sha256(fix_group.grp)\" stands for that file's hash); holders is what the holder lookup answers for the port (null or a list of {pid, name}: those processes; a string: the lookup fails with that message); recordings is one recording per open of the cable, in order (each event a line with t_us 0; an open past the list fails as no device, as the replay build's folder does); requests are sent to the front in order. expect: responses are the front's answers ({ok, result} or {ok, error}) with every durationMs removed, and in a health answer the values that depend on the build or the machine (version, kline, ecuPath, policySha256, gate.list, latchPath, stateDir) written as \"(varies)\" and latch.at removed, and the time of a latch the case wrote, which a frame_refused message quotes, written as \"(the latch's time)\"; audit is each audit line's method, status, error code, ECU, job and rule; latch is latch.json after the last request without its at (null for no file, \"unreadable\" for a file that is not JSON); variants is variants.json (null for no file, the group's hash written as in given); opens is how many times the cable factory was called (one live instance per request that runs a live job). Written and checked by dev/coverage.Tests/JobCasesTests.cs; rebuild the fixtures with zig build fixtures -Dfixtures_untested=true before rewriting it.",
+  "cases": [
+    {
+      "name": "results: every type",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "STATUS_TYPEN",
+              "variant": "FIX_JOB",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_TYPEN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ERG_B": 18,
+                  "ERG_W": 4660,
+                  "ERG_D": 305419896,
+                  "ERG_C": -5,
+                  "ERG_I": -1234,
+                  "ERG_L": -123456,
+                  "ERG_R": 1.5,
+                  "ERG_S": "Text",
+                  "ERG_Y": "0102FF",
+                  "DOPPELT": 2,
+                  "ERG_NAN": null,
+                  "ERG_INF": null,
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "results: two sets, the status from the second",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "STATUS_ZWEI",
+              "variant": "FIX_JOB",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_ZWEI",
+                "SAETZE": 2,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "WERT": "eins"
+                },
+                {
+                  "WERT": "zwei",
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB STATUS_ZWEI -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "results: a results filter",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN", "results": "JOB_STATUS"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "STATUS_TYPEN",
+              "variant": "FIX_JOB",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_TYPEN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "results: a name given twice",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN", "results": "JOB_STATUS;JOB_STATUS"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 ediabas_error FIX_JOB STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "results: a name given twice in another case",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN", "results": "JOB_STATUS;job_status"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 ediabas_error FIX_JOB STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "results: _JOBS as a job",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "_JOBS"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "_JOBS",
+              "variant": "FIX_JOB",
+              "jobStatus": null,
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "_JOBS",
+                "SAETZE": 15,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "JOBNAME": "INITIALISIERUNG"
+                },
+                {
+                  "JOBNAME": "ENDE"
+                },
+                {
+                  "JOBNAME": "STATUS_TYPEN"
+                },
+                {
+                  "JOBNAME": "STATUS_ZWEI"
+                },
+                {
+                  "JOBNAME": "STATUS_ARGS"
+                },
+                {
+                  "JOBNAME": "STATUS_ARGS_TERM"
+                },
+                {
+                  "JOBNAME": "STATUS_ARGS_STUMM"
+                },
+                {
+                  "JOBNAME": "STATUS_OHNE_TEXT"
+                },
+                {
+                  "JOBNAME": "STATUS_TERM"
+                },
+                {
+                  "JOBNAME": "STATUS_FEHLER"
+                },
+                {
+                  "JOBNAME": "STATUS_ENDLOS"
+                },
+                {
+                  "JOBNAME": "STATUS_LESEN_TEL"
+                },
+                {
+                  "JOBNAME": "STATUS_VERBOTEN"
+                },
+                {
+                  "JOBNAME": "IDENT"
+                },
+                {
+                  "JOBNAME": "STATUS_KLEIN"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB _JOBS -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "jobs: _JOBCOMMENTS of a job written in lower case",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "_JOBCOMMENTS", "args": "STATUS_KLEIN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "_JOBCOMMENTS",
+              "variant": "FIX_JOB",
+              "jobStatus": null,
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "_JOBCOMMENTS",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "JOBCOMMENT0": "Status lesen"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB _JOBCOMMENTS -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "args: plain",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_ARGS", "args": "1;2"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "STATUS_ARGS",
+              "variant": "FIX_JOB",
+              "jobStatus": null,
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_ARGS",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ARGS": "313B32"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB STATUS_ARGS -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "args: refused by shape",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_ARGS", "args": "ÿ"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_not_allowed",
+              "message": "The job policy refuses this job (rule shape.args).",
+              "details": {
+                "ecu": "FIX_JOB",
+                "job": "STATUS_ARGS",
+                "rule": "shape.args"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_not_allowed FIX_JOB STATUS_ARGS shape.args"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: a term in the description",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TERM"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_TERM mentions: schreib. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_JOB",
+                "job": "STATUS_TERM",
+                "description": "Status schreiben",
+                "matched": [
+                  "schreib"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_JOB STATUS_TERM description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: no description",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_OHNE_TEXT"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_OHNE_TEXT has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_JOB",
+                "job": "STATUS_OHNE_TEXT",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_JOB STATUS_OHNE_TEXT description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: a term in an argument's comment",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_ARGS_TERM", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The argument description of STATUS_ARGS_TERM mentions: loesch. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_JOB",
+                "job": "STATUS_ARGS_TERM",
+                "description": "WERT\nWert loeschen",
+                "matched": [
+                  "loesch"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_JOB STATUS_ARGS_TERM description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: arguments that are not described",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_ARGS_STUMM", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_ARGS_STUMM takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_JOB",
+                "job": "STATUS_ARGS_STUMM",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_JOB STATUS_ARGS_STUMM description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: a pin that matches",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": ["FIX_JOB:STATUS_TERM@e4a52b902801"], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TERM"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "STATUS_TERM",
+              "variant": "FIX_JOB",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_TERM",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB STATUS_TERM -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "screen: a pin for another text",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": ["FIX_JOB:STATUS_TERM@0123456789ab"], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TERM"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_TERM has changed since it was approved (now e4a52b902801). The user can approve it again in the agent config.",
+              "details": {
+                "ecu": "FIX_JOB",
+                "job": "STATUS_TERM",
+                "description": "Status schreiben",
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_JOB STATUS_TERM description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: a job the file does not hold",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_FEHLT"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_FEHLT has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_JOB",
+                "job": "STATUS_FEHLT",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_JOB STATUS_FEHLT description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: an exact name is not screened",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "IDENT"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "IDENT",
+              "variant": "FIX_JOB",
+              "jobStatus": null,
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "IDENT",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ANTWORT": "82F1125A805F"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB IDENT -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "screen: a description written in lower case",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_KLEIN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "STATUS_KLEIN",
+              "variant": "FIX_JOB",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_KLEIN",
+                "SAETZE": 2,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "WERT": "eins"
+                },
+                {
+                  "WERT": "zwei",
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB STATUS_KLEIN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "screen: a job from a used file",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB_USES", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_TYPEN has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_JOB_USES",
+                "job": "STATUS_TYPEN",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_JOB_USES STATUS_TYPEN description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: a used file's description is not read, not even its term (no description)",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB_USES", "job": "STATUS_TERM"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_TERM has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_JOB_USES",
+                "job": "STATUS_TERM",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_JOB_USES STATUS_TERM description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a lower-case jobname: line before the job's own block",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_NAME_KLEIN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_NAME_KLEIN mentions: schreib. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_NAME_KLEIN",
+                "description": "Wert schreiben",
+                "matched": [
+                  "schreib"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_NAME_KLEIN description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a lower-case arg: line as the first argument",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_ARG_KLEIN", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The argument description of STATUS_ARG_KLEIN mentions: setz. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_ARG_KLEIN",
+                "description": "Wert setzen\nKANAL\nKanal",
+                "matched": [
+                  "setz"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_ARG_KLEIN description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: an ARGCOMMENT after a RESULT line",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_ARG_NACH_RESULT", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The argument description of STATUS_ARG_NACH_RESULT mentions: setz. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_ARG_NACH_RESULT",
+                "description": "KANAL\nKanal\nWert setzen",
+                "matched": [
+                  "setz"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_ARG_NACH_RESULT description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: two blocks whose names differ only in case",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_GROSS"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_GROSS mentions: schreib. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_GROSS",
+                "description": "Wert schreiben",
+                "matched": [
+                  "schreib"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_GROSS description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a JOBNAME line ending in CR",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_CR"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_CR has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_CR",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_CR description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a JOBNAME line ending in NUL",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_NUL"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_NUL has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_NUL",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_NUL description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a JOBNAME line ending in a space",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_SPACE"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_SPACE has no description, so it cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_SPACE",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_SPACE description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a JOBNAME line with a leading space, then the name's own block",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_LEER"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_LEER mentions: schreib. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_LEER",
+                "description": "Wert schreiben",
+                "matched": [
+                  "schreib"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_LEER description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a line past 1,097 bytes",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_LANG"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_LANG mentions: schreib. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_LANG",
+                "description": "Status lesen\nWert schreiben",
+                "matched": [
+                  "schreib"
+                ]
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_LANG description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a pinned description whose line ends in CR",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": ["FIX_SHAPES:STATUS_CR_TEXT@792c8c20bc12"], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_CR_TEXT"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "The description of STATUS_CR_TEXT has changed since it was approved (now 5ed2a69e6740). The user can approve it again in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_CR_TEXT",
+                "description": "Status lesen\r\nKanal 1",
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_CR_TEXT description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "screen: shape: a lower-case jobcomment: line is read by neither",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_KOMMENTAR_KLEIN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_SHAPES",
+              "job": "STATUS_KOMMENTAR_KLEIN",
+              "variant": "FIX_SHAPES",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_SHAPES",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_shapes",
+                "JOBNAME": "STATUS_KOMMENTAR_KLEIN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_SHAPES STATUS_KOMMENTAR_KLEIN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "screen: shape: a lower-case argcomment: line is read by neither",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_ARGKOMMENTAR_KLEIN", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_SHAPES",
+              "job": "STATUS_ARGKOMMENTAR_KLEIN",
+              "variant": "FIX_SHAPES",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_SHAPES",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_shapes",
+                "JOBNAME": "STATUS_ARGKOMMENTAR_KLEIN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_SHAPES STATUS_ARGKOMMENTAR_KLEIN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "screen: shape: an info section that ends without a newline",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_SHAPES", "job": "STATUS_OHNE_LF", "args": "1"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_needs_review",
+              "message": "STATUS_OHNE_LF takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.",
+              "details": {
+                "ecu": "FIX_SHAPES",
+                "job": "STATUS_OHNE_LF",
+                "description": null,
+                "matched": []
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 job_needs_review FIX_SHAPES STATUS_OHNE_LF description_screen"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "error: the SGBD raises",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_FEHLER"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 71: BIP-0011: REAL ERROR",
+              "details": {
+                "errorCode": 71,
+                "errorText": "BIP-0011: REAL ERROR"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 ediabas_error FIX_JOB STATUS_FEHLER -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "error: a job the file does not hold, by exact name",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "FS_LESEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 98: SYS-0008: JOB NOT FOUND",
+              "details": {
+                "errorCode": 98,
+                "errorText": "SYS-0008: JOB NOT FOUND"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 ediabas_error FIX_JOB FS_LESEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "error: no such file",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "NO_FILE", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ecu_not_found",
+              "message": "There is no NO_FILE.prg or NO_FILE.grp in the Ecu folder.",
+              "details": {
+                "ecu": "NO_FILE"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 404 ecu_not_found NO_FILE STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "results: _ARGUMENTS with no job named",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "_ARGUMENTS"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "_ARGUMENTS",
+              "variant": "FIX_JOB",
+              "jobStatus": null,
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "_ARGUMENTS",
+                "SAETZE": 0,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": []
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB _ARGUMENTS -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "results: _ARGUMENTS of STATUS_ARGS",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "_ARGUMENTS", "args": "STATUS_ARGS"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "_ARGUMENTS",
+              "variant": "FIX_JOB",
+              "jobStatus": null,
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "_ARGUMENTS",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ARG": "WERT",
+                  "ARGTYPE": "string",
+                  "ARGCOMMENT0": "Kanal"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB _ARGUMENTS -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "cable: none",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_LESEN_TEL"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "cable_not_found",
+              "message": "No K+DCAN cable was found. Plug it in (on a Mac, detach it from the VM first). (EDIABAS error 9001: IFH-0018: INITIALIZATION ERROR (libkline: no_device))",
+              "details": {
+                "errorCode": 9001,
+                "errorText": "IFH-0018: INITIALIZATION ERROR (libkline: no_device)"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 cable_not_found FIX_JOB STATUS_LESEN_TEL -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "cable: held by another process",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": [{"pid": 4242, "name": "INPA"}],
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_LESEN_TEL"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "cable_in_use",
+              "message": "Another program is using the cable. Close it and try again. (EDIABAS error 9002: INPA (pid 4242) has the cable open; close it first.)",
+              "details": {
+                "errorCode": 9002,
+                "errorText": "INPA (pid 4242) has the cable open; close it first."
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 409 cable_in_use FIX_JOB STATUS_LESEN_TEL -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "cable: the holder check fails",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": "the process table could not be read",
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_LESEN_TEL"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "cable_in_use",
+              "message": "Another program is using the cable. Close it and try again. (EDIABAS error 9002: Could not check which processes have the cable open (the process table could not be read); nothing was opened.)",
+              "details": {
+                "errorCode": 9002,
+                "errorText": "Could not check which processes have the cable open (the process table could not be read); nothing was opened."
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 409 cable_in_use FIX_JOB STATUS_LESEN_TEL -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "cable: a recording that ends before the send (replay only: IFH-0003)",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_LESEN_TEL"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED",
+              "details": {
+                "errorCode": 13,
+                "errorText": "IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 ediabas_error FIX_JOB STATUS_LESEN_TEL -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "cable: answered",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_LESEN_TEL"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "job": "STATUS_LESEN_TEL",
+              "variant": "FIX_JOB",
+              "jobStatus": null,
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_LESEN_TEL",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ANTWORT": "82F1125A805F"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_JOB STATUS_LESEN_TEL -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "refused: a frame the gate refuses fails the job and latches",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}],
+          [{"op": "open", "v": 2}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_VERBOTEN"}},
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "frame_refused",
+              "message": "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request. (EDIABAS error 9005: IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED (libkline: gate_refused))",
+              "details": {
+                "errorCode": 9005,
+                "errorText": "IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED (libkline: gate_refused)"
+              }
+            }
+          },
+          {
+            "ok": false,
+            "error": {
+              "code": "frame_refused",
+              "message": "The bridge stopped using the cable at (the latch's time): the frame gate refused a send (service) during FIX_JOB STATUS_VERBOTEN. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+              "details": {
+                "what": "send",
+                "reason": "service",
+                "concept": "010F",
+                "frame": "83 12 F1 14 FF FF 98",
+                "latched": true
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 frame_refused FIX_JOB STATUS_VERBOTEN -",
+          "job 403 frame_refused - - -"
+        ],
+        "latch": {
+          "ecu": "FIX_JOB",
+          "job": "STATUS_VERBOTEN",
+          "what": "send",
+          "reason": "service",
+          "concept": "010F",
+          "frame": "83 12 F1 14 FF FF 98",
+          "frameLength": 7
+        },
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "refused: in a batch, the whole request fails and nothing more starts",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+        ],
+        "requests": [
+          {"method": "jobs", "params": {"items": [{"ecu": "FIX_JOB", "job": "STATUS_LESEN_TEL"}, {"ecu": "FIX_JOB", "job": "STATUS_VERBOTEN"}, {"ecu": "FIX_JOB", "job": "STATUS_TYPEN"}]}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "frame_refused",
+              "message": "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request. (EDIABAS error 9005: IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED (libkline: gate_refused))",
+              "details": {
+                "errorCode": 9005,
+                "errorText": "IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED (libkline: gate_refused)"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "jobs 403 frame_refused - - -",
+          "jobs[0] 403 - FIX_JOB STATUS_LESEN_TEL -",
+          "jobs[1] 403 frame_refused FIX_JOB STATUS_VERBOTEN -"
+        ],
+        "latch": {
+          "ecu": "FIX_JOB",
+          "job": "STATUS_VERBOTEN",
+          "what": "send",
+          "reason": "service",
+          "concept": "010F",
+          "frame": "83 12 F1 14 FF FF 98",
+          "frameLength": 7
+        },
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "refused: during ENDE",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}],
+          [{"op": "open", "v": 2}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_ENDE", "job": "STATUS_TYPEN"}},
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_ENDE",
+              "job": "STATUS_TYPEN",
+              "variant": "FIX_ENDE",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_ENDE",
+                "GRUPPE": "",
+                "FAMILIE": "",
+                "OBJECT": "fix_ende",
+                "JOBNAME": "STATUS_TYPEN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ERG_B": 18,
+                  "ERG_W": 4660,
+                  "ERG_D": 305419896,
+                  "ERG_C": -5,
+                  "ERG_I": -1234,
+                  "ERG_L": -123456,
+                  "ERG_R": 1.5,
+                  "ERG_S": "Text",
+                  "ERG_Y": "0102FF",
+                  "DOPPELT": 2,
+                  "ERG_NAN": null,
+                  "ERG_INF": null,
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          },
+          {
+            "ok": false,
+            "error": {
+              "code": "frame_refused",
+              "message": "The bridge stopped using the cable at (the latch's time): the frame gate refused a send (service) during FIX_ENDE ENDE. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+              "details": {
+                "what": "send",
+                "reason": "service",
+                "concept": "010F",
+                "frame": "83 12 F1 14 FF FF 98",
+                "latched": true
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_ENDE STATUS_TYPEN -",
+          "job 403 frame_refused - - -"
+        ],
+        "latch": {
+          "ecu": "FIX_ENDE",
+          "job": "ENDE",
+          "what": "send",
+          "reason": "service",
+          "concept": "010F",
+          "frame": "83 12 F1 14 FF FF 98",
+          "frameLength": 7
+        },
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "latched: every job is refused, before its params are read",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": {"at": "2026-12-01T12:00:00Z", "ecu": "FIX_JOB", "job": "STATUS_VERBOTEN", "what": "send", "reason": "service", "concept": "010F", "frame": "83 12 F1 14 FF FF 98", "frameLength": 7}, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": []},
+          {"method": "jobs", "params": []}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "frame_refused",
+              "message": "The bridge stopped using the cable at 2026-12-01T12:00:00Z: the frame gate refused a send (service) during FIX_JOB STATUS_VERBOTEN. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+              "details": {
+                "what": "send",
+                "reason": "service",
+                "concept": "010F",
+                "frame": "83 12 F1 14 FF FF 98",
+                "latched": true
+              }
+            }
+          },
+          {
+            "ok": false,
+            "error": {
+              "code": "frame_refused",
+              "message": "The bridge stopped using the cable at 2026-12-01T12:00:00Z: the frame gate refused a send (service) during FIX_JOB STATUS_VERBOTEN. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+              "details": {
+                "what": "send",
+                "reason": "service",
+                "concept": "010F",
+                "frame": "83 12 F1 14 FF FF 98",
+                "latched": true
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 frame_refused - - -",
+          "jobs 403 frame_refused - - -"
+        ],
+        "latch": {
+          "ecu": "FIX_JOB",
+          "job": "STATUS_VERBOTEN",
+          "what": "send",
+          "reason": "service",
+          "concept": "010F",
+          "frame": "83 12 F1 14 FF FF 98",
+          "frameLength": 7
+        },
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "latched: an unreadable latch file",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": "unreadable", "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "frame_refused",
+              "message": "The bridge stopped using the cable: the frame gate refused a latch (latch_file_unreadable). Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+              "details": {
+                "what": "latch",
+                "reason": "latch_file_unreadable",
+                "concept": null,
+                "frame": "",
+                "latched": true
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 403 frame_refused - - -"
+        ],
+        "latch": "unreadable",
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "latched: describe and health still answer",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": {"at": "2026-12-01T12:00:00Z", "ecu": "FIX_JOB", "job": "STATUS_VERBOTEN", "what": "send", "reason": "service", "concept": "010F", "frame": "83 12 F1 14 FF FF 98", "frameLength": 7}, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "describe", "params": {"ecu": "FIX_JOB"}},
+          {"method": "health"},
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_JOB",
+              "variant": "FIX_JOB",
+              "jobCount": 15,
+              "jobs": [
+                {
+                  "name": "INITIALISIERUNG",
+                  "comment": "Sets DONE",
+                  "verdict": {
+                    "allowed": false,
+                    "rule": "default_deny",
+                    "review": "not_required"
+                  }
+                },
+                {
+                  "name": "ENDE",
+                  "comment": "Does nothing",
+                  "verdict": {
+                    "allowed": false,
+                    "rule": "deny.token:ENDE",
+                    "review": "not_required"
+                  }
+                },
+                {
+                  "name": "STATUS_TYPEN",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                },
+                {
+                  "name": "STATUS_ZWEI",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                },
+                {
+                  "name": "STATUS_ARGS",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                },
+                {
+                  "name": "STATUS_ARGS_TERM",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                },
+                {
+                  "name": "STATUS_ARGS_STUMM",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                },
+                {
+                  "name": "STATUS_OHNE_TEXT",
+                  "comment": null,
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "needs_review"
+                  }
+                },
+                {
+                  "name": "STATUS_TERM",
+                  "comment": "Status schreiben",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "needs_review"
+                  }
+                },
+                {
+                  "name": "STATUS_FEHLER",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                },
+                {
+                  "name": "STATUS_ENDLOS",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                },
+                {
+                  "name": "STATUS_LESEN_TEL",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                },
+                {
+                  "name": "STATUS_VERBOTEN",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                },
+                {
+                  "name": "IDENT",
+                  "comment": "Identifikation, Fehler loeschen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.global",
+                    "review": "not_required"
+                  }
+                },
+                {
+                  "name": "STATUS_KLEIN",
+                  "comment": "Status lesen",
+                  "verdict": {
+                    "allowed": true,
+                    "rule": "allow.pattern",
+                    "review": "passed"
+                  }
+                }
+              ],
+              "commentsCutOff": null
+            }
+          },
+          {
+            "ok": true,
+            "result": {
+              "engine": "ediabasd-net",
+              "version": "(varies)",
+              "kline": "(varies)",
+              "ecuPath": "(varies)",
+              "cable": {
+                "state": "replay",
+                "port": "recordings",
+                "latency": null,
+                "holders": []
+              },
+              "policyVersion": 7,
+              "policySha256": "(varies)",
+              "latch": {
+                "ecu": "FIX_JOB",
+                "job": "STATUS_VERBOTEN",
+                "what": "send",
+                "reason": "service",
+                "concept": "010F",
+                "frame": "83 12 F1 14 FF FF 98",
+                "frameLength": 7
+              },
+              "gate": {
+                "ruleVersion": 2,
+                "list": "(varies)",
+                "matches": true
+              },
+              "approvals": {
+                "pinned": 0,
+                "ignored": 0,
+                "entries": [],
+                "hash": "e3b0c44298fc"
+              },
+              "approvalsProblem": null,
+              "latchPath": "(varies)",
+              "stateDir": "(varies)",
+              "traceDir": null,
+              "recordDir": null
+            }
+          },
+          {
+            "ok": false,
+            "error": {
+              "code": "frame_refused",
+              "message": "The bridge stopped using the cable at 2026-12-01T12:00:00Z: the frame gate refused a send (service) during FIX_JOB STATUS_VERBOTEN. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+              "details": {
+                "what": "send",
+                "reason": "service",
+                "concept": "010F",
+                "frame": "83 12 F1 14 FF FF 98",
+                "latched": true
+              }
+            }
+          }
+        ],
+        "audit": [
+          "describe 200 - FIX_JOB - -",
+          "health 200 - - - -",
+          "job 403 frame_refused - - -"
+        ],
+        "latch": {
+          "ecu": "FIX_JOB",
+          "job": "STATUS_VERBOTEN",
+          "what": "send",
+          "reason": "service",
+          "concept": "010F",
+          "frame": "83 12 F1 14 FF FF 98",
+          "frameLength": 7
+        },
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "group: no cached variant, resolved at the car and stored",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A01E0"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_GROUP",
+              "job": "STATUS_TYPEN",
+              "variant": "FIX_JOB",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "fix_group",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_TYPEN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ERG_B": 18,
+                  "ERG_W": 4660,
+                  "ERG_D": 305419896,
+                  "ERG_C": -5,
+                  "ERG_I": -1234,
+                  "ERG_L": -123456,
+                  "ERG_R": 1.5,
+                  "ERG_S": "Text",
+                  "ERG_Y": "0102FF",
+                  "DOPPELT": 2,
+                  "ERG_NAN": null,
+                  "ERG_INF": null,
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_job"
+          }
+        },
+        "opens": 1
+      }
+    },
+    {
+      "name": "group: a cached variant that the car confirms",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": {"FIX_GROUP": {"sha256": "sha256(fix_group.grp)", "variant": "fix_job"}}, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A01E0"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_GROUP",
+              "job": "STATUS_TYPEN",
+              "variant": "FIX_JOB",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "fix_group",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_TYPEN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ERG_B": 18,
+                  "ERG_W": 4660,
+                  "ERG_D": 305419896,
+                  "ERG_C": -5,
+                  "ERG_I": -1234,
+                  "ERG_L": -123456,
+                  "ERG_R": 1.5,
+                  "ERG_S": "Text",
+                  "ERG_Y": "0102FF",
+                  "DOPPELT": 2,
+                  "ERG_NAN": null,
+                  "ERG_INF": null,
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_job"
+          }
+        },
+        "opens": 1
+      }
+    },
+    {
+      "name": "group: a cached variant answers describe without the car",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": {"FIX_GROUP": {"sha256": "sha256(fix_group.grp)", "variant": "fix_job"}}, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "describe", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_GROUP",
+              "variant": "FIX_JOB",
+              "job": "STATUS_TYPEN",
+              "comment": "Status lesen",
+              "descriptionHash": "b8ae0dd9d242",
+              "verdict": {
+                "allowed": true,
+                "rule": "allow.pattern",
+                "review": "passed"
+              },
+              "arguments": [],
+              "results": []
+            }
+          }
+        ],
+        "audit": [
+          "describe 200 - FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_job"
+          }
+        },
+        "opens": 0
+      }
+    },
+    {
+      "name": "group: no cached variant, describe needs the car",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "describe", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "needs_car",
+              "message": "This is a group file: which variant it means is found only by asking the car. Run a job on it first, then describe it. (EDIABAS error 9006: FIX_GROUP is a group file and its variant is not known yet (needs the car))",
+              "details": {
+                "errorCode": 9006,
+                "errorText": "FIX_GROUP is a group file and its variant is not known yet (needs the car)"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "describe 409 needs_car FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 0
+      }
+    },
+    {
+      "name": "group: variant_changed, and the same call again",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": {"FIX_GROUP": {"sha256": "sha256(fix_group.grp)", "variant": "fix_job2"}}, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A01E0"}],
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A01E0"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}},
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "variant_changed",
+              "message": "The group file resolved to another variant than the one its job was checked against; the job was not run. (EDIABAS error 9008: FIX_GROUP is fix_job on this car, but its job was checked against fix_job2 (remembered from an earlier session). The job was not run. fix_job is remembered now: run the same call once more.)",
+              "details": {
+                "errorCode": 9008,
+                "errorText": "FIX_GROUP is fix_job on this car, but its job was checked against fix_job2 (remembered from an earlier session). The job was not run. fix_job is remembered now: run the same call once more."
+              }
+            }
+          },
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_GROUP",
+              "job": "STATUS_TYPEN",
+              "variant": "FIX_JOB",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "fix_group",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_TYPEN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ERG_B": 18,
+                  "ERG_W": 4660,
+                  "ERG_D": 305419896,
+                  "ERG_C": -5,
+                  "ERG_I": -1234,
+                  "ERG_L": -123456,
+                  "ERG_R": 1.5,
+                  "ERG_S": "Text",
+                  "ERG_Y": "0102FF",
+                  "DOPPELT": 2,
+                  "ERG_NAN": null,
+                  "ERG_INF": null,
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 409 variant_changed FIX_GROUP STATUS_TYPEN -",
+          "job 200 - FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_job"
+          }
+        },
+        "opens": 2
+      }
+    },
+    {
+      "name": "group: a stale .grp hash is a miss",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": {"FIX_GROUP": {"sha256": "0000000000000000000000000000000000000000000000000000000000000000", "variant": "fix_job2"}}, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A01E0"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_GROUP",
+              "job": "STATUS_TYPEN",
+              "variant": "FIX_JOB",
+              "jobStatus": "OKAY",
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "fix_group",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "STATUS_TYPEN",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ERG_B": 18,
+                  "ERG_W": 4660,
+                  "ERG_D": 305419896,
+                  "ERG_C": -5,
+                  "ERG_I": -1234,
+                  "ERG_L": -123456,
+                  "ERG_R": 1.5,
+                  "ERG_S": "Text",
+                  "ERG_Y": "0102FF",
+                  "DOPPELT": 2,
+                  "ERG_NAN": null,
+                  "ERG_INF": null,
+                  "JOB_STATUS": "OKAY"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_job"
+          }
+        },
+        "opens": 1
+      }
+    },
+    {
+      "name": "group: IDENTIFIKATION gives no variant",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 ediabas_error FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "group: an exact name on a group",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A01E0"}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A01E0"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "IDENT"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "ecu": "FIX_GROUP",
+              "job": "IDENT",
+              "variant": "FIX_JOB",
+              "jobStatus": null,
+              "systemResults": {
+                "VARIANTE": "FIX_JOB",
+                "GRUPPE": "fix_group",
+                "FAMILIE": "",
+                "OBJECT": "fix_job",
+                "JOBNAME": "IDENT",
+                "SAETZE": 1,
+                "JOBSTATUS": "",
+                "UBATTCURRENT": -1,
+                "UBATTHISTORY": -1,
+                "IGNITIONCURRENT": -1,
+                "IGNITIONHISTORY": -1
+              },
+              "sets": [
+                {
+                  "ANTWORT": "82F1125A01E0"
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "job 200 - FIX_GROUP IDENT -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_job"
+          }
+        },
+        "opens": 1
+      }
+    },
+    {
+      "name": "batch: three items, one refused by name, one open and one ENDE",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+        ],
+        "requests": [
+          {"method": "jobs", "params": {"items": [{"ecu": "FIX_JOB", "job": "STEUERN_LICHT"}, {"ecu": "FIX_JOB", "job": "STATUS_LESEN_TEL"}, {"ecu": "FIX_JOB", "job": "ENDE"}]}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "items": [
+                {
+                  "ok": false,
+                  "result": null,
+                  "error": {
+                    "code": "job_not_allowed",
+                    "message": "The job policy refuses this job (rule deny.substring:STEUER).",
+                    "details": {
+                      "ecu": "FIX_JOB",
+                      "job": "STEUERN_LICHT",
+                      "rule": "deny.substring:STEUER"
+                    }
+                  }
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_LESEN_TEL",
+                    "variant": "FIX_JOB",
+                    "jobStatus": null,
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_LESEN_TEL",
+                      "SAETZE": 1,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "ANTWORT": "82F1125A805F"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": false,
+                  "result": null,
+                  "error": {
+                    "code": "job_not_allowed",
+                    "message": "The job policy refuses this job (rule deny.token:ENDE).",
+                    "details": {
+                      "ecu": "FIX_JOB",
+                      "job": "ENDE",
+                      "rule": "deny.token:ENDE"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "jobs 200 - - - -",
+          "jobs[0] 200 job_not_allowed FIX_JOB STEUERN_LICHT deny.substring:STEUER",
+          "jobs[1] 200 - FIX_JOB STATUS_LESEN_TEL -",
+          "jobs[2] 200 job_not_allowed FIX_JOB ENDE deny.token:ENDE"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "batch: 20 items",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "jobs", "params": {"items": [{"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}, {"ecu": "FIX_JOB", "job": "STATUS_ZWEI"}]}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": true,
+            "result": {
+              "items": [
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                },
+                {
+                  "ok": true,
+                  "result": {
+                    "ecu": "FIX_JOB",
+                    "job": "STATUS_ZWEI",
+                    "variant": "FIX_JOB",
+                    "jobStatus": "OKAY",
+                    "systemResults": {
+                      "VARIANTE": "FIX_JOB",
+                      "GRUPPE": "",
+                      "FAMILIE": "",
+                      "OBJECT": "fix_job",
+                      "JOBNAME": "STATUS_ZWEI",
+                      "SAETZE": 2,
+                      "JOBSTATUS": "",
+                      "UBATTCURRENT": -1,
+                      "UBATTHISTORY": -1,
+                      "IGNITIONCURRENT": -1,
+                      "IGNITIONHISTORY": -1
+                    },
+                    "sets": [
+                      {
+                        "WERT": "eins"
+                      },
+                      {
+                        "WERT": "zwei",
+                        "JOB_STATUS": "OKAY"
+                      }
+                    ]
+                  },
+                  "error": null
+                }
+              ]
+            }
+          }
+        ],
+        "audit": [
+          "jobs 200 - - - -",
+          "jobs[0] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[1] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[2] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[3] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[4] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[5] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[6] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[7] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[8] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[9] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[10] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[11] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[12] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[13] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[14] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[15] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[16] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[17] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[18] 200 - FIX_JOB STATUS_ZWEI -",
+          "jobs[19] 200 - FIX_JOB STATUS_ZWEI -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    },
+    {
+      "name": "timeout: STATUS_ENDLOS with timeoutSeconds 1",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_JOB", "job": "STATUS_ENDLOS", "timeoutSeconds": 1}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "job_timeout",
+              "message": "STATUS_ENDLOS was still running after 1 s and was stopped.",
+              "details": {
+                "timeoutSeconds": 1
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 504 job_timeout FIX_JOB STATUS_ENDLOS -"
+        ],
+        "latch": null,
+        "variants": null,
+        "opens": 1
+      }
+    }
+  ]
+}

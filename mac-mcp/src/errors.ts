@@ -542,6 +542,15 @@ export function describeAgentError(code: string, message: string | undefined, de
       );
     }
     case "job_needs_review": {
+      // P5-R41, P5-R44: a job the Zig engine's file reader flags (EdiabasLib reads its
+      // description otherwise) is refused whatever the agent config approves; the reference never
+      // sends the key.
+      if (detailsObject(details)?.screenDiffers === true) {
+        return (
+          `The ${who} did not run ${ecuJob(details)}: its description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read. ` +
+          "No approval in reviewedJobs can change that, so do not ask the user to approve it: tell the user it was refused, and do not try to get the same reading another way."
+        );
+      }
       const description = detailString(details, "description");
       const matchedRaw = detailsObject(details)?.matched;
       const matched = Array.isArray(matchedRaw) ? matchedRaw.filter((m): m is string => typeof m === "string").map((m) => cleanText(m, 40)) : [];

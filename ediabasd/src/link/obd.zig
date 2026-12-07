@@ -16,8 +16,9 @@
 //! Because the latch lives here and nowhere else, the live interface (task 8) must keep exactly
 //! one `Obd` for the interface's whole life (ruling P4-R10 c): a new `Obd` starts unlatched.
 //!
-//! The session comes from an `Opener`. The only opener in this engine is testing/replay.zig's,
-//! which opens a recording; nothing here opens a device (the structure tests in src/root.zig).
+//! The session comes from an `Opener`. The openers in this engine are the test helpers', each
+//! over testing/replay.zig, which opens a recording; nothing here opens a device (the structure
+//! tests in src/root.zig), and the installed front is given no cable.
 //!
 //! Every cable call goes through KlineTransport's rules (`check`): the first failure that is not a
 //! timeout is kept, a gate refusal latches, and a call with no session is libkline's null handle,
@@ -32,8 +33,10 @@ const errors = @import("../interp/errors.zig");
 const params = @import("params.zig");
 
 const Session = kline.Session;
-const Reason = kline.session.Reason;
-const RefusalInfo = kline.session.RefusalInfo;
+/// libkline's reason and refusal record, named here so that the files built on the link (plan
+/// 5's engine runner) take them from link/ and name no part of libkline themselves.
+pub const Reason = kline.session.Reason;
+pub const RefusalInfo = kline.session.RefusalInfo;
 const LineSettings = kline.port.LineSettings;
 
 /// TransBufferSize, Obd:113: the send and receive buffers' size.
@@ -58,6 +61,10 @@ pub const battery_voltage_value = 12000;
 /// line). A fixed answer, not a reading, as `battery_voltage_value`; from ObdIgnitionVoltage
 /// (Obd:376), which the .NET engine never sets.
 pub const ignition_voltage_value = 12000;
+
+/// KlineTransport.OnRefused's callback: `info` is what the gate refused first, null when the
+/// session could not say. It must copy what it keeps: `info` lives in the link.
+pub const RefusedHook = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, info: ?RefusalInfo) void };
 
 /// What an opener answers: an open session, or libkline's reason for the open that failed
 /// (KlineTransport.Connect, KlineTransport.cs:250-253).
@@ -282,9 +289,32 @@ pub const Obd = struct {
     /// `first_sent_len` bytes of `first_sent`, or none while null.
     first_sent: [trans_buffer_size]u8 = @splat(0),
     first_sent_len: ?usize = null,
+    /// KlineTransport._handleLock (KlineTransport.cs:24; ruling P5-R26): held by every step that
+    /// sets, clears or closes `session` (`connect`'s taking of the opener's session, `disconnect`)
+    /// and by the steps another thread may take on it (`transmitCancel`, `cancelFromAnyThread`),
+    /// never across a send or a receive, so a cancel always gets in. The job's own thread reads
+    /// `session` without it: only that thread changes it.
+    handle_lock: std.Io.Mutex = .init,
+    /// A cancel from another thread arrived (`cancelFromAnyThread`): a session taken after it is
+    /// cancelled as it is taken, until the next `transmitCancel(false)` (the next job's start).
+    cancel_pending: bool = false,
+    /// KlineTransport.OnRefused (:138): called once, with the first refusal (null when the session
+    /// could not say), on the thread that met it, inside the call that met it.
+    refused_hook: ?RefusedHook = null,
+    /// KlineTransport._notified: the hook has been called.
+    notified: bool = false,
+    /// The latency label of the last session taken that has one ("1ms", "16ms", "unsupported");
+    /// null before any. A recording's session has none.
+    last_latency: ?[]const u8 = null,
+    /// For tests only (ruling P5-R26): called by `cancelFromAnyThread` with the lock held, after
+    /// the cancel is pending and before the open session is touched.
+    cancel_probe: ?CancelProbe = null,
     /// The response-pending answers the current transmit has taken, across its attempts: set to
-    /// 0 by each transmit (`obdTrans`), bounded by `max_pending` (ruling P4-R22).
+    /// 0 by each transmit (`obdTrans`), bounded by `max_pending` (ruling P4-R22). The job's
+    /// thread's alone: no lock (the handle lock guards the session pointer only).
     pending_taken: u32 = 0,
+
+    pub const CancelProbe = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, o: *Obd) void };
 
     /// `arena` holds the copy of the parameter block; it must outlive the Obd. Nothing is
     /// connected: `connect` asks `opener` for a session.
@@ -304,7 +334,7 @@ pub const Obd = struct {
                 _ = self.check(r);
                 return false;
             },
-            .session => |s| self.session = s,
+            .session => |s| self.take(s),
         }
         if (self.concept != null and self.declare() != .ok) {
             _ = self.disconnect();
@@ -316,11 +346,46 @@ pub const Obd = struct {
     /// KlineTransport.Disconnect, KlineTransport.cs:266: the session goes back to the opener,
     /// which closes it. The first failure, the latch and the refusal stay.
     pub fn disconnect(self: *Obd) bool {
+        self.lockHandle();
+        defer self.unlockHandle();
         if (self.session) |s| {
             self.session = null;
             self.opener.close(s);
         }
         return true;
+    }
+
+    /// Connect's `lock (_handleLock) _handle = h` (KlineTransport.cs:255), and the cancel a
+    /// cancel from another thread left pending, applied as the session is taken (ruling P5-R26).
+    fn take(self: *Obd, s: *Session) void {
+        self.lockHandle();
+        defer self.unlockHandle();
+        self.session = s;
+        if (self.cancel_pending) s.cancel(true);
+        const label = s.latencyLabel();
+        if (label.len > 0) self.last_latency = label;
+    }
+
+    /// KlineTransport.Cancel (:142), safe from any thread: the open session's sends and receives
+    /// return cancelled at once; with none open, the next session taken is cancelled as it is
+    /// taken. The next `transmitCancel(false)` (the next job's start) ends it.
+    pub fn cancelFromAnyThread(self: *Obd) void {
+        self.lockHandle();
+        defer self.unlockHandle();
+        self.cancel_pending = true;
+        if (self.cancel_probe) |p| p.f(p.ctx, self);
+        if (self.session) |s| s.cancel(true);
+    }
+
+    /// The handle lock (ruling P5-R26). It is a futex, taken without a cancelation point: the
+    /// process-wide single-threaded Io's futex calls are the OS's, the same whatever thread
+    /// waits, and a job's own Io (none on a fixed clock) is not needed.
+    fn lockHandle(self: *Obd) void {
+        self.handle_lock.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
+    }
+
+    fn unlockHandle(self: *Obd) void {
+        self.handle_lock.unlock(std.Io.Threaded.global_single_threaded.io());
     }
 
     /// KlineTransport.IsOpen, KlineTransport.cs:119.
@@ -329,12 +394,16 @@ pub const Obd = struct {
     }
 
     /// KlineTransport.TransmitCancel, KlineTransport.cs:281: while on, a receive returns
-    /// cancelled at once. On the open session only. In this plan it is called from the job's
-    /// thread only: `self.session` is a plain field that `disconnect` sets to null before the
-    /// opener frees the session, so a call from another thread would race it. The reference holds
+    /// cancelled at once. On the open session only. It holds `handle_lock`, as the reference holds
     /// `_handleLock` here and in Connect and Disconnect (KlineTransport.cs:142-148, :255,
-    /// :266-288); the lock arrives with plan 5's runner (ruling P4-R23).
+    /// :266-288; rulings P4-R23, P5-R26): `disconnect` sets `self.session` to null and the opener
+    /// frees the session under the same lock, so a call beside a disconnect on another thread is
+    /// safe. The job's thread calls it (each job's start, `on` false, also ends a cancel left
+    /// pending); a cancel from another thread is `cancelFromAnyThread`.
     pub fn transmitCancel(self: *Obd, on: bool) bool {
+        self.lockHandle();
+        defer self.unlockHandle();
+        if (!on) self.cancel_pending = false;
         if (self.session) |s| s.cancel(on);
         return true;
     }
@@ -1050,7 +1119,13 @@ pub const Obd = struct {
         switch (r) {
             .ok => return .ok,
             .cancelled => return .canceled,
-            .gate_refused => self.latched = true,
+            .gate_refused => {
+                self.latched = true;
+                if (!self.notified) {
+                    self.notified = true;
+                    if (self.refused_hook) |h| h.f(h.ctx, self.refusal_info);
+                }
+            },
             else => {},
         }
         if (r != .timeout and self.first == .ok) self.first = r;

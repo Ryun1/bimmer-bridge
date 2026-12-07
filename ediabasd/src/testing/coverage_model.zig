@@ -327,51 +327,9 @@ fn writeString(w: *std.Io.Writer, s: []const u8) !void {
     return writeJsonString(w, s, relaxed);
 }
 
-/// A double as System.Text.Json writes it: the shortest text that reads back the same, fixed
-/// unless the decimal exponent is 17 or more or below -4 (then d.dddE+XX); not finite, as the
-/// text the coverage runner writes in its place.
-fn writeReal(w: *std.Io.Writer, x: f64) !void {
-    if (std.math.isNan(x)) return w.writeAll("\"NaN\"");
-    if (std.math.isInf(x)) return w.writeAll(if (x > 0) "\"Infinity\"" else "\"-Infinity\"");
-    // Ryu's shortest digits, as d.ddde-x or d.ddde+x.
-    var buf: [std.fmt.float.min_buffer_size]u8 = undefined;
-    const sci = try std.fmt.float.render(&buf, x, .{ .mode = .scientific });
-    const negative = sci[0] == '-';
-    const e = std.mem.indexOfScalar(u8, sci, 'e') orelse return error.UnexpectedFloatText;
-    const exponent = std.fmt.parseInt(i32, sci[e + 1 ..], 10) catch return error.UnexpectedFloatText;
-    var digit_buf: [24]u8 = undefined;
-    var n: usize = 0;
-    for (sci[@intFromBool(negative)..e]) |c| {
-        if (c == '.') continue;
-        if (n == digit_buf.len) return error.UnexpectedFloatText;
-        digit_buf[n] = c;
-        n += 1;
-    }
-    const digits = digit_buf[0..n];
-    if (negative) try w.writeByte('-');
-    // The position of the decimal point after the first digit's place: 1 for 1.5, 0 for 0.5.
-    const scale = exponent + 1;
-    if (scale > 17 or scale < -3) {
-        try w.writeByte(digits[0]);
-        if (digits.len > 1) {
-            try w.writeByte('.');
-            try w.writeAll(digits[1..]);
-        }
-        try w.print("E{c}{d:0>2}", .{ @as(u8, if (exponent < 0) '-' else '+'), @abs(exponent) });
-    } else if (scale <= 0) {
-        try w.writeAll("0.");
-        try w.splatByteAll('0', @intCast(-scale));
-        try w.writeAll(digits);
-    } else if (scale < digits.len) {
-        const point: usize = @intCast(scale);
-        try w.writeAll(digits[0..point]);
-        try w.writeByte('.');
-        try w.writeAll(digits[point..]);
-    } else {
-        try w.writeAll(digits);
-        try w.splatByteAll('0', @as(usize, @intCast(scale)) - digits.len);
-    }
-}
+/// A double as System.Text.Json writes it (service/shaping.zig, where the job service's answers
+/// take it from too); not finite, as the text the coverage runner writes in its place.
+const writeReal = @import("../service/shaping.zig").writeReal;
 
 // Comparing
 
@@ -714,20 +672,7 @@ test "a record is written as .NET writes it: relaxed escaping, a real as System.
     ++ "\u{ff}\u{20ac}\u{2122}" ++
         \\\u2028\uD83D\uDE00","formatted":{"T":"x","-T":null}},{"name":"N","type":"real","value":"NaN","formatted":{}},{"name":"I","type":"real","value":"-Infinity","formatted":{}},{"name":"E","type":"real","value":-1.2E+308,"formatted":{}},{"name":"Y","type":"binary","value":null,"formatted":{}},{"name":"L","type":"long","value":-5,"formatted":{}}]]}
     , try written(a, r));
-
-    // System.Text.Json's text for each double in dev/golden/numeric-cases.json.
-    const Case = struct { bits: []const u8, text: []const u8 };
-    const cases = try std.json.parseFromSliceLeaky(struct { jsonReal: []const Case }, a, @embedFile("numeric_cases"), .{ .ignore_unknown_fields = true });
-    try testing.expect(cases.jsonReal.len >= 20);
-    for (cases.jsonReal) |c| {
-        const bits = try std.fmt.parseInt(u64, c.bits, 16);
-        var out: std.Io.Writer.Allocating = .init(a);
-        try writeReal(&out.writer, @bitCast(bits));
-        testing.expectEqualStrings(c.text, out.written()) catch |e| {
-            std.debug.print("bits {s}\n", .{c.bits});
-            return e;
-        };
-    }
+    // Every jsonReal case of dev/golden/numeric-cases.json: service/shaping.zig's writeReal test.
 }
 
 test "the job list names 217 jobs in 125 runs" {

@@ -21,6 +21,7 @@ describe("loadConfig", () => {
       keychainAccount: "agent",
       dataDir: "/Users/test/Library/Application Support/ediabas-bridge",
       capturesDir: "/Users/test/Library/Application Support/ediabas-bridge/captures",
+      ownerStore: true,
       odometerOffsets: {},
       battery: {},
       expectedSilent: [],
@@ -430,6 +431,49 @@ describe("new config.local.json keys", () => {
     const devWithDir = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_DATA_DIR: "/d" }, "/h").config;
     expect(devWithDir.dataDir).toBe("/d");
     expect(devWithDir.capturesDir).toBe("/d/captures");
+  });
+
+  it("ownerStore is false only when EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE are both set", () => {
+    const own = (env: Record<string, string>) => loadConfig({ EDIABAS_BACKEND: "native", ...env }, "/h").config.ownerStore;
+    expect(own({})).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "/r/data" })).toBe(true);
+    expect(own({ EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "  ", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "" })).toBe(true);
+    // An agent URL changes where a VM server files its reads, not whether the two are set.
+    expect(own({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" })).toBe(true);
+    // The audit log must be the rehearsal's own too (the test below); set here so both variables decide.
+    const audit = { EDIABAS_AUDIT_LOG: "/r/audit.log" };
+    expect(own({ ...audit, EDIABAS_DATA_DIR: "/r/data" })).toBe(true);
+    expect(own({ ...audit, EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
+    expect(own({ ...audit, EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(false);
+    expect(own({ ...audit, EDIABAS_DATA_DIR: "~/r", EDIABAS_HISTORY_FILE: "~/r/last-reads.json" })).toBe(false);
+    expect(loadConfig({ ...audit, EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" }, "/h").config.ownerStore).toBe(false);
+  });
+
+  it("ownerStore stays true without EDIABAS_AUDIT_LOG, even with both data variables set", () => {
+    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" };
+    expect(loadConfig(both, "/h").config.ownerStore).toBe(true);
+    expect(loadConfig({ ...both, EDIABAS_AUDIT_LOG: "  " }, "/h").config.ownerStore).toBe(true);
+    expect(loadConfig({ ...both, EDIABAS_AUDIT_LOG: "/r/audit.log" }, "/h").config.ownerStore).toBe(false);
+  });
+
+  it("ownerStore stays true when config.local.json's capturesDir is outside EDIABAS_DATA_DIR, even with both variables set", () => {
+    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json", EDIABAS_AUDIT_LOG: "/r/audit.log" };
+    const own = (capturesDir: string, env: Record<string, string> = both) => {
+      write({ capturesDir });
+      return loadConfig(env, "/h", path).config.ownerStore;
+    };
+    expect(own("/owner/captures")).toBe(true);
+    expect(own("~/captures")).toBe(true);
+    expect(own("/r/data/../captures")).toBe(true);
+    expect(own("/r/database")).toBe(true);
+    expect(own("/r/data")).toBe(false);
+    expect(own("/r/data/captures")).toBe(false);
+    expect(own("/r/data/./reports/../caps")).toBe(false);
+    expect(own("~/r/caps", { ...both, EDIABAS_DATA_DIR: "~/r" })).toBe(false);
+    // A relative capturesDir is ignored (a warning), so the default under the data folder stands.
+    expect(own("relative/caps")).toBe(false);
   });
 
   it("capturesDir defaults under dataDir and expands ~", () => {

@@ -12,6 +12,67 @@ Plan 5 of the roadmap is two files. This is the first: phase P4, tasks 1 to 15. 
 
 **Spec:** [docs/superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md](../specs/2026-12-04-native-engine-remaining-roadmap.md), phase P4 (P5 is the desk-gate plan's), the anti-goals, risks 2 and 4, "Amendments from the P1 plan" (H7) and "Follow-ups the P1 reviews left for later plans: Plan 5". It builds on [the jobs-and-outside plan](2026-12-05-zig-interpreter-jobs-outside.md) (plan 3: `interp.engine.Engine`, `results.Set`, `clock.Clock`, the fixtures) and [the BMW-FAST link plan](2026-12-05-zig-bmw-fast-link.md) (plan 4: `link.live.Live`, `Opener`, `testing/replay.zig`, the structure tests). The contract the answers must keep is [docs/api.md, "`ediabasd` stdio"](../../api.md#ediabasd-stdio-native-engine).
 
+## Amended by rulings (tasks 1 to 13, recorded 2026-12-07)
+
+The rulings below were made while tasks 1 to 13 were built; where a task's text below differs, the
+ruling holds. The full ledger is untracked; the follow-ups it defers to tasks 14 to 20 are below.
+
+- **P5-R16** (task 7): the service holds a maker of screen sources (`job_screen.Sources`) and asks it
+  for a `Source` once per request, in that request's arena, not one `Options.source` for every
+  request.
+- **P5-R19** (tasks 8, 9): `latch.fromRefusal` takes a plain struct declared in `latch.zig` (the
+  reference's own shape), not a session type; task 9 converts a session's refusal into it.
+- **P5-R21 b** (task 12): on a replay build the Mac server refuses every engine-asking tool unless
+  `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set and `capturesDir`
+  is inside the data folder: three variables, not two (lines amended below, and the table of names
+  later plans use).
+- **P5-R23 b, P5-R38, P5-R39** (task 13): engine-diff's screen judges the .NET side "did not start"
+  by the wide set and the Zig side only by the five `REFUSALS`; a Zig answer identical to the .NET
+  not-started answer (durations stripped) is `same`; a row both engines answer from a latch
+  already set is `latched`, not compared, and never exits 0.
+- **P5-R36** (task 10): for `job` and `jobs` both engines refuse every ill-formed UTF-8 line; off
+  the job path the reference answers where the Zig front refuses (D63). A named P5-R14 b case may
+  differ in `error.message`, `details.description` and `details.matched` only (widened by P5-R44).
+- **P5-R41** (final review): a job `sgbd.zig` flags `screen_differs` is refused whatever is pinned,
+  with a message that offers no approval (D61). The fuller fix is the owner's decision at task 14.
+- **P5-R42** (final review): engine-diff's `screen` compares each engine's recording lines as
+  `jobs` does.
+- **P5-R43** (final review): a job thread that cannot start publishes SYS-0000 and runs nothing; an
+  `ENDE` that cannot start is skipped, the latch read and the close still done (D68).
+- **P5-R44** (final fix wave): that refusal's details carry `screenDiffers: true` (the reference
+  never sends it), and mac-mcp words it without an approval; a named flagged case may also differ
+  in `details.screenDiffers`.
+
+### Follow-ups for tasks 14 to 20
+
+Written here from the rulings and review ledger of tasks 1 to 13, which are not tracked. Each is
+for the task named, or for Ryan.
+
+- Task 14 (the owner's screen):
+  - Tally the jobs `sgbd.zig` flags (`screen_differs`) on the owner's files (P5-R14 f), then
+    decide the fuller fix of D61: the screen reads a flagged job's description as EdiabasLib does,
+    so a pin of it holds (P5-R41). Until then a flagged job never runs through the job service.
+  - The four `zig_refuses_more` rows of `fix_shapes.prg` (D61) are expected; the screen tally
+    splits `same` by what was compared, and an empty-folder run compares where jobs stopped, not
+    results (`dev/README.md`, engine-diff).
+  - Build the .NET replay build in a worktree: it also rebuilds the installed .NET engine's
+    default binary (`dev/README.md`, the replay builds).
+- Task 15 (the device opener, after the supervised trip, PROG-R1):
+  - `_JOBCOMMENTS` after an `INITIALISIERUNG` that trapped: the .NET engine answers from its
+    cached descriptions, the Zig engine fails it; a proposed difference to write (P5-R30).
+  - The lower-case `jobcomment:` key (P5-R30).
+  - The device close under `handle_lock`.
+- Task 18: `mcp-desk.ts` matches `REPLAY_WARNING` at line start (P5-R21).
+- Task 20: the missing audit line for an `ENDE` refusal (P5-R11 c); Ryan's decisions on D60 to
+  D68, with P5-F7 to P5-F9 among them.
+- The .NET engine still follows links where the Zig engine refuses them.
+- For Ryan: `std.json.Scanner` (P5-R6); the C# lone surrogate (P5-R7, D64); the Linux regular-file
+  check (P5-R10); a screen that follows `uses` (P5-R11 a); `describe` against the run-time screen
+  (P5-R14, D61); libkline's 1,024-byte buffer.
+- A replay build refuses every engine-asking tool unless `EDIABAS_DATA_DIR`,
+  `EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data
+  folder (P5-R21 b, widened in task 12): three variables, not the two some plans still name.
+
 ## What this plan changes in the roadmap
 
 Found while reading the .NET service, the binding, the Zig front and plans 3, 4 and 6 to 11. Task 19 records these in the roadmap's amendments.
@@ -29,7 +90,7 @@ Found while reading the .NET service, the binding, the Zig front and plans 3, 4 
 - **The sweep and the census may not walk their lists on an empty replay.** Both read the battery voltage as they go and stop below `battery.sweepStopBelowVolts` (`mac-mcp/src/carLoop.ts`), and nothing answers on an empty replay. Through the MCP server each is called once on each engine, to show that both behave the same way (task 18 measures which way); the lists themselves go through `engine-diff`.
 - **Plans 3 and 4 gain four members** this plan needs and they did not produce: `interp.engine.Engine.sgbdName`, and `link.live.Live.onRefused`, `cancel` and `latency` (task 9).
 - **The write-up is part 6 of `docs/native/m3-results.md`.** The roadmap says "part 2"; parts 2 to 5 are the harness, the interpreter core, plan 3 and plan 4.
-- **A replay build's reads must not reach the owner's store.** `mac-mcp/src/config.ts` keeps a replay agent's reads out of `last-reads.json` only on the VM backend. On native the Mac server now refuses every `ediabas_*` tool on a replay build unless `EDIABAS_DATA_DIR` and `EDIABAS_HISTORY_FILE` are both set (task 12). The roadmap asks only for a warning.
+- **A replay build's reads must not reach the owner's store.** `mac-mcp/src/config.ts` keeps a replay agent's reads out of `last-reads.json` only on the VM backend. On native the Mac server now refuses every `ediabas_*` tool on a replay build unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder (amended, P5-R21 b) (task 12). The roadmap asks only for a warning.
 
 ## Names later plans depend on
 
@@ -881,7 +942,7 @@ test "ediabasd-replay serve: a refused frame latches in the state folder and the
 
 ```ts
 // config.ts: Config gains
-/** True when a native engine's reads would go to the owner's own store: EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set. */
+/** True when a native engine's reads would go to the owner's own store: EDIABAS_DATA_DIR, EDIABAS_HISTORY_FILE or EDIABAS_AUDIT_LOG is not set, or capturesDir is outside the data folder (amended, P5-R21 b). */
 ownerStore: boolean;
 // server.ts: ServerParts gains ownerStore?: boolean
 // format.ts
@@ -889,7 +950,7 @@ export const REPLAY_WARNING = "WARNING: this engine is a replay build";
 export const REPLAY_NOTICE = "REPLAY BUILD: this answer comes from a recording, not from the car.";
 ```
 
-`cableLine` for `replay`: `${REPLAY_WARNING}: its cable is a recording (${port ?? "source unknown"}), not the car. Nothing it reads comes from the car. It must never be the installed engine.` In `preflight`, after the gate check: on `h.cable.state === "replay"`, throw `configError` when `parts.ownerStore` is true, with the message `The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent.`; otherwise `REPLAY_NOTICE` is put in front of the approvals notice, so every `ediabas_*` tool's text starts with it.
+`cableLine` for `replay`: `${REPLAY_WARNING}: its cable is a recording (${port ?? "source unknown"}), not the car. Nothing it reads comes from the car. It must never be the installed engine.` In `preflight`, after the gate check: on `h.cable.state === "replay"`, throw `configError` when `parts.ownerStore` is true, with the message `The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. Set EDIABAS_DATA_DIR, EDIABAS_HISTORY_FILE and EDIABAS_AUDIT_LOG to the rehearsal's own (amended, P5-R21 b: and capturesDir inside the data folder), or set ediabasdPath to the installed engine. Nothing was sent.`; otherwise `REPLAY_NOTICE` is put in front of the approvals notice, so every `ediabas_*` tool's text starts with it.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -902,7 +963,7 @@ it("refuses every ediabas_* tool on a replay build that would write the owner's 
 it("on a replay build with its own store, each ediabas_* tool's text starts with the replay notice", () => {});
 it("bridge_health itself is never refused for a replay build", () => {});
 // config.test.ts
-it("ownerStore is false only when EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE are both set", () => {});
+it("ownerStore is false only when EDIABAS_DATA_DIR, EDIABAS_HISTORY_FILE and EDIABAS_AUDIT_LOG are all set and capturesDir is inside the data folder", () => {}); // amended, P5-R21 b
 ```
 
 - [ ] **Step 2: Run** `(cd mac-mcp && npx vitest run test/format.test.ts test/nativeTools.test.ts test/config.test.ts)`; expect the six to fail.
@@ -1062,7 +1123,7 @@ test "ediabasd: a config that names a recording is still a config error" {}     
 | Plan | What it assumed | What this plan gives |
 |---|---|---|
 | 6, A2 | the installed Zig engine runs jobs on a real device; `ediabasd-zig`; `recordDir`, `latencyMs` | as assumed (task 15) |
-| 6, A3 | replay builds; `cable.state` `replay`; the config key `"replay"`; a `WARNING` line holding the word `replay` | as assumed (tasks 3, 11, 12). New for plan 6: the Mac server refuses a replay build unless `EDIABAS_DATA_DIR` and `EDIABAS_HISTORY_FILE` are both set; its rehearsal sets both |
+| 6, A3 | replay builds; `cable.state` `replay`; the config key `"replay"`; a `WARNING` line holding the word `replay` | as assumed (tasks 3, 11, 12). New for plan 6: the Mac server refuses a replay build unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder (amended, P5-R21 b); its rehearsal sets all three |
 | 6, A4 | "a way to run either engine over one run's recordings" | plan 4's runner, unchanged; also `engine-diff.ts jobs` through the service |
 | 6, task 3 | creates `dev/mcp-call.ts` | still plan 6's. `dev/mcp-desk-lib.ts` (task 18) exists and can carry it, or it stays apart |
 | 7 | `job`, `jobs`, `describe`, `describeFile`, `ecus`, `health`, `unlatch`, `--config`; the config keys; `zig build` installs only when the tests pass | as assumed. `main.zig`'s `run` moved to `cli.zig`: plan 7's line references to `ediabasd/src/main.zig` need re-reading |

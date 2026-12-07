@@ -19,6 +19,7 @@ const sgbd = @import("sgbd.zig");
 const ecu_folder = @import("ecu_folder.zig");
 const variants = @import("variants.zig");
 const win1252 = @import("win1252.zig");
+const error_map = @import("service/error_map.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 
@@ -38,10 +39,6 @@ pub const max_table_rows = 500;
 
 /// `source` of a describeFile answer (EdiabasService.SourceFile).
 pub const source_file = "file";
-
-/// The native engine's error 9006 (NativeErrorCodes.NeedsCar) and its text in the error map.
-const needs_car_code = 9006;
-const needs_car_message = "This is a group file: which variant it means is found only by asking the car. Run a job on it first, then describe it.";
 
 pub const Service = struct {
     io: std.Io,
@@ -326,26 +323,8 @@ pub const Service = struct {
 
     // ---- shared --------------------------------------------------------------------------
 
-    /// What an Ecu folder that cannot be listed answers: `describe` finds no file in it
-    /// (ReadJobList's _ecus.Exists is false), `describeFile` cannot read the file (OpenSgbd's
-    /// IOException).
-    const FolderUnreadable = enum { not_found, unreadable };
-
-    /// The bytes of `name`.prg, else `name`.grp; null when neither is there. A file too large
-    /// or unreadable, or two that differ only by letter case, is sgbd_unreadable, named `shown`; a folder that cannot be listed is as
-    /// `folder` says.
     fn read(self: *const Service, arena: Allocator, name: []const u8, shown: []const u8, folder: FolderUnreadable) !Outcome(?ecu_folder.SgbdBytes) {
-        const bytes = ecu_folder.readSgbd(self.io, arena, self.ecu_path, name) catch |e| switch (e) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.TooLarge => return .{ .failure = try unreadable(arena, shown, std.fmt.comptimePrint("the file is larger than {d} bytes", .{sgbd.max_file_bytes})) },
-            error.Unreadable => return .{ .failure = try unreadable(arena, shown, "the file could not be read") },
-            error.Ambiguous => return .{ .failure = try unreadable(arena, shown, "two files in the Ecu folder have this name in different letter case") },
-            error.FolderUnreadable => return .{ .failure = switch (folder) {
-                .not_found => try ecuNotFound(arena, shown),
-                .unreadable => try unreadable(arena, shown, "the file could not be read"),
-            } },
-        };
-        return .{ .ok = bytes };
+        return readSgbd(self.io, arena, self.ecu_path, name, shown, folder);
     }
 
     /// ToJobVerdict: `{ allowed, rule, review }`.
@@ -369,12 +348,42 @@ pub const Service = struct {
     }
 };
 
+/// What an Ecu folder that cannot be listed answers: `describe` finds no file in it
+/// (ReadJobList's _ecus.Exists is false), `describeFile` cannot read the file (OpenSgbd's
+/// IOException).
+pub const FolderUnreadable = enum { not_found, unreadable };
+
+/// The bytes of `name`.prg, else `name`.grp, in the Ecu folder `ecu_path`; null when neither is
+/// there. A file too large or unreadable, or two that differ only by letter case, is
+/// sgbd_unreadable, named `shown`; a folder that cannot be listed is as `folder` says. The
+/// describe service's reading, shared with the job service's run-time screen
+/// (service/job_screen.zig), so both read a file by one rule.
+pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, name: []const u8, shown: []const u8, folder: FolderUnreadable) !Outcome(?ecu_folder.SgbdBytes) {
+    return readSgbdLinks(io, arena, ecu_path, name, shown, folder, .follow);
+}
+
+/// readSgbd, with symbolic links judged as `links` says (ecu_folder.readSgbdLinks): the job
+/// service's screen judges them as the interpreter's loader does (ruling P5-R25).
+pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, name: []const u8, shown: []const u8, folder: FolderUnreadable, links: ecu_folder.Links) !Outcome(?ecu_folder.SgbdBytes) {
+    const bytes = ecu_folder.readSgbdLinks(io, arena, ecu_path, name, links) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.TooLarge => return .{ .failure = try unreadable(arena, shown, std.fmt.comptimePrint("the file is larger than {d} bytes", .{sgbd.max_file_bytes})) },
+        error.Unreadable => return .{ .failure = try unreadable(arena, shown, "the file could not be read") },
+        error.Ambiguous => return .{ .failure = try unreadable(arena, shown, "two files in the Ecu folder have this name in different letter case") },
+        error.FolderUnreadable => return .{ .failure = switch (folder) {
+            .not_found => try ecuNotFound(arena, shown),
+            .unreadable => try unreadable(arena, shown, "the file could not be read"),
+        } },
+    };
+    return .{ .ok = bytes };
+}
+
 /// A parsed SGBD file: `ecu` the name asked for, upper-cased; `variant` the SGBD's own name,
 /// upper-cased; `file_name` its name on disk with `.prg`.
-const Opened = struct { ecu: []const u8, variant: []const u8, file_name: []const u8, file: sgbd.File };
+pub const Opened = struct { ecu: []const u8, variant: []const u8, file_name: []const u8, file: sgbd.File };
 
 /// Parses a .prg's bytes; a file that does not parse is sgbd_unreadable, named `shown`.
-fn parseFile(arena: Allocator, ecu: []const u8, shown: []const u8, bytes: ecu_folder.SgbdBytes) !Outcome(Opened) {
+pub fn parseFile(arena: Allocator, ecu: []const u8, shown: []const u8, bytes: ecu_folder.SgbdBytes) !Outcome(Opened) {
     var diag: sgbd.Diagnostic = .{};
     const file = sgbd.parse(arena, bytes.data, &diag) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -395,7 +404,7 @@ fn fail(arena: Allocator, code: []const u8, message: []const u8, details: []cons
 }
 
 /// EdiabasService.Refused.
-fn refused(arena: Allocator, ecu: ?[]const u8, job: ?[]const u8, rule: []const u8) Allocator.Error!Failure {
+pub fn refused(arena: Allocator, ecu: ?[]const u8, job: ?[]const u8, rule: []const u8) Allocator.Error!Failure {
     return fail(
         arena,
         "job_not_allowed",
@@ -411,7 +420,7 @@ fn refuseShape(arena: Allocator, ecu: ?[]const u8, job: []const u8, rule: []cons
 }
 
 /// EdiabasService.Unreadable.
-fn unreadable(arena: Allocator, ecu: []const u8, why: []const u8) Allocator.Error!Failure {
+pub fn unreadable(arena: Allocator, ecu: []const u8, why: []const u8) Allocator.Error!Failure {
     return fail(
         arena,
         "sgbd_unreadable",
@@ -420,7 +429,8 @@ fn unreadable(arena: Allocator, ecu: []const u8, why: []const u8) Allocator.Erro
     );
 }
 
-fn ecuNotFound(arena: Allocator, ecu: []const u8) Allocator.Error!Failure {
+/// The answer for an ECU with neither a .prg nor a .grp in the Ecu folder.
+pub fn ecuNotFound(arena: Allocator, ecu: []const u8) Allocator.Error!Failure {
     return fail(
         arena,
         "ecu_not_found",
@@ -439,15 +449,10 @@ fn jobNotFound(arena: Allocator, ecu: []const u8, job: []const u8) Allocator.Err
 }
 
 /// What the .NET engine answers for a group file whose variant it has not cached: its error
-/// 9006 through EdiabasErrorMap.Failure.
+/// 9006 through EdiabasErrorMap.Failure (service/error_map.zig, the one copy of its message).
 fn needsCar(arena: Allocator, ecu: []const u8) Allocator.Error!Failure {
     const text = try std.fmt.allocPrint(arena, "{s} is a group file and its variant is not known yet (needs the car)", .{ecu});
-    return fail(
-        arena,
-        "needs_car",
-        try std.fmt.allocPrint(arena, "{s} (EDIABAS error {d}: {s})", .{ needs_car_message, needs_car_code, text }),
-        &.{ .{ "errorCode", .{ .integer = needs_car_code } }, .{ "errorText", str(text) } },
-    );
+    return error_map.failure(arena, .{ .code = error_map.native.needs_car, .text = text });
 }
 
 // ---- values ----------------------------------------------------------------------------------
@@ -482,7 +487,7 @@ fn strings(arena: Allocator, list: []const []const u8) Allocator.Error!Value {
 }
 
 /// Lines joined by newlines, null when blank (NullIfBlank of string.Join("\n", ...)).
-fn joinedOrNull(arena: Allocator, lines: []const []const u8) Allocator.Error!?[]const u8 {
+pub fn joinedOrNull(arena: Allocator, lines: []const []const u8) Allocator.Error!?[]const u8 {
     const text = try std.mem.join(arena, "\n", lines);
     return if (win1252.isBlank(text)) null else text;
 }

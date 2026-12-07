@@ -2327,6 +2327,12 @@ decide what reaches a cable.
     device open, and the installed executable nothing of the link, the recording opener or the
     interpreter (`main.zig`, `run_main.zig`, `testing/symbols.zig`).
 
+    Note, 2026-12-06 (plan 5, task 10): this no longer holds as written. The installed
+    executable now links the job service, the link and the interpreter; it is given no cable
+    and holds no opener. The rules that replace the closure test and the symbol check's
+    needles, and what each cannot see, are in
+    [ediabasd/README.md](../../ediabasd/README.md#what-keeps-the-installed-binary-from-the-cable).
+
   Each rule was broken once and reverted, and each failed its test (tasks 4, 5 and 8 and the
   merge list the mutations in their reports). One check task 5 removed failed no test: an ELF
   section-header size check that every header read already bounds. What they cannot hold: a raw OS open of

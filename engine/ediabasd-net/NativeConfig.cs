@@ -32,6 +32,9 @@ public static class OwnerOnly
     }
 }
 
+/// A config a dev build's host factory refuses (<see cref="Cli.Run"/>: exit 78, the message on stderr).
+public sealed class NativeConfigException(string message) : Exception(message);
+
 /// <summary>
 /// ediabasd's config: <c>$XDG_CONFIG_HOME/bimmer-bridge/config.json</c> (default
 /// <c>~/.config/…</c>). State (audit log, variant cache, refusal latch) goes to
@@ -70,6 +73,13 @@ public sealed class NativeConfig
     public string StateDir { get; set; } = "";
 
     public string AuditPath => Path.Combine(StateDir, "audit.log");
+
+    /// The extra keys a dev build asked <see cref="Load"/> for that the file holds, as written
+    /// (not validated: the dev build checks them). Empty for the installed engine, which asks for none.
+    public IReadOnlyDictionary<string, JsonElement> Dev { get; private set; } = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+
+    /// The extra keys <see cref="Load"/> was asked for, so a re-read of the same file accepts them too.
+    internal IReadOnlyList<string> DevKeys { get; private set; } = [];
 
     public string VariantsPath => Path.Combine(StateDir, "variants.json");
 
@@ -127,9 +137,14 @@ public sealed class NativeConfig
         ["XDG_STATE_HOME"] = Environment.GetEnvironmentVariable("XDG_STATE_HOME"),
     };
 
-    /// Reads and validates the config. Never throws for I/O or bad input.
-    public static (NativeConfig? Config, IReadOnlyList<string> Errors) Load(string? path, IReadOnlyDictionary<string, string?> env)
+    /// Reads and validates the config. Never throws for I/O or bad input. devKeys names extra
+    /// keys a dev build accepts (null, as the installed engine passes, accepts none: such a key is
+    /// then an unknown key like any other); those present are returned in <see cref="Dev"/>
+    /// unvalidated, and the error message's list of keys stays the installed engine's. A dev key
+    /// that is one of the installed engine's keys is that key, never a dev key.
+    public static (NativeConfig? Config, IReadOnlyList<string> Errors) Load(string? path, IReadOnlyDictionary<string, string?> env, IReadOnlyList<string>? devKeys = null)
     {
+        devKeys ??= [];
         path ??= DefaultPath(env);
         if (path is null)
         {
@@ -147,6 +162,7 @@ public sealed class NativeConfig
         }
 
         var errors = new List<string>();
+        var dev = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         Dto? dto;
         try
         {
@@ -166,7 +182,11 @@ public sealed class NativeConfig
                         errors.Add($"config: key \"{AuditLine.Neutralise(p.Name)}\" is given twice");
                     }
 
-                    if (!Keys.Contains(p.Name, StringComparer.Ordinal))
+                    if (devKeys.Contains(p.Name, StringComparer.Ordinal) && !Keys.Contains(p.Name, StringComparer.Ordinal))
+                    {
+                        dev[p.Name] = p.Value.Clone();
+                    }
+                    else if (!Keys.Contains(p.Name, StringComparer.Ordinal))
                     {
                         errors.Add($"config: unknown key \"{AuditLine.Neutralise(p.Name)}\" (keys: {string.Join(", ", Keys)})");
                     }
@@ -196,6 +216,8 @@ public sealed class NativeConfig
             RecordDir = string.IsNullOrWhiteSpace(dto.RecordDir) ? null : dto.RecordDir,
             LatencyMs = dto.LatencyMs ?? 1,
             ConfigPath = path,
+            Dev = dev,
+            DevKeys = [.. devKeys],
         };
         if (XdgDir(env, "XDG_STATE_HOME", Path.Combine(".local", "state")) is { } state)
         {

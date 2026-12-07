@@ -274,8 +274,9 @@ pub fn review(arena: std.mem.Allocator, p: *const policy.Policy, approvals: *con
     };
 }
 
-/// A pin holds for this description; an empty or unread description never matches.
-fn pinMatches(hashes: []const [hash_length]u8, comment: ?[]const u8) bool {
+/// A pin holds for this description; an empty or unread description never matches
+/// (JobApproval.Matches). The run-time screen's CheckPin (service/job_screen.zig) asks it too.
+pub fn pinMatches(hashes: []const [hash_length]u8, comment: ?[]const u8) bool {
     const c = comment orelse return false;
     if (win1252.isBlank(c)) return false;
     const h = descriptionHash(c);

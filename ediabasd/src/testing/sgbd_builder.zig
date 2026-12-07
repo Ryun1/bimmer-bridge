@@ -50,6 +50,14 @@ pub const SgbdBuilder = struct {
         return self;
     }
 
+    /// A job in the job table with this code (null: one zero byte), whose description, if any,
+    /// the caller writes with info(): for blocks job() cannot write (a name not as the table
+    /// has it, two blocks for one name).
+    pub fn codeJob(self: *SgbdBuilder, name: []const u8, code: ?[]const u8) *SgbdBuilder {
+        self.jobs.append(self.arena, .{ .name = name, .code = code, .of = null }) catch oom();
+        return self;
+    }
+
     /// A job in the job table with the same code offset as `of`.
     pub fn alias(self: *SgbdBuilder, name: []const u8, of: []const u8) *SgbdBuilder {
         self.jobs.append(self.arena, .{ .name = name, .code = null, .of = of }) catch oom();

@@ -6,8 +6,9 @@
 //! cable call is link/obd.zig's.
 //!
 //! Its session comes from an `Opener` it is handed; nothing here can open a device (the structure
-//! tests in src/root.zig). In this plan the only opener is testing/replay.zig's; plan 5's opens
-//! the cable.
+//! tests in src/root.zig). The openers today are the test helpers' (testing/replay.zig's, and
+//! testing/cable_rig.zig's and testing/job_cases.zig's over it); the installed front is given no
+//! cable, so it has none. The opener of the device itself is plan 5's task 15.
 //!
 //! One `Live` is one EdInterfaceObd with its KlineTransport, and it holds exactly one `Obd` for
 //! its whole life (ruling P4-R10 c): the latch, the refusal, the first failure, the persistent
@@ -24,15 +25,20 @@
 //! catches; a cancel from the cable or from the job's std.Io cancel is `error.Canceled`, never an
 //! EDIABAS error, and nothing is stored.
 //!
-//! Threads. In this plan every member, `transmit_cancel` included, is called from the job's
-//! thread: nothing here is safe to call from another. The Obd's session pointer is a plain field:
-//! `disconnect` (from xhangup, `close`, or a connect whose declaration is refused) sets it to
-//! null and hands the session to the opener, which frees it, so a `transmit_cancel` from another
-//! thread could cancel through a session already freed. The reference guards that pointer with
-//! `_handleLock` (KlineTransport.cs:142-148, :255, :266-288: Connect, Disconnect, Cancel and
-//! TransmitCancel under one lock); that lock arrives with plan 5's runner, with the cross-thread
-//! cancel (ruling P4-R23). Until then a job's own std.Io cancel is looked at before each cable
-//! call, not during one: a receive waits out its SGBD-given timeout.
+//! Threads. `cancel` is the one member safe to call from another thread; every other member,
+//! the table's `transmit_cancel` included, is called from the job's thread (or, between jobs,
+//! from the thread that owns the request), one call at a time. The Obd's session pointer is a
+//! plain field: `disconnect` (from xhangup, `close`, or a connect whose declaration is refused)
+//! sets it to null and hands the session to the opener, which frees it. The reference guards
+//! that pointer with `_handleLock` (KlineTransport.cs:142-148, :255, :266-288: Connect,
+//! Disconnect, Cancel and TransmitCancel under one lock); here the Obd's `handle_lock` does the
+//! same (rulings P4-R23, P5-R26): taking the opener's session, `disconnect` (null and free),
+//! `transmit_cancel` and `cancel` hold it, and nothing holds it across a send or a receive, so a
+//! cancel never waits for one. The job's thread reads the pointer without it, since only that
+//! thread changes it. `cancel` (the engine runner's, service/engine_runner.zig) cancels the open
+//! session, so a send or a receive already waiting returns cancelled at once, and a session taken
+//! after it is cancelled as it is taken. A job's own std.Io cancel is looked at before each cable
+//! call, not during one: on its own it leaves a receive to wait out its SGBD-given timeout.
 
 const std = @import("std");
 const kline = @import("kline");
@@ -53,6 +59,11 @@ const Error = iface.Error;
 /// the device; this plan has only testing/replay.zig's.
 pub const Opener = obd.Opener;
 pub const OpenResult = obd.OpenResult;
+/// libkline's reason and refusal record, and KlineTransport.OnRefused's callback, as the link
+/// names them (plan 5's engine runner takes them from here).
+pub const Reason = obd.Reason;
+pub const RefusalInfo = obd.RefusalInfo;
+pub const RefusedHook = obd.RefusedHook;
 
 /// InterfaceType, Obd:980.
 pub const interface_type = "OBD";
@@ -66,8 +77,9 @@ pub const interface_version = 209;
 /// RawData's one answer on this cable (Obd:2251): to F1 07, 05 03 00.
 const raw_f1_07 = [_]u8{ 0x05, 0x03, 0x00 };
 
-/// EdInterfaceObd as KlineInterface.cs binds it to libkline. Single-threaded: every member is
-/// called from the job's thread (see "Threads" in the file comment).
+/// EdInterfaceObd as KlineInterface.cs binds it to libkline. Every member but `cancel` is called
+/// from one thread at a time, the job's; `cancel` is safe from another (see "Threads" in the file
+/// comment).
 pub const Live = struct {
     link: obd.Obd,
     props: *const props.Props,
@@ -124,6 +136,26 @@ pub const Live = struct {
     /// ran (dev/gate-screen/Program.cs's Capture.FirstFrame; ruling P4-F9). Valid until then.
     pub fn firstSent(self: *const Live) ?[]const u8 {
         return self.link.firstSent();
+    }
+
+    /// KlineTransport.OnRefused: called once, on the thread that met the first refusal, before
+    /// that interface call returns, with what the gate refused (null when libkline could not
+    /// say). Null: none.
+    pub fn onRefused(self: *Live, hook: ?RefusedHook) void {
+        self.link.refused_hook = hook;
+    }
+
+    /// KlineTransport.Cancel: safe from another thread (ruling P5-R26: under the link's handle
+    /// lock, which every step that takes, drops or closes the session holds); a session opened
+    /// after it is cancelled as it opens; the next job's transmit_cancel(false) ends it.
+    pub fn cancel(self: *Live) void {
+        self.link.cancelFromAnyThread();
+    }
+
+    /// KlineTransport.LastOpenLatency: "1ms", "16ms" or "unsupported" from the last open whose
+    /// session has a label (a recording's has none); null before any.
+    pub fn latency(self: *const Live) ?[]const u8 {
+        return self.link.last_latency;
     }
 
     /// KlineInterface.Dispose: InterfaceDisconnect, then the transport's Dispose, which closes an
@@ -236,9 +268,9 @@ fn boot(ctx: *anyopaque, _: *Machine) Error!bool {
 }
 
 /// TransmitCancel, Obd:2258: the binding's (KlineTransport.TransmitCancel: on the open session
-/// only); true. From the job's thread only in this plan: from another it would race
-/// `disconnect` on the session pointer, which the reference guards with `_handleLock` and plan
-/// 5's runner adds (see "Threads" in the file comment).
+/// only); true. Called from the job's thread; it holds the link's handle lock, as the reference
+/// holds `_handleLock`, so it is safe beside a `disconnect` or a `cancel` on another thread (see
+/// "Threads" in the file comment). A cancel from another thread is `Live.cancel`.
 fn transmitCancel(ctx: *anyopaque, cancel: bool) bool {
     return live(ctx).link.transmitCancel(cancel);
 }
@@ -1031,4 +1063,246 @@ test "close hands an opened session back once, and nothing when none was opened"
     b.live.close();
     try testing.expect(try i.disconnect(&b.m));
     try testing.expectEqual(1, b.counting.closes);
+}
+
+// ---- plan 5, task 9: onRefused, cancel, latency ------------------------------------------------
+
+/// What an onRefused hook saw: how many calls, the info of each, and on which thread.
+const RefusedSeen = struct {
+    calls: u32 = 0,
+    info: ?RefusalInfo = null,
+    thread: ?std.Thread.Id = null,
+
+    fn hook(self: *RefusedSeen) RefusedHook {
+        return .{ .ctx = self, .f = f };
+    }
+
+    fn f(ctx: *anyopaque, info: ?RefusalInfo) void {
+        const self: *RefusedSeen = @ptrCast(@alignCast(ctx));
+        self.calls += 1;
+        self.info = info;
+        self.thread = std.Thread.getCurrentId();
+    }
+};
+
+test "onRefused is called once, with the first refusal, before the interface call that met it returns" {
+    // KlineTransport.Check (:167-183): the first refusal latches and calls OnRefused once, on the
+    // thread that met it, inside the call (so a kill before the job ends still leaves the latch).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const c = try conceptCase(try link_cases.readConceptCases(arena.allocator(), @embedFile("concept_cases")), "0x0006, long enough");
+    var b: Bench = undefined;
+    try b.init(c.strict, true);
+    defer b.deinit();
+    var seen: RefusedSeen = .{};
+    b.live.onRefused(seen.hook());
+    const i = b.i();
+    try testing.expect(try i.connect(&b.m));
+    try testing.expectEqual(0, seen.calls);
+    try expectRaised(&b.m, errors.fromName(c.@"error").?, i.setCommParameter(&b.m, c.params));
+    // Called inside the setter, on this thread, with the refusal the link keeps.
+    try testing.expectEqual(1, seen.calls);
+    try testing.expectEqual(std.Thread.getCurrentId(), seen.thread.?);
+    try testing.expectEqual(b.live.refusal().?, seen.info.?);
+    try testing.expectEqualStrings(c.refusal.?, @tagName(seen.info.?.reason));
+    // Every later refusal (the latched setter, the latched connect) calls nothing.
+    try expectRaised(&b.m, errors.ifh_0041, i.setCommParameter(&b.m, &fast_block));
+    try testing.expect(try i.disconnect(&b.m));
+    try expectRaised(&b.m, errors.ifh_0018, i.connect(&b.m));
+    try testing.expectEqual(1, seen.calls);
+}
+
+test "cancel from another thread ends a receive that is waiting; a session opened after cancel is cancelled as it opens" {
+    // KlineTransport.Cancel (:142): kline_cancel on the open handle, under _handleLock. A
+    // recording's receive never waits (libkline answers it from the file), so "waiting" is shown
+    // by order: the cancel lands from another thread, joined, before the receive; libkline's own
+    // tests hold that a device receive in progress returns cancelled (receiveCancellable).
+    var b: Bench = undefined;
+    // Each cancelled transmit sends (a recording's send is not cancelled) and stops at the echo
+    // read, which libkline answers cancelled before it reads the recording.
+    try b.initJson(
+        \\[{"op": "send", "hex": "8212F11A801F"},
+        \\ {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"},
+        \\ {"op": "send", "hex": "8212F11A801F"},
+        \\ {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+    , false);
+    defer b.deinit();
+    const i = b.i();
+    // A cancel with nothing open: the session the next connect takes is cancelled as it is taken.
+    const before = try std.Thread.spawn(.{}, Live.cancel, .{&b.live});
+    before.join();
+    try testing.expect(try i.connect(&b.m));
+    try i.setCommParameter(&b.m, &fast_block);
+    try testing.expectError(error.Canceled, i.transmitData(&b.m, &ident));
+    try testing.expectEqual(errors.err_none, b.m.error_last);
+    // The next job's start (the JobHost's transmit_cancel(false)) ends it.
+    try testing.expect(i.transmitCancel(false));
+    try testing.expectEqualSlices(u8, &ident_answer, (try i.transmitData(&b.m, &ident)).?);
+    // A cancel on the open session from another thread: the next receive is cancelled.
+    const during = try std.Thread.spawn(.{}, Live.cancel, .{&b.live});
+    during.join();
+    try testing.expectError(error.Canceled, i.transmitData(&b.m, &ident));
+    try testing.expect(i.transmitCancel(false));
+    try testing.expectEqualSlices(u8, &ident_answer, (try i.transmitData(&b.m, &ident)).?);
+    try testing.expectEqual(kline.session.Reason.ok, b.live.lastReason());
+    try testing.expectEqual(null, b.replay.mismatch());
+    try testing.expectEqual(0, b.replay.remaining());
+}
+
+/// An opener over the Bench's counting one whose close records whether the link's handle lock
+/// was held while the session was handed back (and so freed).
+const LockedClose = struct {
+    inner: Opener,
+    link: *obd.Obd = undefined,
+    closes: u32 = 0,
+    held_at_close: u32 = 0,
+
+    fn opener(self: *LockedClose) Opener {
+        return .{ .ctx = self, .openFn = openFn, .closeFn = closeFn };
+    }
+
+    fn openFn(ctx: *anyopaque) OpenResult {
+        const self: *LockedClose = @ptrCast(@alignCast(ctx));
+        return self.inner.openSession();
+    }
+
+    fn closeFn(ctx: *anyopaque, session: *kline.Session) void {
+        const self: *LockedClose = @ptrCast(@alignCast(ctx));
+        self.closes += 1;
+        if (!self.link.handle_lock.tryLock()) {
+            self.held_at_close += 1;
+        } else {
+            self.link.handle_lock.unlock(std.Io.Threaded.global_single_threaded.io());
+        }
+        self.inner.close(session);
+    }
+};
+
+/// The cancel probe: whether the handle lock was held while a cancel from another thread was
+/// about to touch the open session, and whether one was open.
+const HeldAtCancel = struct {
+    calls: u32 = 0,
+    held: u32 = 0,
+    with_session: u32 = 0,
+
+    fn probe(self: *HeldAtCancel) obd.Obd.CancelProbe {
+        return .{ .ctx = self, .f = f };
+    }
+
+    fn f(ctx: *anyopaque, o: *obd.Obd) void {
+        const self: *HeldAtCancel = @ptrCast(@alignCast(ctx));
+        self.calls += 1;
+        if (o.session != null) self.with_session += 1;
+        if (!o.handle_lock.tryLock()) {
+            self.held += 1;
+        } else {
+            o.handle_lock.unlock(std.Io.Threaded.global_single_threaded.io());
+        }
+    }
+};
+
+test "a cancel from another thread and a disconnect never meet on the session: both hold the handle lock (P5-R26)" {
+    // KlineTransport's _handleLock (:142-148, :255, :266-288): the job thread's disconnect hands
+    // the session back to the opener, which frees it; a cancel from another thread loads the
+    // session and writes into it. Without one lock around both, the cancel can load the pointer,
+    // the disconnect free the session, and the cancel then write into freed memory. Sequenced by
+    // hooks, not time: the cancel's probe runs where the cancel holds the session, and the
+    // opener's close where the disconnect frees it; each finds the lock held, so neither can run
+    // inside the other. (Without the lock both probes find it free: that is how this test fails
+    // on the code before the fix; a use-after-free itself shows only by chance, as a crash.)
+    var b: Bench = undefined;
+    try b.initJson("[]", false);
+    defer b.deinit();
+    var closing: LockedClose = .{ .inner = b.live.link.opener, .link = &b.live.link };
+    b.live.link.opener = closing.opener();
+    var probe: HeldAtCancel = .{};
+    b.live.link.cancel_probe = probe.probe();
+    const i = b.i();
+    try testing.expect(try i.connect(&b.m));
+    const t = try std.Thread.spawn(.{}, Live.cancel, .{&b.live});
+    t.join();
+    try testing.expect(try i.disconnect(&b.m));
+    try testing.expectEqual(1, probe.calls);
+    try testing.expectEqual(1, probe.with_session);
+    try testing.expectEqual(1, probe.held);
+    try testing.expectEqual(1, closing.closes);
+    try testing.expectEqual(1, closing.held_at_close);
+    // A cancel after the disconnect finds no session to touch.
+    const after = try std.Thread.spawn(.{}, Live.cancel, .{&b.live});
+    after.join();
+    try testing.expectEqual(2, probe.calls);
+    try testing.expectEqual(1, probe.with_session);
+}
+
+/// An opener over the Bench's that gives each session it opens the next label of `labels` (as a
+/// device open does; a recording's session has none).
+const Labelled = struct {
+    inner: Opener,
+    labels: []const []const u8,
+    next: usize = 0,
+
+    fn opener(self: *Labelled) Opener {
+        return .{ .ctx = self, .openFn = openFn, .closeFn = closeFn };
+    }
+
+    fn openFn(ctx: *anyopaque) OpenResult {
+        const self: *Labelled = @ptrCast(@alignCast(ctx));
+        const r = self.inner.openSession();
+        if (r == .session and self.next < self.labels.len) {
+            r.session.latency_label = self.labels[self.next];
+            self.next += 1;
+        }
+        return r;
+    }
+
+    fn closeFn(ctx: *anyopaque, session: *kline.Session) void {
+        const self: *Labelled = @ptrCast(@alignCast(ctx));
+        self.inner.close(session);
+    }
+};
+
+test "latency is the last open's label, and null before any" {
+    // KlineTransport.LastOpenLatency: the label of the last open that has one; a recording's
+    // session has none ("" from libkline), which changes nothing.
+    var b: Bench = undefined;
+    try b.initJson("[]", false);
+    defer b.deinit();
+    var labelled: Labelled = .{ .inner = b.live.link.opener, .labels = &.{ "", "16ms", "1ms" } };
+    b.live.link.opener = labelled.opener();
+    const i = b.i();
+    try testing.expectEqual(null, b.live.latency());
+    try testing.expect(try i.connect(&b.m));
+    try testing.expectEqual(null, b.live.latency());
+    try testing.expect(try i.disconnect(&b.m));
+    try testing.expect(try i.connect(&b.m));
+    try testing.expectEqualStrings("16ms", b.live.latency().?);
+    try testing.expect(try i.disconnect(&b.m));
+    // Kept after the close, until the next open that has one.
+    try testing.expectEqualStrings("16ms", b.live.latency().?);
+    try testing.expect(try i.connect(&b.m));
+    try testing.expectEqualStrings("1ms", b.live.latency().?);
+    b.live.close();
+    try testing.expectEqualStrings("1ms", b.live.latency().?);
+}
+
+test "the onRefused info is a copy: what the link keeps may change after the hook returns (P5-F5)" {
+    // The hook is handed the refusal by value, its 64-byte frame inline: nothing it is given
+    // points into the link.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const c = try conceptCase(try link_cases.readConceptCases(arena.allocator(), @embedFile("concept_cases")), "0x0006, long enough");
+    var b: Bench = undefined;
+    try b.init(c.strict, true);
+    defer b.deinit();
+    var seen: RefusedSeen = .{};
+    b.live.onRefused(seen.hook());
+    const i = b.i();
+    try testing.expect(try i.connect(&b.m));
+    try expectRaised(&b.m, errors.fromName(c.@"error").?, i.setCommParameter(&b.m, c.params));
+    const kept = seen.info.?;
+    b.live.link.refusal_info.?.frame = @splat(0xEE);
+    b.live.link.refusal_info.?.concept = 0xBEEF;
+    try testing.expectEqual(kept, seen.info.?);
+    try testing.expectEqual(@as(?u32, 0xBEEF), b.live.refusal().?.concept);
+    try testing.expect(kept.concept != 0xBEEF);
 }

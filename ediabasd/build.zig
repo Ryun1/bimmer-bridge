@@ -85,6 +85,9 @@ pub fn build(b: *std.Build) void {
     fixtures_mod.addAnonymousImport("fixture_jobs_replay", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs-replay.json") });
     // The fixtures' job list, for the results requests a steps file does not carry (plan 3, task 9).
     fixtures_mod.addAnonymousImport("fixture_jobs", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs.json") });
+    // The .NET front's answers on the job fixtures: its screen cases, through the job service's
+    // file-reading screen (plan 5, task 6).
+    fixtures_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
     // The .NET gate screen's rows of the gate fixtures, which the Zig screen is held to (plan 4,
     // task 10).
     fixtures_mod.addAnonymousImport("gate_rows", .{ .root_source_file = b.path("../dev/golden/gate-rows.jsonl") });
@@ -102,6 +105,24 @@ pub fn build(b: *std.Build) void {
     const fixtures_untested = b.option(bool, "fixtures_untested", "Write the fixtures without running the tests first, for rewriting the golden files after a fixture changes") orelse false;
     if (!fixtures_untested) install_fixtures.step.dependOn(core_tests);
     b.step("fixtures", "Write the test SGBD fixtures to zig-out/fixtures/Ecu").dependOn(&install_fixtures.step);
+
+    // dev/golden/job-cases.json through the Zig front (src/testing/job_cases.zig): a test root of
+    // its own, built with the fixtures folder written above (plan 5, task 10).
+    const job_cases_options = b.addOptions();
+    job_cases_options.addOptionPath("fixtures_ecu", fixtures_dir);
+    const job_cases_mod = b.createModule(.{
+        .root_source_file = b.path("src/testing/job_cases.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = mod },
+            .{ .name = "job_cases_options", .module = job_cases_options.createModule() },
+        },
+    });
+    job_cases_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
+    const job_cases_tests = b.addRunArtifact(b.addTest(.{ .root_module = job_cases_mod }));
+    test_step.dependOn(&job_cases_tests.step);
+    core_tests.dependOn(&job_cases_tests.step);
 
     // The dev runner, ediabasd-run (src/dev/run_main.zig): BESTDIS's listing in Zig, and the
     // interpreter followed against a steps file. Never installed by the default step; `zig build
@@ -167,6 +188,40 @@ pub fn build(b: *std.Build) void {
     const install_runner = b.addInstallArtifact(runner, .{ .dest_dir = .{ .override = .{ .custom = "dev" } } });
     install_runner.step.dependOn(test_step);
     b.step("runner", "Install the dev runner to zig-out/dev/ediabasd-run").dependOn(&install_runner.step);
+
+    // The Zig engine on a recording, ediabasd-replay (src/dev/replay_main.zig): the command line
+    // of src/cli.zig with a recording for its cable. Never installed by the default step; `zig
+    // build replay` installs zig-out/dev/ediabasd-replay once every test passes. Its CLI tests
+    // run the compiled executable on the fixtures and job-cases.json's recordings.
+    const replay_exe = b.addExecutable(.{
+        .name = "ediabasd-replay",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/dev/replay_main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "ediabasd", .module = mod }},
+        }),
+    });
+    const replay_options = b.addOptions();
+    replay_options.addOptionPath("exe_path", replay_exe.getEmittedBin());
+    replay_options.addOptionPath("fixtures_ecu", fixtures_dir);
+    const replay_tests_mod = b.createModule(.{
+        .root_source_file = b.path("src/dev/replay_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = mod },
+            .{ .name = "cli_options", .module = replay_options.createModule() },
+        },
+    });
+    replay_tests_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
+    const replay_tests = b.addRunArtifact(b.addTest(.{ .root_module = replay_tests_mod }));
+    test_step.dependOn(&replay_tests.step);
+    const replay_step = b.step("replay", "Install the Zig replay build to zig-out/dev/ediabasd-replay");
+    replay_step.dependOn(&replay_tests.step);
+    const install_replay = b.addInstallArtifact(replay_exe, .{ .dest_dir = .{ .override = .{ .custom = "dev" } } });
+    install_replay.step.dependOn(test_step);
+    replay_step.dependOn(&install_replay.step);
 
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);
@@ -239,6 +294,20 @@ fn addEngineImports(
     mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });
     // health's keys and folders for a given config, which the .NET engine's tests hold it to too.
     mod.addAnonymousImport("health_folders", .{ .root_source_file = b.path("../dev/golden/health-folders.json") });
+    // The job service's request cases (the reference's parser, by src/service/request.zig) and
+    // what the reference's stdio front answers to each as a line (by the front's tests).
+    mod.addAnonymousImport("request_cases", .{ .root_source_file = b.path("../dev/golden/request-cases.json") });
+    mod.addAnonymousImport("stdio_cases", .{ .root_source_file = b.path("../dev/golden/stdio-cases.json") });
+    // The reference's failure for every EDIABAS error code and the native ones (by
+    // src/service/error_map.zig).
+    mod.addAnonymousImport("error_cases", .{ .root_source_file = b.path("../dev/golden/error-cases.json") });
+    // The reference's service over a scripted engine: its shaping and screen cases, by
+    // src/service/shaping.zig and job_screen.zig.
+    mod.addAnonymousImport("service_cases", .{ .root_source_file = b.path("../dev/golden/service-cases.json") });
+    // The bytes the reference writes to latch.json and variants.json (by src/latch.zig and
+    // src/variants.zig), and its job cases' latches and latched answers (by src/latch.zig).
+    mod.addAnonymousImport("state_files_golden", .{ .root_source_file = b.path("../dev/golden/state-files.json") });
+    mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.

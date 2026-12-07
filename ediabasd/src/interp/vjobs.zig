@@ -87,10 +87,23 @@ pub fn readsDescriptions(which: usize, args: []const []const u8) bool {
 /// and their texts live in the store's arena; `arena` holds the work (key sets). On an error
 /// the sets added so far stay, as the delegate's do in upstream's _resultSetsTemp.
 pub fn run(arena: Allocator, which: usize, program: *const container.Program, args: []const []const u8, store: *results.Store) Error!void {
+    return runWith(arena, which, program, args, store, .exact);
+}
+
+/// How `_JOBCOMMENTS` finds its job's block. `exact`: upstream's (jobComments). `ignore_case`:
+/// the .NET service's, which rekeys the descriptions case-insensitively before every underscore
+/// job (engine/EdiabasLib.Native/JobDescriptions.cs IgnoreCase; plan 5 preflight P5-F16).
+pub const CommentsLookup = enum { exact, ignore_case };
+
+/// `run`, with `_JOBCOMMENTS`' block found as `lookup` says.
+pub fn runWith(arena: Allocator, which: usize, program: *const container.Program, args: []const []const u8, store: *results.Store, lookup: CommentsLookup) Error!void {
     if (program.units.len == 0) return error.Failed;
     return switch (which) {
         jobs_index => jobs(arena, program, args, store),
-        job_comments_index => jobComments(arena, &program.units[0], args, store),
+        job_comments_index => switch (lookup) {
+            .exact => jobComments(arena, &program.units[0], args, store),
+            .ignore_case => jobCommentsIgnoreCase(arena, &program.units[0], args, store),
+        },
         version_info_index => versionInfo(arena, &program.units[0], store),
         else => error.Failed,
     };
@@ -197,6 +210,78 @@ fn jobComments(arena: Allocator, unit: *const container.Unit, args: []const []co
     }
     // The whole section was read (ReadDescriptions reads it all first): now the set is added.
     try b.close();
+}
+
+/// VJobJobComments on descriptions rekeyed by JobDescriptions.IgnoreCase: the dictionary
+/// (first of each name as written, as jobComments) folded OrdinalIgnoreCase, a name already in
+/// upper case kept over the others of its fold, else the first in the file; then looked up with
+/// the argument's upper case, OrdinalIgnoreCase (each character's invariant upper case, so a
+/// µ in the argument finds a µ in the file). The lines read and the set made as jobComments.
+fn jobCommentsIgnoreCase(arena: Allocator, unit: *const container.Unit, args: []const []const u8, store: *results.Store) Error!void {
+    if (args.len < 1) return;
+    // The first pass: which JOBNAME line (its number) the folded dictionary keeps.
+    var chosen: ?usize = null;
+    {
+        var reader = try Comments.init(unit.data) orelse return;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        var line: usize = 0;
+        var chosen_upper = false;
+        while (try reader.next()) |c| {
+            if (!startsWithAscii(c, "JOBNAME:")) continue;
+            defer line += 1;
+            const name = c["JOBNAME:".len..];
+            if (seen.contains(name)) continue; // the dictionary keeps the first of a name
+            try seen.put(arena, try arena.dupe(u8, name), {});
+            if (!foldEql(name, args[0])) continue;
+            const upper = isUpperInvariant(name);
+            if (chosen == null or (upper and !chosen_upper)) {
+                chosen = line;
+                chosen_upper = upper;
+            }
+        }
+    }
+    const want = chosen orelse {
+        // No job: the reader still reads the whole section (ReadDescriptions), and no set.
+        return;
+    };
+    var reader = try Comments.init(unit.data) orelse return;
+    var b: Builder = .{ .store = store, .work = arena };
+    var count: u32 = 0;
+    var line: usize = 0;
+    var collecting = false;
+    while (try reader.next()) |c| {
+        if (startsWithAscii(c, "JOBNAME:")) {
+            collecting = line == want;
+            line += 1;
+        }
+        if (!collecting) continue;
+        const colon = std.mem.indexOfScalar(u8, c, ':') orelse continue;
+        const key = c[0..colon];
+        if (!std.ascii.eqlIgnoreCase(key, "JOBCOMMENT")) continue;
+        const numbered = try std.fmt.allocPrint(arena, "{s}{d}", .{ key, count });
+        count += 1;
+        try b.add(numbered, .{ .text = c[colon + 1 ..] }, true);
+    }
+    try b.close();
+}
+
+/// A Windows-1252 byte's invariant upper case, as a code point (OrdinalIgnoreCase's fold).
+fn foldByte(byte: u8) u21 {
+    const cp = win1252.decodeByte(byte);
+    return win1252.upper(cp) orelse cp;
+}
+
+/// OrdinalIgnoreCase of two Windows-1252 texts (one code point per byte).
+fn foldEql(x: []const u8, y: []const u8) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |p, q| if (foldByte(p) != foldByte(q)) return false;
+    return true;
+}
+
+/// JobDescriptions.IsUpper: the text equals its ToUpperInvariant.
+fn isUpperInvariant(x: []const u8) bool {
+    for (x) |byte| if (foldByte(byte) != win1252.decodeByte(byte)) return false;
+    return true;
 }
 
 /// VJobVerInfos (Net:6159): the info section read (as ReadDescriptions reads it, all of it),

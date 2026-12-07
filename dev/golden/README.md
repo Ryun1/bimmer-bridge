@@ -180,14 +180,178 @@ engines are judged against it.
   dotnet test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~ConceptCasesTests"`),
   which keeps each `given` byte for byte, replays each case's `strict` strictly to the same
   answers, and builds the text twice to prove it the same. The Zig link reads it (below).
-- `request-cases.json`: 46 job and jobs request bodies and what the agent's parser
+- `request-cases.json`: 157 job and jobs request bodies and what the agent's parser
   (`RequestParsing.ParseJob`, `ParseJobs`) gives for each. Each case's `given` is written by hand:
   `body`, the body as text (parsed as its UTF-8 bytes), or `bodyHex`, the bytes as hex for a body
-  that is not valid UTF-8. `expect` is `ok`, the parsed request, or `error`, the error as the
-  stdio front writes it, preceded by the failure's HTTP status. One case, `64 KiB + 1`, holds its
-  65537-byte body written out, so the file is about 80 KB. Written by
-  `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs`, which keeps each `given` byte for byte and
-  replaces only `expect`.
+  that is not valid UTF-8. `expect` is `ok`, the parsed request, `error`, the error as the
+  stdio front writes it, preceded by the failure's HTTP status, or `throws`, the exception's type
+  where the parser throws instead of answering (a property name holding a lone surrogate escape;
+  the front then answers `internal_error`). The cases from `job: timeoutSeconds 2147483647` on
+  are the job service plan's (number forms, escapes, surrogates, UTF-8, the order of the
+  checks), and one case for each class of the JSON grammar the Zig reader decides. Two cases, `64 KiB exactly` and `64 KiB + 1`, hold their bodies written out, so the
+  file is about 230 KB. `argBytes` lists job argument texts (`args`, by hand) and their
+  Windows-1252 bytes (`hex`, `Win1252.Encoding.GetBytes`: `?` for a character Windows-1252
+  lacks, two for one outside the BMP). Written by
+  `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs`, which keeps each `given` and `args` byte for
+  byte and replaces only `expect` and `hex`. The Zig parser (`ediabasd/src/service/request.zig`)
+  is held to it.
+- `stdio-cases.json`: each case of `request-cases.json` sent to the .NET stdio front as the line
+  `{"id":7,"method":<method>,"params":<the body's bytes>}`, plus four lines at the 65,536 limit and one with a bare `\r` inside params,
+  and every line the front writes back (each batch item's `durationMs` as null). The line is read
+  as the engine's stdin is (UTF-8 with U+FFFD for an ill-formed sequence; a line ends at `\n`,
+  `\r` or `\r\n`) and measured in UTF-16 units: two of the four lines are longer than 65,536
+  bytes and are read by the reference, which the Zig front, measuring bytes, refuses. `line` is
+  the line as text, `lineHex` its bytes for a line that is not UTF-8 or holds a line end. The
+  front runs over an empty Ecu folder with the cable and holder lookup failing the test if asked
+  for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
+  test engine/ediabasd-net.Tests --filter "FullyQualifiedName~StdioCasesTests"`); the Zig front's
+  job and jobs tests are to read it.
+- `job-cases.json`: 60 cases of job requests and what the .NET engine's whole front (`Front`
+  over `EdiabasdHost`, as the installed engine builds it) answers on this repo's job fixtures
+  (`fix_job.prg`, `fix_job2.prg`, `fix_ende.prg`, `fix_group.grp`, `fix_job_uses.prg` and
+  `fix_shapes.prg`, from `ediabasd/src/testing/fixtures.zig`) and hand-written recordings:
+  results of every type, args, the description and argument screen and its pins, the
+  info-section shapes in which EdiabasLib reads a description otherwise than `sgbd.zig` does
+  (`screen: shape:`, P5-R14), EDIABAS errors, the cable (none, held by
+  another process, a holder check that fails, a recording that ends before the send, answered),
+  a frame the gate refuses (alone, in a batch, in `ENDE`), the latch, group files and their
+  variant cache (a `describe` of the group answers from the cache without the car, and needs
+  the car without it), batches and a timeout. `given` is written by hand: the config's keys (its `port` names no
+  device), the state files before the first request (`variants`, `latch`), what the holder
+  lookup answers, one recording per open (`{"op":"open","v":2}`, then only ReadECUIdentification
+  `82 12 F1 1A 80` sent and echoed and an answer: the refused ClearDiagnosticInformation never
+  reaches a recording), and the requests. `expect` is every answer (`durationMs` removed; in a
+  health answer the build's and the machine's values written `(varies)`; the time of a latch
+  the case wrote written `(the latch's time)`), each audit line's method, status, error code,
+  ECU, job and rule, `latch.json` without its `at`, `variants.json` (the group's hash written
+  `sha256(fix_group.grp)`), and `opens`, how many times the cable factory was called (one live
+  instance per request that runs a live job). Each case runs on a fresh host, state folder and
+  audit log, with the replay build's cable and the host's cable health, gate identity and holder
+  lookup given, so nothing asks libkline about a device. Written by
+  `dev/coverage.Tests/JobCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests
+  --filter "FullyQualifiedName~JobCasesTests"`), which keeps each `given` byte for byte and
+  builds the text twice to prove it the same; one case (`timeout:`) runs a real second. The Zig
+  job service (plan 5, task 10) is held to it case by case.
+
+  One case is a replay-only path: `cable: a recording that ends before the send (replay only:
+  IFH-0003)`. A lenient replay with no event left answers the send with `replay_mismatch`,
+  which the engine maps to plain IFH-0003. A real cable always sees its own echo, so this is not
+  what a car that does not answer gives; the Zig replay cable must match it, and nothing about a
+  real cable is to be read from it. The test checks that no other case's recording mismatches.
+
+  Before rewriting it after a job fixture changes, rebuild the fixtures with `zig build fixtures
+  -Dfixtures_untested=true` in `ediabasd/` (the `BIMMER_WRITE_FIXTURES=1` build does this), then
+  read `git diff dev/golden/job-cases.json`: a changed answer to a refusal case (`args:`,
+  `screen:`, `cable:`, `refused:`, `latched:`) is a change to what the Zig service must refuse.
+- `service-cases.json`: what the agent's `EdiabasService` answers over a scripted engine
+  (`FakeEdiabasApi`) on a fixed clock (`FakeClock`), built as `EdiabasdHost` builds it (the
+  embedded policy, no BMW-tool conflicts, the description screen over `reviewedJobs`), for what
+  the fixture SGBDs cannot reach cheaply. Written by
+  `vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~ServiceCasesTests"`; without the
+  variable it only compares), which keeps each `given` byte for byte; the Zig job service (plan
+  5, task 7) is held to it case by case. The rules a runner needs, in full:
+
+  - **`shaping`** (10 cases). Each runs as job `E1 IDENT`. `given.sets` is the job's result
+    sets, set 0 (the system results) first; each result is `{name, format, value}`. `format` is
+    `char`, `byte`, `integer`, `word`, `long`, `dword`, `real`, `text`, `binary`, or `none`: the
+    read of the result's format fails (the C# side gives the fake format -1, which the shaping
+    reads as unknown; both paths give null). `value` null means the read of that value fails
+    (null). A real's value is a number or `"NaN"`, `"Infinity"`, `"-Infinity"`; a binary's is
+    hex in any case. `given.unreadable` `{code, text}` instead means the job ends ready but its
+    result sets cannot be read, and EDIABAS's error code and text are then those. `expect` is
+    the answer's `variant`, `jobStatus`, `systemResults` and `sets`, or its `error`.
+    - A name given twice in one set: the reference reads every value by name, and a by-name
+      read returns the first result of that name (api32's rule; the native engine's sets hold
+      one value per name), so on the .NET side the case pins one key at the first one's place.
+      The two values differ (`"1"`, then `"2"`), so a Zig shaping that reads by index and kept
+      the last would answer `"2"`: the Zig side holds keep-first itself through this case.
+
+  - **`cases`** (47): timeouts, stuck jobs, batches, the description and argument screen with
+    its pins, refusals and the error map.
+    - **`given`**:
+      - the config: `jobTimeoutSeconds`, `maxJobTimeoutSeconds`, `reviewedJobs`;
+      - the Ecu folder: `ecus`, with `NAME.grp` for a group file;
+      - `policy`: `"unloaded"` for a policy that did not load (absent: the embedded policy);
+      - `method` and `request`:
+        - `job` takes `{ecu, job, args, results, timeoutSeconds}`;
+        - `jobs` takes `{items: [{ecu, job, args, results}], timeoutSeconds}`;
+        - `describe` takes `{ecu, job}`, both required (`DescribeJob`; the runner fails a
+          case that leaves `job` out: `DescribeList` would differ only in its audit, since its
+          stuck refusal is the same check);
+      - `next`: optional, a second `{method, request}` sent to the same service afterwards;
+      - `script`.
+    - **A script entry** is keyed `ECU JOB` (upper case, as the policy passes names on). Its keys:
+      - `busyMs`: how long the job is busy on the clock. Null: until it is broken off.
+      - `stopsAfterBreakMs`: how long after `apiBreak` it stops. Null: never.
+      - `error`: `{code, text}`, the error the job ends in; null for none.
+      - `sets`: as in `shaping`.
+      - `description` (lines, or null for none) and `arguments` (`[{name, comment}]`, one row
+        each, or null for none): what the screen reads for the job. On the C# side these are the
+        fake's `_JOBCOMMENTS` (one set of `JOBCOMMENTn`) and `_ARGUMENTS` (one set per row, `ARG`
+        and `ARGCOMMENT0`).
+
+      Absent keys are 0, 0, null, no results, null and null. Times are multiples of 50 ms.
+    - **A job with no entry** is one the file does not hold. Its description and arguments are
+      none, and running it is error 98 `SYS-0008: JOB NOT FOUND` (as `job-cases.json` shows the
+      engine answers).
+    - **The screen's reads.** A plain file's screen reads take no time and never fail: on the
+      native engine they are file reads that never reach the cable (P5-R13 a). An entry keyed
+      `G _JOBCOMMENTS` or `G _ARGUMENTS`, allowed only when `G` is a group file, gives
+      `busyMs`, `stopsAfterBreakMs` and `error` for that read of every job of the group: on
+      the native engine, the read that resolves the group at the car. Its content still comes
+      from each job's own entry. Such a read is run as a job is (`AgentJob`, then `Execute`):
+      it is polled, broken off and found stuck by the rules under "The clock and its ties"
+      below, with the same limit, `min(timeout × 1000, the request's budget left)`
+      (`stuck: the screen's own group read never stops` breaks `_JOBCOMMENTS` at the request's
+      timeout, and in `timeout: the message names the request's limit when the budget ran out
+      first` its 4 s come out of the request's budget). Each screen read passes the request's budget check before it starts, as a job does: a group's description read that ends as the budget does leaves the argument read after it `not_run`, "The request reached its N s limit before _ARGUMENTS started.", whatever its rows hold (the two `timeout: the budget ends as a group's description is read` cases; P5-R17). The only script keys whose job starts with `_` are these two: any other (a
+      typo such as `G1 _JOBCOMMENT`) fails the test rather than scripting nothing.
+      - `screen: the argument read fails with an EDIABAS error` uses such an entry. The native
+        engine reaches the car for an argument read only when the description read before it
+        could not store the group's variant. The case pins the service's handling of that error
+        (no rows: needs review), which the VM agent's api32 can also give.
+    - **The clock and its ties.** The clock starts at 0 and moves only by the service's own
+      50 ms sleeps. Every `durationMs` and `elapsedMs` is therefore a fixed fake-clock value
+      that the script decides, not a measured time (P5-R13 b), and stays in `expect`. Each poll
+      of a running job happens in this order:
+      1. The job's state is read. A job is busy at a poll while less than `busyMs` has passed
+         since it started, so a job whose `busyMs` equals its limit ends ok.
+      2. If it is still busy and the time since its start has reached its limit
+         (`min(timeout × 1000, the request's budget left)`), it is broken off.
+      3. Otherwise the service sleeps 50 ms.
+
+      After `apiBreak`, the first poll is at the break's own time. The job is busy while less
+      than `stopsAfterBreakMs` has passed since the break. If it is still busy once 10,000 ms
+      have passed since the break, the service is stuck, so `stopsAfterBreakMs` 10000 is not
+      stuck. The request's budget is `maxJobTimeoutSeconds` from the request's start. The
+      timeout is the request's `timeoutSeconds`, clamped to 1 to the maximum, or else
+      `jobTimeoutSeconds` (itself clamped).
+    - **`expect`**:
+      - `response`: the answer, `{ok, result}` or `{ok, error}`, the error with its HTTP
+        `status`.
+      - `started`: every job the engine was asked to run (`apiJob`) whose name does not start
+        with `_`, as `ECU JOB`, in call order. It means "asked", even when the engine then
+        refused at once (`error: code 9008` holds `G1 IDENT`).
+      - `breaks`: the number of `apiBreak` calls.
+      - `begins`: the number of times the engine was opened (`apiInit`).
+      - `ended`: whether the engine was closed (`apiEnd`); `ends` counts those closes.
+      - `stuck`: the service's stuck flag after the request.
+      - `elapsedMs`: the clock's time from the request to its answer.
+      - `audit`: `ecu`, `job` and `rule` of the request (null for a batch), and `items`, one
+        per batch item that was reached, each `index`, `ecu`, `job`, `rule`, `errorCode`, and
+        `durationMs` (clock time).
+      - `next`: the same for the next request.
+    - **What has no case:**
+      - The paths that exist only in the VM agent: a request that waited in the queue, a
+        client that has gone (the cancellation token), a BMW tool that is running or starts
+        during a request, and loading, initialising and releasing `api32.dll`.
+      - P5-F8's bound on `ENDE`. The reference's `End` blocks for ever, and the fake's never
+        hangs. The file shows only that `End` runs once after a job that stopped, and never
+        after a stuck one.
+      - P5-F4's "nothing the worker can reach is freed on a stuck exit".
+
+      The last two are the Zig engine runner's own tests (plan 5, task 9; P5-R13 c, d).
 - `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
   from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
   with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status. Written by
@@ -195,6 +359,19 @@ engines are judged against it.
 
   Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test vm-agent/EdiabasAgent.Tests --filter
   "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
+- `state-files.json`: the exact bytes the .NET engine writes to its state folder:
+  `latch[].text` is `latch.json` as `RefusalLatch.Set` writes `latch[].given` (null ecu, job and
+  concept; frames of 0, 64 and 65 bytes; `LatchInfo.Unreadable`; names holding a quote, a
+  backslash, `<`, `>`, `&`, `+`, an apostrophe, a backtick, controls, DEL, U+0080, a non-ASCII
+  letter, U+2028, U+FEFF and a character outside the BMP, as they reach the file: the reference
+  neutralises none), and `variants[].text` is `variants.json` as `VariantCache.Store` leaves it
+  after `variants[].stores` into an empty folder (one variant, two, one replaced keeping its
+  place, escaped names), with `variants[].lookups` what `VariantCache.Lookup` then answers. Each
+  run builds it twice in new folders and requires the same bytes. Written by
+  `engine/ediabasd-net.Tests/StateFilesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  engine/ediabasd-net.Tests --filter "FullyQualifiedName~StateFilesTests"`; without the variable
+  it checks the file); the Zig engine's `ediabasd/src/latch.zig` and `variants.zig` tests write
+  each case and compare byte for byte, then read it back.
 - `health-folders.json`: written by hand, not by an engine. `health`'s keys in order, and its
   `latchPath`, `stateDir`, `traceDir` and `recordDir`, for six configs and environments (`$ROOT` is
   a temp folder each test makes), compared as strings, so a path one engine normalised and the
@@ -317,6 +494,10 @@ running the jobs again on a copy of the SGBDs in another folder and getting the 
 files write the Ecu folder `<ECU>` too, as text and as the `$XX.B` byte list `cfgsg` leaves in a
 string register, and are proved the same way. The BESTDIS listings hold no path: each is made in a
 fresh temporary folder.
+
+`job-cases.json` holds no path either: the Ecu folder is never named (each case's host reads the
+fixture folder), the port in `given` is a fixed path that names no device, and the test checks
+that no `expect` holds a `/`, a time other than a hand-written latch's, a `durationMs` or an `at`.
 
 The corpus is upstream's own test SGBDs (`cmd_test1.prg`, `cmd_test2.prg`, `base1.prg`,
 `base2.prg`, `cmd_ident.grp` and the two test text files, in place from

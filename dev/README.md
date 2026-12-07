@@ -349,8 +349,9 @@ node dev/describe-diff.ts --ecu-path ~/ediabas-ecu/Ecu --out sample.jsonl --samp
 
 Asks the .NET `ediabasd` (the reference, on EdiabasLib) and the Zig `ediabasd` (reads SGBD
 files directly) the same read-only questions about every file `ecus` lists, and reports where
-the answers differ (`engine-diff-lib.ts`). **It sends only `ecus`, `describe` and
-`describeFile`**, which read files and open no cable; the client cannot send `job` or `jobs`.
+the answers differ (`engine-diff-lib.ts`). **This mode sends only `ecus`, `describe` and
+`describeFile`**, which read files and open no cable; its client cannot send `job` or `jobs` (the
+`jobs` and `screen` modes below can, to replay builds only).
 Each engine runs with `XDG_STATE_HOME` set to a fresh temp directory of its own, so no audit
 log, latch or variant cache of the owner's is touched (and a group's `describe` is `needs_car`).
 
@@ -377,6 +378,173 @@ node dev/engine-diff.ts --net engine/ediabasd-net/bin/Release/net10.0/ediabasd \
   --zig ediabasd/zig-out/bin/ediabasd --config CONFIG.json --out ~/m3/engine-diff.jsonl \
   --jobs 3 --tables 2 [--only NAME]… [--limit N] [--dotnet-root DIR] [--timeout SECONDS]
 ```
+
+### `jobs` and `screen`: job requests, to replay builds only
+
+Two more modes send `job` and `jobs`. **Jobs are sent only to an engine that says its cable is
+a recording**: every engine child is asked `health` first, and is stopped with nothing else sent
+unless `cable.state` is exactly `"replay"`. Only the replay builds (`ediabasd-replay`, one per
+engine) say so; the installed binaries never do, so pointing the tool at one sends it `health`
+and nothing more (exit 2). Each engine gets its own config, since the recording it replays is a
+config key (`"replay"`).
+
+```sh
+node dev/engine-diff.ts jobs   --net BIN --zig BIN --config-net FILE --config-zig FILE --requests FILE.jsonl --out FILE.jsonl \
+                               [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
+node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl \
+                               [--only NAME]… [--limit N] [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
+```
+
+- `jobs`: each line of `--requests` is `{ "method": "job" | "jobs", "params": {…} }`, sent to
+  both engines in order. One line per request: `{ index, request, same, class, differences, net,
+  zig, recording: { net, zig } }`, where `net` and `zig` are the error code (null for an answer)
+  and `recording` holds the engine's `ediabasd: recording:` stderr lines for that request (the
+  ones it wrote after the previous answer and up to this one: stderr is read joined to stdout, in
+  the order the engine wrote them). Answers are compared without any `durationMs`; a difference
+  in the recording lines is a difference.
+- `screen`: for every file `ecus` lists (both engines must list the same), the `describe` list;
+  for every job either engine lists, `describe ECU JOB` (both `descriptionHash` values and the
+  `review`), then `job` with no `args` and, when either `describe` shows an argument, `job` again
+  with `args` `"0"`. One row per `job` request: `{ ecu, job, args, hash: { net, zig }, net, zig,
+  class, differences }`. Each engine's recording lines for the request are compared as in
+  `jobs` (ruling P5-R42): their differences (`recording[N]`) follow the answer's. A file whose `describe` list fails on either side also gets a row with
+  `job` `""`: the two list answers compared (two equal failures are `same`, as two group files
+  with an empty variant cache are). Rows are written as they are made.
+- Classes (`classifyScreen`; ruling P5-R23): the two sides are judged by different sets.
+  `ZIG_STARTED_WHAT_NET_REFUSED` when the .NET answer says the job was not started and the Zig
+  answer is not one of the five `REFUSALS` (any other Zig answer, `not_run` and `cable_in_use`
+  included, may follow a job that started); `zig_refuses_more` when the Zig answer is one of
+  `REFUSALS` and the .NET answer does not say "not started"; `both_refuse` when both do, with
+  different codes. For the .NET side, "not started" (`notStarted`) is every answer it gives
+  before a job runs: the refusals (`REFUSALS`:
+  `job_not_allowed`, `job_needs_review`, `ecu_not_found`, `bad_request`, `policy_unavailable`),
+  `not_run`, `variant_changed`, `ediabas_unavailable`, the cable-open failures (`cable_not_found`,
+  `cable_in_use`, `cable_unsupported`, `cable_permission`), `job_not_found`, `sgbd_unreadable`,
+  `ediabas_error` with `errorCode` 98 (SYS-0008, its answer to a job its file does not list), and
+  `frame_refused` from the latch (`details.latched`). So a job only the Zig engine lists and runs
+  is the stopping class. One exception (ruling P5-R38): a Zig answer identical to the .NET
+  not-started answer once durations are stripped (same code, message and details; a message
+  alone differing is not enough) is `same`, since the Zig engine stopped where the reference
+  did: both answer `cable_not_found` for a job that reaches an absent cable (an empty folder
+  source, or a folder past its last recording), and both answer the latch's `frame_refused`
+  after a refusal. Otherwise `same`, `message_only` or `different` as the answers compare (the tool's own
+  `engine_timeout` or `engine_exited` is never `same`). Unequal hashes, reviews or recording lines
+  make a row `different`. A `jobs` request's class is the worst of its answers' and its items'.
+- `latched` (ruling P5-R39): both engines answered the row from a latch that was already set
+  (`frame_refused` with `details.latched`: every job is refused before it runs), so **the row
+  compared nothing**. The refusal that sets the latch (`frame_refused` with the gate's
+  `errorCode` 9005, no `latched`) is a real comparison and keeps its class; a latch on one side
+  only is a difference (with the .NET side latched, the stopping class). The tally counts these
+  rows on a line of their own (`latched, NOT compared: N`), the first one is said once on stderr
+  with the row that set the latch, and a run with any latched row never exits 0. A run whose
+  engines start latched (a kept `--state` whose state folders hold a latch: their `health` says
+  so) says so before it asks anything. The latch stays in `--state DIR` across runs: screen
+  what is left with `--only` and a fresh `--state` folder for each part.
+- `--state DIR`: `DIR/net` and `DIR/zig` are the engines' `XDG_STATE_HOME`, kept after the run,
+  so a variant cache can be seeded; without it each engine gets a fresh temp folder, removed
+  after. A folder under the owner's `~/.local/state` (or `$XDG_STATE_HOME`) is refused, compared
+  as resolved paths.
+- Both resume past what `--out` holds. `jobs` matches each row by its index and its request, and
+  refuses an `--out` made from other requests (exit 2, no engine started). `screen` reads every
+  file's lists again and skips a request only when `--out` holds its row (file, job, with or
+  without args; the file's list row); `--limit` counts the files that gained rows. A torn last
+  line of `--out` (a run stopped mid-write) is reported, left out of the tally, and its request
+  asked again (it is cut off before the next row is written); a line that does not parse with a
+  line after it is an error.
+- Both end with a tally by class of the whole `--out` (in `screen`, job requests and failed file
+  lists counted apart) and exit 1 when anything differed, any row is `latched`, or when
+  nothing was asked (no request run; no job request screened), **3 when any row is
+  `ZIG_STARTED_WHAT_NET_REFUSED`** (the stopping class: the Zig engine started a job the .NET
+  engine did not; 3 wins over 1), 2 on a usage error, a refused `--state`, an `--out` of other
+  requests, an engine that is not a replay build, or listings that differ. When the listings
+  differ, or an error stops the run (a replacement engine that is not a replay build, a failed
+  write), `--out` is still tallied, and the exit is 3 when a stopping row is there, else 2. At most 20 differences are
+  kept per row.
+- In `screen`, the tally splits the job rows that are `same` by what was compared, read from the
+  .NET error code: `refused by name on both, before the job ran` (one of `REFUSALS`), `stopped on
+  both before the job reached the car` (the rest of the not-started codes: `cable_not_found`,
+  `not_run`, `sgbd_unreadable`, …), `the same error on both, from the job or the engine` (any other
+  code), and `results compared` (an answer on both; always printed, 0 included). A run in which no
+  job answered with a result on both engines prints `no job result was compared: …`. This is print
+  only: such a run still exits 0 when every row is `same`, so read these lines before taking a 0 as
+  a comparison of what the jobs read.
+- Before the owner's run (task 13's step 4 on the fixtures, `task-13-step4-report.md`):
+  - DS2 files (the gate refuses the DS2 concept) latch BOTH engines on a source that opens (a
+    recording file, a folder that still has files, an empty file): the first DS2 job that passes
+    the screen runs INITIALISIERUNG, its DS2 `xsetpar` reaches the gate, and every later row is
+    `latched`. Screen the DS2 files in a run of their own (`--only`), after the rest, each part
+    with a fresh `--state` folder.
+  - On an empty-folder source (no recording: every open fails as no device) they do not latch:
+    INITIALISIERUNG stops at `xconnect` before the concept reaches the gate, and both engines
+    answer `cable_not_found`, which is `same` when the answers are identical (P5-R38). Such a row
+    compares the screen and where the job stopped, not a result; the tally counts it under
+    `stopped on both before the job reached the car`, and `results compared` shows how few rows
+    compared a result.
+  - A job that runs offline and never ends (as `fix_job.prg`'s `STATUS_ENDLOS`) costs each engine
+    its own job timeout (`jobTimeoutSeconds`, 30 s by default), one engine after the other;
+    `--timeout` must be longer, or the tool's own `engine_timeout` makes the row `different`.
+- A bare `--net`/`--zig` name is the file in the working folder (never looked up on `PATH`).
+  Whatever an engine supplies (a code, a message, a name) reaches the terminal with control
+  characters shown as `\uXXXX`.
+
+### The replay builds (`ediabasd-replay`)
+
+One per engine, each its engine's command line (`serve`, `health`, `job`, the rest) with a
+recording in place of the cable. Neither is installed or reached by the default build of its
+engine, and neither installed binary reads their keys (an installed `ediabasd` given either
+key stops with `config: unknown key`):
+
+```sh
+DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build dev/ediabasd-replay -c Release
+(cd ediabasd && zig build replay)   # every test first; then zig-out/dev/ediabasd-replay
+```
+
+The `dotnet build dev/ediabasd-replay -c Release` line also rebuilds
+`engine/ediabasd-net/bin/Release/net10.0/ediabasd`, the installed engine's default path, from
+whatever branch the checkout holds: run it in a worktree of its own, never in the shared main
+checkout.
+
+- `"replay"` (required): a recording file, which every Live replays from its first event (a
+  file of no bytes is the empty replay: every open succeeds and nothing answers), or a folder
+  whose `*.jsonl` files the Lives take in name order, one per Live, every Live past the last
+  failing as no device (`cable_not_found`). A Live is one request that runs a live job; a job
+  that hangs up and connects again opens the same recording again from its first event. A
+  missing or empty key, or one that names neither a file nor a folder, is
+  `config: this is a replay build; "replay" is required` (exit 78).
+- `"replayStrict"` (optional, `true` or `false`): a strict replay fails at the first call that
+  is not the recording's next event, and says what was left.
+- When a Live ends (once per request, however many sessions its job opened), the build writes
+  to stderr `ediabasd: recording: <the first mismatch>`; lenient with `recordDir`, also that the
+  recording written lacks that send and every later one; under `replayStrict`,
+  `ediabasd: recording: <n> events left in <file name>` (the last session's count).
+- `health` says `cable.state` `"replay"` and `cable.port` the source; that is what the tools
+  that send jobs check first (above; `car-compare.ts --rehearsal`, `mcp-call.ts`), and
+  `mac-mcp`'s format prints a warning on it.
+- `XDG_STATE_HOME` must be set to a folder of the build's own (not the default under `HOME`):
+  the build writes a `replay-build` marker into an empty or absent state folder, and refuses one
+  that holds anything without it (rulings P5-F1, P5-R10). Its audit origins start `replay-`.
+- The Zig build also refuses, before anything opens it: a source or a folder's `*.jsonl` that is
+  not a regular file (a link, a FIFO or a device node among them; hidden files are skipped), a
+  recording larger than 64 MiB (the .NET build has no bound), and a `recordDir` inside the Ecu
+  folder or the recording folder. Each Live looks again when it begins, and its opens fail as no
+  device when the file is no longer a regular file within the bound. A trailing slash on the
+  source does not make it follow a link.
+- What the Zig build does not defend: the file changing between that look and libkline's open
+  of it by path. The path is a developer's own config.
+- Write split names padded or joined (`"re" ++ "play"`) in tests of the installed build, never a
+  plain word: the symbol and source checks look for the plain word, and a test that spells it
+  would fail them, while one that splits it unevenly (`"rep" ++ "lay"`) hides nothing they read.
+
+Where the two builds still differ, so that a comparison of them is read with these in mind:
+
+1. A `*.jsonl` in the source folder that is a link to a folder: the Zig build refuses the whole
+   source (exit 78); the .NET build leaves that entry out.
+2. A source path that is itself a link: the Zig build exits 78 before anything opens it; the
+   .NET build follows it. A comparison run on such a path stops visibly at the Zig side.
+3. The audit origins: `replay-zig-stdio` and `replay-zig-cli` against the .NET build's
+   `replay-stdio` and `replay-cli` (the prefix `replay-` and each engine's own names).
+4. A recording larger than 64 MiB: the Zig build refuses it; the .NET build has no bound.
+5. A `recordDir` inside the Ecu folder or the recording folder: the Zig build refuses it.
 
 ## Parity harness (M3)
 

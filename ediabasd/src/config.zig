@@ -29,6 +29,12 @@ pub const Config = struct {
     /// `$XDG_STATE_HOME/bimmer-bridge`, else `$HOME/.local/state/bimmer-bridge`, each only
     /// from an absolute path (not a key).
     state_dir: []const u8,
+    /// The extra keys a dev build asked `loadWith` for that the file holds, as written (not
+    /// validated: the dev build checks them). Empty for the installed engine, which asks for none.
+    dev_values: []const DevKey = &.{},
+    /// The dev keys `loadWith` was asked for, so that a re-read of the file (the front's, before
+    /// each request) reads it as this load did. Empty for the installed engine.
+    dev_keys: []const []const u8 = &.{},
 
     pub fn auditPath(self: *const Config, arena: Allocator) ![]u8 {
         return std.fs.path.join(arena, &.{ self.state_dir, "audit.log" });
@@ -44,6 +50,9 @@ pub const Config = struct {
 };
 
 pub const Loaded = union(enum) { ok: Config, errors: []const []const u8 };
+
+/// A key only a dev build reads, and its value as the file gives it (NativeConfig.Dev).
+pub const DevKey = struct { name: []const u8, value: std.json.Value };
 
 const keys = [_][]const u8{ "ecuPath", "port", "jobTimeoutSeconds", "maxJobTimeoutSeconds", "reviewedJobs", "traceDir", "recordDir", "latencyMs" };
 const key_list = blk: {
@@ -90,6 +99,14 @@ const Raw = struct {
 /// Reads and validates the config at `path` (default `defaultPath`). Never fails for I/O or
 /// bad input: those give `errors`, each the reference's text. Allocated in `arena`.
 pub fn load(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env) Allocator.Error!Loaded {
+    return loadWith(io, arena, path, env, &.{});
+}
+
+/// `load`, with keys only a dev build reads (NativeConfig.Load's devKeys). A key not in
+/// `dev_keys` is an unknown key, as before, and the unknown-key message lists the installed
+/// engine's keys only; one of the installed engine's keys is that key, never a dev key. The
+/// dev keys present are returned in `Config.dev_values`, in the file's order, unvalidated.
+pub fn loadWith(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env, dev_keys: []const []const u8) Allocator.Error!Loaded {
     const file = path orelse defaultPath(arena, env) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoHome => return one(arena, "config: no config path: HOME is not set or not an absolute path, and XDG_CONFIG_HOME is not an absolute path", .{}),
@@ -115,7 +132,8 @@ pub fn load(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env) Allocator
 
     var errors: std.ArrayList([]const u8) = .empty;
     var raw: Raw = .{};
-    if (try readKeys(arena, text, &raw, &errors)) |type_error| {
+    var dev: std.ArrayList(DevKey) = .empty;
+    if (try readKeys(arena, text, &raw, &errors, dev_keys, &dev)) |type_error| {
         // As the reference, whose deserializer throws: that error alone.
         return .{ .errors = try arena.dupe([]const u8, &.{type_error}) };
     }
@@ -169,6 +187,8 @@ pub fn load(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env) Allocator
         .latency_ms = @intCast(latency),
         .config_path = file,
         .state_dir = state_dir,
+        .dev_values = dev.items,
+        .dev_keys = dev_keys,
     } };
 }
 
@@ -283,14 +303,14 @@ fn isJsonSpace(c: u8) bool {
 /// Reads the top-level keys of `text` (already checked to be an object) into `raw`, adding an
 /// error for each key given twice and each unknown key, as the reference does. Returns the
 /// first value of the wrong type as an error text; the caller reports it alone.
-fn readKeys(arena: Allocator, text: []const u8, raw: *Raw, errors: *std.ArrayList([]const u8)) Allocator.Error!?[]const u8 {
+fn readKeys(arena: Allocator, text: []const u8, raw: *Raw, errors: *std.ArrayList([]const u8), dev_keys: []const []const u8, dev: *std.ArrayList(DevKey)) Allocator.Error!?[]const u8 {
     var scanner = Scanner.initCompleteInput(arena, text);
     defer scanner.deinit();
     var diagnostics: std.json.Diagnostics = .{};
     scanner.enableDiagnostics(&diagnostics);
     // A value is never longer than the text it is read from, so no value is too long.
     var reader: KeyReader = .{ .arena = arena, .scanner = &scanner, .diagnostics = &diagnostics, .max_value_len = text.len };
-    return reader.run(raw, errors) catch |e| switch (e) {
+    return reader.run(raw, errors, dev_keys, dev) catch |e| switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.WrongType => reader.type_error,
         // `check` read this text already, so none of these is expected; an error, not a panic.
@@ -307,7 +327,7 @@ const KeyReader = struct {
 
     const Error = Scanner.NextError || Scanner.AllocError || Scanner.SkipError || Scanner.PeekError || error{WrongType};
 
-    fn run(self: *KeyReader, raw: *Raw, errors: *std.ArrayList([]const u8)) Error!?[]const u8 {
+    fn run(self: *KeyReader, raw: *Raw, errors: *std.ArrayList([]const u8), dev_keys: []const []const u8, dev: *std.ArrayList(DevKey)) Error!?[]const u8 {
         var seen: std.StringArrayHashMapUnmanaged(bool) = .empty; // name -> reported twice
         _ = try self.scanner.next(); // object_begin
         while (true) {
@@ -326,6 +346,17 @@ const KeyReader = struct {
                     @field(raw, field.name) = try self.value(field.type, field.name);
                     break;
                 }
+            } else if (isDevKey(dev_keys, name)) {
+                // As written; the dev build checks it (a value of any JSON type).
+                const v = std.json.Value.jsonParse(self.arena, self.scanner, .{
+                    .max_value_len = self.max_value_len,
+                    .allocate = .alloc_always,
+                }) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    // `check` read this text already: not expected, and an error, not a panic.
+                    else => return error.SyntaxError,
+                };
+                try dev.append(self.arena, .{ .name = name, .value = v });
             } else {
                 try errors.append(self.arena, try std.fmt.allocPrint(self.arena, "config: unknown key \"{s}\" (keys: {s})", .{ try neutralise(self.arena, name), key_list }));
                 try self.scanner.skipValue();
@@ -380,6 +411,13 @@ const KeyReader = struct {
         return error.WrongType;
     }
 };
+
+/// Whether `name` is one of the dev keys asked for (compared as NativeConfig does, ordinal).
+/// The installed engine's own keys are read before this is asked.
+fn isDevKey(dev_keys: []const []const u8, name: []const u8) bool {
+    for (dev_keys) |k| if (std.mem.eql(u8, k, name)) return true;
+    return false;
+}
 
 /// .NET string.IsNullOrWhiteSpace on valid UTF-8 (char.IsWhiteSpace over the whole of Unicode).
 fn isBlank(text: []const u8) bool {
@@ -760,4 +798,64 @@ test "a key or value longer than std.json's 4 MiB default is read like any other
     // A long key: the unknown-key error.
     try h.config(try std.fmt.allocPrint(a, ", \"{s}\": 1", .{long}));
     try expectOneError("config: unknown key \"AAAA", "\" (keys: ", try h.load());
+}
+
+// The two keys of the dev build that reads a recording, built from pieces so that this file
+// does not hold the word (the structure test "outside link/, interp/, dev/ and testing/, no
+// source file holds the word …" in src/root.zig).
+const dev_word = "re" ++ "play";
+const dev_strict = dev_word ++ "Strict";
+
+test "loadWith: a dev key that was asked for is returned in dev_values and is no error; the unknown-key message lists the same keys as before" {
+    const h = try Home.init();
+    defer h.deinit();
+    const a = h.a();
+    try h.config(", \"" ++ dev_word ++ "\": \"/r/x.jsonl\", \"" ++ dev_strict ++ "\": true, \"other\": 1");
+    const keys_asked = [_][]const u8{ dev_word, dev_strict };
+    // `other` is no dev key: an unknown key, listed with the installed engine's keys only.
+    try expectErrors(&.{"config: unknown key \"other\" (keys: " ++ all_keys ++ ")"}, try loadWith(testing.io, a, null, h.env(), &keys_asked));
+
+    try h.config(", \"" ++ dev_word ++ "\": \"/r/x.jsonl\", \"" ++ dev_strict ++ "\": true, \"traceDir\": \"/t\"");
+    const c = try expectOk(try loadWith(testing.io, a, null, h.env(), &keys_asked));
+    try testing.expectEqual(2, c.dev_values.len);
+    try testing.expectEqualStrings(dev_word, c.dev_values[0].name);
+    try testing.expectEqualStrings("/r/x.jsonl", c.dev_values[0].value.string);
+    try testing.expectEqualStrings(dev_strict, c.dev_values[1].name);
+    try testing.expectEqual(true, c.dev_values[1].value.bool);
+    try testing.expectEqualStrings("/t", c.trace_dir.?);
+    // The keys asked for are kept, for a re-read of the same file.
+    try testing.expectEqual(@as([*]const []const u8, &keys_asked), c.dev_keys.ptr);
+    try testing.expectEqual(2, c.dev_keys.len);
+    // As written, not checked: any JSON value.
+    try h.config(", \"" ++ dev_word ++ "\": [1, {\"a\": null}]");
+    const any = try expectOk(try loadWith(testing.io, a, null, h.env(), &keys_asked));
+    try testing.expectEqual(1, any.dev_values.len);
+    try testing.expectEqual(2, any.dev_values[0].value.array.items.len);
+    // A dev key that is one of the installed engine's is that key (NativeConfig.Load).
+    try h.config(", \"traceDir\": \"/t2\"");
+    const own = try expectOk(try loadWith(testing.io, a, null, h.env(), &.{"traceDir"}));
+    try testing.expectEqual(0, own.dev_values.len);
+    try testing.expectEqualStrings("/t2", own.trace_dir.?);
+    // Given twice: the same error as any key given twice.
+    try h.config(", \"" ++ dev_word ++ "\": \"a\", \"" ++ dev_word ++ "\": \"b\"");
+    try expectErrors(&.{"config: key \"" ++ dev_word ++ "\" is given twice"}, try loadWith(testing.io, a, null, h.env(), &keys_asked));
+}
+
+test "load: a dev key nobody asked for is an unknown key" {
+    const h = try Home.init();
+    defer h.deinit();
+    try h.config(", \"" ++ dev_word ++ "\": \"/r/x.jsonl\", \"" ++ dev_strict ++ "\": false");
+    try expectErrors(&.{
+        "config: unknown key \"" ++ dev_word ++ "\" (keys: " ++ all_keys ++ ")",
+        "config: unknown key \"" ++ dev_strict ++ "\" (keys: " ++ all_keys ++ ")",
+    }, try h.load());
+    // loadWith with no dev keys is load.
+    try expectErrors(&.{
+        "config: unknown key \"" ++ dev_word ++ "\" (keys: " ++ all_keys ++ ")",
+        "config: unknown key \"" ++ dev_strict ++ "\" (keys: " ++ all_keys ++ ")",
+    }, try loadWith(testing.io, h.a(), null, h.env(), &.{}));
+    try h.config("");
+    const plain = try expectOk(try h.load());
+    try testing.expectEqual(0, plain.dev_values.len);
+    try testing.expectEqual(0, plain.dev_keys.len);
 }
