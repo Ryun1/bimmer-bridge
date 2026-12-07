@@ -1,7 +1,7 @@
 # Native replacements for what only the VM does (roadmap P8): design
 
-Status: **proposed** (2026-12-05). Ryan's to approve. Decisions 1 and 2 below answered on
-2026-12-07 (yes to both); 3 and 4 open, so the design is not yet approved. Parts A to D are built
+Status: **approved** (Ryan, 2026-12-07), with decisions 1 to 4 below as proposed. Proposed
+2026-12-05. Parts A to D are built
 (PRs #66, #69, #70, #71). Decisions E and F of
 [the roadmap](2026-12-04-native-engine-remaining-roadmap.md) are approved as proposed; this
 document settles what they leave open. The plan is
@@ -157,10 +157,10 @@ same C# (`EdiabasService.DescribeListFromFile`), so holding Zig to .NET holds it
 2. **The argument cap** for that job: 400 characters proposed (the cookbook gives 320 bytes for
    `CAS`; the decoder accepts up to 1 kByte). **Decided 2026-12-07: 400 characters, as
    proposed.**
-3. **Unmasked traces and recordings** in `bridge_logs_read`, with the notice. *Open* (built as
-   proposed in part B, PR #70).
-4. *Open.* **Where `vm-watch/` lives at publish:** this repo outside the release inputs (proposed), or
-   a repo of the owner's. The agent's source stays in `vm-agent/` through P8; plan 11 removes
+3. **Unmasked traces and recordings** in `bridge_logs_read`, with the notice (built as proposed
+   in part B, PR #70). **Decided 2026-12-07: yes, as built.**
+4. **Where `vm-watch/` lives at publish:** this repo outside the release inputs (proposed), or
+   a repo of the owner's. **Decided 2026-12-07: this repo, outside the release inputs.** The agent's source stays in `vm-agent/` through P8; plan 11 removes
    its EDIABAS path and keeps or moves the rest to match.
 
 ## Borders

@@ -417,7 +417,7 @@ means and for what they found.
 | 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | task 18 steps 1 to 4 (`dev/mcp-desk.ts`) and task 19 (the documents) merged as PR #77 on 2026-12-07. The desk runs of tasks 16 to 18 are outside the repo (`~/m3/p5/`); the rows of task 16 step 7 and task 18 step 6 that differ from the plan as written are accepted as limits of the replay method, the two engines answering identically (Ryan, 2026-12-07). Task 20's write-up, which records them, is not yet done |
 | 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; the rest waits on plan 5 and the desk gate. Not next: Ryan wants more desk work first (2026-12-07) |
 | 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | written |
-| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (proposed; decisions 1 and 2 answered), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; it is built after plan 7 lands. See "Amendments from plan 8" below |
+| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (approved 2026-12-07), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; it is built after plan 7 lands. See "Amendments from plan 8" below |
 | 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. R1 to R4 ruled on 2026-12-07: the machine is a Debian aarch64 VM in UTM on the Apple Silicon Mac. See "Amendments from plan 9" below |
 | 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; deferred until after publish (M4) (Ryan, 2026-12-07); the design is not approved |
 | 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written; task 9 (the mutation and fuzz pass) merged as PR #78 on 2026-12-07, ahead of the plan; the outward steps are Claude's, each on Ryan's word (decision 6, 2026-12-07) |
@@ -665,7 +665,8 @@ changed.
 - **Plan 7:** rollback as a wrapper script; whether the switch ships under a new version number.
 - **Plan 8:** job policy version 8 for the decoder job and its argument cap (*decided
   2026-12-07: yes to both, 400 characters*); traces and recordings returned unmasked with a
-  notice; where `vm-watch/` lives at publish (*both open*).
+  notice (*decided 2026-12-07: yes*); where `vm-watch/` lives at publish (*decided 2026-12-07:
+  this repo, outside the release inputs*).
 - **Plan 9:** which Linux machine does the bench and reaches the car for trip F (R1);
   refusing two SGBD files that differ only by case (R2) and `systemd-inhibit` as the Linux
   keep-awake (R3), both built as proposed in part A, each removable alone if ruled otherwise;
@@ -768,8 +769,8 @@ Found while writing and building parts A to D of the [native replacements plan](
 otherwise, these hold. Parts A to D are merged (PRs #66 A, #69 C, #70 B, #71 D); part E is not
 started. On 2026-12-07 Ryan answered the [design](2026-12-05-native-replacements-design.md)'s
 decisions 1 and 2 (yes to job policy version 8, yes to the 400-character cap); part E is built
-after plan 7 lands. Decisions 3 (unmasked traces) and 4 (where `vm-watch/` lives at publish) are
-open, so the design is still proposed.
+after plan 7 lands. Decisions 3 (unmasked traces: yes, as built) and 4 (`vm-watch/` stays in this
+repo, outside the release inputs) were answered the same day, so the design is approved.
 
 - **The vehicle order from the car needs job policy version 8.** `CAS` `C_FA_LESEN` is allowed,
   but its answer is a packed stream; BMW's decoder, the offline job `FA` `FA_STREAM2STRUCT`, is
@@ -1183,8 +1184,9 @@ the plans are not rewritten.
   is a separate later session, not part of trip E.
 - **Plan 8, part E: yes** to job policy version 8 (`FA` `FA_STREAM2STRUCT` allowed, design
   decision 1) and **yes** to the 400-character byte-argument cap (decision 2). Part E is built
-  after plan 7 lands. The design's decisions 3 and 4 are not answered, so it stays proposed (plan
-  8's task 19 approves it once all four are).
+  after plan 7 lands. Decision 3: **yes**, traces and recordings unmasked with the notice, as built
+  in #70. Decision 4: `vm-watch/` stays **in this repo**, outside the release inputs. With all four
+  answered, the design is approved.
 - **Plan 9:** R1 is a minimal Debian aarch64 VM in UTM on the Apple Silicon Mac, the cable passed
   through with UTM's USB passthrough; the support table says "Debian aarch64 in a UTM VM on Apple
   Silicon". R2 to R4 are accepted as proposed (R2 and R3 were built so in part A). On the bench: there is no
