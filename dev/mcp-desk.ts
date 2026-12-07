@@ -20,10 +20,14 @@
  * "(no result: …)". One line per call on stdout says what happened to it (an error result
  * included). A run that fails before bridge_health answers writes nothing.
  *
+ * Before the server starts it also requires EDIABAS_BACKEND=native and EDIABASD_PATH,
+ * EDIABAS_AUDIT_LOG, XDG_CONFIG_HOME and XDG_STATE_HOME set (deskEnvProblem), so a forgotten
+ * export cannot reach the owner's audit log or state folders.
+ *
  * Exit codes: 0 every call was made (an error result included: its text is the record), 1 a call
  * threw (the rest skipped), the server did not start, a tool of the list or bridge_health is
- * missing (nothing was called), or DIR could not be written, 2 a usage error (nothing was
- * started), 3 bridge_health did not show the replay warning (nothing else was called).
+ * missing (nothing was called), or DIR could not be written, 2 a usage error or an incomplete
+ * desk environment (nothing was started), 3 bridge_health did not show the replay warning (nothing else was called).
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -39,7 +43,8 @@ const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const USAGE =
   "usage: node --import ./dev/ts-resolve.mjs dev/mcp-desk.ts --calls FILE.json --out DIR\n" +
   '  FILE: a JSON array of {"tool": NAME, "args": {…}}; DIR must not exist.\n' +
-  "  Exit 0 every call made, 1 a call threw or the run failed, 2 a usage error,\n" +
+  "  Needs EDIABAS_BACKEND=native and EDIABASD_PATH, EDIABAS_AUDIT_LOG, XDG_CONFIG_HOME, XDG_STATE_HOME set.\n" +
+  "  Exit 0 every call made, 1 a call threw or the run failed, 2 a usage error or missing environment,\n" +
   "  3 bridge_health did not show the replay warning (nothing else was called).";
 
 /** The calls of a --calls file, or a thrown reason. A tool name is a file name part: letters, digits, _ and -. */
@@ -89,9 +94,28 @@ function fileText(r: CallRecord): string {
   return r.text ?? "";
 }
 
+/**
+ * The environment a desk run needs, so that the server writes nothing under the owner's state,
+ * config or log folders and runs a chosen engine: the native backend, an engine path, and the
+ * audit log, config and state folders set. EDIABAS_DATA_DIR is not required: task 18 step 5 runs
+ * once without it on purpose (the server then answers [config_error] for every ediabas_* call).
+ */
+export const DESK_ENV_KEYS = ["EDIABASD_PATH", "EDIABAS_AUDIT_LOG", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
+
+/** Why `env` is not a desk environment, or null when it is. */
+export function deskEnvProblem(env: Record<string, string | undefined>): string | null {
+  const problems: string[] = [];
+  if (env.EDIABAS_BACKEND !== "native") problems.push(`EDIABAS_BACKEND must be native (it is ${env.EDIABAS_BACKEND === undefined ? "unset" : `"${env.EDIABAS_BACKEND}"`})`);
+  const missing = DESK_ENV_KEYS.filter((k) => (env[k] ?? "") === "");
+  if (missing.length > 0) problems.push(`not set: ${missing.join(", ")}`);
+  return problems.length === 0 ? null : `the desk environment is incomplete, nothing was started: ${problems.join("; ")}`;
+}
+
 export interface McpDeskDeps {
   /** Starts the server and connects; called only after the arguments, --calls and --out are checked. */
   connect: () => Promise<{ client: Pick<Client, "listTools" | "callTool">; close: () => Promise<void> }>;
+  /** The environment checked before connect (deskEnvProblem); the server is started with process.env. */
+  env: Record<string, string | undefined>;
   out: (text: string) => void;
   err: (text: string) => void;
 }
@@ -107,6 +131,7 @@ async function connectBuiltServer() {
 
 const defaultDeps: McpDeskDeps = {
   connect: connectBuiltServer,
+  env: process.env,
   out: (t) => process.stdout.write(t),
   err: (t) => console.error(t),
 };
@@ -120,6 +145,8 @@ export async function main(argv: string[], deps: McpDeskDeps = defaultDeps): Pro
     calls = parseCalls(readFileSync(a.calls, "utf8"));
     const problem = outProblem(out);
     if (problem !== null) throw new Error(problem);
+    const envProblem = deskEnvProblem(deps.env);
+    if (envProblem !== null) throw new Error(envProblem);
   } catch (e) {
     deps.err(`${e instanceof Error ? e.message : String(e)}\n${USAGE}`);
     return 2;

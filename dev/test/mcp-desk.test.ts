@@ -56,7 +56,7 @@ async function stub(o: StubOpts) {
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const name = req.params.name;
     log.push({ tool: name, args: req.params.arguments ?? {} });
-    if (name === "bridge_health") return { content: [{ type: "text", text: o.health }] };
+    if (name === "bridge_health") return { content: [{ type: "text", text: o.health }], ...(o.errorOn === name ? { isError: true } : {}) };
     if (o.throwsOn === name) throw new Error("the stub broke");
     return { content: [{ type: "text", text: `${name} answer` }], ...(o.errorOn === name ? { isError: true } : {}) };
   });
@@ -105,6 +105,14 @@ describe("runCalls", () => {
     expect(records[3]).toMatchObject({ tool: "ediabas_read_faults", text: null, skipped: expect.stringContaining("ediabas_read_faults") });
   });
 
+  it("a bridge_health error result stops the run even when it shows the replay warning", async () => {
+    const { client, log } = await stub({ health: REPLAY, errorOn: "bridge_health" });
+    const records = await runCalls(client, CALLS);
+    expect(log.map((c) => c.tool)).toEqual(["bridge_health"]);
+    expect(records[0]).toEqual({ tool: "bridge_health", text: REPLAY, isError: true });
+    expect(records.slice(1).map((r) => r.skipped)).toEqual(CALLS.map(() => "bridge_health answered an error"));
+  });
+
   it("a server with no bridge_health is refused before any call", async () => {
     const { client, log } = await stub({ health: REPLAY, noHealth: true });
     await expect(runCalls(client, CALLS)).rejects.toThrow(/bridge_health/);
@@ -133,18 +141,32 @@ describe("mcp-desk.ts", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  async function run(health: string, argv?: string[]) {
-    const s = await stub({ health });
+  /** The environment a desk run needs before it starts the server (values are never used: connect is the stub). */
+  const DESK_ENV = {
+    EDIABAS_BACKEND: "native",
+    EDIABASD_PATH: "/t/replay-build",
+    EDIABAS_AUDIT_LOG: "/t/mcp-audit.log",
+    XDG_CONFIG_HOME: "/t/config",
+    XDG_STATE_HOME: "/t/state",
+  };
+
+  async function run(health: string, argv?: string[], env: Record<string, string | undefined> = DESK_ENV, opts: Partial<StubOpts> = {}) {
+    const s = await stub({ health, ...opts });
+    let connected = false;
     const callsFile = join(root, "calls.json");
     writeFileSync(callsFile, JSON.stringify(CALLS));
     const out: string[] = [];
     const err: string[] = [];
     const code = await main(argv ?? ["--calls", callsFile, "--out", join(root, "out")], {
-      connect: async () => ({ client: s.client, close: () => s.client.close() }),
+      connect: async () => {
+        connected = true;
+        return { client: s.client, close: () => s.client.close() };
+      },
+      env,
       out: (t) => out.push(t),
       err: (t) => err.push(t),
     });
-    return { code, out: out.join(""), err: err.join(""), log: s.log };
+    return { code, out: out.join(""), err: err.join(""), log: s.log, connected };
   }
 
   it("writes bridge_health's text and one file per call, exit 0", async () => {
@@ -163,5 +185,34 @@ describe("mcp-desk.ts", () => {
     const again = await run(REPLAY);
     expect(again.code).toBe(2);
     expect(again.log).toEqual([]);
+  });
+
+  it("exit 1 after a call throws: its file says no result, the rest say skipped", async () => {
+    const r = await run(REPLAY, undefined, DESK_ENV, { throwsOn: "ediabas_read_faults" });
+    expect(r.code).toBe(1);
+    expect(r.log.map((c) => c.tool)).toEqual(["bridge_health", "ediabas_vehicle_status", "ediabas_read_faults"]);
+    expect(readFileSync(join(root, "out", "01-ediabas_vehicle_status.txt"), "utf8")).toBe("ediabas_vehicle_status answer");
+    expect(readFileSync(join(root, "out", "02-ediabas_read_faults.txt"), "utf8")).toMatch(/^\(no result: .+\)\n$/);
+    expect(readFileSync(join(root, "out", "03-ediabas_read_faults.txt"), "utf8")).toMatch(/^\(skipped: call 2 \(ediabas_read_faults\) gave no result: .+\)\n$/);
+    expect(r.out).toMatch(/02-ediabas_read_faults\.txt: gave no result: /);
+    expect(r.out).toMatch(/03-ediabas_read_faults\.txt: skipped: /);
+  });
+
+  it("exit 2 before the server starts when the desk environment is incomplete, naming what is missing", async () => {
+    for (const key of Object.keys(DESK_ENV)) {
+      const r = await run(REPLAY, undefined, { ...DESK_ENV, [key]: key === "EDIABAS_BACKEND" ? undefined : "" });
+      expect(r.code, key).toBe(2);
+      expect(r.connected, key).toBe(false);
+      expect(r.err, key).toContain(key);
+      expect(r.log, key).toEqual([]);
+    }
+    const vm = await run(REPLAY, undefined, { ...DESK_ENV, EDIABAS_BACKEND: "vm" });
+    expect(vm.code).toBe(2);
+    expect(vm.err).toContain("EDIABAS_BACKEND");
+    const two = await run(REPLAY, undefined, { EDIABAS_BACKEND: "native", EDIABASD_PATH: "/t/r", XDG_CONFIG_HOME: "/t/c", XDG_STATE_HOME: "/t/s" });
+    expect(two.code).toBe(2);
+    expect(two.err).toContain("EDIABAS_AUDIT_LOG");
+    // EDIABAS_DATA_DIR is not required: step 5 runs once without it on purpose.
+    expect(DESK_ENV).not.toHaveProperty("EDIABAS_DATA_DIR");
   });
 });

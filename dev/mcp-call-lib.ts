@@ -25,7 +25,8 @@ export interface CallOutcome {
   isError: boolean;
 }
 
-interface ToolResult {
+/** A tool result as the client returns it, before its fields are checked (mcp-desk-lib.ts uses it too). */
+export interface ToolResult {
   content?: unknown;
   isError?: unknown;
 }

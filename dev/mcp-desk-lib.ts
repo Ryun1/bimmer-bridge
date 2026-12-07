@@ -8,7 +8,7 @@
  */
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { REPLAY_WARNING } from "../mac-mcp/src/format.ts";
-import { CALL_TIMEOUT_MS, textOf } from "./mcp-call-lib.ts";
+import { CALL_TIMEOUT_MS, textOf, type ToolResult } from "./mcp-call-lib.ts";
 
 export const HEALTH_TOOL = "bridge_health";
 
@@ -26,11 +26,6 @@ export interface CallRecord {
   skipped?: string;
   /** Why a call that was made gave no result (it threw: a timeout, a lost server, a JSON-RPC error). */
   error?: string;
-}
-
-interface ToolResult {
-  content?: unknown;
-  isError?: unknown;
 }
 
 /**

@@ -285,7 +285,15 @@ MCP server (`mac-mcp/dist/index.js`, started with the same Node over stdio), **o
 only**. Build `mac-mcp` first (`npm --prefix mac-mcp run build`): what runs is the build in
 `mac-mcp/dist`. The server gets this process's whole environment, as with `mcp-call.ts` (whose
 server start, result text and 120 s per-call limit this tool reuses), so the caller chooses the
-backend, the engine (`EDIABASD_PATH`, a replay build) and every folder the server writes.
+backend, the engine (`EDIABASD_PATH`, a replay build) and every folder the server writes. Before
+the server starts it requires `EDIABAS_BACKEND=native` and `EDIABASD_PATH`, `EDIABAS_AUDIT_LOG`,
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` set, else exit 2 naming what is missing, so a forgotten
+export cannot write to the owner's audit log (`~/Library/Logs/ediabas-bridge/audit.log`) or state
+folders. `EDIABAS_DATA_DIR` and `EDIABAS_HISTORY_FILE` are not required: without a data folder a
+replay build's server answers every `ediabas_*` call `[config_error]`, which the desk gate checks
+once on purpose. To show nothing reached the owner's folders, list
+`~/.local/state/bimmer-bridge`, `~/Library/Application Support/ediabas-bridge` and
+`~/Library/Logs/ediabas-bridge` before and after a run.
 
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIGR XDG_CONFIG_HOME=… XDG_STATE_HOME=… EDIABAS_DATA_DIR=… \
@@ -301,7 +309,9 @@ older build) or without a tool of the list is refused, and nothing is called. Th
 inside another line, such as a path or a holder line, do not count). An installed engine, reached
 by a wrong `EDIABASD_PATH` or an unset one (the server then falls back to the .NET build), never
 shows it. Then each call once, in order: a tool the server tells a model to repeat
-(`ediabas_sweep`, `ediabas_census`: "repeat until done") is still called once per entry. A call
+(`ediabas_sweep`, `ediabas_census`: "repeat until done") is still called once per entry, so to
+run one to the end, repeat its entry in the list until the last text says it is done (or pass
+the same explicit `budgetSeconds` to each; where a slice ends depends on wall time). A call
 that throws (a timeout, a lost server) stops the rest, which are recorded as skipped, so a
 half-run is never read as a whole one. An error result is not a throw: its text is recorded and
 the run goes on.
@@ -314,7 +324,7 @@ A run that fails before `bridge_health` answers writes nothing.
 
 Exit codes: 0 every call was made (error results included), 1 a call threw (the rest skipped),
 the server did not start, `bridge_health` or a listed tool is missing, or DIR could not be
-written, 2 a usage error (nothing was started), 3 `bridge_health` did not show the replay warning
+written, 2 a usage error or an incomplete environment (nothing was started), 3 `bridge_health` did not show the replay warning
 (nothing else was called; DIR holds its text and the skipped calls).
 
 For the .NET replay build the caller sets `DOTNET_ROOT`, which the server passes on to the engine
