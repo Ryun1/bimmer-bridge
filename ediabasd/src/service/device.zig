@@ -142,8 +142,9 @@ pub const Device = struct {
         return resolveWith(self.cfg, buf, if (builtin.is_test) self.find else findCable, log);
     }
 
-    /// The open, in this file's order (its head).
-    fn openFn(ctx: *anyopaque) live.OpenResult {
+    /// The open, in this file's order (its head). `noinline`: the installed executable's symbol
+    /// check (src/main.zig) requires it by name, ReleaseSafe included.
+    noinline fn openFn(ctx: *anyopaque) live.OpenResult {
         const self: *Device = @ptrCast(@alignCast(ctx));
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch.deinit();

@@ -909,7 +909,9 @@ test "every function the symbol checks look for is noinline" {
     // In ReleaseSafe a function called from one place is inlined into its caller, and its name
     // leaves the symbol table: a device open linked into a binary would then pass the check
     // unseen. Each function the device needles (testing/symbols.zig, main.zig) and main.zig's
-    // recording needles name is declared `noinline`, so a binary that links it keeps its name.
+    // recording needles name is declared `noinline`, so a binary that links it keeps its name;
+    // so is the device opener's open, which main.zig's check requires the installed binary to
+    // hold (plan 5, task 15).
     // Files are from the repository root; names are built from pieces, as the needles are.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -921,14 +923,17 @@ test "every function the symbol checks look for is noinline" {
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Device" },
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "DeviceOpts" },
         .{ .file = &.{ "kline", "src", "port.zig" }, .name = "op" ++ "en" },
-        // The session's recording opens, the recording loader and the recording writer.
+        // The session's recording opens and the recording loader. The recording writer is no
+        // needle since plan 5, task 15: the installed binary links it, for the device open's
+        // recordDir.
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Re" ++ "play" },
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Re" ++ "playOpts" },
         .{ .file = &.{ "kline", "src", "recording.zig" }, .name = "lo" ++ "ad" },
-        .{ .file = &.{ "kline", "src", "recording.zig" }, .name = "cre" ++ "ate" },
         // The recording opener under testing/ and the dev build's cable maker.
         .{ .file = &.{ "ediabasd", "src", "testing", "re" ++ "play.zig" }, .name = "open" ++ "Session" },
         .{ .file = &.{ "ediabasd", "src", "dev", "re" ++ "play_cable.zig" }, .name = "from" ++ "Config" },
+        // The device opener's open, which main.zig's check requires (`device.Device.openFn`).
+        .{ .file = &.{ "ediabasd", "src", "service", "device.zig" }, .name = "open" ++ "Fn" },
     };
     // The device needles this list covers: a needle added to testing/symbols.zig's list fails
     // here until its function is added above.

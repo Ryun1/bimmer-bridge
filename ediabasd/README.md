@@ -52,10 +52,10 @@ Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe
 ReleaseFast removes the bounds checks of a parser that reads files from the Ecu folder: it is
 not for anything shipped. The symbol checks (below) find functions by name in the symbol table,
 and ReleaseSafe inlines a function into its caller and drops its name: every function they look
-for, a needle (libkline's device and recording opens, its recording loader and writer, the
-recording opener under `testing/`, the dev build's cable maker) or a canary, is declared
-`noinline`, and "every function the symbol checks look for is noinline" (`src/root.zig`) holds
-the needles' to it. Every libkline open of a device goes through `Port.open`, the one open of
+for, a needle (libkline's device and recording opens, its recording loader, the recording
+opener under `testing/`, the dev build's cable maker) or a canary (the device opener's open
+among them), is declared `noinline`, and "every function the symbol checks look for is
+noinline" (`src/root.zig`) holds the needles' and the device opener's to it. Every libkline open of a device goes through `Port.open`, the one open of
 the device path and `noinline`, so a binary that links any device open holds its name. The
 needles that name a test helper or dev tool by its module (`scripted_runner`, `link_cases`, …)
 name no `noinline` function, and a helper inlined whole would leave none of its names. The
