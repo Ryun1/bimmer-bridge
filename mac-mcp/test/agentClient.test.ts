@@ -59,7 +59,7 @@ function changingTokens(initial: string, next: string): TokenSource & { refresh:
 
 function config(env: Record<string, string> = {}): Config {
   // The VM MAC comes from the environment so discovery never runs plutil (see vmMac tests below).
-  return loadConfig({ EDIABAS_VM_MAC: TEST_VM_MAC, ...env }, "/nonexistent-home").config;
+  return loadConfig({ EDIABAS_BACKEND: "vm", EDIABAS_VM_MAC: TEST_VM_MAC, ...env }, "/nonexistent-home").config;
 }
 
 interface Opts {

@@ -51,7 +51,7 @@ is a decision, not an obstacle. Report it.
 | `ediabas_watch` | one allowed status job every 1–10 s for at most 45 s, printing only what changed: for a status while the user presses a key or button |
 
 **Native backend.** If the session offers `bridge_health`, the bridge runs
-its own engine on the Mac (`EDIABAS_BACKEND=native`) instead of the VM. Then call `bridge_health`
+its own engine on the Mac (the default backend; `EDIABAS_BACKEND=vm` selects the VM) instead of the VM. Then call `bridge_health`
 wherever this skill says `vm_health`: it shows the engine, the Ecu folder and the cable. If it
 says the cable is absent, the VM may still have it: ask the user to untick it in UTM's USB menu.
 The bridge itself has no VM windows or screenshots in that mode (see below), and a read the cable layer
