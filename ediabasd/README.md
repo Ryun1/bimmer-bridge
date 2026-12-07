@@ -331,9 +331,10 @@ interpreter reachable:
   a job is ever given (`maxJobTimeoutSeconds`' limit). A longer one, or `waitex $FFFFFFFF` (which
   EdiabasLib passes to `Thread.Sleep` as -1, a sleep without end), fails the job and sleeps
   nothing (`src/interp/clock.zig`'s `max_wait_ms`). EdiabasLib sleeps up to 24.8 days, and a wait
-  is not interruptible, so the job's own timeout could not end it. The cap only bounds that: a job
-  given a shorter timeout can still be held up to 60 s by one wait, until plan 5 decides whether a
-  wait sleeps in slices. A sleep below -1 (`wait`'s
+  is not interruptible, so the job's own timeout could not end it. The cap only bounds that. Under
+  the job service (plan 5) a wait sleeps in slices and ends at the service's cancel (D65), so there
+  the job's own timeout ends it; outside the job service (the dev runner) one wait can still hold a
+  job up to 60 s. A sleep below -1 (`wait`'s
   seconds times 1000 wrap as a 32-bit unsigned number, then are read as signed) fails as
   EdiabasLib's does.
 - D22 (the roadmap's decision C; the name rule and the size cap proposed, to be confirmed by Ryan):
@@ -641,46 +642,80 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
 
 The job service (plan 5) adds these:
 
-- D60: a stdio request line is measured in bytes, at most 65,536; the .NET engine measures it in
-  UTF-16 units (`StdioServer.cs`, `line.Length`). A line of non-ASCII text longer than 65,536
-  bytes but shorter than 65,536 UTF-16 units is read by the .NET engine and refused here with
-  "a request line must be at most 65536 bytes.": this engine fails closed.
-  `dev/golden/stdio-cases.json` holds two such lines (`line: 40,000 é in args (80,000 bytes)`,
-  which the reference then refuses as a body larger than 64 KB, and `line: params of 65,536
-  bytes, mostly é (65,569 bytes)`, which it parses and hands to the service).
-- D61 (proposed for the owner, P5-R14; the job service is not yet reachable, D1): the run-time
-  screen refuses a job whose description the info section lets two readers read differently.
-  `src/sgbd.zig` reads a job's description and argument rows as the VM agent's `SgbdFile.cs`
-  does, and `describe` shows that reading. The reference's run-time screen reads them through
-  EdiabasLib's `_JOBCOMMENTS` and `_ARGUMENTS` (`EdiabasNet.ReadDescriptions`,
-  `JobDescriptions.IgnoreCase`, the result getters), which read some shapes otherwise: a key
-  such as `jobname:` or `arg:` in another case (it starts a block or a row but its value is not
-  read), an `ARGCOMMENT` after `RESULT` lines (it joins the last argument), two blocks whose names
-  differ only in case (the upper-case one wins, not the first), a `JOBNAME` line with a CR, NUL
-  or space around the name (never found), a line past 1,097 bytes (cut, its rest read as a line
-  of its own), a CR or NUL at a line's end (kept), and a last line without a newline (not read).
-  `sgbd.zig` reads the info section a second time as EdiabasLib does and flags each job
-  (`screen_differs`) whose description lines or argument rows differ; `describe` never reads
-  the flag, and the screen answers that a flagged job has no description, so it is refused
-  (`job_needs_review`) until the owner pins it. `dev/golden/job-cases.json`'s `screen: shape:`
-  cases hold the reference's answer for each shape on `fix_shapes.prg`: it refuses every one,
-  eight of them with another message than "has no description" (the list in
-  `src/testing/fixtures.zig`), and runs the two controls (a lower-case `jobcomment:` or
-  `argcomment:`, which neither reads). The cost: a job in an oddly written SGBD needs the
-  owner's pin, also where the reference would have passed it (a flagged job whose two readings
-  differ only by a CR the pin's trim removes). The installed `describe` reads these shapes as
-  the VM agent's static reader does, so it can show "passed" for a job the run-time screen
-  refuses; its review is advisory.
+- D60 (proposed, to be confirmed by Ryan): a stdio request line is measured in bytes, at most
+  65,536; the .NET engine measures it in UTF-16 units (`StdioServer.cs`, `line.Length`). A line of
+  non-ASCII text longer than 65,536 bytes but shorter than 65,536 UTF-16 units is read by the .NET
+  engine and refused here with "a request line must be at most 65536 bytes.": this engine fails
+  closed. `dev/golden/stdio-cases.json` holds two such lines (`line: 40,000 é in args (80,000
+  bytes)`, which the reference then refuses as a body larger than 64 KB, and `line: params of
+  65,536 bytes, mostly é (65,569 bytes)`, which it parses and hands to the service). The cost if
+  rejected: the line limit would be counted in UTF-16 units, so a line of up to about 196 KB of
+  UTF-8 would be read whole. Kept wrongly: a caller that sends a long non-ASCII line gets a
+  line-level refusal where the reference reads it.
+- D61 (proposed for the owner, P5-R14, P5-R41, P5-R44; the job service is not yet reachable,
+  D1): the run-time screen refuses, whatever the agent config approves, a job whose description
+  the info section lets two readers read differently. `src/sgbd.zig` reads a job's description
+  and argument rows as the VM agent's `SgbdFile.cs` does, and `describe` shows that reading. The
+  reference's run-time screen reads them through EdiabasLib's `_JOBCOMMENTS` and `_ARGUMENTS`
+  (`EdiabasNet.ReadDescriptions`, `JobDescriptions.IgnoreCase`, the result getters), which read
+  some shapes otherwise: a key such as `jobname:` or `arg:` in another case (it starts a block or
+  a row but its value is not read), an `ARGCOMMENT` after `RESULT` lines (it joins the last
+  argument), two blocks whose names differ only in case (the upper-case one wins, not the first),
+  a `JOBNAME` line with a CR, NUL or space around the name (never found), a line past 1,097 bytes
+  (cut, its rest read as a line of its own), a CR or NUL at a line's end (kept), and a last line
+  without a newline (not read). `sgbd.zig` reads the info section a second time as EdiabasLib
+  does and flags each job (`screen_differs`) whose description lines or argument rows differ;
+  `describe` never reads the flag. A flagged job does not run through the job service, pinned or
+  not: the screen refuses it before any approval is looked at (`job_needs_review`), with "JOB's
+  description is written in a form this engine and EdiabasLib read differently, so it cannot be
+  shown to be a read, and no approval in the agent config can change that.", details `{ ecu,
+  job, description: null, matched: [], screenDiffers: true }`. `screenDiffers` is this engine's
+  own field: the reference never sends it, and no other refusal carries it; mac-mcp reads it to
+  say that no approval can help (P5-R44). A pin of the hash `describe` shows matches nothing
+  here, since `describe`'s reading is not the one the reference screens. Only a job the policy
+  names exactly (not screened) runs. `dev/golden/job-cases.json`'s `screen: shape:` cases hold
+  the reference's answer for each shape on `fix_shapes.prg`: it refuses eleven, all named in
+  `src/testing/fixtures.zig` and `src/testing/job_cases.zig` as refused with another message
+  (P5-R36 b, widened by P5-R44 to `details.screenDiffers`): eight for what its own reading finds,
+  three as having no description. It runs the two controls (a lower-case `jobcomment:` or
+  `argcomment:`, which neither reads). The cost: a job in an oddly written SGBD cannot be run
+  through the job service at all until the owner decides (task 14, when the flagged jobs on his
+  files are counted), also where the reference runs it. Task 13's screen of the fixtures shows
+  four such rows (`zig_refuses_more`): the flag covers description and argument rows alike, so
+  the three jobs flagged only for their argument rows (a lower-case `arg:`, an `ARGCOMMENT` after
+  `RESULT`, a last line without a newline) are refused also when called with no arguments, where
+  the reference runs them; and a job whose two readings differ only by a CR at a comment line's
+  end, which the reference's screen passes. Nothing is let through that the reference refuses.
+  The fuller fix, for the owner: the screen reads a flagged job's description as EdiabasLib does,
+  so a pin of that reading holds. The installed `describe` reads these shapes as the VM agent's
+  static reader does, so it can show "passed" for a job the run-time screen refuses; its review
+  is advisory.
+- D62 (proposed, to be confirmed by Ryan): three answers of the screen's file reading
+  (`src/service/job_screen.zig` `Files`) are not the reference's. A group file given as the file
+  to read is `sgbd_unreadable` ("a group file is not an SGBD; the screen reads its variant"):
+  the reference's screen runs `_JOBCOMMENTS` on the SGBD the engine loaded, which for a group is
+  its variant, so it has no such answer; only a caller's mistake reaches this. A file that is
+  gone between the folder check and the read is `ecu_not_found`, where the reference's
+  `_JOBCOMMENTS` fails with the engine's own error for a missing object file. A file `sgbd.zig`'s
+  structural checks reject (a job name outside `[A-Za-z0-9_]`, D46; a table it judges not a
+  table; the 32 MiB cap) is `sgbd_unreadable` with the parser's reason, where the reference's
+  screen reads `_JOBCOMMENTS` through the engine that loaded the file. All three refuse the job.
+  The cost if rejected: the screen would read descriptions through the interpreter, as the
+  reference does, for these files too. Kept wrongly: a job of such a file is refused where the
+  reference might screen and run it.
 - D63 (proposed, to be confirmed by Ryan; P5-R8, P5-R9 c): a stdio line that holds ill-formed
   UTF-8 is not a request here: it is answered `bad_request` ("each line must be one JSON object
   …", `"id": null`). The .NET engine reads stdin as UTF-8 with each bad sequence replaced by
   U+FFFD and answers the line as a request. `dev/golden/stdio-cases.json` holds seven such
-  lines, each named in `src/stdio.zig`'s cases test: three outside any string or with no `job`
-  (the reference: "job is required and must be a string."), three inside `ecu` and one inside
-  the `args` of an otherwise well-formed `job` (`line: C0 AF (ill-formed UTF-8) in the args of a
+  lines, each named in `src/stdio.zig`'s cases test: three inside `ecu`, with no `job` (the
+  reference: "job is required and must be a string."), three inside `ecu` and one inside the
+  `args` of an otherwise well-formed `job` (`line: C0 AF (ill-formed UTF-8) in the args of a
   well-formed job`; the reference: `job_not_allowed` by the shape rule, `shape.ecu` or
   `shape.args`, which no U+FFFD passes). On every line on file both refuse and nothing runs;
-  the reference refuses by its shape rule after reading the line, this engine before. The cost
+  the reference refuses by its shape rule after reading the line, this engine before. Off the
+  file, for `ecus` or `describe` (P5-R36 a): an ill-formed `filter` or `ecu` is read by the
+  reference as U+FFFD, and it answers a listing or `ecu_not_found` (a file read; nothing reaches
+  the car), where this engine refuses the line. The cost
   if rejected: the line reader would read ill-formed UTF-8 as U+FFFD, and the shape rule alone
   would keep such a job from running. Kept wrongly: a caller that sends Latin-1 bytes gets a
   line-level refusal where the reference names the parameter.
@@ -694,13 +729,40 @@ The job service (plan 5) adds these:
   `ecu` (the front's catch). This engine answers each line: an unknown method, the id as U+FFFD
   with the method's answer, an unknown key, and `job_not_allowed` (`shape.ecu`) for describe's
   U+FFFD ecu. `dev/golden/stdio-cases.json` holds the four (`line: lone surrogate escape in …`),
-  each named. Nothing runs on any of them. The cost if rejected: the stdio front would have to
+  each named. Nothing runs on any of them. This changes the installed Zig engine's own answer,
+  not only the comparison with the reference: before task 10 its `std.json` refused any line
+  holding a lone surrogate escape as `bad_request` with `id: null`. The cost if rejected: the stdio front would have to
   end the process, or answer `internal_error`, where it now answers. Kept wrongly: a caller that
   relies on the process ending sees an answer instead.
-- D62: two answers of the screen's file reading (`src/service/job_screen.zig` `Files`) are not
-  the reference's. A group file given as the file to read is `sgbd_unreadable` ("a group file
-  is not an SGBD; the screen reads its variant"): the reference's screen runs `_JOBCOMMENTS` on
-  the SGBD the engine loaded, which for a group is its variant, so it has no such answer; only
-  a caller's mistake reaches this. A file that is gone between the folder check and the read
-  is `ecu_not_found`, where the reference's `_JOBCOMMENTS` fails with the engine's own error for
-  a missing object file. Both refuse the job.
+- D65 (proposed, to be confirmed by Ryan; preflight P5-F7): under the job service, a job's
+  `wait` or `waitex` sleeps in slices of at most 50 ms (`src/service/engine_runner.zig`,
+  `sleep_slice_ms`, `slicedSleep`) and stops sleeping once the job is cancelled (the service's
+  break at the job's timeout); the job then ends cancelled at its next instruction. The slices
+  add up to the wait asked for. The reference's `Thread.Sleep` is never cut short, so a job in a
+  wait longer than its timeout and the 10 s grace leaves the request stuck (exit 3). The cost if
+  rejected: such a job makes the process exit 3 where it would have stopped. Kept wrongly: a
+  cancelled job ends inside its wait, where the reference ends it only after the wait.
+- D66 (proposed, to be confirmed by Ryan; preflight P5-F8): a request's `end` runs `ENDE` on the
+  job's worker thread under the same 10 s grace as a job (`ende_grace_ms`); an `ENDE` that has
+  not finished by then leaves the request stuck, as a job that did not stop does (the answer,
+  the refusal latch checked, exit 3). The reference runs `ENDE` (`DisposeLive`,
+  `_live.Dispose()`) on the request thread with no bound, so an `ENDE` that loops or waits
+  blocks it for ever with the cable open, until the Mac kills the process at 75 s. A cancelled
+  job's flag is cleared before `ENDE`, so `ENDE` keeps its full waits, as upstream's `Dispose`
+  does. The cost if rejected: `ENDE` unbounded again, outside the grace and the stuck exit. Kept
+  wrongly: an `ENDE` that needs more than 10 s is cut off, and the cable is closed by the exit.
+- D67 (proposed, to be confirmed by Ryan; preflight P5-F9): with `traceDir` set, one job's trace
+  in `ifh.trc` stops at 64 MiB (`trace_cap_bytes`), followed by one line, `ediabasd: the trace of
+  this job was cut at 64 MiB`. EdiabasLib's trace has no bound, and a job that loops until its
+  timeout writes gigabytes at interpreter speed. The cost if rejected: one such job with
+  `traceDir` set can fill the disk. Kept wrongly: a trace longer than 64 MiB that someone needed
+  is cut.
+- D68 (proposed, to be confirmed by Ryan; P5-R43): when the job's worker thread cannot be started
+  (a thread limit, no memory; `engine_runner.zig`, `spawn`), nothing runs on the request thread,
+  where no timeout, cancel or grace could bound it. A job answers SYS-0000 and runs nothing; an
+  `ENDE` that cannot start is skipped, and the request's end goes on to the refusal latch's read
+  and the cable's close. The reference sets its state to busy before `Thread.Start`, so a start
+  that throws leaves the job's exception and a busy state the service ends as timeout, then
+  stuck; it runs `ENDE` on the request thread, so it never skips it. The cost if rejected: a job
+  or an `ENDE` would run inline, unbounded, with the cable open. Kept wrongly: on a machine that
+  cannot start a thread, the session ends without `ENDE`, where the reference runs it.
