@@ -1,14 +1,19 @@
 # ediabasd (Zig)
 
-The read-only half of the native engine, in Zig: `ediabasd-zig`. It lists the Ecu folder,
-describes SGBD files (their jobs, arguments, results, tables and verdicts under the job policy)
-and reports its health, on the same JSON lines and command line as the .NET engine in
-`engine/ediabasd-net` ([docs/api.md](../docs/api.md#ediabasd-stdio-native-engine)).
+The native engine in Zig: `ediabasd-zig`, a port of the .NET engine in `engine/ediabasd-net`
+(the reference), on the same JSON lines and command line
+([docs/api.md](../docs/api.md#ediabasd-stdio-native-engine)). It lists the Ecu folder, describes
+SGBD files (their jobs, arguments, results, tables and verdicts under the job policy) and reports
+its health; its job service ([below](#the-job-service)) answers `job` and `jobs` as the .NET
+engine does, on a cable it is given.
 
-It reads the SGBD files themselves and runs no job. Since plan 5, task 10 the binary links the
-job service, the interpreter core ([below](#the-interpreter-core)) and the link
-([below](#the-link)), but its front is given no cable, so `job` and `jobs` answer
-`no_interpreter` before their params are read (D1, and [the barrier](#what-keeps-the-installed-binary-from-the-cable)).
+The installed binary runs no job. Since plan 5, task 10 it links the job service, the
+interpreter core ([below](#the-interpreter-core)) and the link ([below](#the-link)), but its
+front is given no cable, so `job` and `jobs` answer `no_interpreter` before their params are
+read (D1, and [the barrier](#what-keeps-the-installed-binary-from-the-cable)). The job service
+runs in the tests and in the dev build on a recording, `ediabasd-replay`
+([below](#the-dev-build-on-a-recording-ediabasd-replay)). The device opener that would give the
+installed binary a cable, `src/service/device.zig`, is plan 5's task 15 and is not yet built.
 It never opens the cable, sets a line, sends anything or writes a latch. `health` asks the cable
 layer (`kline`) only for the cable's state, its holders and the frame gate's identity, none of
 which opens the device. `unlatch` removes a latch the .NET engine wrote.
@@ -60,9 +65,49 @@ ediabasd unlatch                                 prints the latch and removes it
 ```
 
 Each prints the response as indented JSON. Exit 0 ok, 1 error response, 2 usage, 78 config
-error. The config, the audit log and the state folder are the .NET engine's. Both engines append
+error. The replay build `ediabasd-replay` adds `ediabasd-replay job ECU JOB [--args A] [--results
+R] [--timeout N]`, and exits 3 when a request left a job that does not stop (`serve` too); the
+installed binary has no `job` (D1). The config, the audit log and the state folder are the .NET engine's. Both engines append
 to the same audit log; this one writes `zig-stdio` (serve) or `zig-cli` (a command) as a line's
 origin where the .NET engine writes `stdio` or `cli`, so the two can be told apart.
+
+## The job service
+
+`src/service/` ports what a native `job` or `jobs` request goes through in the .NET engine:
+`vm-agent/EdiabasAgent.Core/EdiabasService.cs` and the files beside it, and
+`engine/ediabasd-net/NativeEdiabasApi.cs` under them (plan 5, tasks 1 to 11). Each file's doc
+comment names what it ports.
+
+| File | What it is | Its reference |
+|---|---|---|
+| `service/request.zig` | `job` and `jobs` bodies parsed; an `args` text as Windows-1252 bytes (`src/win1252.zig`) | `RequestParsing.cs`; `NativeEdiabasApi.cs` |
+| `service/error_map.zig` | an EDIABAS error code and text as the answer; the reserved codes 9001 to 9008 | `EdiabasErrorMap.cs` |
+| `service/shaping.zig` | a finished job's result sets as the answer | `ResultShaping.cs` |
+| `service/job_screen.zig` | the run-time description and argument screen and the pins, reading the SGBD file | `EdiabasService.cs` `ScreenJob`, `CheckPin`, `ScreenArguments` |
+| `service/runner.zig` | the `Runner` seam: what the service asks of an engine | `IEdiabasApi` |
+| `service/service.zig` | items, batches, timeouts, the time budget, cancel, the 10 s grace (`break_grace_ms`), audit items | `EdiabasService.cs` `RunJob`, `RunJobs`, `RunItem`, `Execute`, `BreakAndSettle` |
+| `service/cable.zig` | the `Cable` a front is given: a session opener, a holder check, its health | `ILiveCable`, `EdiabasdHost.CableBusy` |
+| `service/engine_runner.zig` | the `Runner` on the interpreter: an offline and a live engine, group variants, one worker thread per job, the cable's reason, the latch's writes | `NativeEdiabasApi.cs` |
+| `src/latch.zig`, `src/variants.zig` | `latch.json` and `variants.json`, as the .NET engine reads and writes them (`src/state_files.zig`) | `RefusalLatch.cs`, `VariantCache.cs` |
+| `src/front.zig`, `src/stdio.zig`, `src/cli.zig` | `job` and `jobs` dispatched (the latch, the gate's identity, then the service); the stuck exit 3; the command line, with a `Setup` that says which cable a binary has | `Front.cs`, `StdioServer.cs`, `Cli.cs` |
+| `service/device.zig` | the device opener, behind the latch, the gate's identity and the holder check | task 15, not yet built |
+
+The golden files they are held to are the .NET engine's answers
+([dev/golden/README.md](../dev/golden/README.md)): `request-cases.json` and `stdio-cases.json`
+(`request.zig`, `stdio.zig`), `error-cases.json` (`error_map.zig`), `service-cases.json` (over a
+scripted runner, `src/testing/scripted_runner.zig`: `service.zig`, `shaping.zig`,
+`job_screen.zig`), `job-cases.json` (through the whole front on fixture SGBDs and recordings:
+`src/testing/job_cases.zig`, and the replay build's tests) and `state-files.json` (`latch.zig`,
+`variants.zig`).
+
+What `job` does differently from the .NET engine, besides the numbered differences below:
+`_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` as a client's job answer `SYS-0008` (D29);
+`traceDir` holds `ifh.trc` only (D67); the screen reads the SGBD file, not `_JOBCOMMENTS` (D61,
+D62); a group with no cached variant is resolved at the car before the screen, under the job's
+timeout, and stored; the gate's identity is fixed when the engine is built; and the VM-only
+paths (queue wait, a client that has gone, the BMW-tool conflict check, a DLL that fails to
+load) are not ported. [docs/api.md](../docs/api.md#ediabasd-stdio-native-engine), "The Zig
+engine", has them for a client.
 
 ## The interpreter core
 
