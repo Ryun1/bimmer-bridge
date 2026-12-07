@@ -255,7 +255,9 @@ fn devValue(cfg: config.Config, name: []const u8) ?Value {
 /// Program.MakeHost and ReplaySource.FromConfig: the state folder checked again (as the loaded
 /// config names it), the two keys, the source and recordDir; the cable, or null after the
 /// config error is written to `err`. A cli.CableFn. The cable lives as long as the process.
-pub fn fromConfig(io: std.Io, gpa: Allocator, arena: Allocator, cfg: config.Config, err: *std.Io.Writer) anyerror!?cable_mod.Cable {
+/// `noinline`: a needle of the installed executable's symbol check (src/main.zig), found by name
+/// in the dev build by src/dev/replay_main.zig's test, ReleaseSafe included.
+pub noinline fn fromConfig(io: std.Io, gpa: Allocator, arena: Allocator, cfg: config.Config, err: *std.Io.Writer) anyerror!?cable_mod.Cable {
     if (!try ownStateDir(io, arena, cfg.state_dir, &.{homeOf(null)})) return refuse(err, state_required);
     if (!try claimStateDir(io, arena, cfg.state_dir)) return refuse(err, state_not_own);
     const source = switch (devValue(cfg, "replay") orelse return refuse(err, replay_required)) {
