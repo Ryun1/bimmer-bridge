@@ -692,6 +692,7 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
     ["job_not_allowed", "refused", { ecu: "NVE_65", job: "STEUERN_X", rule: "deny.ecuJob" }],
     ["job_needs_review", "review", { ecu: "NVE_65", job: "STATUS_X", description: "Steuern", matched: ["steuern"] }],
     ["job_needs_review", "review", { ecu: "NVE_65", job: "STATUS_X", description: "" }],
+    ["job_needs_review", "review", { ecu: "NVE_65", job: "STATUS_X", description: null, matched: [], screenDiffers: true }],
     ["ecu_not_found", "no such file", { ecu: "NVE_66" }],
     ["job_not_found", "no such job", { ecu: "NVE_65", job: "X" }],
     ["table_not_found", "no such table", { ecu: "NVE_65", job: "T" }],
@@ -775,6 +776,15 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
       "The engine did not run NVE_65 STATUS_X: the job has no description, so the engine cannot tell that it only reads. " +
         "The user decides whether this job is safe to run; do not try to get the same reading another way.",
     );
+    // P5-R41, P5-R44: a job the Zig engine flags (`screenDiffers`) cannot be approved, so no
+    // approval is offered; any other value of the key keeps the no-description text.
+    const FLAGGED =
+      "The engine did not run NVE_65 STATUS_X: its description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read. " +
+      "No approval in reviewedJobs can change that, so do not ask the user to approve it: tell the user it was refused, and do not try to get the same reading another way.";
+    expect(engineError("job_needs_review", "x", { ecu: "NVE_65", job: "STATUS_X", description: null, matched: [], screenDiffers: true }).message).toBe(FLAGGED);
+    for (const other of [false, "true", 1, null]) {
+      expect(engineError("job_needs_review", "x", { ecu: "NVE_65", job: "STATUS_X", description: null, matched: [], screenDiffers: other }).message).toContain("the job has no description");
+    }
     expect(engineError("bad_request", "unknown param", { parameter: "foo" }).message).toBe(
       'The engine rejected the request as malformed (parameter foo). The engine said: "unknown param". Check the arguments.',
     );

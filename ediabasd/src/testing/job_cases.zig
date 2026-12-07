@@ -523,7 +523,9 @@ fn allowedFor(name: []const u8) ?Allowed {
 }
 
 /// `expect` with each response's `error.message` removed, and of its details the description
-/// the screen read and what in it matched: the reading P5-R14 b names, which the message says.
+/// the screen read and what in it matched: the reading P5-R14 b names, which the message says;
+/// and `screenDiffers` when it is true, the mark of a job sgbd.zig flags, which the reference
+/// never sends (P5-R44 widens P5-R36 b by it). Any other value of it stays and is compared.
 /// The code, the ECU, the job, the audit line, the latch, the variants and the opens stay.
 fn withoutMessages(a: Allocator, expect: Value) !Value {
     const copy = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, expect, .{}), .{});
@@ -536,6 +538,9 @@ fn withoutMessages(a: Allocator, expect: Value) !Value {
             if (e.object.getPtr("details")) |d| if (d.* == .object) {
                 _ = d.object.orderedRemove("description");
                 _ = d.object.orderedRemove("matched");
+                if (d.object.get("screenDiffers")) |f| if (f == .bool and f.bool) {
+                    _ = d.object.orderedRemove("screenDiffers");
+                };
             };
         };
     }

@@ -45,7 +45,8 @@ const ediabas_error = "ediabas_error";
 pub const Text = union(enum) { lines: []const []const u8, absent, differs, failed: describe.Failure };
 
 /// The refusal of a job `Text.differs` answers (ruling P5-R41): no pin can match a description
-/// this screen does not read, so the message offers no approval.
+/// this screen does not read, so the message offers no approval, and the details carry
+/// `screenDiffers: true` (ruling P5-R44).
 const differs_fmt = "{s}'s description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.";
 
 /// One `_ARGUMENTS` row: `ARG` and its `ARGCOMMENT` lines joined by a line feed (UTF-8; null
@@ -195,7 +196,14 @@ fn readDescription(arena: Allocator, p: *const policy.Policy, source: Source, fi
         .failed => |f| return .{ .failed = f },
         .absent => return .{ .ok = null },
         // Refused before any pin is looked at: the same answer pinned or not (P5-R41).
-        .differs => return .{ .failed = try needsReview(arena, try std.fmt.allocPrint(arena, differs_fmt, .{job}), ecu, job, null, &.{}) },
+        .differs => {
+            const f = try needsReview(arena, try std.fmt.allocPrint(arena, differs_fmt, .{job}), ecu, job, null, &.{});
+            // P5-R44: the details say so too, so a client can word it without offering an
+            // approval; the reference never sends the key, and no other refusal carries it.
+            var details = f.details.object;
+            try details.put(arena, "screenDiffers", .{ .bool = true });
+            return .{ .failed = .{ .code = f.code, .message = f.message, .details = .{ .object = details } } };
+        },
         .lines => |l| l,
     };
     var kept: std.ArrayList([]const u8) = .empty;
@@ -517,6 +525,12 @@ fn expectRefused(code: []const u8, message: []const u8, v: Verdict) !describe.Fa
             return f;
         },
     }
+}
+
+/// P5-R44: a flagged job's refusal carries `details.screenDiffers` true.
+fn expectFlagged(f: describe.Failure) !void {
+    const v = try field(f.details, "screenDiffers");
+    try testing.expect(v == .bool and v.bool);
 }
 
 fn detailString(f: describe.Failure, key: []const u8) !?[]const u8 {
@@ -891,6 +905,8 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
     // 'screen: a job the file does not hold': no description.
     const absent = try expectRefused(job_needs_review, "STATUS_FEHLT has no description, so it cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_FEHLT", null));
     try testing.expectEqual(null, try detailString(absent, "description"));
+    // P5-R44: only a flagged job's refusal carries details.screenDiffers; this one is approvable.
+    try testing.expectError(error.MissingField, field(absent.details, "screenDiffers"));
 
     // A file that does not parse keeps sgbd_unreadable: the screen refuses with it.
     const bad = try expectRefused("sgbd_unreadable", "BAD's SGBD file could not be read as one (not an EDIABAS object file). Nothing was sent.", try screenJob(a, &p, &none, src, "BAD", "BAD", "STATUS_X", null));
@@ -978,12 +994,17 @@ test "Files: a job sgbd.zig flags has no description and no argument rows for th
     const gross = try expectRefused(job_needs_review, "STATUS_GROSS's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_GROSS", null));
     try testing.expect((try field(gross.details, "description")) == .null);
     try testing.expectEqual(0, (try field(gross.details, "matched")).array.items.len);
-    _ = try expectRefused(job_needs_review, "STATUS_NACH's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_NACH", "1"));
+    // P5-R44: the details say the job is flagged, so a client can word it without an approval.
+    try expectFlagged(gross);
+    try testing.expectEqual(5, gross.details.object.count());
+    const nach = try expectRefused(job_needs_review, "STATUS_NACH's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_NACH", "1"));
+    try expectFlagged(nach);
     // A pin of the description describe shows (sgbd.zig's reading) does not let it run either,
     // and the answer is the same.
     const pin_gross = try std.fmt.allocPrint(a, "SHAPES:STATUS_GROSS@{s}", .{&screen.descriptionHash("Status lesen")});
     const pinned = try screen.ApprovalList.init(a, &.{pin_gross});
-    _ = try expectRefused(job_needs_review, "STATUS_GROSS's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &pinned, src, "SHAPES", "SHAPES", "STATUS_GROSS", null));
+    const gross_pinned = try expectRefused(job_needs_review, "STATUS_GROSS's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &pinned, src, "SHAPES", "SHAPES", "STATUS_GROSS", null));
+    try expectFlagged(gross_pinned);
 }
 
 test "Files: whitespace-only args are screened, as IsNullOrEmpty lets them through to ScreenArguments" {
