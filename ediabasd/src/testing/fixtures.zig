@@ -1497,8 +1497,8 @@ pub fn fixDs2Extra(arena: std.mem.Allocator) []u8 {
         .build();
 }
 
-/// `noinline`: the symbol checks find it by name in a binary, ReleaseSafe included
-/// (src/testing/symbols.zig).
+/// `noinline`: the canary of the runner's symbol check on the fixtures executable
+/// (src/dev/run_main.zig), found by name, ReleaseSafe included.
 pub noinline fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();

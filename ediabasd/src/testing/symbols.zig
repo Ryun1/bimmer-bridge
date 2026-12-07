@@ -93,8 +93,8 @@ fn sectionHeader(bin: []const u8, shoff: u64, shentsize: u16, k: u64) !*const [6
 
 /// Fails if the symbol table of the binary at `path` lacks `canary` (a stripped build, or one
 /// this check cannot read), and counts the `needles` it holds, printing each if `say`.
-/// `noinline`: the symbol checks find it by name in a binary, ReleaseSafe included
-/// (src/testing/symbols.zig).
+/// `noinline`: the canary of "the check sees what it looks for" (below), found by name,
+/// ReleaseSafe included.
 pub noinline fn count(io: std.Io, a: std.mem.Allocator, path: []const u8, canary: []const u8, needles: []const []const u8, say: bool) !usize {
     const bin = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .unlimited);
     const names = symbolNames(bin) catch |e| {

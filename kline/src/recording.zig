@@ -63,8 +63,8 @@ pub const LoadError = error{ NoDevice, Io, BadRecording, OutOfMemory };
 /// Reads a recording. A missing file is NoDevice; a line that is not a recording event is
 /// BadRecording, as is a field of the wrong JSON type. Absent fields stay null; unknown fields
 /// are ignored, so later versions can add them.
-/// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
-/// (ediabasd/src/testing/symbols.zig).
+/// `noinline`: a needle of the installed executable's symbol check (ediabasd/src/main.zig),
+/// found by name in the dev build by ediabasd/src/dev/replay_main.zig's test, ReleaseSafe included.
 pub noinline fn load(gpa: std.mem.Allocator, path: []const u8) LoadError!Recording {
     var arena = std.heap.ArenaAllocator.init(gpa);
     errdefer arena.deinit();
@@ -170,8 +170,8 @@ pub const Writer = struct {
     start_ns: u64,
     failed: bool = false,
 
-    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
-    /// (ediabasd/src/testing/symbols.zig).
+    /// `noinline`: a needle of the dev build's symbol test (ediabasd/src/dev/replay_main.zig),
+    /// found by name, ReleaseSafe included.
     pub noinline fn create(dir: []const u8) error{Io}!Writer {
         var ts: std.c.timespec = undefined;
         if (std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts) != 0) return error.Io;

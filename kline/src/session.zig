@@ -325,8 +325,9 @@ pub const Session = struct {
     }
 
     /// Opens a recording in place of the cable, replayed leniently. A missing file is NoDevice.
-    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
-    /// (ediabasd/src/testing/symbols.zig).
+    /// `noinline`: a needle of the installed executable's symbol check (ediabasd/src/main.zig),
+    /// found by name in the dev build (ediabasd/src/dev/replay_main.zig) and the root test
+    /// binary (ediabasd/src/testing/symbols.zig), ReleaseSafe included.
     pub noinline fn openReplay(alloc: std.mem.Allocator, recording_path: []const u8) recording.LoadError!*Session {
         return openReplayOpts(alloc, recording_path, .{});
     }
@@ -336,8 +337,9 @@ pub const Session = struct {
     /// device session's does. A strict open of a recording with a recv that has no want (one
     /// from before 2026-12-04) is BadRecording. Unlike a device open, a replay asked to record
     /// fails (Io) when its recording cannot be created: on a replay the recording is the point.
-    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
-    /// (ediabasd/src/testing/symbols.zig).
+    /// `noinline`: a needle of the installed executable's symbol check (ediabasd/src/main.zig),
+    /// found by name in the dev build (ediabasd/src/dev/replay_main.zig) and the root test
+    /// binary (ediabasd/src/testing/symbols.zig), ReleaseSafe included.
     pub noinline fn openReplayOpts(alloc: std.mem.Allocator, recording_path: []const u8, opts: ReplayOptions) recording.LoadError!*Session {
         var r = try recording.load(alloc, recording_path);
         errdefer r.deinit();

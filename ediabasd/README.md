@@ -56,7 +56,11 @@ and ReleaseSafe inlines a function into its caller and drops its name: every fun
 for, a needle (libkline's device and recording opens, its recording loader and writer, the
 recording opener under `testing/`, the dev build's cable maker) or a canary, is declared
 `noinline`, and "every function the symbol checks look for is noinline" (`src/root.zig`) holds
-the needles' to it. The binaries must keep their symbol table: a stripped build fails the checks.
+the needles' to it. Every libkline open of a device goes through `Port.open`, the one open of
+the device path and `noinline`, so a binary that links any device open holds its name. The
+needles that name a test helper or dev tool by its module (`scripted_runner`, `link_cases`, …)
+name no `noinline` function, and a helper inlined whole would leave none of its names. The
+binaries must keep their symbol table: a stripped build fails the checks.
 
 ## Commands
 
@@ -286,8 +290,9 @@ Six checks hold that, each seeing what the others cannot:
   session and port opens, `.openFn`) are found by no binary of this repo; they were shown to
   match only by a build that linked their thing once (task 10, fix round 1), and `job` +
   `_cases` never, which only the build.zig roots test keeps out. It cannot
-  see a raw OS open of a device node written by hand. In ReleaseSafe it sees what it sees in
-  Debug because the functions it looks for are `noinline` (above, "Build").
+  see a raw OS open of a device node written by hand. In ReleaseSafe its device and recording
+  needles see what they see in Debug, as the functions they name are `noinline`; its needles
+  for test helpers and dev tools by module name do not have that guarantee (above, "Build").
 
 The dev build itself is held by "dev/replay_main.zig and dev/replay_cable.zig name nothing
 under service/ but cable.zig" (`src/root.zig`, ten mutations): it imports nothing of libkline

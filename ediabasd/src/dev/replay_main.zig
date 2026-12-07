@@ -14,8 +14,8 @@ const ediabasd = @import("ediabasd");
 const replay_cable = @import("replay_cable.zig");
 const config = ediabasd.config;
 
-/// `noinline`: the symbol checks find it by name in a binary, ReleaseSafe included
-/// (src/testing/symbols.zig).
+/// `noinline`: the canary of this file's symbol check on ediabasd-replay, found by name,
+/// ReleaseSafe included.
 pub noinline fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();

@@ -132,8 +132,11 @@ test {
 //   task 4, Minor 8). The symbol check runs on the build the tests run on (it gates install
 //   through core-tests), its canary fails a build with no symbol table, and every function it
 //   looks for is `noinline` (libkline's C names are `export`, which keep theirs): the test
-//   "every function the symbol checks look for is noinline" below. A device open reached by
-//   some other function of libkline that is inlined is not seen.
+//   "every function the symbol checks look for is noinline" below. Every libkline open of a
+//   device goes through the port's own open (kline/src/port.zig, the one open of the device
+//   path), which is one of them, so a binary that links any device open holds its name. The needles
+//   for test helpers and dev tools by module name (`scripted_runner`, `link_cases`, …) name no
+//   `noinline` function: a helper inlined whole would leave none of its names.
 
 /// A file under src/ (any kind of file: a scan of text does not care what it is), read whole.
 const Source = struct {
@@ -562,6 +565,9 @@ test "every function the symbol checks look for is noinline" {
         .{ .file = &.{ "ediabasd", "src", "testing", "re" ++ "play.zig" }, .name = "open" ++ "Session" },
         .{ .file = &.{ "ediabasd", "src", "dev", "re" ++ "play_cable.zig" }, .name = "from" ++ "Config" },
     };
+    // The device needles this list covers: a needle added to testing/symbols.zig's list fails
+    // here until its function is added above.
+    try std.testing.expectEqual(3, testing.symbols.device_opens.len);
     const root = try std.fs.path.join(a, &.{ try packageDir(), ".." });
     for (decls) |d| {
         const path = try std.fs.path.join(a, &.{ root, try std.fs.path.join(a, d.file) });
@@ -573,6 +579,61 @@ test "every function the symbol checks look for is noinline" {
             return error.TestUnexpectedResult;
         }
     }
+    // And every public open of libkline's session and port, the ones named above and any added
+    // later (an `openFd`), is `noinline`: a needle that matches by prefix (`session.Session.open`
+    // in src/main.zig) sees it in ReleaseSafe too. Read with the tokenizer: the keywords before
+    // `fn` of each `pub` declaration whose name starts with "open".
+    for ([_][]const u8{ "session.zig", "port.zig" }) |file| {
+        const path = try std.fs.path.join(a, &.{ root, "kline", "src", file });
+        const text = try std.Io.Dir.cwd().readFileAllocOptions(std.testing.io, path, a, .unlimited, .of(u8), 0);
+        if (try publicOpensNotNoinline(a, text)) |name| {
+            std.debug.print("{s}: the public \"{s}\" is not `noinline`\n", .{ path, name });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+/// The first `pub` function in `text` whose name starts with "open" and that is not declared
+/// `noinline`, or null.
+fn publicOpensNotNoinline(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
+    var toks: std.ArrayList(std.zig.Token) = .empty;
+    var t = std.zig.Tokenizer.init(text);
+    while (true) {
+        const tok = t.next();
+        if (tok.tag == .eof) break;
+        try toks.append(a, tok);
+    }
+    const items = toks.items;
+    for (items, 0..) |tok, i| {
+        if (tok.tag != .keyword_fn or i + 1 >= items.len or items[i + 1].tag != .identifier) continue;
+        const name = text[items[i + 1].loc.start..items[i + 1].loc.end];
+        if (!std.mem.startsWith(u8, name, "op" ++ "en")) continue;
+        // The declaration's head before `fn`: its keywords, back to the first that is not one.
+        var is_pub = false;
+        var is_noinline = false;
+        var k = i;
+        while (k > 0) {
+            k -= 1;
+            switch (items[k].tag) {
+                .keyword_pub => is_pub = true,
+                .keyword_noinline => is_noinline = true,
+                .keyword_inline, .keyword_export, .keyword_extern => {},
+                else => break,
+            }
+        }
+        if (is_pub and !is_noinline) return name;
+    }
+    return null;
+}
+
+test "publicOpensNotNoinline finds a public open declared without noinline, whatever else it is" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    try std.testing.expectEqual(null, try publicOpensNotNoinline(aa, "pub noinline fn openA() void {}\nfn openB() void {}\npub fn close() void {}\n"));
+    try std.testing.expectEqualStrings("openFd", (try publicOpensNotNoinline(aa, "pub noinline fn openA() void {}\npub fn openFd() void {}\n")).?);
+    try std.testing.expectEqualStrings("openX", (try publicOpensNotNoinline(aa, "const S = struct {\n    pub inline fn openX() void {}\n};\n")).?);
 }
 
 /// What src/link/ and the recording opener under src/testing/ may name of libkline (`k.X` or `k.X.Y`, k being
