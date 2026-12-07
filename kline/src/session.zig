@@ -292,12 +292,16 @@ pub const Session = struct {
 
     /// Opens the cable (FTDI 0403:6001 only) with its lock, exclusive access and the latency
     /// asked for (1 or 16 ms; the caller checks the value).
-    pub fn openDevice(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, latency_ms: u8) OpenError!*Session {
+    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+    /// (ediabasd/src/testing/symbols.zig).
+    pub noinline fn openDevice(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, latency_ms: u8) OpenError!*Session {
         return openDeviceOpts(alloc, path, record_dir, lock_dir, true, latency_ms);
     }
 
     /// openDevice, with the FTDI check optional (tests open ptys).
-    pub fn openDeviceOpts(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, require_ftdi: bool, latency_ms: u8) OpenError!*Session {
+    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+    /// (ediabasd/src/testing/symbols.zig).
+    pub noinline fn openDeviceOpts(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, require_ftdi: bool, latency_ms: u8) OpenError!*Session {
         var p = try Port.open(path, .{ .require_ftdi = require_ftdi, .lock_dir = lock_dir });
         errdefer p.close();
         const latency_ok = if (p.setLatency(latency_ms)) |_| true else |_| false;
@@ -321,7 +325,9 @@ pub const Session = struct {
     }
 
     /// Opens a recording in place of the cable, replayed leniently. A missing file is NoDevice.
-    pub fn openReplay(alloc: std.mem.Allocator, recording_path: []const u8) recording.LoadError!*Session {
+    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+    /// (ediabasd/src/testing/symbols.zig).
+    pub noinline fn openReplay(alloc: std.mem.Allocator, recording_path: []const u8) recording.LoadError!*Session {
         return openReplayOpts(alloc, recording_path, .{});
     }
 
@@ -330,7 +336,9 @@ pub const Session = struct {
     /// device session's does. A strict open of a recording with a recv that has no want (one
     /// from before 2026-12-04) is BadRecording. Unlike a device open, a replay asked to record
     /// fails (Io) when its recording cannot be created: on a replay the recording is the point.
-    pub fn openReplayOpts(alloc: std.mem.Allocator, recording_path: []const u8, opts: ReplayOptions) recording.LoadError!*Session {
+    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+    /// (ediabasd/src/testing/symbols.zig).
+    pub noinline fn openReplayOpts(alloc: std.mem.Allocator, recording_path: []const u8, opts: ReplayOptions) recording.LoadError!*Session {
         var r = try recording.load(alloc, recording_path);
         errdefer r.deinit();
         if (opts.strict) {

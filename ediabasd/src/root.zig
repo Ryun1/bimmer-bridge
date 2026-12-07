@@ -128,11 +128,12 @@ test {
 // - A raw open of a device node through the OS (`std.c.open`, `std.Io.Dir.openFile` on a /dev
 //   path) in any file: the anti-goal is about libkline's openers, and an OS open is not one of
 //   them by name or by symbol. No test catches it (review of task 4, Minor 9).
-// - libkline's C names (its `kline_` entry points) are needles of the source scan and of the
-//   symbol check, but a release build (`zig build install -Doptimize=…`) could inline a call so
-//   that no symbol names it. The symbol check runs on the build the tests run on (it gates
-//   install through core-tests), and its canary fails a build with no symbol table; a call
-//   inlined into a function that keeps its own name is not seen (review of task 4, Minor 8).
+// - A function inlined into its caller leaves no symbol, and ReleaseSafe inlines (review of
+//   task 4, Minor 8). The symbol check runs on the build the tests run on (it gates install
+//   through core-tests), its canary fails a build with no symbol table, and every function it
+//   looks for is `noinline` (libkline's C names are `export`, which keep theirs): the test
+//   "every function the symbol checks look for is noinline" below. A device open reached by
+//   some other function of libkline that is inlined is not seen.
 
 /// A file under src/ (any kind of file: a scan of text does not care what it is), read whole.
 const Source = struct {
@@ -531,6 +532,44 @@ test "the device-open needles are one list in three places: testing/symbols.zig,
         const want = try std.mem.concat(a, u8, pieces[from..]);
         if (!std.mem.eql(u8, want, source)) {
             std.debug.print("the source needle \"{s}\" is not \"{s}\"\n", .{ source, want });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "every function the symbol checks look for is noinline" {
+    // In ReleaseSafe a function called from one place is inlined into its caller, and its name
+    // leaves the symbol table: a device open linked into a binary would then pass the check
+    // unseen. Each function the device needles (testing/symbols.zig, main.zig) and main.zig's
+    // recording needles name is declared `noinline`, so a binary that links it keeps its name.
+    // Files are from the repository root; names are built from pieces, as the needles are.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Decl = struct { file: []const []const u8, name: []const u8 };
+    const decls = [_]Decl{
+        // The session's device opens and the port's (device_opens[0] and [1]); the C entry
+        // point, device_opens[2], is an `export`, which keeps its name.
+        .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Device" },
+        .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "DeviceOpts" },
+        .{ .file = &.{ "kline", "src", "port.zig" }, .name = "op" ++ "en" },
+        // The session's recording opens, the recording loader and the recording writer.
+        .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Re" ++ "play" },
+        .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Re" ++ "playOpts" },
+        .{ .file = &.{ "kline", "src", "recording.zig" }, .name = "lo" ++ "ad" },
+        .{ .file = &.{ "kline", "src", "recording.zig" }, .name = "cre" ++ "ate" },
+        // The recording opener under testing/ and the dev build's cable maker.
+        .{ .file = &.{ "ediabasd", "src", "testing", "re" ++ "play.zig" }, .name = "open" ++ "Session" },
+        .{ .file = &.{ "ediabasd", "src", "dev", "re" ++ "play_cable.zig" }, .name = "from" ++ "Config" },
+    };
+    const root = try std.fs.path.join(a, &.{ try packageDir(), ".." });
+    for (decls) |d| {
+        const path = try std.fs.path.join(a, &.{ root, try std.fs.path.join(a, d.file) });
+        const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .unlimited);
+        const fn_decl = try std.mem.concat(a, u8, &.{ " fn ", d.name, "(" });
+        const noinline_decl = try std.mem.concat(a, u8, &.{ " noinline fn ", d.name, "(" });
+        if (std.mem.count(u8, text, fn_decl) != 1 or std.mem.count(u8, text, noinline_decl) != 1) {
+            std.debug.print("{s}: \"{s}\" is not declared once, `noinline`\n", .{ path, d.name });
             return error.TestUnexpectedResult;
         }
     }

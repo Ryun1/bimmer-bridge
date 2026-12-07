@@ -85,6 +85,14 @@ jobs:
               (cd kline && zig build test --summary all)
               (cd gate && zig build test --summary all)
               (cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)
+          - name: Zig engine in ReleaseSafe
+            key: zig-release
+            # The build the car and the release run: the suite in ReleaseSafe, where the
+            # optimizer inlines and the symbol checks must still see (ediabasd/README.md), and
+            # the install, which waits for the engine's tests.
+            run: |
+              (cd ediabasd && zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all)
+              (cd ediabasd && zig build -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all && test -x zig-out/bin/ediabasd)
           - name: Agent and native engine
             key: engine
             # The agent tests need a case-insensitive file system, as in the VM and on a Mac,
@@ -105,11 +113,11 @@ jobs:
         with:
           version: 0.16.0
           cache-key: ${{ matrix.key }}
-      - if: matrix.key != 'zig'
+      - if: ${{ !startsWith(matrix.key, 'zig') }}
         uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - if: matrix.key != 'zig'
+      - if: ${{ !startsWith(matrix.key, 'zig') }}
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages

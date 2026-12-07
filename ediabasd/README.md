@@ -48,9 +48,15 @@ depends on the test step, so a plain `zig build` fails while a golden file and t
 Zig tests pin disagree (see [dev/golden/README.md](../dev/golden/README.md), "Changing the job
 list").
 
-Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe`). ReleaseFast
-removes the bounds checks of a parser that reads files from the Ecu folder: it is not for
-anything shipped.
+Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe
+-Drequire_test_ecu=true`, the build for the car and the release; CI builds and tests it too).
+ReleaseFast removes the bounds checks of a parser that reads files from the Ecu folder: it is
+not for anything shipped. The symbol checks (below) find functions by name in the symbol table,
+and ReleaseSafe inlines a function into its caller and drops its name: every function they look
+for, a needle (libkline's device and recording opens, its recording loader and writer, the
+recording opener under `testing/`, the dev build's cable maker) or a canary, is declared
+`noinline`, and "every function the symbol checks look for is noinline" (`src/root.zig`) holds
+the needles' to it. The binaries must keep their symbol table: a stripped build fails the checks.
 
 ## Commands
 
@@ -280,8 +286,8 @@ Six checks hold that, each seeing what the others cannot:
   session and port opens, `.openFn`) are found by no binary of this repo; they were shown to
   match only by a build that linked their thing once (task 10, fix round 1), and `job` +
   `_cases` never, which only the build.zig roots test keeps out. It cannot
-  see a raw OS open of a device node written by hand, or a call a release build inlines (the
-  tests read Debug builds).
+  see a raw OS open of a device node written by hand. In ReleaseSafe it sees what it sees in
+  Debug because the functions it looks for are `noinline` (above, "Build").
 
 The dev build itself is held by "dev/replay_main.zig and dev/replay_cable.zig name nothing
 under service/ but cable.zig" (`src/root.zig`, ten mutations): it imports nothing of libkline

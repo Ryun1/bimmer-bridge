@@ -1497,7 +1497,9 @@ pub fn fixDs2Extra(arena: std.mem.Allocator) []u8 {
         .build();
 }
 
-pub fn main(init: std.process.Init) !u8 {
+/// `noinline`: the symbol checks find it by name in a binary, ReleaseSafe included
+/// (src/testing/symbols.zig).
+pub noinline fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
     const argv = try init.minimal.args.toSlice(arena);

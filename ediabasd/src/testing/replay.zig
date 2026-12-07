@@ -54,7 +54,9 @@ pub const Replay = struct {
     /// for a device node in that instant). The path comes from a developer (a test, the dev
     /// runner's command line), not from an SGBD or a request, so a swap needs someone already able
     /// to run the developer's commands; libkline's own check is listed for plan 5.
-    pub fn openSession(self: *Replay) obd.OpenResult {
+    /// `noinline`: the symbol checks find it by name in a binary, ReleaseSafe included
+    /// (src/testing/symbols.zig).
+    pub noinline fn openSession(self: *Replay) obd.OpenResult {
         if (self.current != null) return .{ .failed = .locked };
         switch (kindOf(self.io, self.path)) {
             .file => {},
