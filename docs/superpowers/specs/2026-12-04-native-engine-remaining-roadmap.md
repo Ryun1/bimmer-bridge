@@ -27,8 +27,8 @@ differ from the first.
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
 | M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside. The installed Zig binary's `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig`): the job service (plan 5, PR #76) runs only in tests and the replay build until task 15 gives it a device |
 | M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md), merged as PR #73 on 2026-12-06; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
-| Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, merged as PR #76 on 2026-12-07. It runs in the tests and in the dev replay build `ediabasd-replay`; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`. Task 14 (the owner's screen) not done; task 15 (the device opener, `ediabasd/src/service/device.zig`) held until after the supervised trip (PROG-R1). The desk gate (tasks 16 to 20) is being built on `native/zig-8-desk-gate` | table in phase 4; "Amendments from plan 5" below |
-| M4 publish | **not started**; planned: [plan 11](../plans/2026-12-05-publish.md) | CI exists since 2026-12-05 (`.github/workflows/ci.yml`); no native install docs; `release.sh` knows only the VM agent |
+| Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, merged as PR #76 on 2026-12-07. It runs in the tests and in the dev replay build `ediabasd-replay`; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`. Task 14 (the owner's screen) not done; task 15 (the device opener, `ediabasd/src/service/device.zig`) held until after the supervised trip (PROG-R1), and until trip E passes (Ryan, 2026-12-07). The desk gate: task 18 steps 1 to 4 and task 19 merged as PR #77 on 2026-12-07; task 20's write-up not yet done | table in phase 4; "Amendments from plan 5" below |
+| M4 publish | **not started**, apart from task 9 (the mutation and fuzz pass, PR #78, built ahead of the plan); planned: [plan 11](../plans/2026-12-05-publish.md). Its outward steps (tags, the release, Homebrew, the public tree) are Claude's, each on Ryan's word (2026-12-07) | CI exists since 2026-12-05 (`.github/workflows/ci.yml`); no native install docs; `release.sh` knows only the VM agent |
 | `design/native-engine` → `main` | done: `main` holds all of it (0 commits ahead as of 2026-12-05) and is GPL-3.0 | reached `main` with PR #55, which carried the #51 to #54 review merges |
 
 Facts that shape the plan:
@@ -414,13 +414,13 @@ means and for what they found.
 | 3 | P2, I6 to I8: jobs and the outside | [zig-interpreter-jobs-outside](../plans/2026-12-05-zig-interpreter-jobs-outside.md) | merged as PR #72 on 2026-12-06; see "Amendments from plan 3" below |
 | 4 | P3 BMW-FAST and KWP2000\* link | [zig-bmw-fast-link](../plans/2026-12-05-zig-bmw-fast-link.md) | merged as PR #73 on 2026-12-06; see "Amendments from plan 4" below |
 | 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | tasks 1 to 13 merged as PR #76 on 2026-12-07; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`; task 14 (the owner's screen) not done, task 15 (the device opener) held until after the supervised trip (PROG-R1). See "Amendments from plan 5" below |
-| 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | being built on `native/zig-8-desk-gate`: task 18's tool and task 19's documents; the desk runs of tasks 16 to 18 (outside the repo, `~/m3/p5/`) and task 20's write-up not yet done |
-| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; the rest waits on plan 5 and the desk gate |
+| 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | task 18 steps 1 to 4 (`dev/mcp-desk.ts`) and task 19 (the documents) merged as PR #77 on 2026-12-07. The desk runs of tasks 16 to 18 are outside the repo (`~/m3/p5/`); the rows of task 16 step 7 and task 18 step 6 that differ from the plan as written are accepted as limits of the replay method, the two engines answering identically (Ryan, 2026-12-07). Task 20's write-up, which records them, is not yet done |
+| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; the rest waits on plan 5 and the desk gate. Not next: Ryan wants more desk work first (2026-12-07) |
 | 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | written |
-| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (proposed), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66, #69, #70, #71, 2026-12-05); part E (the order from the car, job policy version 8) waits on Ryan's approval of the design. See "Amendments from plan 8" below |
-| 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. See "Amendments from plan 9" below |
-| 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; it stops there until the design is approved |
-| 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written |
+| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (approved 2026-12-07), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; it is built after plan 7 lands. See "Amendments from plan 8" below |
+| 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. R1 to R4 ruled on 2026-12-07: the machine is a Debian aarch64 VM in UTM on the Apple Silicon Mac. See "Amendments from plan 9" below |
+| 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; deferred until after publish (M4) (Ryan, 2026-12-07); the design is not approved |
+| 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written; task 9 (the mutation and fuzz pass) merged as PR #78 on 2026-12-07, ahead of the plan; the outward steps are Claude's, each on Ryan's word (decision 6, 2026-12-07) |
 
 Build order: 3, 4, 5, 6, 7, then 11. Plan 8's parts A to D and plan 9's part A depend on none
 of them and can be built at any time; plan 10 follows 11 (decision B).
@@ -650,7 +650,9 @@ the picture above:
 
 ### Decisions waiting for Ryan
 
-Each is spelled out in the plan named. None blocks plans 3 and 4.
+Each is spelled out in the plan named. None blocks plans 3 and 4. Those Ryan ruled on
+2026-12-07 are marked; ["Decisions of 2026-12-07"](#decisions-of-2026-12-07) below says what each
+changed.
 
 - **Plan 3:** built. What it leaves for Ryan (README D17 to D34, among them the result caps,
   the four virtual jobs that answer `SYS-0008`, and D32, the SGBD name rule corpus c's five
@@ -658,18 +660,26 @@ Each is spelled out in the plan named. None blocks plans 3 and 4.
   [m3-results.md, section 27](../../native/m3-results.md#27-for-ryan-what-to-decide).
 - **Plan 5:** keep the replay-build store refusal or warn only; what `traceDir` holds on Zig.
 - **Plan 6:** the real-cable desk run; the voltage floor of 11.8 V; the at-car tripwire (session
-  C runs only if both Zig `IDENT`s match the .NET one call for call).
+  C runs only if both Zig `IDENT`s match the .NET one call for call). *Open. Trip E is not next
+  (2026-12-07).*
 - **Plan 7:** rollback as a wrapper script; whether the switch ships under a new version number.
-- **Plan 8:** job policy version 8 for the decoder job and its argument cap; traces and
-  recordings returned unmasked with a notice; where `vm-watch/` lives at publish.
+- **Plan 8:** job policy version 8 for the decoder job and its argument cap (*decided
+  2026-12-07: yes to both, 400 characters*); traces and recordings returned unmasked with a
+  notice (*decided 2026-12-07: yes*); where `vm-watch/` lives at publish (*decided 2026-12-07:
+  this repo, outside the release inputs*).
 - **Plan 9:** which Linux machine does the bench and reaches the car for trip F (R1);
   refusing two SGBD files that differ only by case (R2) and `systemd-inhibit` as the Linux
   keep-awake (R3), both built as proposed in part A, each removable alone if ruled otherwise;
   x86_64 Linux in the support table as "passes the suites in CI; never on a cable" (R4).
+  *Decided 2026-12-07: R1 a Debian aarch64 VM in UTM on the Apple Silicon Mac; R2 to R4 as
+  proposed.*
 - **Plan 10:** the nine decisions of the DS2 design, first among them whether telegram bytes
-  taken from BMW SGBD files may be committed as reviewed list entries.
+  taken from BMW SGBD files may be committed as reviewed list entries. *Deferred 2026-12-07:
+  plan 10 waits until after publish (M4); the design is not approved.*
 - **Plan 11:** the version number of the first release without the VM backend; keep or retire
   the .NET reference; where the Homebrew tap lives; everything outward (tags, the release).
+  *Everything outward decided 2026-12-07: Claude does it, each step on Ryan's word; the rest
+  open.*
 
 ## Amendments from plan 9 (2026-12-05)
 
@@ -679,7 +689,9 @@ hold. **Part A is code built, bench pending:** tasks 1 to 3 and 6 to 8 are built
 the branch `native/linux`; tasks 4 and 5, the cable on a Linux machine with nothing on its OBD
 plug, are Ryan's and have not run, so nothing here is a result from a cable on Linux, a udev
 rule, a daemon on a real machine, or the owner's Ecu folder on Linux. A bench run without
-`loopback` would count as incomplete against decision G. Trip F (part B) waits on P7.
+`loopback` would count as incomplete against decision G; Ryan ruled on 2026-12-07 that it does
+not (there is no bench 12 V supply, so task 4's `loopback` step is written "not run" and trip F's
+recording gives the echo times, as trip BC's did for macOS). Trip F (part B) waits on P7.
 
 - **kline's Linux half was written, not missing.** termios2, `TIOCSSERIAL` and the modem ioctls
   (`kline/src/sys/linux.zig`, checked at compile time against the kernel headers Zig ships), the
@@ -699,7 +711,7 @@ rule, a daemon on a real machine, or the owner's Ecu folder on Linux. A bench ru
   container with no network and no device. On Linux aarch64 all three pass, ediabasd with no
   test skipped.
 - **Two SGBD names that differ only by letter case are refused** (decision R2, built as
-  proposed; Ryan has not ruled). `describe` and `describeFile` answer `sgbd_unreadable`, and an
+  proposed; ruled as proposed 2026-12-07). `describe` and `describeFile` answer `sgbd_unreadable`, and an
   SGBD whose main file or used file is such a pair fails to open through its own error
   (`Ambiguous` in `interp/container.zig`), rather than one file being picked by directory order
   or a used file being left out. One file is still found whatever the case of its name. What
@@ -714,8 +726,8 @@ rule, a daemon on a real machine, or the owner's Ecu folder on Linux. A bench ru
   is not an absolute path, the engine's rule for the XDG variables; unlike the engine, the server
   does not refuse a HOME that is relative or empty). The history file's default does not move with
   `EDIABAS_DATA_DIR`, on either system, as before on the Mac. The macOS defaults are unchanged.
-- **Keep-awake on Linux is `systemd-inhibit`** (decision R3, built as proposed; Ryan has not
-  ruled, and it has not run on a real machine): `--what=idle:sleep --mode=block` around
+- **Keep-awake on Linux is `systemd-inhibit`** (decision R3, built as proposed and ruled as
+  proposed 2026-12-07; it has not run on a real machine): `--what=idle:sleep --mode=block` around
   `/usr/bin/sleep` for the session gap, held and renewed as `caffeinate -i` is on the Mac. A
   keep-awake child that exits with an error by itself is now logged once on both systems, as a
   missing one already was; before, it was dropped and a new one started every 30 s.
@@ -739,7 +751,9 @@ What failed on Linux, and why (tasks 1 and 8):
 
 ### Open for the Linux machine (tasks 4, 5 and 10)
 
-- Which machine (R1), and which udev rule gives a login, with a seat or without one, the cable.
+- Which udev rule gives a login, with a seat or without one, the cable. The machine is decided
+  (R1, 2026-12-07): a minimal Debian aarch64 VM in UTM on the Apple Silicon Mac, the cable
+  passed through in UTM's USB menu. Both USB 2.0 and USB 3.0 passthrough are to be tried.
 - Whether a root daemon opens the cable when it is plugged in.
 - Whether the FTDI driver reports 1 ms in `latency_timer` after `ASYNC_LOW_LATENCY`; if not, the
   open's label is `unsupported`.
@@ -752,14 +766,16 @@ What failed on Linux, and why (tasks 1 and 8):
 
 Found while writing and building parts A to D of the [native replacements plan](../plans/2026-12-05-native-replacements.md)
 (its "What this plan changes in the roadmap's P8"; its task 19). Where the P8 section above says
-otherwise, these hold. Parts A to D are merged (PRs #66, #69, #70, #71); part E is not started.
-The [design](2026-12-05-native-replacements-design.md) is still proposed: its decisions are
-Ryan's.
+otherwise, these hold. Parts A to D are merged (PRs #66 A, #69 C, #70 B, #71 D); part E is not
+started. On 2026-12-07 Ryan answered the [design](2026-12-05-native-replacements-design.md)'s
+decisions 1 and 2 (yes to job policy version 8, yes to the 400-character cap); part E is built
+after plan 7 lands. Decisions 3 (unmasked traces: yes, as built) and 4 (`vm-watch/` stays in this
+repo, outside the release inputs) were answered the same day, so the design is approved.
 
 - **The vehicle order from the car needs job policy version 8.** `CAS` `C_FA_LESEN` is allowed,
   but its answer is a packed stream; BMW's decoder, the offline job `FA` `FA_STREAM2STRUCT`, is
-  refused by job policy 7. The telegram rule is not involved. Part E, the order read from the
-  car, waits for Ryan's yes to version 8; the policy is still version 7.
+  refused by job policy 7. The telegram rule is not involved. Ryan said yes to version 8 on
+  2026-12-07; until part E is built (after plan 7) the policy is still version 7.
 - **The copied `fa.trc` is the first step, not only the fallback** (part A, PR #66). The key
   `vehicleOrder.file` in `config.local.json` names a copy on the Mac; it gives the native backend
   option modules now, and every answer that uses the order says where it came from
@@ -1152,6 +1168,36 @@ for [m3-results.md](../../native/m3-results.md) part 6 (task 20).
   beyond step 4's README and `docs/api.md` D1 bullet: `docs/safety.md` rule 4's and rule 7's
   Zig cells, the paragraph "The Zig engine" (it says the Zig engine cannot open the device), and
   the describe-engine paragraph if plan 7 has not yet removed it.
+
+## Decisions of 2026-12-07
+
+Ryan's answers of 2026-12-07. Each is also marked where its plan or design keeps its decisions;
+the plans are not rewritten.
+
+- **Native is the default backend** (PR #49, merged): the .NET native engine is used when no
+  backend is configured, and `vm` stays selectable. The status table above already says so.
+- **Trip E is not next.** More desk work comes first. Task 15 of plan 5 (the device opener,
+  `ediabasd/src/service/device.zig`) and plan 7's switch to the Zig engine as the default stay
+  held until trip E has passed.
+- **Spike #50, step 2** (one fault clear traced at the car,
+  [write-classes spike, section 6](../../spikes/2026-12-05-write-classes.md#6-step-2-at-the-car-by-the-owner-not-done))
+  is a separate later session, not part of trip E.
+- **Plan 8, part E: yes** to job policy version 8 (`FA` `FA_STREAM2STRUCT` allowed, design
+  decision 1) and **yes** to the 400-character byte-argument cap (decision 2). Part E is built
+  after plan 7 lands. Decision 3: **yes**, traces and recordings unmasked with the notice, as built
+  in #70. Decision 4: `vm-watch/` stays **in this repo**, outside the release inputs. With all four
+  answered, the design is approved.
+- **Plan 9:** R1 is a minimal Debian aarch64 VM in UTM on the Apple Silicon Mac, the cable passed
+  through with UTM's USB passthrough; the support table says "Debian aarch64 in a UTM VM on Apple
+  Silicon". R2 to R4 are accepted as proposed (R2 and R3 were built so in part A). On the bench: there is no
+  12 V supply, so task 4's `loopback` step is written "not run" and trip F gives the echo times;
+  USB 2.0 and USB 3.0 passthrough are both to be tried.
+- **Plan 10 (DS2)** is deferred until after publish (M4). Its design is not approved.
+- **Plan 11's outward steps** (the tags, the release, the Homebrew formula, the public tree) are
+  done by Claude, each on Ryan's word.
+- **The desk gate:** the rows of task 16 step 7 and task 18 step 6 that differ from the plan as
+  written are accepted as limits of the replay method; the two engines answer identically there.
+  Task 20 writes the results up in `docs/native/m3-results.md` part 6.
 
 ## Left to the builder
 

@@ -685,7 +685,7 @@ claude mcp add --scope user bimmer-vm-watch -- /opt/homebrew/bin/node "$PWD/vm-w
 
 ## Part E: the vehicle order from the car
 
-**Gate: Ryan has said yes to job policy version 8 (design, decision 1) and to the cap (decision 2).** Without it, stop after part D. Needs part A.
+**Gate: Ryan has said yes to job policy version 8 (design, decision 1) and to the cap (decision 2).** Without it, stop after part D. Needs part A. *Gate met 2026-12-07: yes to both, the cap 400 characters. Part E is built after plan 7 lands.*
 
 ### Task 14: job policy version 8
 
