@@ -40,6 +40,7 @@ const coverage_model = @import("coverage_model.zig");
 const replay_mod = @import("replay.zig");
 const link_live = @import("../link/live.zig");
 const win1252 = @import("../win1252.zig");
+const no_files = @import("no_files.zig");
 const run = interp.run;
 const container = interp.container;
 
@@ -327,7 +328,7 @@ const RunEngine = struct {
         try interp.host.setInterface(p, interface);
         try setTracing(arena, p, run_name);
         const f = try arena.create(interp.files.Files);
-        f.* = .init(arena, setup.io orelse std.Io.failing, setup.files_dir orelse std.Io.Dir.cwd(), "");
+        f.* = .init(arena, setup.io orelse no_files.io, setup.files_dir orelse std.Io.Dir.cwd(), "");
         var requests: []const Request = &.{};
         for (setup.requests) |r| {
             if (std.mem.eql(u8, r.run, run_name)) requests = r.jobs;
@@ -608,7 +609,7 @@ pub fn followJobsTextTo(arena: Allocator, loader: container.Loader, steps: []con
             .gpa = arena,
             .loader = loader,
             .ecu_path = setup.ecu_path,
-            .files_io = setup.io orelse std.Io.failing,
+            .files_io = setup.io orelse no_files.io,
             .files_dir = setup.files_dir orelse std.Io.Dir.cwd(),
             .interface = fresh.interface,
             .clock = fixed.clock(),

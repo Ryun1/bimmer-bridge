@@ -1535,6 +1535,13 @@ pub fn main(init: std.process.Init) !u8 {
 const testing = std.testing;
 const sgbd = ediabasd.sgbd;
 
+// The mutation and fuzz pass (publish plan, task 9): its seeds are these fixtures, so its tests
+// are this module's. Neither file is reached by the fixtures executable.
+test {
+    _ = @import("mutate.zig");
+    _ = @import("fuzz.zig");
+}
+
 test "fix_files.prg reads back: its five jobs, each ending in eoj" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1964,7 +1971,7 @@ fn followIface(a: std.mem.Allocator, steps_gz: []const u8, kind: IfaceKind, call
     // The job host as the follower builds it (no fix_iface job reads the config or a file).
     var props: interp.props.Props = try .init(a, "/ecu");
     try interp.host.setInterface(&props, interface);
-    var user_files: interp.files.Files = .init(a, std.Io.failing, std.Io.Dir.cwd(), "");
+    var user_files: interp.files.Files = .init(a, ediabasd.testing.no_files.io, std.Io.Dir.cwd(), "");
     var cache: interp.ops_tables.Cache = try .init(a, &program);
     var fixed: interp.clock.Fixed = .{ .gpa = a, .local = .{ .year = 2026, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .ticks_ms = 0 } };
     var host: interp.host.JobHost = .init(a, .{

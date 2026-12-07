@@ -94,6 +94,7 @@ pub const testing = struct {
     pub const coverage_model = @import("testing/coverage_model.zig");
     pub const ecu = @import("testing/ecu.zig");
     pub const link_cases = @import("testing/link_cases.zig");
+    pub const no_files = @import("testing/no_files.zig");
     pub const replay = @import("testing/replay.zig");
     pub const scripted_runner = @import("testing/scripted_runner.zig");
     pub const sgbd_builder = @import("testing/sgbd_builder.zig");
