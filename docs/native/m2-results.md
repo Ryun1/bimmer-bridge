@@ -494,9 +494,13 @@ not.
 | 3. Fast init | M0: no module uses 0x010C | dropped |
 | 4. Linux repeat | M0, section 9 | dropped |
 
-**The VM stays the default backend** (Ryan, 2026-11-23): the strict gate refuses 24 reads
-natively (M1, section 2), `NVE_65 STATUS_BORDNETZSPANNUNG` among them, so native is opt-in
-(`EDIABAS_BACKEND=native`) until the gate is revisited.
+**Native is the default backend** (Ryan, 2026-12-04; [design](../superpowers/specs/2026-12-04-native-default-design.md)).
+On 2026-11-23 the VM stayed the default because the strict gate refused reads natively that the VM
+allowed (M1, section 2). That reason is gone: since 0.10 the VM runs `XGate32.dll`, and the native
+frame gate (`kline/src/gate.zig`) is built from the same rule (`gate/src/rule.zig`) and list
+(`policy/telegrams.json`), so both backends refuse exactly the same telegrams. The 264 refusals of
+section 2 apply on the VM too; widening the rule (0x30 "report current state") is separate work
+for both. `EDIABAS_BACKEND=vm` keeps the VM until M4.
 
 ---
 
@@ -594,4 +598,4 @@ and 30 between bytes (`ParTimeoutTelEnd` 10 + 20). Trip BC's echo, at about 255 
 against the real 120 ms too.
 
 **M2 is complete:** `IDENT` and session C match the VM in results and telegrams (sections 3, 4,
-7). The VM stays the default backend until the gate is revisited (section 5).
+7). Native is the default backend from 2026-12-04: both backends enforce one gate (section 5).

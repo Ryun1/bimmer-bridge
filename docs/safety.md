@@ -3,7 +3,7 @@
 The bridge is read-only by construction. [The table below](#the-rules-and-what-enforces-them)
 is the list of rules and says which code enforces each one. They are enforced in code on both
 sides, not only in tool descriptions or skills, which are guidance. Check any change against
-this list. The native engine (opt-in, on the Mac) keeps the same rules with its own code:
+this list. The native engine (the default backend, on the Mac) keeps the same rules with its own code:
 [Native engine](#native-engine).
 
 **Anything that runs against the car is run by the owner, at the car.** Claude Code may run only jobs that
@@ -67,8 +67,9 @@ second time, so a job cannot run twice because a connection broke.
 
 ## Native engine
 
-With `EDIABAS_BACKEND=native` the Mac server starts the `ediabasd` its `ediabasdPath` names as
-a child process and talks to it over stdin and stdout ([api.md](api.md#ediabasd-stdio-native-engine)),
+On the native backend (the default; `EDIABAS_BACKEND=vm` selects the VM) the Mac server starts
+the `ediabasd` its `ediabasdPath` names (by default the .NET engine's build) as a child process
+and talks to it over stdin and stdout ([api.md](api.md#ediabasd-stdio-native-engine)),
 with the cable plugged into the Mac. There are two engines of that name. The .NET engine
 (`engine/ediabasd-net`) runs the VM agent's service and job policy on EdiabasLib and the cable
 layer `libkline` (`kline/`). The Zig engine (`ediabasd/`) is its port: its own policy, screen

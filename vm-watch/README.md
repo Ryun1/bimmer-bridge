@@ -11,8 +11,8 @@ Everything it does is read-only; it has no way to click, type or change anything
 
 ## When to add it
 
-Add it when the bridge runs on the native backend (`EDIABAS_BACKEND=native`, or `"backend":
-"native"` in `config.local.json`). On the VM backend the bridge already has the five tools with
+Add it when the bridge runs on the native backend (the default; `EDIABAS_BACKEND=vm` or
+`"backend": "vm"` in `config.local.json` selects the VM). On the VM backend the bridge already has the five tools with
 the same names and arguments, and this server adds nothing.
 
 It needs the VM agent installed and running in the VM, as for the VM backend

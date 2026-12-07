@@ -168,7 +168,7 @@ export interface Config {
   keychainAccount: string;
   /** Extra voltage readings ediabas_vehicle_status runs, in order (config.local.json only). */
   voltageSources: VoltageSource[];
-  /** Where the ediabas_* tools go: the VM agent (default) or the native engine (EDIABAS_BACKEND). */
+  /** Where the ediabas_* tools go: the native engine (default) or the VM agent (EDIABAS_BACKEND; the default with EDIABAS_AGENT_URL set). */
   backend: Backend;
   /**
    * Set when EDIABAS_BACKEND or config.local.json backend is neither vm nor native, or on native
@@ -738,7 +738,9 @@ export function loadConfig(
   );
 
   const envBackend = nonEmpty(env.EDIABAS_BACKEND);
-  const backendText = envBackend ?? local.backend ?? "vm";
+  // Native is the default. A set agent URL (the replay agent, a dev shell) names an agent, so with
+  // no backend given it means the VM: never the cable on this Mac, nor the owner's data store.
+  const backendText = envBackend ?? local.backend ?? (agentUrl !== undefined ? "vm" : "native");
   let backend: Backend = "vm";
   let backendError: string | undefined;
   if (backendText === "vm" || backendText === "native") {

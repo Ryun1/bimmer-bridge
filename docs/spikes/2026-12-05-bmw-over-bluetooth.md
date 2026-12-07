@@ -16,8 +16,8 @@ left in the port is a wireless way onto the diagnostic bus. For now, keep the ca
 
 | Path | Runs on | Reaches the cable through | Gate |
 |---|---|---|---|
-| VM (default) | Windows VM in UTM | EDIABAS, USB passthrough | `XGate32.dll` (`gate/`) and the agent's trace check |
-| Native engine (opt-in, `EDIABAS_BACKEND=native`) | the Mac | `ediabasd` (EdiabasLib on .NET) → `libkline` (`kline/`) → `/dev/cu.usbserial-*` | `kline/src/gate.zig`, on every send |
+| VM (`EDIABAS_BACKEND=vm`) | Windows VM in UTM | EDIABAS, USB passthrough | `XGate32.dll` (`gate/`) and the agent's trace check |
+| Native engine (the default backend) | the Mac | `ediabasd` (EdiabasLib on .NET) → `libkline` (`kline/`) → `/dev/cu.usbserial-*` | `kline/src/gate.zig`, on every send |
 | Zig `ediabasd` (`ediabasd/`) | the Mac | nothing: describe only, never opens the device (docs/safety.md, "The describe engine") | n/a |
 
 So the native engine already runs on the Mac and talks to a serial device. That is the closest
