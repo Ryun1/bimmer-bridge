@@ -1183,3 +1183,23 @@ LINUX_SUITE_PLATFORM=linux/amd64 dev/linux-suite.sh gate
 Its first run on Linux found one bug: `health` gave every cable holder's name as `?`, because
 `/proc/<pid>/comm` reports a size of 0 and was read as an empty file (fixed in
 `ediabasd/src/health.zig`).
+
+## The engine's fuzz targets (`.github/workflows/fuzz.yml`, publish plan task 9)
+
+The Zig engine's mutation test runs in every ediabasd suite. Its three fuzz targets (`fuzz
+sgbd.parse`, `fuzz container.open`, `fuzz every job`) run on Linux, weekly and from
+`workflow_dispatch`, each for a fixed run count inside a 30-minute window, in a workflow that no
+pull request waits for. At the desk they run
+on macOS too, without a container (Zig 0.16's `--fuzz` works there), one target at a time:
+
+```sh
+cd ediabasd
+zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true -Dtest-filter="fuzz every job" --fuzz=30K
+```
+
+A finding prints `input saved to '<cache>/f/crash'` (or `test process unexpectedly`) while the
+build still exits 0, and an input that hangs stops the search silently: give a run count and
+expect `FUZZING REPORT` at the end. The property,
+the seeds (builder-made, and upstream's five test SGBDs read from the submodule; no BMW file),
+what counts as a finding and how one is fixed are in
+[ediabasd/README.md](../ediabasd/README.md#mutation-and-fuzzing). Nothing opens a device.

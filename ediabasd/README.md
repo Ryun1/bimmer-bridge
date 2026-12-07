@@ -62,6 +62,88 @@ needles that name a test helper or dev tool by its module (`scripted_runner`, `l
 name no `noinline` function, and a helper inlined whole would leave none of its names. The
 binaries must keep their symbol table: a stripped build fails the checks.
 
+`-Dtest-filter=TEXT` (repeatable) runs only the tests whose names contain TEXT, in every test
+root. An install waits for every test, so with a filter no install is wired: `zig build`,
+`zig build fixtures`, `runner` and `replay` then do nothing and say nothing, and whatever an
+earlier build left in `zig-out/` stays there, possibly stale. (A step that fails loudly would
+need a build method `src/root.zig`'s allow-list of build.zig's calls does not hold.)
+
+## Mutation and fuzzing
+
+The SGBD reader and the interpreter read files a stranger supplies. `src/testing/mutate.zig` and
+`src/testing/fuzz.zig` (publish plan, task 9) hold them to one property, `mutate.survive`: for
+any bytes given as an SGBD file, parse them and read every job's code, every table and the info
+section; open them as a program through a loader that serves the same bytes under every name
+(so a uses list or a `tabsetex` that names the file itself is exercised); run every job once on
+the offline interface with at most 100,000 steps. Any error or outcome is fine. A finding is a
+panic or a tripped safety check (the suite runs in Debug, the fuzzer in ReleaseSafe), more than
+64 MiB held for one input, a leak, or a run that does not end. Both files are tests of the
+fixtures' module (`src/testing/fixtures.zig`), never part of the installed binary.
+
+**Seeds** are files this repo writes: `fix_core.prg`, `fix_files.prg` and four made in
+`mutate.zig` (three tables, one of 50 rows; a file that uses two others; no info section; 200
+jobs). Upstream's five test SGBDs (`base1.prg`, `base2.prg`, `cmd_ident.grp`, `cmd_test1.prg`,
+`cmd_test2.prg`) are added at run time from the submodule. The other files in upstream's test
+folder are BMW's and are not seeds. A finding is reduced to a builder call plus a patch of named
+bytes before it becomes a test.
+
+**The mutation test** ("every mutation of every seed is survived", in every suite run) makes, per
+seed: a truncation at every length to 0xA0 and at 256 lengths after it; each 4-byte field of the
+plain header set to each of 0, 1, the length -1/+0/+1, 0x7FFFFFFF, 0x80000000 and 0xFFFFFFFF;
+the job count, the info length, the table count and each table's column and row counts set to
+the same values; 120 random single-byte changes; 30 random 4-byte overwrites; and its first
+half with another seed's second half: 10,168 inputs over the 11 seeds, and each class's count
+is checked per seed. The plan's random counts (2,000 and 500) were lowered for its time budget
+(both survive tests under 20 s in Debug): a random change mostly leaves the file runnable, so
+it costs a run of every job, about 34 ms summed over the 11 seeds, where a structured one
+mostly ends at the parse. At the plan's counts the same 11 seeds make 36,018 inputs and the test
+takes over a minute on the dev Mac; run once that way (2026-12-07), the engine had no finding.
+The fuzz targets search the random edits.
+
+Its first run hung for 94 minutes. The cause was the harness, not the engine: the user files ran
+on `std.Io.failing`, whose folder listing (0.16's `noDirRead`) returns no entries without ending
+the listing, so a job's first `fopen` (`ecu_folder.findFile`) asked again forever. Tests and the
+dev runner's `follow` now use `src/testing/no_files.zig`, an Io whose listing ends empty; the
+engine always runs on a real Io.
+
+**Fuzzing.** Three `std.testing.fuzz` targets, `fuzz sgbd.parse`, `fuzz container.open` and
+`fuzz every job`, each stop `survive` at their stage. An input names a seed and up to 8 edits
+(a byte, a 4-byte value, a truncation, a header field). In an ordinary `zig build test` each runs
+its corpus once (every seed, unedited) in about a second. To search, one target at a time, with
+a run count (about 3,200 runs/s for the first two targets and 465 for `fuzz every job` on the
+dev Mac):
+
+```sh
+cd ediabasd
+zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true \
+  -Dtest-filter="fuzz every job" --fuzz=30K
+```
+
+`--fuzz` runs on macOS with Zig 0.16 (it is refused only on Windows and 32-bit systems).
+`--fuzz=N` stops after about N runs and prints `======= FUZZING REPORT =======`; bare `--fuzz`
+runs until stopped and serves a web page. The fuzzer has no time limit per input: an input that
+hangs stops the search without a word. A finding stops that target and prints `input saved to
+'<cache>/f/crash'` (or `test process unexpectedly ...`, `failed with error...`, `error logs
+detected`), and the build still exits 0: read the output, not the exit code. The saved bytes are
+the `Smith` input: added to `fuzz.zig`'s corpus, an ordinary test run replays them.
+
+The first searches (2026-12-07, Zig 0.16.0, macOS arm64, ReleaseSafe, one target at a time) had
+no finding. `fuzz sgbd.parse` ran about 14 minutes, about 276,000 runs: that broke the run's
+own limits (publish plan task 9 allowed at most 5 minutes per target, and the house rule caps a
+stress run at 5 minutes), because the wall-clock cap used did not stop the zig process, and it
+was stopped by hand. `fuzz container.open` made about 250,000 runs in 95 s and `fuzz every job`
+about 64,000 in 106 s (builds included), reaching 28% of the instrumented code. A later check of
+the run rates, each under 2 minutes, added 106,000, 107,000 and 33,000 runs, also with no
+finding. These were short runs only; the release's longer run is task 13's.
+
+`.github/workflows/fuzz.yml` runs each target on Linux, weekly and by hand
+(`workflow_dispatch`), with run counts (1M, 1M, 150K) sized for about 5 minutes each on the dev
+Mac, inside a 30-minute window. It is not required for a pull request. It fails on a finding
+(and uploads the input), on a run that ends without the report, and on a run that reaches 30
+minutes, which is how an input that hangs shows. A finding is fixed in the code that has it: a
+bound or a check, with a regression test beside it named for the input, and listed below under
+"How it differs from the .NET engine" with the next D number when EdiabasLib lacks it.
+
 ## Commands
 
 ```

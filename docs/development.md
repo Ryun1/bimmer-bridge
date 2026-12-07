@@ -90,7 +90,10 @@ CI (`.github/workflows/ci.yml`) runs every suite above except `release.sh` and t
 on each push to `main` and each pull request, as parallel jobs. The MCP server, dev tools and
 deploy server suites run on Linux. The Zig suites, the agent with the native engine, and the parity harness each run
 in their own macOS job, with the submodule checked out. One more job runs the Zig suites on Linux
-through `dev/linux-suite.sh` on x86_64; it fails if any ediabasd test is skipped.
+through `dev/linux-suite.sh` on x86_64; it fails if any ediabasd test is skipped. A second
+workflow, `.github/workflows/fuzz.yml`, fuzzes the Zig engine's SGBD reader and interpreter on
+Linux weekly and by hand; no pull request waits for it
+([ediabasd/README.md](../ediabasd/README.md#mutation-and-fuzzing)).
 
 The hooks in `.githooks/` are turned on once per clone with
 `git config core.hooksPath .githooks`. `pre-commit` runs `dev/check-no-bmw-files.sh`.

@@ -435,6 +435,7 @@ const testing = std.testing;
 const best_asm = @import("../testing/best_asm.zig");
 const SgbdBuilder = @import("../testing/sgbd_builder.zig").SgbdBuilder;
 const FilesLoader = @import("../testing/trace_follow.zig").FilesLoader;
+const no_files = @import("../testing/no_files.zig");
 const iface_offline = @import("iface_offline.zig");
 const errors = @import("errors.zig");
 const reg = best_asm.reg;
@@ -478,7 +479,7 @@ const Rig = struct {
         t.program = try container.open(a, t.loader.loader(), "t", &diag);
         t.cache = try .init(a, &t.program);
         t.props = try .init(a, "/ecu");
-        t.files = .init(a, std.Io.failing, std.Io.Dir.cwd(), "");
+        t.files = .init(a, no_files.io, std.Io.Dir.cwd(), "");
         t.fixed = .{ .gpa = a, .local = .{ .year = 2026, .month = 12, .day = 5, .hour = 12, .minute = 0, .second = 0, .ticks_ms = 0 } };
         t.rec = .init(false);
         t.shared = .init(a);
