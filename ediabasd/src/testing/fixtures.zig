@@ -1535,6 +1535,13 @@ pub fn main(init: std.process.Init) !u8 {
 const testing = std.testing;
 const sgbd = ediabasd.sgbd;
 
+// The mutation and fuzz pass (publish plan, task 9): its seeds are these fixtures, so its tests
+// are this module's. Neither file is reached by the fixtures executable.
+test {
+    _ = @import("mutate.zig");
+    _ = @import("fuzz.zig");
+}
+
 test "fix_files.prg reads back: its five jobs, each ending in eoj" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

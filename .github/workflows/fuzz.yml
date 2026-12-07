@@ -1,0 +1,66 @@
+# The engine's three fuzz targets (ediabasd/src/testing/fuzz.zig: `fuzz sgbd.parse`,
+# `fuzz container.open`, `fuzz every job`), weekly and by hand, 15 minutes each on Linux in
+# ReleaseSafe. Each input is a builder-made seed SGBD or one of upstream's five test SGBDs (the
+# submodule) with a few edits; a panic, a tripped safety check, a leak or more than 64 MiB held
+# for one input is a finding. No BMW file is read. Not required for a pull request: ci.yml runs
+# the same property over the structured mutations on every push.
+#
+# A finding is handled as ediabasd/README.md ("Mutation and fuzzing") says; the input that found
+# it is uploaded as the run's artifact.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ["fuzz sgbd.parse", "fuzz container.open", "fuzz every job"]
+    env:
+      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-fuzz-cache
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # upstream's test SGBDs: seeds, and -Drequire_test_ecu=true reads them
+          submodules: true
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          cache-key: fuzz
+      - name: Fuzz for 15 minutes
+        working-directory: ediabasd
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        # Zig 0.16's limited fuzzing (--fuzz=N) stops a target at its first finding, prints
+        # "input saved to '<cache>/f/crash'" and still exits 0, so the finding is looked for in
+        # the output. `timeout` ends the search at 15 minutes (exit 124): no finding by then is a
+        # pass. Any other non-zero exit is a build or test failure. The output goes to a file, not
+        # a pipe, which a fuzzer process left by `timeout` would hold open.
+        run: |
+          set +e
+          timeout 15m zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true \
+            -Dtest-filter="$TARGET" --fuzz=100G --summary all > fuzz.log 2>&1
+          code=$?
+          cat fuzz.log
+          if grep -q "input saved to" fuzz.log; then echo "::error::finding: see the log and the artifact"; exit 1; fi
+          if [ "$code" -ne 0 ] && [ "$code" -ne 124 ]; then exit "$code"; fi
+          echo "no finding"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-finding-${{ strategy.job-index }}
+          path: |
+            ${{ env.ZIG_LOCAL_CACHE_DIR }}/f/crash
+            ediabasd/fuzz.log
+          if-no-files-found: ignore
