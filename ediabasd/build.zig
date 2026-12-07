@@ -3,6 +3,11 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // -Dtest-filter=TEXT (repeatable): only the tests whose names contain TEXT, in every test root.
+    // Every install waits for the tests, so with a filter no install is wired: `zig build`,
+    // `fixtures`, `runner` and `replay` then install nothing.
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this text (repeatable); installs nothing") orelse &.{};
+    const installs = test_filters.len == 0;
 
     // Upstream's test SGBDs, read in place from the submodule by the SGBD reader's tests
     // (src/testing/ecu.zig). Without the folder those tests are skipped, unless
@@ -27,7 +32,7 @@ pub fn build(b: *std.Build) void {
     });
     addEngineImports(b, mod, target, optimize, options);
 
-    const tests = b.addTest(.{ .root_module = mod });
+    const tests = b.addTest(.{ .filters = test_filters, .root_module = mod });
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
     // Every test but the dev runner's: what installing ediabasd and the fixtures waits for, so
@@ -48,7 +53,7 @@ pub fn build(b: *std.Build) void {
     // The CLI's tests run the compiled executable (not the installed one) as a child process.
     const cli_options = b.addOptions();
     cli_options.addOptionPath("exe_path", exe.getEmittedBin());
-    const cli_tests = b.addTest(.{ .root_module = b.createModule(.{
+    const cli_tests = b.addTest(.{ .filters = test_filters, .root_module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
@@ -63,7 +68,7 @@ pub fn build(b: *std.Build) void {
     // No ediabasd is installed whose tests fail.
     const install_exe = b.addInstallArtifact(exe, .{});
     install_exe.step.dependOn(core_tests);
-    b.getInstallStep().dependOn(&install_exe.step);
+    if (installs) b.getInstallStep().dependOn(&install_exe.step);
 
     // The hand-assembled test SGBDs (src/testing/fixtures.zig), for the .NET engine to run as the
     // reference: zig-out/fixtures/Ecu. Never installed when a test fails.
@@ -91,7 +96,7 @@ pub fn build(b: *std.Build) void {
     // The .NET gate screen's rows of the gate fixtures, which the Zig screen is held to (plan 4,
     // task 10).
     fixtures_mod.addAnonymousImport("gate_rows", .{ .root_source_file = b.path("../dev/golden/gate-rows.jsonl") });
-    const fixtures_tests = b.addRunArtifact(b.addTest(.{ .root_module = fixtures_mod }));
+    const fixtures_tests = b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = fixtures_mod }));
     test_step.dependOn(&fixtures_tests.step);
     core_tests.dependOn(&fixtures_tests.step);
     const fixtures_exe = b.addExecutable(.{ .name = "fixtures", .root_module = fixtures_mod });
@@ -104,7 +109,8 @@ pub fn build(b: *std.Build) void {
     // The .NET tests pass it only when BIMMER_WRITE_FIXTURES=1, and the next ordinary run gates again.
     const fixtures_untested = b.option(bool, "fixtures_untested", "Write the fixtures without running the tests first, for rewriting the golden files after a fixture changes") orelse false;
     if (!fixtures_untested) install_fixtures.step.dependOn(core_tests);
-    b.step("fixtures", "Write the test SGBD fixtures to zig-out/fixtures/Ecu").dependOn(&install_fixtures.step);
+    const fixtures_step = b.step("fixtures", "Write the test SGBD fixtures to zig-out/fixtures/Ecu");
+    if (installs) fixtures_step.dependOn(&install_fixtures.step);
 
     // dev/golden/job-cases.json through the Zig front (src/testing/job_cases.zig): a test root of
     // its own, built with the fixtures folder written above (plan 5, task 10).
@@ -120,7 +126,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     job_cases_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
-    const job_cases_tests = b.addRunArtifact(b.addTest(.{ .root_module = job_cases_mod }));
+    const job_cases_tests = b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = job_cases_mod }));
     test_step.dependOn(&job_cases_tests.step);
     core_tests.dependOn(&job_cases_tests.step);
 
@@ -175,7 +181,7 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("init_rows", b.path("../dev/golden/init-rows.jsonl"));
     // `gate-screen --rows` on the gate fixtures, which `ediabasd-run gate-screen` is held to.
     runner_options.addOptionPath("gate_rows", b.path("../dev/golden/gate-rows.jsonl"));
-    const runner_tests = b.addTest(.{ .root_module = b.createModule(.{
+    const runner_tests = b.addTest(.{ .filters = test_filters, .root_module = b.createModule(.{
         .root_source_file = b.path("src/dev/run_main.zig"),
         .target = target,
         .optimize = optimize,
@@ -187,7 +193,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(runner_tests).step);
     const install_runner = b.addInstallArtifact(runner, .{ .dest_dir = .{ .override = .{ .custom = "dev" } } });
     install_runner.step.dependOn(test_step);
-    b.step("runner", "Install the dev runner to zig-out/dev/ediabasd-run").dependOn(&install_runner.step);
+    const runner_step = b.step("runner", "Install the dev runner to zig-out/dev/ediabasd-run");
+    if (installs) runner_step.dependOn(&install_runner.step);
 
     // The Zig engine on a recording, ediabasd-replay (src/dev/replay_main.zig): the command line
     // of src/cli.zig with a recording for its cable. Never installed by the default step; `zig
@@ -215,13 +222,13 @@ pub fn build(b: *std.Build) void {
         },
     });
     replay_tests_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
-    const replay_tests = b.addRunArtifact(b.addTest(.{ .root_module = replay_tests_mod }));
+    const replay_tests = b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = replay_tests_mod }));
     test_step.dependOn(&replay_tests.step);
     const replay_step = b.step("replay", "Install the Zig replay build to zig-out/dev/ediabasd-replay");
     replay_step.dependOn(&replay_tests.step);
     const install_replay = b.addInstallArtifact(replay_exe, .{ .dest_dir = .{ .override = .{ .custom = "dev" } } });
     install_replay.step.dependOn(test_step);
-    replay_step.dependOn(&install_replay.step);
+    if (installs) replay_step.dependOn(&install_replay.step);
 
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);
@@ -240,7 +247,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         addEngineImports(b, linux_mod, linux_target, optimize, options);
-        const linux_tests = b.addTest(.{ .root_module = linux_mod });
+        const linux_tests = b.addTest(.{ .filters = test_filters, .root_module = linux_mod });
         check_linux.dependOn(&linux_tests.step);
     }
 }
