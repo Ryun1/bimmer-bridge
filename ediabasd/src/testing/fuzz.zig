@@ -7,7 +7,7 @@
 //!
 //! In an ordinary `zig build test` each target runs its corpus once (every seed, unedited) and
 //! the empty input. `zig build test -Doptimize=ReleaseSafe -Dtest-filter="fuzz every job"
-//! --fuzz=1M` searches, one target at a time (README, "Mutation and fuzzing").
+//! --fuzz=30K` searches, one target at a time (README, "Mutation and fuzzing").
 //! An input is drawn as: the seed's index; then, until the Smith says the list ends (at most
 //! `max_edits`), an edit: its kind, then its offset and value.
 

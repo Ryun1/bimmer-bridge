@@ -84,7 +84,11 @@ fn stages(gpa: Allocator, a: Allocator, bytes: []const u8, budget: Budget, stage
         error.OutOfMemory => return error.OutOfMemory,
         error.NotSgbd, error.FileNotFound, error.Ambiguous, error.Canceled => return,
     };
-    for (program.units) |*u| _ = try container.jobNames(a, u);
+    // An engine error is an outcome like any other; only running out of the budget is not.
+    for (program.units) |*u| _ = container.jobNames(a, u) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotSgbd, error.FileNotFound, error.Ambiguous, error.Canceled => continue,
+    };
     if (stage == .open) return;
 
     try runEvery(gpa, a, &program, self_loader.loader(), budget);
@@ -104,8 +108,8 @@ fn runEvery(gpa: Allocator, a: Allocator, program: *const container.Program, loa
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.TestUnexpectedResult,
     };
-    // no_files_io: every fopen fails (BIP-0006), and nothing on disk is read.
-    var user_files: interp.files.Files = .init(a, no_files_io, std.Io.Dir.cwd(), "");
+    // testing/no_files.zig: every fopen fails (BIP-0006), and nothing on disk is read.
+    var user_files: interp.files.Files = .init(a, ediabasd.testing.no_files.io, std.Io.Dir.cwd(), "");
     defer user_files.deinit();
     // The clock records each wait in `gpa`, outside the budget; emptied after each job.
     var fixed: interp.clock.Fixed = .{ .gpa = gpa, .local = .{ .year = 2026, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .ticks_ms = 0 } };
@@ -123,25 +127,13 @@ fn runEvery(gpa: Allocator, a: Allocator, program: *const container.Program, loa
     defer shared.deinit();
     var m: interp.machine.Machine = try .init(a, &shared);
     for (program.jobs) |*job| {
-        _ = try host.runJob(&m, job, .{ .max_steps = budget.max_steps });
+        // WriteFailed (a trace line; none is written here) is an outcome too: the next job runs.
+        _ = host.runJob(&m, job, .{ .max_steps = budget.max_steps }) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.WriteFailed => {},
+        };
         fixed.slept.clearRetainingCapacity();
     }
-}
-
-/// std.Io.failing with a folder listing that ends empty. std.Io.failing's own dirRead (0.16's
-/// noDirRead) returns no entries without marking the listing finished, so Dir.Reader.next asks
-/// again forever: the first fopen of a job (ecu_folder.findFile) never returned, which is what
-/// hung this pass's first run. A real Io ends the listing; this one does too.
-const no_files_io: std.Io = .{ .userdata = null, .vtable = &no_files_vtable };
-const no_files_vtable: std.Io.VTable = vtable: {
-    var v = std.Io.failing.vtable.*;
-    v.dirRead = endedDirRead;
-    break :vtable v;
-};
-
-fn endedDirRead(_: ?*anyopaque, r: *std.Io.Dir.Reader, _: []std.Io.Dir.Entry) std.Io.Dir.Reader.Error!usize {
-    r.state = .finished;
-    return 0;
 }
 
 /// The same bytes under every name: the file itself, each file its uses list names and each
@@ -358,12 +350,13 @@ fn edgeValues(len: usize) [8]u32 {
 const Field = struct { at: usize, xored: bool, what: []const u8 };
 
 /// The int32 fields of `seed` past the plain header that count something: the job count (0x88
-/// says where; plain), the table count (0x84; XORed) and each table's column and row counts.
-/// None that the seed does not hold.
+/// says where; plain), the info length (0x90; plain), the table count (0x84; XORed) and each
+/// table's column and row counts. None that the seed does not hold.
 fn countFields(arena: Allocator, seed: []const u8) Allocator.Error![]const Field {
     var list: std.ArrayList(Field) = .empty;
     if (seed.len < sgbd.plain_header) return list.items;
     if (headerAt(seed, 0x88)) |at| try list.append(arena, .{ .at = at, .xored = false, .what = "the job count" });
+    if (headerAt(seed, 0x90)) |at| try list.append(arena, .{ .at = at, .xored = false, .what = "the info length" });
     if (headerAt(seed, 0x84)) |at| {
         try list.append(arena, .{ .at = at, .xored = true, .what = "the table count" });
         const count = readInt(seed, at, true);
@@ -402,10 +395,10 @@ fn writeInt(bytes: []u8, at: usize, v: u32, xored: bool) void {
 
 /// Every mutation of one seed, in this order: a truncation at every length from 0 to the plain
 /// header (0xA0) and at 256 evenly spaced lengths after it; each 4-byte field of the plain
-/// header (0x00 to 0x9C) set to each of `edgeValues`; the job count, the table count and each
-/// table's column and row counts set to the same values; `random_bytes` single-byte changes at
-/// random offsets to random values; `random_ints` random 4-byte overwrites; and the seed's first
-/// half with another seed's second half. Each mutation is a slice of the iterator's buffer,
+/// header (0x00 to 0x9C) set to each of `edgeValues`; the job count, the info length, the table
+/// count and each table's column and row counts set to the same values; `random_bytes`
+/// single-byte changes at random offsets to random values; `random_ints` random 4-byte
+/// overwrites; and the seed's first half with another seed's second half. Each mutation is a slice of the iterator's buffer,
 /// valid until the next.
 pub const Mutations = struct {
     seed: []const u8,
@@ -419,12 +412,14 @@ pub const Mutations = struct {
     random_ints: usize = 30,
     fields: ?[]const Field = null,
     class: Class = .truncate_head,
+    /// How many mutations of each class `next` has returned.
+    yielded: [@typeInfo(Class).@"enum".fields.len]usize = @splat(0),
     i: usize = 0,
     buf: std.ArrayList(u8) = .empty,
     last: [96]u8 = undefined,
     last_len: usize = 0,
 
-    const Class = enum { truncate_head, truncate_tail, header, counts, bytes, ints, splice, done };
+    pub const Class = enum { truncate_head, truncate_tail, header, counts, bytes, ints, splice, done };
     const tail_lengths = 256;
 
     pub fn init(seed: []const u8, other: []const u8, random: std.Random) Mutations {
@@ -447,6 +442,17 @@ pub const Mutations = struct {
     }
 
     pub fn next(self: *Mutations, arena: Allocator) Allocator.Error!?[]const u8 {
+        const out = try self.nextOfClass(arena) orelse return null;
+        self.yielded[@intFromEnum(self.class)] += 1;
+        return out;
+    }
+
+    /// The number of mutations of `class` returned so far.
+    pub fn count(self: *const Mutations, class: Class) usize {
+        return self.yielded[@intFromEnum(class)];
+    }
+
+    fn nextOfClass(self: *Mutations, arena: Allocator) Allocator.Error!?[]const u8 {
         const len = self.seed.len;
         while (true) {
             const i = self.i;
@@ -531,18 +537,27 @@ test "every mutation of every seed is survived" {
     var prng = std.Random.DefaultPrng.init(0x62696d6d);
     var n: usize = 0;
     for (all, 0..) |s, i| {
-        const before = n;
         var it: Mutations = .init(s.bytes, all[(i + 1) % all.len].bytes, prng.random());
         while (try it.next(arena)) |m| : (n += 1) survive(testing.allocator, m) catch |e| {
             std.debug.print("{s}: {s}\n", .{ s.name, it.describeLast() });
             return e;
         };
-        // Every class ran on this seed: 161 truncations to the header, 256 after it, 320 header
-        // fields, at least the job and table counts (16), the random ones and the splice.
-        try testing.expect(n - before >= 161 + 256 + 320 + 16 + it.random_bytes + it.random_ints + 1);
+        // Every class ran on this seed, each as often as it should (every seed is longer than
+        // the plain header and has a job table, an info section or a table index).
+        errdefer std.debug.print("{s}: mutations by class {any}\n", .{ s.name, it.yielded });
+        try testing.expect(s.bytes.len > sgbd.plain_header);
+        try testing.expectEqual(sgbd.plain_header + 1, it.count(.truncate_head));
+        try testing.expectEqual(Mutations.tail_lengths, it.count(.truncate_tail));
+        try testing.expectEqual((sgbd.plain_header / 4) * 8, it.count(.header));
+        const fields = (try countFields(arena, s.bytes)).len;
+        try testing.expect(fields >= 2);
+        try testing.expectEqual(fields * 8, it.count(.counts));
+        try testing.expectEqual(it.random_bytes, it.count(.bytes));
+        try testing.expectEqual(it.random_ints, it.count(.ints));
+        try testing.expectEqual(1, it.count(.splice));
     }
-    // 10,120 with upstream's five: 11 seeds of 888 to 936 mutations (the plan's 20,000 was at
-    // 2,000 and 500 random ones a seed; see Mutations).
+    // 10,168 with upstream's five (8,507 structured; at the plan's 2,000 and 500 random ones a
+    // seed, 36,018, for which the plan pinned 20,000; see Mutations).
     if (all.len > builder_seed_count) try testing.expect(n >= 10_000);
 }
 
@@ -557,16 +572,11 @@ test "the seeds run: every job of each builder seed ends, and the counted fields
         const file = try sgbd.parse(arena, s.bytes, &diag);
         try testing.expect(file.jobs.len >= 2);
     }
-    // mut_tables: the job and table counts and both counts of each of its three tables.
-    try testing.expectEqual(2 + 3 * 2, (try countFields(arena, all[2].bytes)).len);
+    // mut_tables: the job count, the info length, the table count and both counts of each of
+    // its three tables.
+    try testing.expectEqual(3 + 3 * 2, (try countFields(arena, all[2].bytes)).len);
     var diag: sgbd.Diagnostic = .{};
     try testing.expectEqual(200, (try sgbd.parse(arena, all[5].bytes, &diag)).jobs.len);
-}
-
-test "the harness's Io ends a folder listing empty, so a job's fopen fails instead of hanging" {
-    var out: [16]u8 = undefined;
-    // On std.Io.failing this call never returned (the first run's 94-minute hang).
-    try testing.expectEqual(null, try ediabasd.ecu_folder.findFile(no_files_io, std.Io.Dir.cwd(), "x.dat", &out));
 }
 
 test "an input that holds more than max_alloc is a finding, OverBudget" {
