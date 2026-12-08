@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Preflight, judgeCode, wouldLatchError, type PreflightVerdict } from "../src/preflight.js";
+import { Preflight, judgeCode, nativeHealthStamp, preflightStamp, wouldLatchError, type PreflightVerdict } from "../src/preflight.js";
 import { TelegramRule } from "../src/telegramRule.js";
 
 const rule = TelegramRule.load();
@@ -303,5 +303,14 @@ describe("wouldLatchError", () => {
     expect(e.message).toContain("CAS STATUS_CAS_DIAGNOSE");
     expect(e.message).toContain("KGM_60 STEUERN_X");
     expect(e.message).toMatch(/would refuse this request and latch until restart/);
+  });
+});
+
+describe("nativeHealthStamp", () => {
+  it("the native stamp is the engine's name and version, so another engine starts another cache", () => {
+    const zig = preflightStamp(nativeHealthStamp({ engine: "ediabasd-zig", version: "0.15.0" }, "ab".repeat(32)));
+    const net = preflightStamp(nativeHealthStamp({ engine: "ediabasd-net", version: "0.1.0" }, "ab".repeat(32)));
+    expect(zig).toBe(`agent ediabasd-zig 0.15.0; telegrams ${"ab".repeat(32)}`);
+    expect(net).not.toBe(zig);
   });
 });

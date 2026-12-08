@@ -464,6 +464,14 @@ export function createPreflight(o: {
   return { preflight, stamp };
 }
 
+/**
+ * The stamp's input on the native backend: the engine's name and version (so the .NET
+ * reference engine and the Zig build keep separate caches) and the telegram rule this Mac holds.
+ */
+export function nativeHealthStamp(h: { engine: string; version: string }, telegramsSha256: string | null): { version: string; telegramsSha256: string | null } {
+  return { version: `${h.engine} ${h.version}`, telegramsSha256 };
+}
+
 export function preflightStamp(h: { version?: string | undefined; telegramsSha256?: string | null | undefined } | null): string {
   return `agent ${h?.version ?? "unknown"}; telegrams ${h?.telegramsSha256?.toLowerCase() ?? "unknown"}`;
 }

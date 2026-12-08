@@ -35,7 +35,7 @@ import { NativeClient, gateMatches, type NativeHealth, type SpawnFn } from "./na
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
-import { Preflight, createPreflight, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
+import { Preflight, createPreflight, nativeHealthStamp, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
 import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
@@ -377,7 +377,7 @@ export function buildServer(parts: ServerParts): McpServer {
       const replay = h.cable.state === "replay";
       if (replay && parts.ownerStore === true) throw configError(REPLAY_OWNER_STORE);
       // The pre-flight's cache key: the engine's version, and the rule its gate was just shown to match.
-      lastHealth = { version: `${h.engine} ${h.version}`, telegramsSha256: macTelegrams };
+      lastHealth = nativeHealthStamp(h, macTelegrams);
       // ediabasd re-reads reviewedJobs for every request, so a change is announced as on the VM.
       const approvals = watch.observe(h.approvals, new Date((parts.now ?? Date.now)()));
       return { notice: replay ? [REPLAY_NOTICE, approvals].filter((x) => x !== null).join("\n") : approvals };

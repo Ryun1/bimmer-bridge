@@ -4,8 +4,11 @@
  *
  *   node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm
  *
- * Uses the Mac config and the VM agent the way the MCP server does (AgentClient, the same
- * Preflight), but only reads SGBD files: nothing is sent to the car.
+ * Serves both backends, as the config's `backend` says (EDIABAS_BACKEND, config.local.json),
+ * the way the MCP server does (the same Preflight and the same cache stamp), but only reads SGBD
+ * files: nothing is sent to the car.
+ * vm: the VM agent (AgentClient) and its /health. native: the engine at ediabasdPath is asked
+ * only `health` and `describeFile`, so it reads SGBD files and no cable is opened.
  *
  * regression: every ECU:JOB seen OKAY (stored sessions, last-reads.json, the audit log) plus the
  *   jobs ediabas_vehicle_status sends; prints the lines that are not `clear` and a count
@@ -17,10 +20,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentClient } from "../mac-mcp/src/agentClient.ts";
-import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "../mac-mcp/src/config.ts";
+import type { EdiabasBackend } from "../mac-mcp/src/backend.ts";
+import { type Config, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "../mac-mcp/src/config.ts";
 import { defaultDeps } from "../mac-mcp/src/deps.ts";
 import { vehicleBatch } from "../mac-mcp/src/formatEdiabas.ts";
-import { createPreflight } from "../mac-mcp/src/preflight.ts";
+import { NativeClient, type SpawnFn } from "../mac-mcp/src/nativeClient.ts";
+import { fileSha256 } from "../mac-mcp/src/policy.ts";
+import { createPreflight, nativeHealthStamp } from "../mac-mcp/src/preflight.ts";
 import { SnapshotStore } from "../mac-mcp/src/snapshotStore.ts";
 import { TelegramRule } from "../mac-mcp/src/telegramRule.ts";
 import { TokenProvider } from "../mac-mcp/src/token.ts";
@@ -102,6 +108,34 @@ function readJson(path: string): unknown {
   }
 }
 
+/**
+ * The backend the config names, and the health its pre-flight cache is stamped with, as the
+ * MCP server stamps it. native: a NativeClient on ediabasdPath, asked `health` once; `close`
+ * stops the child. vm: the AgentClient and its /health; `close` does nothing.
+ */
+export async function openBackend(
+  config: Config,
+  deps: { log: (m: string) => void; spawn?: SpawnFn },
+): Promise<{ client: EdiabasBackend; health: { version?: string | undefined; telegramsSha256?: string | null | undefined }; close: () => void }> {
+  const { log } = deps;
+  if (config.backend === "native") {
+    const client = new NativeClient({ binary: config.ediabasdPath, configPath: config.ediabasdConfig, configError: config.backendError, spawn: deps.spawn, log });
+    try {
+      const h = await client.health();
+      return { client, health: nativeHealthStamp(h, fileSha256()), close: () => client.close() };
+    } catch (e) {
+      client.close();
+      throw e;
+    }
+  }
+  const sys = defaultDeps();
+  sys.keepAwake?.stop();
+  const tokens = new TokenProvider({ execFile: sys.execFile, envToken: config.envToken, envOnly: config.agentUrl !== undefined, warn: log, service: config.keychainService, account: config.keychainAccount });
+  const client = new AgentClient({ config, tokens, sources: { readFile: sys.readFile, execFile: sys.execFile, networkInterfaces: sys.networkInterfaces }, log });
+  const health = await client.health();
+  return { client, health, close: () => {} };
+}
+
 async function main(): Promise<number> {
   const mode = process.argv[2];
   if (mode !== "regression" && mode !== "warm") {
@@ -111,11 +145,16 @@ async function main(): Promise<number> {
   const log = (m: string) => console.error(m);
   const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
   for (const w of warnings) log(`warning: ${w}`);
-  const deps = defaultDeps();
-  deps.keepAwake?.stop();
-  const tokens = new TokenProvider({ execFile: deps.execFile, envToken: config.envToken, envOnly: config.agentUrl !== undefined, warn: log, service: config.keychainService, account: config.keychainAccount });
-  const client = new AgentClient({ config, tokens, sources: { readFile: deps.readFile, execFile: deps.execFile, networkInterfaces: deps.networkInterfaces }, log });
-  const health = await client.health();
+  const backend = await openBackend(config, { log });
+  try {
+    return await check(mode, config, backend, log);
+  } finally {
+    backend.close();
+  }
+}
+
+async function check(mode: "regression" | "warm", config: Config, backend: Awaited<ReturnType<typeof openBackend>>, log: (m: string) => void): Promise<number> {
+  const { client, health } = backend;
   const rule = TelegramRule.load();
   if (rule.loadError !== null) {
     console.error(`error: the telegram rule did not load (${rule.loadError}); nothing can be judged.`);
