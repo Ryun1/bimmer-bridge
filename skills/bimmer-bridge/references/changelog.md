@@ -6,7 +6,8 @@ full notes are the README's "What changed" section and `docs/history/changes.md`
 
 - **Engine switch-over** (after 0.14.0; native backend only): the Mac server starts the Zig
   `ediabasd` in place of the .NET engine. The user runs `dev/update-mac.sh` (Zig 0.16.0), removes
-  `dotnetRoot` and `describeEnginePath` from `config.local.json` (each is now a warning) and
+  `dotnetRoot` and `describeEnginePath` from `config.local.json` and unsets `EDIABASD_DESCRIBE_PATH`
+  (each is now a warning) and
   restarts Claude; `bridge_health` shows `Engine: ediabasd-zig`, a `Note:` line when another
   engine is chosen, and a `WARNING` when the engine's version is not the Mac server's.
   `ediabas_describe` on native shows what each job sends and reads tables.

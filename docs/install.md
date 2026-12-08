@@ -347,7 +347,8 @@ with uncommitted changes), then builds the native engine: `kline/`, then `ediaba
 server (`Built: <repo>/mac-mcp/dist/index.js`), last on purpose, so a failed engine build never
 leaves a new Mac server beside an old engine, and prints what Claude Desktop must run. It never
 edits a config. Its flags: `--no-pull` skips the pull; `--no-engine` skips the engine (a VM-only
-setup); `--engine-only` builds only the engine. The engine needs Zig 0.16.0 (`brew install zig`)
+setup); `--engine-only` builds only the engine (and prints no Claude Desktop line); `--no-engine` and
+`--engine-only` together are a usage error (exit 2). The engine needs Zig 0.16.0 (`brew install zig`)
 unless `--no-engine` is given: without it, or with another version, the script stops before
 building anything. Then quit Claude Desktop (Cmd+Q) and reopen it. On the VM backend `vm_health`
 shows the Mac server's version and warns, naming the older side, when it differs from the agent's

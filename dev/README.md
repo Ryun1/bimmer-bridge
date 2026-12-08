@@ -8,8 +8,9 @@ scrubber and their tests. What each file is and how to run it:
 - `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the Mac
   server: `dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]`
   ([docs/install.md](../docs/install.md#updating-the-mac-side)).
-- `reference-engine.sh` is a value for `ediabasdPath`: it starts the .NET reference engine
-  (`engine/ediabasd-net`'s Release build) with `DOTNET_ROOT` set, the way back from the Zig engine
+- `reference-engine.sh` is a value for `ediabasdPath` (or `EDIABASD_PATH`, which wins): it starts
+  the .NET reference engine (`engine/ediabasd-net`'s Release build) with `DOTNET_ROOT` set (from
+  Claude always Homebrew's dotnet@10, as the server passes none), the way back from the Zig engine
   ([docs/development.md](../docs/development.md#the-native-backend)); unbuilt, it exits 78 and
   prints the build command.
 - `preflight-check.ts` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm`)
@@ -566,7 +567,8 @@ DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/
 ```
 
 The `dotnet build dev/ediabasd-replay -c Release` line also rebuilds
-`engine/ediabasd-net/bin/Release/net10.0/ediabasd`, the installed engine's default path, from
+`engine/ediabasd-net/bin/Release/net10.0/ediabasd`, the reference engine that
+`dev/reference-engine.sh` starts, from
 whatever branch the checkout holds: run it in a worktree of its own, never in the shared main
 checkout.
 

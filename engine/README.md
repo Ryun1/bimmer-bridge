@@ -3,8 +3,9 @@
 This is the reference engine, not what the Mac server starts: the native backend starts the Zig
 `ediabasd` (`ediabasd/zig-out/bin/ediabasd`, built by `dev/update-mac.sh`). To run this one from
 Claude instead, build it in Release (`dotnet build -c Release engine/ediabasd-net`, below) and set
-`ediabasdPath` in `config.local.json` to `dev/reference-engine.sh`: the script sets `DOTNET_ROOT`
-(its own value if set, else Homebrew's dotnet@10), and execs
+`ediabasdPath` in `config.local.json` to `dev/reference-engine.sh` (an `EDIABASD_PATH` in the
+server's environment overrides it): the script sets `DOTNET_ROOT` (its own value if set, else
+Homebrew's dotnet@10; started from Claude it is always Homebrew's, as the server passes none), and execs
 `engine/ediabasd-net/bin/Release/net10.0/ediabasd` with the server's arguments; unbuilt, it exits 78
 and prints the build command. `bridge_health` then names it in a `Note:` line
 ([docs/development.md](../docs/development.md#the-native-backend)).

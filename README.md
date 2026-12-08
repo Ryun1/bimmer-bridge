@@ -88,8 +88,8 @@ at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 
 The native backend now starts the Zig `ediabasd` (`ediabasd/zig-out/bin/ediabasd`) in place of
 the .NET engine. To move over: run `dev/update-mac.sh` (it builds the engine and the Mac server;
-it needs Zig 0.16.0), remove `dotnetRoot` and `describeEnginePath` from `config.local.json` (each
-is now a start-up warning), then quit Claude Desktop (Cmd+Q) and reopen it. `bridge_health` shows
+it needs Zig 0.16.0), remove `dotnetRoot` and `describeEnginePath` from `config.local.json` and
+unset `EDIABASD_DESCRIBE_PATH` if it is set (each is now a start-up warning), then quit Claude Desktop (Cmd+Q) and reopen it. `bridge_health` shows
 `Engine: ediabasd-zig`. `ediabas_describe` on native now shows what each job sends and reads
 the file's tables. The way back to the .NET engine is in
 [docs/development.md](docs/development.md#the-native-backend).

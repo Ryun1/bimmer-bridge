@@ -10,8 +10,8 @@ below, and is also the default when `EDIABAS_AGENT_URL` is set (a replay agent o
 Both backends enforce one telegram rule and list (`policy/telegrams.json`): `XGate32.dll` in the VM,
 `libkline`'s frame gate natively.
 Anything else is a start-up warning, and every `ediabas_*` tool answers `config_error` until it
-is fixed (the `vm_*` tools still work). The engine is the Zig `ediabasd`: `ediabasdPath` (else
-`EDIABASD_PATH`) defaults to this repo's `ediabasd/zig-out/bin/ediabasd`, which `dev/update-mac.sh`
+is fixed (the `vm_*` tools still work). The engine is the Zig `ediabasd`: `EDIABASD_PATH` (else
+`ediabasdPath` in `config.local.json`) defaults to this repo's `ediabasd/zig-out/bin/ediabasd`, which `dev/update-mac.sh`
 builds, and `ediabasdConfig` names its config (see Retired settings below for the .NET-era keys). The engine's paths (`ediabasdPath` / `EDIABASD_PATH`,
 `ediabasdConfig`) must be absolute
 or start with `~/`, as `capturesDir` must: a bare name would be looked up on the inherited `PATH`
@@ -51,7 +51,8 @@ otherwise ignored, whatever their value (a relative one is not a config error):
 `EDIABASD_DESCRIBE_PATH`, when set and not blank, gives `EDIABASD_DESCRIBE_PATH is no longer used: the
 one engine (EDIABASD_PATH, else ediabasdPath) answers every request. Unset it.` The server still
 starts, with one engine, and passes the child no `DOTNET_ROOT`. To go back to the .NET reference
-engine, `ediabasdPath` names `dev/reference-engine.sh`, which sets `DOTNET_ROOT` itself
+engine, `ediabasdPath` names `dev/reference-engine.sh` (an `EDIABASD_PATH` in the server's
+environment overrides it), which sets `DOTNET_ROOT` itself
 ([development.md](development.md#the-native-backend)).
 
 | Tool | Arguments | Agent call | Returns |

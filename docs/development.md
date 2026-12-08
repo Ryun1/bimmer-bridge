@@ -166,14 +166,16 @@ UTM's USB menu):
    `Engine: ediabasd-zig {version}`, and a `WARNING` when that version is not the Mac server's.
 
 The pre-flight cache is stamped with the engine's name and version, so it empties after a change of
-engine (or a rebuild): refill it with `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm`
+engine (or a new version): refill it with `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm`
 ([dev/README.md](../dev/README.md)), which on native asks the engine to read SGBD files and opens no
 cable.
 
 **Going back to the .NET engine.** The .NET engine (`engine/ediabasd-net`) is kept as the reference.
 Build it with the command `dev/reference-engine.sh` prints when it is not built
 (`DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release <repo>/engine/ediabasd-net`),
-set `"ediabasdPath": "<repo>/dev/reference-engine.sh"` in `config.local.json` (the script sets
+set `"ediabasdPath": "<repo>/dev/reference-engine.sh"` in `config.local.json` (an
+`EDIABASD_PATH` in Claude Desktop's environment for the server overrides the file's
+`ediabasdPath`, so leave it unset or point it there too; the script sets
 `DOTNET_ROOT` itself; the Mac server passes the engine none), and restart Claude (Cmd+Q).
 `bridge_health` then shows `Engine: ediabasd-net 0.1.0` and the line `Note: the engine is
 ediabasd-net, not the default ediabasd-zig: ediabasdPath in config.local.json (or EDIABASD_PATH)

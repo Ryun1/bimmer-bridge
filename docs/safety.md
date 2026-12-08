@@ -119,7 +119,7 @@ that may name the device open, behind the latch, the gate's identity and the hol
 until then the Zig engine opens no device.
 
 **The reference engine.** The .NET engine (`engine/ediabasd-net`) stays as the reference. The Mac
-server starts it only when the owner's own `ediabasdPath` names `dev/reference-engine.sh`, which
+server starts it only when the owner's own `ediabasdPath` (or `EDIABASD_PATH`, which wins) names `dev/reference-engine.sh`, which
 sets `DOTNET_ROOT` and execs its Release build; no default, tool or setting the bridge writes
 leads to it. It enforces the same job policy and the same frame gate (the cells above that name
 `engine/` files), the Mac's checks before each request are the same, and `bridge_health` names it:
