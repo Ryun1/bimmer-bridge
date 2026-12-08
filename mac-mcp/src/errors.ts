@@ -106,7 +106,7 @@ export function enginePolicyMismatch(engine: string, engineSha256: string, macSh
   return new BridgeError(
     "policy_mismatch",
     `The engine's (${cleanText(engine, 40)}) job policy (sha256 ${cleanText(engineSha256.slice(0, 12), 40)}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
-      "They must carry the same policy/policy.json: rebuild ediabasd from this checkout and restart Claude (Cmd+Q).",
+      "They must carry the same policy/policy.json: run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q).",
   );
 }
 
@@ -118,7 +118,7 @@ export function gateMismatch(engineList: string | null, macList: string | null):
   return new BridgeError(
     "gate_mismatch",
     `The engine's frame gate (list ${engineList ? cleanText(engineList, 40) : "not reported"}) is not built from this Mac's policy/telegrams.json ` +
-      `(list ${macList ?? "unreadable"}). Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.`,
+      `(list ${macList ?? "unreadable"}). Nothing was sent. Run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude. Do not retry.`,
   );
 }
 
@@ -143,7 +143,8 @@ export function engineRequestLost(): BridgeError {
 }
 
 /** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
-export const ENGINE_UNAVAILABLE_HINT = "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built;";
+export const ENGINE_UNAVAILABLE_HINT =
+  "Run dev/update-mac.sh (it builds ediabasd), or check ediabasdPath in config.local.json (or EDIABASD_PATH); to go back to the .NET reference engine, ediabasdPath names dev/reference-engine.sh;";
 
 /**
  * The native engine could not be started, or failed a request that cannot reach the car; the
@@ -215,7 +216,7 @@ function describeEngineError(code: string, message: string | undefined, details:
       return `${engineSaid(message, "The group's variant changed since it was screened, so the job was not run.")} This is not a refusal: run the same call once more.`;
     case "telegram_check_unavailable":
       // On native the engine's own libkline is not the one it was built with (reason gate_mismatch).
-      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to rebuild ediabasd; nothing can be read until then.`;
+      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); nothing can be read until then.`;
     default:
       return null;
   }
@@ -627,10 +628,10 @@ export function describeAgentError(code: string, message: string | undefined, de
     case "ediabas_unavailable": {
       const reason = detailString(details, "reason");
       if (native && reason === "no_interpreter") {
-        // The Zig engine answers job and jobs so (docs/api.md, D1): ediabasdPath names it.
+        // A Zig engine built before it had the interpreter answers job and jobs so (docs/api.md, D1).
         return (
-          "The engine that answered runs no jobs (no_interpreter): it is the Zig ediabasd, which only reads SGBD files. Nothing was sent. " +
-          "ediabasdPath in config.local.json (or EDIABASD_PATH) must name the .NET ediabasd; the Zig one belongs in describeEnginePath. Tell the user; do not retry."
+          "The engine that answered runs no jobs (no_interpreter): it is a Zig ediabasd built before it could run them. Nothing was sent. " +
+          "The user runs dev/update-mac.sh and restarts Claude (Cmd+Q). Tell the user; do not retry."
         );
       }
       if (native) {

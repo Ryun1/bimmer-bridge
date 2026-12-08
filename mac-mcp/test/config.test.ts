@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_EDIABASD_PATH, DEFAULT_LOCAL_CONFIG_PATH, RETIRED_KEYS, hostPathStyle, loadConfig, voltageSourceErrors } from "../src/config.js";
+import { DEFAULT_EDIABASD_PATH, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig, voltageSourceErrors } from "../src/config.js";
 import { PolicyGuard } from "../src/policy.js";
 
 describe("loadConfig", () => {
@@ -275,7 +275,6 @@ describe("config.local.json", () => {
       `${path}: dotnetRoot is no longer used: the engine is the Zig ediabasd, which needs no .NET runtime. Remove the key.`,
       `${path}: describeEnginePath is no longer used: the one engine (ediabasdPath) answers every request. Remove the key.`,
     ]);
-    expect(Object.keys(RETIRED_KEYS)).toEqual(["dotnetRoot", "describeEnginePath"]);
     expect(config.ediabasdConfig).toBe("/h/m2/e.json");
     expect(config).not.toHaveProperty("dotnetRoot");
     expect(config.backendError).toBeUndefined();
@@ -311,12 +310,12 @@ describe("config.local.json", () => {
       }
     });
 
-    it.each([["EDIABASD_PATH", "ediabasd"]])("%s that is relative stops the native engine", (name, value) => {
-      const { config, warnings } = loadConfig({ EDIABAS_BACKEND: "native", [name]: value }, "/h");
+    it("EDIABASD_PATH that is relative stops the native engine", () => {
+      const { config, warnings } = loadConfig({ EDIABAS_BACKEND: "native", EDIABASD_PATH: "ediabasd" }, "/h");
       expect(config.backendError).toBe(
-        `${name} is "${value}"; it must be an absolute path or start with ~/, so the native engine is not started. Fix it and restart the MCP server (restart Claude).`,
+        'EDIABASD_PATH is "ediabasd"; it must be an absolute path or start with ~/, so the native engine is not started. Fix it and restart the MCP server (restart Claude).',
       );
-      expect(warnings).toEqual([`${name} ${NOT_STARTED}`]);
+      expect(warnings).toEqual([`EDIABASD_PATH ${NOT_STARTED}`]);
     });
 
     it("the environment's value is the one checked, as it is the one used", () => {

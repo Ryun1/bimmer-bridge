@@ -19,7 +19,7 @@ import { REPLAY_NOTICE, REPLAY_WARNING } from "../src/format.js";
 import type { KeepAwake } from "../src/keepAwake.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
-import { NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
+import { NATIVE_INSTRUCTIONS, SERVER_VERSION, buildServer, createAppServer, type ServerParts } from "../src/server.js";
 import { jobResult, phase2Health } from "./stubAgent.js";
 
 const policy = PolicyGuard.load();
@@ -28,8 +28,8 @@ const TELEGRAMS_SHA = fileSha256()!;
 
 function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth["cable"]> = {}): NativeHealth {
   return {
-    engine: "ediabasd-net",
-    version: "0.1.0",
+    engine: "ediabasd-zig",
+    version: SERVER_VERSION,
     kline: "0.1.0",
     ecuPath: "/Users/test/ediabas-ecu/Ecu",
     cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", holders: [], ...cable },
@@ -41,6 +41,9 @@ function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth
     ...o,
   };
 }
+
+/** The .NET reference engine (dev/reference-engine.sh), the rollback case. */
+const netHealth = (o: Partial<NativeHealth> = {}) => nativeHealth({ engine: "ediabasd-net", version: "0.1.0", ...o });
 
 /** A backend that answers every item OKAY, or as `answer` says, and records each runJobs call and each describe. */
 class StubBackend implements EdiabasBackend {
@@ -206,10 +209,18 @@ describe("bridge_health", () => {
     const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     const r = await call("bridge_health");
     expect(r.isError).toBeFalsy();
-    expect(r.text).toContain("ediabasd-net 0.1.0");
+    expect(r.text).toContain(`ediabasd-zig ${SERVER_VERSION}`);
     expect(r.text).toContain("/Users/test/ediabas-ecu/Ecu");
     expect(r.text).toContain("cable: free (/dev/cu.usbserial-X, latency 1ms)");
     expect(r.text).toContain(`version ${policy.version}`);
+  });
+
+  it("bridge_health on the .NET reference engine answers, with the Note and no WARNING of its own", async () => {
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => netHealth() });
+    const r = await call("bridge_health");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Note: the engine is ediabasd-net, not the default ediabasd-zig");
+    expect(r.text).not.toMatch(/^WARNING/m);
   });
 
   it("an absurdly long engine field cannot push the gate and latch warnings out", async () => {
@@ -294,9 +305,9 @@ describe("native preflight", () => {
     const backend = new StubBackend();
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth({ policySha256: "0".repeat(64) }) });
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
-    expect(r.text).toMatch(/^\[policy_mismatch\] The engine's \(ediabasd-net\) job policy \(sha256 000000000000\) differs/);
+    expect(r.text).toMatch(/^\[policy_mismatch\] The engine's \(ediabasd-zig\) job policy \(sha256 000000000000\) differs/);
     // Native has no VM agent: the fix is the engine's, not the Update line's.
-    expect(r.text).toContain("rebuild ediabasd from this checkout and restart Claude");
+    expect(r.text).toContain("run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q)");
     expect(r.text).not.toMatch(/agent|Update line|vm_health/);
     expect(backend.jobs).toEqual([]);
   });
@@ -318,7 +329,7 @@ describe("native preflight", () => {
     for (const [tool, args] of EVERY_TOOL) {
       const r = await call(tool, args);
       expect(r.text, tool).toMatch(/\[gate_mismatch\] The engine's frame gate \(list /);
-      expect(r.text, tool).toContain("Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.");
+      expect(r.text, tool).toContain("Nothing was sent. Run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude. Do not retry.");
     }
     expect(backend.ecuLists).toBe(0);
     expect(backend.describes).toEqual([]);
@@ -335,7 +346,7 @@ describe("native preflight", () => {
     expect(r.text).toMatch(/^\[gate_mismatch\]/);
     expect(r.text).toContain(
       `The engine's frame gate (list 000000000000) is not built from this Mac's policy/telegrams.json (list ${TELEGRAMS_SHA.slice(0, 12)}). ` +
-        "Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.",
+        "Nothing was sent. Run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude. Do not retry.",
     );
     expect(backend.jobs).toEqual([]);
     expect(backend.batches).toEqual([]);
@@ -542,10 +553,10 @@ describe("what the model is told on native", () => {
     );
   });
 
-  it("telegram_check_unavailable on native says to rebuild ediabasd", async () => {
+  it("telegram_check_unavailable on native says to run dev/update-mac.sh", async () => {
     const said = "The engine's libkline is not the one it was built with; nothing was sent.";
     expect(await jobError("telegram_check_unavailable", said, { reason: "gate_mismatch" })).toBe(
-      `[telegram_check_unavailable] ${said} Tell the user to rebuild ediabasd; nothing can be read until then.`,
+      `[telegram_check_unavailable] ${said} Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); nothing can be read until then.`,
     );
   });
 
@@ -636,11 +647,9 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
     );
   });
 
-  it("ediabas_unavailable for no_interpreter says ediabasdPath names the Zig engine, which runs no jobs", () => {
-    expect(engineError("ediabas_unavailable", "no interpreter", { reason: "no_interpreter" }).message).toBe(
-      "The engine that answered runs no jobs (no_interpreter): it is the Zig ediabasd, which only reads SGBD files. Nothing was sent. " +
-        "ediabasdPath in config.local.json (or EDIABASD_PATH) must name the .NET ediabasd; the Zig one belongs in describeEnginePath. Tell the user; do not retry.",
-    );
+  it("ediabas_unavailable for no_interpreter says to run dev/update-mac.sh, and names no other engine", () => {
+    const text = engineError("ediabas_unavailable", "x", { reason: "no_interpreter" }, true).message;
+    expect(text).toBe("The engine that answered runs no jobs (no_interpreter): it is a Zig ediabasd built before it could run them. Nothing was sent. The user runs dev/update-mac.sh and restarts Claude (Cmd+Q). Tell the user; do not retry.");
   });
 
   it("ecu_not_found names the engine's Ecu folder", () => {
@@ -933,7 +942,7 @@ describe("bridge_logs on native", () => {
       expect(r.isError).toBe(true);
       expect(r.text).toMatch(/^\[config_error\]/);
       expect(r.text).toContain("this ediabasd does not report its folders");
-      expect(r.text).toContain("rebuild ediabasd from this checkout and restart Claude (Cmd+Q)");
+      expect(r.text).toContain("run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q)");
       expect(r.text).not.toContain("made-up");
     }
   });

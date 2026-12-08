@@ -28,7 +28,7 @@ function serverHealth(engine: string): string {
   const tsha = "AbCdEf0123456789".repeat(4);
   const h: NativeHealth = {
     engine,
-    version: "0.1.0",
+    version: "0.14.0",
     kline: "0.1.0",
     ecuPath: "/t/Ecu",
     cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", holders: [] },

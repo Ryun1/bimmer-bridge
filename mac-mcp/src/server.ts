@@ -288,7 +288,7 @@ const LOG_ROOT_NAMES = ["state", "trace", "record"] as const;
 
 const NO_LOG_FOLDERS =
   "The engine is older than this Mac server: this ediabasd does not report its folders, so its log files cannot be listed or read: " +
-  "rebuild ediabasd from this checkout and restart Claude (Cmd+Q). Nothing was read.";
+  "run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q). Nothing was read.";
 
 const NO_LOG_FOLDER_SET = "The engine reports no state, trace or record folder (bridge_logs_list shows them as not reported), so there is no log file to read. Nothing was read.";
 

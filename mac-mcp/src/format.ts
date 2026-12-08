@@ -279,6 +279,9 @@ export function formatHealth(
 /** Each engine field printed before the gate and latch warnings is cut to this, so they always fit. */
 const ENGINE_FIELD_MAX = 200;
 
+/** The engine `ediabasdPath` names when config.local.json and EDIABASD_PATH do not. */
+export const DEFAULT_ENGINE = "ediabasd-zig";
+
 /** The start of bridge_health's line for an engine whose cable is a recording (a dev build): never an engine's own text. */
 export const REPLAY_WARNING = "WARNING: this engine is a replay build";
 /** The first line of every ediabas_* tool's text while the engine is a replay build. */
@@ -320,7 +323,7 @@ function frameGateLines(gate: NativeHealth["gate"], macTelegramsSha256: string |
   ];
   if (!gateMatches(gate, macTelegramsSha256)) {
     lines.push(
-      "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild ediabasd from this checkout.",
+      "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd).",
     );
   }
   return lines;
@@ -367,7 +370,8 @@ function holderLines(holders: { pid: number; name: string }[]): string[] {
 }
 
 /**
- * bridge_health: the Mac server, the native engine, the cable and who else holds it, the frame
+ * bridge_health: the Mac server, the native engine (a Note when it is not DEFAULT_ENGINE, a WARNING
+ * when the Zig engine's version is not the Mac server's), the cable and who else holds it, the frame
  * gate and any latch, the job policy and the approved jobs. `unlatchCommand` is the server's own
  * ediabasd and config, so that the owner clears the latch in the state directory the engine reads.
  */
@@ -381,10 +385,15 @@ export function formatBridgeHealth(
   macPolicyRevision: string | null = null,
   pinNotes: Record<string, string> = {},
 ): string {
+  const field = (x: string) => truncate(clean(x), ENGINE_FIELD_MAX);
+  const engine = field(h.engine);
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
     ...diskVersionLines(mac),
-    `Engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, libkline ${truncate(clean(h.kline), ENGINE_FIELD_MAX)}`,
+    `Engine: ${engine} ${field(h.version)}, libkline ${field(h.kline)}`,
+    ...(engine === DEFAULT_ENGINE
+      ? []
+      : [`Note: the engine is ${engine}, not the default ${DEFAULT_ENGINE}: ediabasdPath in config.local.json (or EDIABASD_PATH) names it.`]),
     `Ecu folder: ${truncate(clean(h.ecuPath), ENGINE_FIELD_MAX)}`,
     cableLine(h.cable),
   ];
@@ -396,11 +405,16 @@ export function formatBridgeHealth(
   const engineSha = h.policySha256 ? clean(h.policySha256) : null;
   const sha = (x: string | null) => (x ? ` (sha256 ${x.slice(0, 12)})` : "");
   const macText = macPolicyVersion === null ? "could not be loaded, so every EDIABAS tool refuses" : `version ${macPolicyVersion}${sha(macPolicySha256)}`;
+  if (engine === DEFAULT_ENGINE && h.version.trim() !== mac.version) {
+    lines.push(
+      `WARNING: the engine is ${field(h.version)} but this Mac server is ${mac.version}: run dev/update-mac.sh, then quit Claude completely (Cmd+Q) and open it again.`,
+    );
+  }
   lines.push(`Job policy: engine ${engineV === null ? "does not report one" : `version ${engineV}`}${sha(engineSha)}; Mac ${macText}.`);
   if (macPolicyRevision !== null) lines.push(`Policy revision: ${clean(macPolicyRevision)}`);
   if (engineSha !== null && macPolicySha256 !== null && engineSha.toLowerCase() !== macPolicySha256) {
     lines.push(
-      `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild ediabasd from this checkout, or restart Claude.`,
+      `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd), or restart Claude.`,
     );
   }
   if (h.approvalsProblem) {
