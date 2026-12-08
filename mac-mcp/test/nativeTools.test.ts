@@ -76,18 +76,47 @@ class StubBackend implements EdiabasBackend {
   /** Each job-list read as it was asked (detail included); `fileJobs` answers it. */
   readonly fileListQueries: { ecu: string; detail?: boolean | undefined }[] = [];
   fileJobs: DescribeFileList["jobs"] = [];
+  /** The tables a job-list read names. */
+  fileTables: string[] = ["FORTTEXTE"];
+  /** When set, each of the three file reads throws it (after recording the read). */
+  fileError: BridgeError | null = null;
   async describeFileJobs(q: { ecu: string; detail?: boolean | undefined }): Promise<DescribeFileList> {
     this.fileReads.push(`${q.ecu}`);
     this.fileListQueries.push({ ecu: q.ecu, ...(q.detail === undefined ? {} : { detail: q.detail }) });
-    return { ecu: q.ecu, variant: q.ecu, jobCount: this.fileJobs.length, jobs: this.fileJobs } as unknown as DescribeFileList;
+    if (this.fileError) throw this.fileError;
+    return {
+      ecu: q.ecu,
+      variant: q.ecu,
+      file: `${q.ecu}.prg`,
+      source: "file",
+      info: {},
+      jobCount: this.fileJobs.length,
+      jobs: this.fileJobs,
+      tables: this.fileTables,
+      commentsCutOff: null,
+    };
   }
   async describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob> {
     this.fileReads.push(`${q.ecu} ${q.job}`);
-    return { ecu: q.ecu, job: q.job, arguments: [], results: [], code: null } as unknown as DescribeFileJob;
+    if (this.fileError) throw this.fileError;
+    return {
+      ecu: q.ecu,
+      variant: q.ecu,
+      file: `${q.ecu}.prg`,
+      source: "file",
+      job: q.job,
+      comment: "c",
+      descriptionHash: null,
+      verdict: { allowed: true, rule: "read", review: "not_required" },
+      arguments: [],
+      results: [],
+      code: null,
+    };
   }
   async describeFileTable(q: { ecu: string; table: string }): Promise<FileTable> {
     this.fileReads.push(`${q.ecu} (table ${q.table})`);
-    return { ecu: q.ecu, table: q.table, columns: [], rows: [], truncated: false } as unknown as FileTable;
+    if (this.fileError) throw this.fileError;
+    return { ecu: q.ecu, file: `${q.ecu}.prg`, source: "file", table: q.table, columns: [], rowCount: 0, matched: 0, rows: [], truncated: false };
   }
   async runJob(body: { ecu: string; job: string }) {
     this.jobs.push(`${body.ecu} ${body.job}`);
@@ -162,16 +191,19 @@ describe("tool set by backend", () => {
     expect(instructions).toContain("Never retry a refusal ([job_not_allowed], [job_needs_review], [job_would_latch], [frame_refused])");
   });
 
-  it("ediabas_describe's parameter hints on native say what the engine does with them", async () => {
+  it("ediabas_describe's parameter hints on native describe the file read and what fromFile: false is for", async () => {
     const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     const tool = (await client.listTools()).tools.find((t) => t.name === "ediabas_describe")!;
     const props = tool.inputSchema.properties as Record<string, { description?: string }>;
-    expect(props.namesOnly!.description).toBe("Job list only: names without descriptions (faster; not screened).");
-    expect(props.fromFile!.description).toBe("Ignored on the native backend: the engine always reads the SGBD file offline.");
-    expect(props.table!.description).toBe("Not available on the native backend (VM backend only).");
-    for (const p of ["namesOnly", "fromFile", "table"]) {
-      expect(props[p]!.description).not.toMatch(/fromFile: false|needs the cable|start-up telegrams|needs fromFile/);
-    }
+    expect(props.namesOnly!.description).toBe("Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise.");
+    expect(props.fromFile!.description).toBe(
+      "Default true: read the SGBD file, with what each job sends and the file's tables. false asks the engine's own describe: nothing is sent either way; it is how a group file (.grp) is described, through the variant the car last resolved it to.",
+    );
+    expect(props.table!.description).toBe("One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell).");
+    expect(tool.description).toContain("what each job's code sends");
+    expect(tool.description).not.toMatch(/needs the cable|start-up telegrams/);
+    // What every tool description carries stays on native too.
+    expect(tool.description).toContain("Use it to find job names and arguments; never guess them. Read-only.");
   });
 
   it("ediabas_describe's parameter hints on the VM backend are as before", async () => {
@@ -440,23 +472,127 @@ describe("native preflight", () => {
 });
 
 describe("ediabas_describe on native", () => {
-  it("ediabas_describe on native reads through the engine whatever fromFile says", async () => {
-    for (const fromFile of [undefined, true, false]) {
+  const FS_LESEN: DescribeFileList["jobs"][number] = { name: "FS_LESEN", comment: "x", verdict: { allowed: true, rule: "allow.global", review: "not_required" }, code: null };
+
+  it("by default reads the file through the engine: sends lines, the tables, and no word of the VM", async () => {
+    for (const fromFile of [undefined, true]) {
       const backend = new StubBackend();
+      backend.fileJobs = [FS_LESEN];
       const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
       const r = await call("ediabas_describe", { ecu: "NVE_65", ...(fromFile === undefined ? {} : { fromFile }) });
       expect(r.isError).toBeFalsy();
-      expect(backend.describes).toEqual([{ ecu: "NVE_65" }]);
+      expect(backend.fileReads).toEqual(["NVE_65"]);
+      expect(backend.describes).toEqual([]);
+      expect(r.text).toContain("(read from the SGBD file NVE_65.prg by the engine on this Mac; nothing was sent to the car)");
+      expect(r.text).toContain("(sends: from each job's code by the bridge's analyser");
+      const lines = r.text.split("\n");
+      const job = lines.findIndex((l) => l.includes("FS_LESEN"));
+      expect(job).toBeGreaterThan(0);
+      expect(lines[job + 1]).toMatch(/^ {4}(! )?sends/);
+      expect(r.text).toContain("Tables (read one with table): FORTTEXTE");
+      expect(r.text).not.toMatch(/\bVM\b/);
     }
   });
 
-  it("ediabas_describe table on native is refused before anything is asked", async () => {
+  it("table reads one table of the file", async () => {
     const backend = new StubBackend();
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
     const r = await call("ediabas_describe", { ecu: "NVE_65", table: "FORTTEXTE" });
-    expect(r.text).toMatch(/^\[invalid_arguments\]/);
-    expect(r.text).toContain("VM backend");
+    expect(r.isError).toBeFalsy();
+    expect(backend.fileReads).toEqual(["NVE_65 (table FORTTEXTE)"]);
+    expect(r.text.split("\n")[1]).toBe("(read from the SGBD file NVE_65.prg by the engine on this Mac; nothing was sent to the car)");
+  });
+
+  it("table with a job or fromFile: false is refused, without naming the VM", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", table: "FORTTEXTE", fromFile: false });
+    expect(r.text).toBe("[invalid_arguments] `table` reads the SGBD file: it needs fromFile (the default) and no `job`. Nothing was sent.");
+    expect(backend.fileReads).toEqual([]);
+  });
+
+  it("fromFile: false asks the engine's describe, and namesOnly applies there", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", fromFile: false, namesOnly: true });
+    expect(backend.describes).toEqual([{ ecu: "NVE_65" }]);
+    expect(backend.fileReads).toEqual([]);
+    expect(r.text).toContain("(names only: not screened, verdicts by name)");
+  });
+
+  it("a group file on the default path is described through the engine's describe, and says so", async () => {
+    const backend = new StubBackend();
+    backend.fileError = engineError("sgbd_unreadable", "group", { ecu: "D_MOTOR", reason: "group_file" });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "D_MOTOR" });
+    expect(r.isError).toBeFalsy();
+    expect(backend.describes).toEqual([{ ecu: "D_MOTOR" }]);
+    expect(r.text.split("\n")[1]).toBe("(a group file: described through the variant the car last resolved it to; no sends lines)");
+  });
+
+  it("a group file with job on the default path is described through the engine's describe too", async () => {
+    const backend = new StubBackend();
+    backend.fileError = engineError("sgbd_unreadable", "group", { ecu: "D_MOTOR", reason: "group_file" });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "D_MOTOR", job: "FS_LESEN" });
+    expect(r.isError).toBeFalsy();
+    expect(backend.describes).toEqual([{ ecu: "D_MOTOR", job: "FS_LESEN" }]);
+    expect(r.text.split("\n")[1]).toBe("(a group file: described through the variant the car last resolved it to; no sends lines)");
+  });
+
+  it("a group file with no cached variant is needs_car, as before", async () => {
+    const backend = new StubBackend();
+    backend.fileError = engineError("sgbd_unreadable", "group", { ecu: "D_MOTOR", reason: "group_file" });
+    backend.describeJobs = async () => {
+      throw engineError("needs_car", "no variant", {});
+    };
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    expect((await call("ediabas_describe", { ecu: "D_MOTOR" })).text).toMatch(/^\[needs_car\]/);
+  });
+
+  it("a file that cannot be read for another reason is its own error, asked once", async () => {
+    const backend = new StubBackend();
+    backend.fileError = engineError("sgbd_unreadable", "bad", { ecu: "X", reason: "not an SGBD file" });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    expect((await call("ediabas_describe", { ecu: "X" })).text).toMatch(/^\[sgbd_unreadable\]/);
     expect(backend.describes).toEqual([]);
+  });
+
+  it("table on a group file says why, without sending the reader to the VM or to fromFile: false", async () => {
+    const backend = new StubBackend();
+    backend.fileError = engineError("sgbd_unreadable", "group", { ecu: "D_MOTOR", reason: "group_file" });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "D_MOTOR", table: "FORTTEXTE" });
+    expect(r.text).toContain("D_MOTOR is a group file: the car decides which SGBD it stands for, so it has no tables of its own.");
+    expect(r.text).not.toMatch(/fromFile: false|EDIABAS, at the car|\bVM\b/);
+    expect(backend.describes).toEqual([]);
+  });
+
+  it("a job that needs review, read from the file, names ediabasd's config for the approval, not the VM's", async () => {
+    const backend = new StubBackend();
+    backend.describeFileJob = async (q) => ({ ecu: q.ecu, variant: q.ecu, file: `${q.ecu}.prg`, source: "file", job: q.job, comment: "c", descriptionHash: "3f1c0a9b2d4e", verdict: { allowed: true, rule: "allow.global", review: "needs_review" }, arguments: [], results: [], code: null }) as never;
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", job: "STATUS_X" });
+    expect(r.text).toContain('adds "NVE_65:STATUS_X@3f1c0a9b2d4e" to reviewedJobs in ediabasd\'s config on this Mac');
+    expect(r.text).not.toContain("ProgramData");
+  });
+});
+
+describe("ediabas_fault_text on native", () => {
+  it("a group name, which the engine cannot read as a file, is looked up in its .prg candidates", async () => {
+    const backend = new StubBackend();
+    backend.listEcus = async () => ({ ecuPath: "/ecu", count: 1, truncated: false, files: [{ name: "D_MOTOR", type: "grp" }, { name: "D_MOTOR_A", type: "prg" }] });
+    backend.describeFileTable = async (q: { ecu: string; table: string }) => {
+      backend.fileReads.push(`${q.ecu} (table ${q.table})`);
+      if (q.ecu === "D_MOTOR") throw engineError("sgbd_unreadable", "group", { ecu: "D_MOTOR", reason: "group_file" });
+      return { ecu: q.ecu, file: `${q.ecu}.prg`, source: "file", table: q.table, columns: ["ORT", "ORTTEXT"], rowCount: 1, matched: 1, rows: [["0x0010", "synthetic text"]], truncated: false };
+    };
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_fault_text", { lookups: [{ ecu: "D_MOTOR", codes: ["0010"] }] });
+    expect(r.isError).toBeFalsy();
+    expect(backend.fileReads).toContain("D_MOTOR_A (table FORTTEXTE)");
+    expect(r.text).toContain("candidate for D_MOTOR; the car picks the variant");
+    expect(r.text).toContain("0010  synthetic text");
   });
 });
 
@@ -541,9 +677,7 @@ describe("what the model is told on native", () => {
 
   it("sgbd_unreadable on native says the engine could not read the file; the VM's text is unchanged", async () => {
     const backend = new StubBackend();
-    backend.describeJobs = async () => {
-      throw engineError("sgbd_unreadable", "not an SGBD", { ecu: "NVE_65", reason: "not an EDIABAS object file" });
-    };
+    backend.fileError = engineError("sgbd_unreadable", "not an SGBD", { ecu: "NVE_65", reason: "not an EDIABAS object file" });
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
     expect((await call("ediabas_describe", { ecu: "NVE_65" })).text).toBe(
       "[sgbd_unreadable] The engine could not read NVE_65's SGBD file (not an EDIABAS object file). Nothing was sent. Tell the user; do not retry.",
@@ -560,7 +694,7 @@ describe("what the model is told on native", () => {
     );
   });
 
-  it("the approval line on native names ediabasd's config, not the VM's", async () => {
+  it("the approval line on native, through the engine's describe (fromFile: false), names ediabasd's config, not the VM's", async () => {
     const backend = new StubBackend();
     backend.describeJob = async (q: { ecu: string; job: string }) => ({
       ecu: q.ecu,
@@ -572,7 +706,7 @@ describe("what the model is told on native", () => {
       results: [],
     });
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
-    const r = await call("ediabas_describe", { ecu: "NVE_65", job: "STATUS_X" });
+    const r = await call("ediabas_describe", { ecu: "NVE_65", job: "STATUS_X", fromFile: false });
     expect(r.text).toContain(
       'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
         "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.",
@@ -599,6 +733,7 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
     ["job_not_found", "no such job", { ecu: "NVE_65", job: "X" }],
     ["table_not_found", "no such table", { ecu: "NVE_65", job: "T" }],
     ["sgbd_unreadable", "unreadable", { ecu: "NVE_65", reason: "the file could not be read" }],
+    ["sgbd_unreadable", "group", { ecu: "D_MOTOR", reason: "group_file" }],
     ["cable_in_use", "screen (pid 4242) has the cable open; close it first.", { errorCode: 9002, errorText: "locked" }],
     ["ediabas_error", "x", { errorCode: 12, errorText: "IFH-0002: NO RESPONSE FROM INTERFACE" }],
     ["ediabas_error", "x", { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" }],
@@ -627,6 +762,11 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
     const whole = engineError(code, message, details, true).message;
     expect(whole).not.toMatch(VM_WORDS);
     expect(itemErrorText({ code, message: message ?? "", details, text: whole })).toBe(`[${code}] ${whole}`);
+  });
+
+  it("engineError keeps the engine's details", () => {
+    expect(engineError("sgbd_unreadable", "x", { ecu: "A", reason: "group_file" }).details).toEqual({ ecu: "A", reason: "group_file" });
+    expect(engineError("no_such_code", "x", { ecu: "A" }).details).toEqual({ ecu: "A" });
   });
 
   it("cable_not_found on native says the cable is not on this Mac, and the VM may hold it", () => {

@@ -1,12 +1,15 @@
 import { readFileSync } from "node:fs";
 import { parseMeaning, type Meaning } from "../src/valueMeanings.js";
-import type { JobResult } from "../src/agentClient.js";
+import type { DescribeFileJob, DescribeFileList, FileTable, JobResult } from "../src/agentClient.js";
 import { describe, expect, it } from "vitest";
 import { DescribeJobSchema, EcusSchema, HealthSchema, JobResultSchema, LogReadSchema } from "../src/agentClient.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead } from "../src/format.js";
 import {
+  formatDescribeFileJob,
+  formatDescribeFileList,
   formatDescribeJob,
   formatEcus,
+  formatFileTable,
   formatFaultReport,
   statusByte,
   formatFaultTable,
@@ -720,6 +723,57 @@ describe("module odometer offsets", () => {
   it("falls back to the requested ECU's offset, and prints as before with none", () => {
     expect(report("N62_TUE", { D_MOTOR: { km: 7718 } })).toContain("dash 122,353 mi (196,909 km); module");
     expect(report("N62_TUE", {})).toContain("logged at (module odometer, 8 km steps): 127,149 mi (204,627 km)");
+  });
+});
+
+describe("answers read from the SGBD file: where they came from", () => {
+  // Synthetic answers, built inline: no file of the owner's.
+  const VM_LINE = "(read from the SGBD file NVE_65.prg in the VM; EDIABAS was not used and nothing was sent to the car)";
+  const NATIVE_LINE = "(read from the SGBD file NVE_65.prg by the engine on this Mac; nothing was sent to the car)";
+  const list: DescribeFileList = {
+    ecu: "NVE_65",
+    variant: "NVE_65",
+    file: "NVE_65.prg",
+    source: "file",
+    info: {},
+    jobCount: 1,
+    jobs: [{ name: "FS_LESEN", comment: "x", verdict: { allowed: true, rule: "allow.global", review: "not_required" }, code: null }],
+    tables: ["FORTTEXTE"],
+    commentsCutOff: null,
+  };
+  const job: DescribeFileJob = {
+    ecu: "NVE_65",
+    variant: "NVE_65",
+    file: "NVE_65.prg",
+    source: "file",
+    job: "STATUS_X",
+    comment: "c",
+    descriptionHash: "3f1c0a9b2d4e",
+    verdict: { allowed: true, rule: "allow.global", review: "needs_review" },
+    arguments: [],
+    results: [],
+    code: null,
+  };
+  const table: FileTable = { ecu: "NVE_65", file: "NVE_65.prg", source: "file", table: "FORTTEXTE", columns: ["ORT", "ORTTEXT"], rowCount: 1, matched: 1, rows: [["0x0010", "text"]], truncated: false };
+
+  it("formatDescribeFileList: the engine on this Mac with native, the VM without", () => {
+    expect(formatDescribeFileList(list, undefined, () => null, { native: true }).split("\n")[1]).toBe(NATIVE_LINE);
+    expect(formatDescribeFileList(list, undefined, () => null).split("\n")[1]).toBe(VM_LINE);
+  });
+
+  it("formatDescribeFileJob: the engine on this Mac and ediabasd's config with native, the VM without", () => {
+    const native = formatDescribeFileJob(job, null, { native: true });
+    expect(native.split("\n")[1]).toBe(NATIVE_LINE);
+    expect(native).toContain("to reviewedJobs in ediabasd's config on this Mac");
+    expect(native).not.toContain("ProgramData");
+    const vm = formatDescribeFileJob(job, null);
+    expect(vm.split("\n")[1]).toBe(VM_LINE);
+    expect(vm).toContain("ProgramData");
+  });
+
+  it("formatFileTable: the engine on this Mac with native, the VM without", () => {
+    expect(formatFileTable(table, undefined, { native: true }).split("\n")[1]).toBe(NATIVE_LINE);
+    expect(formatFileTable(table, undefined).split("\n")[1]).toBe(VM_LINE);
   });
 });
 

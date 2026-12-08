@@ -660,21 +660,26 @@ export function formatDescribeJob(d: DescribeJob, mac: Verdict | null, opts: { n
 // Describe from the file (agent 0.8.0+)
 // ---------------------------------------------------------------------------
 
-/** The first line of every answer read from the SGBD file: where it came from and that nothing was sent. */
-function fileSourceLine(file: string): string {
-  return `(read from the SGBD file ${cleanText(file, 80)} in the VM; EDIABAS was not used and nothing was sent to the car)`;
+/**
+ * The first line of every answer read from the SGBD file: where it came from and that nothing was
+ * sent. `native`: ediabasd on this Mac read it.
+ */
+function fileSourceLine(file: string, native: boolean): string {
+  return native
+    ? `(read from the SGBD file ${cleanText(file, 80)} by the engine on this Mac; nothing was sent to the car)`
+    : `(read from the SGBD file ${cleanText(file, 80)} in the VM; EDIABAS was not used and nothing was sent to the car)`;
 }
 
 const MAX_TABLE_NAMES = 80;
 
 const SENDS_NOTE = "(sends: from each job's code by the bridge's analyser; shown only, it decides nothing, and a clean result is not a proof)";
 
-export function formatDescribeFileList(d: DescribeFileList, filter: string | undefined, mac: (job: string) => Verdict | null): string {
+export function formatDescribeFileList(d: DescribeFileList, filter: string | undefined, mac: (job: string) => Verdict | null, opts: { native?: boolean } = {}): string {
   const [head, ...rest] = formatDescribeList(d, filter, mac).split("\n");
   const info = ["ECU", "REVISION", "ECUCOMMENT"]
     .map((k) => (d.info[k] ? `${k} ${cleanText(d.info[k]!, 120)}` : null))
     .filter((x) => x !== null);
-  const out = [head!, fileSourceLine(d.file), SENDS_NOTE];
+  const out = [head!, fileSourceLine(d.file, opts.native === true), SENDS_NOTE];
   if (info.length) out.push(`File: ${info.join("; ")}`);
   // The last d.jobs.length lines are the job lines, in order; each gets its sends underneath.
   const split = rest.length - d.jobs.length;
@@ -691,19 +696,19 @@ export function formatDescribeFileList(d: DescribeFileList, filter: string | und
   return out.join("\n");
 }
 
-export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null): string {
-  const [head, desc, ...rest] = formatDescribeJob(d, mac).split("\n");
+export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null, opts: { native?: boolean } = {}): string {
+  const [head, desc, ...rest] = formatDescribeJob(d, mac, opts).split("\n");
   const s = sendsText(d.code);
   const what = s.text.replace(/^sends:? /, "");
   const line = `Sends: ${s.flagged ? "! " : ""}${what}${s.flagged ? ": more than a read" : ""} ${SENDS_NOTE.replace("each job's", "the job's")}`;
-  return [head!, fileSourceLine(d.file), desc!, line, ...rest].join("\n");
+  return [head!, fileSourceLine(d.file, opts.native === true), desc!, line, ...rest].join("\n");
 }
 
 const TABLE_CELL = 120;
 
-export function formatFileTable(t: FileTable, filter: string | undefined): string {
+export function formatFileTable(t: FileTable, filter: string | undefined, opts: { native?: boolean } = {}): string {
   const which = filter ? `${plural(t.matched, "row")} of ${t.rowCount} matching "${cleanText(filter, 64)}"` : plural(t.rowCount, "row");
-  const out = [`${cleanName(t.ecu)} table ${cleanName(t.table)}: ${which}.`, fileSourceLine(t.file)];
+  const out = [`${cleanName(t.ecu)} table ${cleanName(t.table)}: ${which}.`, fileSourceLine(t.file, opts.native === true)];
   out.push(t.columns.map((c) => cleanText(c, 40)).join(" | "));
   for (const r of t.rows) out.push(r.map((c) => cleanText(c, TABLE_CELL)).join(" | "));
   if (t.truncated) out.push(`(only the first ${t.rows.length} rows shown; narrow it with filter)`);

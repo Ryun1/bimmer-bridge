@@ -179,13 +179,14 @@ export function engineBadResponse(what: string): BridgeError {
 export function engineError(code: string | undefined, message: string | undefined, details?: unknown, run = false): BridgeError {
   const safeCode = (code ? cleanText(code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") : "") || "engine_error";
   const known = describeAgentError(safeCode, message, details, run, "native");
+  // The engine's details, as sent, as agentError keeps the agent's (a group file's reason, for one).
+  const e = new BridgeError(safeCode, known ?? `The native engine reported an error: ${safeCode} — ${message ? cleanText(message) : "(no message)"}.`);
+  e.details = details;
   if (known) {
-    const e = new BridgeError(safeCode, known);
     const rule = detailString(details, "rule");
     if (rule) e.rule = cleanText(rule, 80);
-    return e;
   }
-  return new BridgeError(safeCode, `The native engine reported an error: ${safeCode} — ${message ? cleanText(message) : "(no message)"}.`);
+  return e;
 }
 
 /** The reserved EDIABAS error numbers the native engine gives for libkline's reasons (NativeErrorCodes). */
@@ -577,6 +578,13 @@ export function describeAgentError(code: string, message: string | undefined, de
       const ecu = detailString(details, "ecu");
       const reason = detailString(details, "reason");
       if (reason === "group_file") {
+        // On native only `table` on a group file reaches this: ediabas_describe answers a group through the engine's describe.
+        if (native) {
+          return (
+            `${ecu ? cleanText(ecu, 80) : "That name"} is a group file: the car decides which SGBD it stands for, so it has no tables of its own. ` +
+            "Read the table from the SGBD itself (ediabas_describe on the group names the variant, once a job has run on it at the car). Nothing was sent."
+          );
+        }
         return (
           `${ecu ? cleanText(ecu, 80) : "That name"} is a group file: the car decides which SGBD it stands for, so it cannot be read from the file. ` +
           "Describe the SGBD itself (find it with ediabas_list_ecus), or pass fromFile: false to describe it through EDIABAS, at the car with the module answering. Nothing was sent."

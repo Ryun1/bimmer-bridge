@@ -106,6 +106,13 @@ const DESCRIBE_FOLLOW_UPS = 2;
 
 const commentCount = (d: DescribeList): number => d.jobs.filter((j) => j.comment).length;
 
+/** The file read's refusal of a group file (.grp): the car decides which SGBD it stands for. */
+const isGroupFile = (e: unknown): boolean => {
+  if (!(e instanceof BridgeError) || e.code !== "sgbd_unreadable") return false;
+  const d = e.details;
+  return typeof d === "object" && d !== null && (d as { reason?: unknown }).reason === "group_file";
+};
+
 type Client = Pick<
   AgentClient,
   | "health"
@@ -636,11 +643,15 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "Describe an SGBD's jobs",
       description: native
-        ? "Without `job`: list an ECU's (SGBD's) jobs with their descriptions and whether each is runnable through the " +
-          "bridge (optionally filtered by name substring). With `job`: that job's description, arguments and results. " +
-          "`filter` is ignored when `job` is given. `namesOnly` lists names without reading descriptions: faster, but " +
-          "nothing is screened, so verdicts go by name only. Use it to find job names and arguments; never guess them. Read-only. " +
-          "On the native backend it always reads the SGBD file offline (no cable, nothing sent); fromFile and table are for the VM backend."
+        ? "Reads the SGBD's .prg file by default (the engine on this Mac reads it: no EDIABAS, no cable, no car and nothing sent; works at the desk). " +
+          "Without `job`: list an ECU's (SGBD's) jobs with their descriptions, what each job's code sends, and whether each is runnable through the " +
+          "bridge (optionally filtered by name substring). With `job`: that job's description, arguments, results and what it sends. " +
+          "`filter` is ignored when `job` is given. It also lists the file's tables, and `table` reads one, `filter` matching any cell: " +
+          "fault-location texts (FORTTEXTE), environment conditions with units (FUMWELTMATRIX, FUMWELTTEXTE). " +
+          "`fromFile: false` asks the engine's own describe: nothing is sent either way; it is how a group file (.grp) is described, " +
+          "through the variant the car last resolved it to. " +
+          "`namesOnly` (only with `fromFile: false`) lists names without reading descriptions: faster, but nothing is screened, so verdicts go by name only. " +
+          "Use it to find job names and arguments; never guess them. Read-only."
         : "Reads the SGBD's .prg file by default (the agent reads it: no EDIABAS, no cable, no car and nothing sent; works at the desk while a BMW tool is open). " +
           "Without `job`: list an ECU's (SGBD's) jobs with their descriptions, what each job's code sends, and whether each is runnable through the " +
           "bridge (optionally filtered by name substring). With `job`: that job's description, arguments, results and what it sends. " +
@@ -655,26 +666,19 @@ export function buildServer(parts: ServerParts): McpServer {
         ecu: Name.describe("SGBD or group name, e.g. from ediabas_list_ecus."),
         job: Name.optional().describe("One job to describe."),
         filter: Filter.optional().describe("Case-insensitive substring of job names (job list only)."),
-        // On native the engine reads the file offline whatever fromFile says, and has no tables.
         namesOnly: z
           .boolean()
           .optional()
-          .describe(
-            native
-              ? "Job list only: names without descriptions (faster; not screened)."
-              : "Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise.",
-          ),
+          .describe("Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise."),
         fromFile: z
           .boolean()
           .optional()
           .describe(
             native
-              ? "Ignored on the native backend: the engine always reads the SGBD file offline."
+              ? "Default true: read the SGBD file, with what each job sends and the file's tables. false asks the engine's own describe: nothing is sent either way; it is how a group file (.grp) is described, through the variant the car last resolved it to."
               : "Default true: read the SGBD file; false asks EDIABAS (needs the cable; sends the SGBD's start-up telegrams).",
           ),
-        table: Name.optional().describe(
-          native ? "Not available on the native backend (VM backend only)." : "One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell).",
-        ),
+        table: Name.optional().describe("One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell)."),
       },
       annotations: { title: "Describe an SGBD's jobs", ...READ_ONLY },
     },
@@ -683,46 +687,45 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_describe",
         async (ctx) => {
           policy.checkShape(a.ecu, a.job);
-          if (native && a.table !== undefined) {
-            throw new BridgeError("invalid_arguments", "`table` reads the SGBD file through the VM agent; it needs the VM backend. Nothing was asked of the engine.");
-          }
           if (a.table !== undefined && (a.fromFile === false || a.job !== undefined)) {
-            throw new BridgeError("invalid_arguments", "`table` reads the SGBD file: it needs fromFile (the default) and no `job`. Nothing was sent to the VM.");
+            throw new BridgeError("invalid_arguments", `\`table\` reads the SGBD file: it needs fromFile (the default) and no \`job\`. Nothing was sent${native ? "" : " to the VM"}.`);
           }
           ctx.notice = (await preflight()).notice;
-          // On native, ediabasd reads the SGBD file offline whatever fromFile says: the describe below.
-          if (!native && a.fromFile !== false) {
-            if (!client) throw new BridgeError("internal_error", "Internal error: no VM agent to read the SGBD file.");
-            if (a.table !== undefined) return formatFileTable(await client.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter);
-            if (a.job !== undefined) {
-              const d = await client.describeFileJob({ ecu: a.ecu, job: a.job });
-              return formatDescribeFileJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }));
+          const mac = (job: string) => policy.evaluate({ ecu: a.ecu, job });
+          /** Through the backend's own describe: EDIABAS in the VM, or the engine's describe on native. */
+          const describeByBackend = async (): Promise<string> => {
+            if (a.job !== undefined) return formatDescribeJob(await ediabas.describeJob({ ecu: a.ecu, job: a.job }), mac(a.job), { native });
+            const namesOnly = a.namesOnly === true;
+            const ask = () => ediabas.describeJobs({ ecu: a.ecu, filter: a.filter, comments: namesOnly ? false : undefined });
+            let d = await ask();
+            // Cut off by time: the agent keeps every description it read, so asking again goes on
+            // from there. Only while each answer reads more than the one before.
+            for (let i = 0; i < DESCRIBE_FOLLOW_UPS && !namesOnly && d.commentsCutOff === "time_limit"; i++) {
+              const next = await ask();
+              const gained = commentCount(next) > commentCount(d);
+              d = next;
+              if (!gained) break;
             }
-            const d = await client.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true });
-            const text = formatDescribeFileList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
+            const text = formatDescribeList(d, a.filter, mac);
+            if (!namesOnly) return text;
+            const [head, ...rest] = text.split("\n");
+            return [head, "(names only: not screened, verdicts by name)", ...rest].join("\n");
+          };
+          if (a.fromFile === false) return describeByBackend();
+          if (a.table !== undefined) return formatFileTable(await ediabas.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter, { native });
+          try {
+            if (a.job !== undefined) return formatDescribeFileJob(await ediabas.describeFileJob({ ecu: a.ecu, job: a.job }), mac(a.job), { native });
+            const text = formatDescribeFileList(await ediabas.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true }), a.filter, mac, { native });
             if (a.namesOnly !== true) return text;
             const [head, ...rest] = text.split("\n");
             return [head, "(namesOnly applies only with fromFile: false)", ...rest].join("\n");
+          } catch (e) {
+            // On native a group file has no file of its own to read: the engine's describe answers
+            // it through the variant the car last resolved it to (needs_car when there is none yet).
+            if (!(native && isGroupFile(e))) throw e;
+            const [head, ...rest] = (await describeByBackend()).split("\n");
+            return [head, "(a group file: described through the variant the car last resolved it to; no sends lines)", ...rest].join("\n");
           }
-          if (a.job !== undefined) {
-            const d = await ediabas.describeJob({ ecu: a.ecu, job: a.job });
-            return formatDescribeJob(d, policy.evaluate({ ecu: a.ecu, job: a.job }), { native });
-          }
-          const namesOnly = a.namesOnly === true;
-          const ask = () => ediabas.describeJobs({ ecu: a.ecu, filter: a.filter, comments: namesOnly ? false : undefined });
-          let d = await ask();
-          // Cut off by time: the agent keeps every description it read, so asking again goes on
-          // from there. Only while each answer reads more than the one before.
-          for (let i = 0; i < DESCRIBE_FOLLOW_UPS && !namesOnly && d.commentsCutOff === "time_limit"; i++) {
-            const next = await ask();
-            const gained = commentCount(next) > commentCount(d);
-            d = next;
-            if (!gained) break;
-          }
-          const text = formatDescribeList(d, a.filter, (job) => policy.evaluate({ ecu: a.ecu, job }));
-          if (!namesOnly) return text;
-          const [head, ...rest] = text.split("\n");
-          return [head, "(names only: not screened, verdicts by name)", ...rest].join("\n");
         },
         { ecu: a.ecu, job: a.table !== undefined ? `(table ${a.table})` : (a.job ?? "(job list)") },
       ),
