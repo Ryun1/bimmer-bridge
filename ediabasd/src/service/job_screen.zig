@@ -28,6 +28,7 @@ const describe = @import("../describe.zig");
 const sgbd = @import("../sgbd.zig");
 const ecu_folder = @import("../ecu_folder.zig");
 const win1252 = @import("../win1252.zig");
+const error_map = @import("error_map.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 
@@ -193,7 +194,7 @@ fn readDescription(arena: Allocator, p: *const policy.Policy, source: Source, fi
     if (try agentJobRefusal(arena, p, ecu, "_JOBCOMMENTS", job)) |f| return .{ .failed = f };
     if (gate) |g| if (try g.before(arena, "_JOBCOMMENTS")) |f| return .{ .failed = f };
     const lines = switch (try source.description(arena, file, job)) {
-        .failed => |f| return .{ .failed = f },
+        .failed => |f| return .{ .failed = try variantRead(arena, f, file, ecu) },
         .absent => return .{ .ok = null },
         // Refused before any pin is looked at: the same answer pinned or not (P5-R41).
         .differs => {
@@ -216,6 +217,21 @@ fn readDescription(arena: Allocator, p: *const policy.Policy, source: Source, fi
     return .{ .ok = try joinedOrNull(arena, kept.items) };
 }
 
+/// A read of a group's variant (`file` is not `ecu`) that found no file fails as the
+/// reference's read fails: `_JOBCOMMENTS` and `_ARGUMENTS` are offline jobs, and with a cached
+/// variant NativeEdiabasApi.Run resolves the variant itself (`sgbd = variant ?? ecu`,
+/// `ed.ResolveSgbdFile(sgbd)`, NativeEdiabasApi.cs:346, :362); GetFileType finds no file and
+/// throws "GetFileType: File not found" (EdiabasNet.cs:5431, rethrown by ResolveSgbdFile), no
+/// EDIABAS error is set, and Run's catch answers SYS-0000 (NativeEdiabasApi.cs:391, :400-402). The
+/// group itself is in the folder, so ecu_not_found would name a file the caller never asked
+/// for. Any other failure is kept.
+fn variantRead(arena: Allocator, f: describe.Failure, file: []const u8, ecu: []const u8) Allocator.Error!describe.Failure {
+    if (std.ascii.eqlIgnoreCase(file, ecu) or !std.mem.eql(u8, f.code, "ecu_not_found")) return f;
+    // EDIABAS_SYS_0000 (90) and its GetErrorDescription text, as interp/errors.zig holds them
+    // (this file does not reach the interpreter, ruling R-nointerp).
+    return error_map.failure(arena, .{ .code = 90, .text = "SYS-0000: INTERNAL ERROR" });
+}
+
 /// ScreenArguments: every ARG name and ARGCOMMENT goes through the same screen. A failed read
 /// is its own failure, except an EDIABAS error, which counts as no rows; no rows at all is
 /// job_needs_review, because nothing then shows the arguments are harmless.
@@ -225,7 +241,8 @@ fn screenArguments(arena: Allocator, p: *const policy.Policy, source: Source, fi
         // Not an EDIABAS error: the screen answers it as it is (ScreenArguments :1000).
         if (gate) |g| if (try g.before(arena, "_ARGUMENTS")) |f| return .{ .refuse = f };
         const rows = switch (try source.arguments(arena, file, job)) {
-            .failed => |f| {
+            .failed => |read_failure| {
+                const f = try variantRead(arena, read_failure, file, ecu);
                 if (!std.mem.eql(u8, f.code, ediabas_error)) return .{ .refuse = f };
                 break :text null;
             },
@@ -404,7 +421,6 @@ pub const Files = struct {
 
 const testing = std.testing;
 const shaping = @import("shaping.zig");
-const error_map = @import("error_map.zig");
 const SgbdBuilder = @import("../testing/sgbd_builder.zig").SgbdBuilder;
 const test_ecu = @import("../testing/ecu.zig");
 
@@ -921,6 +937,35 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
     var gone: Files = .init(a, testing.io, try std.fmt.allocPrint(a, "{s}/missing", .{folder.path}));
     _ = try expectRefused("sgbd_unreadable", "E1's SGBD file could not be read as one (the file could not be read). Nothing was sent.", try screenJob(a, &p, &none, gone.source(), "E1", "E1", "STATUS_X", null));
     try testing.expect(!gone.source().exists("E1"));
+}
+
+test "Files: a group's variant that is not in the folder fails the screen as the reference's _JOBCOMMENTS does, EDIABAS error 90" {
+    // The reference reads the description by running _JOBCOMMENTS on the group (AgentJob), an
+    // offline job: NativeEdiabasApi.Run resolves the cached variant (:346, :362), GetFileType
+    // throws "GetFileType: File not found" (EdiabasNet.cs:5431) and Run's catch answers SYS-0000
+    // (:391, :400-402). So the screen refuses with that EDIABAS error, pinned or not, never
+    // ecu_not_found (the group is there).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var folder = try Folder.init(a);
+    defer folder.tmp.cleanup();
+    var b: SgbdBuilder = .init(a);
+    try folder.file("G1.grp", "a group");
+    try folder.file("A-V.prg", b.info("ECU:A-V\n").job("STATUS_X", "JOBCOMMENT:Status lesen\n", null).build());
+    const p = try policy.embedded(a);
+    const none = try screen.ApprovalList.init(a, &.{});
+    const pinned = try screen.ApprovalList.init(a, &.{try pin(a, "G1:STATUS_X", "Status lesen")});
+    var files: Files = .init(a, testing.io, folder.path);
+    const src = files.source();
+    for ([_]*const screen.ApprovalList{ &none, &pinned }) |approvals| {
+        const f = try expectRefused(ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, approvals, src, "gone_v", "G1", "STATUS_X", null));
+        try testing.expectEqual(2, f.details.object.count());
+        try testing.expectEqual(@as(i64, 90), (try field(f.details, "errorCode")).integer);
+        try testing.expectEqualStrings("SYS-0000: INTERNAL ERROR", try string(try field(f.details, "errorText")));
+        // A variant with a hyphen in its name is read (README D30, D32), its job screened.
+        try testing.expect(try screenJob(a, &p, approvals, src, "a-v", "G1", "STATUS_X", null) == .pass);
+    }
 }
 
 test "Files: a job with very many argument rows and a long comment is screened with bounded work, its file parsed once" {
