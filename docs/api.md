@@ -787,7 +787,7 @@ Zig module. Both are called `ediabasd`, take the same command line and config, a
 state directory. Where they differ is under "The Zig engine" below. Neither has a listener: the
 MCP server starts the `ediabasd` its `ediabasdPath` names, as `ediabasd serve`, as a child
 process (by default the Zig engine, `ediabasd/zig-out/bin/ediabasd`; `engine/ediabasd-net` is the
-reference, which `dev/reference-engine.sh` starts when `ediabasdPath` names that script) and speaks JSON lines on its stdin and stdout, one request at a time. A job is never
+reference, which `dev/reference-engine.sh` starts when `ediabasdPath`, or `EDIABASD_PATH`, which wins, names that script) and speaks JSON lines on its stdin and stdout, one request at a time. A job is never
 resent. Log lines go to stderr.
 
 Request, one per line: `{"id": <any JSON value>, "method": "<name>", "params": {…}}`.

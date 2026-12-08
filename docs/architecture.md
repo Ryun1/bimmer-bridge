@@ -333,7 +333,7 @@ The Mac server starts the Zig `ediabasd` (`ediabasd/zig-out/bin/ediabasd`, built
 `dev/update-mac.sh`), which links `kline/` as a Zig module. The .NET engine
 (`engine/ediabasd-net`, EdiabasLib's interpreter over the same libkline) is the reference: it
 answers the same stdio protocol, and `dev/reference-engine.sh` starts it when the owner's
-`ediabasdPath` names that script ([development.md](development.md#the-native-backend)).
+`ediabasdPath` (or `EDIABASD_PATH`, which wins) names that script ([development.md](development.md#the-native-backend)).
 
 What carries over and what changes:
 

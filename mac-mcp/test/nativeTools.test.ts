@@ -1451,6 +1451,34 @@ describe("createAppServer", () => {
     }
   });
 
+  it("a whole-request IFH-0009 from the engine reaches expectedSilent through its details, and resultsUnread keeps the error", async () => {
+    // The message names no error number: only the engine's details can say IFH-0009.
+    const silent = { expectedSilent: [{ ecu: "PGS_65_2", reason: "fuse F36 pulled" }] };
+    const noAnswer = (extra: Record<string, unknown>) => [
+      { answer: { ok: true, result: nativeHealth() } },
+      NO_CODE,
+      { answer: { ok: false, error: { code: "ediabas_error", message: "x", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT", ...extra } } } },
+    ];
+    const quiet = await app({ EDIABAS_BACKEND: "native" }, silent, noAnswer({}));
+    try {
+      const r = await quiet.call("ediabas_job", { ecu: "PGS_65_2", job: "FS_LESEN" });
+      expect(quiet.methods(quiet.log())).toEqual(["health", "describeFile", "job"]);
+      expect(r.isError).toBeFalsy();
+      expect(r.text.startsWith("not answering, as expected: fuse F36 pulled (expectedSilent in config.local.json)")).toBe(true);
+    } finally {
+      quiet.close();
+    }
+    const unread = await app({ EDIABAS_BACKEND: "native" }, silent, noAnswer({ resultsUnread: true }));
+    try {
+      const r = await unread.call("ediabas_job", { ecu: "PGS_65_2", job: "FS_LESEN" });
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/^\[ediabas_error\]/);
+      expect(r.text).not.toContain("as expected");
+    } finally {
+      unread.close();
+    }
+  });
+
   it("closing the server stops the engine", async () => {
     const a = await app({ EDIABAS_BACKEND: "native" }, {}, [{ answer: { ok: true, result: nativeHealth() } }]);
     try {

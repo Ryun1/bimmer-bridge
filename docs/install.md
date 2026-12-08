@@ -52,6 +52,8 @@ brew install node          # Node 24 or later (the MCP server needs 20+, the dev
                            # also gives the stable path /opt/homebrew/bin/node
 brew install dotnet@10     # .NET 10 SDK, to build and test the agent
 python3 --version          # Python 3, for dev/serve.py (the macOS one is enough)
+brew install zig           # Zig 0.16.0, for the native engine; a VM-only setup can skip it
+                           # and run dev/update-mac.sh --no-engine
 ```
 
 `dotnet@10` is keg-only, so it is not on `PATH` by default. `release.sh` and `vm-agent/build.sh`
@@ -353,7 +355,8 @@ unless `--no-engine` is given: without it, or with another version, the script s
 building anything. Then quit Claude Desktop (Cmd+Q) and reopen it. On the VM backend `vm_health`
 shows the Mac server's version and warns, naming the older side, when it differs from the agent's
 or when a stale server process is still running; on the native backend `bridge_health` shows the
-Mac server's and the engine's versions, with a `WARNING` when they differ.
+Mac server's and the engine's versions, with a `WARNING` when the Zig engine's differs (the .NET
+reference engine gets a `Note:` line instead).
 
 ### Optional keys in `config.local.json` (0.12.0 to 0.14.0)
 
