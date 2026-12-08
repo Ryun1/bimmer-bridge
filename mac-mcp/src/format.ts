@@ -366,67 +366,6 @@ function holderLines(holders: { pid: number; name: string }[]): string[] {
   return lines;
 }
 
-/** describeEnginePath's engine in bridge_health: its health, or why it could not be asked. */
-export type DescribeEngineStatus = { health: NativeHealth } | { unavailable: string };
-
-const DESCRIBE_WHY_MAX = 300;
-
-/** The describe engine's line: its name and version and policy version, or why it is not available. */
-function describeEngineLine(d: DescribeEngineStatus): string {
-  if ("unavailable" in d) return `Describe engine: not available (${truncate(clean(d.unavailable), DESCRIBE_WHY_MAX)})`;
-  const h = d.health;
-  const policy = h.policyVersion === null || h.policyVersion === undefined ? "policy not loaded" : `policy v${h.policyVersion}`;
-  return `Describe engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, ${policy}`;
-}
-
-/** Whether the describe engine reports an approved-jobs list other than the job engine's (both must report one). */
-function approvalsDiffer(job: NativeHealth, d: NativeHealth): boolean {
-  return job.approvals !== undefined && d.approvals !== undefined && job.approvals.hash !== d.approvals.hash;
-}
-
-/**
- * bridge_health, with describeEnginePath: a warning when the describe engine's approved jobs are not
- * the job engine's, and one carrying its approvalsProblem. Warnings, not refusals: the two engines
- * re-read the config at different moments, and the job engine still decides every run.
- */
-function describeApprovalsLines(job: NativeHealth, d: NativeHealth): string[] {
-  const name = truncate(clean(d.engine), ENGINE_FIELD_MAX);
-  const lines: string[] = [];
-  if (approvalsDiffer(job, d)) {
-    lines.push(
-      `WARNING: the describe engine's (${name}) approved jobs are not the job engine's, so a review state ediabas_describe shows may not be what a run applies. ` +
-        "Both engines re-read reviewedJobs from ediabasd's config for every request, so this can pass in a moment; if it stays, the describe engine reads config.json as strict JSON " +
-        "(a comment or trailing comma stops it while the job engine carries on).",
-    );
-  }
-  if (d.approvalsProblem) {
-    lines.push(
-      `WARNING: the describe engine (${name}) could not re-read its config (${truncate(clean(d.approvalsProblem), APPROVALS_PROBLEM_MAX)}). ` +
-        "Its approved jobs are its last good list, so a review state ediabas_describe shows may not be what a run applies. " +
-        "It reads config.json as strict JSON: a comment or trailing comma stops it while the job engine carries on.",
-    );
-  }
-  return lines;
-}
-
-/**
- * ediabas_describe and ediabas_list_ecus, with describeEnginePath: the one line their output starts
- * with when the describe engine's approved jobs are not the job engine's, or it could not re-read
- * them (that first, as it says why); null when neither holds.
- */
-export function describeApprovalsWarning(job: NativeHealth, d: NativeHealth): string | null {
-  if (d.approvalsProblem) {
-    return (
-      `WARNING: the describe engine could not re-read its approved-jobs list (${truncate(clean(d.approvalsProblem), APPROVALS_PROBLEM_MAX)}), ` +
-      "so the review states shown may not be what a run applies; see bridge_health."
-    );
-  }
-  if (approvalsDiffer(job, d)) {
-    return "WARNING: the describe engine's approved-jobs list is not the job engine's, so the review states shown may not be what a run applies; see bridge_health.";
-  }
-  return null;
-}
-
 /**
  * bridge_health: the Mac server, the native engine, the cable and who else holds it, the frame
  * gate and any latch, the job policy and the approved jobs. `unlatchCommand` is the server's own
@@ -440,14 +379,12 @@ export function formatBridgeHealth(
   macTelegramsSha256: string | null,
   unlatchCommand = "ediabasd unlatch",
   macPolicyRevision: string | null = null,
-  describeEngine?: DescribeEngineStatus,
   pinNotes: Record<string, string> = {},
 ): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
     ...diskVersionLines(mac),
     `Engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, libkline ${truncate(clean(h.kline), ENGINE_FIELD_MAX)}`,
-    ...(describeEngine ? [describeEngineLine(describeEngine)] : []),
     `Ecu folder: ${truncate(clean(h.ecuPath), ENGINE_FIELD_MAX)}`,
     cableLine(h.cable),
   ];
@@ -466,17 +403,6 @@ export function formatBridgeHealth(
       `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild ediabasd from this checkout, or restart Claude.`,
     );
   }
-  // As the preflight: a describe engine without a policy is a mismatch too.
-  if (describeEngine && "health" in describeEngine && macPolicySha256 !== null) {
-    const d = describeEngine.health;
-    if (!d.policySha256 || d.policySha256.toLowerCase() !== macPolicySha256) {
-      lines.push(
-        `WARNING: the describe engine's (${truncate(clean(d.engine), ENGINE_FIELD_MAX)}) policy file is not the same file as this Mac's${d.policySha256 ? "" : " (it did not load one)"}, ` +
-          "so every ediabas_* tool refuses with [policy_mismatch]. Rebuild the Zig ediabasd from this checkout, or remove describeEnginePath, and restart Claude.",
-      );
-    }
-  }
-  if (describeEngine && "health" in describeEngine) lines.push(...describeApprovalsLines(h, describeEngine.health));
   if (h.approvalsProblem) {
     lines.push(
       `WARNING: ediabasd could not re-read its config (${truncate(clean(h.approvalsProblem), APPROVALS_PROBLEM_MAX)}). The approved jobs below are the last good list; ` +
