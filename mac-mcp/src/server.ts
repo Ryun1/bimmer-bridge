@@ -1503,7 +1503,6 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     const engine = new NativeClient({
       binary: config.ediabasdPath,
       configPath: config.ediabasdConfig,
-      env: config.dotnetRoot ? { DOTNET_ROOT: config.dotnetRoot } : undefined,
       spawn: deps.spawnEdiabasd,
       configError: config.backendError,
       log,

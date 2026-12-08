@@ -4,11 +4,10 @@ import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DescribeFileJob, DescribeFileList, FileTable, JobResult, JobsResponse } from "../src/agentClient.js";
 import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -1196,8 +1195,8 @@ describe("createAppServer", () => {
     });
   });
 
-  it("EDIABAS_BACKEND=native starts ediabasd with its config and DOTNET_ROOT, and bridge_health answers", async () => {
-    const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdConfig: "/m2/e.json", dotnetRoot: "/opt/dotnet10" }, [
+  it("EDIABAS_BACKEND=native starts ediabasd with its config, and bridge_health answers", async () => {
+    const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdConfig: "/m2/e.json" }, [
       { answer: { ok: true, result: nativeHealth() } },
     ]);
     try {
@@ -1208,7 +1207,7 @@ describe("createAppServer", () => {
       expect(r.text).toContain("cable: free");
       // From the Mac's own policy file, as in vm_health.
       expect(r.text).toMatch(/Job policy: .*\nPolicy revision: \S/);
-      expect(a.log()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: "/opt/dotnet10" });
+      expect(a.log()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: null });
     } finally {
       a.close();
     }
@@ -1456,7 +1455,7 @@ describe("createAppServer", () => {
   });
 
   it("a relative engine path keeps the native tools, starts no engine, and bridge_health and every ediabas tool say config_error", async () => {
-    for (const local of [{ ediabasdPath: "ediabasd" }, { ediabasdConfig: "m2/e.json" }, { dotnetRoot: "dotnet" }, { describeEnginePath: "zig/ediabasd" }]) {
+    for (const local of [{ ediabasdPath: "ediabasd" }, { ediabasdConfig: "m2/e.json" }]) {
       const a = await app({ EDIABAS_BACKEND: "native" }, local, [{ answer: { ok: true, result: nativeHealth() } }]);
       try {
         const names = (await a.client.listTools()).tools.map((t) => t.name);

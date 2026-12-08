@@ -296,10 +296,11 @@ describe("NativeClient", () => {
     expect(e.code).toBe("engine_unavailable");
   });
 
-  it("env is passed to the child", async () => {
-    const c = client([{ answer: { ok: true, result: ecus } }], { env: { DOTNET_ROOT: "/opt/dotnet-test" } });
-    await c.listEcus();
-    expect(readLog()[0]!.dotnetRoot).toBe("/opt/dotnet-test");
+  it("DOTNET_ROOT in the server's environment does not reach the child", async () => {
+    vi.stubEnv("DOTNET_ROOT", "/from/process");
+    expect(CHILD_ENV_KEYS).not.toContain("DOTNET_ROOT");
+    await client([{ answer: { ok: true, result: ecus } }]).listEcus();
+    expect(readLog()[0]!.dotnetRoot).toBeNull();
   });
 
   it("health parses the engine's health", async () => {
@@ -508,15 +509,14 @@ describe("NativeClient child environment", () => {
   });
 
   it("opts.env is added to the child's environment, over a listed variable of the same name", async () => {
-    vi.stubEnv("DOTNET_ROOT", "/from/process");
     vi.stubEnv("PATH", "/usr/bin:/bin");
-    const { client: c, children } = memoryClient({ env: { DOTNET_ROOT: "/opt/dotnet-test" } });
+    const { client: c, children } = memoryClient({ env: { DOTNET_ROOT: "/opt/dotnet-test", PATH: "/opt/bin" } });
     const answered = c.listEcus();
     await vi.waitFor(() => expect(children[0]?.written()).toHaveLength(1));
     children[0]!.answer(idOf(children[0]!.written()[0]!), ecus);
     await answered;
     expect(children[0]!.env.DOTNET_ROOT).toBe("/opt/dotnet-test");
-    expect(children[0]!.env.PATH).toBe("/usr/bin:/bin");
+    expect(children[0]!.env.PATH).toBe("/opt/bin");
   });
 });
 

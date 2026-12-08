@@ -91,7 +91,7 @@ export function gateMatches(gate: NativeHealth["gate"], macTelegramsSha256: stri
  * The variables the child inherits from this process, when set. Nothing else is passed on, so a
  * DYLD_INSERT_LIBRARIES, LD_PRELOAD, KLINE_LIB or EDIABAS_AGENT_TOKEN here never reaches the engine.
  */
-export const CHILD_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "DOTNET_ROOT"] as const;
+export const CHILD_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
 
 export type SpawnFn = (command: string, args: string[], options: SpawnOptions & { env: NodeJS.ProcessEnv }) => ChildProcess;
 
@@ -100,7 +100,10 @@ export interface NativeClientOptions {
   binary: string;
   /** Passed as `--config`; absent means ediabasd's own XDG default. */
   configPath?: string | undefined;
-  /** Added to the child's environment after CHILD_ENV_KEYS (DOTNET_ROOT, for one). */
+  /**
+   * Added to the child's environment after CHILD_ENV_KEYS. The MCP server passes none;
+   * dev/car-compare.ts passes DOTNET_ROOT to run the .NET reference engine.
+   */
   env?: Record<string, string> | undefined;
   /** For tests. */
   spawn?: SpawnFn | undefined;

@@ -30,13 +30,17 @@ const LOCAL_KEYS = [
   "backend",
   "ediabasdPath",
   "ediabasdConfig",
-  "dotnetRoot",
-  "describeEnginePath",
   "vehicleOrder",
 ] as const;
 
-/** ediabasd's Release build in this repo: two levels above both src/ and dist/. */
-export const DEFAULT_EDIABASD_PATH = fileURLToPath(new URL("../../engine/ediabasd-net/bin/Release/net10.0/ediabasd", import.meta.url));
+/** Keys an older config.local.json may still hold: each is a warning that says why, and is ignored. */
+export const RETIRED_KEYS: Readonly<Record<string, string>> = {
+  dotnetRoot: "the engine is the Zig ediabasd, which needs no .NET runtime",
+  describeEnginePath: "the one engine (ediabasdPath) answers every request",
+};
+
+/** ediabasd's Zig build in this repo: two levels above both src/ and dist/. */
+export const DEFAULT_EDIABASD_PATH = fileURLToPath(new URL("../../ediabasd/zig-out/bin/ediabasd", import.meta.url));
 
 export type Backend = "vm" | "native";
 
@@ -172,22 +176,14 @@ export interface Config {
   backend: Backend;
   /**
    * Set when EDIABAS_BACKEND or config.local.json backend is neither vm nor native, or on native
-   * when an engine path (ediabasdPath, ediabasdConfig, dotnetRoot, describeEnginePath) is not
+   * when an engine path (ediabasdPath, ediabasdConfig) is not
    * absolute: every ediabas_* tool reports it, and on native bridge_health too and no engine starts.
    */
   backendError: string | undefined;
-  /** The ediabasd executable (EDIABASD_PATH, else config.local.json, else this repo's Release build). */
+  /** The ediabasd executable (EDIABASD_PATH, else config.local.json, else this repo's Zig build). */
   ediabasdPath: string;
   /** Passed to ediabasd as --config; undefined means ediabasd's own XDG default. */
   ediabasdConfig: string | undefined;
-  /** Passed to ediabasd as DOTNET_ROOT when set. */
-  dotnetRoot: string | undefined;
-  /**
-   * Native only (opt-in): a second ediabasd, the Zig engine, that answers ediabas_list_ecus and
-   * ediabas_describe; jobs and health stay on ediabasdPath's engine (EDIABASD_DESCRIBE_PATH, else
-   * config.local.json). Undefined on the VM backend, and by default.
-   */
-  describeEnginePath: string | undefined;
   /** Pre-flight telegram check: "enforce" refuses a job that would latch the gate, "warn" runs it with a warning (config.local.json only). */
   preflight: PreflightMode;
   /** Jobs the pre-flight would block that run anyway, each with why (config.local.json only). */
@@ -240,8 +236,6 @@ interface LocalConfig {
   backend?: string;
   ediabasdPath?: string;
   ediabasdConfig?: string;
-  dotnetRoot?: string;
-  describeEnginePath?: string;
   odometerOffsets?: Record<string, OdometerOffset>;
   battery?: BatterySettings;
   expectedSilent?: ExpectedSilent[];
@@ -572,6 +566,12 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
   const out: LocalConfig = {};
   for (const [key, value] of Object.entries(json as Record<string, unknown>)) {
     if (key.startsWith("_")) continue;
+    // Own keys only: "constructor" or "toString" is an unknown key, not a retired one.
+    const retired = Object.hasOwn(RETIRED_KEYS, key) ? RETIRED_KEYS[key] : undefined;
+    if (retired !== undefined) {
+      warnings.push(`${path}: ${key} is no longer used: ${retired}. Remove the key.`);
+      continue;
+    }
     if (!(LOCAL_KEYS as readonly string[]).includes(key)) {
       warnings.push(`${path}: unknown key "${key}" is ignored (known keys: ${LOCAL_KEYS.join(", ")}).`);
       continue;
@@ -647,8 +647,6 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
     else if (key === "backend") out.backend = text;
     else if (key === "ediabasdPath") out.ediabasdPath = text;
     else if (key === "ediabasdConfig") out.ediabasdConfig = text;
-    else if (key === "describeEnginePath") out.describeEnginePath = text;
-    else out.dotnetRoot = text;
   }
   return out;
 }
@@ -783,9 +781,9 @@ export function loadConfig(
   };
   const ediabasdPath = enginePath("ediabasdPath", "EDIABASD_PATH") ?? DEFAULT_EDIABASD_PATH;
   const ediabasdConfig = enginePath("ediabasdConfig", undefined);
-  const dotnetRoot = enginePath("dotnetRoot", undefined);
-  // Only the native backend has engines to split; on the VM backend the key means nothing.
-  const describeEnginePath = backend === "native" ? enginePath("describeEnginePath", "EDIABASD_DESCRIBE_PATH") : undefined;
+  if (nonEmpty(env.EDIABASD_DESCRIBE_PATH) !== undefined) {
+    warnings.push("EDIABASD_DESCRIBE_PATH is no longer used: the one engine (EDIABASD_PATH, else ediabasdPath) answers every request. Unset it.");
+  }
   if (engineProblems.length) {
     backendError = `${engineProblems.join(" ")} Fix ${engineProblems.length > 1 ? "them" : "it"} and restart the MCP server (restart Claude).`;
   }
@@ -838,8 +836,6 @@ export function loadConfig(
       backendError,
       ediabasdPath,
       ediabasdConfig,
-      dotnetRoot,
-      describeEnginePath,
       preflight: local.preflight ?? "enforce",
       preflightExceptions: local.preflightExceptions ?? [],
       trendCodes: local.trendCodes ?? [],
