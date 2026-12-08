@@ -218,11 +218,13 @@ fn readDescription(arena: Allocator, p: *const policy.Policy, source: Source, fi
 }
 
 /// A read of a group's variant (`file` is not `ecu`) that found no file fails as the
-/// reference's read fails: it runs `_JOBCOMMENTS` or `_ARGUMENTS` on the group, the engine
-/// resolves the variant and OpenSgbdFs finds no file, ExecuteJobPrivate throws "Open SGBD
-/// failed" (EdiabasNet.cs:3926, :5642) and the job ends in SYS-0000. The group itself is in
-/// the folder, so ecu_not_found would name a file the caller never asked for. Any other
-/// failure is kept.
+/// reference's read fails: `_JOBCOMMENTS` and `_ARGUMENTS` are offline jobs, and with a cached
+/// variant NativeEdiabasApi.Run resolves the variant itself (`sgbd = variant ?? ecu`,
+/// `ed.ResolveSgbdFile(sgbd)`, NativeEdiabasApi.cs:346, :362); GetFileType finds no file and
+/// throws "GetFileType: File not found" (EdiabasNet.cs:5431, rethrown by ResolveSgbdFile), no
+/// EDIABAS error is set, and Run's catch answers SYS-0000 (NativeEdiabasApi.cs:391, :400-402). The
+/// group itself is in the folder, so ecu_not_found would name a file the caller never asked
+/// for. Any other failure is kept.
 fn variantRead(arena: Allocator, f: describe.Failure, file: []const u8, ecu: []const u8) Allocator.Error!describe.Failure {
     if (std.ascii.eqlIgnoreCase(file, ecu) or !std.mem.eql(u8, f.code, "ecu_not_found")) return f;
     // EDIABAS_SYS_0000 (90) and its GetErrorDescription text, as interp/errors.zig holds them
@@ -938,10 +940,11 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
 }
 
 test "Files: a group's variant that is not in the folder fails the screen as the reference's _JOBCOMMENTS does, EDIABAS error 90" {
-    // The reference reads the description by running _JOBCOMMENTS on the group (AgentJob): the
-    // engine opens the variant's .prg, OpenSgbdFs finds no file and ExecuteJobPrivate throws
-    // "Open SGBD failed" (EdiabasNet.cs:5642), which the job answers as SYS-0000. So the screen
-    // refuses with that EDIABAS error, pinned or not, never ecu_not_found (the group is there).
+    // The reference reads the description by running _JOBCOMMENTS on the group (AgentJob), an
+    // offline job: NativeEdiabasApi.Run resolves the cached variant (:346, :362), GetFileType
+    // throws "GetFileType: File not found" (EdiabasNet.cs:5431) and Run's catch answers SYS-0000
+    // (:391, :400-402). So the screen refuses with that EDIABAS error, pinned or not, never
+    // ecu_not_found (the group is there).
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

@@ -597,7 +597,9 @@ interpreter reachable:
   non-ASCII letter runs there. The rule decides which files run: on the owner's Ecu folder it
   accounted for the 5 of 1,251 `INITIALISIERUNG` census rows that differed between the two
   engines, files whose names hold a hyphen, a space or parentheses (`docs/native/m3-results.md`,
-  section 24). The hyphen was let in on 2026-12-08 (plan 5 task 14's screen): a group's variant
+  section 24); with the hyphen let in, the 2 of those whose names hold a hyphen should now agree
+  (not re-run), and the 3 with a space or parentheses still differ. The hyphen was let in on
+  2026-12-08 (plan 5 task 14's screen): a group's variant
   names such a file (`A-SITZ_B.prg` style), the .NET engine opens it, and this engine failed the
   group's jobs with SYS-0000 where the reference ran them. A hyphen is no path syntax. Still out:
   a space, parentheses, a non-ASCII letter, a dot, a separator, `..`, an absolute path and NUL.
