@@ -657,7 +657,7 @@ export function formatDescribeJob(d: DescribeJob, mac: Verdict | null, opts: { n
 }
 
 // ---------------------------------------------------------------------------
-// Describe from the file (agent 0.8.0+)
+// Describe from the file (agent 0.8.0+, or ediabasd on this Mac)
 // ---------------------------------------------------------------------------
 
 /**

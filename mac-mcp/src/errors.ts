@@ -189,6 +189,11 @@ export function engineError(code: string | undefined, message: string | undefine
   return e;
 }
 
+/** A file read's refusal of a group file (.grp): the car decides which SGBD it stands for, so it has no file of its own. */
+export function isGroupFile(e: unknown): boolean {
+  return e instanceof BridgeError && e.code === "sgbd_unreadable" && detailString(e.details, "reason") === "group_file";
+}
+
 /** The reserved EDIABAS error numbers the native engine gives for libkline's reasons (NativeErrorCodes). */
 const NATIVE_CODE_MIN = 9001;
 const NATIVE_CODE_MAX = 9007;

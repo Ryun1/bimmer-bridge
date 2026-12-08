@@ -1,11 +1,11 @@
 /**
  * ediabas_fault_text: fault (FORTTEXTE) and info (IORTTEXTE) location texts read from the SGBD
- * files, several modules in one call. A desk lookup: the agent reads the .prg, nothing is sent
- * to the car.
+ * files, several modules in one call. A desk lookup: the agent in the VM or the engine on this
+ * Mac reads the .prg, nothing is sent to the car.
  */
 
 import type { AgentClient, FileTable } from "./agentClient.js";
-import { BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
+import { BridgeError, cleanText, errorText, isGroupFile, toBridgeError } from "./errors.js";
 import type { PolicyGuard } from "./policy.js";
 
 /** At most this many .prg files are tried for a group or unknown name. */
@@ -14,6 +14,8 @@ const CANDIDATES_MAX = 3;
 export interface FaultTextDeps {
   client: Pick<AgentClient, "describeFileTable" | "listEcus">;
   policy: Pick<PolicyGuard, "checkShape">;
+  /** The engine on this Mac read the files, not the agent in the VM: the section heads say so. */
+  native?: boolean | undefined;
 }
 
 export interface FaultTextLookup {
@@ -55,10 +57,7 @@ function errorLine(e: unknown): string {
 }
 
 function isGroupOrUnknown(e: unknown): boolean {
-  if (!(e instanceof BridgeError)) return false;
-  if (e.code === "ecu_not_found") return true;
-  const d = e.details;
-  return e.code === "sgbd_unreadable" && typeof d === "object" && d !== null && (d as { reason?: unknown }).reason === "group_file";
+  return e instanceof BridgeError && (e.code === "ecu_not_found" || isGroupFile(e));
 }
 
 type Table = "FORTTEXTE" | "IORTTEXTE";
@@ -141,8 +140,9 @@ async function fallbacks(deps: FaultTextDeps, ecu: string, file: string, table: 
 /** One module's section: header and a line per code, or the error in place of the lines. */
 async function section(deps: FaultTextDeps, ecu: string, codes: number[], bad: string[], table: Table, label: string | null): Promise<{ lines: string[]; failure?: unknown }> {
   const badLines = bad.map((b) => `  ${cleanText(b, 20)}  (not a hex fault code: 1 to 4 hex digits, e.g. 944E or 0x944E)`);
+  const where = deps.native === true ? "by the engine on this Mac" : "in the VM";
   const head = (file: string): string =>
-    `${file}, ${table} (read from the SGBD file in the VM; nothing sent to the car${label ? `; ${label}` : ""}):`;
+    `${file}, ${table} (read from the SGBD file ${where}; nothing sent to the car${label ? `; ${label}` : ""}):`;
   if (codes.length === 0) return { lines: [`${cleanText(ecu, 80)}`, ...badLines] };
   let r: Awaited<ReturnType<typeof readTexts>>;
   try {

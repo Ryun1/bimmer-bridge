@@ -11,7 +11,7 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
-import { BridgeError, cleanText, configError, enginePolicyMismatch, errorText, gateMismatch, invalidArguments, policyMismatch, toBridgeError } from "./errors.js";
+import { BridgeError, cleanText, configError, enginePolicyMismatch, errorText, gateMismatch, invalidArguments, isGroupFile, policyMismatch, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
@@ -105,13 +105,6 @@ export const MAX_FAULT_ECUS = 20;
 const DESCRIBE_FOLLOW_UPS = 2;
 
 const commentCount = (d: DescribeList): number => d.jobs.filter((j) => j.comment).length;
-
-/** The file read's refusal of a group file (.grp): the car decides which SGBD it stands for. */
-const isGroupFile = (e: unknown): boolean => {
-  if (!(e instanceof BridgeError) || e.code !== "sgbd_unreadable") return false;
-  const d = e.details;
-  return typeof d === "object" && d !== null && (d as { reason?: unknown }).reason === "group_file";
-};
 
 type Client = Pick<
   AgentClient,
@@ -758,7 +751,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run("ediabas_fault_text", async (ctx) => {
         for (const l of a.lookups) policy.checkShape(l.ecu);
         ctx.notice = (await preflight()).notice;
-        return lookupFaultTexts({ client: ediabas, policy }, a.lookups);
+        return lookupFaultTexts({ client: ediabas, policy, native }, a.lookups);
       },
       { ecu: a.lookups.map((l) => l.ecu).join(","), job: "(fault text)" }),
   );

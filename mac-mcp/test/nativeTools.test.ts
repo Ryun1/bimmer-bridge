@@ -528,6 +528,7 @@ describe("ediabas_describe on native", () => {
     expect(r.isError).toBeFalsy();
     expect(backend.describes).toEqual([{ ecu: "D_MOTOR" }]);
     expect(r.text.split("\n")[1]).toBe("(a group file: described through the variant the car last resolved it to; no sends lines)");
+    expect(r.text).not.toMatch(/\bVM\b/);
   });
 
   it("a group file with job on the default path is described through the engine's describe too", async () => {
@@ -538,6 +539,19 @@ describe("ediabas_describe on native", () => {
     expect(r.isError).toBeFalsy();
     expect(backend.describes).toEqual([{ ecu: "D_MOTOR", job: "FS_LESEN" }]);
     expect(r.text.split("\n")[1]).toBe("(a group file: described through the variant the car last resolved it to; no sends lines)");
+    expect(r.text).not.toMatch(/\bVM\b/);
+  });
+
+  it("namesOnly on a group file applies, as on fromFile: false: the group line, then the names-only line", async () => {
+    const backend = new StubBackend();
+    backend.fileError = engineError("sgbd_unreadable", "group", { ecu: "D_MOTOR", reason: "group_file" });
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
+    const r = await call("ediabas_describe", { ecu: "D_MOTOR", namesOnly: true });
+    expect(r.isError).toBeFalsy();
+    expect(r.text.split("\n").slice(1, 3)).toEqual([
+      "(a group file: described through the variant the car last resolved it to; no sends lines)",
+      "(names only: not screened, verdicts by name)",
+    ]);
   });
 
   it("a group file with no cached variant is needs_car, as before", async () => {
@@ -593,6 +607,8 @@ describe("ediabas_fault_text on native", () => {
     expect(backend.fileReads).toContain("D_MOTOR_A (table FORTTEXTE)");
     expect(r.text).toContain("candidate for D_MOTOR; the car picks the variant");
     expect(r.text).toContain("0010  synthetic text");
+    expect(r.text).toContain("D_MOTOR_A.prg, FORTTEXTE (read from the SGBD file by the engine on this Mac; nothing sent to the car; candidate for D_MOTOR; the car picks the variant):");
+    expect(r.text).not.toMatch(/\bVM\b/);
   });
 });
 
