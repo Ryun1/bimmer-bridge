@@ -5,6 +5,18 @@ scrubber and their tests. What each file is and how to run it:
 [docs/development.md](../docs/development.md#the-dev-folder). The deploy server's contract:
 [docs/deploy.md](../docs/deploy.md). Recorded fixtures: [fixtures/README.md](fixtures/README.md).
 
+- `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the Mac
+  server: `dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]`
+  ([docs/install.md](../docs/install.md#updating-the-mac-side)).
+- `reference-engine.sh` is a value for `ediabasdPath`: it starts the .NET reference engine
+  (`engine/ediabasd-net`'s Release build) with `DOTNET_ROOT` set, the way back from the Zig engine
+  ([docs/development.md](../docs/development.md#the-native-backend)); unbuilt, it exits 78 and
+  prints the build command.
+- `preflight-check.ts` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm`)
+  serves both backends, as the config's `backend` says: on native it asks the engine at
+  `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and opens no cable, and
+  its cache stamp is the engine's name and version, as the MCP server's is.
+
 ## Car comparison (`car-compare.ts`, M2)
 
 `run` sends a job list (`dev/m2/session-b.json`, `session-c.json`) through one side, each job

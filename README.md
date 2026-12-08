@@ -84,6 +84,16 @@ Version 0.14.0, job policy version 7, telegram rule version 2, twenty-one MCP to
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
+### Engine switch-over
+
+The native backend now starts the Zig `ediabasd` (`ediabasd/zig-out/bin/ediabasd`) in place of
+the .NET engine. To move over: run `dev/update-mac.sh` (it builds the engine and the Mac server;
+it needs Zig 0.16.0), remove `dotnetRoot` and `describeEnginePath` from `config.local.json` (each
+is now a start-up warning), then quit Claude Desktop (Cmd+Q) and reopen it. `bridge_health` shows
+`Engine: ediabasd-zig`. `ediabas_describe` on native now shows what each job sends and reads
+the file's tables. The way back to the .NET engine is in
+[docs/development.md](docs/development.md#the-native-backend).
+
 ### What changed in 0.14.0
 
 Safety for the CAS reads, a pre-flight telegram check, and better reading of stored sessions.
@@ -184,7 +194,7 @@ Open: a run without the skills that does worse for evals 07 and 08. Earlier vers
 |---|---|
 | [docs/install.md](docs/install.md) | setup, updating, uninstalling, troubleshooting, logs |
 | [docs/safety.md](docs/safety.md) | the layers a call passes (diagram), each read-only guarantee and what enforces it; approving one job |
-| [docs/architecture.md](docs/architecture.md) | diagrams and text: components, the request path, trust boundaries, the planned native engine |
+| [docs/architecture.md](docs/architecture.md) | diagrams and text: components, the request path, trust boundaries, the native engine |
 | [docs/tools.md](docs/tools.md) | the MCP tools (twenty-one on the VM backend, nineteen on native) and every error code |
 | [docs/at-the-car.md](docs/at-the-car.md) | checklist for a session at the car |
 | [docs/development.md](docs/development.md) | building and testing without the car, fixtures, releasing |

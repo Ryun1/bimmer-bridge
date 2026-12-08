@@ -20,7 +20,11 @@ which opens the device. `unlatch` removes a latch the .NET engine wrote.
 
 ## Build and test
 
-Zig 0.16.0.
+Zig 0.16.0. To install it for the Mac server, run `dev/update-mac.sh` from the repo root: it builds
+`kline/` and then this folder with `zig build -Doptimize=ReleaseSafe` (each runs its tests first),
+then the Mac server, whose default `ediabasdPath` is `zig-out/bin/ediabasd` here
+([docs/install.md](../docs/install.md#updating-the-mac-side)). The commands below are for working
+on the engine itself.
 
 ```sh
 cd ediabasd

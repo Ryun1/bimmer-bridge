@@ -340,11 +340,19 @@ gate's latches on its first EDIABAS request (`gate_not_enforcing`), and `vm_heal
 
 ### Updating the Mac side
 
-`dev/update-mac.sh` brings the Mac server up to date in one step: it pulls (it refuses on a
-tree with uncommitted changes; `--no-pull` skips the pull), installs, checks and builds, and
-prints what Claude Desktop must run. It never edits a config. Then quit Claude Desktop (Cmd+Q)
-and reopen it: `vm_health` shows the Mac server's version and warns, naming the older side, when
-it differs from the agent's or when a stale server process is still running.
+`dev/update-mac.sh` brings the Mac side up to date in one step. It pulls (it refuses on a tree
+with uncommitted changes), then builds the native engine: `kline/`, then `ediabasd/`, each with
+`zig build -Doptimize=ReleaseSafe`, which runs its tests first and installs nothing if one fails
+(`Built: <repo>/ediabasd/zig-out/bin/ediabasd`). Then it installs, checks and builds the Mac
+server (`Built: <repo>/mac-mcp/dist/index.js`), last on purpose, so a failed engine build never
+leaves a new Mac server beside an old engine, and prints what Claude Desktop must run. It never
+edits a config. Its flags: `--no-pull` skips the pull; `--no-engine` skips the engine (a VM-only
+setup); `--engine-only` builds only the engine. The engine needs Zig 0.16.0 (`brew install zig`)
+unless `--no-engine` is given: without it, or with another version, the script stops before
+building anything. Then quit Claude Desktop (Cmd+Q) and reopen it. On the VM backend `vm_health`
+shows the Mac server's version and warns, naming the older side, when it differs from the agent's
+or when a stale server process is still running; on the native backend `bridge_health` shows the
+Mac server's and the engine's versions, with a `WARNING` when they differ.
 
 ### Optional keys in `config.local.json` (0.12.0 to 0.14.0)
 

@@ -23,7 +23,7 @@ differ from the first.
 | M0 census and cable bring-up | done (Linux hardware half deferred) | `docs/native/m0-results.md` |
 | M1 `.NET ediabasd` at the desk | done | `docs/native/m1-results.md` |
 | M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
-| Native as default backend | done: PR #49 (the .NET engine is the default; `vm` stays selectable). The owner's `config.local.json` keeps `"backend": "vm"` until the first full sweep has run (decision I) | one line of `mac-mcp/src/config.ts` plus docs |
+| Native as default backend | done: PR #49 (the .NET engine is the default; `vm` stays selectable). The owner's `config.local.json` keeps `"backend": "vm"` until the first full sweep has run (decision I). The Zig engine as the default: **built, held until trip E and the device opener** ([plan 7](../plans/2026-12-05-zig-switch-over.md), branch `native/zig-7-switch-over`); see "Amendments from plan 7" below | one line of `mac-mcp/src/config.ts` plus docs |
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
 | M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside. The installed Zig binary's `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig`): the job service (plan 5, PR #76) runs only in tests and the replay build until task 15 gives it a device |
 | M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md), merged as PR #73 on 2026-12-06; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
@@ -416,7 +416,7 @@ means and for what they found.
 | 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | tasks 1 to 13 merged as PR #76 on 2026-12-07; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`; task 14 (the owner's screen) not done, task 15 (the device opener) held until after the supervised trip (PROG-R1). See "Amendments from plan 5" below |
 | 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | task 18 steps 1 to 4 (`dev/mcp-desk.ts`) and task 19 (the documents) merged as PR #77 on 2026-12-07. The desk runs of tasks 16 to 18 are outside the repo (`~/m3/p5/`); the rows of task 16 step 7 and task 18 step 6 that differ from the plan as written are accepted as limits of the replay method, the two engines answering identically (Ryan, 2026-12-07). Task 20's write-up, which records them, is not yet done |
 | 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; the rest waits on plan 5 and the desk gate. Not next: Ryan wants more desk work first (2026-12-07) |
-| 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | written |
+| 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | built, held until trip E and the device opener: task 5 merged as PR #80; tasks 1 to 4, 6 and 7 on branch `native/zig-7-switch-over`, which merges only after trip E passes and after `native/zig-9-device-opener` (plan 5 task 15) merges; task 8 is the owner's desk check after the merge. See "Amendments from plan 7" below |
 | 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (approved 2026-12-07), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; it is built after plan 7 lands. See "Amendments from plan 8" below |
 | 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. R1 to R4 ruled on 2026-12-07: the machine is a Debian aarch64 VM in UTM on the Apple Silicon Mac. See "Amendments from plan 9" below |
 | 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; deferred until after publish (M4) (Ryan, 2026-12-07); the design is not approved |
@@ -635,7 +635,7 @@ the picture above:
   (plan 6).
 - **P7:** the pre-flight cache is stamped with the engine's name, so the switch empties it;
   `EDIABASD_DESCRIBE_PATH` goes with `describeEnginePath`; `dev/update-mac.sh` builds no .NET
-  today, so nothing is removed from it (plan 7).
+  today, so nothing is removed from it (plan 7). As built: "Amendments from plan 7" below.
 - **P8: `CAS C_FA_LESEN` is allowed today, but its answer is a packed stream.** BMW's decoder is
   the offline job `FA` `FA_STREAM2STRUCT`, which job policy 7 refuses. Reading the vehicle
   order from the car therefore needs job policy version 8 (the telegram rule is untouched);
@@ -1168,6 +1168,66 @@ for [m3-results.md](../../native/m3-results.md) part 6 (task 20).
   beyond step 4's README and `docs/api.md` D1 bullet: `docs/safety.md` rule 4's and rule 7's
   Zig cells, the paragraph "The Zig engine" (it says the Zig engine cannot open the device), and
   the describe-engine paragraph if plan 7 has not yet removed it.
+
+## Amendments from plan 7 (2026-12-05)
+
+Found while writing and building the [switch-over plan](../plans/2026-12-05-zig-switch-over.md)
+(its "What this plan changes in the roadmap's P7"). Where the P7 section above says otherwise,
+these hold. Each is recorded as built. Task 5 (the scripts) merged as PR #80; tasks 1 to 4, 6
+and 7 are on branch `native/zig-7-switch-over`. **That branch merges only after trip E passes
+and after the device opener, branch `native/zig-9-device-opener` (plan 5 task 15), merges:**
+until then the installed Zig `ediabasd` answers every `job` and `jobs` with `no_interpreter`, so
+a merge would leave every car read on the default config refused (rulings P7-R2, P7-R3). Task 8
+(the owner's desk check) follows the merge.
+
+- **`dev/update-mac.sh` built no .NET, so nothing was taken out of it.** It gained the two Zig
+  builds: `kline/`, then `ediabasd/`, each `zig build -Doptimize=ReleaseSafe`, before the Mac
+  server, so a failed engine build never leaves a new server beside an old engine. Flags
+  `--no-pull`, `--no-engine` (a VM-only setup, no Zig needed) and `--engine-only`; it stops unless
+  `zig version` is 0.16.0 (PR #80, tested by `dev/test/update-mac.test.ts` against a stub `zig`).
+  The .NET build left the install path in `docs/development.md`.
+- **`table` and the sends lines on native share the VM's path.** `ediabas_describe` takes the
+  file path (`describeFileJobs`, `describeFileJob`, `describeFileTable`) on both backends; the
+  answer's source line says the engine on this Mac read the file. `fromFile: false` on native
+  asks the engine's `describe`, and a group file asked for by the default path falls back to it
+  by itself, with a line saying so (`mac-mcp/src/server.ts`; `isGroupFile` in
+  `mac-mcp/src/errors.ts`). `ediabas_fault_text`'s section heads on native say the file was read
+  by the engine on this Mac.
+- **The rollback is one key naming `dev/reference-engine.sh`** (PR #80). It sets `DOTNET_ROOT`
+  (its own value if set, else Homebrew's dotnet@10) and execs the .NET Release build; unbuilt, it
+  exits 78 with the build command. `DOTNET_ROOT` left the child's environment list
+  (`CHILD_ENV_KEYS`), and the server passes the engine none. `NativeClientOptions.env` stays, for
+  `dev/car-compare.ts`, which runs the .NET engine itself (ruling P7-R7).
+- **`EDIABASD_DESCRIBE_PATH` went with `describeEnginePath`**, and the second engine's route,
+  health lines, warnings and `mac-mcp/src/splitBackend.ts` with them (task 1).
+- **The retired keys have their own warning.** `dotnetRoot` and `describeEnginePath` in
+  `config.local.json` give `{file}: {key} is no longer used: {why}. Remove the key.`
+  (`RETIRED_KEYS` in `mac-mcp/src/config.ts`), whatever their value, and the server starts;
+  `EDIABASD_DESCRIBE_PATH` gives its own warning. `dev/serve.py` skips the two keys
+  (`RETIRED_KEYS` there, held to the server's by `dev/test_serve.py`). `ediabasdPath`'s default is
+  `ediabasd/zig-out/bin/ediabasd`.
+- **`bridge_health` names an engine that is not the default** in a `Note:` line (information, not
+  a `WARNING`), and warns when the Zig engine's version is not the Mac server's (`format.ts`).
+  Every engine error that used to say "rebuild ediabasd" now names `dev/update-mac.sh`
+  (`engine_unavailable`'s hint, `no_interpreter`, `policy_mismatch`, `gate_mismatch`,
+  `telegram_check_unavailable`, the `bridge_logs_*` no-folders text, the frame-gate and policy
+  warnings, and `ediabas_find_jobs`'s `results not searched`).
+- **`dev/preflight-check.ts` serves the native backend** (`openBackend`): it asks the engine
+  only `health` and `describeFile`, opens no cable, and stamps the cache as the server does
+  (`nativeHealthStamp` in `mac-mcp/src/preflight.ts`), so a change of engine empties it.
+- **`engineError` keeps the engine's `details`**, as `agentError` does, so the group-file
+  fallback and `ediabas_fault_text` see `group_file` on native.
+
+### Follow-ups for plans 8, 9 and 11
+
+- Plan 8: part E (the vehicle order from the car, job policy version 8), built after this plan
+  lands. `describeFile`'s `detail` (PR #69) and the `fa.trc` wording (PR #66) are already done.
+  `ediabas_find_jobs`'s `results not searched` text was moved to `dev/update-mac.sh` here (task 7).
+- Plan 11: `dev/serve.py`'s `NATIVE_KEYS` and `RETIRED_KEYS`, the `backend` key, `release.sh`
+  (it still knows only the VM agent), and whether `dev/update-mac.sh` survives the Homebrew tap.
+- Plan 9: the `~/Library` paths and the script's name (`update-mac.sh`) on Linux.
+- The device opener's PR (plan 5 task 15): `docs/safety.md`'s `no_interpreter` and "not yet
+  built" sentences, which this plan left in place.
 
 ## Decisions of 2026-12-07
 

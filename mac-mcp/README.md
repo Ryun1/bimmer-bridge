@@ -92,7 +92,7 @@ is only ever sent to an address that proved it holds that same token.
 | `EDIABAS_VM_NAME` | `Windows` | UTM VM name, for messages and finding the VM's MAC in UTM's config |
 | `EDIABAS_AGENT_TOKEN` | — | token fallback when the Keychain has none; the only token used with `EDIABAS_AGENT_URL` |
 | `EDIABAS_AUDIT_LOG` | `~/Library/Logs/ediabas-bridge/audit.log` | audit log path |
-| `EDIABASD_DESCRIBE_PATH` | — | native backend only, off by default: a second `ediabasd`, the Zig engine (`ediabasd/zig-out/bin/ediabasd`), that answers `ediabas_list_ecus` and `ediabas_describe`; jobs and `health` stay on the .NET `ediabasd`. Its policy must be the Mac's, or every `ediabas_*` tool refuses ([tools.md](../docs/tools.md)). Must be absolute or start with `~/` |
+| `EDIABASD_PATH` | this repo's `ediabasd/zig-out/bin/ediabasd` (the Zig engine, built by `dev/update-mac.sh`) | native backend only: the `ediabasd` to start, over `ediabasdPath` in `config.local.json`. `dev/reference-engine.sh` in its place starts the .NET reference engine. Must be absolute or start with `~/` |
 | `EDIABAS_HISTORY_FILE` | `~/Library/Application Support/ediabas-bridge/last-reads.json` | the last car read of each history job, for "new since the last car session" ([tools.md](../docs/tools.md#output)). With `EDIABAS_AGENT_URL` set (a dev or replay agent) nothing is stored or compared unless this is set, so such a server never writes the real store; the native backend does not use that URL and always stores |
 
 **`config.local.json`.** Settings for one machine can also go in `config.local.json` at the repo
@@ -103,9 +103,10 @@ keys starting with `_` are
 comments. An environment variable wins over the file, and the file wins over the defaults. A file
 that is not valid JSON, an unknown key or a bad value is a warning on stderr and is ignored; the
 server still starts. `dev/serve.py` reads the same file for `vmName` and `vmMac`. On the native
-backend it may also set `describeEnginePath` (as `EDIABASD_DESCRIBE_PATH`; ignored on the VM
-backend); `config.local.example.json` lists the native keys. The engine's paths (`ediabasdPath` /
-`EDIABASD_PATH`, `ediabasdConfig`, `dotnetRoot`, `describeEnginePath` / `EDIABASD_DESCRIBE_PATH`)
+backend it may also set `ediabasdPath` and `ediabasdConfig`; `config.local.example.json` lists the
+native keys. Keys an older file may still hold, retired with the .NET engine, are a warning each
+and are ignored ([tools.md](../docs/tools.md), "Retired settings"). The engine's paths (`ediabasdPath` /
+`EDIABASD_PATH`, `ediabasdConfig`)
 must be absolute or start with `~/`: on the native backend a relative one starts no engine, and
 `bridge_health` and every `ediabas_*` tool answer `config_error` until it is fixed (on the VM
 backend it is a warning and ignored).
