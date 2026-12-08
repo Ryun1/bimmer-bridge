@@ -213,8 +213,8 @@ pub fn tabset(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
 /// `name.grp`); neither is SYS-0002 with the selection untouched. A file found is opened inside
 /// a try: CloseTableFs, then SetTableFs, whose ReadAllTables failing leaves the file selected
 /// with no tables, then SYS-0002. Then, and with an empty name straight away, arg 0's table in
-/// the table file, as tabset selects it. A name the folder cannot hold (not letters, digits and
-/// `_`, or a path) is never found (README D20). A cancel delivered inside the lookup or the read
+/// the table file, as tabset selects it. A name the folder cannot hold (not letters, digits, `_`
+/// and `-`, or a path) is never found (README D20). A cancel delivered inside the lookup or the read
 /// is handed on as Canceled, the selection untouched and nothing cached (ruling R-fopencancel).
 pub fn tabsetex(ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void {
     const last = ctx.selection.*;

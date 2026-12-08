@@ -46,7 +46,7 @@ pub fn list(io: std.Io, arena: Allocator, ecu_path: []const u8, filter: ?[]const
 }
 
 /// The bytes of `ecu`.prg, else `ecu`.grp, matched without ASCII case, read-only. Null when
-/// neither exists or `ecu` is not a plain SGBD name (1 to 64 of A-Z, a-z, 0-9, _), so nothing
+/// neither exists or `ecu` is not a plain SGBD name (1 to 64 of A-Z, a-z, 0-9, _, -), so nothing
 /// with a path separator or a dot reaches the file system. Ambiguous when two or more files of
 /// the type chosen match (a .prg still wins over two .grp files). One listing, so the file
 /// chosen is the file opened. Allocated in `arena`.
@@ -320,8 +320,12 @@ fn sgbdEntry(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) error{Cancele
     };
 }
 
+/// An SGBD name as the folder lookup takes it (README D32): 1 to 64 of A-Z, a-z, 0-9, `_` and
+/// `-`. The hyphen is in because EdiabasLib opens such a file (a group's variant `a-x` is
+/// `a-x.prg`, EdiabasNet.cs ResolveSgbdFile :5378 and OpenSgbdFs :3932) and it is no path
+/// syntax; a separator, a dot, a space and NUL stay out.
 fn plainName(name: []const u8) bool {
-    return plainChars(name, "");
+    return plainChars(name, "-");
 }
 
 /// A user file's name as the interpreter's fopen may open it (interp/files.zig): NAME or
@@ -508,6 +512,28 @@ test "readSgbd: a name that is not a plain SGBD name never reaches the folder" {
     }
     // A directory named like an SGBD is not a file.
     try testing.expect((try readSgbd(testing.io, a, f.path, "d")) == null);
+}
+
+test "README D32: a name with a hyphen is found, without case, as EdiabasLib opens a variant such as a-x.prg" {
+    // EdiabasLib lower-cases a group's VARIANTE, appends .prg and opens Path.Combine(EcuPath,
+    // it) (EdiabasNet.cs ResolveSgbdFile :5378, OpenSgbdFs :3932): a variant whose file name
+    // holds a hyphen opens there, so it is found here too. A hyphen is no path syntax.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    try f.file("A-X.prg", &.{7});
+    for ([_][]const u8{ "a-x", "A-X", "a-X" }) |name| {
+        const got = (try readSgbd(testing.io, a, f.path, name)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("A-X", got.name);
+        try testing.expectEqualSlices(u8, &.{7}, got.data);
+        try testing.expect(exists(testing.io, f.path, name));
+        try testing.expect((try readSgbdLinks(testing.io, a, f.path, name, .missing)) != null);
+    }
+    var dir = try std.Io.Dir.cwd().openDir(testing.io, f.path, .{ .iterate = true });
+    defer dir.close(testing.io);
+    try testing.expectEqualSlices(u8, &.{7}, (try readFile(testing.io, a, dir, "a-x.prg")) orelse return error.TestUnexpectedResult);
 }
 
 test "readSgbd: a folder that cannot be listed is FolderUnreadable, not a file that cannot be read" {
