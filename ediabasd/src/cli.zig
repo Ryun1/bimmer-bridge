@@ -225,7 +225,11 @@ pub fn answer(arena: Allocator, front: *Front, method: []const u8, p: std.json.O
         },
     };
     // A job's answer says what it sent (S5): `sent` after the result's keys or `error`.
-    if (r.sent) |sent| if (body == .object) try body.object.put(arena, "sent", sent);
+    if (r.sent) |sent| switch (body) {
+        .object => |*o| try o.put(arena, "sent", sent),
+        // Every job answer is an object; one that is not would hide `sent`.
+        else => return error.AnswerNotAnObject,
+    };
     try printIndented(arena, out, body);
     if (front.stuck()) {
         front.latchIfRefused();

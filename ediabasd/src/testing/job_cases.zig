@@ -926,11 +926,10 @@ test "stdio: a stuck job whose cable refused a write frame leaves the latch set 
 
 // ---- what a request sent, through stdio (S5, README D73) ----------------------------------
 
-test "stdio: a job on the replay cable ('cable: answered') answers id, ok, result and sent, with the recording's send" {
+/// The 'cable: answered' case's job sent through `stdio.run`, on a cable over `recording` (in
+/// place of the case's own when given): the answer line, parsed.
+fn stdioAnswered(a: Allocator, recording_override: ?[]const Value) !struct { line: Value, recording: []const Value } {
     const io = testing.io;
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
     const c = for (try parseCases(a)) |x| {
         if (std.mem.eql(u8, x.name, "cable: answered")) break x;
     } else return error.NoSuchCase;
@@ -949,7 +948,7 @@ test "stdio: a job on the replay cable ('cable: answered') answers id, ok, resul
         .errors => return error.ConfigError,
     };
     try std.Io.Dir.cwd().createDirPath(io, cfg.state_dir);
-    const recording = c.given.object.get("recordings").?.array.items[0].array.items;
+    const recording = recording_override orelse c.given.object.get("recordings").?.array.items[0].array.items;
     const replays = try a.alloc(replay.Replay, 1);
     replays[0] = .init(testing.allocator, io, try link_cases.writeRecording(a, io, tmp.dir, "00.jsonl", recording), .{ .strict = false });
     defer replays[0].deinit();
@@ -965,7 +964,26 @@ test "stdio: a job on the replay cable ('cable: answered') answers id, ok, resul
     var in: std.Io.Reader = .fixed("{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"FIX_JOB\", \"job\": \"STATUS_LESEN_TEL\"}}\n");
     var out: std.Io.Writer.Allocating = .init(a);
     try testing.expectEqual(0, try stdio.run(testing.allocator, &front, &in, &out.writer));
-    const line = try std.json.parseFromSliceLeaky(Value, a, out.written(), .{});
+    return .{ .line = try std.json.parseFromSliceLeaky(Value, a, out.written(), .{}), .recording = recording };
+}
+
+/// A recording's hex as `sent` writes it: spaced pairs.
+fn spacedHex(a: Allocator, hex: []const u8) ![]const u8 {
+    var spaced: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i + 1 < hex.len) : (i += 2) {
+        if (i > 0) try spaced.append(a, ' ');
+        try spaced.appendSlice(a, hex[i .. i + 2]);
+    }
+    return spaced.items;
+}
+
+test "stdio: a job on the replay cable ('cable: answered') answers id, ok, result and sent, with the recording's send" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try stdioAnswered(a, null);
+    const line = got.line;
     try expectKeys(&.{ "id", "ok", "result", "sent" }, line);
     try testing.expect(line.object.get("ok").?.bool);
     const sent = line.object.get("sent").?;
@@ -977,20 +995,37 @@ test "stdio: a job on the replay cable ('cable: answered') answers id, ok, resul
     try expectKeys(&.{ "concept", "hex", "status" }, frames[0]);
     // The recording's first send, spaced upper-case.
     var first_send: ?[]const u8 = null;
-    for (recording) |e| if (std.mem.eql(u8, e.object.get("op").?.string, "send")) {
+    for (got.recording) |e| if (std.mem.eql(u8, e.object.get("op").?.string, "send")) {
         first_send = e.object.get("hex").?.string;
         break;
     };
-    const want = first_send orelse return error.NoSend;
-    var spaced: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
-    while (i < want.len) : (i += 2) {
-        if (i > 0) try spaced.append(a, ' ');
-        try spaced.appendSlice(a, want[i .. i + 2]);
-    }
-    try testing.expectEqualStrings(spaced.items, frames[0].object.get("hex").?.string);
+    try testing.expectEqualStrings(try spacedHex(a, first_send orelse return error.NoSend), frames[0].object.get("hex").?.string);
     try testing.expectEqualStrings("sent", frames[0].object.get("status").?.string);
     try testing.expect(frames[0].object.get("concept").? == .integer);
+}
+
+test "stdio: a frame libkline logged as failed (the recording mismatches the send) is in sent with status failed" {
+    // Task C2 review fix round 1 (the controller's ruling): libkline's own log, not the engine's
+    // intended request. The case's recording with its send changed: the job's frame mismatches,
+    // libkline logs it as failed, and the job's answer lists it so, with the bytes the job sent.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const asked = try stdioAnswered(a, null);
+    const sent_hex = asked.line.object.get("sent").?.object.get("frames").?.array.items[0].object.get("hex").?.string;
+    const changed = try std.json.parseFromSliceLeaky(Value, a,
+        \\[{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A8020"}, {"op": "recv", "hex": "8212F11A8020"}, {"op": "recv", "hex": "82F1125A805F"}]
+    , .{});
+    const got = try stdioAnswered(a, changed.array.items);
+    try expectKeys(&.{ "id", "ok", "error", "sent" }, got.line);
+    const sent = got.line.object.get("sent").?;
+    try testing.expect(sent.object.get("live").?.bool);
+    try testing.expect(sent.object.get("complete").?.bool);
+    const frames = sent.object.get("frames").?.array.items;
+    try testing.expect(frames.len >= 1);
+    try testing.expectEqualStrings(sent_hex, frames[0].object.get("hex").?.string);
+    try testing.expect(!std.mem.eql(u8, try spacedHex(a, "8212F11A8020"), frames[0].object.get("hex").?.string));
+    try testing.expectEqualStrings("failed", frames[0].object.get("status").?.string);
 }
 
 fn expectKeys(want: []const []const u8, v: Value) !void {
