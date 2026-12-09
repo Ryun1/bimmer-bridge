@@ -23,6 +23,7 @@ const error_map = @import("error_map.zig");
 const request = @import("request.zig");
 const cable_mod = @import("cable.zig");
 const latch = @import("../latch.zig");
+const policy = @import("../policy.zig");
 const variants = @import("../variants.zig");
 const ecu_folder = @import("../ecu_folder.zig");
 const engine = @import("../interp/engine.zig");
@@ -47,6 +48,9 @@ pub const Options = struct {
     ecu_path: []const u8,
     cable: cable_mod.Cable,
     latch: *latch.Latch,
+    /// The job policy, for the check of a group's variant (README D70). The front points it at
+    /// its own policy before each request (the Front moves once init returns).
+    policy: *const policy.Policy,
     variants_path: []const u8,
     /// NativeEdiabasApi's traceDir: each live job's instruction lines go to `<trace_dir>/ifh.trc`.
     trace_dir: ?[]const u8 = null,
@@ -107,6 +111,10 @@ const Outcome = struct {
     code: u32 = 0,
     text: []const u8 = "",
     sets: ?[]const results.Set = null,
+    /// Not run: the policy refuses the job for the group's variant (README D70). The rule
+    /// (static) and the variant as the car named it (in the job's memory).
+    refused_rule: ?[]const u8 = null,
+    refused_ecu: ?[]const u8 = null,
 };
 
 /// What `start` hands the worker.
@@ -208,6 +216,7 @@ pub const EngineRunner = struct {
         .cancel = cancelFn,
         .failure = failure,
         .sets = sets,
+        .refused = refused,
         .end = end,
     };
 
@@ -349,6 +358,13 @@ pub const EngineRunner = struct {
         const self = of(ctx);
         if (!self.published.load(.acquire)) return null;
         return self.outcome.sets;
+    }
+
+    fn refused(ctx: *anyopaque) ?runner_mod.Refused {
+        const self = of(ctx);
+        if (!self.published.load(.acquire)) return null;
+        const rule = self.outcome.refused_rule orelse return null;
+        return .{ .rule = rule, .ecu = self.outcome.refused_ecu orelse "" };
     }
 
     fn end(ctx: *anyopaque) ?error_map.EngineError {
@@ -512,8 +528,9 @@ pub const EngineRunner = struct {
 
     /// GroupFile and Sha256 (:319, :336): the .grp's SHA-256 when `ecu` names a group (a .grp and
     /// no .prg), else null. Judged as the interpreter's loader judges the folder (ruling P5-R25):
-    /// a symbolic link is not there. Unreadable: the folder or the .grp could not be read, or two
-    /// files differ only by case; the caller fails closed.
+    /// a symbolic link is not there. Unreadable: the folder or the .grp could not be read, two
+    /// files differ only by case, or the file is a .prg whose header says group (GroupAsPrg,
+    /// README D71); the caller fails closed.
     fn groupHash(self: *EngineRunner, a: Allocator, ecu: []const u8) error{ OutOfMemory, Unreadable }!?[]const u8 {
         const found = ecu_folder.readSgbdLinks(self.options.io, a, self.options.ecu_path, ecu, .missing) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -604,6 +621,8 @@ pub const EngineRunner = struct {
         }
 
         if (variant) |v| {
+            // README D70: the policy's ECU rules for the variant, before anything of it runs.
+            if (try self.refusedFor(a, v, p.job)) |o| return o;
             // A group's variant is the name IDENTIFIKATION gave, and upstream never resolves
             // that name again: it opens <variant>.prg (EdiabasNet.cs:5378), and the job fails with
             // SYS-0000 when there is none, as NativeEdiabasApi.Run answers it. Resolving a .grp
@@ -636,10 +655,21 @@ pub const EngineRunner = struct {
             self.putScreened(p.ecu, r) catch return sysFailure();
             return .{ .state = .failed, .code = native.variant_changed, .text = try std.fmt.allocPrint(a, variant_changed_fmt, .{ p.ecu, r, p.screened.?, r }) };
         }
+        if (resolved) |v| {
+            // README D70: the variant the car just named, before the job runs.
+            if (try self.refusedFor(a, v, p.job)) |o| return o;
+        }
         return switch (try ed.executeJob(p.job)) {
             .ok => |s| .{ .sets = s },
             .failure => |f| self.failedOn(ed, f),
         };
+    }
+
+    /// README D70: the outcome of a job the policy refuses for the group's variant `v` (as the
+    /// car or the cache named it), or null when it may run.
+    fn refusedFor(self: *EngineRunner, a: Allocator, v: []const u8, job: []const u8) Allocator.Error!?Outcome {
+        const rule = try self.options.policy.ecuRule(a, v, job) orelse return null;
+        return .{ .state = .failed, .refused_rule = rule, .refused_ecu = v };
     }
 
     /// Run's catch (:394): Break while cancelled; else the error the engine names, the raised
@@ -828,6 +858,9 @@ fn mapCableReason(arena: Allocator, o: Outcome, reason: live.Reason) Allocator.E
         m.broke = false;
         m.code = native.gate_refused;
         m.text = try withReason(arena, o.text, reason);
+        // The cable refused a frame (the group's resolution): that is the answer, not D70's.
+        m.refused_rule = null;
+        m.refused_ecu = null;
         return m;
     }
     if (o.state != .failed or o.broke) return m;
@@ -1099,9 +1132,12 @@ const Rig = struct {
     held: HeldClock = .{},
     latch: latch.Latch,
     cab: cable_rig.RecordedCable,
+    pol: policy.Policy,
     r: EngineRunner,
 
-    const Setup = struct { events: []const u8 = "[]", strict: bool = false, trace: bool = false, gpa: ?Allocator = null };
+    /// `policy_json`: the job policy the runner checks a group's variant against; null, the
+    /// built-in one (which names none of the test SGBDs).
+    const Setup = struct { events: []const u8 = "[]", strict: bool = false, trace: bool = false, gpa: ?Allocator = null, policy_json: ?[]const u8 = null };
 
     fn create(setup: Setup) !*Rig {
         const t = try testing.allocator.create(Rig);
@@ -1124,12 +1160,14 @@ const Rig = struct {
         t.held = .{};
         t.latch = .init(io, testing.allocator, t.latch_path, null);
         t.cab = .init(testing.allocator, io, recording, setup.strict);
+        t.pol = if (setup.policy_json) |j| try policy.parse(a, j) else try policy.embedded(a);
         t.r = .init(.{
             .io = io,
             .gpa = setup.gpa orelse testing.allocator,
             .ecu_path = t.ecu_path,
             .cable = t.cab.cable(),
             .latch = &t.latch,
+            .policy = &t.pol,
             .variants_path = t.variants_path,
             .trace_dir = if (setup.trace) t.trace_path else null,
             .clock = t.held.asClock(),
@@ -1515,6 +1553,72 @@ test "group: screened against a cached variant the car contradicts: 9008 with th
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "G", .job = "J" }));
 }
 
+/// A loaded policy whose `deny.ecuJobs` and `allow.restrictedEcus` are the JSON objects given.
+fn d70Policy(comptime deny_ecu_jobs: []const u8, comptime restricted_ecus: []const u8) []const u8 {
+    return "{\"version\":1,\"namePattern\":\"^[A-Z_]+$\",\"maxArgLength\":10,\"allow\":{\"globalExact\":[\"J\"],\"patterns\":[]," ++
+        "\"restrictedEcus\":" ++ restricted_ecus ++ "},\"deny\":{\"substrings\":[],\"tokens\":[],\"ecuJobs\":" ++ deny_ecu_jobs ++ "}," ++
+        "\"descriptionScreen\":{\"terms\":[\"start\"],\"ignore\":[]}}";
+}
+
+test "D70: a live job on a group is refused by deny.ecuJobs for the variant the car names, before it runs" {
+    const t = try Rig.create(.{ .policy_json = d70Policy("{\"T\":[\"J\",\"REFUSE\"]}", "{}") });
+    defer t.destroy();
+    try testing.expect(t.pol.loaded());
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "J" }));
+    const r = t.rr().refused().?;
+    try testing.expectEqualStrings("deny.ecuJob", r.rule);
+    // The variant as the car named it, as the variant_changed sentence names it.
+    try testing.expectEqualStrings("t", r.ecu);
+    try testing.expectEqual(null, t.rr().sets());
+    // REFUSE sends a frame the gate refuses, which latches the cable: refused before it runs,
+    // nothing is latched.
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "REFUSE" }));
+    try testing.expectEqualStrings("deny.ecuJob", t.rr().refused().?.rule);
+    // T asked for by its own name is the service's policy check, not the runner's: it runs, and
+    // the last job's refusal is gone.
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
+    try testing.expectEqual(null, t.rr().refused());
+    _ = t.rr().end();
+    try testing.expectEqual(null, try t.latched());
+}
+
+test "D70: a variant whose ECU rules let the job run runs it (denied for another ECU; on its restricted list)" {
+    const t = try Rig.create(.{ .policy_json = d70Policy("{\"U\":[\"J\",\"REFUSE\"]}", "{\"T\":[\"J\",\"REFUSE\"]}") });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "G", .job = "J" }));
+    try testing.expectEqual(null, t.rr().refused());
+    try testing.expectEqualStrings("x", t.rr().sets().?[1].get("X").?.value.text);
+    // The same REFUSE that D70 stops runs here, and latches.
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "REFUSE" }));
+    try testing.expectEqual(null, t.rr().refused());
+    _ = t.rr().end();
+    try testing.expect((try t.latched()) != null);
+}
+
+test "D70: an underscore job on a group is refused for its cached variant, before it runs" {
+    const t = try Rig.create(.{ .policy_json = d70Policy("{\"T\":[\"_JOBS\"]}", "{}") });
+    defer t.destroy();
+    variants.store(testing.io, t.arena.allocator(), t.variants_path, "G", try t.groupHash("G"), "t", null);
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "_JOBS" }));
+    try testing.expectEqualStrings("deny.ecuJob", t.rr().refused().?.rule);
+    try testing.expectEqualStrings("t", t.rr().refused().?.ecu);
+    try testing.expectEqual(null, t.rr().sets());
+    try testing.expectEqual(0, t.cab.opens);
+}
+
+test "D70: a restricted variant runs only the jobs on its list" {
+    const t = try Rig.create(.{ .policy_json = d70Policy("{}", "{\"T\":[\"OTHER\"]}") });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "J" }));
+    try testing.expectEqualStrings("ecu_restricted", t.rr().refused().?.rule);
+    try testing.expectEqualStrings("t", t.rr().refused().?.ecu);
+    try testing.expectEqual(null, t.rr().sets());
+}
+
 /// A group file in the rig's Ecu folder whose IDENTIFIKATION names `variant`.
 fn writeGroup(t: *Rig, name: []const u8, comptime variant: []const u8) !void {
     const a = t.arena.allocator();
@@ -1522,6 +1626,68 @@ fn writeGroup(t: *Rig, name: []const u8, comptime variant: []const u8) !void {
     const bytes = g.job("INITIALISIERUNG", "", jobCode(a, &.{.{ "ergi", str("DONE"), .{ .imm16 = 1 } }}))
         .job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str(variant) }})).fileType(0).build();
     try t.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fs.path.join(a, &.{ "ecu", name }), .data = bytes });
+}
+
+test "a .prg whose header says group is not screened as itself and not run as its variant" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    const g_bytes = try t.tmp.dir.readFileAlloc(testing.io, "ecu/g.grp", a, .unlimited);
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/g.prg", .data = g_bytes });
+    t.rr().begin();
+    // The screen is given G itself, whose read now fails closed (job_screen's test).
+    try testing.expectEqualStrings("G", (try t.rr().file(a, "G")).file);
+    // The group check cannot decide: nothing runs, and t.prg's J is never reached.
+    try t.expectFailed(.{ .ecu = "G", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(0, t.cab.opens);
+}
+
+test "a .prg whose header says group is refused as a group's variant: nothing of it runs, screened or not" {
+    // k.grp names V, and v.prg holds a group's bytes (type 0) whose INITIALISIERUNG opens the
+    // cable and whose J sends a frame the gate refuses (it would latch).
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    try writeGroup(t, "k.grp", "V");
+    var v: SgbdBuilder = .init(a);
+    const v_bytes = v.job("INITIALISIERUNG", "", jobCode(a, &(connect_ops ++ .{.{ "ergi", str("DONE"), best_asm.Arg{ .imm16 = 1 } }})))
+        .job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str("T") }}))
+        .job("J", "", jobCode(a, &.{.{ "xsend", .{ .reg_s = reg.S2 }, .{ .imm_str = write_frame } }})).fileType(0).build();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/v.prg", .data = v_bytes });
+    // Unscreened (a job allowed by name, as allow.global's): no file() call first.
+    t.rr().begin();
+    try t.expectFailed(.{ .ecu = "K", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(null, t.rr().sets());
+    try testing.expectEqualStrings("v", (try variants.lookup(testing.io, a, t.variants_path, "K", try t.groupHash("K"))).?);
+    // Screened: the screen was given the remembered variant, and the car names the same one.
+    t.rr().begin();
+    try testing.expectEqualStrings("v", (try t.rr().file(a, "K")).file);
+    try t.expectFailed(.{ .ecu = "K", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(null, t.rr().sets());
+    _ = t.rr().end();
+    // v.prg's INITIALISIERUNG never opened the cable, so its J sent nothing.
+    try testing.expectEqual(0, t.cab.opens);
+    try testing.expectEqual(null, try t.latched());
+}
+
+test "a .prg whose header says group is refused as a file an SGBD uses: nothing of it runs" {
+    // m.prg uses n, and n.prg holds a group's bytes (type 0) whose J opens the cable and sends
+    // a frame the gate refuses (it would latch). M is asked for by its own name, unscreened.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    var m: SgbdBuilder = .init(a);
+    const m_bytes = m.info("ECU:M\n").uses(&.{"N"}).job("INITIALISIERUNG", "", jobCode(a, &.{.{ "ergi", str("DONE"), .{ .imm16 = 1 } }})).job("ENDE", "", jobCode(a, &.{})).build();
+    var n: SgbdBuilder = .init(a);
+    const n_bytes = n.job("J", "", jobCode(a, &(connect_ops ++ .{.{ "xsend", best_asm.Arg{ .reg_s = reg.S2 }, best_asm.Arg{ .imm_str = write_frame } }}))).fileType(0).build();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/m.prg", .data = m_bytes });
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/n.prg", .data = n_bytes });
+    t.rr().begin();
+    try t.expectFailed(.{ .ecu = "M", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(null, t.rr().sets());
+    _ = t.rr().end();
+    try testing.expectEqual(0, t.cab.opens);
+    try testing.expectEqual(null, try t.latched());
 }
 
 test "group: a variant the car just named that exists only as a .grp fails SYS-0000; its identification is not run again" {

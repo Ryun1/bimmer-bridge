@@ -3159,12 +3159,14 @@ fn sameDescriptions(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, ecu_path:
     defer lt.deinit();
     var fixed: ediabasd.interp.clock.Fixed = .{ .gpa = testing.allocator, .local = .{ .year = 2026, .month = 12, .day = 6, .hour = 12, .minute = 0, .second = 0, .ticks_ms = 0 } };
     defer fixed.deinit();
+    const pol = try ediabasd.policy.embedded(a);
     var r: ediabasd.service.engine_runner.EngineRunner = .init(.{
         .io = io,
         .gpa = testing.allocator,
         .ecu_path = ecu_path,
         .cable = cab.cable(),
         .latch = &lt,
+        .policy = &pol,
         .variants_path = try std.fs.path.join(a, &.{ root, "variants.json" }),
         .trace_dir = null,
         .clock = fixed.clock(),

@@ -355,10 +355,10 @@ pub const Service = struct {
 pub const FolderUnreadable = enum { not_found, unreadable };
 
 /// The bytes of `name`.prg, else `name`.grp, in the Ecu folder `ecu_path`; null when neither is
-/// there. A file too large or unreadable, or two that differ only by letter case, is
-/// sgbd_unreadable, named `shown`; a folder that cannot be listed is as `folder` says. The
-/// describe service's reading, shared with the job service's run-time screen
-/// (service/job_screen.zig), so both read a file by one rule.
+/// there. A file too large or unreadable, two that differ only by letter case, or a .prg whose
+/// header says it is a group (README D71) is sgbd_unreadable, named `shown`; a folder that
+/// cannot be listed is as `folder` says. The describe service's reading, shared with the job
+/// service's run-time screen (service/job_screen.zig), so both read a file by one rule.
 pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, name: []const u8, shown: []const u8, folder: FolderUnreadable) !Outcome(?ecu_folder.SgbdBytes) {
     return readSgbdLinks(io, arena, ecu_path, name, shown, folder, .follow);
 }
@@ -370,6 +370,7 @@ pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, name: [
         error.OutOfMemory => return error.OutOfMemory,
         error.TooLarge => return .{ .failure = try unreadable(arena, shown, std.fmt.comptimePrint("the file is larger than {d} bytes", .{sgbd.max_file_bytes})) },
         error.Unreadable => return .{ .failure = try unreadable(arena, shown, "the file could not be read") },
+        error.GroupAsPrg => return .{ .failure = try unreadable(arena, shown, "its header says it is a group file, but it is named .prg; rename it to .grp") },
         error.Ambiguous => return .{ .failure = try unreadable(arena, shown, "two files in the Ecu folder have this name in different letter case") },
         error.FolderUnreadable => return .{ .failure = switch (folder) {
             .not_found => try ecuNotFound(arena, shown),
