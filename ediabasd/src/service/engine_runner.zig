@@ -1029,10 +1029,10 @@ fn testFiles(a: Allocator) []const struct { []const u8, []const u8 } {
         .job("ENDE", "", jobCode(a, &.{.{ "waitex", .{ .imm32 = 2 * sleep_slice_ms }, .none }}))
         .job("ENDLOS", "", jobCode(a, &.{ .{ "waitex", .{ .imm32 = sleep_slice_ms }, .none }, .{ "jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none } }))
         .build();
-    // k.prg: its INITIALISIERUNG sets a BMW-FAST block at ten times BMW-FAST's rate (the sweep's
-    // K1), whose line the gate refuses.
-    var k: SgbdBuilder = .init(a);
-    const k_prg = k.info("ECU:K\n")
+    // z.prg: its INITIALISIERUNG sets a BMW-FAST block at ten times BMW-FAST's rate (the sweep's
+    // K1), whose line the gate refuses. Not k.prg: the group tests write k.grp and ask for K.
+    var z: SgbdBuilder = .init(a);
+    const z_prg = z.info("ECU:Z\n")
         .job("INITIALISIERUNG", "", jobCode(a, &.{
             .{ "xconnect", .none, .none },
             .{ "move", .{ .reg_s = reg.S1 }, longBlock(&k1_block) },
@@ -1048,7 +1048,7 @@ fn testFiles(a: Allocator) []const struct { []const u8, []const u8 } {
     var h: SgbdBuilder = .init(a);
     const h_grp = h.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{})).fileType(0).build();
     return a.dupe(struct { []const u8, []const u8 }, &.{
-        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "w.prg", w_prg }, .{ "k.prg", k_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
+        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "w.prg", w_prg }, .{ "z.prg", z_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
     }) catch @panic("out of memory");
 }
 
@@ -1383,13 +1383,13 @@ test "a line the declared concept does not use (the sweep's K1) fails the job wi
     , .strict = true });
     defer t.destroy();
     t.rr().begin();
-    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "K", .job = "J" }));
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "Z", .job = "J" }));
     try testing.expectEqual(native.gate_refused, t.rr().failure().code);
     try testing.expectEqual(null, t.rr().sets());
     try testing.expectEqual(null, t.cab.mismatch());
     try testing.expectEqual(0, t.cab.remaining());
     const info = (try t.latched()).?;
-    try testing.expectEqualStrings("K", info.ecu.?);
+    try testing.expectEqualStrings("Z", info.ecu.?);
     // The request's job, whose INITIALISIERUNG set the block.
     try testing.expectEqualStrings("J", info.job.?);
     try testing.expectEqualStrings("line", info.what);
