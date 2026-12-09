@@ -332,6 +332,29 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         return Directory.EnumerateFiles(_ecuPath, name + ".grp", opts).FirstOrDefault();
     }
 
+    /// Whether name.prg is in the Ecu folder (letter case ignored, as GroupFile and the
+    /// folder's own lookup ignore it): what upstream opens for a group's variant.
+    bool PrgExists(string name)
+    {
+        if (string.IsNullOrEmpty(name) || !Directory.Exists(_ecuPath))
+        {
+            return false;
+        }
+
+        if (File.Exists(Path.Combine(_ecuPath, name + ".prg")))
+        {
+            return true;
+        }
+
+        if (name.IndexOfAny(['/', '\\', '*', '?']) >= 0)
+        {
+            return false;
+        }
+
+        var opts = new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive, RecurseSubdirectories = false };
+        return Directory.EnumerateFiles(_ecuPath, name + ".prg", opts).Any();
+    }
+
     static string Sha256(string file) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant();
 
@@ -344,6 +367,8 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         try
         {
             var sgbd = variant ?? ecu;
+            // The group's variant this job opens: the cached one, or the one the car just named.
+            var groupVariant = variant;
             if (groupHash != null && variant == null && live != null && !ReferenceEquals(live, ed))
             {
                 // Offline job on a group in a live request: resolve it at the car first.
@@ -351,50 +376,58 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
                 EdiabasFactory.Activate(live);
                 live.ResolveSgbdFile(ecu);
                 sgbd = StoreVariant(ecu, groupHash, live);
+                groupVariant = sgbd;
                 _screened[ecu] = sgbd;
                 current = ed;
             }
 
-            if (variant != null && GroupFile(variant) != null)
+            if (groupVariant != null && !PrgExists(groupVariant))
             {
-                // A cached variant is the name IDENTIFIKATION gave, and upstream never resolves
+                // A group's variant is the name IDENTIFIKATION gave, and upstream never resolves
                 // that name again: it opens <variant>.prg (EdiabasNet.cs:5378), and the job fails
                 // with SYS-0000 when there is none (ExecuteJobPrivate's "Open SGBD failed",
-                // :5642). Resolving it here would run the group's identification offline.
-                throw new InvalidOperationException($"ExecuteJobPrivate: Open SGBD failed: {variant} is a group file, not an SGBD");
-            }
-
-            EdiabasFactory.Activate(ed);
-            ed.ArgBinary = Win1252.GetBytes(parameters ?? "");
-            ed.ArgBinaryStd = null;
-            ed.ResultsRequests = results ?? "";
-            ed.ResolveSgbdFile(sgbd);
-            string? resolved = null;
-            if (groupHash != null && ReferenceEquals(ed, live))
-            {
-                resolved = StoreVariant(ecu, groupHash, ed);
-            }
-
-            if (screened != null && resolved != null && !string.Equals(screened, resolved, StringComparison.OrdinalIgnoreCase))
-            {
-                // The job's description was checked against another variant: it is not run.
-                // The group is now the car's variant for the rest of this request too, so a later
-                // live job on it is not refused against the stale one.
-                _screened[ecu] = resolved;
+                // :5642). Resolving it would read a .grp of that name as a group and run its
+                // identification offline. Set here, so no earlier job's ErrorCodeLast is answered.
                 state = ApiState.Error;
-                SetError(NativeErrorCodes.VariantChanged,
-                    $"{ecu} is {resolved} on this car, but its job was checked against {screened} (remembered from an earlier session). The job was not run. {resolved} is remembered now: run the same call once more.");
+                SetError((int)EdiabasNet.ErrorCodes.EDIABAS_SYS_0000, EdiabasNet.GetErrorDescription(EdiabasNet.ErrorCodes.EDIABAS_SYS_0000));
             }
             else
             {
-                if (job.StartsWith('_'))
+                EdiabasFactory.Activate(ed);
+                ed.ArgBinary = Win1252.GetBytes(parameters ?? "");
+                ed.ArgBinaryStd = null;
+                ed.ResultsRequests = results ?? "";
+                // A group's variant is opened as <variant>.prg: with the extension given,
+                // ResolveSgbdFile takes the name whole (GetFileNameWithoutExtension strips only
+                // .prg) and finds that .prg, as upstream's open does.
+                ed.ResolveSgbdFile(groupVariant != null ? groupVariant + ".prg" : sgbd);
+                string? resolved = null;
+                if (groupHash != null && ReferenceEquals(ed, live))
                 {
-                    // _JOBCOMMENTS, _ARGUMENTS, _RESULTS: find descriptions written in any case.
-                    JobDescriptions.IgnoreCase(ed);
+                    resolved = StoreVariant(ecu, groupHash, ed);
                 }
 
-                ed.ExecuteJob(job);
-                _results = ed.ResultSets;
+                if (screened != null && resolved != null && !string.Equals(screened, resolved, StringComparison.OrdinalIgnoreCase))
+                {
+                    // The job's description was checked against another variant: it is not run.
+                    // The group is now the car's variant for the rest of this request too, so a later
+                    // live job on it is not refused against the stale one.
+                    _screened[ecu] = resolved;
+                    state = ApiState.Error;
+                    SetError(NativeErrorCodes.VariantChanged,
+                        $"{ecu} is {resolved} on this car, but its job was checked against {screened} (remembered from an earlier session). The job was not run. {resolved} is remembered now: run the same call once more.");
+                }
+                else
+                {
+                    if (job.StartsWith('_'))
+                    {
+                        // _JOBCOMMENTS, _ARGUMENTS, _RESULTS: find descriptions written in any case.
+                        JobDescriptions.IgnoreCase(ed);
+                    }
+
+                    ed.ExecuteJob(job);
+                    _results = ed.ResultSets;
+                }
             }
         }
         catch (Exception ex)

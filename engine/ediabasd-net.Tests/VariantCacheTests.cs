@@ -145,6 +145,8 @@ public sealed class VariantCacheTests : IDisposable
     // A variant that exists only as a .grp (the group itself here) and one with no file at all.
     [InlineData("cmd_ident")]
     [InlineData("cmd_gone")]
+    // Upstream opens cmd_test2.grp.prg, which is not there; the name is not cmd_test2.
+    [InlineData("cmd_test2.grp")]
     public void GroupEntry_WhoseVariantHasNoPrg_FailsSys0000_AsUpstreamOpensIt(string variant)
     {
         // Upstream never resolves a group's variant again: after IDENTIFIKATION it opens
@@ -159,6 +161,78 @@ public sealed class VariantCacheTests : IDisposable
         Assert.Equal((int)EdiabasLib.EdiabasNet.ErrorCodes.EDIABAS_SYS_0000, api.ErrorCode());
         Assert.Equal("SYS-0000: INTERNAL ERROR", api.ErrorText());
         Assert.Equal(0, cables.Calls);
+    }
+
+    /// A copy of upstream's test Ecu folder, changed by `change`, so files can be added or removed.
+    string EcuCopy(Action<string> change)
+    {
+        var ecu = Path.Combine(_dir, "ecu");
+        Directory.CreateDirectory(ecu);
+        foreach (var f in Directory.EnumerateFiles(TestPaths.UpstreamTestEcu))
+        {
+            File.Copy(f, Path.Combine(ecu, Path.GetFileName(f)));
+        }
+
+        change(ecu);
+        return ecu;
+    }
+
+    [Fact]
+    public void GroupLive_AnUnderscoreJob_WhoseFreshVariantIsOnlyAGrp_FailsSys0000_AndStoresIt()
+    {
+        // No cached variant in a live request: the group resolves at the car (cmd_test1), then
+        // the offline job opens cmd_test1.prg as upstream does. Only cmd_test1.grp is there, a
+        // group: its identification is not run again.
+        var ecu = EcuCopy(d =>
+        {
+            File.Delete(Path.Combine(d, "cmd_test1.prg"));
+            File.Copy(Path.Combine(d, "cmd_ident.grp"), Path.Combine(d, "cmd_test1.grp"));
+        });
+        var cache = new VariantCache(CachePath);
+        var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
+        using var api = new NativeEdiabasApi(ecu, cables.Make, cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Live };
+        Assert.True(api.Init());
+        api.Job("cmd_ident", "_JOBS", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal((int)EdiabasLib.EdiabasNet.ErrorCodes.EDIABAS_SYS_0000, api.ErrorCode());
+        Assert.Equal("SYS-0000: INTERNAL ERROR", api.ErrorText());
+        Assert.Equal(1, cables.Calls);
+        Assert.Equal("cmd_test1", cache.Lookup("CMD_IDENT", GrpHash()));
+    }
+
+    [Theory]
+    [InlineData("cmd_ident")]
+    [InlineData("cmd_gone")]
+    public void GroupEntry_WhoseVariantHasNoPrg_IsSys0000_WhateverAnEarlierJobLeft(string variant)
+    {
+        // An earlier offline job left SYS-0008 in the offline instance's ErrorCodeLast; the
+        // variant's missing .prg is still answered SYS-0000.
+        var cache = new VariantCache(CachePath);
+        cache.Store("CMD_IDENT", GrpHash(), variant);
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Offline };
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "_NOPE", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal((int)EdiabasLib.EdiabasNet.ErrorCodes.EDIABAS_SYS_0008, api.ErrorCode());
+        api.Job("cmd_ident", "_JOBS", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal((int)EdiabasLib.EdiabasNet.ErrorCodes.EDIABAS_SYS_0000, api.ErrorCode());
+        Assert.Equal("SYS-0000: INTERNAL ERROR", api.ErrorText());
+    }
+
+    [Fact]
+    public void GroupEntry_WhoseVariantIsBothAPrgAndAGrp_RunsThePrg()
+    {
+        var ecu = EcuCopy(d => File.Copy(Path.Combine(d, "cmd_ident.grp"), Path.Combine(d, "cmd_test2.grp")));
+        var cache = new VariantCache(CachePath);
+        cache.Store("CMD_IDENT", GrpHash(), "cmd_test2");
+        using var api = new NativeEdiabasApi(ecu, () => LiveCable.Replay(_rec.Empty()), cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Offline };
+        Assert.True(api.Init());
+        api.Job("cmd_ident", "_JOBS", "", "");
+        Assert.Equal(ApiState.Ready, Wait(api));
+        Assert.True(api.ResultSets(out var n));
+        var names = Enumerable.Range(1, n).Select(s => api.ResultText("JOBNAME", s, out var j) ? j : null).ToList();
+        Assert.Contains("TEST_IFACE_FLAGS", names);
     }
 
     [Fact]
