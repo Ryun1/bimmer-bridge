@@ -35,6 +35,7 @@ export interface LatchFs {
   writeFileSync(path: string, data: string, options: { flag: string; mode: number }): void;
   linkSync(existingPath: string, newPath: string): void;
   unlinkSync(path: string): void;
+  statSync(path: string): { isFile(): boolean };
 }
 
 /** The engines keep the first 64 bytes of a refused frame. */
@@ -76,7 +77,7 @@ function infoOf(e: MacLatchEvent, ms: number): LatchInfo {
     job: e.job,
     what: "mac_check",
     reason: e.reason,
-    concept: e.concept === null ? null : e.concept.toString(16).toUpperCase().padStart(4, "0"),
+    concept: e.concept === null || !Number.isInteger(e.concept) || e.concept < 0 ? null : e.concept.toString(16).toUpperCase().padStart(4, "0"),
     frame: spacedHex(e.frame.subarray(0, FRAME_KEPT)),
     frameLength: e.frame.length,
   };
@@ -129,16 +130,23 @@ export class MacLatch {
     const dir = dirname(path);
     const temp = join(dir, `.latch-mac-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
     let linking = false;
+    // Whether the temp file may be this Mac's: not when its exclusive create found one there.
+    let ours = true;
     try {
       this.fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      this.fs.writeFileSync(temp, latchText(info), { flag: "wx", mode: 0o600 });
+      try {
+        this.fs.writeFileSync(temp, latchText(info), { flag: "wx", mode: 0o600 });
+      } catch (err) {
+        if (errorCode(err) === "EEXIST") ours = false;
+        throw err;
+      }
       linking = true;
       this.fs.linkSync(temp, path);
       this.written = path;
       this.log(`latched the bridge: wrote ${path} (${info.what}, ${info.reason})`);
     } catch (err) {
       const code = errorCode(err);
-      if (linking && code === "EEXIST") {
+      if (linking && code === "EEXIST" && this.latchStands(path)) {
         // A latch is there already: it stands (the first refusal is kept).
         this.log(`a latch is already at ${path}; it stands (this Mac's ${info.what}, ${info.reason} is not written)`);
       } else {
@@ -146,10 +154,12 @@ export class MacLatch {
       }
     } finally {
       // Always, whatever failed: a write that failed part-way may have left it.
-      try {
-        this.fs.unlinkSync(temp);
-      } catch (err) {
-        if (errorCode(err) !== "ENOENT") this.log(`could not remove ${temp} (${errorCode(err)})`);
+      if (ours) {
+        try {
+          this.fs.unlinkSync(temp);
+        } catch (err) {
+          if (errorCode(err) !== "ENOENT") this.log(`could not remove ${temp} (${errorCode(err)})`);
+        }
       }
     }
   }
@@ -157,6 +167,20 @@ export class MacLatch {
   /** The latch held only in memory, if any, with where and why it could not be written. */
   memoryOnly(): { info: LatchInfo; path: string | null; error: string } | null {
     return this.memory;
+  }
+
+  /**
+   * Whether the name the link found taken holds a latch the engines will read: a regular file,
+   * links followed. A dangling symlink (or a link through a missing folder) is no latch to
+   * either engine, and anything else this cannot confirm is treated the same: the latch is then
+   * kept in memory rather than taken as standing.
+   */
+  private latchStands(path: string): boolean {
+    try {
+      return this.fs.statSync(path).isFile();
+    } catch {
+      return false;
+    }
   }
 
   private keep(info: LatchInfo, path: string | null, error: string): void {

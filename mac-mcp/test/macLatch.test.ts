@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MacLatch, latchText, type LatchInfo, type MacLatchEvent } from "../src/macLatch.js";
@@ -107,6 +107,42 @@ describe("MacLatch", () => {
     expect(latch.memoryOnly()).toBeNull();
   });
 
+  it("a dangling symlink at the path is no latch to the engines, so the latch is kept in memory", () => {
+    const dir = tempDir();
+    const path = join(dir, "latch.json");
+    symlinkSync("missing", path);
+    const c = golden.cases[0]!;
+    const latch = latchAt(c.given.at);
+    latch.observe({ latchPath: path, latch: null });
+    latch.set(eventOf(c.given));
+    expect(latch.memoryOnly()).toEqual({ info: c.given, path, error: "EEXIST" });
+    expect(names(dir)).toEqual(["latch.json"]); // the link alone: nothing replaced, no temp left
+  });
+
+  it("a temp name already taken is not removed: the Mac deletes only what it made", () => {
+    const dir = tempDir();
+    const path = join(dir, "latch.json");
+    const removed: string[] = [];
+    const c = golden.cases[0]!;
+    const latch = new MacLatch({
+      now: () => Date.parse(c.given.at),
+      log: () => {},
+      fs: {
+        mkdirSync,
+        statSync,
+        linkSync: () => {},
+        unlinkSync: (p) => void removed.push(p),
+        writeFileSync: () => {
+          throw Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
+        },
+      },
+    });
+    latch.observe({ latchPath: path, latch: null });
+    latch.set(eventOf(c.given));
+    expect(removed).toEqual([]);
+    expect(latch.memoryOnly()).toEqual({ info: c.given, path, error: "EEXIST" });
+  });
+
   it("a folder it cannot write keeps the latch in memory, naming the path and the error", () => {
     if (process.getuid?.() === 0) return; // root writes any folder
     const dir = tempDir();
@@ -191,6 +227,7 @@ describe("MacLatch", () => {
         mkdirSync,
         writeFileSync,
         unlinkSync,
+        statSync,
         linkSync: () => {
           throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
         },
