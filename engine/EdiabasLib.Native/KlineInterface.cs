@@ -37,7 +37,7 @@ namespace EdiabasLib.Native
                 // path stops the comm thread, which is static (EdInterfaceObd.cs:125): it belongs
                 // to whichever interface is live, and one caught between `new Thread` and Start
                 // throws on Join and kills the process. Close only this interface's own port.
-                Transport.Dispose();
+                Transport?.Dispose();
                 return;
             }
             base.Dispose(disposing);

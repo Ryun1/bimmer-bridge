@@ -11,10 +11,11 @@ namespace EdiabasLib.Native.Tests;
 public class KlineInterfaceFinalizerTests : IDisposable
 {
     readonly Recordings _rec = new();
+    readonly Thread _commThreadBefore = CommThreadProbe.Current;
 
     public void Dispose()
     {
-        CommThreadProbe.Current = null;
+        CommThreadProbe.Current = _commThreadBefore;
         _rec.Dispose();
     }
 
@@ -29,12 +30,12 @@ public class KlineInterfaceFinalizerTests : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    static KlineTransport Abandon(string recording, bool connect)
+    static (KlineTransport Transport, WeakReference Iface) Abandon(string recording, bool connect)
     {
         var transport = KlineTransport.Replay(recording);
         var iface = new KlineInterface(transport) { ComPort = "replay" };
         if (connect) Assert.True(iface.InterfaceConnectFunc("replay", null));
-        return transport;
+        return (transport, new WeakReference(iface, trackResurrection: true));
     }
 
     static void RunFinalizers()
@@ -51,16 +52,19 @@ public class KlineInterfaceFinalizerTests : IDisposable
         var unstarted = new Thread(() => { });
         CommThreadProbe.Current = unstarted;
 
-        Abandon(_rec.Empty(), connect: false);
+        var (_, iface) = Abandon(_rec.Empty(), connect: false);
         RunFinalizers();
 
+        // The finalizer ran (a weak reference tracking resurrection is cleared only after it),
+        // and the shared slot still holds the other interface's thread.
+        Assert.False(iface.IsAlive);
         Assert.Same(unstarted, CommThreadProbe.Current);
     }
 
     [Fact]
     public void AnAbandonedConnectedInterface_StillClosesItsPort()
     {
-        var transport = Abandon(_rec.BmwFastExchange([0x82, 0x12, 0xF1, 0x1A, 0x80], [0x82, 0xF1, 0x12, 0x5A, 0x80]), connect: true);
+        var (transport, _) = Abandon(_rec.BmwFastExchange([0x82, 0x12, 0xF1, 0x1A, 0x80], [0x82, 0xF1, 0x12, 0x5A, 0x80]), connect: true);
         Assert.True(transport.WasOpened);
         Assert.True(transport.IsOpen);
 
