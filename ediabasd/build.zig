@@ -315,6 +315,8 @@ fn addEngineImports(
     // src/variants.zig), and its job cases' latches and latched answers (by src/latch.zig).
     mod.addAnonymousImport("state_files_golden", .{ .root_source_file = b.path("../dev/golden/state-files.json") });
     mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
+    // The latch file the Mac server writes, and the engines' words for it (by src/latch.zig).
+    mod.addAnonymousImport("mac_latch", .{ .root_source_file = b.path("../dev/golden/mac-latch.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.

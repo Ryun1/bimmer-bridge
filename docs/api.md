@@ -980,6 +980,20 @@ engines read and write one file, in one format (`dev/golden/state-files.json` ho
 the installed Zig binary, which runs no job (D1), only reads it (in `health`) and removes it
 (`unlatch`). A replay build of either engine keeps its own latch in its own state folder.
 
+**A latch the Mac server writes.** On native, the Mac server latches the cable itself when it
+decides the cable must stop: it writes this same `latch.json`, at the `latchPath` the engine last
+reported in `health`, in the same format, through a temp file and a hard link (mode 0600, the
+folder 0700), so a latch already there is never replaced. Its `what` is `mac` (`reason`
+`frame_refused`, `stuck_exit`, `request_lost` or `no_record`) or `mac_check` (the reason of the
+Mac's own telegram check, with the refused frame's `concept`, `frame` and `frameLength`).
+`ecu` and `job` are the `job` request's, null for `jobs`. Both engines treat it as any latch:
+every `job` and `jobs` is refused, `health` shows it, and `ediabasd unlatch` clears it. Their
+`frame_refused` message names the Mac ("the Mac server latched it (stuck_exit)", "the Mac's own
+telegram check refused a frame the engine sent (service)") in place of the frame gate
+(`ediabasd/README.md` D72; `dev/golden/mac-latch.json` holds the bytes and the messages). When
+the engine reports no latch file, or the write fails, the Mac keeps the latch in memory only;
+it then holds until the MCP server restarts.
+
 An `ediabas_error` for IFH-0003 with no cable-layer reason says to check the cable switch is on
 K-line. In `details`, `errorCode` is EDIABAS's code, or one of 9001–9008 when the cable layer
 or the engine gave the reason (`no_device`, `locked` or another process holding the cable,

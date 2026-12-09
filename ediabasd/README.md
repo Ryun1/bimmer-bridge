@@ -942,3 +942,19 @@ The job service (plan 5) adds these:
   unless it already does (README D69)". The cost if rejected: a request whose ENDE tried to
   write to the car reads as a success. Kept wrongly: results a job did read are dropped when a
   later ENDE is refused.
+- D72 (proposed, to be confirmed by Ryan; sweep item 6, safety): the Mac server latches the
+  cable itself by writing the engines' own `latch.json`, at the `latchPath` the engine last
+  reported in `health`, in the engines' format (`dev/golden/mac-latch.json`, hand-written), never
+  replacing a latch already there; it keeps the latch in memory only when it has no path or the
+  write fails (then it holds until the MCP server restarts). Its `what` is `mac` (`reason`
+  `frame_refused`, `stuck_exit`, `request_lost` or `no_record`) or `mac_check` (its own telegram
+  check's reason, with `concept`, `frame` and `frameLength` of the refused frame). Both engines
+  read it as any latch (every job refused, `health` shows it, `ediabasd unlatch` clears it) and
+  word it as the Mac's: "the Mac server latched it ({reason})" or "the Mac's own telegram check
+  refused a frame the engine sent ({reason})" in place of "the frame gate refused a {what}
+  ({reason})" (`failure` in `src/latch.zig`, `LatchInfo.Failure` in
+  `engine/ediabasd-net/RefusalLatch.cs`; the Mac's writer is `mac-mcp/src/macLatch.ts`). Held by
+  the three tests that read `mac-latch.json`. The cost if rejected: a refusal only the Mac saw
+  would last only as long as the Mac server, and a terminal run of the engine would use the cable.
+  Kept wrongly: the engines' latch file has a second writer, so a Mac bug could latch the bridge
+  until the owner runs `ediabasd unlatch`.

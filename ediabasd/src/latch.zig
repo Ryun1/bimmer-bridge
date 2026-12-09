@@ -370,7 +370,8 @@ fn writeOptional(w: *std.Io.Writer, s: ?[]const u8) std.Io.Writer.Error!void {
     if (s) |v| try writeJsonString(w, v) else try w.writeAll("null");
 }
 
-/// LatchInfo.Failure: the frame_refused answer every job gets while latched.
+/// LatchInfo.Failure: the frame_refused answer every job gets while latched. A latch the Mac
+/// server wrote (`what` "mac" or "mac_check", README D72) is worded as the Mac's.
 pub fn failure(arena: Allocator, info: Info) Allocator.Error!describe.Failure {
     const at = if (info.at.len > 0) try std.fmt.allocPrint(arena, " at {s}", .{info.at}) else "";
     var during: std.ArrayList(u8) = .empty;
@@ -380,7 +381,13 @@ pub fn failure(arena: Allocator, info: Info) Allocator.Error!describe.Failure {
         try during.appendSlice(arena, if (during.items.len == 0) " during " else " ");
         try during.appendSlice(arena, n);
     }
-    const message = try std.fmt.allocPrint(arena, "The bridge stopped using the cable{s}: the frame gate refused a {s} ({s}){s}. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.", .{ at, info.what, info.reason, during.items });
+    const cause = if (std.mem.eql(u8, info.what, "mac"))
+        try std.fmt.allocPrint(arena, "the Mac server latched it ({s})", .{info.reason})
+    else if (std.mem.eql(u8, info.what, "mac_check"))
+        try std.fmt.allocPrint(arena, "the Mac's own telegram check refused a frame the engine sent ({s})", .{info.reason})
+    else
+        try std.fmt.allocPrint(arena, "the frame gate refused a {s} ({s})", .{ info.what, info.reason });
+    const message = try std.fmt.allocPrint(arena, "The bridge stopped using the cable{s}: {s}{s}. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.", .{ at, cause, during.items });
     // FrameRefusalDetails(What, Reason, Concept, Frame, Latched: true).
     var details: std.json.ObjectMap = .empty;
     try details.ensureTotalCapacity(arena, 5);
@@ -967,6 +974,26 @@ test "failure: the reference's sentence, with and without at, ecu and job; detai
     neither.what = "break";
     neither.reason = "break";
     try testing.expectEqualStrings("The bridge stopped using the cable at 2026-11-30T21:05:09Z: the frame gate refused a break (break)." ++ tail, (try failure(a, neither)).message);
+}
+
+test "a latch the Mac server wrote (dev/golden/mac-latch.json) is read as given and worded as the Mac's (README D72)" {
+    const s = try State.init();
+    defer s.deinit();
+    const a = s.a();
+    const root = try std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("mac_latch"), .{});
+    const cases = root.object.get("cases").?.array.items;
+    try testing.expectEqual(3, cases.len);
+    for (cases) |c| {
+        const p = try s.write("latch.json", c.object.get("text").?.string);
+        const got = (try read(testing.io, a, p)).?;
+        try testing.expectEqualDeep(try latchOf(a, c.object.get("given").?, true), got);
+        const f = try failure(a, got);
+        try testing.expectEqualStrings("frame_refused", f.code);
+        try testing.expectEqualStrings(c.object.get("message").?.string, f.message);
+        // The details are the latch's fields, as for any latch.
+        try testing.expectEqualStrings(got.what, f.details.object.get("what").?.string);
+        try testing.expectEqualStrings(got.reason, f.details.object.get("reason").?.string);
+    }
 }
 
 test "fromRefusal: a send, a concept and a break; concept as four hex digits; the frame's first 64 bytes as spaced hex" {

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Ediabasd.Tests;
 
 public sealed class RefusalLatchTests : IDisposable
@@ -188,6 +190,45 @@ public sealed class RefusalLatchTests : IDisposable
         Assert.DoesNotContain("null", f.Error.Message);
         Assert.DoesNotContain(" at :", f.Error.Message);
         Assert.Contains("refused a latch (latch_file_unreadable). Every job", f.Error.Message);
+    }
+
+    /// dev/golden/mac-latch.json (hand-written), which ediabasd/src/latch.zig and the Mac
+    /// server's macLatch.test.ts read too: a latch the Mac server wrote is read as given, and
+    /// worded as the Mac's (README D72).
+    [Fact]
+    public void ALatchTheMacWrote_IsReadAsGiven_AndWordedAsTheMacs()
+    {
+        using var file = JsonDocument.Parse(File.ReadAllText(GoldenFile("mac-latch.json")));
+        var cases = file.RootElement.GetProperty("cases").EnumerateArray().ToArray();
+        Assert.Equal(3, cases.Length);
+        foreach (var c in cases)
+        {
+            var name = c.GetProperty("name").GetString();
+            Directory.CreateDirectory(Path.GetDirectoryName(LatchPath)!);
+            File.WriteAllText(LatchPath, c.GetProperty("text").GetString());
+            var g = c.GetProperty("given");
+            string? Opt(string k) => g.GetProperty(k).ValueKind == JsonValueKind.Null ? null : g.GetProperty(k).GetString();
+            var given = new LatchInfo(
+                g.GetProperty("at").GetString()!, Opt("ecu"), Opt("job"), g.GetProperty("what").GetString()!,
+                g.GetProperty("reason").GetString()!, Opt("concept"), g.GetProperty("frame").GetString()!, g.GetProperty("frameLength").GetInt32());
+            var current = new RefusalLatch(LatchPath).Current;
+            Assert.True(given == current, name);
+            var f = current!.Failure();
+            Assert.Equal("frame_refused", f.Error.Code);
+            Assert.Equal(c.GetProperty("message").GetString(), f.Error.Message);
+            Assert.Equal(new EdiabasAgent.Core.FrameRefusalDetails(given.What, given.Reason, given.Concept, given.Frame, Latched: true), f.Error.Details);
+        }
+    }
+
+    static string GoldenFile(string name)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "dev", "golden", name);
+            if (File.Exists(candidate)) return candidate;
+        }
+
+        throw new FileNotFoundException("dev/golden/" + name + " not found above " + AppContext.BaseDirectory);
     }
 
     [Fact]
