@@ -1609,6 +1609,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       configError: config.backendError,
       onLatch: (e) => macLatch.set(e),
       latchedHint: () => requestLostLatchedSentence(macLatch, unlatchCommand),
+      latched: () => latchedRefusal(null, macLatch, unlatchCommand),
       log,
     });
     log(config.backendError === undefined ? `backend: native (ediabasd at ${config.ediabasdPath})` : `backend: native, no engine started: ${config.backendError}`);

@@ -667,6 +667,46 @@ describe("NativeClient onLatch (decision 2: what this Mac latches on)", () => {
     expect(events).toEqual([]);
   }, 60_000);
 
+  it("close() during a job latches request_lost before it returns (the server's shutdown kill), once", async () => {
+    const events: MacLatchEvent[] = [];
+    const { client: c, children } = memoryClient({ onLatch: (e) => events.push(e), latchedHint: () => HINT });
+    const lost = rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    for (let i = 0; i < 50 && children[0]?.written().length !== 1; i++) await Promise.resolve();
+    expect(children[0]!.written()).toHaveLength(1);
+    c.close();
+    // Synchronously: the process may exit before the child's exit is seen.
+    expect(events).toEqual([{ what: "mac", reason: "request_lost", ecu: "NVE_65", job: "IDENT" }]);
+    expect((await lost).code).toBe("ediabas_request_lost");
+    expect(events).toHaveLength(1);
+  });
+
+  it("close() with no job in flight latches nothing: idle, after a job's answer, or during a describe", async () => {
+    const events: MacLatchEvent[] = [];
+    const { client: c, children } = memoryClient({ onLatch: (e) => events.push(e) });
+    const job = c.runJob({ ecu: "NVE_65", job: "IDENT" });
+    for (let i = 0; i < 50 && children[0]?.written().length !== 1; i++) await Promise.resolve();
+    children[0]!.answer(idOf(children[0]!.written()[0]!), jobResult);
+    await job;
+    const d = rejection(c.describeJobs({ ecu: "NVE_65" }));
+    for (let i = 0; i < 50 && children[0]?.written().length !== 2; i++) await Promise.resolve();
+    c.close();
+    await d;
+    c.close();
+    expect(events).toEqual([]);
+  });
+
+  it("a latch no engine reads (latched()) refuses a job or jobs request before it is written; a describe still goes", async () => {
+    const { c, events } = latching([{ answer: { ok: true, result: describeList } }], { latched: () => "synthetic latched text" });
+    for (const p of [c.runJob({ ecu: "NVE_65", job: "IDENT" }), c.runJobs([{ ecu: "NVE_65", job: "IDENT" }])]) {
+      const e = await rejection(p);
+      expect(e.code).toBe("frame_refused");
+      expect(e.message).toBe("synthetic latched text");
+    }
+    expect(readLog().filter((x) => x.kind === "req")).toEqual([]);
+    expect((await c.describeJobs({ ecu: "NVE_65" })).jobs).toHaveLength(1);
+    expect(events).toEqual([]);
+  });
+
   it("without onLatch a lost job's text is as it always was", async () => {
     const c = client([{ exit: 1 }]);
     const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));

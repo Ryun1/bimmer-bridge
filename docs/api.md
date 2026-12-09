@@ -1015,7 +1015,8 @@ for `ENDE` (`ende_grace_ms` in `ediabasd/src/service/engine_runner.zig`), and 10
 (`mac-mcp/test/engineTimeout.test.ts` reads the three from the engine's source). With no answer by
 then it kills the process (`SIGKILL`); a request that runs a job is then `ediabas_request_lost`, and
 the next request starts a fresh process. A `job` or `jobs` request lost this way (or to an exit or a
-signal while in flight) latches the bridge, as what reached the car is unknown: the Mac writes the
+signal while in flight, or to the Mac's own kill when the MCP server shuts down, as when Claude quits
+during a job) latches the bridge, as what reached the car is unknown: the Mac writes the
 engine's `latch.json` with `what` `"mac"`, `reason` `"request_lost"` (an exit with code 3, at any
 time, is `"stuck_exit"`; a `frame_refused` answer is `"frame_refused"`), and every later job is
 refused until the owner runs `ediabasd unlatch`. There is no stdio message to cancel a request: the Mac

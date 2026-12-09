@@ -123,6 +123,13 @@ export interface NativeClientOptions {
   onLatch?: ((e: MacLatchEvent) => void) | undefined;
   /** With onLatch: the sentence ediabas_request_lost ends with once this Mac has latched for it (engineRequestLost). */
   latchedHint?: (() => string) | undefined;
+  /**
+   * With onLatch: this Mac's own latch that no engine reads (held in memory, or written where the
+   * engine no longer looks), as the frame_refused text, else null. Checked just before a job or
+   * jobs request is written, so a call that passed the server's preflight before the latch was set
+   * still sends nothing.
+   */
+  latched?: (() => string | null) | undefined;
   log: (m: string) => void;
 }
 
@@ -173,6 +180,8 @@ interface Child {
    * went stuck answers it, then exits 3. Null before any.
    */
   lastJob: { ecu: string | null; job: string | null } | null;
+  /** The job or jobs request written and not yet answered; null otherwise. A kill while it is set loses it (latched). */
+  inFlight: { ecu: string | null; job: string | null } | null;
 }
 
 export class NativeClient implements EdiabasBackend {
@@ -249,7 +258,20 @@ export class NativeClient implements EdiabasBackend {
   close(): void {
     const c = this.child;
     this.child = null;
-    if (c) c.proc.kill("SIGKILL");
+    if (c) {
+      // A job in flight is lost to this kill (the server shutting down, as when Claude quits). The
+      // latch is written now, synchronously: the process may exit before the child's exit is seen.
+      this.latchLost(c);
+      c.proc.kill("SIGKILL");
+    }
+  }
+
+  /** The job or jobs request in flight on `child`, if any, is lost: latched once (request_lost). */
+  private latchLost(child: Child): void {
+    const lost = child.inFlight;
+    if (lost === null || this.opts.onLatch === undefined) return;
+    child.inFlight = null;
+    this.opts.onLatch({ what: "mac", reason: "request_lost", ...lost });
   }
 
   /**
@@ -291,17 +313,23 @@ export class NativeClient implements EdiabasBackend {
     try {
       // What the child said for an earlier request is not why this one fails.
       child.stderr = "";
-      if (runsJob) child.lastJob = jobNames(method, params);
+      if (runsJob) {
+        const held = this.opts.latched?.() ?? null;
+        if (held !== null) throw new BridgeError("frame_refused", held);
+        child.lastJob = child.inFlight = jobNames(method, params);
+      }
       child.proc.stdin?.write(`${JSON.stringify({ id, method, params })}\n`);
       const outcome = await Promise.race([answered, child.gone, timedOut]);
+      if (typeof outcome === "object") child.inFlight = null;
       if (outcome === "timeout" || typeof outcome === "string") {
         const why = outcome === "timeout" ? `no answer within ${Math.round(this.requestTimeoutMs / 1000)} s` : outcome;
         this.opts.log(`ediabasd ${what} failed: ${why}${child.stderr ? `; stderr: ${child.stderr.slice(-300)}` : ""}`);
         this.drop(child);
         if (runsJob) {
           // What reached the car is unknown: latched, as the engine's own refusal would be.
+          // close() may have latched it already, as it killed the child.
           if (this.opts.onLatch === undefined) throw engineRequestLost();
-          this.opts.onLatch({ what: "mac", reason: "request_lost", ...jobNames(method, params) });
+          this.latchLost(child);
           throw engineRequestLost(this.opts.latchedHint?.());
         }
         // A child that exited before answering (a config error exits 78) said why on stderr.
@@ -322,6 +350,8 @@ export class NativeClient implements EdiabasBackend {
     } finally {
       clearTimeout(timer);
       child.waiting.delete(id);
+      // Whatever ended this request, nothing of it is in flight any more.
+      child.inFlight = null;
     }
   }
 
@@ -339,7 +369,7 @@ export class NativeClient implements EdiabasBackend {
     }
 
     let markGone!: (why: string) => void;
-    const child: Child = { proc, waiting: new Map(), gone: new Promise<string>((r) => (markGone = r)), stderr: "", lastJob: null };
+    const child: Child = { proc, waiting: new Map(), gone: new Promise<string>((r) => (markGone = r)), stderr: "", lastJob: null, inFlight: null };
 
     createInterface({ input: proc.stdout! }).on("line", (line) => {
       let parsed: unknown;

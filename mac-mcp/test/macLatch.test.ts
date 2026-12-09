@@ -270,7 +270,7 @@ describe("the Mac's latch texts (S3)", () => {
     latch.set({ what: "mac", reason: "request_lost", ecu: null, job: null });
     expect(latchedRefusal(null, latch, UNLATCH)).toBe(
       `The bridge is latched since ${at}: the engine stopped answering during a job. The Mac could not write the latch (the engine reported no latch file), ` +
-        "so it holds it until the MCP server restarts (restart Claude); the user should check that folder first. " +
+        "so it holds it until the MCP server restarts (restart Claude); the user should check the engine's state folder first. " +
         "Nothing was sent. Do not retry. Tell the user; only they can clear it. bridge_health shows the latch. Do not run it yourself.",
     );
     expect(latchedRefusal(null, latch, UNLATCH)).not.toContain(UNLATCH);
@@ -305,7 +305,7 @@ describe("the Mac's latch texts (S3)", () => {
     mem.set({ what: "mac", reason: "stuck_exit", ecu: null, job: null });
     expect(requestLostLatchedSentence(mem, UNLATCH)).toBe(
       "This Mac has latched the bridge. The Mac could not write the latch (the engine reported no latch file), " +
-        "so it holds it until the MCP server restarts (restart Claude); the user should check that folder first.",
+        "so it holds it until the MCP server restarts (restart Claude); the user should check the engine's state folder first.",
     );
     expect(memoryLatchWarning(mem)).toBe("WARNING: this Mac holds a latch in memory (the engine did not stop a job and exited); every job is refused until the MCP server restarts.");
   });

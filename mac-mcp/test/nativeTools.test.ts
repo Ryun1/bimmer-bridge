@@ -1933,7 +1933,7 @@ describe("the Mac's latch (decision 2): a refused frame, a stuck exit or a lost 
       return { ...r, text: r.content.map((c) => c.text ?? "").join("\n") };
     };
     const jobsSent = () => engine.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs").length;
-    return { engine, call, jobsSent, logs };
+    return { engine, call, jobsSent, logs, server };
   }
 
   const latchedText = (at: string, why: string) =>
@@ -2084,9 +2084,81 @@ describe("the Mac's latch (decision 2): a refused frame, a stuck exit or a lost 
     const r = await a.call("ediabas_job", IDENT);
     expect(r.text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: the engine's frame gate refused a telegram\. /);
     expect(r.text).toContain(`This Mac wrote that latch to ${written}, which is no longer the engine's latch file (its state folder changed), so every job is refused until the owner removes that file in a terminal.`);
+    expect(r.text).toContain("This Mac remembers it only until the MCP server restarts: the user should remove the file (or set stateDir back and run unlatch) before restarting Claude.");
     expect(a.jobsSent()).toBe(1);
     rmSync(written);
     expect((await a.call("ediabas_job", IDENT)).isError).toBeFalsy();
     expect(a.jobsSent()).toBe(2);
+  });
+});
+
+describe("the Mac's latch at shutdown and between preflight and send (B4 review)", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "native-latch-race-"));
+  });
+  afterEach(() => {
+    chmodSync(join(dir, "state"), 0o700);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function stubServer() {
+    mkdirSync(join(dir, "state"), { recursive: true });
+    const engine = startStubEngine({}, {}, { ecuFolder: join(dir, "ecu"), stateDir: join(dir, "state") });
+    const { config } = loadConfig({ EDIABAS_BACKEND: "native", EDIABAS_AUDIT_LOG: join(dir, "audit.log"), EDIABASD_PATH: "/fake/ediabasd" }, dir);
+    const server = createAppServer(
+      { ...config, ediabasdConfig: "/m2/e.json" },
+      {
+        execFile: async () => {
+          throw new Error("no commands in this test");
+        },
+        readFile: async () => "",
+        networkInterfaces: () => ({}) as never,
+        log: () => {},
+        spawnEdiabasd: engine.spawn,
+      },
+    );
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await server.connect(serverT);
+    await client.connect(clientT);
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text?: string }[] };
+      return { ...r, text: r.content.map((c) => c.text ?? "").join("\n") };
+    };
+    const jobsSent = () => engine.requests.filter((q) => q.path === "/ediabas/job").length;
+    return { engine, server, call, jobsSent };
+  }
+
+  it("closing the server (Claude quits) during a job writes latch.json before close returns", async () => {
+    const a = await stubServer();
+    a.engine.failNext("hang");
+    void a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" }).catch(() => {});
+    for (const end = Date.now() + 30_000; a.jobsSent() === 0 && Date.now() < end; ) await sleep(5);
+    expect(a.jobsSent()).toBe(1);
+    expect(existsSync(a.engine.latchPath)).toBe(false);
+    await a.server.close();
+    expect(JSON.parse(readFileSync(a.engine.latchPath, "utf8"))).toMatchObject({ what: "mac", reason: "request_lost", ecu: "NVE_65", job: "IDENT" });
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a call past its preflight when another call's job latches in memory sends nothing", async () => {
+    const a = await stubServer();
+    const state = a.engine.stateDir;
+    // The first job is refused while its folder cannot be written: the Mac holds the latch in memory.
+    a.engine.setResponders({
+      "POST /ediabas/job": () => {
+        chmodSync(state, 0o500);
+        return agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: false });
+      },
+    });
+    const [first, second] = await Promise.all([a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" }), a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })]);
+    chmodSync(state, 0o700);
+    // Both preflights ran before the first job: the second passed its preflight with no latch.
+    const order = a.engine.requests.map((q) => q.path.split("?")[0]);
+    const firstJob = order.indexOf("/ediabas/job");
+    expect(order.slice(0, firstJob).filter((p) => p === "/health")).toHaveLength(2);
+    expect(first.text).toMatch(/^\[frame_refused\]/);
+    expect(second.text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: the engine's frame gate refused a telegram\. The Mac could not write the latch to /);
+    expect(a.jobsSent()).toBe(1);
   });
 });

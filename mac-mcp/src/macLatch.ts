@@ -262,8 +262,10 @@ export function latchWhy(l: ShownLatch): string {
 
 /** S3's sentence for a latch held in memory only: where it could not be written, and that a restart clears it. */
 function memorySentence(m: { path: string | null; error: string }): string {
-  const where = m.path === null ? "(the engine reported no latch file)" : `to ${cleanText(m.path, 300)} (${cleanText(m.error, 80)})`;
-  return `The Mac could not write the latch ${where}, so it holds it until the MCP server restarts (restart Claude); the user should check that folder first.`;
+  if (m.path === null) {
+    return "The Mac could not write the latch (the engine reported no latch file), so it holds it until the MCP server restarts (restart Claude); the user should check the engine's state folder first.";
+  }
+  return `The Mac could not write the latch to ${cleanText(m.path, 300)} (${cleanText(m.error, 80)}), so it holds it until the MCP server restarts (restart Claude); the user should check that folder first.`;
 }
 
 const LATCHED_TAIL = "Nothing was sent. Do not retry. Tell the user; only they can clear it. bridge_health shows the latch. Do not run it yourself.";
@@ -282,7 +284,8 @@ export function latchedRefusal(engineLatch: ShownLatch | null | undefined, mac: 
   if (w !== null) {
     return (
       `${since(w.info)} This Mac wrote that latch to ${cleanText(w.path, 300)}, which is no longer the engine's latch file (its state folder changed), ` +
-      `so every job is refused until the owner removes that file in a terminal. ${LATCHED_TAIL}`
+      "so every job is refused until the owner removes that file in a terminal. This Mac remembers it only until the MCP server restarts: " +
+      `the user should remove the file (or set stateDir back and run unlatch) before restarting Claude. ${LATCHED_TAIL}`
     );
   }
   return null;
