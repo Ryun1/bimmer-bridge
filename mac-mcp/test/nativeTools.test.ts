@@ -314,7 +314,7 @@ describe("native preflight", () => {
     const REFUSAL =
       "[config_error] The engine's state folder (/Users/test/.local/state/bimmer-bridge) comes from the environment, not from its config, " +
       "so a run from a terminal with other settings would keep another latch for the same cable. Nothing was sent. " +
-      'Tell the user to add "stateDir": "/Users/test/.local/state/bimmer-bridge" to /m2/e.json, then try again.';
+      'Tell the user to add "stateDir": "/Users/test/.local/state/bimmer-bridge" to /m2/e.json and restart Claude (the engine reads stateDir only when it starts), then try again.';
 
     it("ediabas_job with the state folder from the environment is config_error, and no job is sent", async () => {
       const backend = new StubBackend();

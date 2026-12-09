@@ -275,7 +275,7 @@ const REPLAY_OWNER_STORE =
 function stateFromEnvironment(stateDir: string, configPath: string | undefined): string {
   return (
     `The engine's state folder (${stateDir}) comes from the environment, not from its config, so a run from a terminal with other settings would keep another latch for the same cable. ` +
-    `Nothing was sent. Tell the user to add "stateDir": "${stateDir}" to ${configPath ?? "the engine's config"}, then try again.`
+    `Nothing was sent. Tell the user to add "stateDir": "${stateDir}" to ${configPath ?? "the engine's config"} and restart Claude (the engine reads stateDir only when it starts), then try again.`
   );
 }
 
