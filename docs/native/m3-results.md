@@ -3020,11 +3020,13 @@ far: the assumptions checked, the trip worktree and its builds, and `~/m2/trip-e
 **Nothing here talks to a car or opens a device.** Task 5 built the engines, wrote the script
 and ran three of its steps that start no engine (the usage, `setup`, and `zig-c` refused before
 anything starts). The only engine processes were the two replay builds' `health` on an empty
-recording, in a temp state folder, for the texts of section 50. The script and every output are
-under `~/m2/`, outside the repo.
+recording, in a temp state folder, for the texts of section 50. Task 6's three rehearsals ran the
+same two replay builds on recordings (section 53). The script and every output are under
+`~/m2/`, outside the repo.
 
 Status: task 5, steps 1 to 6, on 2026-12-09: Ryan read the script through that day (section
-52). His read of part 6 (A1) is pending.
+52). His read of part 6 (A1) is pending. Task 6, the three rehearsals on replay and R1's desk
+comparison, on 2026-12-09: as written (section 53). Task 7, the bare-cable desk run, is next.
 
 ## 50. Before: the assumptions, checked
 
@@ -3102,3 +3104,80 @@ The rehearsals (task 6) use their own `TRIP_E_DIR`, and task 7 `~/m2/e-desk`.
   `179d5f9a09df80506ca38a09a46fcb06ff4466835ca0066115d9ad45a1cd4aec`, and accepted its two
   changes from the plan (`pin` hashes the whole .NET build folder; `check` in car mode needs a
   clean trip worktree). A script with another hash is read again.
+
+## 53. Rehearsals on replay (task 6)
+
+Run on 2026-12-09, 13:04 to 13:06, one at a time from fresh folders, with the script at the
+SHA-256 of section 52 (checked before and after) and the trip worktree at `dd7684d`, clean.
+`NET_DEV` and `ZIG_DEV` are the two replay builds of section 51 (not rebuilt). No installed
+engine ran, no device was opened, and `~/m2/e` (the trip's own folder) was not touched.
+
+The sources are corpus e's derived recordings (part 5, section 33: the ones a strict replay
+accepts, `open` with `"v":2`), copied as regular files into one folder per step under
+`~/m2/e-rehearsal/src/`:
+
+| Variable | Folder holds | From trip |
+|---|---|---|
+| `SRC_VOLTS` | `c-19.jsonl` (`KOMB60 STATUS_KLEMMENSPANNUNG`) | C |
+| `SRC_IDENT` | `d-first-01.jsonl` (`NVE_65 IDENT`) | D, first |
+| `SRC_C` | `c-01.jsonl` to `c-20.jsonl` (session C, one per job) | C |
+| `SRC_FAULTS` | `c-05.jsonl` (`NVE_65 FS_LESEN`) | C |
+| `EMPTY` | `~/m2/e-rehearsal-empty/empty-01.jsonl`, the plan's two lines | |
+
+**R1, everything passes** (`~/m2/e-rehearsal`): as written. Every step ended `done`, exit 0.
+
+| Step | Expected | Seen |
+|---|---|---|
+| `setup`, `check` | `check` ends with two `\| ready` lines naming `cable replay` | `ediabasd-net 0.1.0, cable replay …/src/ident, gate v2 5582f713aa89, policy 7 \| ready` and `ediabasd-zig 0.14.0, cable replay …/src/c, … \| ready`; before them `c-native.jsonl is a run of dev/m2/session-c.json`; `done` |
+| `net-volts` | `native: ediabasd-net …`, `KOMB60 STATUS_KLEMMENSPANNUNG: ok`, `battery: 12047 mV` | as expected; the battery line reads `battery: 12047 mV (the trip ends below 11800)` |
+| `net-ident` | (no line named) | `NVE_65 IDENT: ok`, `1 jobs in 0 s` |
+| `zig-ident-1`, `zig-ident-2` | each ends `IDENT TRIPWIRE: PASS` | each: `NVE_65 IDENT: match`, `match 1`, `IFH-0003: net 0, zig 0`, `All 11 calls are the same, and so is everything they returned.`, `IDENT TRIPWIRE: PASS (zig-ident-N)` |
+| `zig-c` | 20 lines, 19 `ok` and `D_PGS FS_LESEN: [ediabas_error]`, then `All 210 line changes and sends are the same` | as expected, `20 jobs in 2 s`; the last line goes on `; receives and what they returned were not compared.` (`net-1204: 20 sessions, 307 calls; zig: 20 sessions, 315 calls`: `--requests` compares line changes and sends only) |
+| `zig-faults` | `## bridge_health` whose only `WARNING` is the replay one; `## ediabas_read_faults` with `NVE_65`'s table | as expected: one `WARNING: this engine is a replay build: …` line, `Engine: ediabasd-zig 0.14.0`, the gate and policy matching the Mac's; `NVE_65` `Fault memory: no faults stored.` under `REPLAY BUILD: this answer comes from a recording, not from the car.` |
+| `after` | (both engines, the timing table, the files) | both `\| ready`, 8 timing rows (latency `-`, 0 refused), six output files |
+| the owner's state | nothing new under `~/.local/state/bimmer-bridge` or `~/Library/Application Support/ediabas-bridge` | their listings before and after all three rehearsals are the same; the engines' state went to `~/m2/e-rehearsal*/state` |
+
+**R1's desk comparison** (task 9, steps 1 to 5, with `~/m2/e` read as `~/m2/e-rehearsal`): every
+line passes. Timings are not judged (a replay has no real times).
+
+| Task 9 step | Pass | Seen |
+|---|---|---|
+| 1. `IDENT` results, `compare --exact`, N = 1, 2 | `match`, exit 0 | `match 1`, exit 0, both |
+| 2. `IDENT` cable calls, `recordings`, N = 1, 2 | exit 0, every call and return the same | `All 11 calls are the same, and so is everything they returned.`, exit 0, both |
+| 3. session C against trip BC, `recordings --requests` | 20 sessions a side, 210 line changes and sends the same, 35 sends | 20 sessions a side, `All 210 line changes and sends are the same`, exit 0; 35 sends on each side. `D_PGS` did not answer here (the replay is of 2026-12-04), so its session is not shorter |
+| 4. session C results: `m2-corpus.ts build`, the .NET replay build on a strict replay of the Zig run's recordings, `compare --exact` | `match 19`, `both_error 1`, no `  code:` or `  message:` line, no `differ` or `_error` kind; the replay ends with nothing left over | `build`: 20 sessions in 3 files, 20 recordings; `run`: exit 0, 19 `ok` and `D_PGS FS_LESEN: [ediabas_error]`; `compare`: `match 19, both_error 1`, `D_PGS` the same IFH-0009 message on both sides, no difference line, exit 1 (as ruling P6-F2 says). Nothing left over: `recordings` of the .NET replay's own recording against the Zig run's, every call: `All 315 calls are the same, and so is everything they returned.` (see finding 1) |
+| 5. the MCP read on the .NET replay build, replaying `rec/zig-faults/` | `## ediabas_read_faults` equal to `zig-faults.txt`'s but for the car-session line; its fault codes those of `NVE_65 FS_LESEN` in `zig-c.jsonl` | exit 0, `Engine: ediabasd-net 0.1.0`, the one replay `WARNING`; the section equal to the Zig one, the car-session line included (both `0 s`); no fault stored, as `zig-c.jsonl`'s `NVE_65 FS_LESEN` (one set, no fault fields). The two engines' recordings of the read: `All 11 calls are the same` |
+
+**R2, the Zig `IDENT` fails** (`~/m2/e-rehearsal-2`, `SRC_ZIG_IDENT=$EMPTY`): as written.
+
+| Expected | Seen |
+|---|---|
+| `zig-ident-1`: `STOPPED after job 1 of 1`, `The Zig IDENT failed. IGNITION OFF. …`, exit 1, no `ident.ok` | `NVE_65 IDENT: [ediabas_error]`; `STOPPED after job 1 of 1: [ediabas_error] … IFH-0041: ILLEGAL PARAMETERS …`; `This job failed, and --must-pass stops at the first failure. 0 jobs not sent.`; `The Zig IDENT failed. IGNITION OFF. The trip ends here: …`; exit 1; no `ident.ok`. The strict replay of the empty recording refused the first call, so the recording holds only `open` and `close` |
+| `zig-ident-2`, `zig-c`, `zig-faults`: each `REFUSED`, no engine started; their `rec/` folders empty | `REFUSED: the first Zig IDENT did not pass.`, `REFUSED: the Zig IDENTs did not pass.`, `REFUSED: session C did not finish as expected.`, each with `IGNITION OFF. …`, exit 1; `rec/zig-ident-2`, `rec/zig-c`, `rec/zig-faults` empty |
+| a second `zig-ident-1`: `REFUSED: … exists; this step already ran` | `REFUSED: …/zig-ident-1.jsonl exists; this step already ran. Not running it again.`, exit 1 |
+
+**R3, session C fails at its first telegram** (`~/m2/e-rehearsal-3`, `SRC_ZIG_C=$EMPTY`): as
+written, with **N = 1**: the strict empty replay refuses the first job too, before any
+telegram.
+
+| Expected | Seen |
+|---|---|
+| `net-volts` to `zig-ident-2` pass | as in R1: `battery: 12047 mV`, both tripwires `PASS` |
+| `zig-c`: `STOPPED after job N of 20`, `20-N jobs not sent`, exit 1; `zig-c.jsonl` N lines; no `c.ok` | `UTILITY STATUS_ZUENDUNG: [ediabas_error]`; `STOPPED after job 1 of 20: [ediabas_error] … IFH-0019: DEVICE ACCESS ERROR …`; `This read failed where the reference did not. 19 jobs not sent.`; `Session C stopped (above). IGNITION OFF. …`; exit 1; `zig-c.jsonl` 1 line; no `c.ok`; one recording, `open` and `close` only |
+| `zig-faults`: `REFUSED` | `REFUSED: session C did not finish as expected. IGNITION OFF. …`, exit 1; `rec/zig-faults` empty |
+
+No `ediabasd` process was left after any rehearsal.
+
+Findings, none of which stops task 7:
+
+1. Task 9, step 4's "the replay ends with nothing left over and no mismatch" cannot be read
+   from `car-compare run`: the replay build says it on its stderr (`ediabasd: recording: <n>
+   events left in <file>`), and `car-compare` keeps the engine's stderr to itself. Here it was
+   shown instead by `telegrams.ts recordings` on the .NET replay's own recording against the Zig
+   run's (every call and return the same, so every event was taken). At the car's step 4 that
+   command is the check to run; the plan's step 4 text could say so.
+2. The plan's expected lines and the tools as built differ only in wording: the battery line
+   carries `(the trip ends below 11800)`, `--requests` adds `; receives and what they returned
+   were not compared.`, and the `--must-pass` stop says `0 jobs not sent` after a one-job list.
+   The plan's R3 leaves N open (5 or 1); it is 1.
+3. `after`'s timing table lists the recordings in the shell's glob order, not by time.
