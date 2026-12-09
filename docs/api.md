@@ -984,6 +984,17 @@ changed variant; `NativeErrorCodes` in `vm-agent/EdiabasAgent.Core/EdiabasErrorM
 refusal its cable holds, and exits with code 3 (`engine/ediabasd-net/StdioServer.cs`;
 `exit_stuck` in `ediabasd/src/stdio.zig`); the next request starts a fresh one.
 
+**How long the Mac waits.** The MCP server waits 90 s for the answer to each request, counted from
+when the line is written (`NATIVE_REQUEST_TIMEOUT_MS` in `mac-mcp/src/nativeClient.ts`): the 60 s
+`maxJobTimeoutSeconds` can be at most, the 10 s grace after a break, the Zig engine's 10 s grace
+for `ENDE` (`ende_grace_ms` in `ediabasd/src/service/engine_runner.zig`), and 10 s to spare
+(`mac-mcp/test/engineTimeout.test.ts` reads the three from the engine's source). With no answer by
+then it kills the process (`SIGKILL`); a request that runs a job is then `ediabas_request_lost`, and
+the next request starts a fresh process. There is no stdio message to cancel a request: the Mac
+cannot ask for a break, only kill. The .NET engine bounds a job the same way but not its `ENDE`, so
+for it the kill is what ends an `ENDE` that never returns. The VM client waits 75 s
+(`POST /ediabas/job`).
+
 **Config** (`$XDG_CONFIG_HOME/bimmer-bridge/config.json`, default `~/.config/…`): `ecuPath`
 (required), `port` (optional when exactly one cable is present), `jobTimeoutSeconds` (30),
 `maxJobTimeoutSeconds` (60, at most 60), `reviewedJobs`,

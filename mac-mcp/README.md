@@ -38,8 +38,8 @@ and `policy/policy-parse-cases.json`, as the agent's tests do.
 `[cable_in_use] …`. No result is longer than 60 000 characters; a longer one is cut at a line
 end with a line saying how to narrow the call. [docs/tools.md](../docs/tools.md#errors) lists the codes.
 
-**Timeouts.** 15 s per request, 75 s for `/ediabas/*`. EDIABAS calls are sent one at a time,
-in the order they were made, because the agent runs them one at a time; the 75 s starts when a
+**Timeouts.** 15 s per request, 75 s for `/ediabas/*` (90 s for a request to the native engine, `ediabasd`). EDIABAS calls are sent one at a time,
+in the order they were made, because the agent runs them one at a time; the timeout starts when a
 call is sent. A call that waits more than 120 s behind another one is not sent
 (`ediabas_busy`). A connect timeout counts as never sent: the VM's address is looked up again
 and the call is sent once more. Any other failure after a call that runs a job (every

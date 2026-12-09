@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError, engineError } from "../src/errors.js";
-import { CHILD_ENV_KEYS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
+import { CHILD_ENV_KEYS, NATIVE_REQUEST_TIMEOUT_MS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
 
 const FAKE = fileURLToPath(new URL("./fakeEdiabasd.ts", import.meta.url));
 
@@ -482,6 +482,26 @@ describe("NativeClient queue", () => {
     child.answer(idOf(child.written()[1]!), ecus);
     expect((await second).count).toBe(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("NativeClient request timeout", () => {
+  it("by default a job's answer at 89.9 s is taken; with none by 90 s the child is killed and the job is ediabas_request_lost", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient();
+    const late = c.runJob({ ecu: "A", job: "IDENT" });
+    await vi.advanceTimersByTimeAsync(89_900);
+    const child = children[0]!;
+    child.answer(idOf(child.written()[0]!), jobResult);
+    expect((await late).job).toBe("IDENT");
+    expect(child.proc.killed).toBe(false);
+
+    const lost = rejection(c.runJob({ ecu: "B", job: "IDENT" }));
+    await vi.advanceTimersByTimeAsync(NATIVE_REQUEST_TIMEOUT_MS - 1);
+    expect(child.proc.killed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await lost).code).toBe("ediabas_request_lost");
+    expect(child.proc.killed).toBe(true);
   });
 });
 

@@ -184,9 +184,10 @@ nothing changes and no second child is started.
   the vehicle order: `fa.trc`, or the copy `vehicleOrder.file` names, whose answer says `copied fa.trc`
   and can be stale after a recode). The hand-kept rows of `ediabas_trend` are a file, `<data dir>/trend-seed.json`, not a
   config key. A bad key is a start-up warning and the others still load.
-- Timeouts: 15 s; 75 s for `ediabas_*` calls.
+- Timeouts: 15 s; 75 s for `ediabas_*` calls to the VM agent, 90 s to the native engine (its longest
+  request, 80 s, and 10 s to spare; [api.md](api.md#ediabasd-stdio-native-engine)).
 - EDIABAS calls (every `ediabas_*` tool) are sent to the agent one at a time, in the order they
-  were made. The 75 s timeout starts when a call is sent, not while it waits. A call that waits
+  were made. The timeout starts when a call is sent, not while it waits. A call that waits
   more than 120 s behind another one is not sent (`ediabas_busy`).
 - A connect timeout counts as never sent: the VM's address is looked up again and the call is
   sent once more. Any other failure after a call that runs a job may have reached the agent is

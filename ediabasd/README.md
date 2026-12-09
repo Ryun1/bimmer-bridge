@@ -892,7 +892,8 @@ The job service (plan 5) adds these:
   not finished by then leaves the request stuck, as a job that did not stop does (the answer,
   the refusal latch checked, exit 3). The reference runs `ENDE` (`DisposeLive`,
   `_live.Dispose()`) on the request thread with no bound, so an `ENDE` that loops or waits
-  blocks it for ever with the cable open, until the Mac kills the process at 75 s. A cancelled
+  blocks it for ever with the cable open, until the Mac kills the process at 90 s
+  (`NATIVE_REQUEST_TIMEOUT_MS`, `mac-mcp/src/nativeClient.ts`). A cancelled
   job's flag is cleared before `ENDE`, so `ENDE` keeps its full waits, as upstream's `Dispose`
   does. The cost if rejected: `ENDE` unbounded again, outside the grace and the stuck exit. Kept
   wrongly: an `ENDE` that needs more than 10 s is cut off, and the cable is closed by the exit.

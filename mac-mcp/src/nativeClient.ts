@@ -106,7 +106,7 @@ export interface NativeClientOptions {
   spawn?: SpawnFn | undefined;
   /** What engine_unavailable tells the user to check; default the job engine's settings (ediabasdPath). */
   unavailableHint?: string | undefined;
-  /** How long one request may take before the child is killed; default 75 s, as the VM client's. */
+  /** How long one request may take before the child is killed; default NATIVE_REQUEST_TIMEOUT_MS (90 s), the engine's worst case and a margin. */
   requestTimeoutMs?: number | undefined;
   /** How long a request may wait for the ones before it before it is ediabas_busy; default 120 s, as the VM client's. */
   queueWaitMs?: number | undefined;
@@ -126,6 +126,28 @@ type Answer = z.infer<typeof ANSWER>;
 const STDERR_KEEP = 2048;
 /** How long an exited child's stderr may take to close before the request is failed without it. */
 const STDERR_CLOSE_WAIT_MS = 250;
+
+/**
+ * The Zig engine's worst case for one request (ediabasd/src): a budget of at most
+ * `max_job_timeout_limit` seconds for the whole request (config.zig), then `break_grace_ms` for a
+ * job broken off at its limit (service/service.zig), then `ende_grace_ms` for the SGBD's ENDE, run
+ * once at the request's end (service/engine_runner.zig). test/engineTimeout.test.ts reads the three
+ * from the engine's source. The .NET engine has the same limit and grace, and no bound on ENDE.
+ */
+export const ENGINE_MAX_JOB_SECONDS = 60;
+export const ENGINE_BREAK_GRACE_MS = 10_000;
+export const ENGINE_ENDE_GRACE_MS = 10_000;
+/** What lies outside the engine's budget: reading the line, its latch and gate checks, the answer and the audit line. */
+export const NATIVE_TIMEOUT_MARGIN_MS = 10_000;
+/**
+ * How long the Mac waits for one answer before it kills the child (SIGKILL; a request that runs a
+ * job is then ediabas_request_lost): 90 s, so every answer the engine can give arrives, a stuck
+ * one's included (it answers, then exits 3). The stdio protocol has no cancel: the Mac cannot ask
+ * for a break, only kill. Longer than the VM client's 75 s, whose agent has no ENDE grace.
+ */
+export const NATIVE_REQUEST_TIMEOUT_MS = ENGINE_MAX_JOB_SECONDS * 1000 + ENGINE_BREAK_GRACE_MS + ENGINE_ENDE_GRACE_MS + NATIVE_TIMEOUT_MARGIN_MS;
+/** How long a request may wait behind the ones before it before it is ediabas_busy, as the VM client's: longer than one whole request. */
+export const NATIVE_QUEUE_WAIT_MS = 120_000;
 
 interface Child {
   proc: ChildProcess;
@@ -151,8 +173,8 @@ export class NativeClient implements EdiabasBackend {
   constructor(opts: NativeClientOptions) {
     this.opts = opts;
     this.spawnFn = opts.spawn ?? ((c, a, o) => nodeSpawn(c, a, o));
-    this.requestTimeoutMs = opts.requestTimeoutMs ?? 75_000;
-    this.queueWaitMs = opts.queueWaitMs ?? 120_000;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? NATIVE_REQUEST_TIMEOUT_MS;
+    this.queueWaitMs = opts.queueWaitMs ?? NATIVE_QUEUE_WAIT_MS;
   }
 
   health(): Promise<NativeHealth> {
