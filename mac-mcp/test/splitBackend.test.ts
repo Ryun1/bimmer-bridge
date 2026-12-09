@@ -1,6 +1,6 @@
 // SplitBackend: describes to one backend, jobs to the other. Every response is synthetic.
 import { describe, expect, it } from "vitest";
-import type { DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "../src/agentClient.js";
+import type { DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "../src/apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { SplitBackend } from "../src/splitBackend.js";
 

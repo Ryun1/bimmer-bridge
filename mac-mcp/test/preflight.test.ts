@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Preflight, judgeCode, nativeHealthStamp, preflightStamp, wouldLatchError, type PreflightVerdict } from "../src/preflight.js";
 import { TelegramRule } from "../src/telegramRule.js";
-import type { DescribeFileJob } from "../src/agentClient.js";
+import type { DescribeFileJob } from "../src/apiTypes.js";
 import { createPreflight } from "../src/preflight.js";
 
 const rule = TelegramRule.load();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult } from "../src/agentClient.js";
+import type { JobResult } from "../src/apiTypes.js";
 import { BridgeError, agentAnswerUnreadable, engineAnswerUnreadable } from "../src/errors.js";
 import { createCarLoop, errorStop, type CarLoopDeps, type CarLoopOptions, type CarLoopPreflight } from "../src/carLoop.js";
 

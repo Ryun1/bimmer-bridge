@@ -4,7 +4,7 @@
  * WATCH_MAX_SECONDS and WATCH_MAX_RUNS, one run at a time, and the first error or non-OKAY
  * job status ends it.
  */
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import { errorText, toBridgeError } from "./errors.js";
 import { cleanName, formatKm, inlineValue, kmKeys, plural, type ResultSet } from "./formatCommon.js";
 import { formatJobResult } from "./formatEdiabas.js";

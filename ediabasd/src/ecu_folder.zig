@@ -156,6 +156,20 @@ pub fn findFile(io: std.Io, dir: std.Io.Dir, file_name: []const u8, out: []u8) F
     return findWith(io, dir, file_name, out, fileEntry);
 }
 
+/// Whether `name`.prg is in the folder as the interpreter's loader finds an SGBD (letter case as
+/// D16, a symbolic link not there as D31), without reading it: what upstream opens for a group's
+/// variant (EdiabasNet.cs:5378). False for a name plainName refuses (D30, D32). Ambiguous when
+/// two such files differ only by case.
+pub fn prgExists(io: std.Io, ecu_path: []const u8, name: []const u8) FindError!bool {
+    if (!plainName(name)) return false;
+    var buf: [64 + ".prg".len]u8 = undefined;
+    const file_name = std.fmt.bufPrint(&buf, "{s}.prg", .{name}) catch return false;
+    var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return error.FolderUnreadable;
+    defer dir.close(io);
+    var out: [buf.len]u8 = undefined;
+    return try findWith(io, dir, file_name, &out, sgbdEntry) != null;
+}
+
 /// findFile, the entries that count chosen by `usable`: fileEntry (user files, D22) or sgbdEntry
 /// (SGBD and group files, D31). The case rule (D16) is the same for both.
 fn findWith(io: std.Io, dir: std.Io.Dir, file_name: []const u8, out: []u8, comptime usable: fn (std.Io, std.Io.Dir, std.Io.Dir.Entry) error{Canceled}!bool) FindError!?[]u8 {

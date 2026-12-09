@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import { completedCycleValues } from "./formatBattery.js";
 import { group, localTime, miles, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";

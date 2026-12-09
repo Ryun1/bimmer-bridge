@@ -588,6 +588,8 @@ pub const EngineRunner = struct {
         }
         const live_e: ?*engine.Engine = if (p.live_box) |b| &b.e else null;
         var sgbd = p.variant orelse p.ecu;
+        // The group's variant this job opens: the cached one, or the one the car just named.
+        var variant = p.variant;
         if (p.kind == .resolve or (p.group_hash != null and p.variant == null and live_e != null and live_e != ed)) {
             // The group resolved at the car first (an underscore job, or the screen's own call).
             const l = live_e orelse return sysFailure();
@@ -598,6 +600,20 @@ pub const EngineRunner = struct {
             // or the answer is failed.
             self.putScreened(p.ecu, sgbd) catch return sysFailure();
             if (p.kind == .resolve) return .{};
+            variant = sgbd;
+        }
+
+        if (variant) |v| {
+            // A group's variant is the name IDENTIFIKATION gave, and upstream never resolves
+            // that name again: it opens <variant>.prg (EdiabasNet.cs:5378), and the job fails with
+            // SYS-0000 when there is none, as NativeEdiabasApi.Run answers it. Resolving a .grp
+            // of that name would run the group's identification offline. The answer is SYS-0000
+            // whatever an earlier job left in the engine's last error.
+            const there = ecu_folder.prgExists(self.options.io, self.options.ecu_path, v) catch |e| switch (e) {
+                error.Canceled => return self.failedOn(ed, .cancelled),
+                error.FolderUnreadable, error.Ambiguous => return sysFailure(),
+            };
+            if (!there) return sysFailure();
         }
 
         try ed.setArgs(.{ .binary = p.args });
@@ -1497,6 +1513,53 @@ test "group: screened against a cached variant the car contradicts: 9008 with th
     try testing.expectEqualStrings("t", (try t.rr().file(a, "G")).file);
     // The same call once more runs.
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "G", .job = "J" }));
+}
+
+/// A group file in the rig's Ecu folder whose IDENTIFIKATION names `variant`.
+fn writeGroup(t: *Rig, name: []const u8, comptime variant: []const u8) !void {
+    const a = t.arena.allocator();
+    var g: SgbdBuilder = .init(a);
+    const bytes = g.job("INITIALISIERUNG", "", jobCode(a, &.{.{ "ergi", str("DONE"), .{ .imm16 = 1 } }}))
+        .job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str(variant) }})).fileType(0).build();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fs.path.join(a, &.{ "ecu", name }), .data = bytes });
+}
+
+test "group: a variant the car just named that exists only as a .grp fails SYS-0000; its identification is not run again" {
+    // k.grp names K2, which is only k2.grp, whose own identification would name T. Upstream
+    // opens k2.prg (EdiabasNet.cs:5378) and fails; it never resolves K2 as a group.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    try writeGroup(t, "k.grp", "K2");
+    try writeGroup(t, "k2.grp", "T");
+    t.rr().begin();
+    try t.expectFailed(.{ .ecu = "K", .job = "_JOBS" }, 90, "SYS-0000: INTERNAL ERROR");
+    try testing.expectEqualStrings("k2", (try variants.lookup(testing.io, t.arena.allocator(), t.variants_path, "K", try t.groupHash("K"))).?);
+}
+
+test "group: a cached variant with no .prg is SYS-0000 whatever an earlier job left in the engine's last error" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    try writeGroup(t, "k2.grp", "T");
+    t.rr().begin();
+    // SYS-0008 left in the offline engine.
+    try t.expectFailed(.{ .ecu = "T", .job = "_NOPE" }, 98, "SYS-0008: JOB NOT FOUND");
+    // Only a .grp, no file at all, and a name with a dot (upstream would open k2.grp.prg).
+    for ([_][]const u8{ "k2", "gone", "k2.grp" }) |v| {
+        variants.store(testing.io, a, t.variants_path, "G", try t.groupHash("G"), v, null);
+        try t.expectFailed(.{ .ecu = "G", .job = "_JOBS" }, 90, "SYS-0000: INTERNAL ERROR");
+    }
+    try testing.expectEqual(0, t.cab.opens);
+}
+
+test "group: a cached variant that is both a .prg and a .grp runs on the .prg" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    try writeGroup(t, "t.grp", "G");
+    variants.store(testing.io, t.arena.allocator(), t.variants_path, "G", try t.groupHash("G"), "t", null);
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "G", .job = "_JOBS" }));
+    try testing.expectEqual(0, t.cab.opens);
 }
 
 test "group: IDENTIFIKATION that gives no variant fails with the reference's code and text" {

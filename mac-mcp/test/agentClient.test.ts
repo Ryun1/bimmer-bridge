@@ -21,7 +21,8 @@ import {
   windowsBody,
   type FakeAgent,
 } from "./fixtures.js";
-import { agentErr, jobResult, stubHandler } from "./stubAgent.js";
+import { stubHandler } from "./stubAgent.js";
+import { agentErr, jobResult } from "./stubEngine.js";
 
 const agents: FakeAgent[] = [];
 afterEach(async () => {

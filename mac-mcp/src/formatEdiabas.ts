@@ -1,5 +1,5 @@
 import { lowVoltageWarning } from "./batteryGuard.js";
-import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
+import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./apiTypes.js";
 import { cleanText, describeAgentError, ediabasErrorId, engineItemErrorText, errorText } from "./errors.js";
 import { isNoStamp, stampText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { ViewContext } from "./historyStore.js";

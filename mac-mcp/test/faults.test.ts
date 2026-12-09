@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult, JobsResponse } from "../src/agentClient.js";
+import type { JobResult, JobsResponse } from "../src/apiTypes.js";
 import { BridgeError, agentAnswerUnreadable, engineRequestLost } from "../src/errors.js";
 import { readFaults, runBatch } from "../src/faults.js";
 import { PolicyGuard, type JobRequest } from "../src/policy.js";
