@@ -169,7 +169,12 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
     return { ecu, faults: results[at]!, info: includeInfo ? results[at + 1] : undefined };
   });
 
-  if (details) {
+  // A request of this call failed as a whole (the engine may have been replaced, the bridge may be
+  // latched, the cable taken): nothing more is sent, as the sweep stops (carLoop.ts errorStop).
+  const notSent = details && failure
+    ? `Details not read: a request of this call failed as a whole ([${failure.code}]; its ECUs show the error above), so nothing more was sent and the fault rows above have no details.`
+    : null;
+  if (details && !failure) {
     // The codes of every FS_LESEN (then IS_LESEN) that read OKAY, each once per ECU, in report order:
     // all fault details first, then the info details, under one cap.
     const kinds = [
@@ -211,7 +216,7 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
     }
   }
   const text = formatFaultReport(reports, includeInfo, deps.expectedSilent, { offsets: deps.odometerOffsets });
-  return [...warnings, text].join("\n\n");
+  return [...warnings, text, ...(notSent ? [notSent] : [])].join("\n\n");
 }
 
 /**

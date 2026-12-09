@@ -126,7 +126,10 @@ nothing changes and no second child is started.
   `includeInfoMemory`, `IS_LESEN_DETAIL` (the same decimal `F_CODE`) for each info code an
   `IS_LESEN` returned. At most 20 details in all, fault details first in report order, then info
   details (the rest are listed as "not detailed" or "info not detailed"); the policy is checked for
-  both detail jobs before anything is sent. The conditions, frequency and mileage print under the
+  both detail jobs before anything is sent.
+  If the second request of the call fails as a whole (any code), its ECUs show that error and
+  the detail request is not sent: the answer ends "Details not read: a request of this call failed
+  as a whole ([code]; …)". The conditions, frequency and mileage print under the
   fault or info row; a failed detail prints its error there and the summary row stays. A detail
   with more than one environment set prints each as "set i of n" with its own mileage and
   conditions; the sets are not called first or last occurrence (the SGBD's own labels in
