@@ -47,7 +47,7 @@ dev/linux-suite.sh   # needs Docker
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
 $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests && $D test dev/coverage.Tests && $D test dev/census.Tests
 (cd mac-mcp && npx vitest run && npm run test:dev)
-dev/check-no-bmw-files.sh
+dev/check-no-bmw-files.sh && dev/check-public-tree.sh
 python3 -m unittest dev/test_serve.py
 ```
 
@@ -96,9 +96,12 @@ Linux weekly and by hand; no pull request waits for it
 ([ediabasd/README.md](../ediabasd/README.md#mutation-and-fuzzing)).
 
 The hooks in `.githooks/` are turned on once per clone with
-`git config core.hooksPath .githooks`. `pre-commit` runs `dev/check-no-bmw-files.sh`.
-`pre-push` runs that check plus the MCP server, watch server, dev tools and deploy server suites,
-in parallel, which take about 10 seconds. `--no-verify` skips a hook once.
+`git config core.hooksPath .githooks`. `pre-commit` runs `dev/check-no-bmw-files.sh`, then
+`dev/check-public-tree.sh` (no BMW or Windows binary by name, VIN, owner path, car recording, local
+config or `docs/local/` in what the commit holds; its allow list gives each exception's reason, and
+`--history` reads every ref instead). `pre-push` runs the BMW-file check plus the MCP server, watch
+server, dev tools and deploy server suites, in parallel, which take about 10 seconds.
+`--no-verify` skips a hook once.
 
 `zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
 building `engine/` runs it, so a failing kline test fails the engine build too. `zig build` in
