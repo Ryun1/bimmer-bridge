@@ -94,6 +94,10 @@ public sealed class JobCasesTests : IDisposable
         "group: a stale .grp hash is a miss",
         "group: IDENTIFIKATION gives no variant",
         "group: an exact name on a group",
+        "group: a cached variant that exists only as a .grp, a screened job",
+        "group: a cached variant that exists only as a .grp, describe",
+        "group: a cached variant with no file, describe",
+        "group: no cached variant, IDENTIFIKATION names a .grp-only variant",
         "batch: three items, one refused by name, one open and one ENDE",
         "batch: 20 items",
         "timeout: STATUS_ENDLOS with timeoutSeconds 1",
@@ -114,8 +118,11 @@ public sealed class JobCasesTests : IDisposable
     /// added thirteen (60, P5-R14): the "screen: shape:" cases, one per info-section shape on
     /// fix_shapes.prg in which EdiabasLib's reading of a description differs from sgbd.zig's,
     /// and two controls (a lower-case key neither reads), so this file holds the reference's own
-    /// answer for each.
-    const int CaseCount = 60;
+    /// answer for each. The follow-up of PR #82 added four (64): a group whose cached variant
+    /// exists only as a .grp (a screened job and an offline job; describe), one whose cached
+    /// variant has no file at all (describe), and one with no cached variant whose IDENTIFIKATION
+    /// names the group itself (fix_group.grp's third answer, 82F1125A03E2).
+    const int CaseCount = 64;
 
     /// Every given.config port: a path that names no device.
     const string NoDevicePort = "/dev/does-not-exist-ediabasd";
@@ -129,9 +136,9 @@ public sealed class JobCasesTests : IDisposable
     /// What a health answer gives for a value that depends on the build or the machine.
     const string Varies = "(varies)";
 
-    /// The telegrams a recording may hold: ReadECUIdentification sent and echoed, and three answers
-    /// (link-cases.json's, and the two whose last data byte names a FIX_GROUP variant).
-    static readonly string[] RecordingHex = ["8212F11A801F", "82F1125A805F", "82F1125A01E0", "82F1125A02E1"];
+    /// The telegrams a recording may hold: ReadECUIdentification sent and echoed, and four answers
+    /// (link-cases.json's, and the three whose last data byte names a FIX_GROUP variant).
+    static readonly string[] RecordingHex = ["8212F11A801F", "82F1125A805F", "82F1125A01E0", "82F1125A02E1", "82F1125A03E2"];
 
     static readonly JsonSerializerOptions Render = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, WriteIndented = true };
 

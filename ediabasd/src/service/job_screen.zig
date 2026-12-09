@@ -218,18 +218,14 @@ fn readDescription(arena: Allocator, p: *const policy.Policy, source: Source, fi
 }
 
 /// A read of a group's variant (`file` is not `ecu`) that found no file fails as the
-/// reference's read fails: `_JOBCOMMENTS` and `_ARGUMENTS` are offline jobs, and with a cached
-/// variant NativeEdiabasApi.Run resolves the variant itself (`sgbd = variant ?? ecu`,
-/// `ed.ResolveSgbdFile(sgbd)`, NativeEdiabasApi.cs:346, :362); GetFileType finds no file and
-/// throws "GetFileType: File not found" (EdiabasNet.cs:5431, rethrown by ResolveSgbdFile), no
-/// EDIABAS error is set, and Run's catch answers SYS-0000 (NativeEdiabasApi.cs:391, :400-402). The
-/// group itself is in the folder, so ecu_not_found would name a file the caller never asked
-/// for. Any other failure is kept.
+/// reference's read fails: `_JOBCOMMENTS` and `_ARGUMENTS` are offline jobs on the cached
+/// variant, which NativeEdiabasApi.Run opens as upstream opens a group's variant, and with no
+/// `<variant>.prg` Run's catch answers SYS-0000 (`describe.variantNotOpened`). The group itself
+/// is in the folder, so ecu_not_found would name a file the caller never asked for. Any other
+/// failure is kept.
 fn variantRead(arena: Allocator, f: describe.Failure, file: []const u8, ecu: []const u8) Allocator.Error!describe.Failure {
     if (std.ascii.eqlIgnoreCase(file, ecu) or !std.mem.eql(u8, f.code, "ecu_not_found")) return f;
-    // EDIABAS_SYS_0000 (90) and its GetErrorDescription text, as interp/errors.zig holds them
-    // (this file does not reach the interpreter, ruling R-nointerp).
-    return error_map.failure(arena, .{ .code = 90, .text = "SYS-0000: INTERNAL ERROR" });
+    return describe.variantNotOpened(arena);
 }
 
 /// ScreenArguments: every ARG name and ARGCOMMENT goes through the same screen. A failed read
@@ -378,7 +374,8 @@ pub const Files = struct {
 
     /// `file`.prg parsed, as describeFile opens one: a file that cannot be read or parsed, or
     /// two whose names differ only by case, is sgbd_unreadable; none is ecu_not_found; a .grp
-    /// is sgbd_unreadable. Read and parsed once per file (the cache), in the request's arena.
+    /// is the reference's SYS-0000 (a group's variant that is no SGBD). Read and parsed once
+    /// per file (the cache), in the request's arena.
     fn open(self: *Files, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
         const slot = try self.cache.getOrPut(self.arena, try std.ascii.allocUpperString(self.arena, file));
         if (!slot.found_existing) slot.value_ptr.* = try self.read(self.arena, file);
@@ -409,7 +406,12 @@ pub const Files = struct {
             .failure => |x| return .{ .failure = x },
         };
         self.parses += 1;
-        if (!std.mem.eql(u8, bytes.type, "prg")) return .{ .failure = try describe.unreadable(arena, file, "a group file is not an SGBD; the screen reads its variant") };
+        // The screen reads a group only through its cached variant (the service fails a group
+        // with none closed before the screen), and upstream opens a group's variant as
+        // `<variant>.prg`, never as a group again (EdiabasNet.cs:5378): a .grp of that name is
+        // no SGBD, and the reference's read fails SYS-0000, even when the variant is the
+        // group's own name.
+        if (!std.mem.eql(u8, bytes.type, "prg")) return .{ .failure = try describe.variantNotOpened(arena) };
         return switch (try describe.parseFile(arena, file, file, bytes)) {
             .ok => |o| .{ .ok = o.file },
             .failure => |x| .{ .failure = x },
@@ -927,8 +929,10 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
     // A file that does not parse keeps sgbd_unreadable: the screen refuses with it.
     const bad = try expectRefused("sgbd_unreadable", "BAD's SGBD file could not be read as one (not an EDIABAS object file). Nothing was sent.", try screenJob(a, &p, &none, src, "BAD", "BAD", "STATUS_X", null));
     try testing.expectEqualStrings("BAD", (try detailString(bad, "ecu")).?);
-    // A group is never read as an SGBD; a file that is gone is ecu_not_found.
-    _ = try expectRefused("sgbd_unreadable", "G1's SGBD file could not be read as one (a group file is not an SGBD; the screen reads its variant). Nothing was sent.", try screenJob(a, &p, &none, src, "G1", "G1", "STATUS_X", null));
+    // A group is never read as an SGBD: the screen reads one only as a group's cached variant,
+    // which the reference opens as <variant>.prg (SYS-0000 with none), even when the variant is
+    // the group's own name. A file that is gone is ecu_not_found.
+    _ = try expectRefused(ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, &none, src, "G1", "G1", "STATUS_X", null));
     _ = try expectRefused("ecu_not_found", "There is no E2.prg or E2.grp in the Ecu folder.", try screenJob(a, &p, &none, src, "E2", "E2", "STATUS_X", null));
     // The same for the argument read alone (a description that passes, then the file changes).
     try testing.expectEqualStrings("sgbd_unreadable", (try src.arguments(a, "BAD", "STATUS_X")).failed.code);
@@ -939,12 +943,12 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
     try testing.expect(!gone.source().exists("E1"));
 }
 
-test "Files: a group's variant that is not in the folder fails the screen as the reference's _JOBCOMMENTS does, EDIABAS error 90" {
+test "Files: a group's variant that is not in the folder, or only as a .grp, fails the screen as the reference's _JOBCOMMENTS does, EDIABAS error 90" {
     // The reference reads the description by running _JOBCOMMENTS on the group (AgentJob), an
-    // offline job: NativeEdiabasApi.Run resolves the cached variant (:346, :362), GetFileType
-    // throws "GetFileType: File not found" (EdiabasNet.cs:5431) and Run's catch answers SYS-0000
-    // (:391, :400-402). So the screen refuses with that EDIABAS error, pinned or not, never
-    // ecu_not_found (the group is there).
+    // offline job: NativeEdiabasApi.Run opens the cached variant as upstream opens a group's
+    // variant, as <variant>.prg (EdiabasNet.cs:5378), and with no such file answers SYS-0000
+    // itself. So the screen refuses with that EDIABAS error, pinned or not, never ecu_not_found
+    // (the group is there), whether the variant has no file or only a .grp.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -952,6 +956,7 @@ test "Files: a group's variant that is not in the folder fails the screen as the
     defer folder.tmp.cleanup();
     var b: SgbdBuilder = .init(a);
     try folder.file("G1.grp", "a group");
+    try folder.file("GV.grp", "a group named as the variant");
     try folder.file("A-V.prg", b.info("ECU:A-V\n").job("STATUS_X", "JOBCOMMENT:Status lesen\n", null).build());
     const p = try policy.embedded(a);
     const none = try screen.ApprovalList.init(a, &.{});
@@ -963,6 +968,10 @@ test "Files: a group's variant that is not in the folder fails the screen as the
         try testing.expectEqual(2, f.details.object.count());
         try testing.expectEqual(@as(i64, 90), (try field(f.details, "errorCode")).integer);
         try testing.expectEqualStrings("SYS-0000: INTERNAL ERROR", try string(try field(f.details, "errorText")));
+        // A variant that exists only as a .grp is no SGBD either: upstream opens <variant>.prg
+        // and never resolves the name as a group again (EdiabasNet.cs:5378).
+        _ = try expectRefused(ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, approvals, src, "gv", "G1", "STATUS_X", null));
+        _ = try expectRefused(ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, approvals, src, "gv", "G1", "STATUS_X", "1"));
         // A variant with a hyphen in its name is read (README D30, D32), its job screened.
         try testing.expect(try screenJob(a, &p, approvals, src, "a-v", "G1", "STATUS_X", null) == .pass);
     }

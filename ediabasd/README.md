@@ -562,7 +562,16 @@ interpreter reachable:
   nothing here ("ExecuteJobPrivate: Open SGBD failed"), where upstream opens the file it names. A
   NUL ends the text, as it ends upstream's string, so the rest never reaches the name. As upstream,
   the variant is never resolved again: a variant that names a group (itself included) fails at its
-  open, and nothing recurses.
+  open, and nothing recurses. An offline job on a group opens the group's variant the same way in
+  both engines, whether the variant comes from the variant cache (`variants.json`) or the car
+  named it in this request: `<variant>.prg`, the name whole (a dot in it stays: `x.grp` is
+  `x.grp.prg`) and found without letter case. With none (no file of that name, or only a
+  `.grp`), the job, the screen's reads and `describe` answer SYS-0000, set directly, so no
+  earlier job's error is answered instead (`NativeEdiabasApi.Run`,
+  `src/service/engine_runner.zig`, `src/service/job_screen.zig`, `src/describe.zig`;
+  `dev/golden/job-cases.json`'s four cases added after PR #82). Before that the .NET engine
+  resolved a variant name that was a `.grp` as a group again and ran its identification
+  offline. A variant with both a `.prg` and a `.grp` runs on the `.prg`.
 - D31 (ruling R-sgbdlink, proposed, to be confirmed by Ryan): the engine does not load an SGBD or
   group file whose entry in the Ecu folder is a symbolic link, wherever the link points: to a file
   of the folder, to a file outside it, to a folder, to a device such as `/dev/null`, or to nothing.
@@ -836,10 +845,11 @@ The job service (plan 5) adds these:
   static reader does, so it can show "passed" for a job the run-time screen refuses; its review
   is advisory.
 - D62 (proposed, to be confirmed by Ryan): three answers of the screen's file reading
-  (`src/service/job_screen.zig` `Files`) are not the reference's. A group file given as the file
-  to read is `sgbd_unreadable` ("a group file is not an SGBD; the screen reads its variant"):
-  the reference's screen runs `_JOBCOMMENTS` on the SGBD the engine loaded, which for a group is
-  its variant, so it has no such answer; only a caller's mistake reaches this. A file that is
+  (`src/service/job_screen.zig` `Files`, and the job service around it) are not the reference's.
+  A group whose resolution at the car stored no variant fails closed as `sgbd_unreadable` ("a
+  group file is not an SGBD; the screen reads its variant") before the screen reads anything:
+  the reference always stores the variant it resolved, so it has no such answer. (A group's
+  cached variant that is itself a `.grp` is the reference's SYS-0000, D30.) A file that is
   gone between the folder check and the read is `ecu_not_found`, where the reference's
   `_JOBCOMMENTS` fails with the engine's own error for a missing object file. A file `sgbd.zig`'s
   structural checks reject (a job name outside `[A-Za-z0-9_]`, D46; a table it judges not a
