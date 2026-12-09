@@ -22,9 +22,9 @@ function sourcesUnder(...dirs: string[]): string[] {
   return out;
 }
 
-/** Each import statement in the file, a multi-line one joined into one line. */
+/** Each import statement and each re-export (`export … from`) in the file, a multi-line one joined into one line. */
 function importLines(file: string): string[] {
-  return [...readFileSync(file, "utf8").matchAll(/^import\b[\s\S]*?\bfrom\s+"[^"]+";/gm)].map((m) => m[0].replace(/\s+/g, " "));
+  return [...readFileSync(file, "utf8").matchAll(/^(?:import|export)\b[^;]*?\bfrom\s+"[^"]+";/gm)].map((m) => m[0].replace(/\s+/g, " "));
 }
 
 it("no file takes a shared API type from the VM client", () => {
@@ -33,6 +33,12 @@ it("no file takes a shared API type from the VM client", () => {
   for (const f of files)
     for (const line of importLines(f).filter((l) => /agentClient\.(js|ts)"/.test(l)))
       for (const name of SHARED) expect(line, `${f}: ${name}`).not.toMatch(new RegExp(`\\b${name}(Schema)?\\b`));
+});
+
+it("the VM client passes none of them on", () => {
+  const client = readFileSync(join(ROOT, "src", "agentClient.ts"), "utf8");
+  expect(client).not.toMatch(/^export\b[^;]*\bfrom\s+"/m);
+  for (const name of SHARED) expect(client, name).not.toMatch(new RegExp(`^export (const|type|interface) ${name}(Schema)?\\b`, "m"));
 });
 
 it("the schemas parse what they parsed before", () => {

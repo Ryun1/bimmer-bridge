@@ -2,7 +2,8 @@
 // HTTP transport (discovery, the token, a dropped connection), the VM's wording of an error and of
 // its health, the VM's fa.trc as the vehicle order, describe's fromFile and table, and a dev
 // agent URL turning the stores off. Every other tool test is in tools.test.ts, on the stub
-// engine. These go with the VM backend (plan 11, task 4).
+// engine, and so is the engine's form of each test here whose behaviour both backends share.
+// These go with the VM backend (plan 11, task 4).
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -689,6 +690,14 @@ describe("approval changes", () => {
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^\[/);
+  });
+
+  it("runs the job when the agent reports no policy hash, or the same one", async () => {
+    const { call } = await connect();
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+    const same = PolicyGuard.load().sha256!;
+    override("GET /health", () => ({ status: 200, body: phase2Health({ policySha256: same }) }));
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
   });
 });
 

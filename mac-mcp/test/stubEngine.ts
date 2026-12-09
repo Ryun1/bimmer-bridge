@@ -286,7 +286,16 @@ export interface StubEngine {
   requests: { method: string; path: string; body: string }[];
   /** The default responders with these over them (replacing what an earlier call set). */
   setResponders(o: Record<string, Responder>): void;
-  /** The next job or jobs request is not answered: the child exits after reading it, or never answers. */
+  /**
+   * Runs before each request is answered (health included), and the answer waits for it: to hold a
+   * request while the test looks, or to move the test's clock. Replaces an earlier one.
+   */
+  beforeAnswer(fn: ((r: StubRequest) => void | Promise<void>) | undefined): void;
+  /**
+   * The next job or jobs request (not health, not a describe the pre-flight sends first) is not
+   * answered: the child exits after reading it, or never answers. A hang lasts until NativeClient's
+   * request timeout, 75 s, as createAppServer does not pass ediabasTimeoutMs on to the engine.
+   */
   failNext(how: "exit" | "hang"): void;
 }
 
@@ -320,6 +329,7 @@ function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHeal
 export function startStubEngine(overrides: Record<string, Responder> = {}, health: Partial<NativeHealth> = {}): StubEngine {
   let responders: Record<string, Responder> = { ...defaultResponders(), ...overrides };
   let failing: "exit" | "hang" | null = null;
+  let before: ((r: StubRequest) => void | Promise<void>) | undefined;
   const requests: StubEngine["requests"] = [];
 
   const spawn: SpawnFn = () => {
@@ -359,12 +369,15 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
         return;
       }
       const responder = responders[`${route.method} ${route.path}`];
-      setImmediate(() => {
+      const request: StubRequest = { method: route.method, path: route.path, query, body: route.method === "POST" ? params : null };
+      void Promise.resolve(before?.(request)).then(() => {
         if (!responder) return write({ id, ok: false, error: { code: "not_found", message: "No such path." } });
-        const reply = responder({ method: route.method, path: route.path, query, body: route.method === "POST" ? params : null });
+        const reply = responder(request);
         const replyBody = "body" in reply ? reply.body : null;
-        if (method === "health") return write({ id, ok: true, result: engineHealth((replyBody ?? {}) as Record<string, unknown>, health) });
-        if (reply.status < 400) return write({ id, ok: true, result: replyBody });
+        if (reply.status < 400) {
+          const result = method === "health" ? engineHealth((replyBody ?? {}) as Record<string, unknown>, health) : replyBody;
+          return write({ id, ok: true, result });
+        }
         write({ id, ok: false, error: (replyBody as { error?: unknown } | null)?.error ?? { code: "bad_response", message: `status ${reply.status}` } });
       });
     });
@@ -377,6 +390,9 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
     requests,
     setResponders: (o) => {
       responders = { ...defaultResponders(), ...o };
+    },
+    beforeAnswer: (fn) => {
+      before = fn;
     },
     failNext: (how) => {
       failing = how;
