@@ -2893,7 +2893,7 @@ test "R-hostgrowth: groups, the group map and the virtual jobs: the engine's mem
     try testing.expectEqual(after_20, t.engine_arena.queryCapacity());
 }
 
-test "README D32: a caller's name with a hyphen, a space or 65 characters is not there (GetFileType: File not found), and no file is opened for it" {
+test "README D32: a caller's name with a space or 65 characters is not there (GetFileType: File not found), and no file is opened for it" {
     // Each file is in the folder, a valid SGBD under the name given. Upstream reads its type
     // through Path.Combine(EcuPath, name) and runs it. Here the name rule (ecu_folder's
     // plainName) refuses the name before any file is opened: every SGBD opened is stat'ed through
@@ -2903,11 +2903,11 @@ test "README D32: a caller's name with a hyphen, a space or 65 characters is not
     defer arena.deinit();
     const a = arena.allocator();
     const long = "a" ** 65;
-    const t = try DiskRig.create(&.{ prgSpec(a, "t.prg"), prgSpec(a, "t-x.prg"), prgSpec(a, "t x.prg"), prgSpec(a, long ++ ".prg") });
+    const t = try DiskRig.create(&.{ prgSpec(a, "t.prg"), prgSpec(a, "t x.prg"), prgSpec(a, long ++ ".prg") });
     defer t.destroy();
     var vtable: std.Io.VTable = undefined;
     t.dir_loader.io = @import("../testing/ecu.zig").cancelingIo(&vtable, .file_stat);
-    for ([_][]const u8{ "t-x", "t x", long, "T-X.PRG", long ++ ".prg" }) |name| {
+    for ([_][]const u8{ "t x", long, long ++ ".prg" }) |name| {
         errdefer std.debug.print("name {s}\n", .{name});
         const f = (try t.e.resolveSgbd(name)) orelse return error.TestUnexpectedResult;
         try testing.expectEqualStrings(file_not_found_message, f.failed);
@@ -2915,11 +2915,32 @@ test "README D32: a caller's name with a hyphen, a space or 65 characters is not
     try testing.expectEqual(Failure.cancelled, (try t.e.resolveSgbd("t")).?);
 }
 
-test "README D30: a variant opens only by the folder's name rule (D20's): an absolute path, a hyphen, a space, a non-ASCII letter or more than 64 bytes opens nothing; a NUL ends the text" {
+test "README D30, D32: a caller's name or a group's variant with a hyphen opens its file and runs, as upstream" {
+    // Upstream reads the type of Path.Combine(EcuPath, name) and opens the lower-cased name
+    // with .prg; a variant is lower-cased with .prg appended (EdiabasNet.cs ResolveSgbdFile
+    // :5328, :5337, :5378; OpenSgbdFs :3932). A hyphen is no path syntax: the file runs here too.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try DiskRig.create(&.{prgSpec(a, "T-X.prg")});
+    defer t.destroy();
+    const io = testing.io;
+    for ([_][]const u8{ "t-x", "T-X.PRG" }) |name| {
+        try testing.expectEqual(null, try t.e.resolveSgbd(name));
+        try testing.expectEqualStrings("t-x.prg", t.e.sgbd_file_name.items);
+        try testing.expectEqualStrings("ok", try t.job("J"));
+    }
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "g.grp", .data = try build(a, group(a, "g.grp", ident(a, "T-X", null))) });
+    try testing.expectEqual(null, try t.e.resolveSgbd("g"));
+    try testing.expectEqualStrings("t-x.prg", t.e.sgbd_file_name.items);
+    try testing.expectEqualStrings("ok", try t.job("J"));
+}
+
+test "README D30: a variant opens only by the folder's name rule (D20's): an absolute path, a space, a non-ASCII letter or more than 64 bytes opens nothing; a NUL ends the text" {
     // Upstream lower-cases VARIANTE, appends ".prg" and opens Path.Combine(EcuPath, it): each of
     // these files, present in the folder (or the absolute path to it), would open there. Here
-    // SgbdFileName is looked up by ecu_folder's plainName: 1 to 64 ASCII letters, digits and
-    // `_`, one extension. A NUL ends the text as upstream's string register does: the rest
+    // SgbdFileName is looked up by ecu_folder's plainName: 1 to 64 ASCII letters, digits, `_`
+    // and `-`, one extension. A NUL ends the text as upstream's string register does: the rest
     // never reaches the name.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -2932,7 +2953,6 @@ test "README D30: a variant opens only by the folder's name rule (D20's): an abs
     const Case = struct { variant: []const u8, file: ?[]const u8, name: []const u8 };
     const cases = [_]Case{
         .{ .variant = abs, .file = null, .name = try std.mem.concat(a, u8, &.{ try container.lowerAlloc(a, abs), ".prg" }) },
-        .{ .variant = "t-x", .file = "t-x.prg", .name = "t-x.prg" },
         .{ .variant = "t x", .file = "t x.prg", .name = "t x.prg" },
         .{ .variant = "t\xE4", .file = "t\u{E4}.prg", .name = "t\u{E4}.prg" },
         .{ .variant = long, .file = long ++ ".prg", .name = long ++ ".prg" },

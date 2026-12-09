@@ -939,6 +939,23 @@ test "describe: a group file is described through the variant cache, else needs 
     try expectFailure("needs_car", needs.message, try failed(try s.describe(f.a(), "G", null, null, true, &audit)));
 }
 
+test "describe: a group whose cached variant has a hyphen in its name is described through it" {
+    // The variant cache names the .prg as EdiabasLib resolved it (README D30, D32).
+    const f = try Fixture.init();
+    defer f.deinit();
+    const s = f.service();
+    const group = "group file bytes";
+    try f.file("G.grp", group);
+    try f.file("A-V.prg", sample(f.a()));
+    try f.cache("G", &sha256Hex(group), "A-V");
+    var audit: Audit = .{};
+    const r = try ok(try s.describe(f.a(), "G", null, null, true, &audit));
+    try expectString("A-V", r, "variant");
+    try expectInt(5, r, "jobCount");
+    const one = try ok(try s.describe(f.a(), "G", "INFO", null, true, &audit));
+    try expectString("A-V", one, "variant");
+}
+
 test "describe: a file that does not parse is sgbd_unreadable" {
     const f = try Fixture.init();
     defer f.deinit();

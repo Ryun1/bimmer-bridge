@@ -66,8 +66,9 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 
 1. `brew install node dotnet@10`, then `(cd mac-mcp && npm ci)` and `./release.sh` (or
    [use a GitHub release's agent zip](docs/install.md#2-build-and-test)).
-2. If the VM is not named `Windows` in UTM, `cp config.local.example.json config.local.json`
-   and set `vmName`.
+2. `cp config.local.example.json config.local.json`, set `"backend": "vm"` (the native engine
+   is the default backend; these steps set up the VM) and, if the VM is not named `Windows` in
+   UTM, `vmName`.
 3. Start the VM and log in. On the Mac run `python3 dev/serve.py --accept-token` and paste the
    **Install** line it prints into **Windows PowerShell** run as administrator in the VM.
 4. Register the MCP server from the repo root:

@@ -27,7 +27,7 @@ describe("loadConfig", () => {
       expectedSilent: [],
       pinNotes: {},
       voltageSources: [],
-      backend: "vm",
+      backend: "native",
       backendError: undefined,
       ediabasdPath: join(import.meta.dirname, "..", "..", "engine", "ediabasd-net", "bin", "Release", "net10.0", "ediabasd"),
       ediabasdConfig: undefined,
@@ -42,8 +42,21 @@ describe("loadConfig", () => {
     expect(warnings).toEqual([]);
   });
 
-  it("backend defaults to vm", () => {
-    expect(loadConfig({}, "/h").config.backend).toBe("vm");
+  it("backend defaults to native", () => {
+    expect(loadConfig({}, "/h").config.backend).toBe("native");
+  });
+
+  it("an agent URL with no backend named means the VM", () => {
+    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" }, "/h").config.backend).toBe("vm");
+    expect(loadConfig({ EDIABAS_AGENT_URL: "  " }, "/h").config.backend).toBe("native");
+    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_BACKEND: "native" }, "/h").config.backend).toBe("native");
+  });
+
+  it("EDIABAS_BACKEND=vm selects vm", () => {
+    const { config, warnings } = loadConfig({ EDIABAS_BACKEND: "vm" }, "/h");
+    expect(config.backend).toBe("vm");
+    expect(config.backendError).toBeUndefined();
+    expect(warnings).toEqual([]);
   });
 
   it("EDIABAS_BACKEND=native selects native", () => {
@@ -70,7 +83,7 @@ describe("loadConfig", () => {
   });
 
   it("EDIABASD_DESCRIBE_PATH is ignored on the VM backend", () => {
-    const { config, warnings } = loadConfig({ EDIABASD_DESCRIBE_PATH: "/zig/ediabasd" }, "/h");
+    const { config, warnings } = loadConfig({ EDIABAS_BACKEND: "vm", EDIABASD_DESCRIBE_PATH: "/zig/ediabasd" }, "/h");
     expect(config.backend).toBe("vm");
     expect(config.describeEnginePath).toBeUndefined();
     expect(warnings).toEqual([]);
@@ -269,6 +282,7 @@ describe("config.local.json", () => {
     write({ backend: "vm", describeEnginePath: "/zig/ediabasd" });
     const { config, warnings } = loadConfig({}, "/h", path);
     expect(warnings).toEqual([]);
+    expect(config.backend).toBe("vm");
     expect(config.describeEnginePath).toBeUndefined();
     write({ backend: "native", describeEnginePath: "/zig/ediabasd" });
     expect(loadConfig({ EDIABAS_BACKEND: "vm" }, "/h", path).config.describeEnginePath).toBeUndefined();
@@ -331,14 +345,14 @@ describe("config.local.json", () => {
     });
 
     it("on the VM backend a relative engine path is a warning and is ignored", () => {
-      write({ ediabasdPath: "ediabasd", ediabasdConfig: "e.json", dotnetRoot: "dotnet" });
+      write({ backend: "vm", ediabasdPath: "ediabasd", ediabasdConfig: "e.json", dotnetRoot: "dotnet" });
       const { config, warnings } = loadConfig({}, "/h", path);
       expect(config.backendError).toBeUndefined();
       expect(config.ediabasdPath).toBe(loadConfig({}, "/h").config.ediabasdPath);
       expect(config.ediabasdConfig).toBeUndefined();
       expect(config.dotnetRoot).toBeUndefined();
       expect(warnings).toEqual(["ediabasdPath", "ediabasdConfig", "dotnetRoot"].map((k) => `${path}: ${k} must be an absolute path or start with ~/; it is ignored.`));
-      expect(loadConfig({ EDIABASD_PATH: "ediabasd" }, "/h").warnings).toEqual(["EDIABASD_PATH must be an absolute path or start with ~/; it is ignored."]);
+      expect(loadConfig({ EDIABAS_BACKEND: "vm", EDIABASD_PATH: "ediabasd" }, "/h").warnings).toEqual(["EDIABASD_PATH must be an absolute path or start with ~/; it is ignored."]);
     });
   });
 
