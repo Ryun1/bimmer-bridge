@@ -104,6 +104,11 @@ const Allowed = enum {
     /// any SGBD code runs. Each answer here is that failure; the latch, the variants and the
     /// opens are the reference's.
     d29,
+    /// D69: the reference answers the request whose ENDE the gate refused as its job ended, and
+    /// latches; this engine answers that request frame_refused (errorCode 9005). The first
+    /// answer is that failure and the first audit line says so; every later answer and audit
+    /// line, the latch, the variants and the opens are the reference's.
+    ende_refused,
 };
 
 /// The cases whose answer here differs from the reference's, each with its reason and how far
@@ -127,6 +132,8 @@ const differs = [_]struct { name: []const u8, reason: []const u8, allowed: Allow
     // job, so it answers SYS-0008 as for any job the SGBD lacks; the reference answers rows.
     .{ .name = "results: _ARGUMENTS with no job named", .reason = "D29: _ARGUMENTS is not a virtual job here (SYS-0008)", .allowed = .d29 },
     .{ .name = "results: _ARGUMENTS of STATUS_ARGS", .reason = "D29: _ARGUMENTS is not a virtual job here (SYS-0008)", .allowed = .d29 },
+    // D69 (ediabasd/README.md): a frame-gate refusal in ENDE fails the request it ends.
+    .{ .name = "refused: during ENDE", .reason = "D69: the request whose ENDE the gate refused is answered frame_refused", .allowed = .ende_refused },
 };
 
 /// JobCasesTests.GroupHashToken and LatchTime.
@@ -580,6 +587,18 @@ fn differenceAllowed(a: Allocator, allowed: Allowed, want: Value, got: Value) !?
                 if (std.mem.indexOf(u8, text, "SYS-0008") == null) return "an answer is not D29's SYS-0008";
             }
         },
+        .ende_refused => {
+            const w = want.object.get("responses").?.array.items;
+            const g = got.object.get("responses").?.array.items;
+            if (w.len != g.len or g.len == 0) return "its answers differ in number";
+            const first = try std.json.Stringify.valueAlloc(a, g[0], .{});
+            if (std.mem.indexOf(u8, first, "\"code\":\"frame_refused\"") == null or std.mem.indexOf(u8, first, "\"errorCode\":9005") == null) return "its first answer is not D69's frame_refused";
+            for (w[1..], g[1..]) |x, y| if (!std.mem.eql(u8, try render(a, x), try render(a, y))) return "an answer after the first differs";
+            const wa = want.object.get("audit").?.array.items;
+            const ga = got.object.get("audit").?.array.items;
+            if (wa.len != ga.len or std.mem.indexOf(u8, ga[0].string, " 403 frame_refused ") == null) return "its audit differs";
+            for (wa[1..], ga[1..]) |x, y| if (!std.mem.eql(u8, x.string, y.string)) return "its audit differs";
+        },
     }
     return null;
 }
@@ -641,7 +660,7 @@ test "every case of job-cases.json through the front: the responses, the audit l
 test "a named case may differ only as its name allows: a job run, an open or a code is never named away" {
     // The comparer itself (fix round 1, B2), on a P5-R14 b case and a D29 case of the file,
     // each answered as the reference does with only the message changed, then as a run job,
-    // then with an open, then with another code.
+    // then with an open, then with another code; then on the D69 case.
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -664,7 +683,7 @@ test "a named case may differ only as its name allows: a job run, an open or a c
     try testing.expectEqualStrings("it differs in more than the messages", (try differenceAllowed(a, .message_only, shape.expect, recoded)).?);
     // D29: this engine's own answer passes; an ok answer or an open does not.
     const d29 = for (cases) |c| {
-        if (std.mem.eql(u8, c.name, differs[differs.len - 1].name)) break c;
+        if (std.mem.eql(u8, c.name, "results: _ARGUMENTS of STATUS_ARGS")) break c;
     } else return error.NoSuchCase;
     const own = try runCase(a, d29);
     try testing.expectEqual(null, try differenceAllowed(a, .d29, d29.expect, own.expect));
@@ -672,6 +691,15 @@ test "a named case may differ only as its name allows: a job run, an open or a c
     var d29_opened = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, own.expect, .{}), .{});
     try d29_opened.object.put(a, "opens", .{ .integer = 1 });
     try testing.expectEqualStrings("its opens differs", (try differenceAllowed(a, .d29, d29.expect, d29_opened)).?);
+    // D69: this engine's own answer passes; the reference's ok, or another first code, does not.
+    const ende = for (cases) |c| {
+        if (std.mem.eql(u8, c.name, "refused: during ENDE")) break c;
+    } else return error.NoSuchCase;
+    const ende_own = try runCase(a, ende);
+    try testing.expectEqual(null, try differenceAllowed(a, .ende_refused, ende.expect, ende_own.expect));
+    try testing.expectEqualStrings("this engine answers ok where only a refusal is allowed", (try differenceAllowed(a, .ende_refused, ende.expect, ende.expect)).?);
+    const ende_recoded = try std.json.parseFromSliceLeaky(Value, a, try std.mem.replaceOwned(u8, a, try std.json.Stringify.valueAlloc(a, ende_own.expect, .{}), "\"errorCode\":9005", "\"errorCode\":9006"), .{});
+    try testing.expectEqualStrings("its first answer is not D69's frame_refused", (try differenceAllowed(a, .ende_refused, ende.expect, ende_recoded)).?);
 }
 
 test "the cases that differ from the reference are exactly the named ones" {

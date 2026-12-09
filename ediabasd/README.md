@@ -195,7 +195,8 @@ scripted runner, `src/testing/scripted_runner.zig`: `service.zig`, `shaping.zig`
 What `job` does differently from the .NET engine, besides the numbered differences below:
 `_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` as a client's job answer `SYS-0008` (D29);
 `traceDir` holds `ifh.trc` only (D67); the screen reads the SGBD file, not `_JOBCOMMENTS` (D61,
-D62); a group with no cached variant is resolved at the car before the screen, under the job's
+D62); a request whose cable a refusal latched, in `ENDE` or in a job that then timed out, is
+answered `frame_refused` (D69); a group with no cached variant is resolved at the car before the screen, under the job's
 timeout, and stored; the gate's identity is fixed when the engine is built; and the VM-only
 paths (queue wait, a client that has gone, the BMW-tool conflict check, a DLL that fails to
 load) are not ported. [docs/api.md](../docs/api.md#ediabasd-stdio-native-engine), "The Zig
@@ -915,3 +916,15 @@ The job service (plan 5) adds these:
   `ENDE` would run inline, unbounded, with the cable open. Kept wrongly: the Zig engine answers
   SYS-0000 where the reference answers `internal_error`, and closes the cable where the reference
   leaves it open.
+- D69 (proposed, to be confirmed by Ryan; sweep 2026-12-09 I-1, safety): a request at whose end
+  the cable is latched by a frame-gate refusal is answered `frame_refused` (403, `errorCode`
+  9005), whatever its jobs answered: a refusal in the request's `ENDE`, or in a job that then ran
+  out of time (`job_timeout` before). The runner's `end` reports it (`src/service/runner.zig`) and
+  the service replaces the answer (`src/service/service.zig`, `endWith`); for `jobs` the whole
+  request fails, as the VM's `InSession` fails it after a telegram check. The .NET engine answers
+  such a request as its job ended, `ok` included (`NativeEdiabasApi.DisposeLive`), and latches
+  all the same. Held by the job case "refused: during ENDE" (named `ende_refused`) and the
+  service test "a cable latched at the request's end fails the whole request as frame_refused,
+  unless it already does (README D69)". The cost if rejected: a request whose ENDE tried to
+  write to the car reads as a success. Kept wrongly: results a job did read are dropped when a
+  later ENDE is refused.

@@ -3164,7 +3164,7 @@ fn sameDescriptions(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, ecu_path:
     });
     defer r.deinit();
     r.runner().begin();
-    defer r.runner().end();
+    defer _ = r.runner().end();
     var files: ediabasd.service.job_screen.Files = .init(a, io, ecu_path);
     const src = files.source();
 
