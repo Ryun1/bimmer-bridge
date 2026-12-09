@@ -792,6 +792,10 @@ pub const Engine = struct {
             error.FileNotFound => .{ .failure = try self.keep(.{ .failed = open_failed_message }) },
             error.NotSgbd, error.Ambiguous => .{ .failure = try self.keep(.{ .failed = diag.message }) },
         };
+        // README D71: a `.prg` whose header says group (a group's variant, as IDENTIFIKATION
+        // named it) is refused as GetFileType refuses one asked for by name: nothing of it runs.
+        if (std.ascii.endsWithIgnoreCase(self.sgbd_file_name.items, ".prg") and o.program.units[0].file_type == 0)
+            return .{ .failure = try self.keep(.{ .failed = unreadable_message }) };
         o.descriptions_read = false;
         o.cache = ops_tables.Cache.init(a, &o.program) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,

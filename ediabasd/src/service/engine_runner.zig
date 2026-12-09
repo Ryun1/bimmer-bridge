@@ -1642,6 +1642,34 @@ test "a .prg whose header says group is not screened as itself and not run as it
     try testing.expectEqual(0, t.cab.opens);
 }
 
+test "a .prg whose header says group is refused as a group's variant: nothing of it runs, screened or not" {
+    // k.grp names V, and v.prg holds a group's bytes (type 0) whose INITIALISIERUNG opens the
+    // cable and whose J sends a frame the gate refuses (it would latch).
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    try writeGroup(t, "k.grp", "V");
+    var v: SgbdBuilder = .init(a);
+    const v_bytes = v.job("INITIALISIERUNG", "", jobCode(a, &(connect_ops ++ .{.{ "ergi", str("DONE"), best_asm.Arg{ .imm16 = 1 } }})))
+        .job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str("T") }}))
+        .job("J", "", jobCode(a, &.{.{ "xsend", .{ .reg_s = reg.S2 }, .{ .imm_str = write_frame } }})).fileType(0).build();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/v.prg", .data = v_bytes });
+    // Unscreened (a job allowed by name, as allow.global's): no file() call first.
+    t.rr().begin();
+    try t.expectFailed(.{ .ecu = "K", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(null, t.rr().sets());
+    try testing.expectEqualStrings("v", (try variants.lookup(testing.io, a, t.variants_path, "K", try t.groupHash("K"))).?);
+    // Screened: the screen was given the remembered variant, and the car names the same one.
+    t.rr().begin();
+    try testing.expectEqualStrings("v", (try t.rr().file(a, "K")).file);
+    try t.expectFailed(.{ .ecu = "K", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(null, t.rr().sets());
+    _ = t.rr().end();
+    // v.prg's INITIALISIERUNG never opened the cable, so its J sent nothing.
+    try testing.expectEqual(0, t.cab.opens);
+    try testing.expectEqual(null, try t.latched());
+}
+
 test "group: a variant the car just named that exists only as a .grp fails SYS-0000; its identification is not run again" {
     // k.grp names K2, which is only k2.grp, whose own identification would name T. Upstream
     // opens k2.prg (EdiabasNet.cs:5378) and fails; it never resolves K2 as a group.
