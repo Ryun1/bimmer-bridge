@@ -1,0 +1,385 @@
+// A scripted stand-in for `ediabasd serve`, made in the test's own process, for driving the
+// ediabas_* tools through createAppServer and NativeClient. It speaks the stdio contract
+// (docs/api.md, "`ediabasd` stdio") and hands each request to a Responder table in the agent's
+// HTTP shape (docs/api.md), so the tools' tests read as they did on the VM agent's stub. Every
+// response here is synthetic test data, not a recording of a real ECU.
+import { EventEmitter } from "node:events";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
+import type { ChildProcess } from "node:child_process";
+import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
+import { PolicyGuard, fileSha256 } from "../src/policy.js";
+import { healthBody } from "./fixtures.js";
+
+export interface StubRequest {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+  body: unknown;
+}
+
+/** Base64 of a job that moves a request into S1d and sends it (`move S1d, "<bytes>"`, `xsend S21, S1d`, `eoj`). */
+export function sendingCode(bytes: number[]): string {
+  const move = [0x00, 0x18, 0x1d, bytes.length & 0xff, bytes.length >> 8, ...bytes];
+  return Buffer.from([...move, 0x2a, 0x11, 0x21, 0x1d, 0x1d, 0x00]).toString("base64");
+}
+
+export type Reply =
+  | { status: number; body: unknown; headers?: Record<string, string> }
+  | { status: number; raw: Buffer; headers: Record<string, string> };
+
+export type Responder = (r: StubRequest) => Reply;
+
+export function agentErr(status: number, code: string, message: string, details?: unknown): Reply {
+  const error: Record<string, unknown> = { code, message };
+  if (details !== undefined) error.details = details;
+  return { status, body: { error } };
+}
+
+export function phase2Health(o: Record<string, unknown> = {}): Record<string, unknown> {
+  return healthBody({ policyVersion: 7, capabilities: ["ediabas", "capture", "logs"], conflictingProcesses: [], ...o });
+}
+
+export function jobResult(ecu: string, job: string, sets: Record<string, unknown>[], o: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    ecu: ecu.toUpperCase(),
+    job: job.toUpperCase(),
+    variant: ecu.toUpperCase(),
+    jobStatus: "OKAY",
+    systemResults: { VARIANTE: ecu.toUpperCase(), SAETZE: sets.length },
+    sets,
+    durationMs: 300,
+    ...o,
+  };
+}
+
+/** Two synthetic FS_LESEN fault sets with standard field names, then the status set. */
+export function faultSets(): Record<string, unknown>[] {
+  return [
+    {
+      F_VERSION: 2,
+      F_ORT_NR: 42834,
+      F_ORT_TEXT: "Synthetic fault A",
+      F_SYMPTOM_NR: 2,
+      F_SYMPTOM_TEXT: "Signal too low",
+      F_VORHANDEN_NR: 1,
+      F_VORHANDEN_TEXT: "Fault currently present",
+      F_HFK: 3,
+      F_UW_KM: 160935,
+      F_UW_ANZ: 2,
+      F_UW1_NR: 1,
+      F_UW1_TEXT: "Engine speed",
+      F_UW1_WERT: 820,
+      F_UW1_EINH: "1/min",
+      F_Uw2_WERT: 90,
+      F_UW2_TEXT: "Coolant temperature",
+      F_UW2_EINH: "degC",
+      JOB_STATUS: "OKAY",
+    },
+    { F_ORT_NR: 0x2f, F_ORT_TEXT: "Synthetic fault B", F_VORHANDEN_TEXT: "Fault stored", F_HFK: -1, MYSTERY_FIELD: "kept" },
+  ];
+}
+
+/** A FS_LESEN_DETAIL answer: one fault set for `code` with a closed-circuit-current condition. */
+export function detailSets(code: number): Record<string, unknown>[] {
+  return [
+    {
+      F_ORT_NR: code,
+      F_ORT_TEXT: `Synthetic detail ${code}`,
+      F_HFK: 4,
+      F_UW_KM: 160935,
+      F_UW1_TEXT: "Verweildauer des Ruhestroms innerhalb 80-200mA",
+      F_UW1_WERT: 45,
+      F_UW1_EINH: "min",
+      JOB_STATUS: "OKAY",
+    },
+    { JOB_STATUS: "OKAY" },
+  ];
+}
+
+/**
+ * The /ediabas/jobs responder. `faults` sets the F_ORT_NR codes FS_LESEN returns per ECU (default:
+ * the two synthetic faults); `info` the same for IS_LESEN (default: none); `detailFails` makes FS_LESEN_DETAIL for those codes an item error.
+ */
+export function jobsResponder(o: { faults?: Record<string, number[]>; info?: Record<string, number[]>; detailFails?: number[] } = {}): Responder {
+  return (r) => {
+    const items = (r.body as { items: { ecu: string; job: string; args?: string }[] }).items;
+    return {
+      status: 200,
+      body: {
+        items: items.map((it) => {
+          const known = VEHICLE_READINGS[`${it.ecu} ${it.job}`];
+          if (known) return known;
+          const ok = (sets: Record<string, unknown>[]) => ({ ok: true, result: jobResult(it.ecu, it.job, sets), error: null });
+          if (it.job === "FS_LESEN") {
+            const codes = o.faults?.[it.ecu];
+            return ok(codes ? codes.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}`, JOB_STATUS: "OKAY" })) : faultSets());
+          }
+          if (it.job === "IS_LESEN") {
+            const codes = o.info?.[it.ecu];
+            return ok(codes ? codes.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Info ${c}`, JOB_STATUS: "OKAY" })) : [{ JOB_STATUS: "OKAY" }]);
+          }
+          if (it.job === "FS_LESEN_DETAIL" || it.job === "IS_LESEN_DETAIL") {
+            const code = Number(it.args);
+            if (o.detailFails?.includes(code)) {
+              return { ok: false, result: null, error: { code: "ediabas_error", message: "failed", details: { errorCode: 98, errorText: "SYS-0098: bad argument" } } };
+            }
+            return ok(detailSets(code));
+          }
+          return ok([{ JOB_STATUS: "OKAY" }]);
+        }),
+        durationMs: 1290,
+      },
+    };
+  };
+}
+
+export function ecuOf(body: unknown): string {
+  return String((body as { ecu?: unknown }).ecu ?? "");
+}
+
+export function defaultResponders(): Record<string, Responder> {
+  return {
+    "GET /health": () => ({ status: 200, body: phase2Health() }),
+    "GET /ediabas/ecus": () => ({
+      status: 200,
+      body: {
+        ecuPath: "C:\\EDIABAS\\ECU",
+        count: 3,
+        truncated: false,
+        files: [
+          { name: "D_MOTOR", type: "grp" },
+          { name: "MS450DS0", type: "prg" },
+          { name: "NVE_65", type: "prg" },
+        ],
+      },
+    }),
+    "GET /ediabas/describe": (r) => {
+      const ecu = (r.query.get("ecu") ?? "").toUpperCase();
+      const job = r.query.get("job");
+      if (job) {
+        return {
+          status: 200,
+          body: {
+            ecu,
+            variant: ecu,
+            job: job.toUpperCase(),
+            comment: "Fehlerspeicher lesen",
+            verdict: { allowed: true, rule: "allow.global", review: "not_required" },
+            arguments: [],
+            results: [
+              { name: "F_ORT_NR", type: "long", comment: "Index des Fehlerorts" },
+              { name: "F_ORT_TEXT", type: "string", comment: null },
+            ],
+            durationMs: 95,
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          ecu,
+          variant: ecu,
+          jobCount: 4,
+          jobs: [
+            { name: "FS_LESEN", comment: "Fehlerspeicher lesen", verdict: { allowed: true, rule: "allow.global", review: "not_required" } },
+            { name: "STEUERN_X", comment: "Stellglied ansteuern", verdict: { allowed: false, rule: "deny.substring:STEUER", review: "not_required" } },
+            { name: "STATUS_RUN", comment: "Run something\u0007", verdict: { allowed: true, rule: "allow.pattern", review: "needs_review" } },
+            { name: "STATUS_OK", comment: null, verdict: { allowed: true, rule: "allow.pattern", review: "passed" } },
+          ],
+          durationMs: 412,
+        },
+      };
+    },
+    "GET /ediabas/describe-file": (r) => {
+      const ecu = (r.query.get("ecu") ?? "").toUpperCase();
+      const job = r.query.get("job");
+      const table = r.query.get("table");
+      const file = { file: `${ecu}.prg`, source: "file" };
+      if (table) {
+        return {
+          status: 200,
+          body: {
+            ecu,
+            ...file,
+            table: table.toUpperCase(),
+            columns: ["ORT", "ORTTEXT"],
+            rowCount: 316,
+            matched: 1,
+            rows: [["0x2DED", "CDKPMRUHV - Powermanagement, Ruhestrom\u00fcberwachung"]],
+            truncated: false,
+            durationMs: 3,
+          },
+        };
+      }
+      if (job) {
+        return {
+          status: 200,
+          body: {
+            ecu,
+            variant: ecu,
+            ...file,
+            job: job.toUpperCase(),
+            comment: "Fehlerspeicher lesen (ein Fehler / alle Details)",
+            descriptionHash: null,
+            verdict: { allowed: true, rule: "allow.global", review: "not_required" },
+            arguments: [{ name: "F_CODE", type: "int", comment: "gewaehlter Fehlercode" }],
+            results: [{ name: "F_UW_ANZ", type: "int", comment: "Anzahl der Umweltbedingungen" }],
+            code: sendingCode([0x83, 0x12, 0xf1, 0x22, 0xf1, 0x90]),
+            durationMs: 4,
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          ecu,
+          variant: ecu,
+          ...file,
+          info: { ECU: "ME9.2.2 TUE fuer NG-Motoren", REVISION: "5.003", AUTHOR: "x" },
+          jobCount: 2,
+          jobs: [
+            { name: "STATUS_IBS_MESSWERTE", comment: "Auslesen von Temperatur, Spannung und Strom der Batterie", verdict: { allowed: true, rule: "allow.pattern", review: "passed" }, code: sendingCode([0x83, 0x12, 0xf1, 0x22, 0xf1, 0x90]) },
+            { name: "STEUERN_BATTERIETAUSCH_REGISTRIEREN", comment: "KWP 2000 $31 30 00 10 00 Bit setzen Batterietausch registrieren", verdict: { allowed: false, rule: "deny.substring:STEUER", review: "not_required" }, code: sendingCode([0x84, 0x12, 0xf1, 0x31, 0x30, 0x00, 0x10]) },
+          ],
+          tables: ["FORTTEXTE", "FUMWELTTEXTE"],
+          durationMs: 12,
+          commentsCutOff: null,
+        },
+      };
+    },
+    "POST /ediabas/job": (r) => {
+      const b = r.body as { ecu: string; job: string };
+      return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "1234567", KM_STAND: 160935, JOB_STATUS: "OKAY" }]) };
+    },
+    "POST /ediabas/jobs": jobsResponder(),
+  };
+}
+
+/** What the stub's /ediabas/jobs answers for the items ediabas_vehicle_status sends. */
+const VEHICLE_READINGS: Record<string, unknown> = {
+  "UTILITY STATUS_ZUENDUNG": { ok: true, result: jobResult("UTILITY", "STATUS_ZUENDUNG", [{ STAT_ZUENDUNG: 1, JOB_STATUS: "OKAY" }]), error: null },
+  "UTILITY STATUS_UBATT": { ok: true, result: jobResult("UTILITY", "STATUS_UBATT", [{ STAT_UBATT: 12480 }]), error: null },
+  "NVE_65 STATUS_BORDNETZSPANNUNG": { ok: true, result: jobResult("NVE_65", "STATUS_BORDNETZSPANNUNG", [{ STAT_SPANNUNG_WERT: 12.4 }]), error: null },
+  "TMODE LESE_SPANNUNG_KL30": { ok: true, result: jobResult("TMODE", "LESE_SPANNUNG_KL30", [{ SPANNUNG_KL30: 12510 }]), error: null },
+  "TMODE LESE_SPANNUNG_KL15": {
+    ok: false,
+    result: null,
+    error: { code: "ediabas_error", message: "failed", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } },
+  },
+};
+
+/** The agent's request for each stdio method: its HTTP method and path. */
+const ROUTES: Record<string, { method: "GET" | "POST"; path: string }> = {
+  health: { method: "GET", path: "/health" },
+  ecus: { method: "GET", path: "/ediabas/ecus" },
+  describe: { method: "GET", path: "/ediabas/describe" },
+  describeFile: { method: "GET", path: "/ediabas/describe-file" },
+  job: { method: "POST", path: "/ediabas/job" },
+  jobs: { method: "POST", path: "/ediabas/jobs" },
+};
+
+export interface StubEngine {
+  /** Starts a stub child; give it to createAppServer as `spawnEdiabasd`. */
+  spawn: SpawnFn;
+  /** Every request any child was sent, in the agent's shape: `path` with its query for a GET, `body` the JSON for a POST. */
+  requests: { method: string; path: string; body: string }[];
+  /** The default responders with these over them (replacing what an earlier call set). */
+  setResponders(o: Record<string, Responder>): void;
+  /** The next job or jobs request is not answered: the child exits after reading it, or never answers. */
+  failNext(how: "exit" | "hang"): void;
+}
+
+/**
+ * The engine's health: `health` over a healthy Zig engine whose policy and frame gate are this
+ * checkout's, then `version`, `policyVersion`, `policySha256` and `approvals` from what the
+ * "GET /health" responder answers, when it has them.
+ */
+function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHealth>): NativeHealth {
+  const policy = PolicyGuard.load();
+  const telegrams = fileSha256();
+  const h: NativeHealth = {
+    engine: "ediabasd-zig",
+    version: "0.1.0",
+    kline: "0.1.0",
+    ecuPath: "/Users/test/ediabas-ecu/Ecu",
+    cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", holders: [] },
+    policyVersion: policy.version,
+    policySha256: policy.sha256,
+    gate: { ruleVersion: 2, list: telegrams ? telegrams.slice(0, 12) : null, matches: true },
+    latch: null,
+    approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+    ...health,
+  };
+  for (const k of ["version", "policyVersion", "policySha256", "approvals"] as const) {
+    if (agent[k] !== undefined) (h as Record<string, unknown>)[k] = agent[k];
+  }
+  return h;
+}
+
+export function startStubEngine(overrides: Record<string, Responder> = {}, health: Partial<NativeHealth> = {}): StubEngine {
+  let responders: Record<string, Responder> = { ...defaultResponders(), ...overrides };
+  let failing: "exit" | "hang" | null = null;
+  const requests: StubEngine["requests"] = [];
+
+  const spawn: SpawnFn = () => {
+    const proc = new EventEmitter() as EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; kill: (signal?: string) => boolean };
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    let exited = false;
+    const exit = (code: number | null, signal: string | null) => {
+      if (exited) return;
+      exited = true;
+      proc.stdout.end();
+      proc.stderr.end();
+      proc.emit("exit", code, signal);
+    };
+    proc.kill = (signal = "SIGTERM") => {
+      setImmediate(() => exit(null, signal));
+      return true;
+    };
+    const write = (o: unknown) => {
+      if (!exited) proc.stdout.write(`${JSON.stringify(o)}\n`);
+    };
+    createInterface({ input: proc.stdin }).on("line", (line) => {
+      if (exited) return;
+      const { id, method, params } = JSON.parse(line) as { id: number; method: string; params: Record<string, unknown> };
+      const route = ROUTES[method];
+      if (!route) return write({ id, ok: false, error: { code: "bad_request", message: `unknown method ${method}` } });
+      const query = new URLSearchParams();
+      if (route.method === "GET") for (const [k, v] of Object.entries(params ?? {})) if (v !== undefined) query.set(k, String(v));
+      const qs = query.toString();
+      const body = route.method === "POST" ? JSON.stringify(params) : "";
+      requests.push({ method: route.method, path: qs ? `${route.path}?${qs}` : route.path, body });
+      if ((method === "job" || method === "jobs") && failing) {
+        const how = failing;
+        failing = null;
+        if (how === "exit") setImmediate(() => exit(1, null));
+        return;
+      }
+      const responder = responders[`${route.method} ${route.path}`];
+      setImmediate(() => {
+        if (!responder) return write({ id, ok: false, error: { code: "not_found", message: "No such path." } });
+        const reply = responder({ method: route.method, path: route.path, query, body: route.method === "POST" ? params : null });
+        const replyBody = "body" in reply ? reply.body : null;
+        if (method === "health") return write({ id, ok: true, result: engineHealth((replyBody ?? {}) as Record<string, unknown>, health) });
+        if (reply.status < 400) return write({ id, ok: true, result: replyBody });
+        write({ id, ok: false, error: (replyBody as { error?: unknown } | null)?.error ?? { code: "bad_response", message: `status ${reply.status}` } });
+      });
+    });
+    setImmediate(() => proc.emit("spawn"));
+    return proc as unknown as ChildProcess;
+  };
+
+  return {
+    spawn,
+    requests,
+    setResponders: (o) => {
+      responders = { ...defaultResponders(), ...o };
+    },
+    failNext: (how) => {
+      failing = how;
+    },
+  };
+}

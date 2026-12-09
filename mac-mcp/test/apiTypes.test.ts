@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { JobResultSchema } from "../src/apiTypes.js";
-import { jobResult } from "./stubAgent.js";
+import { jobResult } from "./stubEngine.js";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const SHARED = ["JobResult", "JobsResponse", "BatchItem", "EcuList", "AgentVerdict", "DescribeList", "DescribeJob", "DescribeFileList", "DescribeFileJob", "FileTable", "AgentErrorInfo"];

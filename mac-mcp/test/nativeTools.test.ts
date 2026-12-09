@@ -21,7 +21,7 @@ import type { KeepAwake } from "../src/keepAwake.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
 import { DESCRIBE_ENGINE_TIMEOUT_MS, NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
-import { jobResult, phase2Health } from "./stubAgent.js";
+import { jobResult, phase2Health } from "./stubEngine.js";
 
 const policy = PolicyGuard.load();
 /** This checkout's policy/telegrams.json, as createAppServer reads it. */
