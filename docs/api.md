@@ -263,7 +263,7 @@ descriptions that say they read) but the SGBD sends a write service: `$2E`/`$3B`
 `$14` clear fault memory, or a non-default session followed by a `$3B` of code and a routine
 (`DSC_E65`). The key is the name as the caller gives it, so each SGBD is listed together with
 every group (`.grp`) that can resolve to it: EDIABAS runs a group name as the variant it
-identifies (`D_DSC` runs `DSC_E65`). `dev/sgbd-sweep.ts` finds both by reading the SGBD and
+identifies (`D_DSC` runs `DSC_E65`). The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET engine and the VM judge the requested name only. `dev/sgbd-sweep.ts` finds both by reading the SGBD and
 group files ([policy/README.md](../policy/README.md)); its 2026-11-24 run over the VM's 1,251
 SGBDs and 353 groups gave 18 jobs on 13 SGBDs, reachable through 13 groups. It also lists 11
 jobs on the E61's own modules that actuate rather than read (`$30` with no report-current-state

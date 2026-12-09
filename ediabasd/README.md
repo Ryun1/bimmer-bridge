@@ -942,6 +942,18 @@ The job service (plan 5) adds these:
   unless it already does (README D69)". The cost if rejected: a request whose ENDE tried to
   write to the car reads as a success. Kept wrongly: results a job did read are dropped when a
   later ENDE is refused.
+- D70 (proposed, to be confirmed by Ryan; sweep M4, safety): The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET engine and the VM judge the requested name only. The
+  engine runner checks the variant (`Policy.ecuRule`: `deny.ecuJobs`, then a restricted ECU's
+  own list; upper-cased, no shape rule) once it knows it: the cached variant an underscore job
+  runs on, or the variant the car names for a live job, after the `variant_changed` check. A
+  refused job is not run (`refused` in `src/service/runner.zig`), and the service answers it
+  `job_not_allowed` (403) with the variant in `details.ecu`, the rule in the audit, and the
+  message followed by "({ecu} is {variant} on this car.)"; in `jobs` the batch goes on. The
+  front points the runner at its policy before each request. Held by the tests named "D70" in
+  `src/service/engine_runner.zig` and `src/service/service.zig`, and "ecuRule" in
+  `src/policy.zig`. The cost if rejected: a job denied for an SGBD runs through any group not
+  listed beside it. Kept wrongly: a job allowed under the group's name is refused for its
+  variant.
 - D71 (proposed, to be confirmed by Ryan; sweep M5, safety): a `.prg` whose header gives file
   type 0 (a group) is refused wherever the Ecu folder is read (`sgbd_unreadable`; a job on it
   runs nothing). The .NET engine decides by extension, as before. The folder reader
