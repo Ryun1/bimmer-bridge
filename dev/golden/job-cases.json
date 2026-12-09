@@ -2207,6 +2207,7 @@
               "approvalsProblem": null,
               "latchPath": "(varies)",
               "stateDir": "(varies)",
+              "stateDirFrom": "environment",
               "traceDir": null,
               "recordDir": null
             }

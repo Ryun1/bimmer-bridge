@@ -803,7 +803,7 @@ request object gets `bad_request` with `"id": null`; the server carries on.
 | `describeFile` | `{ "ecu", "job"?, "table"?, "filter"?, "code"?: bool, "detail"?: bool }` | as `GET /ediabas/describe-file` (the SGBD file read directly; `code` and `detail` are JSON booleans). `detail: true` means what `detail=true` means there (each job in the list carries `arguments` and `results`; with `job` or `table` it is `bad_request`); an engine from before it answers `bad_request` for the unknown key, as an agent before 0.12.0 does |
 | `job` | the body of `POST /ediabas/job` | as `POST /ediabas/job` |
 | `jobs` | the body of `POST /ediabas/jobs` | as `POST /ediabas/jobs` |
-| `health` | `{}` | `{ "engine": "ediabasd-net" \| "ediabasd-zig", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown" \| "replay", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "traceDir", "recordDir" }` |
+| `health` | `{}` | `{ "engine": "ediabasd-net" \| "ediabasd-zig", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown" \| "replay", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir" }` |
 
 Unknown params are `bad_request`. `health` never opens the cable: it reads USB identities and
 try-locks the cable's lock file in `/tmp`, releasing it at once. `locked` means another session
@@ -841,11 +841,13 @@ no installed engine can report it.
   memory. `bridge_health` prints it in the LATCHED line, so the owner can compare it with the path
   `ediabasd unlatch` prints.
 - `stateDir`: the state folder `latchPath` is in, where the audit log is written too, as the
-  engine's config holds it (not normalised): `$XDG_STATE_HOME/bimmer-bridge`, else
-  `$HOME/.local/state/bimmer-bridge`; an `XDG_STATE_HOME` or `HOME` that is not an absolute path is
-  ignored, and with neither the config is refused. `null` only with a latch kept in memory, which
+  engine's config holds it (not normalised): the config's `stateDir` as written, else
+  `$XDG_STATE_HOME/bimmer-bridge`, else `$HOME/.local/state/bimmer-bridge`; an `XDG_STATE_HOME` or
+  `HOME` that is not an absolute path is ignored, and with none of them the config is refused. `null` only with a latch kept in memory, which
   a real run cannot reach (the config reader always gives a state folder): a .NET config built in
   code, as in tests.
+- `stateDirFrom`: `"config"` when the config's `stateDir` gave `stateDir`, `"environment"` when
+  `XDG_STATE_HOME` or `HOME` did; `null` where `stateDir` is `null`.
 - `traceDir` and `recordDir`: the config's `traceDir` (EdiabasLib's traces) and `recordDir`
   (libkline's recordings) exactly as written, or `null` when the key is absent, null or blank.
   They need not be absolute: a relative path is relative to the engine's working folder, and `~`
@@ -1007,23 +1009,27 @@ for it the kill is what ends an `ENDE` that never returns. The VM client waits 7
 (required), `port` (optional when exactly one cable is present), `jobTimeoutSeconds` (30),
 `maxJobTimeoutSeconds` (60, at most 60), `reviewedJobs`,
 `traceDir`, `recordDir`, `latencyMs` (1 or 16, default 1: the FTDI latency timer set when the
-cable opens; 16 is for M2's echo measurement). These are both engines' keys
+cable opens; 16 is for M2's echo measurement), `stateDir` (the folder for `latch.json`,
+`audit.log` and `variants.json`, an absolute path used as written; absent,
+`$XDG_STATE_HOME/bimmer-bridge`, else `~/.local/state/bimmer-bridge`; a path that is not
+absolute is a config error). These are both engines' keys
 (`engine/ediabasd-net/NativeConfig.cs`, `ediabasd/src/config.zig`). Unknown keys are errors, and
 so is a key given twice. A dev replay build reads two more, `replay` (the recording, or a folder
-of them) and `replayStrict`, and refuses to start unless `XDG_STATE_HOME` names a state folder
-of its own; an installed engine of either kind refuses both as unknown keys (exit 78), so a
+of them) and `replayStrict`, and refuses to start unless its state folder (`stateDir`, else
+`XDG_STATE_HOME`'s) is a folder of its own, not the default one under `HOME`; an installed engine of either kind refuses both as unknown keys (exit 78), so a
 config that names a recording stops it. `reviewedJobs` is re-read from the file before every request, `health` included, so an
 approval added or removed applies without a restart; nothing else is taken from the re-read.
 The whole file must still be valid: if it is not (an `ecuPath` that does not exist, say), the
 previous list stays in force, with a warning on stderr, until the file validates. The audit log is
-`$XDG_STATE_HOME/bimmer-bridge/audit.log` (default `~/.local/state/…`), in the format below,
+`audit.log` in the state directory (`stateDir`, else `$XDG_STATE_HOME/bimmer-bridge`, default
+`~/.local/state/…`), in the format below,
 with `stdio` or `cli` as the remote address (`zig-stdio` or `zig-cli` from the Zig engine)
 and the method as the request. The state directory
 is created 0700 and `audit.log`, `variants.json` and `latch.json` 0600. A state directory or
 `audit.log` from an older build keeps its mode; the other two are replaced whole at each write.
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are used only when they are absolute paths, and so is
-`HOME` for the defaults; when neither gives the config path or the state directory, that is a
-config error (exit 78 from the command line).
+`HOME` for the defaults; when neither gives the config path or the state directory (and the
+config has no `stateDir`), that is a config error (exit 78 from the command line).
 
 The same methods run from a shell: `ediabasd ecus [FILTER]`, `ediabasd describe ECU [JOB]
 [--filter X] [--no-comments]`, `ediabasd job ECU JOB [--args A] [--results R] [--timeout N]`,
@@ -1035,10 +1041,11 @@ Exit 0 ok, 1 error response, 2 usage, 3 stuck, 78 config error. The installed Zi
 JSON and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`, and exits 0. A latch
 file it cannot remove (a directory at that path, a read-only state directory) prints the latch,
 then `ediabasd: cannot remove <path>: <why>` on stderr, and exits 1; the latch stays. It needs
-neither the cable nor libkline. The config only has to load (a config error exits 78); it does
-not choose the latch file. The state directory comes from `XDG_STATE_HOME` (an absolute path),
-else an absolute `HOME` (`~/.local/state/bimmer-bridge`); with neither it is a config error
-(78), never a directory relative to the current one. So it must be run with those as the server's child
+neither the cable nor libkline. The config only has to load (a config error exits 78), and it
+chooses the latch file when it has `stateDir`. The state directory is `stateDir` from the config,
+else `XDG_STATE_HOME` (an absolute path), else an absolute `HOME`
+(`~/.local/state/bimmer-bridge`); with none of them it is a config error (78), never a directory
+relative to the current one. Without `stateDir` it must be run with those as the server's child
 has them (the Mac server passes its own `XDG_STATE_HOME` and `HOME` to the child). The Mac's
 `bridge_health` prints the command with the server's `ediabasd` and `--config`, not its
 environment. A run that looks at another directory prints `not latched (<path>)` and the latch

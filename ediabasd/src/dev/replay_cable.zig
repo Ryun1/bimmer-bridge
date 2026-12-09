@@ -12,9 +12,11 @@
 //! source>, "latency": null, "holders": []}`, and no holder is ever looked up.
 //!
 //! What it refuses before anything is opened, each a config error (exit 78):
-//! - a state folder that is not its own (rulings P5-F1, P5-R10): `XDG_STATE_HOME` unset, not
-//!   absolute, or the default folder under HOME; a folder that holds anything without the
-//!   marker file `replay-build` (written when the build first uses an empty or absent folder);
+//! - a state folder that is not its own (rulings P5-F1, P5-R10), judged as the config resolved
+//!   it (`stateDir`, else `XDG_STATE_HOME`'s, else HOME's) right after the config loads, before
+//!   any command (`unlatch` included) touches it (`stateRefusal`, cli.Setup.state_check): the
+//!   default folder under HOME; a folder that holds anything without the marker file
+//!   `replay-build` (written when the build first uses an empty or absent folder);
 //! - a source that is not a regular file or a folder, a link included (a link is not followed:
 //!   no link, FIFO, socket or device node is ever handed to libkline, whose recording open
 //!   would open it as it is); in a folder, a `*.jsonl` that is not a regular file (hidden
@@ -49,8 +51,8 @@ pub const keys = [_][]const u8{ "replay", "replayStrict" };
 /// bound). 64 MiB is well above any recording made at the car so far.
 pub const max_recording_bytes: u64 = 64 * 1024 * 1024;
 
-pub const state_required = "config: this is a replay build; set XDG_STATE_HOME to a folder of its own";
-pub const state_not_own = "config: this is a replay build; its state folder is not a replay build's own (it is not empty and holds no replay-build marker): set XDG_STATE_HOME to an empty folder";
+pub const state_required = "config: this is a replay build; set stateDir (or XDG_STATE_HOME) to a folder of its own";
+pub const state_not_own = "config: this is a replay build; its state folder is not a replay build's own (it is not empty and holds no replay-build marker): set stateDir (or XDG_STATE_HOME) to an empty folder";
 pub const replay_required = "config: this is a replay build; \"replay\" is required";
 pub const strict_not_boolean = "config: \"replayStrict\" must be true or false";
 pub const too_large = std.fmt.comptimePrint("config: this is a replay build; a recording is larger than {d} bytes", .{max_recording_bytes});
@@ -301,18 +303,12 @@ pub fn homeOf(env_home: ?[]const u8) ?[]const u8 {
     return env_home;
 }
 
-/// Program.OwnStateFolder: XDG_STATE_HOME is set, absolute, and its bimmer-bridge folder is
-/// not the default one under any of `homes` (HOME's, the user database's). The message to
-/// refuse with, or null.
-pub fn stateRefusal(io: std.Io, arena: Allocator, env: config.Env, homes: []const ?[]const u8) !?[]const u8 {
-    const xdg = env.xdg_state_home orelse return state_required;
-    if (xdg.len == 0 or !std.fs.path.isAbsolutePosix(xdg)) return state_required;
-    const state_dir = try std.fs.path.join(arena, &.{ xdg, config.app_dir });
-    var all: std.ArrayList(?[]const u8) = .empty;
-    try all.append(arena, env.home);
-    try all.appendSlice(arena, homes);
-    if (!try ownStateDir(io, arena, state_dir, all.items)) return state_required;
-    if (!try claimStateDir(io, arena, state_dir)) return state_not_own;
+/// Program.CheckState, a cli.StateCheckFn: the state folder the config resolved to, whichever
+/// source gave it, is not the default one under HOME (the environment's, the user database's),
+/// and is this build's own (claimed when empty or absent). The message to refuse with, or null.
+pub fn stateRefusal(io: std.Io, arena: Allocator, cfg: config.Config, env: config.Env) anyerror!?[]const u8 {
+    if (!try ownStateDir(io, arena, cfg.state_dir, &.{ env.home, homeOf(null) })) return state_required;
+    if (!try claimStateDir(io, arena, cfg.state_dir)) return state_not_own;
     return null;
 }
 

@@ -32,10 +32,12 @@ public sealed record GateHealth(int? RuleVersion, string? List, bool Matches);
 /// list); null when the last re-read was good or the config is never re-read.
 /// LatchPath: the latch file this process reads and writes; null for a latch kept in memory.
 /// StateDir: the configured state folder LatchPath is in (the audit log's too), as the config
-/// holds it (not normalised, so the Zig engine gives the same string), null with no latch file. TraceDir and
+/// holds it (not normalised, so the Zig engine gives the same string), null with no latch file.
+/// StateDirFrom: <c>"config"</c> when the config's <c>stateDir</c> gave StateDir, else
+/// <c>"environment"</c>; null where StateDir is. TraceDir and
 /// RecordDir: the config's <c>traceDir</c> and <c>recordDir</c> as written, null when not set
 /// (whether the folder exists is not checked here).
-public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch, GateHealth Gate, ApprovalCounts Approvals, string? ApprovalsProblem, string? LatchPath, string? StateDir, string? TraceDir, string? RecordDir);
+public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch, GateHealth Gate, ApprovalCounts Approvals, string? ApprovalsProblem, string? LatchPath, string? StateDir, string? StateDirFrom, string? TraceDir, string? RecordDir);
 
 /// <summary>
 /// Dispatches the stdio and CLI methods to EdiabasService: <c>ecus</c>, <c>describe</c>,
@@ -222,7 +224,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
         var gate = new GateHealth((int?)ruleVersion, list, host.GateProblem == null);
         var latchPath = (host.Latch as RefusalLatch)?.FilePath;
         return new NativeHealth("ediabasd-net", Version, kline, host.Config.EcuPath, cable, host.Policy.Version, host.Policy.Sha256, host.Latch.Current, gate, host.Approvals.Current.Counts,
-            host.ApprovalsProblem, latchPath, latchPath == null ? null : host.Config.StateDir, host.Config.TraceDir, host.Config.RecordDir);
+            host.ApprovalsProblem, latchPath, latchPath == null ? null : host.Config.StateDir, latchPath == null ? null : host.Config.StateDirFrom, host.Config.TraceDir, host.Config.RecordDir);
     }
 
     bool _holdersWarned;
