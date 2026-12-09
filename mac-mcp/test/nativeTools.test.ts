@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DescribeFileJob, DescribeFileList, FileTable, JobResult, JobsResponse } from "../src/agentClient.js";
+import type { DescribeFileJob, DescribeFileList, FileTable, JobResult, JobsResponse } from "../src/apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { VIN_NOTE } from "../src/bridgeLogs.js";
@@ -21,7 +21,7 @@ import type { KeepAwake } from "../src/keepAwake.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
 import { DESCRIBE_ENGINE_TIMEOUT_MS, NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
-import { jobResult, phase2Health } from "./stubAgent.js";
+import { jobResult, phase2Health } from "./stubEngine.js";
 
 const policy = PolicyGuard.load();
 /** This checkout's policy/telegrams.json, as createAppServer reads it. */

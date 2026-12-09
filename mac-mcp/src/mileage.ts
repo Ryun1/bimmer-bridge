@@ -1,4 +1,4 @@
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import { formatKm, group, miles } from "./formatCommon.js";
 
 /** Module odometer minus dash, in km, by upper-case SGBD name (config.local.json `odometerOffsets`). */

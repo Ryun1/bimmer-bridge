@@ -1,4 +1,4 @@
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import { cleanText } from "./errors.js";
 
 /** Helpers shared by formatEdiabas.ts and the special views (formatBattery.ts), so neither imports the other. */

@@ -24,7 +24,7 @@ import {
   type FileTable,
   type JobResult,
   type JobsResponse,
-} from "./agentClient.js";
+} from "./apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
 import { BridgeError, configError, ediabasBusy, engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
 

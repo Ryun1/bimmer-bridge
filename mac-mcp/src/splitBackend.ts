@@ -5,7 +5,7 @@
  * job's code before every job tool sends, so a describe engine that is down or slow must not hold
  * a job up. The Mac routes; neither engine proxies for the other.
  */
-import type { DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
+import type { DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
 
 export class SplitBackend implements EdiabasBackend {

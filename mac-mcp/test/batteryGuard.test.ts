@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult } from "../src/agentClient.js";
+import type { JobResult } from "../src/apiTypes.js";
 import { lowVoltageWarning } from "../src/batteryGuard.js";
 
 const read = (ecu: string, job: string, set: Record<string, unknown>): JobResult => ({ ecu, job, variant: ecu, sets: [set] });

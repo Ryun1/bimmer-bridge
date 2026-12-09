@@ -1,6 +1,6 @@
 import type { Meaning } from "./valueMeanings.js";
 import { lowVoltageWarning } from "./batteryGuard.js";
-import type { BatchItem, JobResult, JobsResponse } from "./agentClient.js";
+import type { BatchItem, JobResult, JobsResponse } from "./apiTypes.js";
 import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
