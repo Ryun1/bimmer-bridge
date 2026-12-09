@@ -31,8 +31,17 @@ namespace EdiabasLib.Native
 
         protected override void Dispose(bool disposing)
         {
+            if (!disposing)
+            {
+                // The finalizer of an interface nobody disposed. EdInterfaceObd's own finalizer
+                // path stops the comm thread, which is static (EdInterfaceObd.cs:125): it belongs
+                // to whichever interface is live, and one caught between `new Thread` and Start
+                // throws on Join and kills the process. Close only this interface's own port.
+                Transport.Dispose();
+                return;
+            }
             base.Dispose(disposing);
-            if (disposing) Transport.Dispose();
+            Transport.Dispose();
         }
     }
 }
