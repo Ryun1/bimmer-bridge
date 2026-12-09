@@ -141,7 +141,7 @@ Errors may carry structured details. `details` is `null` when there are none.
 | 403 | `path_not_allowed` | log path outside the configured roots, or an escape attempt | `{ reason }` |
 | 404 | `ecu_not_found` | no `.prg` or `.grp` of that name in the Ecu folder | `{ ecu }` |
 | 404 | `table_not_found` | `describe-file` was asked for a table the SGBD file does not have | `{ ecu, job }` (`job` holds the table name) |
-| 422 | `sgbd_unreadable` | `describe-file`: the name is a group file (reason `group_file`), or the file is not an SGBD of the known layout, too large, or cannot be read | `{ ecu, reason }` |
+| 422 | `sgbd_unreadable` | `describe-file`: the name is a group file (reason `group_file`), or the file is not an SGBD of the known layout, too large, or cannot be read, or a `.prg` whose header says it is a group file (Zig engine) | `{ ecu, reason }` |
 | 404 | `job_not_found` | `describe` was asked for a job the SGBD does not have. A run of a job the SGBD lacks gives `ediabas_error`. Message: "{ECU} has no job {JOB}." | `{ ecu, job }` |
 | 404 | `window_not_found` | no visible window matches | `null` |
 | 404 | `file_not_found` | log file does not exist | `null` |

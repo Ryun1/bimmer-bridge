@@ -817,25 +817,32 @@ pub const Engine = struct {
     }
 
     /// GetFileType (Net:5408): the type field (0x10) of the folder's `name.prg`, else
-    /// `name.grp`.
+    /// `name.grp`. A `name.prg` of type 0 (a group) is unreadable, not a group (README D71):
+    /// no path resolves a group through a `.prg` name.
     fn fileType(self: *Engine, sa: Allocator, name: []const u8) Error!union(enum) { file_type: u32, failure: Failure } {
         if (!self.servesEcuPath()) return .{ .failure = .{ .failed = file_not_found_message } };
         const loader = self.options.loader;
         const prg = try std.mem.concat(sa, u8, &.{ name, ".prg" });
         const grp = try std.mem.concat(sa, u8, &.{ name, ".grp" });
+        var from_prg = true;
         const data = loader.loadFn(loader.ctx, sa, prg) catch |e| switch (e) {
-            error.FileNotFound => loader.loadFn(loader.ctx, sa, grp) catch |e2| switch (e2) {
-                error.FileNotFound => return .{ .failure = .{ .failed = file_not_found_message } },
-                error.OutOfMemory => return error.OutOfMemory,
-                error.Canceled => return .{ .failure = .cancelled },
-                error.NotSgbd, error.Ambiguous => return .{ .failure = .{ .failed = unreadable_message } },
+            error.FileNotFound => grp: {
+                from_prg = false;
+                break :grp loader.loadFn(loader.ctx, sa, grp) catch |e2| switch (e2) {
+                    error.FileNotFound => return .{ .failure = .{ .failed = file_not_found_message } },
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Canceled => return .{ .failure = .cancelled },
+                    error.NotSgbd, error.Ambiguous => return .{ .failure = .{ .failed = unreadable_message } },
+                };
             },
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return .{ .failure = .cancelled },
             error.NotSgbd, error.Ambiguous => return .{ .failure = .{ .failed = unreadable_message } },
         };
         if (data.len < 0x14) return .{ .failure = .{ .failed = unreadable_message } };
-        return .{ .file_type = std.mem.readInt(u32, data[0x10..0x14], .little) };
+        const file_type = std.mem.readInt(u32, data[0x10..0x14], .little);
+        if (from_prg and file_type == 0) return .{ .failure = .{ .failed = unreadable_message } };
+        return .{ .file_type = file_type };
     }
 
     // ---- small parts ----------------------------------------------------------------------
@@ -1146,6 +1153,8 @@ const FlagInterface = struct {
 const Counting = struct {
     files: FilesLoader,
     loads: usize = 0,
+    /// The lookups of a name ending in .grp (any case).
+    grp_loads: usize = 0,
     /// Every lookup answers error.Canceled, as one does when the task's cancel request reaches
     /// the loader's Io.
     cancel: bool = false,
@@ -1157,6 +1166,7 @@ const Counting = struct {
     fn load(ctx: *anyopaque, a: Allocator, name: []const u8) container.Error![]const u8 {
         const self: *Counting = @ptrCast(@alignCast(ctx));
         self.loads += 1;
+        if (std.ascii.endsWithIgnoreCase(name, ".grp")) self.grp_loads += 1;
         if (self.cancel) return error.Canceled;
         const l = self.files.loader();
         return l.loadFn(l.ctx, a, name);
@@ -2449,6 +2459,25 @@ test "resolve: a name with no .prg and no .grp fails as upstream's GetFileType d
     try t.resolve("g.prg");
     try testing.expectEqualStrings("v.prg", t.e.sgbd_file_name.items);
     try testing.expectEqualStrings("g", t.e.group_name.items);
+}
+
+test "resolve: a .prg whose header says group fails as unreadable; nothing resolves the group through the .prg name" {
+    // Upstream's GetFileType reads the type wherever the file came from, so a group's bytes
+    // under x.prg would run x.grp's identification (README D71). Here a .prg of type 0 is
+    // refused: no IDENTIFIKATION, no lookup of x.grp.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try Rig.create(&.{ group(a, "x.prg", ident(a, "T", null)), prgSpec(a, "t.prg") });
+    defer t.destroy();
+    for ([_][]const u8{ "X", "x.prg", "x.grp" }) |n| {
+        const f = (try t.e.resolveSgbd(n)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings(unreadable_message, f.failed);
+        try testing.expectEqualStrings("", t.e.sgbd_file_name.items);
+        try testing.expectEqualStrings("", t.e.group_name.items);
+    }
+    try testing.expectEqual(0, t.folder.grp_loads);
+    try testing.expectEqualStrings("", try t.steps.take());
 }
 
 test "resolve: a variant that names a group (itself, or two that name each other), a folder or a second extension opens nothing; nothing recurses" {

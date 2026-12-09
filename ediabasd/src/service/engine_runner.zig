@@ -512,8 +512,9 @@ pub const EngineRunner = struct {
 
     /// GroupFile and Sha256 (:319, :336): the .grp's SHA-256 when `ecu` names a group (a .grp and
     /// no .prg), else null. Judged as the interpreter's loader judges the folder (ruling P5-R25):
-    /// a symbolic link is not there. Unreadable: the folder or the .grp could not be read, or two
-    /// files differ only by case; the caller fails closed.
+    /// a symbolic link is not there. Unreadable: the folder or the .grp could not be read, two
+    /// files differ only by case, or the file is a .prg whose header says group (GroupAsPrg,
+    /// README D71); the caller fails closed.
     fn groupHash(self: *EngineRunner, a: Allocator, ecu: []const u8) error{ OutOfMemory, Unreadable }!?[]const u8 {
         const found = ecu_folder.readSgbdLinks(self.options.io, a, self.options.ecu_path, ecu, .missing) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -1522,6 +1523,20 @@ fn writeGroup(t: *Rig, name: []const u8, comptime variant: []const u8) !void {
     const bytes = g.job("INITIALISIERUNG", "", jobCode(a, &.{.{ "ergi", str("DONE"), .{ .imm16 = 1 } }}))
         .job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str(variant) }})).fileType(0).build();
     try t.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fs.path.join(a, &.{ "ecu", name }), .data = bytes });
+}
+
+test "a .prg whose header says group is not screened as itself and not run as its variant" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    const g_bytes = try t.tmp.dir.readFileAlloc(testing.io, "ecu/g.grp", a, .unlimited);
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/g.prg", .data = g_bytes });
+    t.rr().begin();
+    // The screen is given G itself, whose read now fails closed (job_screen's test).
+    try testing.expectEqualStrings("G", (try t.rr().file(a, "G")).file);
+    // The group check cannot decide: nothing runs, and t.prg's J is never reached.
+    try t.expectFailed(.{ .ecu = "G", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(0, t.cab.opens);
 }
 
 test "group: a variant the car just named that exists only as a .grp fails SYS-0000; its identification is not run again" {

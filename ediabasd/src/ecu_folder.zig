@@ -20,8 +20,10 @@ pub const SgbdBytes = struct { name: []const u8, type: []const u8, data: []u8 };
 /// the file, but it cannot be opened or read. `Ambiguous`: two or more files of the name and type
 /// asked for differ only by letter case (a case-sensitive folder, Linux): none is chosen, because
 /// the case of a request comes from the caller or a group file, not from the folder, and the
-/// engine's approvals are pinned to one file's contents.
-pub const ReadError = error{ TooLarge, Unreadable, FolderUnreadable, Ambiguous, OutOfMemory };
+/// engine's approvals are pinned to one file's contents. `GroupAsPrg`: the file chosen is a
+/// `.prg` whose header gives file type 0, a group (README D71): refused as Unreadable is, so
+/// that nothing screens it as an SGBD or resolves the group through a `.prg` name.
+pub const ReadError = error{ TooLarge, Unreadable, FolderUnreadable, Ambiguous, GroupAsPrg, OutOfMemory };
 
 /// The .prg and .grp files in `ecu_path` whose name contains `filter` (without ASCII case; the
 /// caller has checked it is printable ASCII), ordered by name without case and then by type,
@@ -63,7 +65,7 @@ pub const Links = enum { follow, missing };
 
 /// readSgbd, with symbolic links judged as `links` says. With `missing` the chosen file is
 /// opened as the loader opens it (O_NOFOLLOW, O_NONBLOCK; anything but a regular file is
-/// Unreadable).
+/// Unreadable). A .prg of at least 0x14 bytes whose header gives file type 0 is GroupAsPrg.
 pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8, links: Links) ReadError!?SgbdBytes {
     if (!plainName(ecu)) return null;
     var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return error.FolderUnreadable;
@@ -89,6 +91,10 @@ pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []
             else => return error.Unreadable,
         },
     };
+    // The interpreter decides "group" by the header (GetFileType), not the extension: a .prg
+    // of type 0 would be resolved as a group, so it is refused here (README D71). One shorter
+    // than the type field is left as it is: the parser and the interpreter refuse it.
+    if (prg.count > 0 and data.len >= 0x14 and std.mem.readInt(u32, data[0x10..0x14], .little) == 0) return error.GroupAsPrg;
     return .{ .name = entry[0 .. entry.len - ".prg".len], .type = kind, .data = data };
 }
 
@@ -493,6 +499,42 @@ test "readSgbd: a .prg wins over a .grp, the name matched whole and without case
     try testing.expectEqualSlices(u8, &.{1}, grp.data);
 
     try testing.expect((try readSgbd(testing.io, a, f.path, "NOPE")) == null);
+}
+
+test "readSgbdLinks: a .prg with file type 0 is GroupAsPrg; the same bytes as .grp are a group" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    // The header's file type is the u32 little-endian at 0x10: 0 a group, 1 an SGBD.
+    const group_bytes = [_]u8{0} ** 0x14;
+    var sgbd_bytes = [_]u8{0} ** 0x14;
+    sgbd_bytes[0x10] = 1;
+    try f.file("X.prg", &group_bytes);
+    try f.file("Y.prg", &sgbd_bytes);
+    // Shorter than the header's type field: the folder reader keeps it as a .prg (the parser
+    // and the interpreter refuse it).
+    try f.file("S.prg", &([_]u8{0} ** 0x13));
+
+    for ([_]Links{ .follow, .missing }) |links| {
+        try testing.expectError(error.GroupAsPrg, readSgbdLinks(testing.io, a, f.path, "X", links));
+        const y = (try readSgbdLinks(testing.io, a, f.path, "y", links)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("prg", y.type);
+        try testing.expectEqualSlices(u8, &sgbd_bytes, y.data);
+        const s = (try readSgbdLinks(testing.io, a, f.path, "S", links)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("prg", s.type);
+    }
+
+    // The same bytes named .grp are a group, read as they are.
+    try f.tmp.dir.deleteFile(testing.io, "X.prg");
+    try f.file("X.grp", &group_bytes);
+    for ([_]Links{ .follow, .missing }) |links| {
+        const x = (try readSgbdLinks(testing.io, a, f.path, "x", links)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("X", x.name);
+        try testing.expectEqualStrings("grp", x.type);
+        try testing.expectEqualSlices(u8, &group_bytes, x.data);
+    }
 }
 
 test "readFile: the name and extension matched without case, the extension as given" {

@@ -942,3 +942,18 @@ The job service (plan 5) adds these:
   unless it already does (README D69)". The cost if rejected: a request whose ENDE tried to
   write to the car reads as a success. Kept wrongly: results a job did read are dropped when a
   later ENDE is refused.
+- D71 (proposed, to be confirmed by Ryan; sweep M5, safety): a `.prg` whose header gives file
+  type 0 (a group) is refused wherever the Ecu folder is read (`sgbd_unreadable`; a job on it
+  runs nothing). The .NET engine decides by extension, as before. The folder reader
+  (`ecu_folder.readSgbdLinks`) answers `GroupAsPrg` for such a file of at least 0x14 bytes (a
+  shorter one keeps its treatment: the parser and the interpreter refuse it), so `describe`,
+  `describeFile` and the job screen answer "its header says it is a group file, but it is named
+  .prg; rename it to .grp"; the engine runner's group check cannot decide and answers SYS-0000;
+  and the interpreter's `GetFileType` answers "Unable to read file" for a `.prg` of type 0, so no
+  path resolves a group through a `.prg` name. Before, the engine runner and the screen took the
+  extension's word while the interpreter took the header's: a group's bytes under `X.prg` were
+  screened as `X` and run as the variant its `IDENTIFIKATION` picked, with no `variant_changed`
+  guard. Held by the tests named "a .prg whose header says group" (`engine_runner.zig`,
+  `job_screen.zig`, `interp/engine.zig`) and "readSgbdLinks: a .prg with file type 0 is
+  GroupAsPrg" (`ecu_folder.zig`). The cost if rejected: a job screened against one file runs
+  another's code. Kept wrongly: a `.prg` that upstream would run as a group is refused.
