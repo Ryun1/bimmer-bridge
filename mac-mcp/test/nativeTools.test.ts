@@ -332,13 +332,32 @@ describe("native preflight", () => {
       expect(backend.batches).toEqual([]);
     });
 
-    it("an engine that does not say where its state folder comes from is refused too, naming (none) when it has no folder", async () => {
+    it("an engine older than stateDir (no stateDirFrom) is told to be rebuilt first, since it would refuse the key", async () => {
+      const backend = new StubBackend();
+      const { call } = await connect({
+        ediabas: backend,
+        nativeHealth: async () => nativeHealth({ stateDir: "/Users/test/.local/state/bimmer-bridge", stateDirFrom: undefined }),
+        engineConfigPath: "/m2/e.json",
+      });
+      const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+      expect(r.isError).toBe(true);
+      expect(r.text).toBe(
+        "[config_error] This engine (ediabasd-net 0.1.0) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. " +
+          "Tell the user to rebuild every engine that reads /m2/e.json (the .NET engine with dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; " +
+          'docs/development.md, "The native backend"), then add "stateDir": "/Users/test/.local/state/bimmer-bridge" to /m2/e.json and restart Claude.',
+      );
+      expect(r.text).not.toContain("comes from the environment");
+      expect(backend.batches).toEqual([]);
+    });
+
+    it("an older engine with no state folder is named without one", async () => {
       const backend = new StubBackend();
       const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth({ stateDir: null, stateDirFrom: undefined }), engineConfigPath: "/m2/e.json" });
-      const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
-      expect(r.text).toMatch(/^\[config_error\] The engine's state folder \(\(none\)\) comes from the environment/);
-      expect(r.text).toContain('add "stateDir": "(none)" to /m2/e.json');
-      expect(backend.batches).toEqual([]);
+      const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      expect(r.text).toMatch(/^\[config_error\] This engine \(ediabasd-net 0\.1\.0\) is older than the stateDir key/);
+      expect(r.text).toContain('then add "stateDir" (an absolute folder for its latch) to /m2/e.json and restart Claude.');
+      expect(r.text).not.toContain("(none)");
+      expect(backend.jobs).toEqual([]);
     });
 
     it("every car tool refuses; the file tools and the describe tools still answer", async () => {

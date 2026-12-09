@@ -38,6 +38,10 @@ never look for another tool, job or route (and never computer use on the VM wind
   (`ediabasdPath`, `ediabasdConfig`, `dotnetRoot`, `describeEnginePath`, or `EDIABASD_PATH` /
   `EDIABASD_DESCRIBE_PATH`) is not absolute; the message names it. No engine was started and
   nothing reached the car. The user writes the full path (or one starting `~/`) and restarts Claude.
+- **`[config_error]` from a tool that sends jobs on native, saying the engine is older than the
+  stateDir key**: that engine would refuse the key, so adding it first would stop the engine.
+  Nothing was sent. Relay the message: the user rebuilds every engine that reads the config it
+  names, then adds the `"stateDir"` line and restarts Claude.
 - **`[config_error]` from a tool that sends jobs on native, naming the engine's state folder**:
   the engine's state folder (where its latch is kept) comes from the environment, not from
   `stateDir` in its config, so a terminal run could keep another latch for the same cable.

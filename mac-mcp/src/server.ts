@@ -285,6 +285,20 @@ function stateFromEnvironment(stateDir: string, configPath: string | undefined):
   );
 }
 
+/**
+ * A car tool's refusal on native when the engine reports no `stateDirFrom`: it was built before the
+ * `stateDir` key, which it would refuse as unknown (exit 78), so it must be rebuilt before the key is added.
+ */
+function engineBeforeStateDir(engine: string, version: string, stateDir: string | null, configPath: string | undefined): string {
+  const config = configPath ?? "the engine's config";
+  const line = stateDir !== null ? `"stateDir": "${stateDir}"` : `"stateDir" (an absolute folder for its latch)`;
+  return (
+    `This engine (${engine} ${version}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
+    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; ` +
+    `docs/development.md, "The native backend"), then add ${line} to ${config} and restart Claude.`
+  );
+}
+
 // Argument shapes. Names are only length-limited here: the job policy decides, so that a bad
 // name gets the policy's refusal and an audit line.
 const Name = z.string().max(256);
@@ -424,6 +438,8 @@ export function buildServer(parts: ServerParts): McpServer {
         macLatch.observe(h);
         const latched = latchedRefusal(h.latch, macLatch, parts.unlatchCommand ?? "ediabasd unlatch");
         if (latched !== null) throw new BridgeError("frame_refused", latched);
+        if (!replay && h.stateDirFrom === undefined)
+          throw configError(engineBeforeStateDir(cleanText(h.engine), cleanText(h.version), h.stateDir ? cleanText(h.stateDir) : null, parts.engineConfigPath));
         if (!replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", parts.engineConfigPath));
         const noLatch = noPersistentLatchRefusal(h.latchPath, parts.engineConfigPath);
         if (noLatch !== null) throw configError(noLatch);

@@ -24,7 +24,9 @@ VM, so `config.local.json` must say `"backend": "vm"` (or the MCP server's envir
 `EDIABAS_BACKEND=vm`). Without it the server starts the native engine and there are no `vm_*`
 tools. The native engine's setup: [development.md](development.md#the-native-backend); its
 config (`~/.config/bimmer-bridge/config.json`, or `ediabasdConfig`) needs `"stateDir"`, an
-absolute folder, or every tool that sends jobs answers `config_error`.
+absolute folder, or every tool that sends jobs answers `config_error`. On an existing setup,
+rebuild every engine before adding it: an engine older than the key refuses it
+([the upgrade order](development.md#the-native-backend)).
 
 **Pointing the bridge at your VM.** By default the bridge looks for the UTM VM named `Windows`
 and reads its MAC address from UTM's own config for that VM

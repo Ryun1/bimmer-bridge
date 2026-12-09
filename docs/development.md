@@ -167,6 +167,20 @@ the Mac (unticked in UTM's USB menu):
    environment); a server with `EDIABAS_AGENT_URL` set uses the VM unless a backend is named.
 4. Restart Claude. `bridge_health` replaces `vm_health`; there are no `vm_*` tools.
 
+**Upgrading a setup from before `stateDir`.** An engine built before the key refuses it as an
+unknown key and exits 78 at start, so every `ediabas_*` tool and `bridge_health` answer
+`engine_unavailable` (`config: unknown key "stateDir"` on stderr). Such an engine reports no
+`stateDirFrom`, and the Mac's `config_error` then says it is older than the key. Do it in this order:
+
+1. Rebuild every engine that reads that config: the .NET engine (the `dotnet build -c Release
+   engine/ediabasd-net` of step 1; `dev/update-mac.sh` does not build it) and the Zig engine
+   through `dev/update-mac.sh` (which also pins it).
+2. Add `"stateDir"` to the config.
+3. Restart Claude.
+
+Any other build that reads the same config (a held branch or trip worktree built before the key)
+stops on it the same way until it is rebuilt.
+
 To have the Zig engine answer `ediabas_list_ecus` and `ediabas_describe` (jobs stay on the .NET
 engine), build it with `(cd ediabasd && zig build)` and add
 `"describeEnginePath": "<repo>/ediabasd/zig-out/bin/ediabasd"` to `config.local.json` (or set
