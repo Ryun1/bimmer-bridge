@@ -854,7 +854,7 @@ no installed engine can report it.
   is not expanded. The engine does not check that a folder exists. The Mac lists a reported
   folder that is not an absolute path as absent and reads nothing from it; it never resolves one
   against its own working folder.
-- An engine before these three leaves them out (absent is not `null`). Both engines give the same
+- An engine older than one of these four keys (`stateDir`, `stateDirFrom`, `traceDir`, `recordDir`) leaves it out (absent is not `null`); `stateDirFrom` is the newest. Both engines give the same
   keys in the same order and the same strings for the same config and environment: their tests
   are held to one file, `dev/golden/health-folders.json`.
 There is no `vehicle` method, as the agent has no vehicle endpoint: the MCP server reads vehicle
