@@ -313,6 +313,34 @@ describe("NativeClient", () => {
     expect(e.message).toContain(join(dir, "no-such-ediabasd"));
   });
 
+  it("a binary verifyBinary refuses is engine_unavailable with its message, and nothing is spawned", async () => {
+    const spawn = vi.fn<SpawnFn>();
+    const verifyBinary = vi.fn(() => "ediabasd at /fake/ediabasd is not the build dev/update-mac.sh pinned.");
+    const c = client([], { spawn, verifyBinary });
+    for (const p of [c.health(), c.runJob({ ecu: "NVE_65", job: "IDENT" }), c.runJobs([{ ecu: "NVE_65", job: "IDENT" }])]) {
+      const e = await rejection(p);
+      expect(e.code).toBe("engine_unavailable");
+      expect(e.message).toBe("ediabasd at /fake/ediabasd is not the build dev/update-mac.sh pinned.");
+    }
+    expect(spawn).not.toHaveBeenCalled();
+    expect(verifyBinary).toHaveBeenCalledTimes(3);
+  });
+
+  it("verifyBinary is asked before every start, a restart after an exit included, and not while a child runs", async () => {
+    let verdict: string | null = null;
+    const verifyBinary = vi.fn(() => verdict);
+    const c = client([{ answer: { ok: true, result: ecus } }, { answer: { ok: true, result: ecus } }, { exit: 1 }], { verifyBinary });
+    await c.listEcus();
+    await c.listEcus();
+    expect(verifyBinary).toHaveBeenCalledTimes(1);
+    await rejection(c.listEcus());
+    verdict = "replaced since";
+    const e = await rejection(c.listEcus());
+    expect(e.message).toBe("replaced since");
+    expect(verifyBinary).toHaveBeenCalledTimes(2);
+    expect(readLog().filter((x) => x.kind === "req")).toHaveLength(3);
+  });
+
   it("an answer that fails its schema is bad_response", async () => {
     const c = client([{ answer: { ok: true, result: { nonsense: true } } }]);
     const e = await rejection(c.listEcus());

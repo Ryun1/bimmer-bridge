@@ -184,6 +184,14 @@ export function engineUnavailable(binary: string, detail?: string, hint: string 
   );
 }
 
+/**
+ * The engine binary is not the one dev/update-mac.sh pinned (enginePin.ts), so it was not started.
+ * engine_unavailable, as an engine that will not start; the message is the pin check's own text.
+ */
+export function enginePinMismatch(message: string): BridgeError {
+  return new BridgeError("engine_unavailable", cleanText(message, 800));
+}
+
 /** A tool's arguments were refused before anything was sent or read; the message says why. */
 export function invalidArguments(message: string): BridgeError {
   return new BridgeError("invalid_arguments", message);

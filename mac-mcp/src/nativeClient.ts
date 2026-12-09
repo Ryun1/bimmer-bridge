@@ -27,7 +27,7 @@ import {
 } from "./apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
 import type { MacLatchEvent } from "./macLatch.js";
-import { BridgeError, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, engineUnavailable } from "./errors.js";
+import { BridgeError, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
 // gate is a mismatch (gateMatches), the others say nothing.
@@ -130,6 +130,11 @@ export interface NativeClientOptions {
    * still sends nothing.
    */
   latched?: (() => string | null) | undefined;
+  /**
+   * Asked before every start of a child, a restart included (enginePin.ts): a message refuses the
+   * start with engine_unavailable and that message, and nothing is spawned; null lets it start.
+   */
+  verifyBinary?: (() => string | null) | undefined;
   log: (m: string) => void;
 }
 
@@ -359,6 +364,8 @@ export class NativeClient implements EdiabasBackend {
   private ensureChild(): Promise<Child> {
     if (this.opts.configError !== undefined) return Promise.reject(configError(this.opts.configError));
     if (this.child) return Promise.resolve(this.child);
+    const refused = this.opts.verifyBinary?.() ?? null;
+    if (refused !== null) return Promise.reject(enginePinMismatch(refused));
     const binary = this.opts.binary;
     const args = ["serve", ...(this.opts.configPath ? ["--config", this.opts.configPath] : [])];
     let proc: ChildProcess;

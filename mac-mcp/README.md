@@ -114,6 +114,17 @@ when that variable is absolute, else `~/.config/bimmer-bridge/config.json`). Tha
 `stateDir` (an absolute folder for the latch): a tool that sends jobs refuses with `config_error`
 while the engine's state folder comes from its environment.
 
+**The engine pin.** `dev/update-mac.sh` pins the Zig engine it builds,
+`ediabasd/zig-out/bin/ediabasd`, in `engine-pin.json` at the repo root (git-ignored: its real path,
+SHA-256 and commit). Before each start of an engine, restarts included, the server resolves the
+binary's real path and checks it (`src/enginePin.ts`): a pinned binary that hashes differently, or
+the checkout's build with no pin for it, starts nothing, and `bridge_health` and every `ediabas_*`
+tool answer `engine_unavailable` saying to run `dev/update-mac.sh` and restart Claude. So any other
+`zig build` in `ediabasd/` makes the bridge refuse until `dev/update-mac.sh` runs again. Any other
+engine path (the .NET reference, a replay or rehearsal build) is not pinned and runs;
+`bridge_health` says which (`Engine pin: matches (…)` or `Engine pin: not pinned (…)`). There is no
+config key for it.
+
 ## Finding the VM
 
 The VM's MAC is `EDIABAS_VM_MAC`, else `vmMac` in `config.local.json`, else the first network

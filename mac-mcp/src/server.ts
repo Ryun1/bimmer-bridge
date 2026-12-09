@@ -31,7 +31,8 @@ import { SWEEP_JOB_TIMEOUT_SECONDS, sweepCall, type SweepDeps } from "./sweep.js
 import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus } from "./census.js";
 import { SWEEP_WORDS, type LoopWords } from "./carLoop.js";
 import { decide, isResumable, SweepStore } from "./sweepState.js";
-import { type DescribeEngineStatus, REPLAY_NOTICE, describeApprovalsWarning, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
+import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
+import { type DescribeEngineStatus, REPLAY_NOTICE, describeApprovalsWarning, enginePinLine, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { NativeClient, gateMatches, type NativeHealth, type SpawnFn } from "./nativeClient.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
@@ -145,6 +146,8 @@ export interface ServerParts {
    * before any ediabas_* tool sends anything, and bridge_health shows it on a line of its own.
    */
   describeHealth?: (() => Promise<NativeHealth>) | undefined;
+  /** Native: the job engine's pin, as bridge_health's line (enginePin.ts); default none shown. */
+  enginePinLine?: (() => string) | undefined;
   /** Native: this Mac's own latch (the job engine's onLatch sets it); default a new one. */
   macLatch?: MacLatch | undefined;
   /** An unknown EDIABAS_BACKEND: every ediabas_* tool reports it as config_error before sending anything. */
@@ -619,7 +622,7 @@ export function buildServer(parts: ServerParts): McpServer {
           // As vm_health: a reviewedJobs change is announced at the next call of any tool.
           ctx.notice = watch.observe(h.approvals, new Date((parts.now ?? Date.now)()));
           const describeEngine = parts.describeHealth ? await describeEngineStatus(parts.describeHealth) : undefined;
-          return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, describeEngine, parts.pinNotes, memoryLatchWarning(macLatch));
+          return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, describeEngine, parts.pinNotes, memoryLatchWarning(macLatch), parts.enginePinLine?.() ?? null);
         }),
     );
 
@@ -1540,6 +1543,8 @@ export interface AppDeps extends DiscoverySources {
   spawnEdiabasd?: SpawnFn;
   /** For tests: the describe engine's request timeout; default DESCRIBE_ENGINE_TIMEOUT_MS. */
   describeEngineTimeoutMs?: number;
+  /** For tests: how an engine binary is judged against the pin before each start; default checkEnginePin. */
+  enginePin?: (binary: string) => EnginePinCheck;
   /** Keeps the Mac awake during a car session; default none. */
   keepAwake?: KeepAwake;
 }
@@ -1601,6 +1606,11 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
       : `${shellQuote(config.ediabasdPath)} unlatch`;
     const macLatch = new MacLatch({ now: deps.now ?? Date.now, log });
+    const enginePin = deps.enginePin ?? ((binary: string) => checkEnginePin(binary));
+    const verify = (binary: string) => () => {
+      const r = enginePin(binary);
+      return r.ok ? null : r.message;
+    };
     const engine = new NativeClient({
       binary: config.ediabasdPath,
       configPath: config.ediabasdConfig,
@@ -1610,6 +1620,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       onLatch: (e) => macLatch.set(e),
       latchedHint: () => requestLostLatchedSentence(macLatch, unlatchCommand),
       latched: () => latchedRefusal(null, macLatch, unlatchCommand),
+      verifyBinary: verify(config.ediabasdPath),
       log,
     });
     log(config.backendError === undefined ? `backend: native (ediabasd at ${config.ediabasdPath})` : `backend: native, no engine started: ${config.backendError}`);
@@ -1623,6 +1634,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
           requestTimeoutMs: deps.describeEngineTimeoutMs ?? DESCRIBE_ENGINE_TIMEOUT_MS,
           unavailableHint: DESCRIBE_ENGINE_UNAVAILABLE_HINT,
           configError: config.backendError,
+          verifyBinary: verify(config.describeEnginePath),
           log,
         })
       : undefined;
@@ -1634,6 +1646,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       describeHealth: describeEngine ? () => describeEngine.health() : undefined,
       unlatchCommand,
       macLatch,
+      enginePinLine: () => enginePinLine(config.ediabasdPath, enginePin(config.ediabasdPath)),
       engineConfigPath: config.ediabasdConfig,
       backendError: config.backendError,
     });

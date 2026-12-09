@@ -18,6 +18,7 @@ import { loadConfig } from "../src/config.js";
 import { itemErrorText } from "../src/formatEdiabas.js";
 import { REPLAY_NOTICE, REPLAY_WARNING } from "../src/format.js";
 import type { KeepAwake } from "../src/keepAwake.js";
+import type { EnginePinCheck } from "../src/enginePin.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
 import { DESCRIBE_ENGINE_TIMEOUT_MS, NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
@@ -1321,7 +1322,7 @@ describe("createAppServer", () => {
     env: Record<string, string>,
     local: Record<string, unknown>,
     script: unknown[],
-    extra: { keepAwake?: KeepAwake; describeScript?: unknown[]; describeEngineTimeoutMs?: number } = {},
+    extra: { keepAwake?: KeepAwake; describeScript?: unknown[]; describeEngineTimeoutMs?: number; enginePin?: (binary: string) => EnginePinCheck } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), "native-app-"));
     const logPath = join(dir, "log.jsonl");
@@ -1350,6 +1351,8 @@ describe("createAppServer", () => {
       networkInterfaces: () => ({}) as never,
       log: () => {},
       spawnEdiabasd,
+      // Hermetic: no test depends on this checkout's engine-pin.json.
+      enginePin: () => ({ ok: true, pinned: null }),
       ...deps,
     });
     const [clientT, serverT] = InMemoryTransport.createLinkedPair();
@@ -1375,6 +1378,73 @@ describe("createAppServer", () => {
     const methods = (entries: ReturnType<typeof read>) => entries.filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { method: string }).method);
     return { client, call, log, describeLog, methods, spawned, commands, dir, close: () => rmSync(dir, { recursive: true, force: true }) };
   }
+
+  describe("the engine pin", () => {
+    const refused = "ediabasd at /x is not the build dev/update-mac.sh pinned: synthetic. Nothing was sent. Tell the user to run dev/update-mac.sh and restart Claude.";
+
+    it("a refused pin starts no engine: bridge_health and every car tool are engine_unavailable with the pin's text", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd" }, [], { enginePin: () => ({ ok: false, message: refused }) });
+      try {
+        expect((await a.call("bridge_health")).text).toBe(`[engine_unavailable] ${refused}`);
+        expect((await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toBe(`[engine_unavailable] ${refused}`);
+        expect(a.spawned).toHaveLength(0);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("the describe engine is checked against the pin too, by its own path", async () => {
+      const asked: string[] = [];
+      const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd", describeEnginePath: ZIG }, [{ answer: { ok: true, result: nativeHealth() } }], {
+        describeScript: [],
+        enginePin: (binary) => {
+          asked.push(binary);
+          return binary === ZIG ? { ok: false, message: refused } : { ok: true, pinned: null };
+        },
+      });
+      try {
+        expect((await a.call("ediabas_describe", { ecu: "NVE_65" })).text).toContain(refused);
+        expect(a.commands).not.toContain(ZIG);
+        expect(asked).toEqual(expect.arrayContaining(["/opt/eb/ediabasd", ZIG]));
+      } finally {
+        a.close();
+      }
+    });
+
+    it("bridge_health says the pin matches, with its commit and date", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd" }, [{ answer: { ok: true, result: zigHealth() } }], {
+        enginePin: () => ({ ok: true, pinned: { commit: "0123abcd-dirty", pinnedAt: "2026-12-09T10:00:00Z" } }),
+      });
+      try {
+        const lines = (await a.call("bridge_health")).text.split("\n");
+        expect(lines).toContain("Engine pin: matches (commit 0123abcd-dirty, pinned 2026-12-09T10:00:00Z)");
+        expect(lines.indexOf("Engine pin: matches (commit 0123abcd-dirty, pinned 2026-12-09T10:00:00Z)")).toBe(lines.findIndex((l) => l.startsWith("Engine: ")) + 1);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("bridge_health warns when the binary changed after the running engine started: its next start is refused", async () => {
+      let calls = 0;
+      const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd" }, [{ answer: { ok: true, result: nativeHealth() } }], {
+        enginePin: () => (calls++ === 0 ? { ok: true, pinned: { commit: "c", pinnedAt: "t" } } : { ok: false, message: refused }),
+      });
+      try {
+        expect((await a.call("bridge_health")).text).toContain(`WARNING: engine pin: the next start of the engine is refused: ${refused}`);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("bridge_health says another engine path is not pinned", async () => {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd" }, [{ answer: { ok: true, result: nativeHealth() } }]);
+      try {
+        expect((await a.call("bridge_health")).text).toContain("Engine pin: not pinned (/opt/eb/ediabasd is not the checkout's build)");
+      } finally {
+        a.close();
+      }
+    });
+  });
 
   describe("describeEnginePath", () => {
     const describeList = { ecu: "NVE_65", variant: "NVE_65", jobCount: 1, jobs: [{ name: "STATUS_FROM_ZIG", comment: "synthetic", verdict: { allowed: true, rule: "read", review: "none" } }] };

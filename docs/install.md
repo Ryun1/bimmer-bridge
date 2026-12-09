@@ -348,6 +348,18 @@ prints what Claude Desktop must run. It never edits a config. Then quit Claude D
 and reopen it: `vm_health` shows the Mac server's version and warns, naming the older side, when
 it differs from the agent's or when a stale server process is still running.
 
+**The engine pin (native).** After it builds the Zig engine, `dev/update-mac.sh` pins it: it
+writes `engine-pin.json` at the repo root (git-ignored, mode 0600) with the real path of
+`ediabasd/zig-out/bin/ediabasd`, its SHA-256 and the commit it was built from (`-dirty` when the
+tree had changes), and prints `Pinned: <path> (sha256 <first 12 digits>)`. Before each start of
+the engine the Mac server checks the binary against it: a pinned binary that hashes differently,
+or the checkout's build with no pin for it, is refused with `engine_unavailable` and nothing
+starts. So any other `zig build` in `ediabasd/` (a test build, a branch you checked out) makes the
+bridge refuse until you run `dev/update-mac.sh` again and restart Claude. `--no-engine` leaves the
+pin as it is. An engine at any other path (the .NET reference through `dev/reference-engine.sh`, a
+replay or rehearsal build) is not pinned and runs; `bridge_health` shows `Engine pin: matches
+(commit …, pinned …)` or `Engine pin: not pinned (… is not the checkout's build)`.
+
 ### Optional keys in `config.local.json` (0.12.0 to 0.14.0)
 
 All are optional; a mistyped value gives a start-up warning naming the key and is ignored, and

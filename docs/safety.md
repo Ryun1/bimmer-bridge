@@ -117,6 +117,21 @@ reach the owner's store. Plan 5's task 15 adds `ediabasd/src/service/device.zig`
 that may name the device open, behind the latch, the gate's identity and the holder check;
 until then the Zig engine opens no device.
 
+**The engine binary is a deliberate install (the pin).** In the VM the agent runs only once the
+owner installs it (`vm-setup/install.ps1`, `vm-setup/update.ps1`). On native, `dev/update-mac.sh`
+pins the one binary it builds, `ediabasd/zig-out/bin/ediabasd`, in `engine-pin.json` at the repo
+root (git-ignored, mode 0600: its real path, SHA-256, commit and time). Before each start of an
+engine, restarts included, the Mac resolves the binary's real path and checks it
+(`mac-mcp/src/enginePin.ts`, called from `ensureChild` in `mac-mcp/src/nativeClient.ts`): a pinned
+path whose SHA-256 differs, and the checkout's Zig build output with no pin for it (no file, a file
+that does not parse, or no entry for that path), start nothing and answer `engine_unavailable`.
+Any other `zig build` in `ediabasd/` therefore makes the bridge refuse until `dev/update-mac.sh`
+runs again. Every other engine path (the .NET reference, a replay build, a rehearsal engine) is
+not pinned and runs; `bridge_health` says `Engine pin: not pinned`. The pin is in the checkout, so
+it guards against a build nobody meant to install, not against someone who can write the
+checkout; an install outside the checkout is plan 11 task 10
+([publish plan](superpowers/plans/2026-12-05-publish.md)).
+
 **The describe engine (opt-in).** With `describeEnginePath` set, `ediabas_list_ecus` and
 `ediabas_describe` go to a second engine, the Zig `ediabasd` (`ediabasd/`), so the verdicts and
 review states `ediabas_describe` shows come from its policy and description screen
