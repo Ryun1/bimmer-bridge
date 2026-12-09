@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -16,6 +17,8 @@ const SCRIPT = "check-public-tree.sh";
 const VIN = ["WB", "AXYZ12", "TEST", "05678"].join("");
 const VIN_HEX = Buffer.from(VIN, "latin1").toString("hex");
 const OWNER_PATH = ["", "Users", "alice", "projects", "x"].join("/");
+// The scrubber's synthetic VIN, which the script's allow list passes by value.
+const SYNTH_VIN = ["WBASYNTH", "0TEST1234"].join("");
 
 // Git with no global or system settings (no signing, no hooks of the owner's).
 const gitEnv = (home: string) => ({
@@ -58,6 +61,8 @@ function check(args: string[] = [], cwd = tmp) {
 }
 
 const lines = (s: string) => s.split("\n").filter((l) => l !== "");
+// The script's own allow list holds the synthetic VIN, so the copy in each scratch repo is an allowed hit.
+const notTheScript = (l: string) => !l.startsWith(`allowed: vin: dev/${SCRIPT}:`);
 
 beforeEach(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), "public-tree-")));
@@ -155,7 +160,7 @@ describe("check-public-tree.sh with one offender per rule", () => {
     expect(check()).toMatchObject({ status: 0, stdout: "" });
     const shown = check(["--show-allowed"]);
     expect(shown.status).toBe(0);
-    expect(lines(shown.stdout)).toEqual([
+    expect(lines(shown.stdout).filter(notTheScript)).toEqual([
       expect.stringMatching(/^allowed: bmw-file: vm-agent\/EdiabasAgent\/Ediabas\/Api32\.cs .*\(allowed: .+\)$/),
     ]);
   });
@@ -201,6 +206,119 @@ describe("check-public-tree.sh --history", () => {
   });
 });
 
+describe("check-public-tree.sh after review", () => {
+  it("finds a VIN that starts inside a mixed-case window it passed over (I2)", () => {
+    put("notes/a.txt", `xwb${VIN}\n`);
+    commit("a", "notes");
+    const r = check();
+    expect(lines(r.stdout)).toEqual([expect.stringMatching(/^vin: notes\/a\.txt:1 /)]);
+    expect(r.status).toBe(1);
+  });
+
+  it("passes the synthetic VIN by its value, in any file, but not another VIN in an allowed file (I3)", () => {
+    put("notes/synth.md", `the scrubber's ${SYNTH_VIN}\n`);
+    put("docs/superpowers/plans/2026-12-05-publish.md", `synthetic ${SYNTH_VIN}\nreal ${VIN}\n`);
+    put("dev/test/scrub.test.ts", `const v = "${VIN}";\n`);
+    commit("a", "notes", "docs", "dev/test");
+    const r = check(["--show-allowed"]);
+    const out = lines(r.stdout);
+    expect(out.filter((l) => !l.startsWith("allowed: ")).sort()).toEqual([
+      expect.stringMatching(/^vin: dev\/test\/scrub\.test\.ts:1 /),
+      expect.stringMatching(/^vin: docs\/superpowers\/plans\/2026-12-05-publish\.md:2 /),
+    ]);
+    expect(out.filter((l) => l.startsWith("allowed: ")).filter(notTheScript).sort()).toEqual([
+      expect.stringMatching(/^allowed: vin: docs\/superpowers\/plans\/2026-12-05-publish\.md:1 /),
+      expect.stringMatching(/^allowed: vin: notes\/synth\.md:1 /),
+    ]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).not.toContain(SYNTH_VIN);
+  });
+
+  it("reads hex VINs with separators, 0x prefixes, lower-case digits and an odd start (M1)", () => {
+    const bytes = [...Buffer.from(VIN, "latin1")].map((b) => b.toString(16).padStart(2, "0"));
+    put("notes/spaced.txt", `${bytes.join(" ").toUpperCase()}\n`);
+    put("notes/commas.txt", `{${bytes.map((b) => `0x${b}`).join(", ")}}\n`);
+    put("notes/dashes.txt", `${bytes.join("-")}\n`);
+    put("notes/odd.txt", `a${bytes.join("")}\n`);
+    commit("a", "notes");
+    const r = check();
+    expect(lines(r.stdout).sort()).toEqual([
+      expect.stringMatching(/^vin: notes\/commas\.txt:1 /),
+      expect.stringMatching(/^vin: notes\/dashes\.txt:1 /),
+      expect.stringMatching(/^vin: notes\/odd\.txt:1 /),
+      expect.stringMatching(/^vin: notes\/spaced\.txt:1 /),
+    ]);
+  });
+
+  it("reads inside a gzip file (M2)", () => {
+    put("notes/trace.gz", gzipSync(Buffer.from(`one\nthe car ${VIN}\n`)));
+    commit("a", "notes");
+    const r = check();
+    expect(lines(r.stdout)).toEqual([expect.stringMatching(/^vin: notes\/trace\.gz:2 .*gzip/)]);
+    expect(r.status).toBe(1);
+  });
+
+  it("finds Windows and Linux home folders, but not the tests' names (M3)", () => {
+    put("src/win.ts", 'const p = "C:\\\\Users\\\\' + "alice" + '\\\\x";\n');
+    put("src/win1.txt", "C:\\Users\\" + "alice" + "\\x\n");
+    put("src/linux.sh", "cd /home/" + "alice" + "/x\n");
+    put("src/ok.ts", 'const a = "/home/t/.local"; const b = "C:\\\\Users\\\\synthuser\\\\x"; const c = "$ROOT/home/.local";\n');
+    commit("a", "src");
+    const r = check();
+    expect(lines(r.stdout).sort()).toEqual([
+      expect.stringMatching(/^owner-path: src\/linux\.sh:1 /),
+      expect.stringMatching(/^owner-path: src\/win\.ts:1 /),
+      expect.stringMatching(/^owner-path: src\/win1\.txt:1 /),
+    ]);
+  });
+
+  it("reads a file whose name holds a newline, and prints the name on one line (M4)", () => {
+    put("notes/a\nb.md", `${VIN}\n`);
+    commit("a", "notes");
+    const r = check();
+    expect(lines(r.stdout)).toEqual([expect.stringMatching(/^vin: notes\/a\\nb\.md:1 /)]);
+  });
+
+  it("names a recording's key only by its first part (M5), and reads .jsonl and .ndjson (M6)", () => {
+    put("dev/a.jsonl", '{"ID_BMW_NR": "1"}\n');
+    put("mac-mcp/test/data/b.ndjson", '{"SERIENNUMMER": "1"}\n');
+    commit("a", "dev", "mac-mcp");
+    const r = check();
+    expect(lines(r.stdout).sort()).toEqual([
+      expect.stringMatching(/^recording: dev\/a\.jsonl /),
+      expect.stringMatching(/^recording: mac-mcp\/test\/data\/b\.ndjson /),
+    ]);
+    expect(r.stdout).not.toContain("BMW_NR");
+    expect(r.stdout).not.toContain("SERIENNUMMER");
+  });
+
+  it("finds .env.local as well as .env (M7)", () => {
+    put("app/.env.local", "A=1\n");
+    commit("a", "app");
+    expect(lines(check().stdout)).toEqual([expect.stringMatching(/^local-config: app\/\.env\.local /)]);
+  });
+
+  it("names the commit of a path with glob characters literally (M8)", () => {
+    put("ecu/xy.prg", "x");
+    commit("first", "ecu/xy.prg");
+    put("ecu/x*.prg", "y");
+    commit("second", "ecu/x*.prg");
+    const second = git("rev-parse", "--short", "HEAD");
+    const out = lines(check(["--history"]).stdout);
+    expect(out).toContainEqual(expect.stringMatching(new RegExp(`^bmw-file: ecu/x\\*\\.prg .*\\(commit ${second}\\)$`)));
+  });
+
+  it("finds in --history a path with non-ASCII characters that a later commit removed (I1)", () => {
+    put("ecu/Mötor.prg", "x");
+    commit("add", "ecu");
+    git("rm", "-q", "ecu/Mötor.prg");
+    git("commit", "-q", "-m", "remove");
+    const r = check(["--history"]);
+    expect(lines(r.stdout)).toEqual([expect.stringMatching(/^bmw-file: ecu\/Mötor\.prg /)]);
+    expect(r.status).toBe(1);
+  });
+});
+
 describe("check-public-tree.sh on this repo", () => {
   it("passes, and every entry of its allow list still matches a hit", () => {
     const r = check(["--show-allowed"], repoRoot);
@@ -215,8 +333,13 @@ describe("check-public-tree.sh on this repo", () => {
       .filter((l) => l.trim() !== "" && !l.startsWith("#"))
       .map((l) => l.split("\t"));
     expect(entries.length).toBeGreaterThan(0);
-    for (const [rule, path] of entries) {
-      expect(lines(r.stdout).some((l) => l.startsWith(`allowed: ${rule}: ${path}`)), `${rule} ${path}`).toBe(true);
+    // An entry is by path (rule<TAB>path<TAB>reason) or, for a content rule, by value
+    // (rule<TAB>value:VALUE<TAB>reason): a value entry is matched by its reason, which the line shows.
+    for (const [rule = "", path = "", reason = ""] of entries) {
+      const used = path.startsWith("value:")
+        ? lines(r.stdout).some((l) => l.startsWith(`allowed: ${rule}: `) && l.endsWith(`(allowed: ${reason})`))
+        : lines(r.stdout).some((l) => l.startsWith(`allowed: ${rule}: ${path}`));
+      expect(used, `${rule} ${path}`).toBe(true);
     }
-  });
+  }, 30_000);
 });
