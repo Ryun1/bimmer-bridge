@@ -2691,6 +2691,156 @@
       }
     },
     {
+      "name": "group: a cached variant that exists only as a .grp, a screened job",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": {"FIX_GROUP": {"sha256": "sha256(fix_group.grp)", "variant": "fix_group"}}, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}},
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "_JOBCOMMENTS", "args": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          },
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 ediabas_error FIX_GROUP STATUS_TYPEN -",
+          "job 502 ediabas_error FIX_GROUP _JOBCOMMENTS -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_group"
+          }
+        },
+        "opens": 0
+      }
+    },
+    {
+      "name": "group: a cached variant that exists only as a .grp, describe",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": {"FIX_GROUP": {"sha256": "sha256(fix_group.grp)", "variant": "fix_group"}}, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "describe", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}},
+          {"method": "describe", "params": {"ecu": "FIX_GROUP"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          },
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "describe 502 ediabas_error FIX_GROUP STATUS_TYPEN -",
+          "describe 502 ediabas_error FIX_GROUP - -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_group"
+          }
+        },
+        "opens": 0
+      }
+    },
+    {
+      "name": "group: a cached variant with no file, describe",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": {"FIX_GROUP": {"sha256": "sha256(fix_group.grp)", "variant": "fix_gone"}}, "latch": null, "holders": null,
+        "recordings": [],
+        "requests": [
+          {"method": "describe", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}},
+          {"method": "describe", "params": {"ecu": "FIX_GROUP"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          },
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "describe 502 ediabas_error FIX_GROUP STATUS_TYPEN -",
+          "describe 502 ediabas_error FIX_GROUP - -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_gone"
+          }
+        },
+        "opens": 0
+      }
+    },
+    {
       "name": "batch: three items, one refused by name, one open and one ENDE",
       "given": {
         "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},

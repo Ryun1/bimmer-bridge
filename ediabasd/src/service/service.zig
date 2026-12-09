@@ -273,9 +273,12 @@ pub const Service = struct {
                 }
                 break :file switch (try runs.file(arena, ecu)) {
                     .file => |f| f,
-                    // Resolved, but no variant was stored: screen the group's own file, which
-                    // the screen never reads as an SGBD (sgbd_unreadable): it fails closed.
-                    .at_car => ecu,
+                    // Resolved, but no variant was stored: nothing names the SGBD the group
+                    // stands for, so the job fails closed, as an SGBD that cannot be read
+                    // (the reference always stores the variant it resolved). The read the
+                    // screen would make next passes the same policy and gate checks as the
+                    // resolution did, so this is where it would fail.
+                    .at_car => return try describe.unreadable(arena, ecu, "a group file is not an SGBD; the screen reads its variant"),
                 };
             },
         };

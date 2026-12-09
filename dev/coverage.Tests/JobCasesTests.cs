@@ -94,6 +94,9 @@ public sealed class JobCasesTests : IDisposable
         "group: a stale .grp hash is a miss",
         "group: IDENTIFIKATION gives no variant",
         "group: an exact name on a group",
+        "group: a cached variant that exists only as a .grp, a screened job",
+        "group: a cached variant that exists only as a .grp, describe",
+        "group: a cached variant with no file, describe",
         "batch: three items, one refused by name, one open and one ENDE",
         "batch: 20 items",
         "timeout: STATUS_ENDLOS with timeoutSeconds 1",
@@ -114,8 +117,10 @@ public sealed class JobCasesTests : IDisposable
     /// added thirteen (60, P5-R14): the "screen: shape:" cases, one per info-section shape on
     /// fix_shapes.prg in which EdiabasLib's reading of a description differs from sgbd.zig's,
     /// and two controls (a lower-case key neither reads), so this file holds the reference's own
-    /// answer for each.
-    const int CaseCount = 60;
+    /// answer for each. The follow-up of PR #82 added three (63): a group whose cached variant
+    /// exists only as a .grp (a screened job and an offline job; describe) and one whose cached
+    /// variant has no file at all (describe).
+    const int CaseCount = 63;
 
     /// Every given.config port: a path that names no device.
     const string NoDevicePort = "/dev/does-not-exist-ediabasd";

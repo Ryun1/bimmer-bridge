@@ -590,6 +590,18 @@ pub const EngineRunner = struct {
             if (p.kind == .resolve) return .{};
         }
 
+        if (p.variant) |v| {
+            // A cached variant is the name IDENTIFIKATION gave, and upstream never resolves that
+            // name again: it opens <variant>.prg (EdiabasNet.cs:5378), and the job fails with
+            // SYS-0000 when there is none, as NativeEdiabasApi.Run answers it. Resolving it would
+            // run the group's identification offline.
+            const is_group = (self.groupHash(a, v) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unreadable => return sysFailure(),
+            }) != null;
+            if (is_group) return self.failedOn(ed, .{ .failed = "ExecuteJobPrivate: Open SGBD failed: a group's variant is a group file, not an SGBD" });
+        }
+
         try ed.setArgs(.{ .binary = p.args });
         try ed.setStdArgs(.{ .binary = "" });
         ed.setResultsRequest(p.results) catch |e| switch (e) {
