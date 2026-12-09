@@ -37,8 +37,9 @@
 //! cancel never waits for one. The job's thread reads the pointer without it, since only that
 //! thread changes it. `cancel` (the engine runner's, service/engine_runner.zig) cancels the open
 //! session, so a send or a receive already waiting returns cancelled at once, and a session taken
-//! after it is cancelled as it is taken. A job's own std.Io cancel is looked at before each cable
-//! call, not during one: on its own it leaves a receive to wait out its SGBD-given timeout.
+//! after it is cancelled as it is taken. The link looks at that cancel, and a job's own std.Io
+//! cancel, before each cable call, each repeat and each slice of a wait; the session's cancel
+//! ends a receive already waiting.
 
 const std = @import("std");
 const kline = @import("kline");
@@ -1118,12 +1119,10 @@ test "cancel from another thread ends a receive that is waiting; a session opene
     // by order: the cancel lands from another thread, joined, before the receive; libkline's own
     // tests hold that a device receive in progress returns cancelled (receiveCancellable).
     var b: Bench = undefined;
-    // Each cancelled transmit sends (a recording's send is not cancelled) and stops at the echo
-    // read, which libkline answers cancelled before it reads the recording.
+    // A cancelled transmit sends nothing: the link sees the pending cancel before the send
+    // (sweep 2026-12-09 F1), and libkline's send answers cancelled too.
     try b.initJson(
-        \\[{"op": "send", "hex": "8212F11A801F"},
-        \\ {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"},
-        \\ {"op": "send", "hex": "8212F11A801F"},
+        \\[{"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"},
         \\ {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
     , false);
     defer b.deinit();

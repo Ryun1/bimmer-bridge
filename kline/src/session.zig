@@ -530,11 +530,13 @@ pub const Session = struct {
         return .ok;
     }
 
-    /// Gate first (a refusal latches until close), then the line: paced byte by byte when an
-    /// inter-byte time is set, otherwise written whole. The cable's echo is the caller's.
+    /// Gate first (a refusal latches until close, cancelled or not), then the cancel, then the
+    /// line: paced byte by byte when an inter-byte time is set, otherwise written whole. The
+    /// cable's echo is the caller's.
     pub fn send(self: *Session, bytes: []const u8) Reason {
         if (self.latched) return self.done(.gate_refused);
         if (gate.check(self.concept, bytes)) |refusal| return self.latch(.send, refusal, self.concept, bytes);
+        if (self.cancelled.load(.acquire)) return self.done(.cancelled);
         switch (self.device) {
             .replay => |*r| {
                 const res = r.send(bytes);
@@ -1022,6 +1024,24 @@ test "recorder writes every event" {
     try testing.expectEqualStrings("open,concept,line,send,recv,close", ops.items);
     try testing.expectEqualSlices(u8, &ident, r.events[3].bytes);
     try testing.expectEqualSlices(u8, &.{ 0x82, 0xF1, 0x12, 0x5A, 0x80, 0x5F }, r.events[4].bytes);
+}
+
+test "a send while cancelled writes nothing, paced or not; a refused frame still latches first" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    s.cancel(true);
+    try testing.expectEqual(Reason.cancelled, s.send(&ident));
+    try testing.expectEqual(Reason.ok, s.setInterByte(5));
+    try testing.expectEqual(Reason.cancelled, s.send(&ident));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqual(@as(usize, 0), readMaster(pty.master, &buf, 50));
+    try testing.expectEqual(Reason.gate_refused, s.send(&clear_faults));
+    try testing.expect(s.refusal.?.what == .send);
 }
 
 test "a DSR read on a device is recorded, and the open event carries the format version" {

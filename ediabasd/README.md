@@ -726,9 +726,11 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   at this layer no job timeout exists to end it. At the cap the transmit ends as upstream's loop
   ends after its last attempt: that attempt's answer, `IFH-0011` reported as `IFH-0010`. Upstream's
   wrap of `0xFFFFFFFF` repeats to no attempt at all (an empty answer, no error) is kept. A job's
-  cancel is also looked at before each repeat (ruling P4-F2), which changes nothing on the wire.
-  Held by the tests "retries: one transmit makes at most 256 attempts, whatever CommRepeats is; at
-  the cap it ends with the last attempt's answer" and "retries: at a silent module CommRepeats
+  cancel is also looked at before each repeat (ruling P4-F2): under the job service that is the
+  runner's break, which the link keeps until the next job starts (`cancel_pending`), since a
+  job's `std.Thread` gets no std.Io cancel (sweep 2026-12-09 F1); a cancelled transmit then stops
+  before its next send. Held by the tests "retries: one transmit makes at most 256 attempts,
+  whatever CommRepeats is; at the cap it ends with the last attempt's answer" and "retries: at a silent module CommRepeats
   0x7FFFFFFF or 300 makes exactly 256 attempts and ends with the timeout's error; 255 is not cut
   short" (and its KWP2000\* twin). The cost if rejected: a module that never answers is polled
   until the job's timeout, or for ever where there is none; an SGBD that asks for more than 255

@@ -123,9 +123,10 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
 - **Inter-byte time.** With `kline_set_interbyte(ms)` the bytes of one send are paced as
   EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
   sees whole telegrams.
-- **Cancel.** `kline_cancel(k, 1)` makes a blocked send or receive return `KLINE_CANCELLED`
-  within about 10 ms, also while a paced send waits out a long inter-byte time;
-  `kline_cancel(k, 0)` clears it.
+- **Cancel.** `kline_cancel(k, 1)` makes a send or receive return `KLINE_CANCELLED`: a send
+  made while it is set writes nothing (the gate still judges it first, so a refused frame
+  latches), and a blocked receive or a paced send waiting out a long inter-byte time returns
+  within about 10 ms; `kline_cancel(k, 0)` clears it.
 - **Latency.** `kline_open` sets the FTDI latency timer to 1 ms; `kline_open_ex` takes 1 or
   16 (anything else is `KLINE_UNSUPPORTED` before anything opens), for M2's echo measurement.
   `kline_latency` returns what the open applied (`"1ms"`, `"16ms"`, or `"unsupported"` when

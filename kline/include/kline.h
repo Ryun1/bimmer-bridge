@@ -95,7 +95,7 @@ int  kline_set_interbyte(kline_t *k, uint32_t ms);
 int  kline_send(kline_t *k, const uint8_t *data, size_t len);
 int  kline_receive(kline_t *k, uint8_t *buf, size_t len, uint32_t timeout_ms, uint32_t tel_end_ms);
 int  kline_purge(kline_t *k);
-void kline_cancel(kline_t *k, int on);              /* thread-safe */
+void kline_cancel(kline_t *k, int on);              /* thread-safe; while on, send and receive return KLINE_CANCELLED */
 int  kline_last_error(kline_t *k);                  /* sticky KLINE_GATE_REFUSED once latched */
 /* What the gate refused first, when the handle latched. */
 typedef struct {
