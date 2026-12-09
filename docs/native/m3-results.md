@@ -15,13 +15,15 @@ group file's `describe` is `needs_car` on both engines.
 Status: done (2026-12-01). `describeFile`: no difference. `describe`: one difference, in one
 file, one class (section 4), accepted as a documented difference (the ruling is in section 4).
 
-This file has six parts. Sections 1 to 5 are this comparison. Sections 6 to 10,
+This file has seven parts. Sections 1 to 5 are this comparison. Sections 6 to 10,
 [part 2](#part-2-the-parity-harness), are the parity harness (2026-12-05). Sections 11 to 19,
 [part 3](#part-3-the-interpreter-core), are the interpreter core (2026-12-05). Sections 20 to 28,
 [part 4](#part-4-jobs-and-the-outside), are the interpreter's jobs and the outside (2026-12-06).
 Sections 29 to 38, [part 5](#part-5-the-bmw-fast-link), are the BMW-FAST link (2026-12-06).
 Sections 39 to 49, [part 6](#part-6-the-job-service-and-the-desk-gate), are the job service and
 the desk gate (2026-12-07 to 2026-12-09).
+Sections 50 on, [part 7](#part-7-trip-e), are trip E, the Zig engine at the car (from
+2026-12-09).
 
 ---
 
@@ -3006,3 +3008,217 @@ From plan 5's ledger, rulings and reviews, and the runs after it.
   was not part of task 16's run.
 - **DS2** (P10, Ryan's D9: after publish), D-CAN (D41) and the other concepts the gate refuses, as
   in part 5.
+
+---
+
+# Part 7: Trip E
+
+Plan: [trip E](../superpowers/plans/2026-12-05-trip-e.md) (the roadmap's phase P6), tasks 5 to
+7 so far: the assumptions checked, the trip worktree and its builds, `~/m2/trip-e.sh`, the
+rehearsals on replay and the bare-cable desk run. Tasks 8 and 9 (the car, the desk comparison)
+add to this part.
+
+**Nothing here talks to a car.** Only task 7 opens a device: the real cable, its OBD end loose.
+Task 5 built the engines, wrote the script and ran three of its steps that start no engine
+(the usage, `setup`, and `zig-c` refused before anything starts). The only engine processes were the two replay builds' `health` on an empty
+recording, in a temp state folder, for the texts of section 50. Task 6's three rehearsals ran the
+same two replay builds on recordings (section 53). Task 7 ran the two installed
+engines on that cable, with no 12 V and nothing behind it (section 54). The script and every
+output are under `~/m2/`, outside the repo.
+
+Status: task 5, steps 1 to 6, on 2026-12-09: Ryan read the script through that day (section
+52). His read of part 6 (A1) is pending. Task 6, the three rehearsals on replay and R1's desk
+comparison, on 2026-12-09: as written (section 53). Task 7, the bare-cable desk run and `pin`,
+on 2026-12-09: every line as expected (section 54). Task 8, the car, may follow.
+
+## 50. Before: the assumptions, checked
+
+Checked on 2026-12-09 against the trip worktree's commit `dd7684d` (section 51), the M2 outputs
+under `~/m2` and the corpus outputs under `~/m3/e`. The plan's "Amended at task 5" records each
+that does not hold as written.
+
+| | Verdict |
+|---|---|
+| A1: plans 3 to 5 merged, P5's desk gate written up and read by Ryan | **Holds except** that part 6 (sections 39 to 49) is on PR #84 (`docs/m3-part6-desk-gate`, `913ee43`), not yet merged, and **Ryan's read of it is pending**. Plans 3 and 4: PRs #72 and #73; plan 5's tasks 1 to 13: PR #76; tasks 18 (steps 1 to 4) and 19: PR #77; task 14's fix: PR #82; trip E's tasks 1 to 4: PR #74. |
+| A2: the installed Zig engine runs jobs on a real device | **Holds only on the held branch**: plan 5's task 15, the device opener, is on `native/zig-9-device-opener` at `dd7684d` (`main` `c07cf69` merged in, every suite green), unpushed; on `main` the installed binary answers `no_interpreter`. At `dd7684d`: `zig build -Doptimize=ReleaseSafe` installs `ediabasd/zig-out/bin/ediabasd` (with `-Drequire_test_ecu=true` too, since PR #79); `health` names `ediabasd-zig` and gives `cable.state`, `cable.holders`, `gate.matches` and `latch`; the config keys include `ecuPath`, `recordDir` and `latencyMs`; the state folder's `latch.json` and `variants.json` are the .NET engine's; the opener checks the latch, the gate's identity, the port and the holders, in that order, before it opens the device ([ediabasd/README.md](../../ediabasd/README.md#what-keeps-the-installed-binary-from-the-cable)). The bare-cable desk pre-run of 2026-12-07 (`~/m2/e-desk-pre`, on an earlier commit of the held branch) saw both engines' `health` `free` with no holders and the gate matching, a latch file that cannot be read answered `frame_refused` with `latched: true`, a holder answered `cable_in_use` naming it, and the two engines made the same 11 cable calls. |
+| A3: P5's replay builds | **Holds.** Both build as the plan names them (section 51). Their `health` on an empty recording: `cable.state` `replay`, the engine names `ediabasd-zig` and `ediabasd-net`, `latch` null, `gate.matches` true. `mac-mcp/src/format.ts` prints `WARNING: this engine is a replay build` for a replay cable and `Engine: <name> <version>, libkline …`, which `mcp-call --engine` reads. Both builds need `XDG_STATE_HOME` set to a folder of their own (one `replay-build` marker, the same name in both), which the script's rehearsal mode sets. |
+| A4: corpus e | **Holds.** `dev/m2-corpus.ts` split trips B, C and D into 26 sessions from 14 files (part 5, section 33); the outputs, the derived recordings and each engine's runs are under `~/m3/e`. |
+| A5: `EDIABASD_PATH` chooses the engine | **Holds.** Plan 7 (PR #83, draft) has not landed: at `dd7684d`, `mac-mcp/src/config.ts` takes `enginePath("ediabasdPath", "EDIABASD_PATH")`, the variable before `config.local.json`, else the .NET Release build. |
+| A6: libkline's recording | **Holds.** The ops `kline/src/recording.zig` writes are the plan's list, `open` with `"v":2`, one file per process and second (`kline-<UTC second>-<pid>.jsonl`). |
+| A7: the M2 outputs | **Holds.** `~/m2/c-native.jsonl`: 20 lines, 19 `ok` and `D_PGS FS_LESEN` `ediabas_error`, and it is a run of `dev/m2/session-c.json` by `checkExpected` (the script's `check`). `~/m2/c`: 9 files, 20 sessions, 35 sends. `~/m2/d/first` and `~/m2/d/second`: one recording each. `~/m2/vm-state.mjs` is there, and the modules it imports exist in the trip worktree's build. |
+
+## 51. The trip worktree and its builds
+
+`git worktree add --detach .worktrees/trip-e dd7684d` (the plan's step 2, amended: the held
+branch, not `origin/main`; no `git fetch`), `third_party/ediabaslib` at `5e9efc532`. Zig 0.16.0,
+.NET SDK 10.0.404, Node v24.16.0, Mac server 0.14.0. Each command ran in the foreground through
+the load gate, with the Zig cache in temp space. The worktree has no `config.local.json` and
+`git status --porcelain` is empty after the builds.
+
+| Command | Result |
+|---|---|
+| `(cd mac-mcp && npm ci && npm run build)` | exit 0; `mac-mcp/dist`, 50 `.js` files |
+| `$D build -c Release engine/ediabasd-net` | 0 warnings, 0 errors |
+| `(cd ediabasd && zig build -Doptimize=ReleaseSafe -Drequire_test_ecu=true)` | exit 0; `Build Summary: 19/19 steps succeeded; 923/933 tests passed (10 skipped)`. The output carries one `failed command:` line under a test's two `P5-R14 (e)` count lines: Zig 0.16's way of showing a passing test's stderr, not a failure |
+| `(cd ediabasd && zig build replay)` | exit 0; `27/27 steps succeeded; 995/1006 tests passed (11 skipped)`; `zig-out/bin/ediabasd` untouched |
+| `$D build -c Release dev/ediabasd-replay` | 0 warnings, 0 errors |
+
+The 10 and 11 skipped tests are the case-sensitive-folder tests of section 40.
+
+SHA-256 of what was built at `dd7684d` (task 7's `pin` records the files the trip runs, again,
+after the rehearsals):
+
+| File | SHA-256 |
+|---|---|
+| `engine/ediabasd-net/bin/Release/net10.0/ediabasd` (apphost) | `3db800b2c33f443548ff1699f08fef90cb8868baddeeb090ba40e5e5704f9134` |
+| `engine/ediabasd-net/bin/Release/net10.0/ediabasd.dll` | `6ca226c4713912266a858c066df8b2abe72548fd95c00481706b4ce44d96255e` |
+| `engine/ediabasd-net/bin/Release/net10.0/libkline.dylib` | `d61a24ed82fd70d1257b2c5ab877883994fe7c05b53625472953eb933f8ec5a2` |
+| `ediabasd/zig-out/bin/ediabasd` (ReleaseSafe) | `6c3bd9107be249e26f61c1195facb480fb5b4787cb4fef061ed9fe4a7e660525` |
+| `ediabasd/zig-out/dev/ediabasd-replay` | `9d81b61d5bde579521a860ed3812a47dd0e4ea54465ab42300e907aef782e482` |
+| `dev/ediabasd-replay/bin/Release/net10.0/ediabasd-replay` (apphost) | `f1a411ce136b442bc56ce83e9702869f8eeedb8596c48de61033a71ce9694fca` |
+| `dev/ediabasd-replay/bin/Release/net10.0/ediabasd-replay.dll` | `6bf40d2602a63aed5dc62f21417b3dd448241171c17d122cf6a9ad18a387de23` |
+| `mac-mcp/dist/index.js` | `6ec37d508133aa18e5413a0b5c882e2208657b6fd65938e59068dde44516cbf2` |
+
+## 52. The script
+
+`~/m2/trip-e.sh`, mode 0755, 225 lines, SHA-256
+`179d5f9a09df80506ca38a09a46fcb06ff4466835ca0066115d9ad45a1cd4aec`. It is the plan's step 3 text
+with two changes, both in the plan's "Amended at task 5": `pin` hashes every file of the .NET
+build folder (the apphost `$NET` holds none of the engine's code), and `check` in car mode also
+needs `git status --porcelain` empty in the trip worktree. Every flag, text and exit code it
+relies on is the tools' as built (the plan's "Tasks 1 to 4 as built").
+
+Step 4, the three checks that start no engine:
+
+| Command | Expected | Seen |
+|---|---|---|
+| `zsh -n ~/m2/trip-e.sh && ~/m2/trip-e.sh; echo "exit $?"` | the usage block, `exit 2` | the 27-line comment block, `exit 2`; nothing created |
+| `~/m2/trip-e.sh setup && ls ~/m2/e/cfg && cat ~/m2/e/cfg/zig-c.json` | six configs; `zig-c.json` has `ecuPath`, `recordDir` `…/m2/e/rec/zig-c`, `latencyMs` 1, no other key | `[setup] done`; `net-ident`, `net-volts`, `zig-c`, `zig-faults`, `zig-ident-1`, `zig-ident-2` `.json`; `zig-c.json` exactly those three keys, `latencyMs` 1 |
+| a second `setup` | `REFUSED` | `REFUSED: …/m2/e/cfg exists; setup already ran`, exit 1 |
+| `~/m2/trip-e.sh zig-c; echo "exit $?"` | `REFUSED: the Zig IDENTs did not pass. IGNITION OFF. …`, `exit 1`, no file under `~/m2/e/rec/zig-c` | as expected, `exit 1`; `rec/zig-c` empty; no `ediabasd` process |
+
+`~/m2/e` now holds `cfg/` (six configs), six empty `rec/` folders, `xdg-mcp/bimmer-bridge/config.json`
+(a copy of `zig-faults.json`), an empty `mcp-data/`, `vm-state.mjs` (pointed at the trip
+worktree) and `trip-e.log` (step 4's lines). This is the trip's own folder: task 8's list of
+what `~/m2/e/` may hold is this, plus `pin`'s two files and `check`'s `variants.before.json`.
+The rehearsals (task 6) use their own `TRIP_E_DIR`, and task 7 `~/m2/e-desk`.
+
+- [x] **Ryan has read `~/m2/trip-e.sh` through** (task 5, step 5) on 2026-12-09, at SHA-256
+  `179d5f9a09df80506ca38a09a46fcb06ff4466835ca0066115d9ad45a1cd4aec`, and accepted its two
+  changes from the plan (`pin` hashes the whole .NET build folder; `check` in car mode needs a
+  clean trip worktree). A script with another hash is read again.
+
+## 53. Rehearsals on replay (task 6)
+
+Run on 2026-12-09, 13:04 to 13:06, one at a time from fresh folders, with the script at the
+SHA-256 of section 52 (checked before and after) and the trip worktree at `dd7684d`, clean.
+`NET_DEV` and `ZIG_DEV` are the two replay builds of section 51 (not rebuilt). No installed
+engine ran, no device was opened, and `~/m2/e` (the trip's own folder) was not touched.
+
+The sources are corpus e's derived recordings (part 5, section 33: the ones a strict replay
+accepts, `open` with `"v":2`), copied as regular files into one folder per step under
+`~/m2/e-rehearsal/src/`:
+
+| Variable | Folder holds | From trip |
+|---|---|---|
+| `SRC_VOLTS` | `c-19.jsonl` (`KOMB60 STATUS_KLEMMENSPANNUNG`) | C |
+| `SRC_IDENT` | `d-first-01.jsonl` (`NVE_65 IDENT`) | D, first |
+| `SRC_C` | `c-01.jsonl` to `c-20.jsonl` (session C, one per job) | C |
+| `SRC_FAULTS` | `c-05.jsonl` (`NVE_65 FS_LESEN`) | C |
+| `EMPTY` | `~/m2/e-rehearsal-empty/empty-01.jsonl`, the plan's two lines | |
+
+**R1, everything passes** (`~/m2/e-rehearsal`): as written. Every step ended `done`, exit 0.
+
+| Step | Expected | Seen |
+|---|---|---|
+| `setup`, `check` | `check` ends with two `\| ready` lines naming `cable replay` | `ediabasd-net 0.1.0, cable replay …/src/ident, gate v2 5582f713aa89, policy 7 \| ready` and `ediabasd-zig 0.14.0, cable replay …/src/c, … \| ready`; before them `c-native.jsonl is a run of dev/m2/session-c.json`; `done` |
+| `net-volts` | `native: ediabasd-net …`, `KOMB60 STATUS_KLEMMENSPANNUNG: ok`, `battery: 12047 mV` | as expected; the battery line reads `battery: 12047 mV (the trip ends below 11800)` |
+| `net-ident` | (no line named) | `NVE_65 IDENT: ok`, `1 jobs in 0 s` |
+| `zig-ident-1`, `zig-ident-2` | each ends `IDENT TRIPWIRE: PASS` | each: `NVE_65 IDENT: match`, `match 1`, `IFH-0003: net 0, zig 0`, `All 11 calls are the same, and so is everything they returned.`, `IDENT TRIPWIRE: PASS (zig-ident-N)` |
+| `zig-c` | 20 lines, 19 `ok` and `D_PGS FS_LESEN: [ediabas_error]`, then `All 210 line changes and sends are the same` | as expected, `20 jobs in 2 s`; the last line goes on `; receives and what they returned were not compared.` (`net-1204: 20 sessions, 307 calls; zig: 20 sessions, 315 calls`: `--requests` compares line changes and sends only) |
+| `zig-faults` | `## bridge_health` whose only `WARNING` is the replay one; `## ediabas_read_faults` with `NVE_65`'s table | as expected: one `WARNING: this engine is a replay build: …` line, `Engine: ediabasd-zig 0.14.0`, the gate and policy matching the Mac's; `NVE_65` `Fault memory: no faults stored.` under `REPLAY BUILD: this answer comes from a recording, not from the car.` |
+| `after` | (both engines, the timing table, the files) | both `\| ready`, 8 timing rows (latency `-`, 0 refused), six output files |
+| the owner's state | nothing new under `~/.local/state/bimmer-bridge` or `~/Library/Application Support/ediabas-bridge` | their listings before and after all three rehearsals are the same; the engines' state went to `~/m2/e-rehearsal*/state` |
+
+**R1's desk comparison** (task 9, steps 1 to 5, with `~/m2/e` read as `~/m2/e-rehearsal`): every
+line passes. Timings are not judged (a replay has no real times).
+
+| Task 9 step | Pass | Seen |
+|---|---|---|
+| 1. `IDENT` results, `compare --exact`, N = 1, 2 | `match`, exit 0 | `match 1`, exit 0, both |
+| 2. `IDENT` cable calls, `recordings`, N = 1, 2 | exit 0, every call and return the same | `All 11 calls are the same, and so is everything they returned.`, exit 0, both |
+| 3. session C against trip BC, `recordings --requests` | 20 sessions a side, 210 line changes and sends the same, 35 sends | 20 sessions a side, `All 210 line changes and sends are the same`, exit 0; 35 sends on each side. `D_PGS` did not answer here (the replay is of 2026-12-04), so its session is not shorter |
+| 4. session C results: `m2-corpus.ts build`, the .NET replay build on a strict replay of the Zig run's recordings, `compare --exact` | `match 19`, `both_error 1`, no `  code:` or `  message:` line, no `differ` or `_error` kind; the replay ends with nothing left over | `build`: 20 sessions in 3 files, 20 recordings; `run`: exit 0, 19 `ok` and `D_PGS FS_LESEN: [ediabas_error]`; `compare`: `match 19, both_error 1`, `D_PGS` the same IFH-0009 message on both sides, no difference line, exit 1 (as ruling P6-F2 says). Nothing left over: `recordings` of the .NET replay's own recording against the Zig run's, every call: `All 315 calls are the same, and so is everything they returned.` (see finding 1) |
+| 5. the MCP read on the .NET replay build, replaying `rec/zig-faults/` | `## ediabas_read_faults` equal to `zig-faults.txt`'s but for the car-session line; its fault codes those of `NVE_65 FS_LESEN` in `zig-c.jsonl` | exit 0, `Engine: ediabasd-net 0.1.0`, the one replay `WARNING`; the section equal to the Zig one, the car-session line included (both `0 s`); no fault stored, as `zig-c.jsonl`'s `NVE_65 FS_LESEN` (one set, no fault fields). The two engines' recordings of the read: `All 11 calls are the same` |
+
+**R2, the Zig `IDENT` fails** (`~/m2/e-rehearsal-2`, `SRC_ZIG_IDENT=$EMPTY`): as written.
+
+| Expected | Seen |
+|---|---|
+| `zig-ident-1`: `STOPPED after job 1 of 1`, `The Zig IDENT failed. IGNITION OFF. …`, exit 1, no `ident.ok` | `NVE_65 IDENT: [ediabas_error]`; `STOPPED after job 1 of 1: [ediabas_error] … IFH-0041: ILLEGAL PARAMETERS …`; `This job failed, and --must-pass stops at the first failure. 0 jobs not sent.`; `The Zig IDENT failed. IGNITION OFF. The trip ends here: …`; exit 1; no `ident.ok`. The strict replay of the empty recording refused the first call, so the recording holds only `open` and `close` |
+| `zig-ident-2`, `zig-c`, `zig-faults`: each `REFUSED`, no engine started; their `rec/` folders empty | `REFUSED: the first Zig IDENT did not pass.`, `REFUSED: the Zig IDENTs did not pass.`, `REFUSED: session C did not finish as expected.`, each with `IGNITION OFF. …`, exit 1; `rec/zig-ident-2`, `rec/zig-c`, `rec/zig-faults` empty |
+| a second `zig-ident-1`: `REFUSED: … exists; this step already ran` | `REFUSED: …/zig-ident-1.jsonl exists; this step already ran. Not running it again.`, exit 1 |
+
+**R3, session C fails at its first telegram** (`~/m2/e-rehearsal-3`, `SRC_ZIG_C=$EMPTY`): as
+written, with **N = 1**: the strict empty replay refuses the first job too, before any
+telegram.
+
+| Expected | Seen |
+|---|---|
+| `net-volts` to `zig-ident-2` pass | as in R1: `battery: 12047 mV`, both tripwires `PASS` |
+| `zig-c`: `STOPPED after job N of 20`, `20-N jobs not sent`, exit 1; `zig-c.jsonl` N lines; no `c.ok` | `UTILITY STATUS_ZUENDUNG: [ediabas_error]`; `STOPPED after job 1 of 20: [ediabas_error] … IFH-0019: DEVICE ACCESS ERROR …`; `This read failed where the reference did not. 19 jobs not sent.`; `Session C stopped (above). IGNITION OFF. …`; exit 1; `zig-c.jsonl` 1 line; no `c.ok`; one recording, `open` and `close` only |
+| `zig-faults`: `REFUSED` | `REFUSED: session C did not finish as expected. IGNITION OFF. …`, exit 1; `rec/zig-faults` empty |
+
+No `ediabasd` process was left after any rehearsal.
+
+Findings, none of which stops task 7:
+
+1. Task 9, step 4's "the replay ends with nothing left over and no mismatch" cannot be read
+   from `car-compare run`: the replay build says it on its stderr (`ediabasd: recording: <n>
+   events left in <file>`), and `car-compare` keeps the engine's stderr to itself. Here it was
+   shown instead by `telegrams.ts recordings` on the .NET replay's own recording against the Zig
+   run's (every call and return the same, so every event was taken). At the car's step 4 that
+   command is the check to run; the plan's step 4 text could say so.
+2. The plan's expected lines and the tools as built differ only in wording: the battery line
+   carries `(the trip ends below 11800)`, `--requests` adds `; receives and what they returned
+   were not compared.`, and the `--must-pass` stop says `0 jobs not sent` after a one-job list.
+   The plan's R3 leaves N open (5 or 1); it is 1.
+3. `after`'s timing table lists the recordings in the shell's glob order, not by time.
+
+## 54. The bare-cable desk run and `pin` (task 7)
+
+Run on 2026-12-09, 14:22 to 14:25, by the controller with Ryan at the desk and his go: Claude
+Desktop quit, the VM off, the cable in the Mac with its OBD end loose (no 12 V on pin 16, so no
+echo and no module). `NET` and `ZIG` are the two installed binaries of the trip worktree at
+`dd7684d` (section 51, not rebuilt: `pin`'s hashes of the Zig binary, the .NET apphost,
+`ediabasd.dll`, `libkline.dylib` and `mac-mcp/dist/index.js` are section 51's). Each command ran
+once. The outputs are under `~/m2/e-desk`; `~/m2/e` was touched only by step 8.
+
+| Step | Expected | Seen |
+|---|---|---|
+| 1. Before | no `ediabasd`; Claude Desktop quit; the VM off; the folders and the two configs | no `ediabasd` process; Desktop's main process not running; `net.json` and `zig.json` hold `ecuPath`, `recordDir` (`rec/net`, `rec/zig`) and `latencyMs` 1. Eight idle `mac-mcp` servers of Claude Code sessions were running: they start no engine unless a tool is called, and step 2's `holders` `[]` shows none had the cable |
+| 2. `health`, both | `free` on the FTDI port, `holders` `[]`, `gate.matches` true with the same list, `latch` null, the two engine names | both: `cable.state` `free`, port `/dev/cu.usbserial-A50285BI`, `holders` `[]`, `latch` null, gate rule v2, list `5582f713aa89`, `matches` true, policy 7; `engine` `ediabasd-net` 0.1.0 and `ediabasd-zig` 0.14.0 |
+| 3. A latch file that cannot be read | `frame_refused`, `latched: true`, non-zero exit, nothing in `rec/zig` | `frame_refused`, `reason` `latch_file_unreadable`, `latched: true`, the message naming `ediabasd unlatch`; exit 1; `rec/zig` empty. The engine's audit line went to the latched state folder (`403 frame_refused`) |
+| 4. `screen` holds the port | `cable_in_use` naming `screen` and its pid; no recording; `holders` `[]` after the quit | `cable_in_use`, `EDIABAS error 9002: screen (pid 49970) has the cable open; close it first.`; exit 1; no recording; after `screen -S tripe -X quit`, `health` `holders` `[]` |
+| 5. `session-d-warm.json`, each engine | `UTILITY STATUS_UBATT` at once, then `NVE_65 IDENT: [ediabas_error]` within about a second; no `STOPPED` or `frame_refused` | net: `STATUS_UBATT: ok (304 ms)`, `IDENT: [ediabas_error] (513 ms)`; zig: `ok (399 ms)`, `[ediabas_error] (671 ms)`; each `2 jobs in 1 s`, exit 0. `STAT_UBATT` 0 on both (no 12 V on pin 16) |
+| 6. `compare --exact` | `STATUS_UBATT` `match`; `IDENT` `both_error`, the same message, no `  code:` or `  message:` line; exit 1 (P6-F2) | `UTILITY STATUS_UBATT: match`; `NVE_65 IDENT: both_error`, the same `9007: IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED` message on both sides; no difference line; `match 1, both_error 1`, `IFH-0003: net 1, zig 1`; exit 1 |
+| 6. `recordings` | two sessions a side, `All N calls are the same …`, exit 0 | `net: 2 sessions, 11 calls; zig: 2 sessions, 11 calls.`, `All 11 calls are the same, and so is everything they returned.`, exit 0 |
+| 6. `timing` | latency `1ms` on every row, 0 echoes, 0 refused | two rows (the net and the zig recording): `1ms`, 0 echoes, 0 replies, 2 empty receives, 0 refused |
+| 7. The MCP read, the real Zig binary | exit 0; no `WARNING` line; the Zig engine and a gate list equal to the Mac's; `NVE_65`'s error in its place; no `ediabasd` after; nothing new in the owner's App Support or Logs folders | exit 0; no line starting `WARNING`; `Engine: ediabasd-zig 0.14.0, libkline 0.1.0`; `Frame gate: rule v2, list 5582f713aa89; Mac list 5582f713aa89.`; policy 7 on both sides; `NVE_65` `Fault memory: error: [ediabas_error] … IFH-0003 …`; no `ediabasd` process afterwards; `~/Library/Application Support/ediabas-bridge` and `~/Library/Logs/ediabas-bridge` the same as before |
+| 8. `pin`, `check` | `pinned <commit>, N files`; two `cable free … \| ready` lines; `done` | `pinned dd7684d5b7e5912f87e4a8cce4d557a6eb602f59, 79 files`; `check`: `HEAD at dd7684d`, `c-native.jsonl is a run of dev/m2/session-c.json`, `VM: off or not reachable. Fine: this trip does not use it.`, `ediabasd-net 0.1.0, cable free /dev/cu.usbserial-A50285BI, gate v2 5582f713aa89, policy 7 \| ready`, the same for `ediabasd-zig 0.14.0`, `done` |
+
+**Every line is as expected; task 8 may follow.** From here nothing in the trip worktree is
+rebuilt or pulled; `~/m2/e/pinned.commit` and `pinned.sha256` are what task 8 checks against.
+
+Against the bare-cable pre-run of 2026-12-07 (`~/m2/e-desk-pre`, a Debug build of an earlier
+commit of the held branch; this run is ReleaseSafe at `dd7684d`): the same answers, the same 11
+calls, the same timing rows. The times are close: Zig `IDENT` 671 ms against 666 ms then, .NET
+513 ms against 516 ms.
+
+Two controller slips, neither a finding (each command was run again at once and its output is
+the one above):
+
+1. The first .NET `health` of step 2 did not start (`You must install .NET`): `DOTNET_ROOT` was
+   not set in the controller's shell. `~/m2/trip-e.sh` sets it itself.
+2. The first `timing` of step 6 failed on the controller's zsh `(N)` glob qualifier before it
+   read anything; it was run again with plain globs.
