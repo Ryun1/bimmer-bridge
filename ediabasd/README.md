@@ -50,8 +50,9 @@ list").
 
 Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe
 -Drequire_test_ecu=true`, the build for the car and the release; CI builds and tests it too).
-ReleaseFast removes the bounds checks of a parser that reads files from the Ecu folder: it is
-not for anything shipped. The symbol checks (below) find functions by name in the symbol table,
+ReleaseFast and ReleaseSmall are refused by `build.zig` (they remove the bounds and overflow
+checks of the frame gate and of every parser of file and cable bytes); `zig build run` runs the
+tests first, as an install does. The symbol checks (below) find functions by name in the symbol table,
 and ReleaseSafe inlines a function into its caller and drops its name: every function they look
 for, a needle (libkline's device and recording opens, its recording loader and writer, the
 recording opener under `testing/`, the dev build's cable maker) or a canary, is declared

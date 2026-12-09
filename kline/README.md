@@ -20,6 +20,10 @@ zig build check-linux   # from a Mac: type-check the Linux tests, verifying ever
 zig build               # runs the tests first, installs only if they pass: zig-out/bin/kline, zig-out/lib/libkline.a and libkline.dylib (.so on Linux)
 ```
 
+Build Debug (the default) or ReleaseSafe: `build.zig` refuses ReleaseFast and ReleaseSmall, which
+remove the bounds and overflow checks of the frame gate and of the parsers of cable bytes, and
+`zig build run` runs the tests first, as an install does.
+
 ## Commands
 
 ### `kline list`
