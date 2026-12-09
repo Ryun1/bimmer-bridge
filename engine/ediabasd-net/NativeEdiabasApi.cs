@@ -355,6 +355,15 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
                 current = ed;
             }
 
+            if (variant != null && GroupFile(variant) != null)
+            {
+                // A cached variant is the name IDENTIFIKATION gave, and upstream never resolves
+                // that name again: it opens <variant>.prg (EdiabasNet.cs:5378), and the job fails
+                // with SYS-0000 when there is none (ExecuteJobPrivate's "Open SGBD failed",
+                // :5642). Resolving it here would run the group's identification offline.
+                throw new InvalidOperationException($"ExecuteJobPrivate: Open SGBD failed: {variant} is a group file, not an SGBD");
+            }
+
             EdiabasFactory.Activate(ed);
             ed.ArgBinary = Win1252.GetBytes(parameters ?? "");
             ed.ArgBinaryStd = null;

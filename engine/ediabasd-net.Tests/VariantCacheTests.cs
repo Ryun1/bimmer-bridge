@@ -141,6 +141,26 @@ public sealed class VariantCacheTests : IDisposable
         Assert.Equal(0, cables.Calls);
     }
 
+    [Theory]
+    // A variant that exists only as a .grp (the group itself here) and one with no file at all.
+    [InlineData("cmd_ident")]
+    [InlineData("cmd_gone")]
+    public void GroupEntry_WhoseVariantHasNoPrg_FailsSys0000_AsUpstreamOpensIt(string variant)
+    {
+        // Upstream never resolves a group's variant again: after IDENTIFIKATION it opens
+        // <variant>.prg (EdiabasNet.cs:5378), which fails with SYS-0000 when it is not there.
+        var cache = new VariantCache(CachePath);
+        cache.Store("CMD_IDENT", GrpHash(), variant);
+        var cables = new CableFactory(() => LiveCable.Replay(_rec.Empty()));
+        using var api = new NativeEdiabasApi(TestPaths.UpstreamTestEcu, cables.Make, cache, null, new MemoryLatch(), () => null) { Mode = RequestMode.Offline };
+        Assert.True(api.Init());
+        api.Job("cmd_ident", "_JOBS", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal((int)EdiabasLib.EdiabasNet.ErrorCodes.EDIABAS_SYS_0000, api.ErrorCode());
+        Assert.Equal("SYS-0000: INTERNAL ERROR", api.ErrorText());
+        Assert.Equal(0, cables.Calls);
+    }
+
     [Fact]
     public void GroupEntry_WithChangedHash_NeedsCar()
     {
