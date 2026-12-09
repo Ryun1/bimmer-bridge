@@ -739,8 +739,8 @@ fn fnDecls(a: std.mem.Allocator, path: []const u8, text: [:0]const u8) ![]const 
 /// Outside its tests: one function takes `OpenDeviceFn` (or a function type that returns
 /// libkline's session), `Device.init`, whose parameters also hold `*latch.Latch`,
 /// `health.Gate` and `HoldersFn`; `open_fn` is set (`.open_fn =`) only in it; and the open
-/// calls `open_fn` once, after it has read the latch, the gate, the port and the holder check,
-/// in that order.
+/// calls `open_fn` once, after it has read the latch, asked whether the latch's folder can be
+/// written, then the gate, the port and the holder check, in that order.
 fn deviceInitBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const toks = try tokensOf(a, text);
     const mask = try testOnlyWide(a, device_file, text, toks);
@@ -771,8 +771,8 @@ fn deviceInitBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
         if (!std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 1])), "open_fn")) continue;
         if (i < init_body.?.start or i > init_body.?.end) return "sets open_fn outside Device.init";
     }
-    // In the open: `latch.current`, `gate.matches`, `port(`, `holders_fn(`, then `open_fn(`.
-    const steps = [_][2][]const u8{ .{ "latch", "current" }, .{ "gate", "matches" }, .{ "self", "port" }, .{ "self", "holders_fn" }, .{ "self", "open_fn" } };
+    // In the open: `latch.current`, `latch.folderWritable`, `gate.matches`, `port(`, `holders_fn(`, then `open_fn(`.
+    const steps = [_][2][]const u8{ .{ "latch", "current" }, .{ "latch", "folderWritable" }, .{ "gate", "matches" }, .{ "self", "port" }, .{ "self", "holders_fn" }, .{ "self", "open_fn" } };
     var next: usize = 0;
     var calls: usize = 0;
     var i = body.start;
@@ -810,6 +810,11 @@ test "Device.init is the only function in device.zig that takes an OpenDeviceFn,
     }
     const sig = "pub fn init(io: std.Io, gpa: Allocator, cfg: config.Config, l: *latch.Latch, gate: health.Gate, log: ?*std.Io.Writer, holders_fn: HoldersFn, open_fn: OpenDeviceFn) Device {";
     const holder_step = "switch (self.holders_fn(self.io, scratch.allocator(), p) catch return .{ .failed = .locked }) {";
+    // The folder check, whole: its warning and its return go with it.
+    const folder_step = "if (!self.latch.folderWritable()) {\n" ++
+        "            self.warn(\"ediabasd: the latch folder of {s} cannot be written; the cable is not opened\\n\", .{self.latch.path orelse \"(no latch file)\"});\n" ++
+        "            return .{ .failed = .gate_refused };\n" ++
+        "        }";
     const M = struct { from: []const u8, to: []const u8, why: []const u8 };
     for ([_]M{
         .{ .from = sig, .to = "pub fn init(io: std.Io, gpa: Allocator, cfg: config.Config, gate: health.Gate, log: ?*std.Io.Writer, holders_fn: HoldersFn, open_fn: OpenDeviceFn) Device {", .why = "has a Device.init that does not take a latch, a gate identity and a holder check" },
@@ -820,6 +825,7 @@ test "Device.init is the only function in device.zig that takes an OpenDeviceFn,
         .{ .from = holder_step, .to = "_ = self.open_fn; " ++ holder_step, .why = "opens other than after the latch, the gate, the port and the holder check, once" },
         .{ .from = "if (!self.gate.matches) return .{ .failed = .gate_refused };", .to = "", .why = "opens other than after the latch, the gate, the port and the holder check, once" },
         .{ .from = holder_step, .to = "switch (Holders.none) {", .why = "opens other than after the latch, the gate, the port and the holder check, once" },
+        .{ .from = folder_step, .to = "", .why = "opens other than after the latch, the gate, the port and the holder check, once" },
     }) |m| {
         const at = std.mem.indexOf(u8, text, m.from) orelse {
             std.debug.print("{s} no longer holds {s}\n", .{ device_file, m.from });

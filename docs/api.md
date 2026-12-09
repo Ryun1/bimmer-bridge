@@ -955,7 +955,11 @@ kept. While the file exists, `job` and `jobs` are refused at once (above), in th
 every later one; `ecus`, `describe` and `health` still answer. A file that exists but cannot be
 read, parsed or reached is a latch. If the file cannot be written, or cannot be read when a
 refusal is met (an unreadable file is left as it is), the process stays latched from memory and
-says so on stderr; that latch ends with the process. There is no stdio method
+says so on stderr; that latch ends with the process. So the Zig engine's installed binary opens
+no device while the state folder cannot be written: before each open it makes and removes a
+temp file beside `latch.json`, and when it cannot (or there is no latch file at all) the open
+answers `gate_refused` and stderr says `ediabasd: the latch folder of <path> cannot be written;
+the cable is not opened` (`ediabasd/src/service/device.zig`). There is no stdio method
 to clear it: the owner runs `ediabasd unlatch` in a terminal (below). Any other process of the
 same user can remove the file too; the bridge does not stop that ([safety.md](safety.md#native-engine)).
 The .NET engine keeps it in `engine/ediabasd-net/RefusalLatch.cs`; the Zig engine in
