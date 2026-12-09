@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentClient, helloProof as clientHelloProof, type TokenSource } from "../src/agentClient.js";
-import { BridgeError, MESSAGES, ediabasRequestLost, unexpectedStatus } from "../src/errors.js";
+import { BridgeError, MESSAGES, agentAnswerUnreadable, ediabasRequestLost, unexpectedStatus } from "../src/errors.js";
 import { loadConfig, type Config } from "../src/config.js";
 import type { ExecFileFn, ReadFileFn, NetworkInterfacesFn } from "../src/vmAddress.js";
 import {
@@ -1609,8 +1609,14 @@ describe("AgentClient, Phase 2/4/5/6 endpoints", () => {
     expect((await errorOf(client.describeJobs({ ecu: "NOPE" }))).code).toBe("ecu_not_found");
   });
 
-  it("rejects a malformed job result as bad_response", async () => {
+  it("a job answer it cannot read is ediabas_request_lost: the job ran in the VM", async () => {
     const { client } = await stubbed({ "POST /ediabas/job": () => ({ status: 200, body: { ecu: "X", sets: "nope" } }) });
-    expect((await errorOf(client.runJob({ ecu: "X", job: "IDENT" }))).code).toBe("bad_response");
+    const e = await errorOf(client.runJob({ ecu: "X", job: "IDENT" }));
+    expect(e.code).toBe("ediabas_request_lost");
+    expect(e.message).toBe(
+      "The agent answered this EDIABAS request (POST /ediabas/job) in a form this server cannot read, so it ran in the VM (in a batch, perhaps not every job) and its result is lost. " +
+        "The agent and this server may be different versions. It was not sent again. Do not repeat it unless the user asks; run vm_health to see both versions.",
+    );
+    expect(e.message).toBe(agentAnswerUnreadable("POST /ediabas/job").message);
   });
 });

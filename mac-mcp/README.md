@@ -7,7 +7,7 @@ flash anything.
 
 ## Tools
 
-All read-only (`readOnlyHint: true`). The contract is `docs/tools.md`.
+All read-only (`readOnlyHint: true`); the tools that send jobs to the car are not marked idempotent. The contract is `docs/tools.md`.
 
 | Tool | What it does |
 |---|---|

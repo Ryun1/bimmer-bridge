@@ -26,7 +26,7 @@ import {
   type JobsResponse,
 } from "./agentClient.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
-import { BridgeError, configError, ediabasBusy, engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
+import { BridgeError, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, engineUnavailable } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
 // gate is a mismatch (gateMatches), the others say nothing.
@@ -222,10 +222,10 @@ export class NativeClient implements EdiabasBackend {
   async runJobs(items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse> {
     const params = timeoutSeconds === undefined ? { items: items.map(defined) } : { items: items.map(defined), timeoutSeconds };
     const r = await this.request("jobs", params, JobsResponseSchema, true);
-    if (r.items.length !== items.length) throw engineBadResponse("jobs");
+    if (r.items.length !== items.length) throw engineAnswerUnreadable("jobs");
     return {
       ...r,
-      items: r.items.map((it) => (it.error ? { ...it, error: { ...it.error, text: engineError(it.error.code, it.error.message, it.error.details, true).message } } : it)),
+      items: r.items.map((it) => (it.error ? { ...it, error: { ...it.error, text: engineItemErrorText(it.error.code, it.error.message, it.error.details) } } : it)),
     };
   }
 
@@ -292,7 +292,8 @@ export class NativeClient implements EdiabasBackend {
       const parsed = schema.safeParse(outcome.result);
       if (!parsed.success) {
         this.opts.log(`ediabasd ${what} failed: response does not match the contract`);
-        throw engineBadResponse(what);
+        // An answer to a job means the job ran: its result is lost, and it must not be asked again.
+        throw runsJob ? engineAnswerUnreadable(what) : engineBadResponse(what);
       }
       return parsed.data;
     } finally {

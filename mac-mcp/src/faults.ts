@@ -2,7 +2,7 @@ import type { Meaning } from "./valueMeanings.js";
 import { lowVoltageWarning } from "./batteryGuard.js";
 import type { BatchItem, JobResult, JobsResponse } from "./agentClient.js";
 import type { EdiabasBackend } from "./backend.js";
-import { BridgeError, badResponse, cleanText, errorText, toBridgeError } from "./errors.js";
+import { BridgeError, agentAnswerUnreadable, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
 import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
 import { measuredOffsetLine, type OdometerOffsets } from "./mileage.js";
@@ -116,7 +116,8 @@ export function checkAll(policy: PolicyGuard, items: JobRequest[]): void {
 /** One request; the agent must answer one item per item sent. */
 async function runChunk(deps: BatchDeps, chunk: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse> {
   const r = await deps.client.runJobs(chunk, timeoutSeconds);
-  if (r.items.length !== chunk.length) throw badResponse("POST /ediabas/jobs");
+  // NativeClient checks the count itself (engineAnswerUnreadable); this catches the agent's.
+  if (r.items.length !== chunk.length) throw agentAnswerUnreadable("POST /ediabas/jobs");
   r.items.forEach((it, i) => {
     if (it.ok && it.result) {
       deps.onOk?.(chunk[i]!.ecu);

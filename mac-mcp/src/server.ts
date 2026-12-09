@@ -96,6 +96,13 @@ const READ_ONLY: ToolAnnotations = {
   openWorldHint: false,
 };
 
+/**
+ * The tools that send jobs to the car: not idempotent, so an MCP client does not send one again
+ * by itself (a second call queues behind the first and runs every job again). On the VM backend
+ * ediabas_describe is one too: fromFile: false runs the SGBD's start-up job at the car.
+ */
+const SENDS_JOBS: ToolAnnotations = { ...READ_ONLY, idempotentHint: false };
+
 /** The only logger: stderr. stdout carries MCP protocol messages and nothing else. */
 export function stderrLog(message: string): void {
   process.stderr.write(`[bimmer-bridge] ${message}\n`);
@@ -709,7 +716,7 @@ export function buildServer(parts: ServerParts): McpServer {
           native ? "Not available on the native backend (VM backend only)." : "One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell).",
         ),
       },
-      annotations: { title: "Describe an SGBD's jobs", ...READ_ONLY },
+      annotations: { title: "Describe an SGBD's jobs", ...(native ? READ_ONLY : SENDS_JOBS) },
     },
     async (a) =>
       run(
@@ -923,7 +930,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "Read ignition (UTILITY STATUS_ZUENDUNG), the cable's supply (UTILITY STATUS_UBATT), the interface's KL30/KL15 voltages (TMODE) and any voltage sources configured on the Mac. " +
         "Each reading's result fields are shown as returned. The cable supply (STATUS_UBATT) and KL30 readings come from the cable's own lines and read the same with no car connected; " +
           "only a configured voltage source (a module) shows the car is awake. Read-only.",
-      annotations: { title: "Vehicle status", ...READ_ONLY },
+      annotations: { title: "Vehicle status", ...SENDS_JOBS },
     },
     async () => {
       const items = vehicleBatch(voltageSources);
@@ -969,7 +976,7 @@ export function buildServer(parts: ServerParts): McpServer {
         raw: z.boolean().optional().describe("Return the raw JSON instead of formatted text."),
         timeoutSeconds: JobTimeout,
       },
-      annotations: { title: "Run one EDIABAS read job", ...READ_ONLY },
+      annotations: { title: "Run one EDIABAS read job", ...SENDS_JOBS },
     },
     async (a) =>
       run(
@@ -1018,7 +1025,7 @@ export function buildServer(parts: ServerParts): McpServer {
         intervalSeconds: z.number().int().min(1).max(10).optional().describe("Seconds from one run's start to the next, 1-10 (default 2)."),
         durationSeconds: z.number().int().min(1).max(WATCH_MAX_SECONDS).optional().describe(`How long to watch, 1-${WATCH_MAX_SECONDS} s (default 30).`),
       },
-      annotations: { title: "Watch one EDIABAS status job", ...READ_ONLY },
+      annotations: { title: "Watch one EDIABAS status job", ...SENDS_JOBS },
     },
     async (a) =>
       run(
@@ -1086,7 +1093,7 @@ export function buildServer(parts: ServerParts): McpServer {
         raw: z.boolean().optional().describe("Return the raw JSON for each job instead of formatted text."),
         timeoutSeconds: JobTimeout,
       },
-      annotations: { title: "Run several EDIABAS read jobs", ...READ_ONLY },
+      annotations: { title: "Run several EDIABAS read jobs", ...SENDS_JOBS },
     },
     async (a) =>
       run(
@@ -1114,7 +1121,7 @@ export function buildServer(parts: ServerParts): McpServer {
         includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
         details: z.boolean().optional().describe("Run FS_LESEN_DETAIL for each fault found, and IS_LESEN_DETAIL for each info code with includeInfoMemory (up to 20 in all, one extra request; more reads from the car) and show it under its row."),
       },
-      annotations: { title: "Read fault memory", ...READ_ONLY },
+      annotations: { title: "Read fault memory", ...SENDS_JOBS },
     },
     async (a) => {
       const includeInfo = a.includeInfoMemory === true;
@@ -1249,7 +1256,7 @@ export function buildServer(parts: ServerParts): McpServer {
         restart: z.boolean().optional().describe("Start a new sweep instead of continuing the stored one."),
         budgetSeconds: z.number().int().min(10).max(30).optional().describe("Seconds this call may use, 10-30 (default 25)."),
       },
-      annotations: { title: "Sweep every expected module's fault memory", ...READ_ONLY },
+      annotations: { title: "Sweep every expected module's fault memory", ...SENDS_JOBS },
     },
     async (a) =>
       run(
@@ -1292,7 +1299,7 @@ export function buildServer(parts: ServerParts): McpServer {
         restart: z.boolean().optional().describe("Start a new census instead of continuing the stored one."),
         budgetSeconds: z.number().int().min(10).max(30).optional().describe("Seconds this call may use, 10-30 (default 25)."),
       },
-      annotations: { title: "Ask each expected module for its ident", ...READ_ONLY },
+      annotations: { title: "Ask each expected module for its ident", ...SENDS_JOBS },
     },
     async (a) =>
       run(

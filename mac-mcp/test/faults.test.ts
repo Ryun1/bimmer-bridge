@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult, JobsResponse } from "../src/agentClient.js";
-import { BridgeError, engineRequestLost } from "../src/errors.js";
-import { readFaults } from "../src/faults.js";
+import { BridgeError, agentAnswerUnreadable, engineRequestLost } from "../src/errors.js";
+import { readFaults, runBatch } from "../src/faults.js";
 import { PolicyGuard, type JobRequest } from "../src/policy.js";
 
 const policy = PolicyGuard.load();
@@ -66,5 +66,13 @@ describe("readFaults after a request of the call failed as a whole", () => {
     const b = backend(0, engineRequestLost());
     await expect(readFaults({ client: b, policy }, ECUS, true, true)).rejects.toMatchObject({ code: "ediabas_request_lost" });
     expect(b.sent).toHaveLength(1);
+  });
+});
+
+describe("an answer with another number of items than were sent", () => {
+  it("is ediabas_request_lost: the jobs ran", async () => {
+    const client = { runJobs: async (): Promise<JobsResponse> => ({ items: [{ ok: true, result: read("M00", "FS_LESEN") }] }) };
+    const items = [{ ecu: "M00", job: "FS_LESEN" }, { ecu: "M01", job: "FS_LESEN" }];
+    await expect(runBatch({ client, policy }, items)).rejects.toMatchObject({ code: "ediabas_request_lost", message: agentAnswerUnreadable("POST /ediabas/jobs").message });
   });
 });

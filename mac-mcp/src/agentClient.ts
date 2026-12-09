@@ -10,6 +10,7 @@ import {
   ediabasBusy,
   ediabasRequestLost,
   agentOutdated,
+  agentAnswerUnreadable,
   badResponse,
   forbidden,
   localNetworkBlocked,
@@ -545,17 +546,24 @@ export class AgentClient implements EdiabasBackend {
   private json<T>(spec: RequestSpec, schema: z.ZodType<T>): Promise<T> {
     return this.call(spec, (res) => {
       const what = describeRequest(spec);
+      // A 200 to a job request means the job ran: its result is lost, and it must not be asked
+      // again. The cached address is dropped as for bad_response (dropIfNotTheAgent).
+      const unreadable = (): BridgeError => {
+        if (!spec.runsJob) return badResponse(what);
+        this.locator.invalidate();
+        return agentAnswerUnreadable(what);
+      };
       let parsed: unknown;
       try {
         parsed = JSON.parse(Buffer.from(res.bytes).toString("utf8"));
       } catch {
         this.log(`request ${what} failed: response is not JSON`);
-        throw badResponse(what);
+        throw unreadable();
       }
       const result = schema.safeParse(parsed);
       if (!result.success) {
         this.log(`request ${what} failed: response does not match the contract`);
-        throw badResponse(what);
+        throw unreadable();
       }
       return result.data;
     });
