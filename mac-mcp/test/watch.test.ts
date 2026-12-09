@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult } from "../src/agentClient.js";
+import type { JobResult } from "../src/apiTypes.js";
 import { BridgeError } from "../src/errors.js";
 import { isHistoryJobName } from "../src/historyStore.js";
 import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, watchJob } from "../src/watch.js";

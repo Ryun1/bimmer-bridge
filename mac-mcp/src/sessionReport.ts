@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import { cleanName, localTime, storedTime, type ResultSet } from "./formatCommon.js";
 import { detailLines, faultCodeOf, formatFaultTable, isFaultSet, formatJobResult, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
 import type { Meaning } from "./valueMeanings.js";

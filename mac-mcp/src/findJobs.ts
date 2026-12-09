@@ -4,7 +4,7 @@
  * sent to the car.
  */
 
-import type { AgentVerdict, DescribeFileList } from "./agentClient.js";
+import type { AgentVerdict, DescribeFileList } from "./apiTypes.js";
 import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
 import { cleanName } from "./formatCommon.js";
