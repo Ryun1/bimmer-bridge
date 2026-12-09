@@ -922,10 +922,11 @@ The job service (plan 5) adds these:
 - D69 (proposed, to be confirmed by Ryan; sweep 2026-12-09 I-1, safety): a request at whose end
   the cable is latched by a frame-gate refusal is answered `frame_refused` (403, `errorCode`
   9005), whatever its jobs answered: a refusal in the request's `ENDE`, or in a job that then ran
-  out of time (`job_timeout` before). The runner's `end` reports it (`src/service/runner.zig`) and
-  the service replaces the answer (`src/service/service.zig`, `endWith`); for `jobs` the whole
-  request fails, as the VM's `InSession` fails it after a telegram check. The .NET engine answers
-  such a request as its job ended, `ok` included (`NativeEdiabasApi.DisposeLive`), and latches
+  out of time and stopped (`job_timeout` before); a refused job still busy after the break's grace
+  is answered `job_timeout` and the process exits stuck, latched (`end` is not called). The
+  runner's `end` reports it (`src/service/runner.zig`) and the service replaces the answer
+  (`src/service/service.zig`, `endWith`); for `jobs` the whole request fails, as the VM's
+  `InSession` fails it after a telegram check. The .NET engine answers such a request as its job ended, `ok` included (`NativeEdiabasApi.DisposeLive`), and latches
   all the same. Held by the job case "refused: during ENDE" (named `ende_refused`) and the
   service test "a cable latched at the request's end fails the whole request as frame_refused,
   unless it already does (README D69)". The cost if rejected: a request whose ENDE tried to

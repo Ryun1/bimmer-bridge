@@ -55,7 +55,7 @@ hash that is not the Mac's, or none (its policy did not load), refuses every `ed
 with `policy_mismatch`, the message naming the describe engine. A describe engine that cannot be
 started fails `ediabas_list_ecus` and `ediabas_describe` with `engine_unavailable` naming its
 path and saying to check `describeEnginePath` (or remove it), and the job tools still run (the
-server logs each distinct failure once). Its requests time out after 10 s, not 75 s, so one that
+server logs each distinct failure once). Its requests time out after 10 s, not 90 s, so one that
 has stopped answering holds a job tool no longer than that. `bridge_health` shows one more line after the engine's:
 `Describe engine: ediabasd-zig {version}, policy v{n}` (`policy not loaded` when it reports no
 policy) or `Describe engine: not available ({why})`, and a `WARNING` naming the describe engine
@@ -135,15 +135,15 @@ nothing changes and no second child is started.
   `IS_LESEN` returned. At most 20 details in all, fault details first in report order, then info
   details (the rest are listed as "not detailed" or "info not detailed"); the policy is checked for
   both detail jobs before anything is sent.
-  If the second request of the call fails as a whole (any code), its ECUs show that error and
-  the detail request is not sent: the answer ends "Details not read: a request of this call failed
-  as a whole ([code]; …)". The conditions, frequency and mileage print under the
-  fault or info row; a failed detail prints its error there and the summary row stays. A detail
-  with more than one environment set prints each as "set i of n" with its own mileage and
-  conditions; the sets are not called first or last occurrence (the SGBD's own labels in
-  `FS_LESEN_LANG` suggest it, but that is inferred). The mileage says "module odometer, 8 km
-  steps" for `N62_TUE` and `KGM_60`. A fault text that is the SGBD's default "unbekannter
-  Fehlerort" prints `(no text in <SGBD>.prg)` after it: the file has no row for that code.
+  The conditions, frequency and mileage print under the fault or info row; a failed detail prints
+  its error there and the summary row stays. A detail with more than one environment set prints
+  each as "set i of n" with its own mileage and conditions; the sets are not called first or last
+  occurrence (the SGBD's own labels in `FS_LESEN_LANG` suggest it, but that is inferred). The
+  mileage says "module odometer, 8 km steps" for `N62_TUE` and `KGM_60`. If the second request of
+  the call fails as a whole (any code), its ECUs show that error and the detail request is not
+  sent: the answer ends "Details not read: a request of this call failed as a whole ([code]; …)".
+  A fault text that is the SGBD's default "unbekannter Fehlerort" prints `(no text in <SGBD>.prg)`
+  after it: the file has no row for that code.
 - **The sweep** (`ediabas_sweep`) sends `FS_LESEN` per module with `timeoutSeconds: 10`, one request
   at a time, never `FS_LESEN_FUNKTIONAL`. Every job is policy-checked first; a refused module is
   marked `error` with the refusal and skipped, and the others go on (unlike `ediabas_read_faults`).
@@ -365,7 +365,7 @@ Codes (also the audit outcome):
 | `ediabas_unavailable` | agent | DLL missing or EDIABAS would not start; or an earlier job did not stop after `apiBreak`, and the agent must be restarted (restart Windows in the VM) before EDIABAS can be used again. On native: the engine could not start EDIABAS (the Ecu folder cannot be read, or initialisation failed; the message gives the reason and says to run `bridge_health` and check `ecuPath` in `ediabasd`'s config); with reason `no_interpreter`, `ediabasdPath` names the Zig `ediabasd`, which runs no jobs, and the message says it must name the .NET one (the Zig one belongs in `describeEnginePath`) |
 | `telegram_not_allowed` | agent | the agent's telegram check found, in EDIABAS's interface trace, a telegram the telegram rule refuses (or an interface function it does not know, or a trace line it cannot read); the message names the function, telegram, concept and reason. The agent now refuses every EDIABAS tool with this code until it is restarted (restart Windows in the VM). Never retry and never look for another way; tell the user exactly what was refused |
 | `telegram_check_unavailable` | agent | the telegram check cannot run: `IfhTrace` in the VM's `EDIABAS.INI` is below 3 (or `TracePath` is not a full path), and nothing was sent; or EDIABAS wrote no trace for a request that ran a job, and the agent refuses every EDIABAS tool until it is restarted. `EDIABAS.INI` is the user's to edit; tell them. On native (reason `gate_mismatch`) the engine found that its libkline is not its own: the message is the engine's, then "Tell the user to rebuild ediabasd; nothing can be read until then." |
-| `job_timeout` | agent | the job did not finish in time. On native, a frame-gate refusal in a job that then times out is answered `job_timeout`; the bridge is latched all the same, and `bridge_health` shows it |
+| `job_timeout` | agent | the job did not finish in time. On native, the .NET engine answers a frame-gate refusal in a job that then times out `job_timeout`, and the Zig engine answers `frame_refused` unless the job never stops (D69, [api.md](api.md#ediabasd-stdio-native-engine)); the bridge is latched all the same, and `bridge_health` shows it |
 | `window_not_found`, `window_minimized`, `desktop_unavailable` | agent | screenshots: wrong title, minimised window (the user restores it), locked screen, secure desktop or nobody logged in |
 | `capture_busy` | agent | another screenshot is still being taken in the VM; nothing was captured. Try again in a moment |
 | `capture_failed` | agent | the desktop was available but Windows failed to copy the image or read the screen size. Try again once, or capture the desktop instead |
