@@ -1670,6 +1670,26 @@ test "a .prg whose header says group is refused as a group's variant: nothing of
     try testing.expectEqual(null, try t.latched());
 }
 
+test "a .prg whose header says group is refused as a file an SGBD uses: nothing of it runs" {
+    // m.prg uses n, and n.prg holds a group's bytes (type 0) whose J opens the cable and sends
+    // a frame the gate refuses (it would latch). M is asked for by its own name, unscreened.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    var m: SgbdBuilder = .init(a);
+    const m_bytes = m.info("ECU:M\n").uses(&.{"N"}).job("INITIALISIERUNG", "", jobCode(a, &.{.{ "ergi", str("DONE"), .{ .imm16 = 1 } }})).job("ENDE", "", jobCode(a, &.{})).build();
+    var n: SgbdBuilder = .init(a);
+    const n_bytes = n.job("J", "", jobCode(a, &(connect_ops ++ .{.{ "xsend", best_asm.Arg{ .reg_s = reg.S2 }, best_asm.Arg{ .imm_str = write_frame } }}))).fileType(0).build();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/m.prg", .data = m_bytes });
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/n.prg", .data = n_bytes });
+    t.rr().begin();
+    try t.expectFailed(.{ .ecu = "M", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(null, t.rr().sets());
+    _ = t.rr().end();
+    try testing.expectEqual(0, t.cab.opens);
+    try testing.expectEqual(null, try t.latched());
+}
+
 test "group: a variant the car just named that exists only as a .grp fails SYS-0000; its identification is not run again" {
     // k.grp names K2, which is only k2.grp, whose own identification would name T. Upstream
     // opens k2.prg (EdiabasNet.cs:5378) and fails; it never resolves K2 as a group.
