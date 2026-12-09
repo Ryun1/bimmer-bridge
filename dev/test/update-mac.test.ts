@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -108,6 +108,29 @@ describe("dev/update-mac.sh --engine-only", () => {
     const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", ZIG_NO_BINARY: "1" });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(`update-mac.sh: the ediabasd build left no ${tmp}/ediabasd/zig-out/bin/ediabasd; nothing was pinned.`);
+    expect(existsSync(pinPath())).toBe(false);
+  });
+  it("without shasum it hashes with sha256sum, and without either it stops before pinning", () => {
+    // A PATH of only the tools the script uses, with shasum left out.
+    const tools = join(tmp, "tools");
+    mkdirSync(tools);
+    const which = (c: string) => spawnSync("sh", ["-c", `command -v ${c}`], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).stdout.trim();
+    for (const c of ["bash", "dirname", "basename", "cut", "date", "mv", "mkdir"]) symlinkSync(which(c), join(tools, c));
+    symlinkSync(join(bin, "zig"), join(tools, "zig"));
+    const sha256sum = which("sha256sum");
+    if (sha256sum !== "") {
+      symlinkSync(sha256sum, join(tools, "sha256sum"));
+      const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" }, { path: tools });
+      expect(r.status).toBe(0);
+      const engine = join(tmp, "ediabasd", "zig-out", "bin", "ediabasd");
+      const pin = JSON.parse(readFileSync(pinPath(), "utf8")) as { engines: { sha256: string }[] };
+      expect(pin.engines[0]!.sha256).toBe(createHash("sha256").update(readFileSync(engine)).digest("hex"));
+      rmSync(pinPath());
+      rmSync(join(tools, "sha256sum"));
+    }
+    const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" }, { path: tools });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("update-mac.sh: neither shasum nor sha256sum was found, so the engine cannot be pinned.");
     expect(existsSync(pinPath())).toBe(false);
   });
   it("--no-engine leaves an existing pin as it is", () => {

@@ -64,7 +64,15 @@ if [ "$engine" = 1 ]; then
     exit 1
   fi
   real="$(cd "$(dirname "$bin")" && pwd -P)/ediabasd"
-  sha="$(shasum -a 256 "$bin" | cut -d' ' -f1)"
+  # shasum on macOS; sha256sum where there is no shasum (a Linux runner).
+  if command -v shasum >/dev/null 2>&1; then
+    sha="$(shasum -a 256 "$bin" | cut -d' ' -f1)"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha="$(sha256sum "$bin" | cut -d' ' -f1)"
+  else
+    echo "update-mac.sh: neither shasum nor sha256sum was found, so the engine cannot be pinned." >&2
+    exit 1
+  fi
   if commit="$(git -C "$repo" rev-parse HEAD 2>/dev/null)"; then
     if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then commit="$commit-dirty"; fi
   else

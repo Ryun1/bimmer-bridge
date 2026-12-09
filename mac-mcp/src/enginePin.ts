@@ -36,7 +36,7 @@ const RUN_UPDATE = "Nothing was sent. Tell the user to run dev/update-mac.sh and
 /** The real path, or null when there is nothing there (or it cannot be resolved). */
 function realPath(p: string): string | null {
   try {
-    return realpathSync(p);
+    return realpathSync.native(p);
   } catch {
     return null;
   }

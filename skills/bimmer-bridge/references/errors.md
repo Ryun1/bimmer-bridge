@@ -31,7 +31,9 @@ never look for another tool, job or route (and never computer use on the VM wind
 
 - **`[engine_unavailable]`**: the engine on the Mac (`ediabasd`) did not start or stopped
   answering during a call that cannot reach the car. Nothing reached the car. Relay the message
-  (it names the path); the user checks the build and `dotnetRoot` in `config.local.json`.
+  (it names the path); the user checks the build and `dotnetRoot` in `config.local.json`. When the
+  message says the engine is not the build `dev/update-mac.sh` pinned, or has no pin, nothing was
+  started: the user runs `dev/update-mac.sh` and restarts Claude.
 - **`[config_error]` from `bridge_health` and every `ediabas_*` tool on native**: an engine path
   (`ediabasdPath`, `ediabasdConfig`, `dotnetRoot`, `describeEnginePath`, or `EDIABASD_PATH` /
   `EDIABASD_DESCRIBE_PATH`) is not absolute; the message names it. No engine was started and

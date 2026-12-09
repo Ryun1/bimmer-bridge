@@ -1,6 +1,6 @@
 // checkEnginePin against pin files and binaries in a temp folder. Nothing here runs an engine.
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -98,6 +98,20 @@ describe("checkEnginePin", () => {
     expect(!r.ok && r.message).toContain(`ediabasd at ${pinned} is not the build dev/update-mac.sh pinned`);
     writePin([{ path: link, sha256: sha(BYTES) }]);
     expect(check(pinned)).toEqual({ ok: true, pinned: { commit: "abc1234", pinnedAt: "2026-12-09T10:00:00Z" } });
+  });
+
+  it("a path that differs from the disk only in letter case is judged as the binary (case-insensitive volumes)", (ctx) => {
+    const upper = join(dir, "EDIABASD", "zig-out", "bin", "EDIABASD");
+    if (!existsSync(upper)) ctx.skip();
+    expect(check(upper).ok).toBe(false);
+    writePin([{ path: pinned, sha256: "c".repeat(64) }]);
+    const r = check(upper);
+    expect(!r.ok && r.message).toContain(`ediabasd at ${pinned} is not the build dev/update-mac.sh pinned`);
+    writePin([{ path: upper, sha256: sha(BYTES) }]);
+    expect(check(pinned).ok).toBe(true);
+    // The pinned path itself given in another case still names the checkout's build.
+    rmSync(pinPath);
+    expect(checkEnginePin(pinned, { pinPath, pinnedPath: upper }).ok).toBe(false);
   });
 
   it("a missing binary is not judged here: the spawn reports it", () => {
