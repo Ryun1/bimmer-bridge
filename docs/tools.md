@@ -117,9 +117,12 @@ nothing changes and no second child is started.
   job's code, read from its SGBD file, with the Mac's copy of the telegram rule. A job whose code
   holds a request the gate would refuse is not sent (`job_would_latch`, under "Errors"); one it
   cannot read is sent as before. The verdict is cached per `ECU:JOB` in
-  `<data dir>/preflight-cache.json`, dropped when the agent version or `telegrams.json` hash
-  changes. `config.local.json` `preflightExceptions` lets a named job run after a `WARNING:
-  pre-flight would block this (…); allowed by preflightExceptions: <reason>` line, and
+  `<data dir>/preflight-cache.json`, dropped when the agent (or engine) version, the
+  `telegrams.json` hash or, on native, the engine's Ecu folder changes; on native a verdict is also
+  judged again when its SGBD file's content changes
+  ([safety.md](safety.md#the-pre-flight-telegram-check-mac-0140)). `config.local.json`
+  `preflightExceptions` lets a named job run after a `WARNING: pre-flight would block this (…);
+  allowed by preflightExceptions: <reason>` line, and
   `"preflight": "warn"` lets every such job run after `WARNING: pre-flight: <detail>` (in a batch
   the line names the job). Details: [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140).
 - `ediabas_read_faults` sends `FS_LESEN` per ECU, plus `IS_LESEN` per ECU with

@@ -617,7 +617,9 @@ telegram is refused by the gate as `no_concept` and latches the agent (desk, 202
   `table` is `bad_request`. Since 0.14.0 the Mac reads one job with `code=true` before it sends
   that job (the pre-flight telegram check, [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140))
   and keeps the code's verdict and the job's result descriptions (for value meanings) in
-  `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per agent version.
+  `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per agent version (on native,
+  again whenever the SGBD file it was read from changes;
+  [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140)).
 - `detail=true` (agent 0.12.0; an older agent answers `bad_request` for the unknown
   parameter) (default false; the job list only): each listed job also carries `arguments` and
   `results`, as `?job=` gives them (`[ { name, type, comment } ]`); without `detail` both are

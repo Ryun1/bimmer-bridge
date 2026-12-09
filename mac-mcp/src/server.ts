@@ -36,7 +36,7 @@ import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, forma
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { SplitBackend } from "./splitBackend.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
-import { Preflight, createPreflight, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig } from "./preflight.js";
+import { Preflight, createPreflight, nativeHealthStamp, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig, type StampHealth } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
 import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
@@ -337,12 +337,13 @@ export function buildServer(parts: ServerParts): McpServer {
   };
 
   // The pre-flight telegram check (spec 1.3): one Preflight per agent version and telegrams.json
-  // hash, as /health gives them, so its saved cache is dropped when either changes.
+  // hash (on native also the engine's Ecu folder), as /health gives them, so its saved cache is
+  // dropped when any changes.
   const preflightCfg: PreflightConfig = { ...(parts.preflight ?? { mode: "enforce", exceptions: [] }), native };
   let telegramRule: TelegramRule | undefined = parts.telegramRule;
   let jobPreflight: { stamp: string; p: Preflight } | null = null;
   /** The newest /health answer (every ediabas_* handler asks before it sends). */
-  let lastHealth: { version?: string | undefined; telegramsSha256?: string | null | undefined } | null = null;
+  let lastHealth: StampHealth | null = null;
   const preflightOf = (): Preflight => {
     const stamp = preflightStamp(lastHealth);
     if (jobPreflight?.stamp === stamp) return jobPreflight.p;
@@ -397,7 +398,7 @@ export function buildServer(parts: ServerParts): McpServer {
       const replay = h.cable.state === "replay";
       if (replay && parts.ownerStore === true) throw configError(REPLAY_OWNER_STORE);
       // The pre-flight's cache key: the engine's version, and the rule its gate was just shown to match.
-      lastHealth = { version: `${h.engine} ${h.version}`, telegramsSha256: macTelegrams };
+      lastHealth = nativeHealthStamp(h, macTelegrams);
       if (parts.describeHealth) {
         let d: NativeHealth | undefined;
         try {
