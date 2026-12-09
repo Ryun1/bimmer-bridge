@@ -6,9 +6,10 @@ using System.Threading;
 
 namespace EdiabasLib.Native
 {
-    /// What libkline's gate refused first: what ("send", "concept" or "break"), the rule's
-    /// reason, the concept declared then (null if none), and for a send the frame as upper-case
-    /// hex pairs separated by spaces (its first 64 bytes) with its whole length.
+    /// What libkline's gate refused first: what ("send", "concept", "break" or "line"), the
+    /// rule's reason or libkline's "line_settings", the concept declared then (null if none), and
+    /// for a send the frame as upper-case hex pairs separated by spaces (its first 64 bytes) with
+    /// its whole length.
     public sealed record KlineRefusal(string What, string Reason, uint? Concept, string FrameHex, int FrameLength);
 
     /// The cable (or a replayed recording) behind one EdInterfaceObd. EdiabasLib opens it on

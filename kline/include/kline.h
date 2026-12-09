@@ -101,9 +101,9 @@ int  kline_last_error(kline_t *k);                  /* sticky KLINE_GATE_REFUSED
 typedef struct {
     uint32_t concept;      /* the declared concept; valid when has_concept != 0 */
     int      has_concept;
-    char     what[8];      /* "send", "concept" or "break", NUL-terminated */
-    char     reason[24];   /* the rule's reason, as in policy/telegram-cases.json */
-    size_t   frame_len;    /* the refused frame's whole length; 0 for concept and break */
+    char     what[8];      /* "send", "concept", "break" or "line", NUL-terminated */
+    char     reason[24];   /* the rule's reason, as in policy/telegram-cases.json, or "line_settings" */
+    size_t   frame_len;    /* the refused frame's whole length; 0 for concept, break and line */
     uint8_t  frame[64];    /* its first min(frame_len, 64) bytes */
 } kline_refusal_t;
 /* 1 and *out filled when this handle has latched, else 0. Never fails on a null handle (0). */

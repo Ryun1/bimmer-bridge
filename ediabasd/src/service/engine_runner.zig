@@ -945,6 +945,8 @@ fn str(comptime s: []const u8) best_asm.Arg {
 }
 
 const fast_block = [_]u32{ 0x010F, 115200, 1200, 20, 10, 2, 5000 };
+/// The sweep's K1 block: BMW-FAST at 1,152,000 baud.
+const k1_block = [_]u32{ 0x010F, 1_152_000, 1200, 20, 10, 2, 5000 };
 const ident_frame = "\x82\x12\xF1\x1A\x80";
 const write_frame = "\x83\x12\xF1\x14\xFF\xFF";
 
@@ -1011,13 +1013,26 @@ fn testFiles(a: Allocator) []const struct { []const u8, []const u8 } {
         .job("ENDE", "", jobCode(a, &.{.{ "waitex", .{ .imm32 = 2 * sleep_slice_ms }, .none }}))
         .job("ENDLOS", "", jobCode(a, &.{ .{ "waitex", .{ .imm32 = sleep_slice_ms }, .none }, .{ "jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none } }))
         .build();
+    // k.prg: its INITIALISIERUNG sets a BMW-FAST block at ten times BMW-FAST's rate (the sweep's
+    // K1), whose line the gate refuses.
+    var k: SgbdBuilder = .init(a);
+    const k_prg = k.info("ECU:K\n")
+        .job("INITIALISIERUNG", "", jobCode(a, &.{
+            .{ "xconnect", .none, .none },
+            .{ "move", .{ .reg_s = reg.S1 }, longBlock(&k1_block) },
+            .{ "xsetpar", .{ .reg_s = reg.S1 }, .none },
+            .{ "ergi", str("DONE"), .{ .imm16 = 1 } },
+        }))
+        .job("ENDE", "", jobCode(a, &.{}))
+        .job("J", "", jobCode(a, &.{.{ "ergs", str("X"), str("x") }}))
+        .build();
     // g.grp names T; h.grp names nothing.
     var g: SgbdBuilder = .init(a);
     const g_grp = g.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str("T") }})).fileType(0).build();
     var h: SgbdBuilder = .init(a);
     const h_grp = h.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{})).fileType(0).build();
     return a.dupe(struct { []const u8, []const u8 }, &.{
-        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "w.prg", w_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
+        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "w.prg", w_prg }, .{ "k.prg", k_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
     }) catch @panic("out of memory");
 }
 
@@ -1344,6 +1359,30 @@ test "a refusal during ENDE latches with job ENDE, closes the cable, and end ans
     try testing.expectEqual(1, t.cab.closes);
 }
 
+test "a line the declared concept does not use (the sweep's K1) fails the job with 9005 and latches a line, line_settings" {
+    // Through the link's setter (xsetpar, IFH-0041): libkline refuses the line before it reaches
+    // the recording, which holds only the concept.
+    const t = try Rig.create(.{ .events =
+        \\[{"op": "concept", "params": [271, 1152000, 1200, 20, 10, 2, 5000]}]
+    , .strict = true });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "K", .job = "J" }));
+    try testing.expectEqual(native.gate_refused, t.rr().failure().code);
+    try testing.expectEqual(null, t.rr().sets());
+    try testing.expectEqual(null, t.cab.mismatch());
+    try testing.expectEqual(0, t.cab.remaining());
+    const info = (try t.latched()).?;
+    try testing.expectEqualStrings("K", info.ecu.?);
+    // The request's job, whose INITIALISIERUNG set the block.
+    try testing.expectEqualStrings("J", info.job.?);
+    try testing.expectEqualStrings("line", info.what);
+    try testing.expectEqualStrings("line_settings", info.reason);
+    try testing.expectEqualStrings("010F", info.concept.?);
+    try testing.expectEqualStrings("", info.frame);
+    _ = t.rr().end();
+}
+
 test "a refusal with no detail latches an unknown send" {
     // LatchInfo.From(null): libkline could not say what it refused.
     const t = try Rig.create(.{});
@@ -1512,6 +1551,31 @@ test "the ENDE after a cancelled job keeps its full waits: the cancel is not car
     try testing.expect(!t.r.stuck());
     // ENDE's waitex 100: two slices slept, none skipped.
     try testing.expectEqual(before + 2, t.held.slices.load(.acquire));
+}
+
+test "the ENDE after a cancelled job sends and is answered: neither the link's cancel nor libkline's is carried into it" {
+    // A cancelled send writes nothing (sweep 2026-12-09 F1); ENDE's start clears the cancel
+    // (host.zig beginJob's transmitCancel(false)), so ENDE's ident goes out. Strict: a send that
+    // did not go out leaves the recording's ident unused.
+    const t = try Rig.create(.{ .events = job_then_ende, .strict = true });
+    defer t.destroy();
+    t.held.block.store(true, .release);
+    t.rr().begin();
+    t.rr().start(.{ .ecu = "T", .job = "ENDLOS" });
+    t.held.sleeping.waitUncancelable(testing.io);
+    t.rr().cancel();
+    try testing.expectEqual(true, t.cab.sessionCancelled().?);
+    t.held.block.store(false, .release);
+    t.held.release.set(testing.io);
+    _ = t.r.waitPublished(std.math.maxInt(u64));
+    try testing.expectEqual(runner_mod.State.failed, t.rr().state());
+    // The job sent nothing: only INITIALISIERUNG's calls are used.
+    try testing.expectEqual(6, t.cab.remaining());
+    try testing.expectEqual(null, t.rr().end());
+    try testing.expectEqual(null, t.cab.mismatch());
+    try testing.expectEqual(0, t.cab.remaining());
+    try testing.expectEqual(1, t.cab.closes);
+    try testing.expect(!t.r.stuck());
 }
 
 /// Records, at each place `cancel` reads `live_box` and the request's end clears it, whether

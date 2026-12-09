@@ -140,6 +140,8 @@ test "lineRefusal: each accepted concept has its one line; any other line, or no
     try expectEqual(@as(?Refusal, .line_settings), lineRefusal(0x010F, .{ .baud = 9600, .data_bits = 8, .parity = .none }));
     try expectEqual(@as(?Refusal, .line_settings), lineRefusal(0x010F, .{ .baud = 115200, .data_bits = 8, .parity = .even }));
     try expectEqual(@as(?Refusal, .line_settings), lineRefusal(0x010F, .{ .baud = 115200, .data_bits = 7, .parity = .even }));
+    // KWP2000*'s own line under BMW-FAST: another concept's line is not this one's.
+    try expectEqual(@as(?Refusal, .line_settings), lineRefusal(0x010F, star));
     try expectEqual(@as(?Refusal, .line_settings), lineRefusal(0x010D, .{ .baud = 9600, .data_bits = 8, .parity = .none }));
     try expectEqual(@as(?Refusal, .line_settings), lineRefusal(0x010D, .{ .baud = 10400, .data_bits = 8, .parity = .even }));
     try expectEqual(@as(?Refusal, .line_settings), lineRefusal(0x010D, .{ .baud = 115200, .data_bits = 8, .parity = .none }));

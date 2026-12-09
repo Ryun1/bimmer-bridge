@@ -596,7 +596,7 @@ fn differenceAllowed(a: Allocator, allowed: Allowed, want: Value, got: Value) !?
             for (w[1..], g[1..]) |x, y| if (!std.mem.eql(u8, try render(a, x), try render(a, y))) return "an answer after the first differs";
             const wa = want.object.get("audit").?.array.items;
             const ga = got.object.get("audit").?.array.items;
-            if (wa.len != ga.len or std.mem.indexOf(u8, ga[0].string, " 403 frame_refused ") == null) return "its audit differs";
+            if (wa.len != ga.len or ga.len == 0 or std.mem.indexOf(u8, ga[0].string, " 403 frame_refused ") == null) return "its audit differs";
             for (wa[1..], ga[1..]) |x, y| if (!std.mem.eql(u8, x.string, y.string)) return "its audit differs";
         },
     }
