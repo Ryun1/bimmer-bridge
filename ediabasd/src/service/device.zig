@@ -266,15 +266,22 @@ fn testConfig(port: ?[]const u8) config.Config {
 
 const own_gate: health.Gate = .{ .rule_version = 2, .list = "000000000000", .matches = true, .problem = null };
 
-/// A Device over the probe, with a latch kept in memory (no file) and the gate given.
+/// A Device over the probe and the gate given, with a latch kept in memory (init) or read from
+/// a file (initLatch).
 const Rig = struct {
     l: latch.Latch,
     log: std.Io.Writer.Allocating,
     device: Device,
 
     fn init(r: *Rig, port: ?[]const u8, gate: health.Gate) void {
+        r.initLatch(port, gate, null);
+    }
+
+    /// As init, with the latch read from the file at `latch_path` (borrowed), as the installed
+    /// binary's Device reads the state folder's `latch.json`.
+    fn initLatch(r: *Rig, port: ?[]const u8, gate: health.Gate, latch_path: ?[]const u8) void {
         Probe.now = .{};
-        r.l = .init(testing.io, testing.allocator, null, null);
+        r.l = .init(testing.io, testing.allocator, latch_path, null);
         r.log = .init(testing.allocator);
         r.device = .init(testing.io, testing.allocator, testConfig(port), &r.l, gate, &r.log.writer, Probe.check, Probe.open);
         r.device.find = noCable;
@@ -306,6 +313,84 @@ test "open: a latch means the device function is not called" {
     try expectFailed(.gate_refused, r.open());
     try testing.expectEqual(0, Probe.now.opens);
     try testing.expectEqual(0, Probe.now.holder_checks);
+}
+
+/// A state folder in a temp directory: `latch_path` is its `latch.json`, absent at first.
+const StateDir = struct {
+    tmp: testing.TmpDir,
+    arena: std.heap.ArenaAllocator,
+    latch_path: []const u8,
+
+    fn init(s: *StateDir) !void {
+        s.tmp = testing.tmpDir(.{});
+        errdefer s.tmp.cleanup();
+        s.arena = .init(testing.allocator);
+        errdefer s.arena.deinit();
+        const root = try s.tmp.dir.realPathFileAlloc(testing.io, ".", s.arena.allocator());
+        s.latch_path = try std.fs.path.join(s.arena.allocator(), &.{ root, "latch.json" });
+    }
+
+    fn deinit(s: *StateDir) void {
+        s.arena.deinit();
+        s.tmp.cleanup();
+    }
+
+    /// Another process's refusal: a whole latch file written by a Latch of its own.
+    fn writeLatch(s: *StateDir) !void {
+        var other: latch.Latch = .init(testing.io, testing.allocator, s.latch_path, null);
+        defer other.deinit();
+        other.set(.{ .at = "2026-12-07T00:00:00Z", .what = "send", .reason = "write_service", .frame = "2E" });
+        try testing.expect(try latch.read(testing.io, s.arena.allocator(), s.latch_path) != null);
+    }
+};
+
+test "open: a latch read that runs out of memory means the device function is not called" {
+    var s: StateDir = undefined;
+    try s.init();
+    defer s.deinit();
+    try s.writeLatch();
+    var r: Rig = undefined;
+    r.initLatch(no_device_port, own_gate, s.latch_path);
+    defer r.deinit();
+    // The Device's allocator fails at its first allocation: the latch file cannot be read
+    // (Latch.current's OutOfMemory), and the open must answer as latched.
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    r.device.gpa = failing.allocator();
+    try expectFailed(.gate_refused, r.open());
+    try testing.expect(failing.has_induced_failure);
+    try testing.expectEqual(0, Probe.now.opens);
+    try testing.expectEqual(0, Probe.now.holder_checks);
+}
+
+test "open: a latch file that cannot be read means the device function is not called" {
+    var s: StateDir = undefined;
+    try s.init();
+    defer s.deinit();
+    // A directory at latch.json's path: Latch.current answers the unreadable latch.
+    try s.tmp.dir.createDir(testing.io, "latch.json", .default_dir);
+    var r: Rig = undefined;
+    r.initLatch(no_device_port, own_gate, s.latch_path);
+    defer r.deinit();
+    try expectFailed(.gate_refused, r.open());
+    try testing.expectEqual(0, Probe.now.opens);
+    try testing.expectEqual(0, Probe.now.holder_checks);
+}
+
+test "open: a latch file written while the Device is made is seen at the next open" {
+    var s: StateDir = undefined;
+    try s.init();
+    defer s.deinit();
+    var r: Rig = undefined;
+    r.initLatch(no_device_port, own_gate, s.latch_path);
+    defer r.deinit();
+    // No latch file yet: the device function is called (the probe answers NoDevice).
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(1, Probe.now.opens);
+    // Another process latches; this Device reads the file again at its next open.
+    try s.writeLatch();
+    try expectFailed(.gate_refused, r.open());
+    try testing.expectEqual(1, Probe.now.opens);
+    try testing.expectEqual(1, Probe.now.holder_checks);
 }
 
 test "open: a gate that is not this engine's own means the device function is not called" {
