@@ -106,12 +106,16 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   no concept, an unknown one, DS2 or KWP2000 BMW (0x010C) or a malformed frame refuses. The
   concept is judged when it is set: `kline_set_concept` with one the rule refuses returns
   `KLINE_GATE_REFUSED`, before any line signal. Setting a break with no accepted concept is
-  refused too. The first refusal **latches** until `kline_close`: every later send, concept,
-  break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches nothing. Releasing a
-  break, reading DSR, purge, receive and cancel still work, and clearing the concept (count 0)
-  never clears the latch. `kline_refusal` says what was refused first: `what` (`send`,
-  `concept` or `break`), the rule's `reason`, the concept, and for a send the frame's whole
-  length and its first 64 bytes, as it was sent, checksum byte included.
+  refused too. A line setting must be the declared concept's own line: 115200 8N1 for BMW-FAST
+  and D-CAN, 9600 8E1 for KWP2000\* (`gate.allowed_lines`). Anything else, or a line before any
+  concept, is `KLINE_GATE_REFUSED` and latches, so a telegram the gate allowed cannot reach a
+  module at another rate or framing. The first refusal **latches** until `kline_close`: every
+  later send, concept, break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches
+  nothing. Releasing a break, reading DSR, purge, receive and cancel still work, and clearing
+  the concept (count 0) never clears the latch. `kline_refusal` says what was refused first:
+  `what` (`send`, `concept`, `break` or `line`), the `reason` (the rule's, or `line_settings`
+  for a line the concept does not use), the concept, and for a send the frame's whole length
+  and its first 64 bytes, as it was sent, checksum byte included.
 - **Gate identity.** `kline_rule_version()` is the telegram rule version the gate enforces (2),
   and `kline_list_sha256_12()` the first 12 lower-case hex digits of the SHA-256 of the
   `policy/telegrams.json` built in. `ediabasd` compares both with its own copy at start and
@@ -119,9 +123,10 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
 - **Inter-byte time.** With `kline_set_interbyte(ms)` the bytes of one send are paced as
   EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
   sees whole telegrams.
-- **Cancel.** `kline_cancel(k, 1)` makes a blocked send or receive return `KLINE_CANCELLED`
-  within about 10 ms, also while a paced send waits out a long inter-byte time;
-  `kline_cancel(k, 0)` clears it.
+- **Cancel.** `kline_cancel(k, 1)` makes a send or receive return `KLINE_CANCELLED`: a send
+  made while it is set writes nothing (the gate still judges it first, so a refused frame
+  latches), and a blocked receive or a paced send waiting out a long inter-byte time returns
+  within about 10 ms; `kline_cancel(k, 0)` clears it.
 - **Latency.** `kline_open` sets the FTDI latency timer to 1 ms; `kline_open_ex` takes 1 or
   16 (anything else is `KLINE_UNSUPPORTED` before anything opens), for M2's echo measurement.
   `kline_latency` returns what the open applied (`"1ms"`, `"16ms"`, or `"unsupported"` when

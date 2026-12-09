@@ -4,6 +4,8 @@
 // HTTP shape (docs/api.md), so the tools' tests read as they did on the VM agent's stub. Every
 // response here is synthetic test data, not a recording of a real ECU.
 import { EventEmitter } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
@@ -301,17 +303,17 @@ export interface StubEngine {
 
 /**
  * The engine's health: `health` over a healthy Zig engine whose policy and frame gate are this
- * checkout's, then `version`, `policyVersion`, `policySha256` and `approvals` from what the
- * "GET /health" responder answers, when it has them.
+ * checkout's and whose Ecu folder is `ecuPath`, then `version`, `policyVersion`, `policySha256`
+ * and `approvals` from what the "GET /health" responder answers, when it has them.
  */
-function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHealth>): NativeHealth {
+function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHealth>, ecuPath: string): NativeHealth {
   const policy = PolicyGuard.load();
   const telegrams = fileSha256();
   const h: NativeHealth = {
     engine: "ediabasd-zig",
     version: "0.1.0",
     kline: "0.1.0",
-    ecuPath: "/Users/test/ediabas-ecu/Ecu",
+    ecuPath,
     cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", holders: [] },
     policyVersion: policy.version,
     policySha256: policy.sha256,
@@ -326,7 +328,25 @@ function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHeal
   return h;
 }
 
-export function startStubEngine(overrides: Record<string, Responder> = {}, health: Partial<NativeHealth> = {}): StubEngine {
+/**
+ * Writes the SGBD file a describe-file answer names (its `file`) into `folder`, as the engine's Ecu
+ * folder holds the file it read: the Mac hashes it to keep a pre-flight verdict (sgbdFile.ts).
+ * The bytes are made up, the same for the same name, never SGBD content.
+ */
+function placeSgbd(folder: string, body: unknown): void {
+  const file = (body as { file?: unknown } | null)?.file;
+  if (typeof file !== "string" || file === "" || basename(file) !== file) return;
+  writeFileSync(join(folder, file), `synthetic stand-in for ${file}, not an SGBD\n`);
+}
+
+/**
+ * `o.ecuFolder`: a real folder the engine reports as its health's `ecuPath` (made if missing),
+ * into which each describe-file answer's `file` is written (placeSgbd). Without it the engine
+ * reports "/Users/test/ediabas-ecu/Ecu", which is no folder, and the Mac keeps no pre-flight verdict.
+ */
+export function startStubEngine(overrides: Record<string, Responder> = {}, health: Partial<NativeHealth> = {}, o: { ecuFolder?: string } = {}): StubEngine {
+  if (o.ecuFolder !== undefined) mkdirSync(o.ecuFolder, { recursive: true });
+  const ecuPath = o.ecuFolder ?? "/Users/test/ediabas-ecu/Ecu";
   let responders: Record<string, Responder> = { ...defaultResponders(), ...overrides };
   let failing: "exit" | "hang" | null = null;
   let before: ((r: StubRequest) => void | Promise<void>) | undefined;
@@ -375,7 +395,8 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
         const reply = responder(request);
         const replyBody = "body" in reply ? reply.body : null;
         if (reply.status < 400) {
-          const result = method === "health" ? engineHealth((replyBody ?? {}) as Record<string, unknown>, health) : replyBody;
+          if (method === "describeFile" && o.ecuFolder !== undefined) placeSgbd(o.ecuFolder, replyBody);
+          const result = method === "health" ? engineHealth((replyBody ?? {}) as Record<string, unknown>, health, ecuPath) : replyBody;
           return write({ id, ok: true, result });
         }
         write({ id, ok: false, error: (replyBody as { error?: unknown } | null)?.error ?? { code: "bad_response", message: `status ${reply.status}` } });

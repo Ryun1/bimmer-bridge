@@ -94,14 +94,16 @@ describe("MCP server", () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     expect(tools).toHaveLength(21);
+    // The tools that send jobs; on the VM ediabas_describe's fromFile: false runs the SGBD at the car.
+    const sendsJobs = ["ediabas_census", "ediabas_describe", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
     for (const t of tools) {
       expect(t.title).toBeTruthy();
       expect(t.description && t.description.length).toBeGreaterThan(40);
       expect(t.description).not.toMatch(/needed for screenshots/);
-      expect(t.annotations).toMatchObject({
+      expect(t.annotations, t.name).toMatchObject({
         readOnlyHint: true,
         destructiveHint: false,
-        idempotentHint: true,
+        idempotentHint: !sendsJobs.includes(t.name),
         openWorldHint: false,
       });
       expect(t.inputSchema.type).toBe("object");

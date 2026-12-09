@@ -9,8 +9,8 @@ import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BridgeError, engineError } from "../src/errors.js";
-import { CHILD_ENV_KEYS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
+import { BridgeError, engineAnswerUnreadable, engineError } from "../src/errors.js";
+import { CHILD_ENV_KEYS, NATIVE_REQUEST_TIMEOUT_MS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
 
 const FAKE = fileURLToPath(new URL("./fakeEdiabasd.ts", import.meta.url));
 
@@ -163,11 +163,39 @@ describe("NativeClient", () => {
     expect(r.items[1]!.error!.text).toContain("plugged into this Mac");
   });
 
-  it("a jobs answer with a different number of items is the engine's bad_response", async () => {
+  it("a jobs answer with a different number of items is ediabas_request_lost: the jobs ran", async () => {
     const c = client([{ answer: { ok: true, result: { items: [{ ok: true, result: jobResult }] } } }]);
     const e = await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }]));
-    expect(e.code).toBe("bad_response");
-    expect(e.message).toBe("The native engine's response to jobs did not match the expected format. ediabasd and this server may be different versions.");
+    expect(e.code).toBe("ediabas_request_lost");
+    expect(e.message).toBe(
+      "The native engine answered this request (jobs) in a form this server cannot read, so the job ran on the car (in a batch, perhaps not every job) and its result is lost. " +
+        "ediabasd and this server may be different versions. It was not sent again. Do not repeat it unless the user asks; run bridge_health to see the engine's version.",
+    );
+  });
+
+  it("a job answer that fails its schema is ediabas_request_lost; a describe's stays bad_response", async () => {
+    const c = client([{ answer: { ok: true, result: { ecu: "NVE_65", sets: "nope" } } }, { answer: { ok: true, result: { nonsense: true } } }]);
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("ediabas_request_lost");
+    expect(e.message).toBe(engineAnswerUnreadable("job NVE_65 IDENT").message);
+    const d = await rejection(c.describeJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(d.code).toBe("bad_response");
+  });
+
+  it("a variant_changed item does not tell the model to send the batch again (the engine's text, from dev/golden)", async () => {
+    type Golden = { cases: { name: string; expect: { response: { error: { message: string; details: unknown } } } }[] };
+    const golden = JSON.parse(readFileSync(new URL("../../dev/golden/service-cases.json", import.meta.url), "utf8")) as Golden;
+    const err = golden.cases.find((g) => g.name === "error: code 9008 is variant_changed")!.expect.response.error;
+    const c = client([{ answer: { ok: true, result: { items: [{ ok: true, result: jobResult }, { ok: false, result: null, error: { code: "variant_changed", message: err.message, details: err.details } }] } } }]);
+    const r = await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }, { ecu: "G1", job: "IDENT" }]);
+    const text = r.items[1]!.error!.text!;
+    expect(text).toContain("g1_b is remembered now.");
+    expect(text).not.toMatch(/same call/i);
+    expect(text.endsWith(
+      "This is not a refusal. The call's other jobs are not affected and are shown: do not send the whole call again. If this job's result is still needed, ask for it once more on its own (this ECU only).",
+    )).toBe(true);
+    // A single job's answer keeps "run the same call once more": nothing else ran with it.
+    expect(engineError("variant_changed", err.message, err.details, true).message).toMatch(/This is not a refusal: run the same call once more\.$/);
   });
 
   it("two calls at once reach the child one after the other", async () => {
@@ -482,6 +510,26 @@ describe("NativeClient queue", () => {
     child.answer(idOf(child.written()[1]!), ecus);
     expect((await second).count).toBe(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("NativeClient request timeout", () => {
+  it("by default a job's answer at 89.9 s is taken; with none by 90 s the child is killed and the job is ediabas_request_lost", async () => {
+    vi.useFakeTimers();
+    const { client: c, children } = memoryClient();
+    const late = c.runJob({ ecu: "A", job: "IDENT" });
+    await vi.advanceTimersByTimeAsync(89_900);
+    const child = children[0]!;
+    child.answer(idOf(child.written()[0]!), jobResult);
+    expect((await late).job).toBe("IDENT");
+    expect(child.proc.killed).toBe(false);
+
+    const lost = rejection(c.runJob({ ecu: "B", job: "IDENT" }));
+    await vi.advanceTimersByTimeAsync(NATIVE_REQUEST_TIMEOUT_MS - 1);
+    expect(child.proc.killed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await lost).code).toBe("ediabas_request_lost");
+    expect(child.proc.killed).toBe(true);
   });
 });
 

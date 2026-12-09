@@ -20,7 +20,9 @@ let dir: string;
 let agent: StubEngine;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "ediabas-tools-"));
-  agent = startStubEngine();
+  // A real Ecu folder holding (made-up) files for the SGBDs the engine describes: the Mac keeps a
+  // pre-flight verdict only with its file's hash, as it does with the engine's own folder.
+  agent = startStubEngine({}, {}, { ecuFolder: join(dir, "ecu") });
 });
 afterEach(async () => {
   vi.restoreAllMocks();

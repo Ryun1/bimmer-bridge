@@ -2,6 +2,11 @@
 
 What the Mac server (`mac-mcp`) offers Claude. The HTTP side is in [api.md](api.md). Skills
 are written against this file. Every tool has `readOnlyHint: true`; none is destructive.
+The tools that send jobs to the car (`ediabas_job`, `ediabas_jobs`, `ediabas_watch`,
+`ediabas_read_faults`, `ediabas_vehicle_status`, `ediabas_sweep`, `ediabas_census`, and on the VM
+backend `ediabas_describe`, whose `fromFile: false` runs the SGBD at the car) have
+`idempotentHint: false`, so a client does not send one again by itself; every other tool has
+`idempotentHint: true`.
 
 **Backends.** `EDIABAS_BACKEND` (else `backend` in `config.local.json`) chooses where the
 `ediabas_*` tools go: `native` (the default) runs `ediabasd serve`
@@ -50,7 +55,7 @@ hash that is not the Mac's, or none (its policy did not load), refuses every `ed
 with `policy_mismatch`, the message naming the describe engine. A describe engine that cannot be
 started fails `ediabas_list_ecus` and `ediabas_describe` with `engine_unavailable` naming its
 path and saying to check `describeEnginePath` (or remove it), and the job tools still run (the
-server logs each distinct failure once). Its requests time out after 10 s, not 75 s, so one that
+server logs each distinct failure once). Its requests time out after 10 s, not 90 s, so one that
 has stopped answering holds a job tool no longer than that. `bridge_health` shows one more line after the engine's:
 `Describe engine: ediabasd-zig {version}, policy v{n}` (`policy not loaded` when it reports no
 policy) or `Describe engine: not available ({why})`, and a `WARNING` naming the describe engine
@@ -112,9 +117,12 @@ nothing changes and no second child is started.
   job's code, read from its SGBD file, with the Mac's copy of the telegram rule. A job whose code
   holds a request the gate would refuse is not sent (`job_would_latch`, under "Errors"); one it
   cannot read is sent as before. The verdict is cached per `ECU:JOB` in
-  `<data dir>/preflight-cache.json`, dropped when the agent version or `telegrams.json` hash
-  changes. `config.local.json` `preflightExceptions` lets a named job run after a `WARNING:
-  pre-flight would block this (…); allowed by preflightExceptions: <reason>` line, and
+  `<data dir>/preflight-cache.json`, dropped when the agent (or engine) version, the
+  `telegrams.json` hash or, on native, the engine's Ecu folder changes; on native a verdict is also
+  judged again when its SGBD file's content changes
+  ([safety.md](safety.md#the-pre-flight-telegram-check-mac-0140)). `config.local.json`
+  `preflightExceptions` lets a named job run after a `WARNING: pre-flight would block this (…);
+  allowed by preflightExceptions: <reason>` line, and
   `"preflight": "warn"` lets every such job run after `WARNING: pre-flight: <detail>` (in a batch
   the line names the job). Details: [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140).
 - `ediabas_read_faults` sends `FS_LESEN` per ECU, plus `IS_LESEN` per ECU with
@@ -126,13 +134,16 @@ nothing changes and no second child is started.
   `includeInfoMemory`, `IS_LESEN_DETAIL` (the same decimal `F_CODE`) for each info code an
   `IS_LESEN` returned. At most 20 details in all, fault details first in report order, then info
   details (the rest are listed as "not detailed" or "info not detailed"); the policy is checked for
-  both detail jobs before anything is sent. The conditions, frequency and mileage print under the
-  fault or info row; a failed detail prints its error there and the summary row stays. A detail
-  with more than one environment set prints each as "set i of n" with its own mileage and
-  conditions; the sets are not called first or last occurrence (the SGBD's own labels in
-  `FS_LESEN_LANG` suggest it, but that is inferred). The mileage says "module odometer, 8 km
-  steps" for `N62_TUE` and `KGM_60`. A fault text that is the SGBD's default "unbekannter
-  Fehlerort" prints `(no text in <SGBD>.prg)` after it: the file has no row for that code.
+  both detail jobs before anything is sent.
+  The conditions, frequency and mileage print under the fault or info row; a failed detail prints
+  its error there and the summary row stays. A detail with more than one environment set prints
+  each as "set i of n" with its own mileage and conditions; the sets are not called first or last
+  occurrence (the SGBD's own labels in `FS_LESEN_LANG` suggest it, but that is inferred). The
+  mileage says "module odometer, 8 km steps" for `N62_TUE` and `KGM_60`. If the second request of
+  the call fails as a whole (any code), its ECUs show that error and the detail request is not
+  sent: the answer ends "Details not read: a request of this call failed as a whole ([code]; …)".
+  A fault text that is the SGBD's default "unbekannter Fehlerort" prints `(no text in <SGBD>.prg)`
+  after it: the file has no row for that code.
 - **The sweep** (`ediabas_sweep`) sends `FS_LESEN` per module with `timeoutSeconds: 10`, one request
   at a time, never `FS_LESEN_FUNKTIONAL`. Every job is policy-checked first; a refused module is
   marked `error` with the refusal and skipped, and the others go on (unlike `ediabas_read_faults`).
@@ -184,9 +195,10 @@ nothing changes and no second child is started.
   the vehicle order: `fa.trc`, or the copy `vehicleOrder.file` names, whose answer says `copied fa.trc`
   and can be stale after a recode). The hand-kept rows of `ediabas_trend` are a file, `<data dir>/trend-seed.json`, not a
   config key. A bad key is a start-up warning and the others still load.
-- Timeouts: 15 s; 75 s for `ediabas_*` calls.
+- Timeouts: 15 s; 75 s for `ediabas_*` calls to the VM agent, 90 s to the native engine (its longest
+  request, 80 s, and 10 s to spare; [api.md](api.md#ediabasd-stdio-native-engine)).
 - EDIABAS calls (every `ediabas_*` tool) are sent to the agent one at a time, in the order they
-  were made. The 75 s timeout starts when a call is sent, not while it waits. A call that waits
+  were made. The timeout starts when a call is sent, not while it waits. A call that waits
   more than 120 s behind another one is not sent (`ediabas_busy`).
 - A connect timeout counts as never sent: the VM's address is looked up again and the call is
   sent once more. Any other failure after a call that runs a job may have reached the agent is
@@ -335,7 +347,7 @@ Codes (also the audit outcome):
 | `policy_mismatch` | Mac | the agent reports a different SHA-256 for its policy file than this Mac loaded; nothing is sent to `/ediabas/*`. The message names the older side (by policy version, then server version): the user restarts Claude (Cmd+Q; `dev/update-mac.sh` first if it still shows the old version) when the Mac server is older, or runs the Update line when the agent is. Do not look for another way |
 | `gate_mismatch` | Mac (native) | the engine's frame gate (libkline) is not built from this Mac's `policy/telegrams.json`, or does not report its allow-list; nothing was sent. The user rebuilds `ediabasd` from this checkout and restarts Claude. Do not retry |
 | `invalid_arguments` | Mac | arguments that cannot go together (`tailBytes` with `offset`/`length`, or only one of `offset` and `length`); nothing is sent |
-| `wrong_service`, `bad_response`, `config_error`, `internal_error` | Mac | something other than the agent answered, the agent and server are different versions, the agent's address answered with an HTTP error without the agent's error format (`bad_response`; the message gives the status: often the agent's web server refusing the request), or a fault in the server itself. On native, `config_error` from `bridge_health` and every `ediabas_*` tool also means an engine path in `config.local.json` or the environment is not absolute (the message names the key and its value); no engine was started. The user fixes it and restarts Claude |
+| `wrong_service`, `bad_response`, `config_error`, `internal_error` | Mac | something other than the agent answered, the agent and server are different versions, the agent's address answered with an HTTP error without the agent's error format (`bad_response`; the message gives the status: often the agent's web server refusing the request), or a fault in the server itself. On native, `config_error` from `bridge_health` and every `ediabas_*` tool also means an engine path in `config.local.json` or the environment is not absolute (the message names the key and its value); no engine was started. The user fixes it and restarts Claude. A `bad_response` never follows a job: when the engine or the agent answers a request that runs a job in a form this server cannot read, the job ran and the code is `ediabas_request_lost`, whose message says the two may be different versions. |
 | `not_run` | agent | the agent did not start the job (a batch item, or a single `ediabas_job` / `ediabas_describe`, HTTP 503), or stopped it. The message passes on the agent's reason: the request's time budget ran out (time spent waiting behind another EDIABAS request counts), a BMW tool was opened during the request (ask the user to close it), an earlier job did not stop after `apiBreak`, or the request was abandoned. Do not retry in a loop. On native the message names the engine and leaves out the BMW-tool advice (no BMW tool runs beside it) |
 | `job_not_allowed` | Mac or agent | refused by name; the message names the rule. Do not look for another way |
 | `job_would_latch` | Mac | the pre-flight read the job's code from its SGBD file and found a request the agent's telegram gate refuses (the message names each such job and what it sends); a refused telegram would latch the agent shut until restart. On native the same rule is the engine's frame gate, and the message says it would latch until the owner clears it (`ediabasd unlatch`). Nothing was sent: in `ediabas_jobs`, `ediabas_read_faults` and `ediabas_vehicle_status` one such job refuses the whole call; `ediabas_sweep` and `ediabas_census` mark that module's line `[job_would_latch]` and go on. Never retry and never look for another way. A confirmed false alarm is the user's to allow: `preflightExceptions` (`[{"job": "ECU:JOB", "reason"}]`) or, as a last resort, `"preflight": "warn"` in `config.local.json`; the job then runs after a `WARNING: pre-flight …` line |
@@ -347,13 +359,13 @@ Codes (also the audit outcome):
 | `cable_not_found` | agent | EDIABAS could not initialise the interface (`IFH-0018`): the cable is not connected to the VM. The user plugs it into the Mac and passes it through in UTM. Needed even for `ediabas_describe` of a real SGBD; only `TMODE` and `UTILITY` load without it |
 | `cable_unsupported`, `cable_permission` | engine (native) | the serial device is not an FTDI FT232R (`0403:6001`), or it cannot be opened for lack of permission (on Linux, the udev rule in `kline/README.md`). Do not retry until the user has fixed it. On native, `cable_not_found` means no cable is on the Mac: if the VM has it, the user unticks it in UTM's USB menu; `cable_in_use` means another program on the Mac holds it |
 | `frame_refused` | engine (native) | the cable layer's frame gate refused a telegram the telegram rule does not allow (a write, an actuation, or a `$30`/`$31` read not yet reviewed); the whole request failed and nothing more was sent, but earlier jobs in the request may have run. The bridge is latched from then on: every job is refused until the owner runs `ediabasd unlatch` in a terminal; the message names the command and ends "Do not run it yourself." With `details.latched` true the bridge was already latched before this call: the message is the engine's (since when, and the unlatch command), then "Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself." Do not look for another way |
-| `variant_changed` | engine (native) | a job on a group file was screened against one variant, and the car now answers as another; the job was not run. The message is the engine's (the group, the new and the old variant), then "This is not a refusal: run the same call once more." In a batch it is one item's error; the other items are shown |
+| `variant_changed` | engine (native) | a job on a group file was screened against one variant, and the car now answers as another; the job was not run. For a single job (`ediabas_job`) the message is the engine's (the group, the new and the old variant), then "This is not a refusal: run the same call once more." In a batch it is one item's error and the other items are shown; the engine's "run the same call once more" is left out, and the item ends "This is not a refusal. The call's other jobs are not affected and are shown: do not send the whole call again. If this job's result is still needed, ask for it once more on its own (this ECU only)." |
 | `needs_car` | engine (native) | `ediabas_describe` of a group file whose variant is not known yet; a job on it, with the ignition on, finds it. Ask the user first |
 | `ediabas_error` | agent | EDIABAS's own code and text, e.g. no response from the ECU. The hint depends on the code (the `IFH-`/`SYS-` name in the text, else the number: IFH 10–59, BIP 60–89, SYS 90–119, API 120–149, NET 150–249): 16 `IFH-0006` and 48 `IFH-0038`: the cable may not be attached to the VM (after a replug UTM does not hand it back by itself; after the Mac sleeps UTM hands it back to the Mac; the user ticks it in UTM's USB menu), otherwise the ECU did not answer; 12 `IFH-0002` and 13 `IFH-0003`: the cable, not the ECU (check the OBD port and UTM; 13 came from every real SGBD and group file with the cable in the VM but not in the car, rehearsal 2026-11-22); 17 `IFH-0007`, 25 `IFH-0015`, 47 `IFH-0037`: battery voltage wrong or low, check the charger and stop reading; 19 `IFH-0009`: the cable works but the ECU did not answer (ignition off, the module not fitted, asleep or unpowered (fuse pulled or supply fault), or the SGBD does not match the module; no SGBDs tried at random); 20 `IFH-0010`: the ECU's answer was disturbed; 26 `IFH-0016` and 42 `IFH-0032`: the cable sees the ignition as off; 100 `SYS-0010`: the SGBD could not start, some files need the module to answer even to load. Any other code: the ECU often did not answer. On native the cable codes point at the cable on this Mac instead: 12 `IFH-0002`, the cable did not answer (check the OBD port and that it is plugged into the Mac; `bridge_health` shows it); 13 `IFH-0003`, the exchange with the cable failed (also check its switch is set to K-line); 16 `IFH-0006` and 48 `IFH-0038`, the cable did not accept the command (check it is plugged into the Mac and the OBD port, run `bridge_health`), otherwise the ECU did not answer. When the job finished but its results could not be read, the message says "The job finished but its results could not be read…", without the "ECU did not answer" hint. The message then says to ask the user whether the ignition is on ("ediabas_vehicle_status shows the car is awake only through a configured voltage source (its battery and KL30 readings come from the cable)") and before trying again, except for the cable, voltage and ignition codes (`IFH-0002`, `-0003`, `-0006`, `-0007`, `-0015`, `-0016`, `-0032`, `-0037`, `-0038`), which say only "Ask the user before trying again." (`ediabas_vehicle_status`'s battery and KL30 readings come from the cable and cannot settle them). On a job run (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`) a code that is not `IFH-` ends with "If the job name may be wrong, check it with ediabas_describe." (a wrong job name gives `SYS-0008`, never an `IFH-` code). A module listed in `expectedSilent` in `config.local.json` (`{"ecu", "reason"}`, e.g. a fuse pulled on purpose for a drain test) that answers `IFH-0009` prints `not answering, as expected: <reason> (expectedSilent in config.local.json)` instead of this error, as normal text in `ediabas_read_faults`, `ediabas_jobs`, `ediabas_job` and a voltage source of `ediabas_vehicle_status`; any other code from that module is unchanged. |
 | `ediabas_unavailable` | agent | DLL missing or EDIABAS would not start; or an earlier job did not stop after `apiBreak`, and the agent must be restarted (restart Windows in the VM) before EDIABAS can be used again. On native: the engine could not start EDIABAS (the Ecu folder cannot be read, or initialisation failed; the message gives the reason and says to run `bridge_health` and check `ecuPath` in `ediabasd`'s config); with reason `no_interpreter`, `ediabasdPath` names the Zig `ediabasd`, which runs no jobs, and the message says it must name the .NET one (the Zig one belongs in `describeEnginePath`) |
 | `telegram_not_allowed` | agent | the agent's telegram check found, in EDIABAS's interface trace, a telegram the telegram rule refuses (or an interface function it does not know, or a trace line it cannot read); the message names the function, telegram, concept and reason. The agent now refuses every EDIABAS tool with this code until it is restarted (restart Windows in the VM). Never retry and never look for another way; tell the user exactly what was refused |
 | `telegram_check_unavailable` | agent | the telegram check cannot run: `IfhTrace` in the VM's `EDIABAS.INI` is below 3 (or `TracePath` is not a full path), and nothing was sent; or EDIABAS wrote no trace for a request that ran a job, and the agent refuses every EDIABAS tool until it is restarted. `EDIABAS.INI` is the user's to edit; tell them. On native (reason `gate_mismatch`) the engine found that its libkline is not its own: the message is the engine's, then "Tell the user to rebuild ediabasd; nothing can be read until then." |
-| `job_timeout` | agent | the job did not finish in time. On native, a frame-gate refusal in a job that then times out is answered `job_timeout`; the bridge is latched all the same, and `bridge_health` shows it |
+| `job_timeout` | agent | the job did not finish in time. On native, the .NET engine answers a frame-gate refusal in a job that then times out `job_timeout`, and the Zig engine answers `frame_refused` unless the job never stops (D69, [api.md](api.md#ediabasd-stdio-native-engine)); the bridge is latched all the same, and `bridge_health` shows it |
 | `window_not_found`, `window_minimized`, `desktop_unavailable` | agent | screenshots: wrong title, minimised window (the user restores it), locked screen, secure desktop or nobody logged in |
 | `capture_busy` | agent | another screenshot is still being taken in the VM; nothing was captured. Try again in a moment |
 | `capture_failed` | agent | the desktop was available but Windows failed to copy the image or read the screen size. Try again once, or capture the desktop instead |

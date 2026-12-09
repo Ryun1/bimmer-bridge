@@ -140,13 +140,13 @@ pub const Service = struct {
         audit.ecu = body.request.ecu;
         audit.job = body.request.job;
         var session: Session = .init(self);
-        defer session.dispose();
+        errdefer _ = session.dispose();
         const run = try self.runItem(&session, arena, body.request, self.effectiveTimeout(body.timeout_seconds));
         audit.ecu = run.ecu;
         audit.job = run.job;
         audit.rule = run.rule;
-        if (run.whole) |whole| return .{ .failure = whole };
-        return run.item;
+        const outcome: describe.Outcome(Value) = if (run.whole) |whole| .{ .failure = whole } else run.item;
+        return endWith(&session, arena, outcome);
     }
 
     /// RunJobs (:270): 1 to 20 items, run in one request; `{items, durationMs}`, or the
@@ -161,10 +161,16 @@ pub const Service = struct {
 
         const start = self.nowMs();
         var session: Session = .init(self);
-        defer session.dispose();
+        errdefer _ = session.dispose();
+        const outcome = try self.runBatch(&session, arena, body, audit, start);
+        return endWith(&session, arena, outcome);
+    }
+
+    /// RunBatch (:759): the items in order, `{items, durationMs}`, or the failure of the whole
+    /// request; the session is ended by the caller.
+    fn runBatch(self: *Service, session: *Session, arena: Allocator, body: request.JobsBody, audit: *Audit, start: i64) Allocator.Error!describe.Outcome(Value) {
         const timeout = self.effectiveTimeout(body.timeout_seconds);
 
-        // RunBatch (:759).
         var items = std.json.Array.init(arena);
         try items.ensureTotalCapacity(body.items.len);
         var audits: std.ArrayList(ItemAudit) = .empty;
@@ -172,7 +178,7 @@ pub const Service = struct {
         defer audit.items = audits.items;
         for (body.items, 0..) |item, i| {
             const item_start = self.nowMs();
-            const run = try self.runItem(&session, arena, item, timeout);
+            const run = try self.runItem(session, arena, item, timeout);
             const code: ?[]const u8 = if (run.whole) |w| w.code else switch (run.item) {
                 .ok => null,
                 .failure => |f| f.code,
@@ -465,12 +471,28 @@ const Session = struct {
         return s;
     }
 
-    /// Dispose (:1498): `end`, unless `begin` was never called or a job never stopped.
-    fn dispose(self: *Session) void {
-        if (!self.init_called or self.poisoned) return;
-        self.service.options.runner.end();
+    /// Dispose (:1498): `end`, unless `begin` was never called or a job never stopped. Its
+    /// refusal, when the cable was latched at the end (README D69). Once: a second call (the
+    /// errdefer, when the answer cannot be made after it) ends nothing.
+    fn dispose(self: *Session) ?error_map.EngineError {
+        if (!self.init_called or self.poisoned) return null;
+        self.init_called = false;
+        return self.service.options.runner.end();
     }
 };
+
+/// The request's answer once its session is disposed: a cable the gate latched during the
+/// request, its ENDE included, fails the whole request as frame_refused, unless it already does
+/// (README D69). EdiabasService's InSession (EdiabasService.cs:1242-1270) does the same after
+/// Dispose with the VM's telegram check.
+fn endWith(session: *Session, arena: Allocator, outcome: describe.Outcome(Value)) Allocator.Error!describe.Outcome(Value) {
+    const refused = session.dispose() orelse return outcome;
+    switch (outcome) {
+        .failure => |f| if (std.mem.eql(u8, f.code, frame_refused)) return outcome,
+        .ok => {},
+    }
+    return .{ .failure = try error_map.failure(arena, refused) };
+}
 
 fn fail(run: Service.ItemRun, f: Failure, rule: ?[]const u8) Service.ItemRun {
     var r = run;
@@ -1146,6 +1168,47 @@ test "once stuck, a further runJob or runJobs asks the runner for nothing" {
     try testing.expectEqual(calls, c.scripted.calls);
     try testing.expectEqual(elapsed, c.fixed.mono_ms);
     try testing.expect(c.service.stuck());
+}
+
+test "a cable latched at the request's end fails the whole request as frame_refused, unless it already does (README D69)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const refused: error_map.EngineError = .{ .code = 9005, .text = "(libkline: gate_refused)" };
+    // A job answered ok: frame_refused, with 9005's details; end was called once.
+    {
+        var c = try Case.init(a, try caseNamed(a, "screen: passes"));
+        defer c.fixed.deinit();
+        c.scripted.end_refusal = refused;
+        const got = try runRequest(&c, a, try string(try field(c.given, "method")), try field(c.given, "request"));
+        const err = got.expect.object.get("response").?.object.get("error").?.object;
+        try testing.expectEqualStrings("frame_refused", err.get("code").?.string);
+        try testing.expectEqual(403, err.get("status").?.integer);
+        try testing.expectEqual(9005, err.get("details").?.object.get("errorCode").?.integer);
+        try testing.expectEqualStrings("(libkline: gate_refused)", err.get("details").?.object.get("errorText").?.string);
+        try testing.expectEqual(1, got.expect.object.get("ends").?.integer);
+    }
+    // A batch: the whole request fails; each item keeps its own code in the audit.
+    {
+        var c = try Case.init(a, try caseNamed(a, "batch: per-item verdicts in order, one begin and one end"));
+        defer c.fixed.deinit();
+        c.scripted.end_refusal = refused;
+        const got = try runRequest(&c, a, try string(try field(c.given, "method")), try field(c.given, "request"));
+        try testing.expectEqualStrings("frame_refused", got.expect.object.get("response").?.object.get("error").?.object.get("code").?.string);
+        const want_items = (try field(try field(c.expect, "audit"), "items")).array.items;
+        const got_items = got.expect.object.get("audit").?.object.get("items").?.array.items;
+        try testing.expectEqual(want_items.len, got_items.len);
+        for (want_items, got_items) |w, g| try shaping.expectSameJson(w.object.get("errorCode").?, g.object.get("errorCode").?);
+    }
+    // Already frame_refused (the job's own 9005), and never begun (refused by name): each is the
+    // case's answer, unchanged.
+    for ([_][]const u8{ "error: code 9005 fails a single job as frame_refused", "refusal: by name" }) |name| {
+        var c = try Case.init(a, try caseNamed(a, name));
+        defer c.fixed.deinit();
+        c.scripted.end_refusal = refused;
+        const got = try runRequest(&c, a, try string(try field(c.given, "method")), try field(c.given, "request"));
+        try expectSameExpect(c.name, c.expect, got.expect);
+    }
 }
 
 test "a response's JSON has the reference's key order and null fields" {

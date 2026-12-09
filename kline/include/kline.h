@@ -77,7 +77,9 @@ size_t kline_replay_mismatch(kline_t *k, char *buf, size_t len);
  * refused; lenient, the recorded sends not yet matched. 0 on a device or NULL. */
 size_t kline_replay_remaining(kline_t *k);
 void kline_close(kline_t *k);
-/* Line settings, DTR and RTS: KLINE_GATE_REFUSED once latched, and nothing reaches the port. */
+/* Line settings, DTR and RTS: KLINE_GATE_REFUSED once latched, and nothing reaches the port. A
+ * line setting needs an accepted concept and must be its own line (BMW-FAST and D-CAN 115200 8N1,
+ * KWP2000* 9600 8E1); any other is KLINE_GATE_REFUSED and latches, what "line". */
 int  kline_set_line(kline_t *k, uint32_t baud, uint8_t data_bits, uint8_t parity /* 0 none, 1 even, 2 odd */);
 int  kline_set_dtr(kline_t *k, int on);
 int  kline_set_rts(kline_t *k, int on);
@@ -93,15 +95,15 @@ int  kline_set_interbyte(kline_t *k, uint32_t ms);
 int  kline_send(kline_t *k, const uint8_t *data, size_t len);
 int  kline_receive(kline_t *k, uint8_t *buf, size_t len, uint32_t timeout_ms, uint32_t tel_end_ms);
 int  kline_purge(kline_t *k);
-void kline_cancel(kline_t *k, int on);              /* thread-safe */
+void kline_cancel(kline_t *k, int on);              /* thread-safe; while on, send and receive return KLINE_CANCELLED */
 int  kline_last_error(kline_t *k);                  /* sticky KLINE_GATE_REFUSED once latched */
 /* What the gate refused first, when the handle latched. */
 typedef struct {
     uint32_t concept;      /* the declared concept; valid when has_concept != 0 */
     int      has_concept;
-    char     what[8];      /* "send", "concept" or "break", NUL-terminated */
-    char     reason[24];   /* the rule's reason, as in policy/telegram-cases.json */
-    size_t   frame_len;    /* the refused frame's whole length; 0 for concept and break */
+    char     what[8];      /* "send", "concept", "break" or "line", NUL-terminated */
+    char     reason[24];   /* the rule's reason, as in policy/telegram-cases.json, or "line_settings" */
+    size_t   frame_len;    /* the refused frame's whole length; 0 for concept, break and line */
     uint8_t  frame[64];    /* its first min(frame_len, 64) bytes */
 } kline_refusal_t;
 /* 1 and *out filled when this handle has latched, else 0. Never fails on a null handle (0). */

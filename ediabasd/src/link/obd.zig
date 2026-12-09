@@ -297,7 +297,8 @@ pub const Obd = struct {
     handle_lock: std.Io.Mutex = .init,
     /// A cancel from another thread arrived (`cancelFromAnyThread`): a session taken after it is
     /// cancelled as it is taken, until the next `transmitCancel(false)` (the next job's start).
-    cancel_pending: bool = false,
+    /// Atomic: the job's thread reads it without the lock (`cancelRequested`).
+    cancel_pending: std.atomic.Value(bool) = .init(false),
     /// KlineTransport.OnRefused (:138): called once, with the first refusal (null when the session
     /// could not say), on the thread that met it, inside the call that met it.
     refused_hook: ?RefusedHook = null,
@@ -361,7 +362,7 @@ pub const Obd = struct {
         self.lockHandle();
         defer self.unlockHandle();
         self.session = s;
-        if (self.cancel_pending) s.cancel(true);
+        if (self.cancel_pending.load(.acquire)) s.cancel(true);
         const label = s.latencyLabel();
         if (label.len > 0) self.last_latency = label;
     }
@@ -372,7 +373,7 @@ pub const Obd = struct {
     pub fn cancelFromAnyThread(self: *Obd) void {
         self.lockHandle();
         defer self.unlockHandle();
-        self.cancel_pending = true;
+        self.cancel_pending.store(true, .release);
         if (self.cancel_probe) |p| p.f(p.ctx, self);
         if (self.session) |s| s.cancel(true);
     }
@@ -403,7 +404,7 @@ pub const Obd = struct {
     pub fn transmitCancel(self: *Obd, on: bool) bool {
         self.lockHandle();
         defer self.unlockHandle();
-        if (!on) self.cancel_pending = false;
+        if (!on) self.cancel_pending.store(false, .release);
         if (self.session) |s| s.cancel(on);
         return true;
     }
@@ -651,13 +652,14 @@ pub const Obd = struct {
     /// transmit makes at most `max_attempts` attempts (ruling P4-R12 a), whatever CommRepeats an
     /// SGBD set; at the cap it ends as upstream's loop ends after its last attempt, with that
     /// attempt's answer (IFH-0011 as IFH-0010). The cap is what bounds the loop at this layer:
-    /// nothing here has a job timeout, and on a clock without std.Io (clock.Fixed) no cancel is
-    /// ever seen. It is a difference from upstream, which task 12 writes into ediabasd/README.md
-    /// for the owner. A later plan's job timeout, cancelling through std.Io, ends the loop sooner:
-    /// the job's cancel is looked at before every repeat and before every cable call of an
-    /// attempt (ruling P4-F2: `canceled`, never an EDIABAS error). An attempt that ends `failed`
-    /// (.NET's exception) or `canceled` ends the loop at once: an exception leaves ObdTrans, and a
-    /// cancel is not a failure to repeat.
+    /// nothing here has a job timeout, and on a clock without std.Io (clock.Fixed) only a cancel
+    /// from another thread is seen. It is a difference from upstream, which task 12 writes into
+    /// ediabasd/README.md for the owner. A cancel ends the loop sooner: the job service's break
+    /// (`cancelFromAnyThread`) or a job's std.Io cancel is looked at before every repeat and
+    /// before every cable call of an attempt (ruling P4-F2, sweep 2026-12-09 F1: `canceled`,
+    /// never an EDIABAS error). An attempt that ends `failed` (.NET's exception) or `canceled`
+    /// ends the loop at once: an exception leaves ObdTrans, and a cancel is not a failure to
+    /// repeat.
     fn retryLoop(self: *Obd, concept: params.Concept, send_len: usize, retries: u32, attempt: Attempt) Transmit {
         const count: u32 = @min(retries +% 1, max_attempts);
         var last: ?errors.Code = null;
@@ -1132,10 +1134,15 @@ pub const Obd = struct {
         return .failed;
     }
 
-    /// Whether the job's std.Io cancel request is pending (the clock's Io; none on clock.Fixed).
-    /// A libkline receive is not a cancelation point, so it is looked at before each cable call;
-    /// a request seen is re-armed (Io.recancel), so the run loop sees it too (R-clockhost).
+    /// Whether the job is cancelled: a cancel from another thread (`cancelFromAnyThread`, the
+    /// job service's break, until the next job's `transmitCancel(false)`), or the job's std.Io
+    /// cancel request (the clock's Io; none on clock.Fixed). The job service runs a job on a
+    /// std.Thread, where Io.checkCancel never reports one, so the first is the one that service
+    /// gives (sweep 2026-12-09 F1). A libkline receive is not a cancelation point, so this is
+    /// looked at before each cable call; a std.Io request seen is re-armed (Io.recancel), so the
+    /// run loop sees it too (R-clockhost).
     fn cancelRequested(self: *Obd) bool {
+        if (self.cancel_pending.load(.acquire)) return true;
         const io = self.clock.io orelse return false;
         io.checkCancel() catch {
             io.recancel();
@@ -1362,12 +1369,13 @@ test "setCommParameter keeps its own copy of the block" {
 }
 
 test "setCommParameter given a tail of the block it stored parses that tail, as it declares it" {
-    // The tail is a BMW-FAST block; what the buffer holds after the copy, read through the
-    // caller's (moved) slice, would be [115200, 1200, …]: concept 115200, IFH-0014.
+    // The tail (from index 2) is a BMW-FAST block. The copy moves it to the buffer's start, so
+    // the caller's (moved) slice, still at index 2, would read [1200, 20, 10, 2, 5000, …]:
+    // concept 1200, IFH-0014.
     var b: Bench = undefined;
     try b.init(
-        \\[{"op": "concept", "params": [271, 271, 115200, 1200, 20, 10, 2, 5000]},
-        \\ {"op": "line", "baud": 271, "bits": 8, "parity": "none"},
+        \\[{"op": "concept", "params": [271, 115200, 271, 115200, 1200, 20, 10, 2, 5000]},
+        \\ {"op": "line", "baud": 115200, "bits": 8, "parity": "none"},
         \\ {"op": "dtr", "on": true}, {"op": "rts", "on": false}, {"op": "interbyte", "ms": 0},
         \\ {"op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000]},
         \\ {"op": "line", "baud": 115200, "bits": 8, "parity": "none"},
@@ -1378,8 +1386,8 @@ test "setCommParameter given a tail of the block it stored parses that tail, as 
     , true);
     defer b.deinit();
     const o = &b.rig.obd;
-    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&([_]u32{0x010F} ++ fast_block)));
-    try testing.expectEqual(SetResult.ok, try o.setCommParameter(o.commParameter().?[1..]));
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&([_]u32{ 0x010F, 115200 } ++ fast_block)));
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(o.commParameter().?[2..]));
     try testing.expectEqualSlices(u32, &fast_block, o.commParameter().?);
     try testing.expectEqual(params.parse(&fast_block).params.par(), o.par());
     // The whole stored block, given back: the same.
@@ -1712,9 +1720,9 @@ test "latched with a session still open, SetConfig, DTR, RTS and send make no li
 }
 
 test "a cancelled send is canceled, as a cancelled receive is" {
-    // libkline answers `cancelled` to a send only when pacing bytes to a port
-    // (kline/src/session.zig:554); a replay's send answers ok or a mismatch, so the mapping is
-    // held at the call every send's answer goes through.
+    // libkline answers `cancelled` to a send made while cancelled, replay or port
+    // (kline/src/session.zig, `send`), so the mapping is held at the call every send's answer
+    // goes through.
     var b: Bench = undefined;
     try b.init("[]", false);
     defer b.deinit();
@@ -2589,6 +2597,69 @@ test "a job's std.Io cancel request ends the regeneration wait: canceled, nothin
     var f = try testing.io.concurrent(transmitCanceled, .{o});
     try testing.expect(f.cancel(testing.io));
     try testing.expectEqual(Reason.ok, o.lastReason());
+}
+
+/// A clock with no std.Io whose sleep returns at once, as the job service's sliced sleep does
+/// once the job is cancelled; its time moves on only after `spins` sleeps. A wait that does not
+/// look at the link's own cancel spins that many times, then goes on.
+const SpinClock = struct {
+    t_ms: u64 = 0,
+    sleeps: u32 = 0,
+    const spins = 1000;
+
+    fn clock_(self: *SpinClock) clock.Clock {
+        return .{ .ctx = self, .nowFn = now, .sleepFn = sleep, .monotonicMsFn = mono, .io = null };
+    }
+    fn of(ctx: *anyopaque) *SpinClock {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn now(_: *anyopaque) clock.Local {
+        return clock.localAt(0, 0);
+    }
+    fn sleep(ctx: *anyopaque, _: u64) void {
+        const self = of(ctx);
+        self.sleeps += 1;
+        if (self.sleeps == spins) self.t_ms = 1_000_000;
+    }
+    fn mono(ctx: *anyopaque) u64 {
+        return of(ctx).t_ms;
+    }
+};
+
+test "a cancel from another thread ends the regeneration wait on a job thread with no std.Io cancel: canceled, nothing sent" {
+    // Sweep 2026-12-09 F1: the job service runs each job on a std.Thread, where Io.checkCancel
+    // never reports one; its break reaches the link only as cancelFromAnyThread. Before the
+    // fix the wait spun `SpinClock.spins` times and then sent.
+    var b: Bench = undefined;
+    try b.init("[]", false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    var block = fast_block;
+    block[3] = 2000;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&block));
+    var spin: SpinClock = .{};
+    o.clock = spin.clock_();
+    o.last_response_ms = 0;
+    o.cancelFromAnyThread();
+    try testing.expectEqual(Transmit.canceled, o.transmit(&ident5, true));
+    try testing.expectEqual(0, spin.sleeps);
+    try testing.expectEqual(Reason.ok, o.lastReason());
+    // The next job's start ends it.
+    try testing.expect(o.transmitCancel(false));
+    try testing.expect(!o.cancelRequested());
+}
+
+test "retries: a cancel from another thread is looked at before each repeat" {
+    // Sweep 2026-12-09 F1: one attempt, then `canceled`. Without the look, the cap ends the loop
+    // after 256 attempts with IFH-0009.
+    var b: Bench = undefined;
+    try b.init("[]", false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    o.cancelFromAnyThread();
+    const ran = Fake.run(o, &.{.{ .raise = errors.ifh_0009 }}, 6, 0x7FFFFFFF, false);
+    try testing.expectEqual(Transmit.canceled, ran.got);
+    try testing.expectEqual(1, ran.calls);
 }
 
 // L4, the retries (task 6).

@@ -141,6 +141,8 @@ pub const EngineRunner = struct {
     shared: machine.SharedMemory,
     /// AbortJobFunc and the clock's slices: set by `cancel`, cleared by `start` and before ENDE.
     abort: std.atomic.Value(bool) = .init(false),
+    /// Set by endRequest: the cable was latched at the request's end (`end`'s answer).
+    end_refused: bool = false,
     offline_box: ?*Box = null,
     /// The request's live engine and its Live. Set and cleared on the request thread, each time
     /// under `box_lock`, which `cancel` also holds while it reads the pointer and cancels the
@@ -349,8 +351,11 @@ pub const EngineRunner = struct {
         return self.outcome.sets;
     }
 
-    fn end(ctx: *anyopaque) void {
-        of(ctx).endRequest();
+    fn end(ctx: *anyopaque) ?error_map.EngineError {
+        const self = of(ctx);
+        self.endRequest();
+        if (!self.end_refused) return null;
+        return .{ .code = native.gate_refused, .text = "(libkline: gate_refused)" };
     }
 
     // ---- the request's end ------------------------------------------------------------------
@@ -359,7 +364,9 @@ pub const EngineRunner = struct {
     /// published worker is joined; then ENDE runs on a worker within the grace (preflight P5-F8:
     /// an ENDE that does not finish makes the request stuck, nothing closed); the cable's refusal
     /// is latched with job ENDE; the Live closes the session, from one place on every way out.
+    /// A cable latched by then is `end`'s answer (D69).
     fn endRequest(self: *EngineRunner) void {
+        self.end_refused = false;
         if (self.is_stuck) return;
         if (!self.published.load(.acquire)) {
             self.is_stuck = true;
@@ -381,6 +388,9 @@ pub const EngineRunner = struct {
         }
         self.joinFinished();
         self.latchFrom(&b.cable_live.?, self.live_ecu, "ENDE");
+        // The cable's reason is sticky once latched (Obd.lastReason), so this is any refusal of
+        // the request: ENDE's, or a job's that the job's own answer did not carry (a timeout).
+        self.end_refused = b.cable_live.?.lastReason() == .gate_refused;
         if (b.cable_live.?.latency()) |l| self.last_latency = l;
         self.setLiveBox(null);
         self.destroyBox(b);
@@ -951,6 +961,8 @@ fn str(comptime s: []const u8) best_asm.Arg {
 }
 
 const fast_block = [_]u32{ 0x010F, 115200, 1200, 20, 10, 2, 5000 };
+/// The sweep's K1 block: BMW-FAST at 1,152,000 baud.
+const k1_block = [_]u32{ 0x010F, 1_152_000, 1200, 20, 10, 2, 5000 };
 const ident_frame = "\x82\x12\xF1\x1A\x80";
 const write_frame = "\x83\x12\xF1\x14\xFF\xFF";
 
@@ -1017,13 +1029,26 @@ fn testFiles(a: Allocator) []const struct { []const u8, []const u8 } {
         .job("ENDE", "", jobCode(a, &.{.{ "waitex", .{ .imm32 = 2 * sleep_slice_ms }, .none }}))
         .job("ENDLOS", "", jobCode(a, &.{ .{ "waitex", .{ .imm32 = sleep_slice_ms }, .none }, .{ "jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none } }))
         .build();
+    // z.prg: its INITIALISIERUNG sets a BMW-FAST block at ten times BMW-FAST's rate (the sweep's
+    // K1), whose line the gate refuses. Not k.prg: the group tests write k.grp and ask for K.
+    var z: SgbdBuilder = .init(a);
+    const z_prg = z.info("ECU:Z\n")
+        .job("INITIALISIERUNG", "", jobCode(a, &.{
+            .{ "xconnect", .none, .none },
+            .{ "move", .{ .reg_s = reg.S1 }, longBlock(&k1_block) },
+            .{ "xsetpar", .{ .reg_s = reg.S1 }, .none },
+            .{ "ergi", str("DONE"), .{ .imm16 = 1 } },
+        }))
+        .job("ENDE", "", jobCode(a, &.{}))
+        .job("J", "", jobCode(a, &.{.{ "ergs", str("X"), str("x") }}))
+        .build();
     // g.grp names T; h.grp names nothing.
     var g: SgbdBuilder = .init(a);
     const g_grp = g.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str("T") }})).fileType(0).build();
     var h: SgbdBuilder = .init(a);
     const h_grp = h.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{})).fileType(0).build();
     return a.dupe(struct { []const u8, []const u8 }, &.{
-        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "w.prg", w_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
+        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "w.prg", w_prg }, .{ "z.prg", z_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
     }) catch @panic("out of memory");
 }
 
@@ -1182,7 +1207,7 @@ test "a job runs on the live engine: INITIALISIERUNG, the job, and ENDE at end; 
     try testing.expectEqual(1, t.cab.opens);
     try testing.expectEqual(0, t.cab.closes);
     try testing.expectEqual(6, t.cab.remaining());
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(null, t.cab.mismatch());
     try testing.expectEqual(0, t.cab.remaining());
     try testing.expectEqual(1, t.cab.opens);
@@ -1226,7 +1251,7 @@ test "latency: the last live session's open, kept after its request ended" {
     t.rr().begin();
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
     try testing.expectEqualStrings("16ms", t.r.latency().?);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(null, t.r.live_box);
     try testing.expectEqualStrings("16ms", t.r.latency().?);
 }
@@ -1242,7 +1267,7 @@ test "an underscore job runs on the offline engine, without INITIALISIERUNG, and
     try testing.expectEqual(null, t.r.live_box);
     try testing.expectEqual(0, t.cab.opens);
     try testing.expectEqual(0, t.cab.holder_checks);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(0, t.cab.closes);
 }
 
@@ -1265,7 +1290,7 @@ test "the holder check runs once, before the request's first live job, and not w
     _ = t.run(.{ .ecu = "T", .job = "J" });
     _ = t.run(.{ .ecu = "T", .job = "J" });
     try testing.expectEqual(1, t.cab.holder_checks);
-    t.rr().end();
+    _ = t.rr().end();
     // Latched: the latch answers first.
     t.latch.set(.{ .at = "2026-12-06T00:00:00Z", .what = "send", .reason = "service", .frame = "" });
     t.rr().begin();
@@ -1320,6 +1345,7 @@ test "a refusal latches at the refusal: the file is there while the job is still
     _ = t.r.waitPublished(std.math.maxInt(u64));
     // Cancelled, but refused: 9005 all the same.
     try testing.expectEqual(native.gate_refused, t.rr().failure().code);
+    try testing.expectEqual(native.gate_refused, t.rr().end().?.code);
 }
 
 test "a refusal the SGBD's own error handling masks still fails the job with 9005" {
@@ -1333,18 +1359,44 @@ test "a refusal the SGBD's own error handling masks still fails the job with 900
     try testing.expect((try t.latched()) != null);
 }
 
-test "a refusal during ENDE latches with job ENDE, and the cable is closed" {
+test "a refusal during ENDE latches with job ENDE, closes the cable, and end answers 9005" {
     const t = try Rig.create(.{});
     defer t.destroy();
     t.rr().begin();
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "E", .job = "J" }));
     try testing.expectEqual(null, try t.latched());
-    t.rr().end();
+    const refused = t.rr().end().?;
+    try testing.expectEqual(native.gate_refused, refused.code);
+    try testing.expectEqualStrings("(libkline: gate_refused)", refused.text);
     const info = (try t.latched()).?;
     try testing.expectEqualStrings("E", info.ecu.?);
     try testing.expectEqualStrings("ENDE", info.job.?);
     try testing.expectEqualStrings("83 12 F1 14 FF FF 98", info.frame);
     try testing.expectEqual(1, t.cab.closes);
+}
+
+test "a line the declared concept does not use (the sweep's K1) fails the job with 9005 and latches a line, line_settings" {
+    // Through the link's setter (xsetpar, IFH-0041): libkline refuses the line before it reaches
+    // the recording, which holds only the concept.
+    const t = try Rig.create(.{ .events =
+        \\[{"op": "concept", "params": [271, 1152000, 1200, 20, 10, 2, 5000]}]
+    , .strict = true });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "Z", .job = "J" }));
+    try testing.expectEqual(native.gate_refused, t.rr().failure().code);
+    try testing.expectEqual(null, t.rr().sets());
+    try testing.expectEqual(null, t.cab.mismatch());
+    try testing.expectEqual(0, t.cab.remaining());
+    const info = (try t.latched()).?;
+    try testing.expectEqualStrings("Z", info.ecu.?);
+    // The request's job, whose INITIALISIERUNG set the block.
+    try testing.expectEqualStrings("J", info.job.?);
+    try testing.expectEqualStrings("line", info.what);
+    try testing.expectEqualStrings("line_settings", info.reason);
+    try testing.expectEqualStrings("010F", info.concept.?);
+    try testing.expectEqualStrings("", info.frame);
+    _ = t.rr().end();
 }
 
 test "a refusal with no detail latches an unknown send" {
@@ -1558,10 +1610,35 @@ test "the ENDE after a cancelled job keeps its full waits: the cancel is not car
     _ = t.r.waitPublished(std.math.maxInt(u64));
     try testing.expectEqual(runner_mod.State.failed, t.rr().state());
     const before = t.held.slices.load(.acquire);
-    t.rr().end();
+    try testing.expectEqual(null, t.rr().end());
     try testing.expect(!t.r.stuck());
     // ENDE's waitex 100: two slices slept, none skipped.
     try testing.expectEqual(before + 2, t.held.slices.load(.acquire));
+}
+
+test "the ENDE after a cancelled job sends and is answered: neither the link's cancel nor libkline's is carried into it" {
+    // A cancelled send writes nothing (sweep 2026-12-09 F1); ENDE's start clears the cancel
+    // (host.zig beginJob's transmitCancel(false)), so ENDE's ident goes out. Strict: a send that
+    // did not go out leaves the recording's ident unused.
+    const t = try Rig.create(.{ .events = job_then_ende, .strict = true });
+    defer t.destroy();
+    t.held.block.store(true, .release);
+    t.rr().begin();
+    t.rr().start(.{ .ecu = "T", .job = "ENDLOS" });
+    t.held.sleeping.waitUncancelable(testing.io);
+    t.rr().cancel();
+    try testing.expectEqual(true, t.cab.sessionCancelled().?);
+    t.held.block.store(false, .release);
+    t.held.release.set(testing.io);
+    _ = t.r.waitPublished(std.math.maxInt(u64));
+    try testing.expectEqual(runner_mod.State.failed, t.rr().state());
+    // The job sent nothing: only INITIALISIERUNG's calls are used.
+    try testing.expectEqual(6, t.cab.remaining());
+    try testing.expectEqual(null, t.rr().end());
+    try testing.expectEqual(null, t.cab.mismatch());
+    try testing.expectEqual(0, t.cab.remaining());
+    try testing.expectEqual(1, t.cab.closes);
+    try testing.expect(!t.r.stuck());
 }
 
 /// Records, at each place `cancel` reads `live_box` and the request's end clears it, whether
@@ -1615,7 +1692,7 @@ test "a cancel and the request's end never meet on the live box: both hold the b
     t.held.release.set(testing.io);
     _ = t.r.waitPublished(std.math.maxInt(u64));
     try testing.expectEqual(@as(?bool, null), seen.clear_held);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(@as(?bool, true), seen.clear_held);
     // Cleared before it is freed: no box of this request was freed when it was cleared.
     try testing.expectEqual(@as(?u32, freed_before), seen.freed_at_clear);
@@ -1641,7 +1718,7 @@ test "a job in waitex 60000 is stopped by cancel within one slice and is not stu
     try testing.expectEqual(1, t.held.slices.load(.acquire));
     try testing.expectEqual(runner_mod.State.failed, t.rr().state());
     t.held.block.store(false, .release);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expect(!t.r.stuck());
 }
 
@@ -1684,7 +1761,7 @@ test "finished means joined: end waits for a worker that has published its outco
     t.r.joining.reset();
     const other = try std.Thread.spawn(.{}, JoinHooks.releaser, .{ &h, &t.r });
     t.r.test_hooks = null;
-    t.rr().end();
+    _ = t.rr().end();
     const released = h.release.isSet();
     // Whatever end did, let the releaser and the worker go before asserting.
     t.r.joining.set(testing.io);
@@ -1751,7 +1828,7 @@ test "an ENDE that does not finish within the grace makes the request stuck, and
     var h: HoldHooks = .{};
     t.r.test_hooks = h.hooks();
     t.r.options.ende_grace_ms = 0;
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expect(t.r.stuck());
     try testing.expectEqual(0, t.cab.closes);
     h.release.set(testing.io);
@@ -1813,7 +1890,7 @@ test "every way out of a request hands back what it opened: opens equal closes (
         t.rr().start(.{ .ecu = w[0], .job = w[1] });
         if (std.mem.eql(u8, w[1].?, "ENDLOS")) t.rr().cancel();
         _ = t.r.waitPublished(std.math.maxInt(u64));
-        t.rr().end();
+        _ = t.rr().end();
         try testing.expectEqual(t.cab.opens, t.cab.closes);
         try testing.expectEqual(1, t.cab.lives);
     }
@@ -1833,7 +1910,7 @@ test "a job whose thread cannot start answers SYS-0000 and runs nothing; the req
     try testing.expectEqual(null, t.rr().sets());
     // INITIALISIERUNG did not run: the cable was never opened.
     try testing.expectEqual(0, t.cab.opens);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expect(!t.r.stuck());
     try testing.expectEqual(null, t.r.live_box);
     try testing.expectEqual(t.cab.opens, t.cab.closes);
@@ -1847,7 +1924,7 @@ test "an ENDE whose thread cannot start is skipped: the request still ends, clos
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
     try testing.expectEqual(6, t.cab.remaining());
     t.r.spawn_fails = true;
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expect(!t.r.stuck());
     // ENDE's ident was not sent: it did not run, here or anywhere.
     try testing.expectEqual(6, t.cab.remaining());
@@ -1888,7 +1965,8 @@ test "toRefusal: every tag of libkline's refusal maps to the reference's word, t
         try testing.expectEqual(0xAB, got.frame[0]);
         try testing.expectEqual(3, got.frame_length);
     };
-    try testing.expectEqual(7, reason_tags.len);
+    // The rule's seven reasons and libkline's own line_settings.
+    try testing.expectEqual(8, reason_tags.len);
 }
 
 test "a symbolic link is not there to the screen nor to the group check: one decision for both (P5-R25)" {
@@ -1936,7 +2014,7 @@ test "a shaped response is unchanged after end ran ENDE and after a second item 
     const shaped = try shaping.shape(a, t.rr().sets().?);
     const before = try std.json.Stringify.valueAlloc(a, shaped.sets, .{});
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "ARGS", .args = "zz" }));
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqualStrings(before, try std.json.Stringify.valueAlloc(a, shaped.sets, .{}));
 }
 
@@ -1970,7 +2048,7 @@ test "a request that connects twice plays its one recording twice from the start
     // Two sessions, one Live: not ended at the hang-up, once at the request's end, after both
     // sessions are handed back (P5-R37).
     try testing.expectEqual(0, t.cab.ends);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(2, t.cab.closes);
     try testing.expectEqual(1, t.cab.ends);
     try testing.expectEqual(2, t.cab.closes_at_end);
@@ -1987,7 +2065,7 @@ test "an allocation failing at any step of a whole request: opens equal closes a
         const t = try Rig.create(.{ .gpa = failing.allocator() });
         t.rr().begin();
         _ = t.run(.{ .ecu = "T", .job = "J" });
-        t.rr().end();
+        _ = t.rr().end();
         const opens = t.cab.opens;
         const closes = t.cab.closes;
         const stuck = t.r.stuck();

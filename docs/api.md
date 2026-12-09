@@ -617,7 +617,9 @@ telegram is refused by the gate as `no_concept` and latches the agent (desk, 202
   `table` is `bad_request`. Since 0.14.0 the Mac reads one job with `code=true` before it sends
   that job (the pre-flight telegram check, [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140))
   and keeps the code's verdict and the job's result descriptions (for value meanings) in
-  `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per agent version.
+  `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per agent version (on native,
+  again whenever the SGBD file it was read from changes;
+  [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140)).
 - `detail=true` (agent 0.12.0; an older agent answers `bad_request` for the unknown
   parameter) (default false; the job list only): each listed job also carries `arguments` and
   `results`, as `?job=` gives them (`[ { name, type, comment } ]`); without `detail` both are
@@ -818,9 +820,10 @@ no installed engine can report it.
 - `latch`: the frame-gate refusal that stops every job, or `null`. `{ "at", "ecu", "job", "what",
   "reason", "concept", "frame", "frameLength" }`: `at` is UTC, ISO 8601 to the second; `ecu`
   and `job` are the request's (`job` is `ENDE` for a refusal found as the live instance closed;
-  either may be null); `what` is `send`, `concept` or `break`; `reason` is the rule's reason
-  (as in `policy/telegram-cases.json`); `concept` is four hex digits or null; `frame` is the
-  refused frame's first 64 bytes as spaced hex, checksum included (`""` for a concept or break);
+  either may be null); `what` is `send`, `concept`, `break` or `line`; `reason` is the rule's
+  reason (as in `policy/telegram-cases.json`), or `line_settings` for a line the concept does
+  not use; `concept` is four hex digits or null; `frame` is the refused frame's first 64 bytes
+  as spaced hex, checksum included (`""` for a concept, break or line);
   `frameLength` is its whole length. A latch file that cannot be read or parsed reads as
   `{ "at": "", "what": "latch", "reason": "latch_file_unreadable", "frame": "", "frameLength": 0 }`
   with the rest null, and is a latch all the same.
@@ -877,6 +880,11 @@ cable it is given (`ediabasd/src/front.zig`, `Options.cable`). What it differs i
 - D7: in audit lines every byte outside printable ASCII becomes `_`.
 - D4 to D7 all fail closed. They are this engine's rules, not faults to be fixed: once the .NET
   engine is retired they are the only behaviour.
+- D69: a request at whose end the cable is latched by a frame-gate refusal, in its `ENDE` or in a
+  job that ran out of time and stopped, is answered `frame_refused` (`errorCode` 9005), the whole
+  request for `jobs`; a refused job that does not stop after the break is answered `job_timeout`
+  and the process exits stuck, latched. The .NET engine answers it as its jobs ended and latches
+  all the same.
 - Its audit lines give `zig-stdio` or `zig-cli` as the remote address, so that the log both
   engines append to tells them apart. A replay build puts `replay-` before the address
   (`replay-zig-stdio`, and the .NET replay build's `replay-stdio`).
@@ -945,7 +953,7 @@ proposed and Ryan's to confirm):
 |---|---|
 | `cable_unsupported` | the serial device is not an FTDI FT232R (USB `0403:6001`) |
 | `cable_permission` | the device cannot be opened for lack of permission (on Linux, the udev rule) |
-| `frame_refused` (403) | the cable layer's frame gate refused a telegram the telegram rule does not allow (see "Telegram rule"), a concept it does not read, or a break with no accepted concept. The whole request fails, whatever the SGBD made of the send error. Nothing more is sent, and no line is changed except to release a break. The refusal is then **latched** (below). `details` is `{ errorCode: 9005, errorText }`. While latched, every `job` and `jobs` request gets `frame_refused` before anything else, with `details` `{ what, reason, concept, frame, latched: true }` (`FrameRefusalDetails`; the fields as in `health`'s `latch`) and a message saying since when and that the owner must run `ediabasd unlatch`. A refusal in a job that then runs out of time is answered `job_timeout`, not `frame_refused`; the latch is set all the same, and `health` shows it |
+| `frame_refused` (403) | the cable layer's frame gate refused a telegram the telegram rule does not allow (see "Telegram rule"), a concept it does not read, a line other than the concept's own, or a break with no accepted concept. The whole request fails, whatever the SGBD made of the send error. Nothing more is sent, and no line is changed except to release a break. The refusal is then **latched** (below). `details` is `{ errorCode: 9005, errorText }`. While latched, every `job` and `jobs` request gets `frame_refused` before anything else, with `details` `{ what, reason, concept, frame, latched: true }` (`FrameRefusalDetails`; the fields as in `health`'s `latch`) and a message saying since when and that the owner must run `ediabasd unlatch`. The .NET engine answers a refusal in a job that then runs out of time `job_timeout`, and one in the request's `ENDE` as the job ended; the latch is set all the same, and `health` shows it. The Zig engine answers both `frame_refused` (D69), except a job that does not stop after the break: `job_timeout`, then a stuck exit, latched |
 | `needs_car` (409) | a describe on a group file whose variant is not cached yet |
 | `variant_changed` (409) | a job on a group file was screened against the variant cached from an earlier session, and at the car the group resolves to another. The job is not run, nor the new variant's `INITIALISIERUNG`; the cache now holds the new variant, so the same call then works. `details` is `{ errorCode: 9008, errorText }`; the text names the group, the new and the old variant. In `jobs` it is that item's error. The guard relies on the screen and the job running in one request, which the service always does |
 | `telegram_check_unavailable` (503), `details.reason` `gate_mismatch` | libkline's frame gate is not this engine's own: its rule version or allow-list hash differs from the engine's embedded `policy/telegrams.json`, or it could not be asked (checked once, at start). Every `job` and `jobs` request is refused; `ecus`, `describe` and `health` still answer, and `health`'s `gate.matches` is false. The Mac server refuses every `ediabas_*` tool itself with its own `gate_mismatch` when `health` reports no `gate`, no `gate.list`, or `gate.matches` false, or when `gate.list` is not the first 12 hex digits of the SHA-256 of the Mac's own `policy/telegrams.json` (or the Mac cannot read that file) ([tools.md](tools.md)) |
@@ -983,6 +991,17 @@ changed variant; `NativeErrorCodes` in `vm-agent/EdiabasAgent.Core/EdiabasErrorM
 `ediabasd/src/service/service.zig`), `ediabasd` writes that request's response, latches any
 refusal its cable holds, and exits with code 3 (`engine/ediabasd-net/StdioServer.cs`;
 `exit_stuck` in `ediabasd/src/stdio.zig`); the next request starts a fresh one.
+
+**How long the Mac waits.** The MCP server waits 90 s for the answer to each request, counted from
+when the line is written (`NATIVE_REQUEST_TIMEOUT_MS` in `mac-mcp/src/nativeClient.ts`): the 60 s
+`maxJobTimeoutSeconds` can be at most, the 10 s grace after a break, the Zig engine's 10 s grace
+for `ENDE` (`ende_grace_ms` in `ediabasd/src/service/engine_runner.zig`), and 10 s to spare
+(`mac-mcp/test/engineTimeout.test.ts` reads the three from the engine's source). With no answer by
+then it kills the process (`SIGKILL`); a request that runs a job is then `ediabas_request_lost`, and
+the next request starts a fresh process. There is no stdio message to cancel a request: the Mac
+cannot ask for a break, only kill. The .NET engine bounds a job the same way but not its `ENDE`, so
+for it the kill is what ends an `ENDE` that never returns. The VM client waits 75 s
+(`POST /ediabas/job`).
 
 **Config** (`$XDG_CONFIG_HOME/bimmer-bridge/config.json`, default `~/.config/…`): `ecuPath`
 (required), `port` (optional when exactly one cable is present), `jobTimeoutSeconds` (30),

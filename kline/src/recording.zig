@@ -10,7 +10,7 @@
 //! failed, with the bytes that did arrive, perhaps none: a short read, an echo that never came, or
 //! a drain ending in a timeout. Recordings before 2026-12-04 have no want, timeout_ms, tel_end_ms
 //! or start_us, and no recv for a receive that got nothing. A refused event's
-//! what is send, concept or break; only a send's has bytes. A dsr is a DSR read on the device,
+//! what is send, concept, break or line; only a send's has bytes. A dsr is a DSR read on the device,
 //! with what it read. The open event's v is the format version; a recording whose open has none
 //! is version 1.
 

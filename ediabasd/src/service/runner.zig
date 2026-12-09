@@ -50,8 +50,10 @@ pub const Runner = struct {
         /// The finished job's result sets, set 0 first; null when they cannot be read
         /// (apiResultSets is false). The runner's until its next call.
         sets: *const fn (ctx: *anyopaque) ?[]const results.Set,
-        /// apiEnd.
-        end: *const fn (ctx: *anyopaque) void,
+        /// apiEnd. Not null when a frame-gate refusal had latched the cable by the request's end,
+        /// in ENDE or in any earlier job of the request: the service then fails the whole request
+        /// as frame_refused (README D69). The text is the runner's until its next call.
+        end: *const fn (ctx: *anyopaque) ?error_map.EngineError,
     };
 
     pub fn begin(self: Runner) void {
@@ -82,7 +84,7 @@ pub const Runner = struct {
         return self.vtable.sets(self.ctx);
     }
 
-    pub fn end(self: Runner) void {
-        self.vtable.end(self.ctx);
+    pub fn end(self: Runner) ?error_map.EngineError {
+        return self.vtable.end(self.ctx);
     }
 };

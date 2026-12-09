@@ -606,9 +606,11 @@ describe("what the model is told on native", () => {
   const LONG_VARIANT =
     `The group D_MOTOR is now variant N62_TUE2, not N62_TUE ${"(detail) ".repeat(80)}; the job was not run. Run the same call once more.`;
   const variantItem = { ok: false, result: null, error: { code: "variant_changed", message: LONG_VARIANT, details: { errorCode: 9008 } } };
-  const VARIANT_END = "This is not a refusal: run the same call once more.";
+  // A batch's other jobs ran: the item never says to send the call again.
+  const VARIANT_END =
+    "This is not a refusal. The call's other jobs are not affected and are shown: do not send the whole call again. If this job's result is still needed, ask for it once more on its own (this ECU only).";
 
-  it("a variant_changed item in ediabas_jobs gets the whole sentence, and the other items still show", async () => {
+  it("a variant_changed item in ediabas_jobs says not to send the call again, and the other items still show", async () => {
     const backend = new StubBackend();
     backend.answer = (items) => ({
       items: items.map((i) => (i.ecu === "D_MOTOR" ? variantItem : { ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 12.4 }]) as JobResult })),
@@ -617,13 +619,14 @@ describe("what the model is told on native", () => {
     const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "D_MOTOR", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }] });
     const line = r.text.split("\n").find((l) => l.includes("[variant_changed]"))!;
     expect(line).toBeDefined();
+    expect(line).not.toMatch(/same call/i);
     expect(line).toContain("The group D_MOTOR is now variant N62_TUE2");
     expect(line.endsWith(`… ${VARIANT_END}`)).toBe(true);
     expect(r.text).toMatch(/NVE_65 IDENT[\s\S]*STAT_WERT/);
     expect(r.text).toMatch(/CAS IDENT[\s\S]*STAT_WERT/);
   });
 
-  it("a variant_changed item in ediabas_read_faults gets the whole sentence, and the other ECUs still show", async () => {
+  it("a variant_changed item in ediabas_read_faults says not to send the call again, and the other ECUs still show", async () => {
     const backend = new StubBackend();
     backend.answer = (items) => ({
       items: items.map((i) => (i.ecu === "D_MOTOR" ? variantItem : { ok: true, result: jobResult(i.ecu, i.job, []) as JobResult })),
@@ -632,9 +635,18 @@ describe("what the model is told on native", () => {
     const r = await call("ediabas_read_faults", { ecus: ["NVE_65", "D_MOTOR"] });
     const line = r.text.split("\n").find((l) => l.includes("[variant_changed]"))!;
     expect(line).toBeDefined();
+    expect(line).not.toMatch(/same call/i);
     expect(line.endsWith(`… ${VARIANT_END}`)).toBe(true);
     expect(r.text).toContain("NVE_65");
     expect(backend.batches.flat().map((i) => i.ecu)).toEqual(expect.arrayContaining(["NVE_65", "D_MOTOR"]));
+  });
+
+  it("the tools that send jobs are not idempotent, so a client does not send one again by itself; on native ediabas_describe sends nothing and is", async () => {
+    const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
+    const sends = ["ediabas_census", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
+    for (const t of (await client.listTools()).tools) {
+      expect(t.annotations, t.name).toMatchObject({ readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: !sends.includes(t.name) });
+    }
   });
 
   it("sgbd_unreadable on native says the engine could not read the file; the VM's text is unchanged", async () => {

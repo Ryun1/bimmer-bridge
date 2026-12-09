@@ -107,6 +107,8 @@ pub const Scripted = struct {
     ended_busy: u32 = 0,
     begun: u32 = 0,
     ended: u32 = 0,
+    /// `end`'s answer: a test sets it to stand for a cable latched at the request's end.
+    end_refusal: ?error_map.EngineError = null,
     calls: u32 = 0,
     makes: u32 = 0,
 
@@ -204,13 +206,14 @@ pub const Scripted = struct {
         self.begun += 1;
     }
 
-    fn end(ctx: *anyopaque) void {
+    fn end(ctx: *anyopaque) ?error_map.EngineError {
         const self = of(ctx);
         self.calls += 1;
         self.ended += 1;
         if (self.current) |r| {
             if (stateAt(r, self.fixed.mono_ms) == .busy) self.ended_busy += 1;
         }
+        return self.end_refusal;
     }
 
     /// A group not resolved yet is at the car; anything else is screened against its own name.
