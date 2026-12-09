@@ -269,6 +269,26 @@ public class KlineInterfaceTests : IDisposable
     }
 
     [Fact]
+    public void SendPastTheSentLogsCap_IsNotRecorded_AndNothingIsSent()
+    {
+        // libkline logs at most 4096 frames a handle (kline.h, kline_send); the 4097th send is
+        // refused before the replay sees it.
+        var exchange = File.ReadAllText(_rec.BmwFastExchange(Ident, IdentResponse));
+        var (ed, iface) = Create(KlineTransport.Replay(_rec.Write(string.Concat(Enumerable.Repeat(exchange, 4097)))));
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            for (var i = 0; i < 4096; i++)
+                Assert.True(Transmit(iface, Ident, out _), $"send {i + 1}: {iface.Transport.LastReason}");
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.Equal(KlineReason.NotRecorded, iface.Transport.LastReason);
+            Assert.Null(iface.Transport.Refusal);
+            Assert.Null(iface.Transport.ReplayMismatch);
+        }
+    }
+
+    [Fact]
     public void Ds2Concept_IsRefusedWhenSet_AndNothingIsSent()
     {
         // The recording expects nothing: a send or a line change would be a replay mismatch.

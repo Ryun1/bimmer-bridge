@@ -26,7 +26,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
@@ -58,7 +58,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 820, "tel_end_ms": 30 },
           { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
@@ -88,7 +88,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "", "want": 6, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout" },
           { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout" }
         ]
@@ -119,7 +119,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A811F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
         ]
@@ -149,7 +149,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
         ]
@@ -180,7 +180,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
         ]
@@ -211,7 +211,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "8060", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 },
@@ -244,7 +244,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8012F1021A801F" },
+          { "op": "send", "hex": "8012F1021A801F", "concept": 271 },
           { "op": "recv", "hex": "8012F1021A801F", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "80F11203", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "5A800060", "want": 4, "timeout_ms": 30, "tel_end_ms": 30 }
@@ -276,7 +276,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "80F11200", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "0104", "want": 2, "timeout_ms": 1220, "tel_end_ms": 30 },
@@ -310,7 +310,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
@@ -346,7 +346,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
@@ -386,7 +386,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "83F1127F", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "1A7897", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
@@ -425,7 +425,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "83F1137F", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "1A7898", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
@@ -461,7 +461,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "82EFF11A80FC" },
+          { "op": "send", "hex": "82EFF11A80FC", "concept": 271 },
           { "op": "recv", "hex": "82EFF11A80FC", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 },
@@ -497,12 +497,12 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
@@ -532,7 +532,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "", "want": 6, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout" },
           { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout" }
         ]
@@ -563,7 +563,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "02F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
@@ -680,7 +680,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 5 },
           { "op": "purge" },
-          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "send", "hex": "B812F1021A80C3", "concept": 269 },
           { "op": "recv", "hex": "B812F1021A80C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "B8F11202", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "5A8083", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 }
@@ -711,7 +711,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 5 },
           { "op": "purge" },
-          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "send", "hex": "B812F1021A80C3", "concept": 269 },
           { "op": "recv", "hex": "B812F1021A80C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
         ]
@@ -742,7 +742,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 5 },
           { "op": "purge" },
-          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "send", "hex": "B812F1021A80C3", "concept": 269 },
           { "op": "recv", "hex": "B812F1021A81C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "", "want": 2048, "timeout_ms": 1220, "tel_end_ms": 30, "reason": "timeout" }
         ]
@@ -773,7 +773,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 5 },
           { "op": "purge" },
-          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "send", "hex": "B812F1021A80C3", "concept": 269 },
           { "op": "recv", "hex": "B812F1021A80C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "B8F11202", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "5A8084", "want": 3, "timeout_ms": 30, "tel_end_ms": 30 },
@@ -807,7 +807,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 5 },
           { "op": "purge" },
-          { "op": "send", "hex": "B812F1021A80C3" },
+          { "op": "send", "hex": "B812F1021A80C3", "concept": 269 },
           { "op": "recv", "hex": "B812F1021A80C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "B8F11203", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "7F1A7845", "want": 4, "timeout_ms": 30, "tel_end_ms": 30 },
@@ -841,7 +841,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A80AA" },
+          { "op": "send", "hex": "8212F11A80AA", "concept": 271 },
           { "op": "recv", "hex": "8212F11A80AA", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "805F", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }
@@ -873,7 +873,7 @@
           { "op": "interbyte", "ms": 0 },
           { "op": "interbyte", "ms": 0 },
           { "op": "purge" },
-          { "op": "send", "hex": "8212F11A801F" },
+          { "op": "send", "hex": "8212F11A801F", "concept": 271 },
           { "op": "recv", "hex": "8212F11A801F", "want": 6, "timeout_ms": 120, "tel_end_ms": 30 },
           { "op": "recv", "hex": "82F1125A", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30 },
           { "op": "recv", "hex": "8000", "want": 2, "timeout_ms": 30, "tel_end_ms": 30 }

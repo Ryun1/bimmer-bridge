@@ -26,11 +26,14 @@ enum kline_reason {
     KLINE_TIMEOUT = 7,
     KLINE_CANCELLED = 8,
     KLINE_REPLAY_MISMATCH = 9, /* replay: a call differs from the recording, or it ran out */
-    KLINE_UNSUPPORTED = 10
+    KLINE_UNSUPPORTED = 10,
+    KLINE_NOT_RECORDED = 11    /* the send could not be logged (kline_sent_*) or recorded: nothing written */
 };
 
 /* Opens the cable with its lock, exclusive access and 1 ms latency. record_dir may be NULL;
- * otherwise every event goes to <record_dir>/kline-<UTC time>-<pid>.jsonl. */
+ * otherwise every event goes to <record_dir>/kline-<UTC time>-<pid>.jsonl. The open succeeds
+ * when that file cannot be created, but a record_dir that cannot be written refuses every send
+ * with KLINE_NOT_RECORDED, as does one whose recording fails later. */
 int  kline_open(const char *path, const char *record_dir, kline_t **out);
 /* kline_open with the latency timer chosen: latency_ms must be 1 or 16, otherwise
  * KLINE_UNSUPPORTED and nothing is opened. kline_open means latency 1. */
@@ -48,7 +51,7 @@ int  kline_open_replay(const char *recording_path, kline_t **out);
  * bytes recorded after it; a DSR read returns the next recorded one, 0 when none is left;
  * anything else is accepted and does nothing.
  * Strict (KLINE_REPLAY_STRICT): every call must be the recording's next event (open, close and
- * refused skipped) with the same values: line baud/bits/parity, DTR/RTS/break on, an accepted
+ * refused and sendfail skipped) with the same values: line baud/bits/parity, DTR/RTS/break on, an accepted
  * concept's params, the inter-byte ms, purge, an accepted send's bytes, and a receive's length,
  * timeout_ms and tel_end_ms; a receive returns what was recorded, a recorded failure as its
  * reason (KLINE_TIMEOUT, KLINE_CANCELLED, else KLINE_IO) with the bytes that did arrive at the
@@ -64,7 +67,7 @@ int  kline_open_replay(const char *recording_path, kline_t **out);
  * record_dir may be NULL; otherwise the replay session is recorded as a device session is,
  * to <record_dir>/kline-<UTC time>-<pid>.jsonl, its open event with "path":"replay". If that
  * file cannot be created (record_dir is not a folder, say), the open fails with KLINE_IO and
- * nothing is opened; a device open in the same case opens and records nothing. A call
+ * nothing is opened; a device open in the same case opens and refuses every send. A call
  * that mismatches is not recorded. Any flag but KLINE_REPLAY_STRICT is KLINE_UNSUPPORTED and
  * nothing is opened. */
 int  kline_open_replay_ex(const char *recording_path, unsigned flags, const char *record_dir, kline_t **out);
@@ -73,8 +76,8 @@ int  kline_open_replay_ex(const char *recording_path, unsigned flags, const char
  * in the file). Returns the text's length, 0 when there is none (or on a device or NULL);
  * writes at most len-1 bytes of it and a NUL to buf. */
 size_t kline_replay_mismatch(kline_t *k, char *buf, size_t len);
-/* The replay's events not yet used: strict, those after the cursor other than open, close and
- * refused; lenient, the recorded sends not yet matched. 0 on a device or NULL. */
+/* The replay's events not yet used: strict, those after the cursor other than open, close,
+ * refused and sendfail; lenient, the recorded sends not yet matched. 0 on a device or NULL. */
 size_t kline_replay_remaining(kline_t *k);
 void kline_close(kline_t *k);
 /* Line settings, DTR and RTS: KLINE_GATE_REFUSED once latched, and nothing reaches the port. A
@@ -92,6 +95,11 @@ int  kline_set_break(kline_t *k, int on);
  * closed until one is set. count 0 clears the concept, never the latch. */
 int  kline_set_concept(kline_t *k, const uint32_t *params, size_t count);
 int  kline_set_interbyte(kline_t *k, uint32_t ms);
+/* The gate judges the frame first. An accepted one is logged (kline_sent_frame), with the
+ * concept in force, and recorded before any byte is written; when it cannot be (the log's caps,
+ * 4096 frames or 1 MiB a handle, no memory, or a record_dir that cannot be written), it is
+ * KLINE_NOT_RECORDED and nothing is written. A write that fails or is cancelled part-way is
+ * logged so, and recorded as a "sendfail" with the bytes the port accepted. */
 int  kline_send(kline_t *k, const uint8_t *data, size_t len);
 int  kline_receive(kline_t *k, uint8_t *buf, size_t len, uint32_t timeout_ms, uint32_t tel_end_ms);
 int  kline_purge(kline_t *k);
@@ -108,6 +116,16 @@ typedef struct {
 } kline_refusal_t;
 /* 1 and *out filled when this handle has latched, else 0. Never fails on a null handle (0). */
 int  kline_refusal(kline_t *k, kline_refusal_t *out);
+/* The handle's sent log: every send the gate accepted since the open, in order, logged before
+ * its bytes were written. A refused send, one refused while cancelled and a KLINE_NOT_RECORDED
+ * one are not in it. kline_sent_count is 0 for NULL. kline_sent_frame gives frame i: *len its
+ * whole length, its first min(*len, cap) bytes to buf (NULL when cap is 0), *concept the
+ * concept in force (valid when *has_concept != 0), *status 0 sent (written whole, or matched on
+ * a replay), 1 failed (the write failed, perhaps part-way; or a replay mismatch), 2 cancelled
+ * part-way. KLINE_IO for NULL, a NULL out pointer, or i out of range. */
+size_t kline_sent_count(const kline_t *k);
+int  kline_sent_frame(const kline_t *k, size_t i, uint8_t *buf, size_t cap, size_t *len,
+                      uint32_t *concept, int *has_concept, int *status);
 /* Count of FTDI 0403:6001 devices; path is filled when exactly one. Opens nothing. */
 int  kline_find_cable(char *path, size_t path_len);
 /* The cable's state without opening it: identity check, then a try-lock of its lock file,

@@ -237,6 +237,7 @@ pub fn reasonName(r: Reason) []const u8 {
         .cancelled => "Cancelled",
         .replay_mismatch => "ReplayMismatch",
         .unsupported => "Unsupported",
+        .not_recorded => "NotRecorded",
     };
 }
 
@@ -1201,8 +1202,8 @@ const Bench = struct {
 };
 
 test "reasonName spells every reason as KlineReason does, by number" {
-    // engine/EdiabasLib.Native/KlineNative.cs:11-24.
-    const names = [_][]const u8{ "Ok", "NoDevice", "Locked", "NotFtdi", "Permission", "GateRefused", "Io", "Timeout", "Cancelled", "ReplayMismatch", "Unsupported" };
+    // engine/EdiabasLib.Native/KlineNative.cs:11-25.
+    const names = [_][]const u8{ "Ok", "NoDevice", "Locked", "NotFtdi", "Permission", "GateRefused", "Io", "Timeout", "Cancelled", "ReplayMismatch", "Unsupported", "NotRecorded" };
     try testing.expectEqual(names.len, std.enums.values(Reason).len);
     for (names, 0..) |n, i| try testing.expectEqualStrings(n, reasonName(@enumFromInt(i)));
 }

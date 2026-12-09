@@ -297,7 +297,8 @@ fn loopback(arena: std.mem.Allocator, out: *std.Io.Writer, device: []const u8, l
     var wrong: u32 = 0;
     for (0..count) |_| {
         const t0 = libc.monotonicNs();
-        try p.write("U");
+        var written: usize = 0;
+        try p.write("U", &written);
         var echo: [1]u8 = undefined;
         p.receive(&echo, 500, 20) catch |e| switch (e) {
             error.Timeout => {

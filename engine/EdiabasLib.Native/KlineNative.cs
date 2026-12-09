@@ -21,6 +21,7 @@ namespace EdiabasLib.Native
         Cancelled = 8,
         ReplayMismatch = 9,
         Unsupported = 10,
+        NotRecorded = 11,
     }
 
     internal static unsafe class KlineNative
