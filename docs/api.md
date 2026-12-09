@@ -617,7 +617,9 @@ telegram is refused by the gate as `no_concept` and latches the agent (desk, 202
   `table` is `bad_request`. Since 0.14.0 the Mac reads one job with `code=true` before it sends
   that job (the pre-flight telegram check, [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140))
   and keeps the code's verdict and the job's result descriptions (for value meanings) in
-  `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per agent version.
+  `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per agent version (on native,
+  again whenever the SGBD file it was read from changes;
+  [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140)).
 - `detail=true` (agent 0.12.0; an older agent answers `bad_request` for the unknown
   parameter) (default false; the job list only): each listed job also carries `arguments` and
   `results`, as `?job=` gives them (`[ { name, type, comment } ]`); without `detail` both are
@@ -987,6 +989,17 @@ changed variant; `NativeErrorCodes` in `vm-agent/EdiabasAgent.Core/EdiabasErrorM
 `ediabasd/src/service/service.zig`), `ediabasd` writes that request's response, latches any
 refusal its cable holds, and exits with code 3 (`engine/ediabasd-net/StdioServer.cs`;
 `exit_stuck` in `ediabasd/src/stdio.zig`); the next request starts a fresh one.
+
+**How long the Mac waits.** The MCP server waits 90 s for the answer to each request, counted from
+when the line is written (`NATIVE_REQUEST_TIMEOUT_MS` in `mac-mcp/src/nativeClient.ts`): the 60 s
+`maxJobTimeoutSeconds` can be at most, the 10 s grace after a break, the Zig engine's 10 s grace
+for `ENDE` (`ende_grace_ms` in `ediabasd/src/service/engine_runner.zig`), and 10 s to spare
+(`mac-mcp/test/engineTimeout.test.ts` reads the three from the engine's source). With no answer by
+then it kills the process (`SIGKILL`); a request that runs a job is then `ediabas_request_lost`, and
+the next request starts a fresh process. There is no stdio message to cancel a request: the Mac
+cannot ask for a break, only kill. The .NET engine bounds a job the same way but not its `ENDE`, so
+for it the kill is what ends an `ENDE` that never returns. The VM client waits 75 s
+(`POST /ediabas/job`).
 
 **Config** (`$XDG_CONFIG_HOME/bimmer-bridge/config.json`, default `~/.config/…`): `ecuPath`
 (required), `port` (optional when exactly one cable is present), `jobTimeoutSeconds` (30),

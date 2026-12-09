@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import type { JobResult, JobsResponse } from "../src/agentClient.js";
+import { BridgeError, agentAnswerUnreadable, engineRequestLost } from "../src/errors.js";
+import { readFaults, runBatch } from "../src/faults.js";
+import { PolicyGuard, type JobRequest } from "../src/policy.js";
+
+const policy = PolicyGuard.load();
+
+/** FS_LESEN or IS_LESEN that read OKAY with one fault, code 42. Synthetic. */
+const read = (ecu: string, job: string): JobResult => ({ ecu, job, variant: ecu, jobStatus: "OKAY", sets: [{ JOB_STATUS: "OKAY" }, { F_ORT_NR: 42, F_ORT_TEXT: "Fault 42" }] });
+
+/** A backend whose request number `fail` (0-based) fails as a whole with `error`; every request is recorded. */
+function backend(fail: number | null, error?: BridgeError) {
+  const sent: JobRequest[][] = [];
+  return {
+    sent,
+    runJobs: async (items: JobRequest[]): Promise<JobsResponse> => {
+      sent.push(items);
+      if (sent.length - 1 === fail) throw error!;
+      return { items: items.map((i) => ({ ok: true, result: read(i.ecu, i.job) })) };
+    },
+  };
+}
+
+// 12 modules with info memory: 24 items, so two requests (20 and 4), then the detail request.
+const ECUS = Array.from({ length: 12 }, (_, i) => `M${String(i).padStart(2, "0")}`);
+
+describe("readFaults after a request of the call failed as a whole", () => {
+  it("with nothing failing, details: true sends the detail request third", async () => {
+    const b = backend(null);
+    const text = await readFaults({ client: b, policy }, ECUS, true, true);
+    expect(b.sent.map((r) => r.length)).toEqual([20, 4, 20]);
+    expect(b.sent[2]!.every((i) => i.job === "FS_LESEN_DETAIL" || i.job === "IS_LESEN_DETAIL")).toBe(true);
+    expect(text).not.toContain("Details not read");
+  });
+
+  const failures: BridgeError[] = [
+    engineRequestLost(),
+    new BridgeError("job_timeout", "The job did not finish in time."),
+    new BridgeError("frame_refused", "The cable layer's frame gate refused a telegram."),
+    new BridgeError("ediabas_busy", "Another EDIABAS request is still running; this one was not sent."),
+    new BridgeError("cable_in_use", "Another program on this Mac holds the cable."),
+    new BridgeError("internal_error", "ediabasd failed while handling the request."),
+  ];
+  for (const e of failures) {
+    it(`[${e.code}] on the second request: no detail request, and the answer says why`, async () => {
+      const b = backend(1, e);
+      const text = await readFaults({ client: b, policy }, ECUS, true, true);
+      expect(b.sent.map((r) => r.length)).toEqual([20, 4]);
+      expect(text).toContain(`[${e.code}] ${e.message}`);
+      expect(text).toContain("M00");
+      expect(text.trimEnd().endsWith(
+        `Details not read: a request of this call failed as a whole ([${e.code}]; its ECUs show the error above), so nothing more was sent and the fault rows above have no details.`,
+      )).toBe(true);
+    });
+  }
+
+  it("without details nothing is added", async () => {
+    const b = backend(1, engineRequestLost());
+    const text = await readFaults({ client: b, policy }, ECUS, true, false);
+    expect(b.sent).toHaveLength(2);
+    expect(text).not.toContain("Details not read");
+  });
+
+  it("a failure of the first request still fails the call, and nothing more is sent", async () => {
+    const b = backend(0, engineRequestLost());
+    await expect(readFaults({ client: b, policy }, ECUS, true, true)).rejects.toMatchObject({ code: "ediabas_request_lost" });
+    expect(b.sent).toHaveLength(1);
+  });
+});
+
+describe("an answer with another number of items than were sent", () => {
+  it("is ediabas_request_lost: the jobs ran", async () => {
+    const client = { runJobs: async (): Promise<JobsResponse> => ({ items: [{ ok: true, result: read("M00", "FS_LESEN") }] }) };
+    const items = [{ ecu: "M00", job: "FS_LESEN" }, { ecu: "M01", job: "FS_LESEN" }];
+    await expect(runBatch({ client, policy }, items)).rejects.toMatchObject({ code: "ediabas_request_lost", message: agentAnswerUnreadable("POST /ediabas/jobs").message });
+  });
+});

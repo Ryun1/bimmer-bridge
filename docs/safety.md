@@ -306,9 +306,20 @@ Mac judges the code first (`mac-mcp/src/preflight.ts`).
   setting to leave on. Both are the owner's: Claude never suggests them to get a job run.
 - **Cache.** Verdicts are kept in memory and in `<dataDir>/preflight-cache.json`, keyed `ECU:JOB`
   (verdict, detail, variant and the job's result descriptions, which the value meanings use). The
-  whole file is dropped when the agent version or the `telegrams.json` hash in `/health` changes:
-  an SGBD file changes only with an agent or EDIABAS reinstall. A running server reads the file
-  again before asking the agent on a miss, and merges what it holds under the same stamp when it
+  whole file is dropped when its stamp changes: the agent's version (on native the engine's name and
+  version) and the `telegrams.json` hash, and on native the engine's Ecu folder (`ecuPath`). On the
+  VM the Mac cannot see the SGBD files, so a file changed in the VM's Ecu folder without a new agent
+  version keeps its old verdict; the agent's telegram gate still judges what is sent. On native the
+  Ecu folder is an ordinary folder on the Mac that the owner can change at any time, so each verdict
+  also keeps the name of the file the engine read for it and that file's SHA-256, as the Mac reads it
+  (`mac-mcp/src/sgbdFile.ts`); a verdict whose file now hashes differently, or cannot be read, is
+  judged again, and one whose file the Mac cannot read is not kept. A group name's verdict is judged
+  from its variant's `.prg` (the newest stored read's variant): that file's hash keys it, and so does
+  the variant, so it is judged again when the car answers as another variant; the `.grp` itself
+  does not enter the verdict. A file replaced in the moment between the engine's read and the Mac's
+  hash keeps the older verdict until it changes again; the frame gate still judges every telegram.
+  A cached check on native costs one read and hash of one SGBD file on the Mac. A running server
+  reads the file again before asking the agent on a miss, and merges what it holds under the same stamp when it
   saves, so a warm done while Claude is open is used and kept. A cold entry costs one file read,
   which the sweep and census count against their budget and the car-session clock; warm the cache
   at the desk ([at-the-car.md](at-the-car.md#before-going-to-the-car)).

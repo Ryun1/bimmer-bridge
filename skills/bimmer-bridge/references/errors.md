@@ -61,8 +61,11 @@ never look for another tool, job or route (and never computer use on the VM wind
   Do not retry; tell the user that only they can clear it, with the exact command
   `bridge_health` shows. Never run it or suggest a way round it.
 - **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
-  screened (the message names the group and both variants), so the job was not run. Run the same
-  call once more; if it comes back again, tell the user rather than looping.
+  screened (the message names the group and both variants), so the job was not run. For
+  `ediabas_job` (one job), run the same call once more. In a batch (`ediabas_jobs`,
+  `ediabas_read_faults`) it is one item's error and the other jobs ran: never send the whole call
+  again; ask for that one job on its own, once, if its result is still needed. If it comes back
+  again, tell the user rather than looping.
 
 ## Refusals
 
@@ -164,8 +167,10 @@ never look for another tool, job or route (and never computer use on the VM wind
   policy fault. Do not retry. Record it in the cookbook as "not supported on this module".
 - **`[ediabas_error]` "The job finished but its results could not be read".** The job ran.
   Report EDIABAS's code and text; do not run it again without asking the user.
-- **`[ediabas_request_lost]`.** Tell the user the job may have run. Call `vm_health`; repeat
-  the job only if the user asks.
+- **`[ediabas_request_lost]`.** Tell the user the job may have run. That includes an answer the
+  bridge could not read (the message then says the engine or the agent and this server may be
+  different versions): the job ran and its result is lost. Call `vm_health` (`bridge_health` on
+  native); repeat the job only if the user asks.
 - **`[ediabas_error]` on a job run, with a hint about the job name.** A job the SGBD lacks
   also gives `ediabas_error`; the agent does not check. If the name may be wrong, check it with
   `ediabas_describe` (`[job_not_found]` comes from describe only); never try variations of the name.

@@ -189,6 +189,20 @@ export function engineBadResponse(what: string): BridgeError {
 }
 
 /**
+ * ediabasd answered a request that runs a job (`job`, `jobs`) with ok, but in a form this server
+ * cannot read (its schema, or another number of items): the job ran, and its result is lost.
+ * ediabas_request_lost, so the model does not repeat it and the sweep and census stop for good
+ * (carLoop.ts FINAL_CODES). A request that runs no job keeps engineBadResponse.
+ */
+export function engineAnswerUnreadable(what: string): BridgeError {
+  return new BridgeError(
+    "ediabas_request_lost",
+    `The native engine answered this request (${what}) in a form this server cannot read, so the job ran on the car (in a batch, perhaps not every job) and its result is lost. ` +
+      "ediabasd and this server may be different versions. It was not sent again. Do not repeat it unless the user asks; run bridge_health to see the engine's version.",
+  );
+}
+
+/**
  * An error ediabasd answered, worded for the native backend: the engine, the cable on this Mac
  * and bridge_health, never the VM. A whole request's error and each item's in a jobs batch.
  */
@@ -244,6 +258,21 @@ function engineSaid(message: string | undefined, fallback: string): string {
   return said || fallback;
 }
 
+/** The end of a batch item's variant_changed on native: the call's other items ran. */
+export const VARIANT_CHANGED_ITEM =
+  "This is not a refusal. The call's other jobs are not affected and are shown: do not send the whole call again. If this job's result is still needed, ask for it once more on its own (this ECU only).";
+
+/**
+ * One jobs item's error text on native (nativeClient runJobs): a whole request's text, except
+ * variant_changed, whose other items ran, so re-sending the call would run them twice. The
+ * engine's own "run the same call once more" (engine_runner.zig variant_changed_fmt) is taken out.
+ */
+export function engineItemErrorText(code: string | undefined, message: string | undefined, details?: unknown): string {
+  if (code !== "variant_changed") return engineError(code, message, details, true).message;
+  const said = message?.replace(/[:.]?\s*run the same call once more\.?/gi, ".");
+  return `${engineSaid(said, "The group's variant changed since this job was screened, so it was not run.")} ${VARIANT_CHANGED_ITEM}`;
+}
+
 /** An EDIABAS request waited too long behind another one on this Mac and was never sent. */
 export function ediabasBusy(): BridgeError {
   return new BridgeError("ediabas_busy", MESSAGES.ediabasBusy);
@@ -286,6 +315,19 @@ export function unprovenAgent(where: string, agentUrlOverride = false): BridgeEr
 
 export function badResponse(what: string): BridgeError {
   return new BridgeError("bad_response", `The agent's response to ${what} did not match the expected format. The agent and this server may be different versions.`);
+}
+
+/**
+ * The agent answered a request that runs an EDIABAS job (`runsJob`) with 200, but in a form this
+ * server cannot read, or with another number of items: it ran in the VM, and its result is lost.
+ * ediabas_request_lost, as ediabasRequestLost's other cases.
+ */
+export function agentAnswerUnreadable(what: string): BridgeError {
+  return new BridgeError(
+    "ediabas_request_lost",
+    `The agent answered this EDIABAS request (${what}) in a form this server cannot read, so it ran in the VM (in a batch, perhaps not every job) and its result is lost. ` +
+      "The agent and this server may be different versions. It was not sent again. Do not repeat it unless the user asks; run vm_health to see both versions.",
+  );
 }
 
 /**
@@ -530,8 +572,8 @@ export function describeAgentError(code: string, message: string | undefined, de
   // The telegram check's own account (what was refused, when) is longer than most.
   const longSaid = message ? ` The ${who} said: "${cleanText(message, 500)}".` : "";
   switch (code) {
-    // Only the native engine sends this, per item in a batch too (error number 9008, outside the
-    // range above): the same text as for a whole request, the fixed sentence never cut.
+    // Only the native engine sends this. A whole request's text; nativeClient (and itemErrorText,
+    // for an item without its text) words a batch item's itself (engineItemErrorText).
     case "variant_changed":
       return describeEngineError(code, message, details);
     case "job_not_allowed": {
