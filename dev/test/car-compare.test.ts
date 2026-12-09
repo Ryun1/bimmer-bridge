@@ -661,6 +661,8 @@ describe("job lists", () => {
       gate: { ruleVersion: 2, list: telegrams.slice(0, 12), matches: true },
       latch: null,
       approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+      // A car tool needs the engine's state folder from its config's stateDir.
+      stateDirFrom: "config",
     };
     const dir = mkdtempSync(join(tmpdir(), "trip-e-mcp-"));
     try {

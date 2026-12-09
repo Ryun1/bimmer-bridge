@@ -108,7 +108,11 @@ backend); `config.local.example.json` lists the native keys. The engine's paths 
 `EDIABASD_PATH`, `ediabasdConfig`, `dotnetRoot`, `describeEnginePath` / `EDIABASD_DESCRIBE_PATH`)
 must be absolute or start with `~/`: on the native backend a relative one starts no engine, and
 `bridge_health` and every `ediabas_*` tool answer `config_error` until it is fixed (on the VM
-backend it is a warning and ignored).
+backend it is a warning and ignored). On the native backend the engine is always started with
+`--config`: `ediabasdConfig`, else the engines' default (`$XDG_CONFIG_HOME/bimmer-bridge/config.json`
+when that variable is absolute, else `~/.config/bimmer-bridge/config.json`). That config must set
+`stateDir` (an absolute folder for the latch): a tool that sends jobs refuses with `config_error`
+while the engine's state folder comes from its environment.
 
 ## Finding the VM
 

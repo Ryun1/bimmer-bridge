@@ -178,7 +178,11 @@ export interface Config {
   backendError: string | undefined;
   /** The ediabasd executable (EDIABASD_PATH, else config.local.json, else this repo's Release build). */
   ediabasdPath: string;
-  /** Passed to ediabasd as --config; undefined means ediabasd's own XDG default. */
+  /**
+   * Passed to ediabasd as --config, and named in the unlatch command: ediabasdConfig, else on
+   * native the engines' own default (defaultEngineConfigPath). Undefined on the VM backend, and on
+   * native only with no absolute XDG_CONFIG_HOME or home (the engine then reports that itself).
+   */
   ediabasdConfig: string | undefined;
   /** Passed to ediabasd as DOTNET_ROOT when set. */
   dotnetRoot: string | undefined;
@@ -700,6 +704,17 @@ function defaultFolders(paths: PathStyle, env: Env, home: string): { logDir: str
 }
 
 /**
+ * The engines' default config file (ediabasd/src/config.zig defaultPath):
+ * $XDG_CONFIG_HOME/bimmer-bridge/config.json when XDG_CONFIG_HOME is an absolute path, else
+ * <home>/.config/bimmer-bridge/config.json; undefined when neither is absolute.
+ */
+export function defaultEngineConfigPath(env: Env, home: string): string | undefined {
+  const xdg = env.XDG_CONFIG_HOME;
+  if (xdg !== undefined && xdg.startsWith("/")) return join(xdg, "bimmer-bridge", "config.json");
+  return home.startsWith("/") ? join(home, ".config", "bimmer-bridge", "config.json") : undefined;
+}
+
+/**
  * Build the configuration. Each setting comes from its environment variable, else from
  * config.local.json (`localConfigPath`; not read when undefined), else its default. The VM's
  * MAC has no default: without one, discovery reads it from UTM's config for the VM. `paths` picks
@@ -782,7 +797,11 @@ export function loadConfig(
     return undefined;
   };
   const ediabasdPath = enginePath("ediabasdPath", "EDIABASD_PATH") ?? DEFAULT_EDIABASD_PATH;
-  const ediabasdConfig = enginePath("ediabasdConfig", undefined);
+  // On native the engine is always told its config, so the server, unlatch and a terminal run all
+  // read the same one (and its stateDir). A relative value is a backendError: no default replaces it.
+  const ediabasdConfig =
+    enginePath("ediabasdConfig", undefined) ??
+    (backend === "native" && local.ediabasdConfig === undefined ? defaultEngineConfigPath(env, home) : undefined);
   const dotnetRoot = enginePath("dotnetRoot", undefined);
   // Only the native backend has engines to split; on the VM backend the key means nothing.
   const describeEnginePath = backend === "native" ? enginePath("describeEnginePath", "EDIABASD_DESCRIBE_PATH") : undefined;

@@ -36,6 +36,12 @@ never look for another tool, job or route (and never computer use on the VM wind
   (`ediabasdPath`, `ediabasdConfig`, `dotnetRoot`, `describeEnginePath`, or `EDIABASD_PATH` /
   `EDIABASD_DESCRIBE_PATH`) is not absolute; the message names it. No engine was started and
   nothing reached the car. The user writes the full path (or one starting `~/`) and restarts Claude.
+- **`[config_error]` from a tool that sends jobs on native, naming the engine's state folder**:
+  the engine's state folder (where its latch is kept) comes from the environment, not from
+  `stateDir` in its config, so a terminal run could keep another latch for the same cable.
+  Nothing was sent. Relay the message: the user adds the `"stateDir": "…"` line it gives to the
+  config file it names and restarts Claude (the engine reads it when it starts), then tries again. The file tools and
+  `ediabas_list_ecus` / `ediabas_describe` still answer.
 - **Every error on native names the engine (`ediabasd`), the cable on this Mac and
   `bridge_health`.** The VM advice further down (ticking the cable for the VM in UTM, restarting
   Windows, `vm_health`) is for the VM backend only; on native relay the message as given.

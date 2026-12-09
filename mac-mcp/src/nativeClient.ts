@@ -72,6 +72,8 @@ export const NativeHealthSchema = z.object({
    * state folder with a latch kept in memory, no trace or record folder configured.
    */
   stateDir: z.string().nullable().optional(),
+  /** Where stateDir comes from: the config's stateDir, or XDG_STATE_HOME/HOME; null with no state folder. */
+  stateDirFrom: z.enum(["config", "environment"]).nullable().optional(),
   traceDir: z.string().nullable().optional(),
   recordDir: z.string().nullable().optional(),
 });

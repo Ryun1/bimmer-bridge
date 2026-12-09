@@ -162,6 +162,8 @@ export interface ServerParts {
   telegramsSha256?: string | null | undefined;
   /** Native: the command that clears the engine's latch, with the server's own ediabasd and config; default "ediabasd unlatch". */
   unlatchCommand?: string | undefined;
+  /** Native: the config file the engine is started with (--config), named when a car tool is refused for its stateDir. */
+  engineConfigPath?: string | undefined;
   /** Held awake while a car session is open; default none. */
   keepAwake?: KeepAwake | undefined;
   /** The previous-read store for the history jobs; default none (nothing stored or compared). */
@@ -268,6 +270,14 @@ const REPLAY_OWNER_STORE =
   "The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
   "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent. " +
   "A capturesDir in config.local.json must be inside EDIABAS_DATA_DIR too, and EDIABAS_AUDIT_LOG must name the rehearsal's own audit log.";
+
+/** A car tool's refusal on native when the engine's state folder is not from its config (`stateDir`). */
+function stateFromEnvironment(stateDir: string, configPath: string | undefined): string {
+  return (
+    `The engine's state folder (${stateDir}) comes from the environment, not from its config, so a run from a terminal with other settings would keep another latch for the same cable. ` +
+    `Nothing was sent. Tell the user to add "stateDir": "${stateDir}" to ${configPath ?? "the engine's config"}, then try again.`
+  );
+}
 
 // Argument shapes. Names are only length-limited here: the job policy decides, so that a bad
 // name gets the policy's refusal and an audit line.
@@ -384,8 +394,10 @@ export function buildServer(parts: ServerParts): McpServer {
    * (`describes`: ediabas_list_ecus and ediabas_describe) fail. For those tools `describeWarning`
    * is the line their output starts with when its approved jobs are not the job engine's, or it
    * could not re-read them: a warning, not a refusal, as the engines re-read at different moments.
+   * A tool that sends jobs (`sendsJobs`: every tool in CAR_TOOLS) also needs the engine's state
+   * folder to come from its config, so a terminal run with the same config keeps the same latch.
    */
-  async function preflight(describes = false): Promise<{ notice: string | null; describeWarning: string | null }> {
+  async function preflight({ describes = false, sendsJobs = false }: { describes?: boolean; sendsJobs?: boolean } = {}): Promise<{ notice: string | null; describeWarning: string | null }> {
     if (parts.backendError !== undefined) throw configError(parts.backendError);
     // Compared whole, not by version: two files with the same version can still differ.
     const macSha = policy.sha256;
@@ -398,6 +410,10 @@ export function buildServer(parts: ServerParts): McpServer {
       // A replay build's answers are a recording's: never filed in the owner's store, and marked on every answer.
       const replay = h.cable.state === "replay";
       if (replay && parts.ownerStore === true) throw configError(REPLAY_OWNER_STORE);
+      // A tool that sends jobs (CAR_TOOLS), in this order: the latch checks first (a latched bridge
+      // always answers as latched), then where the state folder comes from, then that the latch can
+      // be kept on disk. A replay build's state folder is the rehearsal's own, from its environment.
+      if (sendsJobs && !replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", parts.engineConfigPath));
       // The pre-flight's cache key: the engine's version, and the rule its gate was just shown to match.
       lastHealth = nativeHealthStamp(h, macTelegrams);
       if (parts.describeHealth) {
@@ -667,7 +683,7 @@ export function buildServer(parts: ServerParts): McpServer {
     async (a) =>
       run("ediabas_list_ecus", async (ctx) => {
         policy.require();
-        const pre = await preflight(true);
+        const pre = await preflight({ describes: true });
         ctx.notice = pre.notice;
         return withWarning(pre.describeWarning, formatEcus(await ediabas.listEcus(a.filter), a.filter));
       }),
@@ -731,7 +747,7 @@ export function buildServer(parts: ServerParts): McpServer {
           if (a.table !== undefined && (a.fromFile === false || a.job !== undefined)) {
             throw new BridgeError("invalid_arguments", "`table` reads the SGBD file: it needs fromFile (the default) and no `job`. Nothing was sent to the VM.");
           }
-          const pre = await preflight(true);
+          const pre = await preflight({ describes: true });
           ctx.notice = pre.notice;
           // On native, ediabasd reads the SGBD file offline whatever fromFile says: the describe below.
           if (!native && a.fromFile !== false) {
@@ -949,7 +965,7 @@ export function buildServer(parts: ServerParts): McpServer {
             e.rule = voltageSources.map((s) => policy.evaluate(s)).find((v) => !v.allowed)?.rule;
             throw e;
           }
-          const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
+          const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
           // TMODE and UTILITY read the cable; only a voltage source starts the car session.
           const deps = { client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent };
           // Native: sources in a request of their own, so a gate refusal cannot take the fixed readings with it.
@@ -986,7 +1002,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const req = { ecu: a.ecu, job: a.job, args: a.args, results: a.results };
           policy.check(req);
-          ctx.notice = (await preflight()).notice;
+          ctx.notice = (await preflight({ sendsJobs: true })).notice;
           const warnings = await checkJobs([req]);
           let r;
           try {
@@ -1039,7 +1055,7 @@ export function buildServer(parts: ServerParts): McpServer {
             throw invalidArguments(`${a.ecu} ${a.job} is a stored-history job: it changes only between car sessions, so it is not watched. Read it once with ediabas_job. Nothing was sent.`);
           }
           if (!car.isCarEcu(a.ecu)) throw invalidArguments(`${a.ecu} reads the diagnostic interface (the cable), not a module in the car, so it is not watched. Nothing was sent.`);
-          ctx.notice = (await preflight()).notice;
+          ctx.notice = (await preflight({ sendsJobs: true })).notice;
           // Once, before the first run: every run sends the same job.
           const warnings = await checkJobs([req]);
           const reads: JobResult[] = [];
@@ -1101,7 +1117,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run(
         "ediabas_jobs",
         async (ctx) => {
-          const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
+          const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
           return (await runJobBatch({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
         },
@@ -1131,7 +1147,7 @@ export function buildServer(parts: ServerParts): McpServer {
       return run(
         "ediabas_read_faults",
         (ctx) => {
-          const beforeSend = async () => void (ctx.notice = (await preflight()).notice);
+          const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
           return readFaults({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent, odometerOffsets }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
@@ -1268,7 +1284,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("sweep", async () => {
             const { cfg, fa, store, notes, state, stopBelowVolts } = await startRun(SWEEP_WORDS, a.restart === true);
-            ctx.notice = (await preflight()).notice;
+            ctx.notice = (await preflight({ sendsJobs: true })).notice;
             const res = await sweepCall(runDeps(store, stopBelowVolts), state, {
               details: a.details === true,
               includeInfoMemory: a.includeInfoMemory === true,
@@ -1310,7 +1326,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("census", async () => {
             const { store, notes, state, stopBelowVolts, dataDir } = await startRun(CENSUS_WORDS, a.restart === true);
-            ctx.notice = (await preflight()).notice;
+            ctx.notice = (await preflight({ sendsJobs: true })).notice;
             const res = await censusCall(runDeps(store, stopBelowVolts), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             const out = [...notes, ...res.lines];
             if (res.finished) {
@@ -1591,7 +1607,8 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
         })
       : undefined;
     if (describeEngine) log(`describe engine: ${config.describeEnginePath} (ediabas_list_ecus and ediabas_describe)`);
-    // The same binary and config as the child, or unlatch would clear another state directory's latch.
+    // The same binary and config as the child: the config's stateDir decides the folder whose latch
+    // unlatch clears. There is a config path on native unless there is no home (the engine says so).
     const unlatchCommand = config.ediabasdConfig
       ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
       : `${shellQuote(config.ediabasdPath)} unlatch`;
@@ -1601,6 +1618,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       nativeHealth: () => engine.health(),
       describeHealth: describeEngine ? () => describeEngine.health() : undefined,
       unlatchCommand,
+      engineConfigPath: config.ediabasdConfig,
       backendError: config.backendError,
     });
     // The child would otherwise outlive the server and hold the cable until its own timeout. A

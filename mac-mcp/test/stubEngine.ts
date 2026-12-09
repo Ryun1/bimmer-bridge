@@ -320,6 +320,7 @@ function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHeal
     gate: { ruleVersion: 2, list: telegrams ? telegrams.slice(0, 12) : null, matches: true },
     latch: null,
     approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+    stateDirFrom: "config",
     ...health,
   };
   for (const k of ["version", "policyVersion", "policySha256", "approvals"] as const) {

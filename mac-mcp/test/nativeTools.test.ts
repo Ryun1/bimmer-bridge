@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DescribeFileJob, DescribeFileList, FileTable, JobResult, JobsResponse } from "../src/apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -39,6 +39,7 @@ function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth
     gate: { ruleVersion: 2, list: TELEGRAMS_SHA.slice(0, 12), matches: true },
     latch: null,
     approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+    stateDirFrom: "config",
     ...o,
   };
 }
@@ -305,6 +306,81 @@ describe("native preflight", () => {
     expect(r.text).toContain("rebuild ediabasd from this checkout and restart Claude");
     expect(r.text).not.toMatch(/agent|Update line|vm_health/);
     expect(backend.jobs).toEqual([]);
+  });
+
+  describe("a car tool needs the engine's state folder to come from its config", () => {
+    const fromEnvironment = (cable: Partial<NativeHealth["cable"]> = {}) =>
+      nativeHealth({ stateDir: "/Users/test/.local/state/bimmer-bridge", stateDirFrom: "environment" }, cable);
+    const REFUSAL =
+      "[config_error] The engine's state folder (/Users/test/.local/state/bimmer-bridge) comes from the environment, not from its config, " +
+      "so a run from a terminal with other settings would keep another latch for the same cable. Nothing was sent. " +
+      'Tell the user to add "stateDir": "/Users/test/.local/state/bimmer-bridge" to /m2/e.json, then try again.';
+
+    it("ediabas_job with the state folder from the environment is config_error, and no job is sent", async () => {
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => fromEnvironment(), engineConfigPath: "/m2/e.json" });
+      const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      expect(r.isError).toBe(true);
+      expect(r.text).toBe(REFUSAL);
+      expect(backend.jobs).toEqual([]);
+      expect(backend.batches).toEqual([]);
+    });
+
+    it("an engine that does not say where its state folder comes from is refused too, naming (none) when it has no folder", async () => {
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth({ stateDir: null, stateDirFrom: undefined }), engineConfigPath: "/m2/e.json" });
+      const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+      expect(r.text).toMatch(/^\[config_error\] The engine's state folder \(\(none\)\) comes from the environment/);
+      expect(r.text).toContain('add "stateDir": "(none)" to /m2/e.json');
+      expect(backend.batches).toEqual([]);
+    });
+
+    it("every car tool refuses; the file tools and the describe tools still answer", async () => {
+      const backend = new StubBackend();
+      const dataDir = mkdtempSync(join(tmpdir(), "state-from-env-"));
+      onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+      const { call } = await connect({
+        ediabas: backend,
+        nativeHealth: async () => fromEnvironment(),
+        engineConfigPath: "/m2/e.json",
+        // What the sweep and census check before their pre-flight, so they reach it.
+        dataDir,
+        battery: { sweepStopBelowVolts: 11.5 },
+        expectedModules: { always: ["NVE_65"], byOption: {} },
+      });
+      for (const [tool, args] of [
+        ["ediabas_vehicle_status", {}],
+        ["ediabas_job", { ecu: "NVE_65", job: "IDENT" }],
+        ["ediabas_watch", { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 1 }],
+        ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
+        ["ediabas_read_faults", { ecus: ["NVE_65"] }],
+        ["ediabas_sweep", {}],
+        ["ediabas_census", {}],
+      ] as [string, Record<string, unknown>][]) {
+        const r = await call(tool, args);
+        expect(r.text, tool).toBe(REFUSAL);
+      }
+      expect(backend.jobs).toEqual([]);
+      expect(backend.batches).toEqual([]);
+      for (const [tool, args] of [
+        ["ediabas_list_ecus", {}],
+        ["ediabas_describe", { ecu: "NVE_65" }],
+        ["ediabas_fault_text", { lookups: [{ ecu: "NVE_65", codes: ["944E"] }] }],
+        ["ediabas_find_jobs", { ecus: ["NVE_65"], terms: ["STATUS"] }],
+      ] as [string, Record<string, unknown>][]) {
+        const r = await call(tool, args);
+        expect(r.text, tool).not.toContain("state folder");
+        expect(r.isError, tool).toBeFalsy();
+      }
+    });
+
+    it("a replay build runs with its state folder from the environment", async () => {
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => fromEnvironment({ state: "replay" }), engineConfigPath: "/m2/e.json" });
+      const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      expect(r.isError).toBeFalsy();
+      expect(backend.jobs.length + backend.batches.length).toBe(1);
+    });
   });
 
   /** One call of each ediabas_* tool, with arguments that pass the policy. */
@@ -1519,7 +1595,7 @@ describe("createAppServer", () => {
     }
   });
 
-  it("bridge_health names the unlatch command for the server's own ediabasd and config", async () => {
+  it("bridge_health names the unlatch command for the server's own ediabasd and config, always with --config", async () => {
     const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: "83 57 F1 2E 01 02 2D", frameLength: 7 };
     const withConfig = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd", ediabasdConfig: "/m2/e.json" }, [
       { answer: { ok: true, result: nativeHealth({ latch }) } },
@@ -1530,10 +1606,12 @@ describe("createAppServer", () => {
     } finally {
       withConfig.close();
     }
+    // No ediabasdConfig: the engines' default config is named all the same, so unlatch reads the config's stateDir.
     const without = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd" }, [{ answer: { ok: true, result: nativeHealth({ latch }) } }]);
     try {
       const r = await without.call("bridge_health");
-      expect(r.text).toContain('Every job is refused until the owner runs "/opt/eb/ediabasd unlatch" in a terminal.');
+      expect(r.text).toContain(`Every job is refused until the owner runs "/opt/eb/ediabasd --config ${join(without.dir, ".config", "bimmer-bridge", "config.json")} unlatch" in a terminal.`);
+      expect(without.log()[0]).toMatchObject({ argv: ["serve", "--config", join(without.dir, ".config", "bimmer-bridge", "config.json")] });
     } finally {
       without.close();
     }
