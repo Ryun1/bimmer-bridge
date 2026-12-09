@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError, engineAnswerUnreadable, engineError } from "../src/errors.js";
+import type { MacLatchEvent } from "../src/macLatch.js";
 import { CHILD_ENV_KEYS, NATIVE_REQUEST_TIMEOUT_MS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
 
 const FAKE = fileURLToPath(new URL("./fakeEdiabasd.ts", import.meta.url));
@@ -576,3 +577,99 @@ function alive(pid: number): boolean {
     return false;
   }
 }
+
+describe("NativeClient onLatch (decision 2: what this Mac latches on)", () => {
+  const frameRefused = { ok: false, error: { code: "frame_refused", message: "synthetic refusal", details: { what: "send", reason: "service", latched: false } } };
+  const HINT = 'This Mac has latched the bridge: every job is refused until the owner runs "ediabasd unlatch" in a terminal.';
+
+  function latching(script: unknown[], extra: Partial<ConstructorParameters<typeof NativeClient>[0]> = {}) {
+    const events: MacLatchEvent[] = [];
+    const c = client(script, { onLatch: (e) => events.push(e), latchedHint: () => HINT, ...extra });
+    return { c, events };
+  }
+
+  it("a frame_refused answer to a job latches once, with the job's names", async () => {
+    const { c, events } = latching([{ answer: frameRefused }]);
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("frame_refused");
+    expect(events).toEqual([{ what: "mac", reason: "frame_refused", ecu: "NVE_65", job: "IDENT" }]);
+  });
+
+  it("a frame_refused answer to a jobs batch latches with no names", async () => {
+    const { c, events } = latching([{ answer: frameRefused }]);
+    await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }]));
+    expect(events).toEqual([{ what: "mac", reason: "frame_refused", ecu: null, job: null }]);
+  });
+
+  it("another error answered to a job does not latch", async () => {
+    const { c, events } = latching([{ answer: { ok: false, error: { code: "ediabas_error", message: "synthetic", details: { errorCode: 19 } } } }]);
+    await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(events).toEqual([]);
+  });
+
+  it("the timeout's kill during a job latches request_lost, and the lost text ends with the latched sentence", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const events: MacLatchEvent[] = [];
+    const { client: c, children } = memoryClient({ requestTimeoutMs: 1000, onLatch: (e) => events.push(e), latchedHint: () => HINT });
+    let settled: unknown;
+    void c.runJob({ ecu: "NVE_65", job: "IDENT" }).then(
+      (r) => (settled = r),
+      (e: unknown) => (settled = e),
+    );
+    for (let i = 0; i < 50 && children[0]?.written().length !== 1; i++) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(settled).toBeInstanceOf(BridgeError);
+    const e = settled as BridgeError;
+    expect(e.code).toBe("ediabas_request_lost");
+    expect(events).toEqual([{ what: "mac", reason: "request_lost", ecu: "NVE_65", job: "IDENT" }]);
+    // The "ask again" clause is dropped once the bridge is latched; the latched sentence ends the text.
+    expect(e.message).not.toContain("ask again");
+    expect(e.message).toBe(
+      "The native engine (ediabasd) exited or stopped answering after this request reached it, so the job may have run on the car. " +
+        `It was not sent again. Run bridge_health to see the engine and cable. ${HINT}`,
+    );
+  });
+
+  it("the child exiting during a jobs batch latches request_lost", async () => {
+    const { c, events } = latching([{ exit: 1 }]);
+    const e = await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }]));
+    expect(e.code).toBe("ediabas_request_lost");
+    expect(events).toEqual([{ what: "mac", reason: "request_lost", ecu: null, job: null }]);
+  });
+
+  it("exit 3 during a job latches stuck_exit first, then request_lost (the first is the one kept)", async () => {
+    const { c, events } = latching([{ exit: 3 }]);
+    await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(events).toEqual([
+      { what: "mac", reason: "stuck_exit", ecu: "NVE_65", job: "IDENT" },
+      { what: "mac", reason: "request_lost", ecu: "NVE_65", job: "IDENT" },
+    ]);
+  });
+
+  it("exit 3 after a job's answer latches stuck_exit with that job's names", async () => {
+    const { c, events } = latching([{ answer: { ok: true, result: jobResult }, exitAfter: 3 }]);
+    expect((await c.runJob({ ecu: "NVE_65", job: "IDENT" })).jobStatus).toBe("OKAY");
+    for (const end = Date.now() + 30_000; events.length === 0 && Date.now() < end; ) await sleep(20);
+    expect(events).toEqual([{ what: "mac", reason: "stuck_exit", ecu: "NVE_65", job: "IDENT" }]);
+  }, 60_000);
+
+  it("exit 3 before any job latches stuck_exit with no names", async () => {
+    const { c, events } = latching([{ answer: { ok: true, result: ecus }, exitAfter: 3 }]);
+    expect((await c.listEcus()).count).toBe(1);
+    for (const end = Date.now() + 30_000; events.length === 0 && Date.now() < end; ) await sleep(20);
+    expect(events).toEqual([{ what: "mac", reason: "stuck_exit", ecu: null, job: null }]);
+  }, 60_000);
+
+  it("a describe that times out or an exit other than 3 does not latch", async () => {
+    const { c, events } = latching([{ exit: 1 }, { hang: true }], { requestTimeoutMs: 300 });
+    expect((await rejection(c.describeJobs({ ecu: "NVE_65" }))).code).toBe("engine_unavailable");
+    expect((await rejection(c.describeJobs({ ecu: "NVE_65" }))).code).toBe("engine_unavailable");
+    expect(events).toEqual([]);
+  }, 60_000);
+
+  it("without onLatch a lost job's text is as it always was", async () => {
+    const c = client([{ exit: 1 }]);
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.message).toMatch(/ask again only if the result is still needed\.$/);
+  });
+});

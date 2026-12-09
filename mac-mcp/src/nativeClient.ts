@@ -26,6 +26,7 @@ import {
   type JobsResponse,
 } from "./apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
+import type { MacLatchEvent } from "./macLatch.js";
 import { BridgeError, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, engineUnavailable } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
@@ -114,6 +115,14 @@ export interface NativeClientOptions {
   queueWaitMs?: number | undefined;
   /** A config error (config.ts backendError): no child is ever started, and every request fails with config_error and this text. */
   configError?: string | undefined;
+  /**
+   * The job engine's: called when this Mac must latch the bridge (macLatch.ts): a job or jobs
+   * answered frame_refused, a job or jobs request lost to the child (the timeout's kill, an exit
+   * or a signal), or the child exiting with code 3 (stuck) at any time.
+   */
+  onLatch?: ((e: MacLatchEvent) => void) | undefined;
+  /** With onLatch: the sentence ediabas_request_lost ends with once this Mac has latched for it (engineRequestLost). */
+  latchedHint?: (() => string) | undefined;
   log: (m: string) => void;
 }
 
@@ -159,6 +168,11 @@ interface Child {
   gone: Promise<string>;
   /** The tail of what the child has written on stderr since the request in flight was sent. */
   stderr: string;
+  /**
+   * The job or jobs request in flight, else the last one this child answered: an engine whose job
+   * went stuck answers it, then exits 3. Null before any.
+   */
+  lastJob: { ecu: string | null; job: string | null } | null;
 }
 
 export class NativeClient implements EdiabasBackend {
@@ -277,18 +291,25 @@ export class NativeClient implements EdiabasBackend {
     try {
       // What the child said for an earlier request is not why this one fails.
       child.stderr = "";
+      if (runsJob) child.lastJob = jobNames(method, params);
       child.proc.stdin?.write(`${JSON.stringify({ id, method, params })}\n`);
       const outcome = await Promise.race([answered, child.gone, timedOut]);
       if (outcome === "timeout" || typeof outcome === "string") {
         const why = outcome === "timeout" ? `no answer within ${Math.round(this.requestTimeoutMs / 1000)} s` : outcome;
         this.opts.log(`ediabasd ${what} failed: ${why}${child.stderr ? `; stderr: ${child.stderr.slice(-300)}` : ""}`);
         this.drop(child);
-        if (runsJob) throw engineRequestLost();
+        if (runsJob) {
+          // What reached the car is unknown: latched, as the engine's own refusal would be.
+          if (this.opts.onLatch === undefined) throw engineRequestLost();
+          this.opts.onLatch({ what: "mac", reason: "request_lost", ...jobNames(method, params) });
+          throw engineRequestLost(this.opts.latchedHint?.());
+        }
         // A child that exited before answering (a config error exits 78) said why on stderr.
         throw engineUnavailable(this.opts.binary, why, this.opts.unavailableHint, outcome === "timeout" ? undefined : lastLine(child.stderr));
       }
       if (!outcome.ok) {
         const err = outcome.error;
+        if (runsJob && err?.code === "frame_refused") this.opts.onLatch?.({ what: "mac", reason: "frame_refused", ...jobNames(method, params) });
         throw engineError(err?.code, err?.message, err?.details, method === "job" || method === "jobs");
       }
       const parsed = schema.safeParse(outcome.result);
@@ -318,7 +339,7 @@ export class NativeClient implements EdiabasBackend {
     }
 
     let markGone!: (why: string) => void;
-    const child: Child = { proc, waiting: new Map(), gone: new Promise<string>((r) => (markGone = r)), stderr: "" };
+    const child: Child = { proc, waiting: new Map(), gone: new Promise<string>((r) => (markGone = r)), stderr: "", lastJob: null };
 
     createInterface({ input: proc.stdout! }).on("line", (line) => {
       let parsed: unknown;
@@ -343,6 +364,8 @@ export class NativeClient implements EdiabasBackend {
     });
     proc.on("exit", (code, signal) => {
       if (this.child === child) this.child = null;
+      // Exit 3: a job went stuck (the engine answers it, then exits); before the request's own end.
+      if (code === 3) this.opts.onLatch?.({ what: "mac", reason: "stuck_exit", ecu: child.lastJob?.ecu ?? null, job: child.lastJob?.job ?? null });
       const why = signal ? `ediabasd was stopped (${signal})` : `ediabasd exited with code ${code}`;
       // "exit" can come before the last of stderr has been read: wait for the stream to close,
       // briefly, so that what the child said last is in child.stderr.
@@ -394,6 +417,12 @@ function defined<T extends object>(o: T): T {
 function lastLine(text: string): string | undefined {
   const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
   return lines[lines.length - 1];
+}
+
+/** A job request's ECU and job names, for a latch; null for a jobs batch (S2). */
+function jobNames(method: string, params: unknown): { ecu: string | null; job: string | null } {
+  const p = (method === "job" ? params : {}) as { ecu?: unknown; job?: unknown };
+  return { ecu: typeof p.ecu === "string" ? p.ecu : null, job: typeof p.job === "string" ? p.job : null };
 }
 
 function describeTarget(params: unknown): string {

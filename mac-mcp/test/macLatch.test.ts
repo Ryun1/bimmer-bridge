@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MacLatch, latchText, type LatchInfo, type MacLatchEvent } from "../src/macLatch.js";
+import { MacLatch, latchText, latchWhy, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence, type LatchInfo, type MacLatchEvent } from "../src/macLatch.js";
 
 /** dev/golden/mac-latch.json (hand-written, S2): what the Mac writes, and what both engines say for it. */
 interface Case {
@@ -237,5 +237,86 @@ describe("MacLatch", () => {
     latch.set(eventOf(c.given));
     expect(names(dir)).toEqual([]);
     expect(latch.memoryOnly()).toEqual({ info: c.given, path, error: "EIO" });
+  });
+});
+
+describe("the Mac's latch texts (S3)", () => {
+  const UNLATCH = "ediabasd --config /c.json unlatch";
+  const at = "2026-12-09T10:00:00Z";
+
+  it("latchWhy words each latch as S3 says", () => {
+    const l = (what: string, reason: string, o: Partial<LatchInfo> = {}) => ({ at, what, reason, ...o });
+    expect(latchWhy(l("send", "service", { ecu: "NVE_65", job: "IDENT" }))).toBe("the frame gate refused a send (service) during NVE_65 IDENT");
+    expect(latchWhy(l("line", "adapter", { ecu: "NVE_65", job: null }))).toBe("the frame gate refused a line (adapter)");
+    expect(latchWhy(l("mac", "frame_refused"))).toBe("the engine's frame gate refused a telegram");
+    expect(latchWhy(l("mac", "stuck_exit"))).toBe("the engine did not stop a job and exited");
+    expect(latchWhy(l("mac", "request_lost"))).toBe("the engine stopped answering during a job");
+    expect(latchWhy(l("mac", "no_record"))).toBe("the engine did not say what it sent for a job");
+    expect(latchWhy(l("mac_check", "service", { concept: "010F", frame: "83 12 F1 14 FF FF 98" }))).toBe(
+      "this Mac's own telegram check refused a frame the engine sent (83 12 F1 14 FF FF 98, concept 010F, service)",
+    );
+    expect(latchWhy(l("latch", "latch_file_unreadable"))).toBe("the latch file cannot be read");
+    expect(latchWhy(l("other", "why\nnot"))).toBe("other (why not)");
+  });
+
+  it("latchedRefusal: the engine's latch, then the memory-only latch, then a written latch the engine no longer reads; null when none", () => {
+    const dir = tempDir();
+    const latch = latchAt(at);
+    expect(latchedRefusal(null, latch, UNLATCH)).toBeNull();
+    expect(latchedRefusal({ at, what: "mac", reason: "stuck_exit" }, latch, UNLATCH)).toBe(
+      `The bridge is latched since ${at}: the engine did not stop a job and exited. Every job is refused until the owner runs "${UNLATCH}" in a terminal. ` +
+        "Nothing was sent. Do not retry. Tell the user; only they can clear it. bridge_health shows the latch. Do not run it yourself.",
+    );
+    latch.set({ what: "mac", reason: "request_lost", ecu: null, job: null });
+    expect(latchedRefusal(null, latch, UNLATCH)).toBe(
+      `The bridge is latched since ${at}: the engine stopped answering during a job. The Mac could not write the latch (the engine reported no latch file), ` +
+        "so it holds it until the MCP server restarts (restart Claude); the user should check that folder first. " +
+        "Nothing was sent. Do not retry. Tell the user; only they can clear it. bridge_health shows the latch. Do not run it yourself.",
+    );
+    expect(latchedRefusal(null, latch, UNLATCH)).not.toContain(UNLATCH);
+    void dir;
+  });
+
+  it("a written latch at a path the engine no longer reports holds while its file is there", () => {
+    const dir = tempDir();
+    const first = join(dir, "a", "latch.json");
+    const latch = latchAt(at);
+    latch.observe({ latchPath: first, latch: null });
+    latch.set({ what: "mac", reason: "frame_refused", ecu: "NVE_65", job: "IDENT" });
+    // Same path, the engine reports it: its own latch answers, not this.
+    expect(latch.writtenElsewhere()).toBeNull();
+    latch.observe({ latchPath: join(dir, "b", "latch.json"), latch: null });
+    expect(latch.writtenElsewhere()?.path).toBe(first);
+    expect(latchedRefusal(null, latch, UNLATCH)).toContain(`This Mac wrote that latch to ${first}, which is no longer the engine's latch file`);
+    rmSync(first);
+    expect(latch.writtenElsewhere()).toBeNull();
+    expect(latchedRefusal(null, latch, UNLATCH)).toBeNull();
+  });
+
+  it("requestLostLatchedSentence and memoryLatchWarning: the unlatch form, or the memory form", () => {
+    const dir = tempDir();
+    const latch = latchAt(at);
+    latch.observe({ latchPath: join(dir, "latch.json"), latch: null });
+    expect(memoryLatchWarning(latch)).toBeNull();
+    latch.set({ what: "mac", reason: "stuck_exit", ecu: null, job: null });
+    expect(requestLostLatchedSentence(latch, UNLATCH)).toBe(`This Mac has latched the bridge: every job is refused until the owner runs "${UNLATCH}" in a terminal.`);
+
+    const mem = latchAt(at);
+    mem.set({ what: "mac", reason: "stuck_exit", ecu: null, job: null });
+    expect(requestLostLatchedSentence(mem, UNLATCH)).toBe(
+      "This Mac has latched the bridge. The Mac could not write the latch (the engine reported no latch file), " +
+        "so it holds it until the MCP server restarts (restart Claude); the user should check that folder first.",
+    );
+    expect(memoryLatchWarning(mem)).toBe("WARNING: this Mac holds a latch in memory (the engine did not stop a job and exited); every job is refused until the MCP server restarts.");
+  });
+
+  it("noPersistentLatchRefusal: no path refuses; a missing folder is made 0700; a writable one passes", () => {
+    expect(noPersistentLatchRefusal(null, "/c.json")).toMatch(/^The engine keeps its refusal latch only in memory/);
+    expect(noPersistentLatchRefusal(undefined, "/c.json")).toMatch(/^The engine keeps its refusal latch only in memory/);
+    const dir = tempDir();
+    expect(noPersistentLatchRefusal(join(dir, "latch.json"), "/c.json")).toBeNull();
+    const deep = join(dir, "x", "y");
+    expect(noPersistentLatchRefusal(join(deep, "latch.json"), "/c.json")).toBeNull();
+    expect(statSync(deep).mode & 0o777).toBe(0o700);
   });
 });

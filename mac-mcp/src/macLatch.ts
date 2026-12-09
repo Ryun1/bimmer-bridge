@@ -1,6 +1,7 @@
 import * as nodeFs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
+import { cleanText } from "./errors.js";
 
 /**
  * The Mac server's own latch (S2 of docs/superpowers/plans/2026-12-09-native-sweep-hardening.md,
@@ -94,8 +95,8 @@ export class MacLatch {
   private readonly fs: LatchFs;
   /** The engine's latch file, as last reported; null before any report or when it has none. */
   private latchPath: string | null = null;
-  /** The latch file this Mac wrote, until the engine reports no latch there. */
-  private written: string | null = null;
+  /** The latch file this Mac wrote and what it says, until the engine reports no latch there or the file is gone. */
+  private written: { path: string; info: LatchInfo } | null = null;
   /** The latch this Mac could not write; it holds until the server restarts. */
   private memory: { info: LatchInfo; path: string | null; error: string } | null = null;
 
@@ -112,8 +113,8 @@ export class MacLatch {
    */
   observe(h: { latchPath?: string | null; latch?: unknown }): void {
     this.latchPath = typeof h.latchPath === "string" && h.latchPath !== "" ? h.latchPath : null;
-    if (this.written !== null && this.written === this.latchPath && (h.latch === null || h.latch === undefined)) {
-      this.log(`the engine reports no latch at ${this.written}: the latch this Mac wrote was cleared`);
+    if (this.written !== null && this.written.path === this.latchPath && (h.latch === null || h.latch === undefined)) {
+      this.log(`the engine reports no latch at ${this.written.path}: the latch this Mac wrote was cleared`);
       this.written = null;
     }
   }
@@ -142,7 +143,7 @@ export class MacLatch {
       }
       linking = true;
       this.fs.linkSync(temp, path);
-      this.written = path;
+      this.written = { path, info };
       this.log(`latched the bridge: wrote ${path} (${info.what}, ${info.reason})`);
     } catch (err) {
       const code = errorCode(err);
@@ -162,6 +163,27 @@ export class MacLatch {
         }
       }
     }
+  }
+
+  /**
+   * The latch this Mac wrote to a file that is not the one the engine reports now (its state
+   * folder changed since), while that file is still there: the engine no longer reads it, so only
+   * this Mac keeps the bridge stopped. Forgotten once the file is gone; anything else that stops
+   * the check (a folder that cannot be read) keeps it.
+   */
+  writtenElsewhere(): { path: string; info: LatchInfo } | null {
+    const w = this.written;
+    if (w === null || w.path === this.latchPath) return null;
+    try {
+      this.fs.statSync(w.path);
+    } catch (err) {
+      if (errorCode(err) === "ENOENT") {
+        this.log(`the latch this Mac wrote at ${w.path} is gone: it was cleared`);
+        this.written = null;
+        return null;
+      }
+    }
+    return w;
   }
 
   /** The latch held only in memory, if any, with where and why it could not be written. */
@@ -191,4 +213,122 @@ export class MacLatch {
         : `latched the bridge in memory only: cannot write ${path} (${error}) (${info.what}, ${info.reason}); it holds until the MCP server restarts`,
     );
   }
+}
+
+/** A latch as health reports it or as this Mac keeps it: what S3's texts name. */
+export interface ShownLatch {
+  at: string;
+  ecu?: string | null | undefined;
+  job?: string | null | undefined;
+  what: string;
+  reason: string;
+  concept?: string | null | undefined;
+  frame?: string | null | undefined;
+}
+
+/** S3's `{why}`: what the latch says stopped the cable, in words, from the engines' fields (cleaned and cut). */
+export function latchWhy(l: ShownLatch): string {
+  const f = (x: string | null | undefined, max = 80) => cleanText(x ?? "", max);
+  const what = f(l.what);
+  const reason = f(l.reason);
+  switch (what) {
+    case "send":
+    case "concept":
+    case "break":
+    case "line": {
+      const during = l.ecu && l.job ? ` during ${f(l.ecu)} ${f(l.job)}` : "";
+      return `the frame gate refused a ${what} (${reason})${during}`;
+    }
+    case "mac":
+      switch (reason) {
+        case "frame_refused":
+          return "the engine's frame gate refused a telegram";
+        case "stuck_exit":
+          return "the engine did not stop a job and exited";
+        case "request_lost":
+          return "the engine stopped answering during a job";
+        case "no_record":
+          return "the engine did not say what it sent for a job";
+      }
+      break;
+    case "mac_check":
+      return `this Mac's own telegram check refused a frame the engine sent (${f(l.frame, 200)}, concept ${f(l.concept)}, ${reason})`;
+    case "latch":
+      if (reason === "latch_file_unreadable") return "the latch file cannot be read";
+      break;
+  }
+  return `${what} (${reason})`;
+}
+
+/** S3's sentence for a latch held in memory only: where it could not be written, and that a restart clears it. */
+function memorySentence(m: { path: string | null; error: string }): string {
+  const where = m.path === null ? "(the engine reported no latch file)" : `to ${cleanText(m.path, 300)} (${cleanText(m.error, 80)})`;
+  return `The Mac could not write the latch ${where}, so it holds it until the MCP server restarts (restart Claude); the user should check that folder first.`;
+}
+
+const LATCHED_TAIL = "Nothing was sent. Do not retry. Tell the user; only they can clear it. bridge_health shows the latch. Do not run it yourself.";
+
+/**
+ * S3 "Latched" (frame_refused): the text a car tool is refused with, before anything is sent,
+ * while the engine reports a latch, this Mac holds one in memory, or the latch this Mac wrote
+ * sits where the engine no longer looks; null when none holds. Checked in that order.
+ */
+export function latchedRefusal(engineLatch: ShownLatch | null | undefined, mac: MacLatch, unlatch: string): string | null {
+  const since = (l: ShownLatch) => `The bridge is latched since ${cleanText(l.at, 40)}: ${latchWhy(l)}.`;
+  if (engineLatch) return `${since(engineLatch)} Every job is refused until the owner runs "${unlatch}" in a terminal. ${LATCHED_TAIL}`;
+  const m = mac.memoryOnly();
+  if (m !== null) return `${since(m.info)} ${memorySentence(m)} ${LATCHED_TAIL}`;
+  const w = mac.writtenElsewhere();
+  if (w !== null) {
+    return (
+      `${since(w.info)} This Mac wrote that latch to ${cleanText(w.path, 300)}, which is no longer the engine's latch file (its state folder changed), ` +
+      `so every job is refused until the owner removes that file in a terminal. ${LATCHED_TAIL}`
+    );
+  }
+  return null;
+}
+
+/**
+ * S3 "No persistent latch" (config_error), or null: the engine reports no latch file, or the
+ * folder it is in cannot be written by this user (a missing folder is made first, as the engine
+ * and the Mac's own write would).
+ */
+export function noPersistentLatchRefusal(latchPath: string | null | undefined, configPath: string | undefined): string | null {
+  if (typeof latchPath !== "string" || latchPath === "") {
+    return "The engine keeps its refusal latch only in memory (it reported no latch file), so a refusal could not outlast it. Nothing was sent. Tell the user to check the engine's state folder; bridge_health shows it.";
+  }
+  const dir = dirname(latchPath);
+  const writable = (): void => nodeFs.accessSync(dir, nodeFs.constants.W_OK);
+  try {
+    try {
+      writable();
+    } catch (err) {
+      if (errorCode(err) !== "ENOENT") throw err;
+      nodeFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writable();
+    }
+    return null;
+  } catch (err) {
+    return (
+      `The engine's latch folder ${cleanText(dir, 300)} cannot be written (${cleanText(errorCode(err), 80)}), so a refusal could not outlast the engine. ` +
+      `Nothing was sent. Tell the user: it is stateDir in ${configPath ?? "the engine's config"}, and it must be a folder this user can write.`
+    );
+  }
+}
+
+/**
+ * S3 "Request lost on native, latched": the sentence engineRequestLost ends with once this Mac
+ * has latched for a job request it lost; the memory form when the latch could not be written.
+ */
+export function requestLostLatchedSentence(mac: MacLatch, unlatch: string): string {
+  const m = mac.memoryOnly();
+  if (m !== null) return `This Mac has latched the bridge. ${memorySentence(m)}`;
+  return `This Mac has latched the bridge: every job is refused until the owner runs "${unlatch}" in a terminal.`;
+}
+
+/** bridge_health's line for a latch this Mac holds in memory only; null when it holds none. */
+export function memoryLatchWarning(mac: MacLatch): string | null {
+  const m = mac.memoryOnly();
+  if (m === null) return null;
+  return `WARNING: this Mac holds a latch in memory (${latchWhy(m.info)}); every job is refused until the MCP server restarts.`;
 }

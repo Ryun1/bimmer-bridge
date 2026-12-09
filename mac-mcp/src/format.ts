@@ -431,6 +431,7 @@ export function describeApprovalsWarning(job: NativeHealth, d: NativeHealth): st
  * bridge_health: the Mac server, the native engine, the cable and who else holds it, the frame
  * gate and any latch, the job policy and the approved jobs. `unlatchCommand` is the server's own
  * ediabasd and config, so that the owner clears the latch in the state directory the engine reads.
+ * `macMemoryLatch` is the warning for a latch this Mac holds in memory only (macLatch.ts), after the engine's.
  */
 export function formatBridgeHealth(
   h: NativeHealth,
@@ -442,6 +443,7 @@ export function formatBridgeHealth(
   macPolicyRevision: string | null = null,
   describeEngine?: DescribeEngineStatus,
   pinNotes: Record<string, string> = {},
+  macMemoryLatch: string | null = null,
 ): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
@@ -454,6 +456,7 @@ export function formatBridgeHealth(
   // The gate and latch warnings first: nothing a third process controls comes before them.
   lines.push(...frameGateLines(h.gate, macTelegramsSha256));
   if (h.latch) lines.push(latchLine(h.latch, unlatchCommand, h.latchPath));
+  if (macMemoryLatch !== null) lines.push(macMemoryLatch);
   lines.push(...holderLines(h.cable.holders ?? []));
   const engineV = h.policyVersion ?? null;
   const engineSha = h.policySha256 ? clean(h.policySha256) : null;

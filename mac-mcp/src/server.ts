@@ -42,6 +42,7 @@ import { TelegramRule } from "./telegramRule.js";
 import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
+import { MacLatch, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence } from "./macLatch.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { TokenProvider } from "./token.js";
 import type { DiscoverySources } from "./vmAddress.js";
@@ -144,6 +145,8 @@ export interface ServerParts {
    * before any ediabas_* tool sends anything, and bridge_health shows it on a line of its own.
    */
   describeHealth?: (() => Promise<NativeHealth>) | undefined;
+  /** Native: this Mac's own latch (the job engine's onLatch sets it); default a new one. */
+  macLatch?: MacLatch | undefined;
   /** An unknown EDIABAS_BACKEND: every ediabas_* tool reports it as config_error before sending anything. */
   backendError?: string | undefined;
   policy: PolicyGuard;
@@ -339,6 +342,7 @@ export function buildServer(parts: ServerParts): McpServer {
   };
   const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
   const watch = new ApprovalWatch(native ? "in ediabasd's config on this Mac" : undefined);
+  const macLatch = parts.macLatch ?? new MacLatch({ now: parts.now ?? Date.now, log: parts.log });
   /** The describe engine's last failure the job tools went on without, so each is logged once. */
   let describeFailure: string | null = null;
 
@@ -413,7 +417,14 @@ export function buildServer(parts: ServerParts): McpServer {
       // A tool that sends jobs (CAR_TOOLS), in this order: the latch checks first (a latched bridge
       // always answers as latched), then where the state folder comes from, then that the latch can
       // be kept on disk. A replay build's state folder is the rehearsal's own, from its environment.
-      if (sendsJobs && !replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", parts.engineConfigPath));
+      if (sendsJobs) {
+        macLatch.observe(h);
+        const latched = latchedRefusal(h.latch, macLatch, parts.unlatchCommand ?? "ediabasd unlatch");
+        if (latched !== null) throw new BridgeError("frame_refused", latched);
+        if (!replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", parts.engineConfigPath));
+        const noLatch = noPersistentLatchRefusal(h.latchPath, parts.engineConfigPath);
+        if (noLatch !== null) throw configError(noLatch);
+      }
       // The pre-flight's cache key: the engine's version, and the rule its gate was just shown to match.
       lastHealth = nativeHealthStamp(h, macTelegrams);
       if (parts.describeHealth) {
@@ -608,7 +619,7 @@ export function buildServer(parts: ServerParts): McpServer {
           // As vm_health: a reviewedJobs change is announced at the next call of any tool.
           ctx.notice = watch.observe(h.approvals, new Date((parts.now ?? Date.now)()));
           const describeEngine = parts.describeHealth ? await describeEngineStatus(parts.describeHealth) : undefined;
-          return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, describeEngine, parts.pinNotes);
+          return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, describeEngine, parts.pinNotes, memoryLatchWarning(macLatch));
         }),
     );
 
@@ -1584,12 +1595,20 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   // On native a config error (an engine path that is not absolute) keeps the native tools; no
   // engine starts, and bridge_health and every ediabas_* tool report it.
   if (config.backend === "native") {
+    // The same binary and config as the child: the config's stateDir decides the folder whose latch
+    // unlatch clears. There is a config path on native unless there is no home (the engine says so).
+    const unlatchCommand = config.ediabasdConfig
+      ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
+      : `${shellQuote(config.ediabasdPath)} unlatch`;
+    const macLatch = new MacLatch({ now: deps.now ?? Date.now, log });
     const engine = new NativeClient({
       binary: config.ediabasdPath,
       configPath: config.ediabasdConfig,
       env: config.dotnetRoot ? { DOTNET_ROOT: config.dotnetRoot } : undefined,
       spawn: deps.spawnEdiabasd,
       configError: config.backendError,
+      onLatch: (e) => macLatch.set(e),
+      latchedHint: () => requestLostLatchedSentence(macLatch, unlatchCommand),
       log,
     });
     log(config.backendError === undefined ? `backend: native (ediabasd at ${config.ediabasdPath})` : `backend: native, no engine started: ${config.backendError}`);
@@ -1607,17 +1626,13 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
         })
       : undefined;
     if (describeEngine) log(`describe engine: ${config.describeEnginePath} (ediabas_list_ecus and ediabas_describe)`);
-    // The same binary and config as the child: the config's stateDir decides the folder whose latch
-    // unlatch clears. There is a config path on native unless there is no home (the engine says so).
-    const unlatchCommand = config.ediabasdConfig
-      ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
-      : `${shellQuote(config.ediabasdPath)} unlatch`;
     const mcp = buildServer({
       ...common,
       ediabas: describeEngine ? new SplitBackend(engine, describeEngine) : engine,
       nativeHealth: () => engine.health(),
       describeHealth: describeEngine ? () => describeEngine.health() : undefined,
       unlatchCommand,
+      macLatch,
       engineConfigPath: config.ediabasdConfig,
       backendError: config.backendError,
     });

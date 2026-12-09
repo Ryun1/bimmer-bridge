@@ -66,6 +66,12 @@ never look for another tool, job or route (and never computer use on the VM wind
   stopped using the cable"): an earlier refusal latched it, and this call was refused for that.
   Do not retry; tell the user that only they can clear it, with the exact command
   `bridge_health` shows. Never run it or suggest a way round it.
+- **`[frame_refused]` "The bridge is latched since …"** (native): the Mac refused before sending
+  anything, as the bridge is latched: by the engine, or by this Mac itself after a refused frame,
+  an engine that exited stuck, or a job lost to the engine. Do not retry; tell the user that only
+  they can clear it (the message names the command, or says the latch holds until the MCP server
+  restarts when the Mac could not write it). The file tools (`ediabas_fault_text`,
+  `ediabas_find_jobs`, `ediabas_list_ecus`, `ediabas_describe`) still answer.
 - **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
   screened (the message names the group and both variants), so the job was not run. For
   `ediabas_job` (one job), run the same call once more. In a batch (`ediabas_jobs`,
@@ -176,7 +182,9 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[ediabas_request_lost]`.** Tell the user the job may have run. That includes an answer the
   bridge could not read (the message then says the engine or the agent and this server may be
   different versions): the job ran and its result is lost. Call `vm_health` (`bridge_health` on
-  native); repeat the job only if the user asks.
+  native); repeat the job only if the user asks. On native, when the message ends "This Mac has
+  latched the bridge", every job is now refused until the user clears it: tell them, and stop
+  sending jobs; never run the unlatch command yourself.
 - **`[ediabas_error]` on a job run, with a hint about the job name.** A job the SGBD lacks
   also gives `ediabas_error`; the agent does not check. If the name may be wrong, check it with
   `ediabas_describe` (`[job_not_found]` comes from describe only); never try variations of the name.

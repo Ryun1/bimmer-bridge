@@ -1,14 +1,14 @@
 // The tool set and behaviour of each backend, through buildServer with stub backends. Nothing
 // here starts ediabasd or reaches a VM. Every response is synthetic.
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DescribeFileJob, DescribeFileList, FileTable, JobResult, JobsResponse } from "../src/apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "../src/backend.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -21,11 +21,14 @@ import type { KeepAwake } from "../src/keepAwake.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
 import { DESCRIBE_ENGINE_TIMEOUT_MS, NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
-import { jobResult, phase2Health } from "./stubEngine.js";
+import { agentErr, jobResult, phase2Health, startStubEngine, type StubEngine } from "./stubEngine.js";
 
 const policy = PolicyGuard.load();
 /** This checkout's policy/telegrams.json, as createAppServer reads it. */
 const TELEGRAMS_SHA = fileSha256()!;
+/** The engine's state folder in these tests: writable, as a car tool requires; nothing writes a latch here unless a test says so. */
+const STATE_DIR = mkdtempSync(join(tmpdir(), "native-tools-state-"));
+afterAll(() => rmSync(STATE_DIR, { recursive: true, force: true }));
 
 function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth["cable"]> = {}): NativeHealth {
   return {
@@ -39,7 +42,9 @@ function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth
     gate: { ruleVersion: 2, list: TELEGRAMS_SHA.slice(0, 12), matches: true },
     latch: null,
     approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+    stateDir: STATE_DIR,
     stateDirFrom: "config",
+    latchPath: join(STATE_DIR, "latch.json"),
     ...o,
   };
 }
@@ -1885,5 +1890,203 @@ describe("createAppServer", () => {
       a.close();
       rmSync(orderDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the Mac's latch (decision 2): a refused frame, a stuck exit or a lost job stops every car tool", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "native-latch-"));
+  });
+  afterEach(() => {
+    chmodSync(dir, 0o700);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const IDENT = { ecu: "NVE_65", job: "IDENT" };
+  const UNLATCH = "/fake/ediabasd --config /m2/e.json unlatch";
+  const refused = () => agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: false });
+
+  /** createAppServer on native over the stub engine, its state folder in this test's folder; `health` may be changed between calls. */
+  async function stubApp(health: Partial<NativeHealth> = {}) {
+    const engine = startStubEngine({}, health, { ecuFolder: join(dir, "ecu"), stateDir: join(dir, "state") });
+    const { config } = loadConfig({ EDIABAS_BACKEND: "native", EDIABAS_AUDIT_LOG: join(dir, "audit.log"), EDIABASD_PATH: "/fake/ediabasd" }, dir);
+    const logs: string[] = [];
+    const server = createAppServer(
+      { ...config, ediabasdConfig: "/m2/e.json" },
+      {
+        execFile: async () => {
+          throw new Error("no commands in this test");
+        },
+        readFile: async () => "",
+        networkInterfaces: () => ({}) as never,
+        log: (m) => logs.push(m),
+        spawnEdiabasd: engine.spawn,
+      },
+    );
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await server.connect(serverT);
+    await client.connect(clientT);
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text?: string }[] };
+      return { ...r, text: r.content.map((c) => c.text ?? "").join("\n") };
+    };
+    const jobsSent = () => engine.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs").length;
+    return { engine, call, jobsSent, logs };
+  }
+
+  const latchedText = (at: string, why: string) =>
+    `[frame_refused] The bridge is latched since ${at}: ${why}. Every job is refused until the owner runs "${UNLATCH}" in a terminal. ` +
+    "Nothing was sent. Do not retry. Tell the user; only they can clear it. bridge_health shows the latch. Do not run it yourself.";
+
+  function latchFile(engine: StubEngine): Record<string, unknown> {
+    return JSON.parse(readFileSync(engine.latchPath, "utf8")) as Record<string, unknown>;
+  }
+
+  it("(1, 2) frame_refused writes latch.json (what mac); the next ediabas_job is refused before any job reaches the engine, until latch.json is removed", async () => {
+    const a = await stubApp();
+    expect(existsSync(a.engine.latchPath)).toBe(false);
+    a.engine.setResponders({ "POST /ediabas/job": refused });
+    expect((await a.call("ediabas_job", IDENT)).text).toMatch(/^\[frame_refused\]/);
+    const latch = latchFile(a.engine);
+    expect(latch).toMatchObject({ ecu: "NVE_65", job: "IDENT", what: "mac", reason: "frame_refused", concept: null, frame: "", frameLength: 0 });
+    expect(a.jobsSent()).toBe(1);
+
+    a.engine.setResponders({});
+    const again = await a.call("ediabas_job", IDENT);
+    expect(again.isError).toBe(true);
+    expect(again.text).toBe(latchedText(latch.at as string, "the engine's frame gate refused a telegram"));
+    expect(a.jobsSent()).toBe(1);
+
+    // The owner's unlatch removes the file: the next call runs.
+    rmSync(a.engine.latchPath);
+    const ok = await a.call("ediabas_job", IDENT);
+    expect(ok.isError).toBeFalsy();
+    expect(a.jobsSent()).toBe(2);
+  });
+
+  it("(1) a latch the engine left is not replaced, and the refusal names the engine's", async () => {
+    const a = await stubApp();
+    const engines = { at: "2026-12-09T10:00:00Z", ecu: "NVE_65", job: "IDENT", what: "send", reason: "service", concept: "0006", frame: "83 57 F1 2E", frameLength: 4 };
+    a.engine.setResponders({
+      "POST /ediabas/job": () => {
+        writeFileSync(a.engine.latchPath, JSON.stringify(engines, null, 2));
+        return refused();
+      },
+    });
+    await a.call("ediabas_job", IDENT);
+    expect(latchFile(a.engine)).toEqual(engines);
+    expect((await a.call("ediabas_job", IDENT)).text).toBe(latchedText("2026-12-09T10:00:00Z", "the frame gate refused a send (service) during NVE_65 IDENT"));
+    expect(a.jobsSent()).toBe(1);
+  });
+
+  it("(3) an engine that reports no latch file is config_error, and nothing is sent", async () => {
+    const a = await stubApp({ latchPath: null });
+    const r = await a.call("ediabas_job", IDENT);
+    expect(r.text).toBe(
+      "[config_error] The engine keeps its refusal latch only in memory (it reported no latch file), so a refusal could not outlast it. Nothing was sent. " +
+        "Tell the user to check the engine's state folder; bridge_health shows it.",
+    );
+    expect(a.jobsSent()).toBe(0);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("(4) a latch folder this user cannot write is config_error, and nothing is sent", async () => {
+    const a = await stubApp();
+    const state = a.engine.stateDir;
+    chmodSync(state, 0o500);
+    try {
+      const r = await a.call("ediabas_job", IDENT);
+      expect(r.text).toBe(
+        `[config_error] The engine's latch folder ${state} cannot be written (EACCES), so a refusal could not outlast the engine. Nothing was sent. ` +
+          "Tell the user: it is stateDir in /m2/e.json, and it must be a folder this user can write.",
+      );
+      expect(a.jobsSent()).toBe(0);
+    } finally {
+      chmodSync(state, 0o700);
+    }
+  });
+
+  it("a latch folder that does not exist yet is made, as the engine would", async () => {
+    const missing = join(dir, "not-yet", "state");
+    const a = await stubApp({ stateDir: missing, latchPath: join(missing, "latch.json") });
+    expect((await a.call("ediabas_job", IDENT)).isError).toBeFalsy();
+    expect(existsSync(missing)).toBe(true);
+  });
+
+  it("(5) an engine that exits 3 during a job latches stuck_exit: the job is lost, and the next call is refused", async () => {
+    const a = await stubApp();
+    a.engine.failNext("stuck");
+    const lost = await a.call("ediabas_job", IDENT);
+    expect(lost.text).toMatch(/^\[ediabas_request_lost\]/);
+    expect(lost.text).toContain(`This Mac has latched the bridge: every job is refused until the owner runs "${UNLATCH}" in a terminal.`);
+    const latch = latchFile(a.engine);
+    expect(latch).toMatchObject({ what: "mac", reason: "stuck_exit", ecu: "NVE_65", job: "IDENT" });
+    expect((await a.call("ediabas_read_faults", { ecus: ["NVE_65"] })).text).toBe(latchedText(latch.at as string, "the engine did not stop a job and exited"));
+    expect(a.jobsSent()).toBe(1);
+  });
+
+  it("(6) the file tools are not refused while latched", async () => {
+    const a = await stubApp();
+    a.engine.failNext("exit");
+    await a.call("ediabas_job", IDENT);
+    expect(latchFile(a.engine)).toMatchObject({ what: "mac", reason: "request_lost" });
+    const ecus = await a.call("ediabas_list_ecus");
+    expect(ecus.isError).toBeFalsy();
+    const text = await a.call("ediabas_fault_text", { lookups: [{ ecu: "NVE_65", codes: ["944E"] }] });
+    expect(text.text).not.toMatch(/^\[frame_refused\]/);
+    expect((await a.call("ediabas_job", IDENT)).text).toMatch(/^\[frame_refused\] The bridge is latched since .*: the engine stopped answering during a job\./);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a latch this Mac cannot write is held in memory: refused with the memory text, shown by bridge_health, until the server restarts", async () => {
+    const a = await stubApp();
+    const state = a.engine.stateDir;
+    a.engine.setResponders({
+      "POST /ediabas/job": () => {
+        chmodSync(state, 0o500);
+        return refused();
+      },
+    });
+    try {
+      await a.call("ediabas_job", IDENT);
+      expect(existsSync(a.engine.latchPath)).toBe(false);
+      chmodSync(state, 0o700);
+      a.engine.setResponders({});
+      const r = await a.call("ediabas_job", IDENT);
+      expect(r.text).toMatch(
+        new RegExp(
+          "^\\[frame_refused\\] The bridge is latched since \\S+Z: the engine's frame gate refused a telegram\\. " +
+            `The Mac could not write the latch to ${a.engine.latchPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(EACCES\\), so it holds it until the MCP server restarts \\(restart Claude\\); ` +
+            "the user should check that folder first\\. Nothing was sent\\. Do not retry\\.",
+        ),
+      );
+      expect(r.text).not.toContain("unlatch");
+      expect(a.jobsSent()).toBe(1);
+      expect((await a.call("bridge_health")).text).toContain(
+        "WARNING: this Mac holds a latch in memory (the engine's frame gate refused a telegram); every job is refused until the MCP server restarts.",
+      );
+    } finally {
+      chmodSync(state, 0o700);
+    }
+  });
+
+  it("a latch this Mac wrote still stops every job when the engine reports another latch file, until that file is removed", async () => {
+    const health: Partial<NativeHealth> = {};
+    const a = await stubApp(health);
+    a.engine.setResponders({ "POST /ediabas/job": refused });
+    await a.call("ediabas_job", IDENT);
+    const written = a.engine.latchPath;
+    expect(latchFile(a.engine)).toMatchObject({ what: "mac", reason: "frame_refused" });
+    a.engine.setResponders({});
+    // The config's stateDir changed: the engine now reads another folder, where there is no latch.
+    const moved = join(dir, "moved");
+    Object.assign(health, { stateDir: moved, latchPath: join(moved, "latch.json") });
+    const r = await a.call("ediabas_job", IDENT);
+    expect(r.text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: the engine's frame gate refused a telegram\. /);
+    expect(r.text).toContain(`This Mac wrote that latch to ${written}, which is no longer the engine's latch file (its state folder changed), so every job is refused until the owner removes that file in a terminal.`);
+    expect(a.jobsSent()).toBe(1);
+    rmSync(written);
+    expect((await a.call("ediabas_job", IDENT)).isError).toBeFalsy();
+    expect(a.jobsSent()).toBe(2);
   });
 });

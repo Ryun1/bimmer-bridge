@@ -61,6 +61,8 @@ export const LOCAL_ERROR_CODES = [
   "variant_changed",
   "job_not_allowed",
   "job_would_latch",
+  // On native, also this Mac's own refusal while the bridge is latched (macLatch.ts).
+  "frame_refused",
   "internal_error",
 ] as const;
 
@@ -150,9 +152,13 @@ export function ediabasRequestLost(http?: { baseUrl: string; status: number }): 
   );
 }
 
-/** The native engine exited or stopped answering during a request that runs a job. */
-export function engineRequestLost(): BridgeError {
-  return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
+/**
+ * The native engine exited or stopped answering during a request that runs a job. `latchedHint`,
+ * when this Mac latched for it, replaces the "ask again" clause and ends the text.
+ */
+export function engineRequestLost(latchedHint?: string): BridgeError {
+  if (latchedHint === undefined) return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
+  return new BridgeError("ediabas_request_lost", `${MESSAGES.engineRequestLost.replace(/; ask again only if the result is still needed\.$/, ".")} ${latchedHint}`);
 }
 
 /** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */

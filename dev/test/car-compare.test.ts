@@ -650,6 +650,7 @@ describe("job lists", () => {
     };
     const policy = PolicyGuard.load(new URL("../../policy/policy.json", import.meta.url).pathname);
     const telegrams = fileSha256(new URL("../../policy/telegrams.json", import.meta.url).pathname)!;
+    const dir = mkdtempSync(join(tmpdir(), "trip-e-mcp-"));
     const health = {
       engine: "ediabasd-zig",
       version: "0.0.0",
@@ -661,10 +662,11 @@ describe("job lists", () => {
       gate: { ruleVersion: 2, list: telegrams.slice(0, 12), matches: true },
       latch: null,
       approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
-      // A car tool needs the engine's state folder from its config's stateDir.
+      // A car tool needs the engine's state folder from its config's stateDir, and a latch file it can write.
+      stateDir: join(dir, "state"),
       stateDirFrom: "config",
+      latchPath: join(dir, "state", "latch.json"),
     };
-    const dir = mkdtempSync(join(tmpdir(), "trip-e-mcp-"));
     try {
       const server = buildServer({
         ediabas,
