@@ -794,7 +794,9 @@ resent. Log lines go to stderr.
 Request, one per line: `{"id": <any JSON value>, "method": "<name>", "params": {…}}`.
 Response, one per line: `{"id": <the same>, "ok": true, "result": {…}}` or
 `{"id": <the same>, "ok": false, "error": {"code", "message", "details"}}`. A line that is not a
-request object gets `bad_request` with `"id": null`; the server carries on.
+request object gets `bad_request` with `"id": null`; the server carries on. Every answer to `job`
+and `jobs`, ok or not (the engine's own refusals included), carries `"sent"` after `"result"` or
+`"error"`: what the request handed to the cable (below); no other method's answer has it.
 
 | `method` | `params` | `result` |
 |---|---|---|
@@ -803,7 +805,7 @@ request object gets `bad_request` with `"id": null`; the server carries on.
 | `describeFile` | `{ "ecu", "job"?, "table"?, "filter"?, "code"?: bool, "detail"?: bool }` | as `GET /ediabas/describe-file` (the SGBD file read directly; `code` and `detail` are JSON booleans). `detail: true` means what `detail=true` means there (each job in the list carries `arguments` and `results`; with `job` or `table` it is `bad_request`); an engine from before it answers `bad_request` for the unknown key, as an agent before 0.12.0 does |
 | `job` | the body of `POST /ediabas/job` | as `POST /ediabas/job` |
 | `jobs` | the body of `POST /ediabas/jobs` | as `POST /ediabas/jobs` |
-| `health` | `{}` | `{ "engine": "ediabasd-net" \| "ediabasd-zig", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown" \| "replay", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir" }` |
+| `health` | `{}` | `{ "engine": "ediabasd-net" \| "ediabasd-zig", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown" \| "replay", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir", "sentLog": 1 }` |
 
 Unknown params are `bad_request`. `health` never opens the cable: it reads USB identities and
 try-locks the cable's lock file in `/tmp`, releasing it at once. `locked` means another session
@@ -857,6 +859,30 @@ no installed engine can report it.
 - An engine older than one of these four keys (`stateDir`, `stateDirFrom`, `traceDir`, `recordDir`) leaves it out (absent is not `null`); `stateDirFrom` is the newest. Both engines give the same
   keys in the same order and the same strings for the same config and environment: their tests
   are held to one file, `dev/golden/health-folders.json`.
+- `sentLog`: `1` when every `job` and `jobs` answer carries `sent` (below). An engine without it
+  does not say what it sends.
+
+`sent`, on every `job` and `jobs` answer (ediabasd-zig; the .NET engine from PR C task 3):
+
+```json
+{"id":3,"ok":true,"result":{…},"sent":{"live":true,"complete":true,"frames":[{"concept":271,"hex":"82 12 F1 1A 80 9F","status":"sent"}]}}
+```
+
+- `live`: a cable session was opened during this request.
+- `complete`: false only when the frames cannot all be listed: the request went stuck (its job
+  still owns the session; `frames` is then `[]`), or it sent more than 4096 frames (the first
+  4096 are listed).
+- `frames`: every frame libkline logged as handed to the cable, for every session of the
+  request in order (a hang-up and connect within a job included), the screen's live resolution
+  of a group and `ENDE` included. `concept` is the concept in force (an integer) or `null`;
+  `hex` the whole frame, checksum included, as spaced upper-case hex; `status` `sent` (written
+  whole; on a replay, matched), `failed` (the write failed, perhaps part-way; on a replay,
+  mismatched) or `cancelled` (cancelled part-way). A frame the gate refused, or one libkline
+  could not log or record (`not_recorded`), was not written and is not listed.
+- A request refused before it reached the job service (the latch, the gate identity, the
+  params, the policy) or that ran no live job answers `{"live": false, "complete": true,
+  "frames": []}`.
+
 There is no `vehicle` method, as the agent has no vehicle endpoint: the MCP server reads vehicle
 status as `jobs` batches (one on the VM; on native two, the voltage sources apart, so a gate
 refusal of one cannot fail the fixed readings).

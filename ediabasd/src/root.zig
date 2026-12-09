@@ -645,6 +645,8 @@ test "publicOpensNotNoinline finds a public open declared without noinline, what
 const link_kline_names = [_][]const u8{
     "Session",          "session.Reason",    "session.RefusalInfo", "session.Re" ++ "playOptions",
     "session.reasonOf", "port.LineSettings", "port.Parity",
+    // PR C, task C2: the sent log's frame type (S4), whose frames the link copies out.
+            "session.SentFrame",
 };
 
 /// The members of libkline's session the same files may use: what the link's brief consumes.
@@ -657,6 +659,8 @@ const link_session_members = [_][]const u8{
     // Plan 5 task 9: Live.latency (KlineTransport.LastOpenLatency) reads the label a device open
     // leaves on its session.
     "latencyLabel",
+    // PR C, task C2: Obd.disconnect copies the session's sent log (S4) before handing it back.
+    "sentFrames",
 };
 
 /// The builtins that name a declaration or a field by a string, or give the type of a value:

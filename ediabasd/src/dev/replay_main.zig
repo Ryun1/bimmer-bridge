@@ -238,6 +238,10 @@ fn expectJsonEqual(want: Value, got: Value) !void {
 fn jobResult(a: std.mem.Allocator, stdout: []const u8) !Value {
     var v = try std.json.parseFromSliceLeaky(Value, a, stdout, .{});
     if (v != .object) return error.NotAnObject;
+    // C2's temporary exception (removed by C3, which regenerates job-cases.json with `sent`):
+    // the printed answer's `sent` (S5) is checked for shape here and left out of the comparison.
+    const sent = v.object.fetchOrderedRemove("sent") orelse return error.NoSent;
+    if (sent.value != .object or sent.value.object.get("live") == null or sent.value.object.get("complete") == null) return error.NoSent;
     const d = v.object.fetchOrderedRemove("durationMs") orelse return error.NoDuration;
     if (d.value != .integer) return error.NoDuration;
     return v;
@@ -334,6 +338,9 @@ test "ediabasd-replay job: an error response is exit 1; job with one name is usa
     try testing.expectEqual(@as(u8, 1), raised.code);
     const v = try std.json.parseFromSliceLeaky(Value, a, raised.stdout, .{});
     try expectJsonEqual(try get(try caseExpect(a, "error: the SGBD raises"), "error"), try get(v, "error"));
+    // S5: the error answer says what was sent too, after `error`.
+    try testing.expectEqual(2, v.object.count());
+    try testing.expectEqualStrings("sent", v.object.keys()[1]);
     for ([_]struct { args: []const []const u8, says: []const u8 }{
         .{ .args = &.{ "job", "FIX_JOB" }, .says = "ediabasd: job needs ECU and JOB\n" },
         .{ .args = &.{ "job", "FIX_JOB", "STATUS_TYPEN", "X" }, .says = "ediabasd: job needs ECU and JOB\n" },

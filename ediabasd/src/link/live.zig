@@ -65,6 +65,8 @@ pub const OpenResult = obd.OpenResult;
 pub const Reason = obd.Reason;
 pub const RefusalInfo = obd.RefusalInfo;
 pub const RefusedHook = obd.RefusedHook;
+pub const SentFrame = obd.SentFrame;
+pub const latches = obd.latches;
 
 /// InterfaceType, Obd:980.
 pub const interface_type = "OBD";
@@ -151,6 +153,23 @@ pub const Live = struct {
     /// after it is cancelled as it opens; the next job's transmit_cancel(false) ends it.
     pub fn cancel(self: *Live) void {
         self.link.cancelFromAnyThread();
+    }
+
+    /// The frames every session of this Live sent, in order, as libkline logged them (S5); an
+    /// open session's are in once it is handed back (`close`). Valid while the Live's arena is.
+    pub fn sentFrames(self: *const Live) []const obd.SentFrame {
+        return self.link.sentFrames();
+    }
+
+    /// Whether every frame sent is in `sentFrames` (false past `obd.max_sent_frames`, or when a
+    /// copy found no memory).
+    pub fn sentComplete(self: *const Live) bool {
+        return !self.link.sent_overflow;
+    }
+
+    /// Whether a cable session was opened on this Live.
+    pub fn wasLive(self: *const Live) bool {
+        return self.link.sessions_opened > 0;
     }
 
     /// KlineTransport.LastOpenLatency: "1ms", "16ms" or "unsupported" from the last open whose
@@ -1071,6 +1090,7 @@ test "close hands an opened session back once, and nothing when none was opened"
 /// What an onRefused hook saw: how many calls, the info of each, and on which thread.
 const RefusedSeen = struct {
     calls: u32 = 0,
+    reason: ?Reason = null,
     info: ?RefusalInfo = null,
     thread: ?std.Thread.Id = null,
 
@@ -1078,8 +1098,9 @@ const RefusedSeen = struct {
         return .{ .ctx = self, .f = f };
     }
 
-    fn f(ctx: *anyopaque, info: ?RefusalInfo) void {
+    fn f(ctx: *anyopaque, reason: Reason, info: ?RefusalInfo) void {
         const self: *RefusedSeen = @ptrCast(@alignCast(ctx));
+        self.reason = reason;
         self.calls += 1;
         self.info = info;
         self.thread = std.Thread.getCurrentId();

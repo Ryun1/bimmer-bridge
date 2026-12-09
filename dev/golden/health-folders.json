@@ -1,6 +1,6 @@
 {
   "comment": "health's keys in order, and its four folder values, for a config.json and environment given here, compared as strings: neither engine normalises a path it reports. Written by hand, not by an engine: both engines are held to it, engine/ediabasd-net.Tests/FrontTests.cs (Health_FolderCases) and ediabasd/src/health.zig (\"health: the shared folder cases\"). Each test writes config (with $ROOT replaced by a fresh temp folder) to $ROOT/config.json, reads it with its engine's own config reader and env, asks health, and compares its keys with keys and its latchPath, stateDir, stateDirFrom, traceDir and recordDir with expect. A configured folder is reported as written, whether or not it exists (the Mac checks); a folder not configured is null.",
-  "keys": ["engine", "version", "kline", "ecuPath", "cable", "policyVersion", "policySha256", "latch", "gate", "approvals", "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir"],
+  "keys": ["engine", "version", "kline", "ecuPath", "cable", "policyVersion", "policySha256", "latch", "gate", "approvals", "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir", "sentLog"],
   "cases": [
     {
       "name": "both folders set",

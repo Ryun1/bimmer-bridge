@@ -30,6 +30,9 @@ pub const RecordedCable = struct {
     /// The latency label each session opened gets (a device's open sets one; a recording's
     /// has none).
     label: []const u8 = "",
+    /// For the sent-log tests: each session opened logs at most this many frames (libkline's
+    /// per-session cap, lowered); null: libkline's own.
+    max_frames: ?usize = null,
 
     /// `path` must outlive the cable.
     pub fn init(gpa: Allocator, io: std.Io, path: []const u8, strict: bool) RecordedCable {
@@ -76,6 +79,7 @@ pub const RecordedCable = struct {
         if (r == .session) {
             self.opens += 1;
             r.session.latency_label = self.label;
+            if (self.max_frames) |m| r.session.max_frames = m;
         }
         return r;
     }

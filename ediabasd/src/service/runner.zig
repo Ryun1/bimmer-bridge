@@ -33,6 +33,31 @@ pub const File = union(enum) { file: []const u8, at_car };
 /// resolved to (README D70): the rule, and the variant as the car named it.
 pub const Refused = struct { rule: []const u8, ecu: []const u8 };
 
+/// One frame the request handed to the cable, as libkline logged it before writing it (S5): the
+/// concept in force (null: none), the whole frame, and whether it was written whole.
+pub const Frame = struct {
+    concept: ?u32,
+    bytes: []const u8,
+    status: Status,
+
+    pub const Status = enum { sent, failed, cancelled };
+};
+
+/// What a request sent (S5, README D73). `live`: a cable session was opened during it.
+/// `complete`: false when the frames cannot all be listed (the request went stuck, whose worker
+/// still owns its session; or more than 4096 frames). `frames`: every frame of every session of
+/// the request, in order.
+pub const SentRecord = struct {
+    live: bool,
+    complete: bool,
+    frames: []const Frame = &.{},
+
+    /// A request that opened no session: nothing was sent.
+    pub const none: SentRecord = .{ .live = false, .complete = true };
+    /// A request that went stuck: what it sent cannot be read.
+    pub const stuck: SentRecord = .{ .live = true, .complete = false };
+};
+
 pub const Runner = struct {
     ctx: *anyopaque,
     vtable: *const VTable,
@@ -61,6 +86,9 @@ pub const Runner = struct {
         /// in ENDE or in any earlier job of the request: the service then fails the whole request
         /// as frame_refused (README D69). The text is the runner's until its next call.
         end: *const fn (ctx: *anyopaque) ?error_map.EngineError,
+        /// What the request sent, read after `end` (or, for a request that went stuck, in its
+        /// place). The frames are the runner's until its next `begin`.
+        sent: *const fn (ctx: *anyopaque) SentRecord,
     };
 
     pub fn begin(self: Runner) void {
@@ -97,5 +125,9 @@ pub const Runner = struct {
 
     pub fn end(self: Runner) ?error_map.EngineError {
         return self.vtable.end(self.ctx);
+    }
+
+    pub fn sent(self: Runner) SentRecord {
+        return self.vtable.sent(self.ctx);
     }
 };

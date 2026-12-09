@@ -238,14 +238,14 @@ fn tooDeep(arena: Allocator, line: []const u8) bool {
 fn bad(arena: Allocator, message: []const u8) Allocator.Error!front_mod.Response {
     var details: std.json.ObjectMap = .empty;
     try details.put(arena, "parameter", .{ .string = "request" });
-    return .{ .failure = .{ .code = "bad_request", .message = message, .details = .{ .object = details } } };
+    return .{ .body = .{ .failure = .{ .code = "bad_request", .message = message, .details = .{ .object = details } } } };
 }
 
-/// One response line, flushed.
+/// One response line, flushed: `sent` last, when the answer has one (job and jobs, S5).
 fn write(arena: Allocator, out: *std.Io.Writer, answer: Answer) !void {
     var o: std.json.ObjectMap = .empty;
     try o.put(arena, "id", answer.id);
-    switch (answer.response) {
+    switch (answer.response.body) {
         .ok => |result| {
             try o.put(arena, "ok", .{ .bool = true });
             try o.put(arena, "result", result);
@@ -255,6 +255,7 @@ fn write(arena: Allocator, out: *std.Io.Writer, answer: Answer) !void {
             try o.put(arena, "error", try errorValue(arena, f));
         },
     }
+    if (answer.response.sent) |sent| try o.put(arena, "sent", sent);
     try writeJson(arena, .{ .object = o }, .{}, out);
     try out.writeByte('\n');
     try out.flush();
@@ -572,7 +573,7 @@ test "a response line holding a string that is not UTF-8 is still all strings" {
     var details: std.json.ObjectMap = .empty;
     try details.put(a, "ecu", .{ .string = "A\xFFB" });
     var out: std.Io.Writer.Allocating = .init(a);
-    try write(a, &out.writer, .{ .id = .{ .integer = 1 }, .response = .{ .failure = .{ .code = "x", .message = "m\xFF", .details = .{ .object = details } } } });
+    try write(a, &out.writer, .{ .id = .{ .integer = 1 }, .response = .{ .body = .{ .failure = .{ .code = "x", .message = "m\xFF", .details = .{ .object = details } } } } });
     try testing.expectEqualStrings("{\"id\":1,\"ok\":false,\"error\":{\"code\":\"x\",\"message\":\"m\u{FFFD}\",\"details\":{\"ecu\":\"A\u{FFFD}B\"}}}\n", out.written());
 }
 
@@ -647,6 +648,11 @@ test "stdio-cases.json: every line gets the reference's answer whole, and the na
         // Each answer whole, its durations removed (the C# writer nulls them).
         var got_v: Value = .{ .array = .fromOwnedSlice(a, try a.dupe(Value, served.lines)) };
         withoutDurations(&got_v);
+        // C2's temporary exception (removed by C3, which regenerates stdio-cases.json with the
+        // .NET engine's `sent`): every answer is compared on everything but `sent` (S5).
+        for (got_v.array.items) |*line| if (line.* == .object) {
+            _ = line.object.orderedRemove("sent");
+        };
         // The temp Ecu folder's path (no reference answer on file holds one).
         for (got_v.array.items) |*line| if (line.object.getPtr("result")) |r| if (r.* == .object) if (r.object.getPtr("ecuPath")) |e| {
             e.* = .{ .string = "(the Ecu folder)" };
@@ -729,6 +735,9 @@ test "stdio: a job that does not stop is answered, any refusal is latched, and r
     try testing.expectEqual(1, t.scripted.begun);
     try testing.expectEqual(0, t.scripted.ended);
     try testing.expect(std.mem.indexOf(u8, t.f.log.written(), "ediabasd: warning: a job did not stop after Break; exiting so a fresh ediabasd is started\n") != null);
+    // S5: what a stuck request sent cannot be read (its worker owns the session).
+    try expectKeys(&.{ "id", "ok", "error", "sent" }, got.lines[0]);
+    try expectNotComplete(try get(got.lines[0], "sent"));
     // The backstop ran once, before run returned (StdioServer.cs:34). Its effect on a refused
     // frame: testing/job_cases.zig's "stdio: a stuck job whose cable refused …".
     try testing.expectEqual(@as(?u32, 1), t.f.front.latch_backstops);
@@ -747,4 +756,62 @@ test "stdio: after a stuck request nothing more is read" {
     // The reader stopped at the end of the stuck request's line.
     try testing.expectEqual(first.len, in.seek);
     try testing.expectEqual(0, t.scripted.ended);
+}
+
+fn expectNothingSent(sent: Value) !void {
+    try expectKeys(&.{ "live", "complete", "frames" }, sent);
+    try testing.expect(!(try get(sent, "live")).bool);
+    try testing.expect((try get(sent, "complete")).bool);
+    try testing.expectEqual(0, (try get(sent, "frames")).array.items.len);
+}
+
+fn expectNotComplete(sent: Value) !void {
+    try expectKeys(&.{ "live", "complete", "frames" }, sent);
+    try testing.expect((try get(sent, "live")).bool);
+    try testing.expect(!(try get(sent, "complete")).bool);
+    try testing.expectEqual(0, (try get(sent, "frames")).array.items.len);
+}
+
+test "sent: a latched job and jobs answer that nothing was sent; describe, ecus, health and a bad line carry no sent" {
+    // S5 (README D73): every job and jobs answer, the front's own refusals included; no other.
+    var never: cable_rig.NeverCable = .{};
+    const f = try Fixture.initWith(.{ .cable = never.cable() }, testing.allocator);
+    defer f.deinit();
+    f.front.jobs.latch.set(.{ .at = "2026-12-09T10:00:00Z", .what = "send", .reason = "service", .frame = "" });
+    const lines = try f.serve(
+        \\{"id": 1, "method": "job", "params": {"ecu": "X", "job": "J"}}
+        \\{"id": 2, "method": "jobs", "params": {"items": [{"ecu": "X", "job": "J"}]}}
+        \\{"id": 3, "method": "describe", "params": {"ecu": "X"}}
+        \\{"id": 4, "method": "ecus"}
+        \\{"id": 5, "method": "health"}
+        \\not a request
+        \\
+    );
+    try testing.expectEqual(6, lines.len);
+    for (lines[0..2]) |line| {
+        try expectKeys(&.{ "id", "ok", "error", "sent" }, line);
+        try testing.expectEqualStrings("frame_refused", (try get(try get(line, "error"), "code")).string);
+        try expectNothingSent(try get(line, "sent"));
+    }
+    for (lines[2..]) |line| try testing.expect(line.object.get("sent") == null);
+    try testing.expectEqual(1, (try get(try get(lines[4], "result"), "sentLog")).integer);
+    try testing.expectEqual(0, never.opens);
+}
+
+test "sent: a job the front refuses after the latch (its params) answers that nothing was sent" {
+    var never: cable_rig.NeverCable = .{};
+    const f = try Fixture.initWith(.{ .cable = never.cable() }, testing.allocator);
+    defer f.deinit();
+    const lines = try f.serve(
+        \\{"id": 1, "method": "job", "params": {"ecu": "X"}}
+        \\{"id": 2, "method": "job", "params": {"ecu": "X", "job": "J"}}
+        \\
+    );
+    try testing.expectEqual(2, lines.len);
+    try expectKeys(&.{ "id", "ok", "error", "sent" }, lines[0]);
+    try testing.expectEqualStrings("bad_request", (try get(try get(lines[0], "error"), "code")).string);
+    try expectNothingSent(try get(lines[0], "sent"));
+    // A job the service answers without the cable (no such file): nothing sent.
+    try expectKeys(&.{ "id", "ok", "error", "sent" }, lines[1]);
+    try expectNothingSent(try get(lines[1], "sent"));
 }

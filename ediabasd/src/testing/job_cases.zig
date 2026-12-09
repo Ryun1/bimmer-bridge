@@ -332,6 +332,11 @@ fn withoutDurations(v: *Value) void {
 /// JobCasesTests.Redact; and the engine's name, which is each engine's own (docs/api.md:
 /// "ediabasd-zig" here), written as the reference's.
 fn redact(h: *std.json.ObjectMap) void {
+    // C2's temporary exception (removed by C3, which regenerates job-cases.json with the .NET
+    // engine's health): `sentLog` (S5) is left out of the comparison.
+    if (h.get("sentLog")) |v| if (v == .integer and v.integer == 1) {
+        _ = h.orderedRemove("sentLog");
+    };
     if (h.getPtr("engine")) |e| if (e.* == .string and std.mem.eql(u8, e.string, "ediabasd-zig")) {
         e.* = .{ .string = "ediabasd-net" };
     };
@@ -430,7 +435,7 @@ fn runCase(a: Allocator, c: Case) !Outcome {
         const raw: ?[]const u8 = if (params) |p| try std.json.Stringify.valueAlloc(a, p, .{}) else null;
         const r = try front.handle(a, method, params, raw);
         var answer: std.json.ObjectMap = .empty;
-        switch (r) {
+        switch (r.body) {
             .ok => |v| {
                 try answer.put(a, "ok", .{ .bool = true });
                 try answer.put(a, "result", v);
@@ -440,11 +445,17 @@ fn runCase(a: Allocator, c: Case) !Outcome {
                 try answer.put(a, "error", try stdio.errorValue(a, f));
             },
         }
+        // C2's temporary exception (removed by C3, which regenerates job-cases.json with the
+        // .NET engine's `sent`): the answer as stdio writes it, `sent` included, is compared
+        // with the reference's on everything but `sent`. Every job and jobs answer has one.
+        if (std.mem.eql(u8, method, "job") or std.mem.eql(u8, method, "jobs")) {
+            if (r.sent == null) return error.NoSentRecord;
+        } else if (r.sent != null) return error.SentOnAnotherMethod;
         var value: Value = .{ .object = answer };
         // Through text and back: the answer as a client reads it.
         value = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, value, .{}), .{});
         withoutDurations(&value);
-        if (std.mem.eql(u8, method, "health") and r == .ok) redact(&value.object.getPtr("result").?.object);
+        if (std.mem.eql(u8, method, "health") and r.body == .ok) redact(&value.object.getPtr("result").?.object);
         try responses.append(value);
         if (front.stuck()) break;
     }
@@ -909,6 +920,81 @@ test "stdio: a stuck job whose cable refused a write frame leaves the latch set 
     var ra: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ra.deinit();
     const r = try fresh.handle(ra.allocator(), "job", null, "{\"ecu\": \"FIX_STUCK\", \"job\": \"STATUS_HAENGT\"}");
-    try testing.expectEqualStrings("frame_refused", r.failure.code);
+    try testing.expectEqualStrings("frame_refused", r.body.failure.code);
     try testing.expectEqual(0, fresh_cab.lives);
+}
+
+// ---- what a request sent, through stdio (S5, README D73) ----------------------------------
+
+test "stdio: a job on the replay cable ('cable: answered') answers id, ok, result and sent, with the recording's send" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const c = for (try parseCases(a)) |x| {
+        if (std.mem.eql(u8, x.name, "cable: answered")) break x;
+    } else return error.NoSuchCase;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var cfg_obj: std.json.ObjectMap = .empty;
+    try cfg_obj.put(a, "ecuPath", .{ .string = options.fixtures_ecu });
+    var it = c.given.object.get("config").?.object.iterator();
+    while (it.next()) |kv| try cfg_obj.put(a, kv.key_ptr.*, kv.value_ptr.*);
+    const config_path = try std.fs.path.join(a, &.{ root, "config.json" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = config_path, .data = try std.json.Stringify.valueAlloc(a, Value{ .object = cfg_obj }, .{}) });
+    const env: config.Env = .{ .home = root, .xdg_state_home = try std.fs.path.join(a, &.{ root, "state" }) };
+    const cfg = switch (try config.load(io, a, config_path, env)) {
+        .ok => |x| x,
+        .errors => return error.ConfigError,
+    };
+    try std.Io.Dir.cwd().createDirPath(io, cfg.state_dir);
+    const recording = c.given.object.get("recordings").?.array.items[0].array.items;
+    const replays = try a.alloc(replay.Replay, 1);
+    replays[0] = .init(testing.allocator, io, try link_cases.writeRecording(a, io, tmp.dir, "00.jsonl", recording), .{ .strict = false });
+    defer replays[0].deinit();
+    var cab: CaseCable = .{ .replays = replays, .holders = .null };
+    var engine_clock: EngineClock = .{};
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    var front = try front_mod.Front.init(io, testing.allocator, cfg, env, "zig-stdio", .{ .cable = cab.cable(), .engine_clock = engine_clock.clk() });
+    defer front.deinit();
+    front.logTo(&log.writer);
+    front.jobs.engine.?.max_steps = max_steps;
+
+    var in: std.Io.Reader = .fixed("{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"FIX_JOB\", \"job\": \"STATUS_LESEN_TEL\"}}\n");
+    var out: std.Io.Writer.Allocating = .init(a);
+    try testing.expectEqual(0, try stdio.run(testing.allocator, &front, &in, &out.writer));
+    const line = try std.json.parseFromSliceLeaky(Value, a, out.written(), .{});
+    try expectKeys(&.{ "id", "ok", "result", "sent" }, line);
+    try testing.expect(line.object.get("ok").?.bool);
+    const sent = line.object.get("sent").?;
+    try expectKeys(&.{ "live", "complete", "frames" }, sent);
+    try testing.expect(sent.object.get("live").?.bool);
+    try testing.expect(sent.object.get("complete").?.bool);
+    const frames = sent.object.get("frames").?.array.items;
+    try testing.expect(frames.len >= 1);
+    try expectKeys(&.{ "concept", "hex", "status" }, frames[0]);
+    // The recording's first send, spaced upper-case.
+    var first_send: ?[]const u8 = null;
+    for (recording) |e| if (std.mem.eql(u8, e.object.get("op").?.string, "send")) {
+        first_send = e.object.get("hex").?.string;
+        break;
+    };
+    const want = first_send orelse return error.NoSend;
+    var spaced: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < want.len) : (i += 2) {
+        if (i > 0) try spaced.append(a, ' ');
+        try spaced.appendSlice(a, want[i .. i + 2]);
+    }
+    try testing.expectEqualStrings(spaced.items, frames[0].object.get("hex").?.string);
+    try testing.expectEqualStrings("sent", frames[0].object.get("status").?.string);
+    try testing.expect(frames[0].object.get("concept").? == .integer);
+}
+
+fn expectKeys(want: []const []const u8, v: Value) !void {
+    const keys = v.object.keys();
+    try testing.expectEqual(want.len, keys.len);
+    for (want, keys) |w, k| try testing.expectEqualStrings(w, k);
 }
