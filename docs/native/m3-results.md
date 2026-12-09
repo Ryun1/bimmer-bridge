@@ -15,11 +15,13 @@ group file's `describe` is `needs_car` on both engines.
 Status: done (2026-12-01). `describeFile`: no difference. `describe`: one difference, in one
 file, one class (section 4), accepted as a documented difference (the ruling is in section 4).
 
-This file has five parts. Sections 1 to 5 are this comparison. Sections 6 to 10,
+This file has six parts. Sections 1 to 5 are this comparison. Sections 6 to 10,
 [part 2](#part-2-the-parity-harness), are the parity harness (2026-12-05). Sections 11 to 19,
 [part 3](#part-3-the-interpreter-core), are the interpreter core (2026-12-05). Sections 20 to 28,
 [part 4](#part-4-jobs-and-the-outside), are the interpreter's jobs and the outside (2026-12-06).
-Sections 29 to 37, [part 5](#part-5-the-bmw-fast-link), are the BMW-FAST link (2026-12-06).
+Sections 29 to 38, [part 5](#part-5-the-bmw-fast-link), are the BMW-FAST link (2026-12-06).
+Sections 39 to 49, [part 6](#part-6-the-job-service-and-the-desk-gate), are the job service and
+the desk gate (2026-12-07 to 2026-12-09).
 
 ---
 
@@ -2469,3 +2471,538 @@ time:
 `kline/`, `gate/`, `third_party/ediabaslib`, `engine/EdiabasLib.Native` and `engine/ediabasd-net`
 were not changed by the wave. The suites of `engine/ediabasd-net.Tests`, `vm-agent` and
 `vm-watch` were not rerun in the wave.
+
+---
+
+# Part 6: the job service and the desk gate
+
+Plans: [Zig job service](../superpowers/plans/2026-12-05-zig-job-service.md) (the roadmap's
+phase P4, tasks 1 to 15) and [Zig desk gate](../superpowers/plans/2026-12-05-zig-desk-gate.md)
+(phase P5, tasks 16 to 20), one task numbering across the two
+([remaining roadmap](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md)). The job
+service ports what a native `job` or `jobs` request goes through in the .NET engine
+(`EdiabasService.cs` and the files beside it, `NativeEdiabasApi.cs` under them), 1:1, messages
+included: request parsing, the error map, the run-time screen and its pins, the worker, the
+timeout, the grace and the stuck exit, result shaping, the latch's writes, group variants, batches
+and the audit lines. Two dev builds run it on a recording, one per engine (`ediabasd-replay`). The
+desk gate runs both of them on every corpus, on the job lists the sweep and the census send, and
+in tool sessions through this checkout's MCP server.
+
+The installed `ediabasd` links the job service but is given no cable: `job` and `jobs` still
+answer `no_interpreter` ([ediabasd/README.md](../../ediabasd/README.md#what-keeps-the-installed-binary-from-the-cable)).
+The device opener (task 15, `service/device.zig`) is built and held, unmerged, on the branch
+`native/zig-9-device-opener` for trip E (ruling PROG-R1).
+
+**Nothing here talks to a car.** Every engine process in this part is a replay build, on an
+empty folder, an empty recording, a hand-written recording or a recording M2 made at the car. The
+owner's Ecu folder (corpora b, c and d, task 14), M2's recordings (corpus e) and the owner's
+config (task 17's module list) were read at the desk, and every output was written under
+`~/m3/p5/` and `~/m3/screen/`, outside the repo. Only totals from them are written here: no SGBD
+or job name of the owner's, no telegram, no result, no VIN.
+
+Status: plan 5's tasks 1 to 13 merged as PR #76 (`948e2ae`, 2026-12-07); the desk gate's
+`mcp-desk.ts` and the documents (tasks 18, steps 1 to 4, and 19) as PR #77 (`b0a61a6`). Task 14,
+the screen of every job of every file, ran to its end on 2026-12-09 with no row in the stopping
+class, after one fix (PR #82, `c07cf69`), and Ryan accepted its two tallies on 2026-12-09. The
+desk runs (tasks 16, steps 2 to 7, 17 and 18, steps 5 to 7) ran on 2026-12-07; the suites (task
+16, step 1) on `c07cf69` on 2026-12-09.
+
+- The screen (task 14), two passes over the owner's 1,604 files: 107,219 and 130,111 job rows,
+  every one `same`; 0 rows in the stopping class; 0 unequal description hashes. Of the failed file
+  lists, 1 differs in pass 1 and 2 in pass 2, all the accepted non-SGBD class of section 4.
+- Corpora a and f: the suites, all green (section 40). Corpus b: 1,604 lines identical. Corpus c:
+  1,246 of 1,251 rows identical, the 5 others the name rule of part 4 (D32). Corpus d: 947 of 948
+  rows identical, the 1 other the D-CAN row of part 5 (D41). Corpus e: 26 sessions matched
+  through the runner; through the service 24 of 24 requests `same`, with no recording line.
+- The sweep's and the census's lists on an empty recording: 136 of 136 requests `same`; the 105
+  jobs that have a first telegram have equal rows in corpus d on both engines.
+- Through the MCP server: the same texts from both engines but for the engine's own line and,
+  on one one-file replay, the D-CAN class.
+- Two runs are not as the plan wrote them, with the engines identical in each: a batch on a
+  lenient one-file replay (task 16, step 7) and the MCP session on the same kind of file (task 18,
+  step 6). Ryan accepted both as limits of the replay method on 2026-12-07 (his decision D2;
+  sections 44 and 46).
+
+Reviews: every task of plan 5 passed an independent review. Tasks 2 and 3 passed the first time;
+task 1 took a round for Minors; tasks 4, 5, 7, 8, 9 and 10 one fix round each; tasks 6, 11, 12
+and 13 two. The merge of plan 4 and the two merges of `main` were each reviewed.
+The whole-branch review ran as six area reviews: 0 Critical, 10 Important, fixed in one wave of
+two groups and re-reviewed (section 48).
+
+## 39. For Ryan: what to decide
+
+Nothing below has been confirmed by Ryan unless it says so. Each item can be changed alone.
+
+**Task 20's list** (the desk-gate plan, task 20, step 3):
+
+1. **`_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` as a client's `job`** (README D29). The
+   policy lets them through; the Zig engine answers `ediabas_error` `SYS-0008` before any SGBD code
+   runs, where the .NET engine answers them from the SGBD's info section and tables. No file under
+   `mac-mcp/src` sends one. Keep `SYS-0008`, or port the four virtual jobs (each with golden
+   cases). Two `job-cases.json` cases are named for it (section 47).
+2. **The Mac server's refusal of a replay build on the owner's store** (task 12, rulings P5-R21
+   and P5-R21 b). On a replay build the server refuses every engine-asking tool unless
+   `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set and `capturesDir`
+   is inside the data folder (section 46 shows it: `[config_error]`, and no `job` reached the
+   engine). The roadmap asked only for a warning. Keep the refusal, or warn only: then, when the
+   variables are not set, a replay call's reads are filed in the owner's `last-reads.json` and its
+   audit line in his audit log, where nothing tells it from a car read.
+3. **`traceDir` without `api.trc`.** With `traceDir` set, the Zig engine writes `ifh.trc` only,
+   and cuts one job's trace at 64 MiB (D67); the .NET engine sets EdiabasLib's `TracePath` there,
+   which writes its API trace too ([docs/api.md](../api.md#ediabasd-stdio-native-engine)). Keep,
+   or add an API trace.
+4. **Any class task 14 left open: none.** Both passes ended with every job row `same` and 0 rows
+   in the stopping class (section 43). The one class that is not `same` is a failed file list on
+   the file that is not an SGBD (and, in pass 2, the group the variant map pointed at it), the M3
+   difference accepted in section 4. D61's fuller fix (the plan's follow-up for task 14) would
+   change nothing the two passes saw: a job the flag refuses answers with a message and details of
+   the Zig engine's own, so its row could not be `same`, and every job row of both passes is. The
+   flagged jobs were not counted directly.
+5. **The exceptions `job_cases.zig` names**: 13 of the 60 cases (section 47). Eleven are D61's
+   shapes (rulings P5-R14 b, P5-R41, P5-R44): the Zig screen refuses a job whose description two
+   readers read differently, with a message that offers no approval, where the reference refuses
+   with another message. Two are D29's (item 1). Confirm D61 and D29, or reject them.
+
+**Also open from plan 5** (its follow-ups for task 20, and its list for Ryan):
+
+- **D60 to D68**, each proposed in [ediabasd/README.md](../../ediabasd/README.md#how-it-differs-from-the-net-engine)
+  with what rejecting it costs: D60 (a stdio line measured in bytes), D61 (the flag), D62 (three
+  answers of the screen's file reading), D63 (ill-formed UTF-8 refuses the line), D64 (a lone
+  surrogate escape read as U+FFFD), D65 (a `wait` sleeps in slices and stops at the cancel), D66
+  (`ENDE` under the 10 s grace), D67 (the trace cap), D68 (a worker thread that cannot start
+  runs nothing).
+- **An `ENDE` refusal has no audit line** (ruling P5-R11 c). When the gate refuses a frame in
+  `ENDE`, the job's answer is `ok`, the latch holds job `ENDE`, and no audit line records the
+  refusal; the client is not told the request latched. Both engines do this; `job-cases.json`
+  pins it as the reference answers.
+- `std.json.Scanner` in place of the hand-written request reader (P5-R6); fixing the C#
+  reference where it throws on a lone surrogate (P5-R7, D64); the Linux behaviour of the replay
+  build's regular-file check, unproven until a .NET suite runs on Linux (P5-R10); a screen that
+  follows `uses` (P5-R11 a); `describe` against the run-time screen (P5-R14, D61); libkline's
+  1,024-byte parameter buffer (part 5, D40).
+- The .NET engine follows symbolic links in the Ecu folder where the Zig engine refuses them
+  (D31); a cached variant that exists only as a `.grp` gets a different refusal code on each
+  engine (PR #82's follow-up; both refuse, no screen row reaches it).
+
+Decided already: D30 and D32 widened to let a hyphen into an SGBD name (Ryan, 2026-12-08, PR
+#82); the two replay-method limits of tasks 16.7 and 18.6 accepted (Ryan's D2, 2026-12-07); task
+14's two tallies accepted (Ryan, 2026-12-09).
+
+## 40. Commands, versions and the suites
+
+| | |
+|---|---|
+| Repo | `main` at `c07cf69` (PR #82) for the suites and task 14; `a5d6126` (PR #79) for tasks 16, steps 2 to 7, 17 and 18, steps 5 to 7, run before PR #82 |
+| Zig | 0.16.0 |
+| .NET | SDK 10.0.404, EdiabasLib at `third_party/ediabaslib` `5e9efc532` |
+| Node | v24.16.0 |
+| Mac server | 0.14.0, this checkout's build |
+| Replay builds | `(cd ediabasd && zig build replay)` gives `ediabasd/zig-out/dev/ediabasd-replay`; `$D build -c Release dev/ediabasd-replay` gives `dev/ediabasd-replay/bin/Release/net10.0/ediabasd-replay`. Task 14's are listed by SHA-256 in `~/m3/screen/binaries.sha256` |
+
+The commands, each with its outputs under `~/m3`:
+
+| Run | Command |
+|---|---|
+| task 14 | `node dev/engine-diff.ts screen --net NETR --zig ZIGR --config-net … --config-zig … --out … --state … --timeout 90 --only …`, four shards per pass, under `caffeinate` |
+| corpus b | `census listing-hashes` and `ediabasd-run listing-hashes`, on the owner's folder |
+| corpus c | `census concepts --rows` and `ediabasd-run init-census` |
+| corpus d | `gate-screen --rows` and `ediabasd-run gate-screen`, the 49 SGBDs and two `--with-args` pairs of part 5 |
+| corpus e, runner | `ediabasd-run run --interface replay --strict-replay-dir …`, then `coverage compare --exact` against part 5's .NET records |
+| corpus e, service; task 17 | `node dev/engine-diff.ts jobs --net NETR --zig ZIGR --config-net … --config-zig … --requests … --out …` |
+| task 18 | `node --import ./dev/ts-resolve.mjs dev/mcp-desk.ts --calls … --out …`, with the environment of the desk-gate plan's task 18, step 5 |
+
+The suites (task 16, step 1: corpora a and f), the job-service plan's seven lines, run on
+`c07cf69` on 2026-12-09, one at a time, in the foreground, through the load gate
+(`~/m3/p5/scripts/suite-16-1.sh`, logs in `~/m3/p5/suite/`). Each exited 0.
+
+| Suite (command) | Result |
+|---|---|
+| `kline`: `zig build test --summary all` | 128 of 131 passed, 3 skipped (the platform skips of part 5) |
+| `gate`: `zig build test --summary all` | 47 of 47 |
+| `ediabasd`: `zig build test -Drequire_test_ecu=true --summary all` (Mac) | 982 of 993 passed, 11 skipped |
+| `dotnet test engine/EdiabasLib.Native.Tests` | 48 of 48 |
+| `dotnet test engine/ediabasd-net.Tests` | 209 of 209 |
+| `dotnet test vm-agent/EdiabasAgent.Tests` | 2,053 of 2,053 |
+| `dotnet test dev/coverage.Tests` | 132 of 132 |
+| `dotnet test dev/census.Tests` | 89 of 89 |
+| `npx vitest run` (mac-mcp) | 2,122 in 49 files |
+| `npm run test:dev` (mac-mcp) | 507 in 19 files |
+| `dev/check-no-bmw-files.sh` | exit 0 |
+
+The plan asks for no skipped test in `ediabasd`. The 11 are the tests that need a case-sensitive
+temp folder, which the Mac's volume is not: each returns `error.SkipZigTest` after
+`caseSensitive` (5 in `ecu_folder.zig`, 1 each in `describe.zig`, `interp/ops_tables.zig`,
+`interp/files.zig`, `interp/container.zig`, `interp/ops_files.zig` and `dev/run_main.zig`). They
+run in the Linux container (`dev/linux-suite.sh ediabasd`), which fails on a skip; that suite was
+not part of this run. PR #82 reported 982 of 993 in Debug and in ReleaseSafe on the same tree.
+
+## 41. The golden files
+
+Each `expect` is written by its .NET test under `BIMMER_WRITE_FIXTURES=1` and compared by the
+same test otherwise; each `given` is written by hand
+([dev/golden/README.md](../../dev/golden/README.md)). None changed after plan 5's pull request.
+
+| File | What | Count | Written by |
+|---|---|---|---|
+| `request-cases.json` | `job` and `jobs` bodies and what the reference's parser gives: number forms, escapes, surrogates, ill-formed UTF-8, the order of the checks, one case per class of the JSON grammar the Zig reader decides; `argBytes`, `args` texts as Windows-1252 bytes | 157 cases (46 when plan 5 began), 12 `argBytes` | `RequestCasesTests.cs` |
+| `stdio-cases.json` (new) | each request case sent as a stdio line, plus four lines at the 65,536 limit, a bare CR, ill-formed UTF-8 in a well-formed job's `args`, and four lone surrogate escapes outside a job's params; every line the .NET stdio front writes back | 167 lines | `StdioCasesTests.cs` |
+| `service-cases.json` (new) | the agent's `EdiabasService` over a scripted engine on a fixed clock (the roadmap's H7): `shaping`, and `cases` by name: screen 17, timeout 9, batch 9, stuck 5, refusal 4, error 3 | 10 shaping, 47 cases | `ServiceCasesTests.cs` |
+| `job-cases.json` (new) | the .NET engine's whole front on six job fixtures and hand-written recordings: screen 24, results 8, group 8, cable 5, error 3, refused 3, latched 3, args 2, batch 2, jobs 1, timeout 1 | 60 cases | `JobCasesTests.cs` |
+| `state-files.json` (new) | the exact bytes of `latch.json` and `variants.json` as the .NET engine writes them | 9 latch, 4 variants | `StateFilesTests.cs` |
+| `error-cases.json` | unchanged: the error map | 412 cases | `ErrorCasesTests.cs` |
+
+The job fixtures (`ediabasd/src/testing/fixtures.zig`): `fix_job.prg`, `fix_job2.prg`,
+`fix_ende.prg`, `fix_group.grp`, `fix_job_uses.prg` and `fix_shapes.prg` (the info-section shapes
+two readers read differently, and two controls). One `job-cases.json` case is a replay-only path
+(`cable: a recording that ends before the send (replay only: IFH-0003)`); the README says why
+nothing about a real cable is to be read from it.
+
+## 42. The P4 table, row by row
+
+The job-service plan's table: each row of the roadmap's P4, and what judges it. Each judge passed
+at the plan's head and on `c07cf69`.
+
+| Row (P4) | Zig | Judged by |
+|---|---|---|
+| Request parsing, timeout clamp | `service/request.zig`, `service.zig` | the 157 request cases; `service-cases.json`'s `timeout:` cases. Every case gives the reference's answer |
+| Latch first; gate identity | `front.zig` | task 10's tests; `job-cases.json`'s 3 `latched:` cases |
+| Policy verdict; Ecu file exists | `service.zig` | `service-cases.json` (47 cases, the jobs started compared in each) |
+| Run-time screen, pin, argument screen | `service/job_screen.zig` | `service-cases.json`'s 17 `screen:` cases; `job-cases.json`'s 24; task 14 (section 43) |
+| Group variants | `engine_runner.zig`, `variants.zig` | `job-cases.json`'s 8 `group:` cases; `state-files.json`; task 14's pass 2 |
+| Cable-holder check | `engine_runner.zig`, `cable.zig`; `device.zig` (task 15, held) | task 9's tests on a cable rig; task 15's tests on its held branch. On `main` no installed binary has a cable |
+| Cable per request | `engine_runner.zig` | `job-cases.json`'s `opens` in every case; corpus e through the service (section 44) |
+| Worker, timeout, cancel, grace, exit 3 | `service.zig`, `engine_runner.zig`, `stdio.zig` | `service-cases.json`'s 9 `timeout:` and 5 `stuck:` cases; tasks 9 and 10's tests |
+| Result shaping | `service/shaping.zig` | the 10 `shaping` cases; `job-cases.json`'s 8 `results:` cases |
+| Error mapping, 9001 to 9008, cable reason | `service/error_map.zig`, `engine_runner.zig` | the 412 error cases; `job-cases.json`'s 5 `cable:` cases |
+| `frame_refused`, the latch's four writes | `latch.zig`, `engine_runner.zig`, `stdio.zig` | `job-cases.json`'s 3 `refused:` cases; `state-files.json`; the plan's Review Focus 1 tests |
+| Batch rules; audit lines; CLI `job` | `service.zig`, `front.zig`, `cli.zig` | `service-cases.json`'s 9 `batch:` cases; `job-cases.json`'s `expect.audit`; task 11's CLI tests |
+
+Where a case's answer here is not the reference's, the test names it with its reason and holds
+how far it may differ (section 47). The stdio front is held to all 167 lines of
+`stdio-cases.json`, 13 of them named.
+
+## 43. The screen comparison (task 14)
+
+Both replay builds, on a source that is an empty folder, so every open fails as `no_device`: a
+job that passes the screen runs to its first interface call and answers `cable_not_found`; an
+offline job runs to its end. Nothing could be sent. `engine-diff screen` asked every job of every
+file of the owner's folder (1,251 `.prg` and 353 `.grp`), in four shards per pass. Binaries from
+`c07cf69`. Outputs: `~/m3/screen/pass1.jsonl`, `pass2.jsonl` and `shards1/`, `shards2/`.
+
+- Pass 1, plain: no `reviewedJobs`, no cached variant.
+- Pass 2, with approvals and cached variants. A scratch script wrote 5,748 `reviewedJobs` from
+  pass 1: (a) 3,244 jobs the reference answered `job_needs_review` for, each pinned to its
+  description hash (185 more have an empty description and no hash to pin); (b) 2,504 jobs that
+  passed, every tenth, pinned to `000000000000`. It also wrote a `variants.json` mapping the i-th
+  of the 353 groups to the i-th `.prg`.
+
+| | Pass 1 | Pass 2 |
+|---|---|---|
+| files | 1,604 | 1,604 |
+| rows | 107,578 | 130,118 |
+| job rows | 107,219 | 130,111 |
+| of which with arguments | 28,388 | 34,352 |
+| job rows `same` | 107,219 | 130,111 |
+| refused on both before the job ran (`job_not_allowed` or `job_needs_review`) | 79,718 | 95,659 |
+| stopped on both before the car (`cable_not_found`) | 27,494 | 34,185 |
+| the same EDIABAS error on both | 0 | 260 |
+| results compared (offline jobs that ran) | 7 | 7 |
+| failed file lists | 359 | 7 |
+| of which `same` | 358 | 5 |
+| of which `different` | 1 | 2 |
+| `ZIG_STARTED_WHAT_NET_REFUSED` (the stopping class) | **0** | **0** |
+| any other class (`message_only`, `zig_refuses_more`, `both_refuse`, `latched`) | 0 | 0 |
+| unequal description hashes | 0 | 0 |
+| wall time per shard | 6,193 to 6,381 s | 11,045 to 11,453 s |
+
+The job rows by the reference's answer: pass 1, `job_not_allowed` 76,079, `cable_not_found`
+27,494, `job_needs_review` 3,639, `ok` 7; pass 2, `job_not_allowed` 92,923, `cable_not_found`
+34,185, `job_needs_review` 2,736, `ediabas_error` 260, `ok` 7.
+
+Every row that is not `same`, by class:
+
+- **A failed file list, `ediabas_error` (.NET) against `sgbd_unreadable` (Zig)**: 1 row in pass
+  1, 2 in pass 2. The one file of the folder that is not an SGBD, and in pass 2 also the group the
+  variant map pointed at that file. Both engines refuse it; this is the difference accepted in
+  section 4.
+
+The `same` file lists: in pass 1, 353 groups (`needs_car` on both: no cached variant, and the
+folder source opens nothing) and 5 files whose names hold a hyphen, a space or parentheses
+(`job_not_allowed` on both: the policy's name shape). In pass 2 the groups list through their
+mapped files; the 5 remain.
+
+Step 4's checks on pass 2 (the controller's, from the rows; `PROGRAM.md`, 2026-12-09): (a) the
+3,244 approved jobs that take no arguments are `cable_not_found` on both, none still
+`job_needs_review`; 191 rows with arguments are `job_needs_review` on both, for the argument
+screen. (b) 1,496 pinned jobs that take no arguments are `job_needs_review` on both with
+identical answers (the same message and hash); 1,007 ran to `cable_not_found` on both, jobs the
+policy lets through by name, which no pin applies to. Groups: 352 of the 353 were screened
+against their mapped file; the one mapped to the file that is not an SGBD has no jobs. Two
+groups whose variants have a hyphen in their names were screened through the group (PR #82);
+the same names asked directly are `job_not_allowed` on both. Three groups got a row with
+arguments that their mapped file did not, from `engine-diff`'s choice of rows; the engines agree.
+
+**The stops before this run.** The first pass 1 (2026-12-07) stopped on one stopping-class row
+after 179 files (10,893 of 10,894 rows `same`, 0 hash differences). It was the tool, not an
+engine: the Mac slept 546 s on battery, `engine-diff`'s 90 s timer counted the sleep, and the
+Zig engine answered `cable_not_found` 151 ms after the wake; the row was `same` on three reruns.
+Pass 1 ran again under `caffeinate` on mains power and agreed. Pass 2 then stopped at 799 of
+1,604 files: 23 stopping-class rows, all in 2 group files, and 67 rows not `same`. Two causes,
+fixed by PR #82 (section 48): a hyphen in a group's variant name, and a variant missing from the
+folder. After the fix a repro on the 8 groups concerned gave 762 of 762 `same`, and both passes
+were run again from empty outputs (the tables above). The earlier outputs are in
+`~/m3/screen/run-2026-12-07/`. The pass 2 rerun's first start failed in 1 s, as designed: the
+replay builds refuse a pre-made state folder without their marker file (P5-R10); the marker
+was copied in and pass 2 restarted.
+
+## 44. The six corpora (task 16)
+
+**Corpora a and f**: the suites, section 40.
+
+**Corpus b**, BESTDIS's listing of the owner's files: `census listing-hashes` and `ediabasd-run
+listing-hashes`, 1,604 lines each (1,603 hashes and 1 error line, the file that is not an SGBD),
+byte-identical. As plans 2 and 3 found. The folder's listing after the runs equalled the one
+before.
+
+**Corpus c**, every `.prg`'s `INITIALISIERUNG` on a capture interface:
+
+| | .NET | Zig |
+|---|---|---|
+| rows | 1,251 | 1,251 |
+| `ok` | 1,233 | 1,228 |
+| `no_xsetpar` | 17 | 17 |
+| `error` | 1 | 6 |
+| rows identical | 1,246 | |
+
+The 5 rows that differ are the class of part 4 (section 24): file names holding a hyphen, a space
+or parentheses, outside D32's name rule, which the Zig engine does not find. This ran on
+`a5d6126`, before PR #82 let the hyphen in; README D32 says the 2 hyphen rows should now agree
+and the 3 others remain. Corpus c was not run again on `c07cf69`.
+
+**Corpus d**, the gate screen of part 5's 49 SGBDs: 948 rows on each side (refused 240, let
+through 618, nothing sent 90), the job policy version 7. 947 rows identical; 1 differs in its
+error only (IFH-0003 against IFH-0014), the D-CAN row of part 5 (D41). The .NET rows are
+byte-identical to part 5's `~/m3/d/net.jsonl`. The Zig tool's tallies are part 5's: 47 SGBDs set a
+parameter block, the longest 30 elements; 0 ran `xsetpar` with IFH-0041 trapped.
+
+**Corpus e through the runner** (`ediabasd-run run` against part 5's .NET records, `coverage
+compare --exact`): on the derived recordings, b 2 of 2, c 20 of 20, d first 1 of 1, d second 1 of
+1, d warm 2 of 2: 26 of 26. As recorded at the car, trip D's three runs matched (1, 1, 2), and
+the one session that cannot go as recorded ended the same way in both engines ("recording ended:
+asked dsr"), as in part 5.
+
+**Corpus e through the service** (step 6). Per trip, the derived recordings in a folder of their
+own, one per open, the job list as `job` request lines, both replay builds strict, through
+`engine-diff jobs`:
+
+| Trip | Requests | `same` | Answers (both engines) | Recording lines |
+|---|---|---|---|---|
+| b | 2 | 2 | 2 `ok` | 0 |
+| c | 20 | 20 | 19 `ok`, 1 `ediabas_error` | 0 |
+| d warm | 2 | 2 | 2 `ok` | 0 |
+
+Exit 0 each. Each strict replay went as recorded and left nothing, so the service opens, runs
+`INITIALISIERUNG`, the job and `ENDE`, and closes with exactly the calls the runner's reference
+made. Trip C's one `ediabas_error` is the job that failed in part 5 too.
+
+**The same lists as one `jobs` request each** (step 7), on a lenient replay of one file holding
+the trip's sessions: `same` on all three trips (both engines give the same batch answer). The
+batch's items equal the single answers of step 6 (durations aside) for b (2 of 2) and d warm (2
+of 2), and for c in 7 of 20, on both engines alike: trip C's batch answers 7 `ok` and 13
+`ediabas_error`. Not as the plan expected. A batch opens the cable once and resolves a group once,
+so it skips a group identification that the singles each made; the one file holds the sessions in
+the order the singles consumed them, and from that point the lenient replay answers out of step
+(both engines print the same lenient-mismatch line at the same event). Ryan accepted this as a
+limit of the replay method, not an engine difference (his D2, 2026-12-07).
+
+## 45. The sweep's and the census's lists (task 17)
+
+On an empty recording (a `.jsonl` file of no bytes: every open succeeds, nothing answers), not
+strict. The list, from the owner's `expectedModules` (`always` and every `byOption` entry): 43
+modules, `FS_LESEN`, `IS_LESEN` and `IDENT` each as a `job` line (129), then the same 129 as `jobs`
+lines of 20 (7 requests, the last of 9): 136 requests.
+
+- `engine-diff jobs`: exit 0, 136 of 136 `same`.
+- The tally by code, the same on both engines, single answers and batch items alike: every one
+  `ediabas_error`; by EDIABAS code IFH-0003 105 (the send went unanswered), SYS-0010 10 (the
+  SGBD's `INITIALISIERUNG`, which sends, failed first), SYS-0008 14 (the SGBD has no such job).
+  `job_not_allowed` 0, `cable_not_found` 0, and `ecu_not_found` 0: every module named has its file
+  in the folder.
+- **The first telegrams** (step 3): of the 129 jobs, 105 have a row of their own in corpus d
+  (`~/m3/p5/d/`) on both engines, and the two rows are equal in all 105 (frame, service byte,
+  refusal, error). The other 24 have no first frame of their own: 14 are jobs the SGBD lacks
+  (SYS-0008), and 10 are on 4 SGBDs whose `INITIALISIERUNG` sends first, so their first frame is
+  that SGBD's `<init>` row. Those 4 were screened again now on both engines (`gate-screen --rows`
+  and `ediabasd-run gate-screen`): 4 `<init>` rows added, equal between the engines and equal to
+  corpus d's.
+- **The vehicle status batches** (step 4): the two `jobs` requests `ediabas_vehicle_status` sends
+  on native for the owner's `voltageSources` (4 items and 1), on the empty recording and on trip
+  C's file: 2 of 2 `same` on each.
+
+## 46. Through the MCP server (task 18)
+
+This checkout's Mac server, built, driven by `dev/mcp-desk.ts` (PR #77) with its own config,
+state, data, history and audit paths under `~/m3/p5/mcp/<engine>/`, once per engine. The owner's
+three folders (`~/.local/state/bimmer-bridge`, `~/Library/Application Support/ediabas-bridge`,
+`~/Library/Logs/ediabas-bridge`) were listed before and after each of the eight runs: unchanged
+every time. Every `bridge_health` showed the replay warning, and `00-bridge_health.txt` differs
+between the engines only in the engine's line and the start time.
+
+- **Step 5, no data folder**: one `ediabas_read_faults`, without `EDIABAS_DATA_DIR`. Both engines:
+  `[config_error]` with task 12's message. The engine's audit log at that time holds only
+  `health` lines: no `job` reached it.
+- **Step 6, trip C's recording as one file**: `ediabas_vehicle_status`, then `ediabas_read_faults`
+  for the 6 modules trip C read fault memory from. Every text starts `REPLAY BUILD:`. Not as the
+  plan expected: on one file the lenient replay goes out of step as in section 44, so 5 of the 6
+  fault reads end in an error on both engines; and in 2 of those the error differs, IFH-0003 on
+  .NET against IFH-0014 on Zig, the D-CAN class (D41). Ryan accepted this as a limit of the replay
+  method (his D2). Run again on a replay folder of one recording per open (8: the two vehicle
+  status batches and trip C's 6 fault reads) with one `ediabas_read_faults` call per module: `diff
+  -r` of the two output folders shows only `00-bridge_health.txt`; 5 of the 6 fault tables read,
+  1 ends in an error on both, and the tables hold what trip C read (the controller's check,
+  `PROGRAM.md`, 2026-12-07).
+- **Step 7, the sweep and the census on the empty recording**: `ediabas_vehicle_status`, then
+  `ediabas_sweep` three times and `ediabas_census` three times. Measured: neither starts. The
+  vehicle status reads no voltage, so no car session begins, and each of the six calls answers
+  `[invalid_arguments]` "starts only during a car session … Nothing was sent", with the replay
+  notice after it. The texts are identical between the engines. The lists themselves went through
+  `engine-diff` (section 45).
+
+An error result carries the replay notice after its first line rather than at the start, as
+`docs/tools.md` says since task 12; the `[config_error]` of step 5 carries none, as the server
+refuses before it asks the engine.
+
+## 47. Every answer that differs from the reference
+
+**Golden cases**, each named in the test that compares it, with how far it may differ:
+
+| File | Case | Reason | Allowed to differ in |
+|---|---|---|---|
+| `job-cases.json` | `screen: shape: a lower-case jobname: line before the job's own block` | D61: the reference reads the first block's term | the error's message, description and matches; `screenDiffers` |
+| | `screen: shape: a lower-case arg: line as the first argument` | D61: the reference reads the argument comment of the row the lower-case `arg:` starts | the same |
+| | `screen: shape: an ARGCOMMENT after a RESULT line` | D61: the reference adds the comment to the last `ARG` row | the same |
+| | `screen: shape: two blocks whose names differ only in case` | D61: the reference reads the upper-case block's term | the same |
+| | `screen: shape: a JOBNAME line ending in CR` | D61 (P5-R41): the reference refuses it as having no description; here no approval can let it run, and the message says so | the same |
+| | `screen: shape: a JOBNAME line ending in NUL` | the same | the same |
+| | `screen: shape: a JOBNAME line ending in a space` | the same | the same |
+| | `screen: shape: a JOBNAME line with a leading space, then the name's own block` | D61: the reference reads only the second block | the same |
+| | `screen: shape: a line past 1,097 bytes` | D61: the reference reads the line's rest as a `JOBCOMMENT` | the same |
+| | `screen: shape: a pinned description whose line ends in CR` | D61: the reference's text keeps the CR, so its hash is not the pin's | the same |
+| | `screen: shape: an info section that ends without a newline` | D61: the reference never reads the last line, so the job has no argument rows | the same |
+| | `results: _ARGUMENTS with no job named` | D29: not a virtual job here (`SYS-0008`) | the answer, which must be that failure; latch, variants and opens the reference's |
+| | `results: _ARGUMENTS of STATUS_ARGS` | the same | the same |
+| `stdio-cases.json` | `job: invalid UTF-8: overlong slash`, `encoded surrogate`, `above U+10FFFF` | D63: ill-formed UTF-8 refuses the line | the answer the README gives |
+| | `job: invalid UTF-8: overlong 3-byte slash in a string`, `overlong 4-byte slash in a string`, `stray continuation byte in a string` | D63 (the reference: `job_not_allowed`) | the same |
+| | `line: C0 AF (ill-formed UTF-8) in the args of a well-formed job` | D63 (the reference: `job_not_allowed`, `shape.args`) | the same |
+| | `line: 40,000 é in args (80,000 bytes)`, `line: params of 65,536 bytes, mostly é (65,569 bytes)` | D60: the line is over 65,536 bytes | the same |
+| | `line: lone surrogate escape in method`, `in id`, `in a root key` | D64: the reference's process ends | the same |
+| | `line: lone surrogate escape in describe's ecu` | D64: the reference answers `internal_error` | the same |
+
+13 of the 60 job cases and 13 of the 167 stdio lines. Every one refuses or fails where the
+reference refuses or fails, or answers where the reference's process ends; none runs a job or
+opens the cable where the reference does not (`job_cases.zig`'s test "a named case may differ only
+as its name allows: a job run, an open or a code is never named away"). Every other case of the
+six golden files, and all 47 service cases and 157 request cases, give the reference's answer
+whole.
+
+**Desk runs** (sections 43 to 46), by class, with no case name of the owner's:
+
+- the file that is not an SGBD: `ediabas_error` against `sgbd_unreadable` (task 14, 1 and 2
+  rows; accepted, section 4);
+- the name rule (D32): 5 rows of corpus c, 2 of which PR #82 should have closed;
+- D-CAN (D41): 1 row of corpus d, 2 fault reads in task 18's one-file session;
+- the two replay-method limits of tasks 16.7 and 18.6, identical between the engines (Ryan's D2).
+
+## 48. What was found while porting
+
+From plan 5's ledger, rulings and reviews, and the runs after it.
+
+**In the reference, ported or written down:**
+
+- The reference's parser throws on a property name holding a lone surrogate escape, and its front
+  answers `internal_error`; the Zig front answers the same (P5-R7). Its process ends on a lone
+  surrogate in `method`, `id` or a root key (D64).
+- The reference refuses every ill-formed UTF-8 job line too, by its shape rule after reading the
+  line as U+FFFD; the first reading of P5-R8 ("it may accept the request") was wrong (P5-R36).
+- Two `SYS-0000` answers are upstream's own: a group whose `IDENTIFIKATION` gives no variant, and a
+  results name given twice (P5-R11 d). The reference finds no description for a job from a used
+  file, so it answers `job_needs_review` (P5-F20, P5-R11 a).
+- The reference's run-time screen reads descriptions through EdiabasLib's `_JOBCOMMENTS` and
+  `_ARGUMENTS`, which read eight info-section shapes otherwise than `sgbd.zig` and the VM agent's
+  `SgbdFile.cs` do. A first account that a lower-case `jobcomment:` key differed was wrong: neither
+  reads it. Ruled safety (P5-R14): the parser flags such a job and the screen refuses it (D61);
+  the fixture `fix_shapes.prg` and 13 golden cases hold it.
+- An `ENDE` refusal leaves the job's answer `ok` with no audit line (P5-R11 c; section 39).
+- The reference sets its state to busy before `Thread.Start`, so a start that throws leaves every
+  later job failing until a restart (D68).
+
+**In the port, each fixed with a test that failed first:**
+
+- The screen's file cache was checked by the request arena's address and lived in it: a later
+  request at the same address would read freed memory (P5-R15).
+- The screen's reads made no budget check, and an out-of-memory came before the break, leaving a
+  started job unbroken (P5-R17).
+- The latch's fallback never ran off Windows, and on Linux an `EINVAL` could panic (P5-R20,
+  safety); `state-files.json` now holds the bytes.
+- "Finished means joined" did not hold its window; tests waited up to 10 s of real time including a
+  thread start (P5-R28); the cross-thread cancel takes a lock every path that changes the session
+  holds (P5-R26, P5-R32).
+- The structure rules that keep the installed binary from a cable could be beaten by plain
+  spellings; every rule and needle now has mutations that fail it (P5-R35; 57, 38 and 40 in the
+  main, cli and closure checks).
+- The Zig replay build wrote its recording lines once per session, the .NET one once per open
+  (P5-R37); a folder recording libkline refused replaced every later one.
+- A job thread that could not start ran its job inline on the request thread, where no timeout
+  could bound it (D68, P5-R43); the cancel flag was left set before `ENDE`, cutting its waits.
+- `health` read only the latch file, not a refusal kept in memory after a failed write; the stdio
+  cases' test never compared `details` or `result`; the build graph's test read only path strings.
+- The Mac server: a replay call's audit line in the owner's log could not be told from a car read
+  (P5-R21 b).
+- `engine-diff`: as first ruled, every row both engines answered `cable_not_found` was in the
+  stopping class (P5-R38); a row both answered from a latch is now `latched` and never exits 0
+  (P5-R39); its `same` count is split by what was compared, and its screen compares recording
+  lines (P5-R42).
+
+**At the desk gate:**
+
+- PR #82 (task 14's pass 2 stop): an SGBD name with a hyphen was refused, so a group whose variant
+  names such a file failed where the reference ran it; and a group's variant missing from the
+  folder answered `ecu_not_found` where the reference's `_JOBCOMMENTS` run answers `SYS-0000`. Both
+  fixed; README D20, D30 and D32 updated (Ryan confirmed D30 and D32 on 2026-12-08).
+- `engine-diff`'s 90 s timer counts a span in which the host slept (task 14's first stop): a
+  follow-up, so that such a span is flagged rather than read as a timeout.
+- Building the .NET replay build also rebuilds the installed .NET engine's default binary; it is
+  built in a worktree (`dev/README.md`).
+- The plan's paths: the owner's `config.local.json` is at the repo root, not in `mac-mcp/`; the
+  runner's build needs the EdiabasLib submodule checked out.
+- For trip E: `zig build -Doptimize=ReleaseSafe` failed on `main`, and in ReleaseSafe the symbol
+  checks' needles were inlined away, so "holds no device open" checked nothing. Fixed by PR #79
+  (`noinline` needles, a ReleaseSafe CI job).
+
+## 49. What this does not cover
+
+- **A device.** No device has been opened by the installed Zig engine, and none by any Zig
+  engine against a car. The device opener (task 15) is built and held on
+  `native/zig-9-device-opener`. Plan 6's task 7 makes the first open of the real cable, with
+  nothing plugged in; a bare-cable desk pre-run of it on 2026-12-07, against the held build, is
+  recorded in the program ledger and is not part of this desk gate. Trip E is the first session
+  at the car.
+- **Timing.** Every timeout, wait and grace is held to the reference's values on a fixed clock,
+  a scripted runner or a replay, not to a module. Only trip E measures it.
+- **Strictness of trips B and C.** Their recordings carry no `want` on their receives, so their
+  sessions are strict only as derived (part 5, section 33): the strict replays here ran on
+  recordings the .NET engine derived from them.
+- **The sweep and the census were not walked.** Through the MCP server neither starts on an empty
+  recording (section 46); their job lists went through `engine-diff` only (section 45).
+- **`Device`'s open is proven on a stand-in function**, not on a device (task 15's tests).
+- **A job that does not stop** was shown only with a scripted runner (`service-cases.json`'s
+  `stuck:` cases) and the engine runner's tests, never on a recording through a replay build.
+- **Corpus c after PR #82**: not rerun; the 2 hyphen rows are expected to agree.
+- **The screen compares where each job stopped, not results**, for every job that reached the
+  cable: on an empty folder every such job ends in `cable_not_found`, and 7 offline jobs per pass
+  gave results. That the screen's verdicts are the reference's is what it shows.
+- **D61's flagged jobs on the owner's files were not counted directly** (section 39).
+- **The Linux container suite** (`dev/linux-suite.sh ediabasd`), where the 11 skipped tests run,
+  was not part of task 16's run.
+- **DS2** (P10, Ryan's D9: after publish), D-CAN (D41) and the other concepts the gate refuses, as
+  in part 5.
