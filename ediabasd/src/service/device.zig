@@ -7,7 +7,7 @@
 //!
 //! An open, in order, each a reason to open nothing: the latch holds a refusal (`gate_refused`);
 //! the latch's folder cannot be written, so a refusal met on this cable could not outlast the
-//! process, or there is no latch file at all (`gate_refused`, with a line on stderr naming the
+//! process, or the latch has no file path, being kept in memory only (`gate_refused`, with a line on stderr naming the
 //! latch's path; the hardening plan's decision 8); the gate is not this engine's own
 //! (`gate_refused`); no port resolves (`no_device`); another process holds the cable, or that
 //! could not be checked (`locked`); then the device function, with the port, `recordDir`,
@@ -157,7 +157,7 @@ pub const Device = struct {
         // A refusal met on this cable could not be written to the latch file, so it would not
         // outlast this process: nothing is opened (decision 8).
         if (!self.latch.folderWritable()) {
-            self.warn("ediabasd: the latch folder of {s} cannot be written; the cable is not opened\n", .{self.latch.path orelse "(no latch file)"});
+            self.warn("ediabasd: the latch folder of {s} cannot be written; the cable is not opened\n", .{self.latch.path orelse "(no latch path)"});
             return .{ .failed = .gate_refused };
         }
         if (!self.gate.matches) return .{ .failed = .gate_refused };
