@@ -3023,8 +3023,8 @@ anything starts). The only engine processes were the two replay builds' `health`
 recording, in a temp state folder, for the texts of section 50. The script and every output are
 under `~/m2/`, outside the repo.
 
-Status: task 5, steps 1 to 4 and 6, on 2026-12-09. **Step 5, Ryan's read of the script, is
-pending** (section 52), and so is his read of part 6 (A1).
+Status: task 5, steps 1 to 6, on 2026-12-09: Ryan read the script through that day (section
+52). His read of part 6 (A1) is pending.
 
 ## 50. Before: the assumptions, checked
 
@@ -3098,5 +3098,7 @@ worktree) and `trip-e.log` (step 4's lines). This is the trip's own folder: task
 what `~/m2/e/` may hold is this, plus `pin`'s two files and `check`'s `variants.before.json`.
 The rehearsals (task 6) use their own `TRIP_E_DIR`, and task 7 `~/m2/e-desk`.
 
-- [ ] **Ryan has read `~/m2/trip-e.sh` through** (task 5, step 5): pending. Its SHA-256 at that
-  read is recorded here; a script with another hash is read again.
+- [x] **Ryan has read `~/m2/trip-e.sh` through** (task 5, step 5) on 2026-12-09, at SHA-256
+  `179d5f9a09df80506ca38a09a46fcb06ff4466835ca0066115d9ad45a1cd4aec`, and accepted its two
+  changes from the plan (`pin` hashes the whole .NET build folder; `check` in car mode needs a
+  clean trip worktree). A script with another hash is read again.
