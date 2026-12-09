@@ -71,13 +71,18 @@ public class KlineInterfaceTests : IDisposable
     public void TransmitData_NoConcept_Refused()
     {
         // A plain EdInterfaceObd bound to the transport never forwards the SGBD's concept, so
-        // libkline has none declared and refuses the send, whatever EdiabasLib was told.
+        // libkline has none declared: the setter's line is refused and latches (no_concept), and
+        // the send after it is refused too, whatever EdiabasLib was told.
         var transport = KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse));
         var iface = new EdInterfaceObd { ComPort = "replay" };
         transport.Bind(iface);
         using var ed = EdiabasFactory.Create(TestPaths.UpstreamTestEcu, iface, noInitForVJobs: true);
         Assert.True(iface.InterfaceConnect());
-        iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+        // EdiabasLib reports the refused line setting itself (IFH-0041).
+        try { iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone(); }
+        catch (EdiabasNet.EdiabasNetException) { }
+        Assert.Equal("line", transport.Refusal.What);
+        Assert.Equal("no_concept", transport.Refusal.Reason);
         var buf = new byte[Ident.Length + 1];
         Ident.CopyTo(buf, 0);
         bool ok;
@@ -434,18 +439,18 @@ public class KlineInterfaceTests : IDisposable
         using (ed)
         {
             Assert.True(iface.InterfaceConnect());
-            var parameters = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
-            parameters[1] = 9600;
-            try { iface.CommParameter = parameters; }
-            catch (EdiabasNet.EdiabasNetException) { }
-            Assert.False(Transmit(iface, Ident, out _));
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            // Another read than the recorded one: allowed by the gate, a mismatch in the replay.
+            Assert.False(Transmit(iface, [0x82, 0x12, 0xF1, 0x1A, 0x81], out _));
             Assert.True(iface.InterfaceDisconnect());
             var first = iface.Transport.ReplayMismatch;
-            Assert.Contains("recorded 271,115200", first);
+            Assert.Contains("(send)", first);
+            Assert.Contains("recorded 8212F11A80", first);
+            Assert.Equal(KlineReason.ReplayMismatch, iface.Transport.LastReason);
 
-            // A second session, with the recorded parameters this time, replays the recording
-            // from its first event and matches it all. (The transport would declare the kept
-            // 9600 concept at connect; clear it so the session starts as the recorded one did.)
+            // A second session replays the recording from its first event and matches it all.
+            // (The transport would declare the kept concept at connect, which the recording does
+            // not hold there; clear it so the session starts as the recorded one did.)
             iface.Transport.SetConcept(null);
             Assert.True(iface.InterfaceConnect());
             iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();

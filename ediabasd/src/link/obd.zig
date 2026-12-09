@@ -1362,12 +1362,13 @@ test "setCommParameter keeps its own copy of the block" {
 }
 
 test "setCommParameter given a tail of the block it stored parses that tail, as it declares it" {
-    // The tail is a BMW-FAST block; what the buffer holds after the copy, read through the
-    // caller's (moved) slice, would be [115200, 1200, …]: concept 115200, IFH-0014.
+    // The tail (from index 2) is a BMW-FAST block. The copy moves it to the buffer's start, so
+    // the caller's (moved) slice, still at index 2, would read [1200, 20, 10, 2, 5000, …]:
+    // concept 1200, IFH-0014.
     var b: Bench = undefined;
     try b.init(
-        \\[{"op": "concept", "params": [271, 271, 115200, 1200, 20, 10, 2, 5000]},
-        \\ {"op": "line", "baud": 271, "bits": 8, "parity": "none"},
+        \\[{"op": "concept", "params": [271, 115200, 271, 115200, 1200, 20, 10, 2, 5000]},
+        \\ {"op": "line", "baud": 115200, "bits": 8, "parity": "none"},
         \\ {"op": "dtr", "on": true}, {"op": "rts", "on": false}, {"op": "interbyte", "ms": 0},
         \\ {"op": "concept", "params": [271, 115200, 1200, 20, 10, 2, 5000]},
         \\ {"op": "line", "baud": 115200, "bits": 8, "parity": "none"},
@@ -1378,8 +1379,8 @@ test "setCommParameter given a tail of the block it stored parses that tail, as 
     , true);
     defer b.deinit();
     const o = &b.rig.obd;
-    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&([_]u32{0x010F} ++ fast_block)));
-    try testing.expectEqual(SetResult.ok, try o.setCommParameter(o.commParameter().?[1..]));
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&([_]u32{ 0x010F, 115200 } ++ fast_block)));
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(o.commParameter().?[2..]));
     try testing.expectEqualSlices(u32, &fast_block, o.commParameter().?);
     try testing.expectEqual(params.parse(&fast_block).params.par(), o.par());
     // The whole stored block, given back: the same.

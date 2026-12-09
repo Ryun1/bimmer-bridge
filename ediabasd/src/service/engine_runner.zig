@@ -1825,7 +1825,8 @@ test "toRefusal: every tag of libkline's refusal maps to the reference's word, t
         try testing.expectEqual(0xAB, got.frame[0]);
         try testing.expectEqual(3, got.frame_length);
     };
-    try testing.expectEqual(7, reason_tags.len);
+    // The rule's seven reasons and libkline's own line_settings.
+    try testing.expectEqual(8, reason_tags.len);
 }
 
 test "a symbolic link is not there to the screen nor to the group check: one decision for both (P5-R25)" {

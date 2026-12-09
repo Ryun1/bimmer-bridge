@@ -64,13 +64,14 @@ pub const Refusal = struct {
     concept: ?u32,
     /// The refused frame's bytes as the link has them (libkline keeps the first 64).
     frame: []const u8,
-    /// The frame's whole length; 0 for a concept or a break.
+    /// The frame's whole length; 0 for a concept, a break or a line.
     frame_length: usize,
 
     /// The session's RefusalInfo.what in libkline.
-    pub const What = enum { send, concept, @"break" };
-    /// The telegram rule's refusal (gate/src/rule.zig Refusal).
-    pub const Reason = enum { no_concept, unknown_concept, ds2, malformed, adapter, service, ambiguous };
+    pub const What = enum { send, concept, @"break", line };
+    /// The telegram rule's refusal (gate/src/rule.zig Refusal), and libkline's own line_settings
+    /// (kline/src/gate.zig).
+    pub const Reason = enum { no_concept, unknown_concept, ds2, malformed, adapter, service, ambiguous, line_settings };
 };
 
 /// LatchInfo.From: `at` is UTC to the second; a missing refusal is a send for the reason "unknown".

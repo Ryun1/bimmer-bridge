@@ -288,9 +288,10 @@ test "kline_open_replay_ex strict: a mismatch is reported through the C ABI" {
     const path = try std.fmt.bufPrintZ(&buf, "{s}/r.jsonl", .{tmp.path});
     const content =
         \\{"t_us":0,"op":"open","path":"/dev/x","v":2}
-        \\{"t_us":1,"op":"line","baud":115200,"bits":8,"parity":"none"}
-        \\{"t_us":2,"op":"purge"}
-        \\{"t_us":3,"op":"close"}
+        \\{"t_us":1,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+        \\{"t_us":2,"op":"line","baud":9600,"bits":8,"parity":"none"}
+        \\{"t_us":3,"op":"purge"}
+        \\{"t_us":4,"op":"close"}
         \\
     ;
     const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true }, @as(std.c.mode_t, 0o600));
@@ -302,9 +303,11 @@ test "kline_open_replay_ex strict: a mismatch is reported through the C ABI" {
     defer kline_close(k);
     var text: [16]u8 = @splat(0xAA);
     try std.testing.expectEqual(@as(usize, 0), kline_replay_mismatch(k, &text, text.len));
-    try std.testing.expectEqual(@as(usize, 2), kline_replay_remaining(k));
-    try std.testing.expectEqual(@as(c_int, 9), kline_set_line(k, 9600, 8, 0));
-    const want = "event 2 (line): recorded 115200 8 none, asked 9600 8 none";
+    try std.testing.expectEqual(@as(usize, 3), kline_replay_remaining(k));
+    const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(k, &params, params.len));
+    try std.testing.expectEqual(@as(c_int, 9), kline_set_line(k, 115200, 8, 0));
+    const want = "event 3 (line): recorded 9600 8 none, asked 115200 8 none";
     try std.testing.expectEqual(want.len, kline_replay_mismatch(k, &text, text.len));
     try std.testing.expectEqualStrings(want[0..15], text[0..15]);
     try std.testing.expectEqual(@as(u8, 0), text[15]);
@@ -398,6 +401,8 @@ test "bad parity value is unsupported" {
     defer lock.cleanup();
     const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
     defer kline_close(s);
+    const star = [_]u32{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 };
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &star, star.len));
     try std.testing.expectEqual(@as(c_int, 10), kline_set_line(s, 9600, 8, 7));
     try std.testing.expectEqual(@as(c_int, 0), kline_set_line(s, 9600, 8, 1));
 }
@@ -432,4 +437,26 @@ test "find cable with none present writes nothing" {
     const n = kline_find_cable(&buf, buf.len);
     try std.testing.expect(n >= 0);
     if (n != 1) try std.testing.expectEqual(@as(u8, 0), buf[0]);
+}
+
+test "kline_set_line: a line the concept does not use is gate_refused, and kline_refusal says line" {
+    var pty = try kline.testing.Pty.open();
+    defer pty.close();
+    var lock = try kline.testing.TmpDir.create();
+    defer lock.cleanup();
+    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
+    defer kline_close(s);
+    var out: CRefusal = undefined;
+    const star = [_]u32{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 };
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &star, star.len));
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_line(s, 9600, 8, 1));
+    try std.testing.expectEqual(@as(c_int, 0), kline_refusal(s, &out));
+    // Scenario B of the sweep's K1: 7E1, which frames as 8N1 does.
+    try std.testing.expectEqual(@as(c_int, 5), kline_set_line(s, 9600, 7, 1));
+    try std.testing.expectEqual(@as(c_int, 1), kline_refusal(s, &out));
+    try std.testing.expectEqualStrings("line", std.mem.sliceTo(&out.what, 0));
+    try std.testing.expectEqualStrings("line_settings", std.mem.sliceTo(&out.reason, 0));
+    try std.testing.expect(out.has_concept != 0 and out.concept == 0x010D);
+    try std.testing.expectEqual(@as(usize, 0), out.frame_len);
+    try std.testing.expectEqual(@as(c_int, 5), kline_set_line(s, 9600, 8, 1));
 }
