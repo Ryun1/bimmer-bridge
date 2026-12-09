@@ -374,7 +374,8 @@ pub const Files = struct {
 
     /// `file`.prg parsed, as describeFile opens one: a file that cannot be read or parsed, or
     /// two whose names differ only by case, is sgbd_unreadable; none is ecu_not_found; a .grp
-    /// is the reference's SYS-0000 (a group's variant that is no SGBD). Read and parsed once per file (the cache), in the request's arena.
+    /// is the reference's SYS-0000 (a group's variant that is no SGBD). Read and parsed once
+    /// per file (the cache), in the request's arena.
     fn open(self: *Files, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
         const slot = try self.cache.getOrPut(self.arena, try std.ascii.allocUpperString(self.arena, file));
         if (!slot.found_existing) slot.value_ptr.* = try self.read(self.arena, file);
@@ -944,10 +945,10 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
 
 test "Files: a group's variant that is not in the folder, or only as a .grp, fails the screen as the reference's _JOBCOMMENTS does, EDIABAS error 90" {
     // The reference reads the description by running _JOBCOMMENTS on the group (AgentJob), an
-    // offline job: NativeEdiabasApi.Run resolves the cached variant (:346, :362), GetFileType
-    // throws "GetFileType: File not found" (EdiabasNet.cs:5431) and Run's catch answers SYS-0000
-    // (:391, :400-402). So the screen refuses with that EDIABAS error, pinned or not, never
-    // ecu_not_found (the group is there).
+    // offline job: NativeEdiabasApi.Run opens the cached variant as upstream opens a group's
+    // variant, as <variant>.prg (EdiabasNet.cs:5378), and with no such file answers SYS-0000
+    // itself. So the screen refuses with that EDIABAS error, pinned or not, never ecu_not_found
+    // (the group is there), whether the variant has no file or only a .grp.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

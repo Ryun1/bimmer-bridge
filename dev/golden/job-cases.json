@@ -2841,6 +2841,58 @@
       }
     },
     {
+      "name": "group: no cached variant, IDENTIFIKATION names a .grp-only variant",
+      "given": {
+        "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},
+        "variants": null, "latch": null, "holders": null,
+        "recordings": [
+          [{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A03E2"}]
+        ],
+        "requests": [
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "_JOBCOMMENTS", "args": "STATUS_TYPEN"}},
+          {"method": "job", "params": {"ecu": "FIX_GROUP", "job": "STATUS_TYPEN"}}
+        ]
+      },
+      "expect": {
+        "responses": [
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          },
+          {
+            "ok": false,
+            "error": {
+              "code": "ediabas_error",
+              "message": "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR",
+              "details": {
+                "errorCode": 90,
+                "errorText": "SYS-0000: INTERNAL ERROR"
+              }
+            }
+          }
+        ],
+        "audit": [
+          "job 502 ediabas_error FIX_GROUP _JOBCOMMENTS -",
+          "job 502 ediabas_error FIX_GROUP STATUS_TYPEN -"
+        ],
+        "latch": null,
+        "variants": {
+          "FIX_GROUP": {
+            "sha256": "sha256(fix_group.grp)",
+            "variant": "fix_group"
+          }
+        },
+        "opens": 1
+      }
+    },
+    {
       "name": "batch: three items, one refused by name, one open and one ENDE",
       "given": {
         "config": {"port": "/dev/does-not-exist-ediabasd", "reviewedJobs": [], "jobTimeoutSeconds": 30, "maxJobTimeoutSeconds": 60},

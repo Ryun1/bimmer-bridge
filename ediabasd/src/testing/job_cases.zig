@@ -91,6 +91,7 @@ const names = [_][]const u8{
     "group: a cached variant that exists only as a .grp, a screened job",
     "group: a cached variant that exists only as a .grp, describe",
     "group: a cached variant with no file, describe",
+    "group: no cached variant, IDENTIFIKATION names a .grp-only variant",
     "batch: three items, one refused by name, one open and one ENDE",
     "batch: 20 items",
     "timeout: STATUS_ENDLOS with timeoutSeconds 1",

@@ -562,13 +562,16 @@ interpreter reachable:
   nothing here ("ExecuteJobPrivate: Open SGBD failed"), where upstream opens the file it names. A
   NUL ends the text, as it ends upstream's string, so the rest never reaches the name. As upstream,
   the variant is never resolved again: a variant that names a group (itself included) fails at its
-  open, and nothing recurses. A variant read from the variant cache (`variants.json`) is opened the
-  same way by both engines: an offline job on the group, the screen's reads and `describe` answer
-  SYS-0000 when the variant has no `.prg`, whether there is no file of its name or only a `.grp`
-  (`NativeEdiabasApi.Run`, `src/service/engine_runner.zig`, `src/service/job_screen.zig`,
-  `src/describe.zig`; `dev/golden/job-cases.json`'s three "a cached variant" cases added after
-  PR #82). Before that the .NET engine resolved a cached name that was a `.grp` as a group again
-  and ran its identification offline.
+  open, and nothing recurses. An offline job on a group opens the group's variant the same way in
+  both engines, whether the variant comes from the variant cache (`variants.json`) or the car
+  named it in this request: `<variant>.prg`, the name whole (a dot in it stays: `x.grp` is
+  `x.grp.prg`) and found without letter case. With none (no file of that name, or only a
+  `.grp`), the job, the screen's reads and `describe` answer SYS-0000, set directly, so no
+  earlier job's error is answered instead (`NativeEdiabasApi.Run`,
+  `src/service/engine_runner.zig`, `src/service/job_screen.zig`, `src/describe.zig`;
+  `dev/golden/job-cases.json`'s four cases added after PR #82). Before that the .NET engine
+  resolved a variant name that was a `.grp` as a group again and ran its identification
+  offline. A variant with both a `.prg` and a `.grp` runs on the `.prg`.
 - D31 (ruling R-sgbdlink, proposed, to be confirmed by Ryan): the engine does not load an SGBD or
   group file whose entry in the Ecu folder is a symbolic link, wherever the link points: to a file
   of the folder, to a file outside it, to a folder, to a device such as `/dev/null`, or to nothing.
