@@ -145,7 +145,7 @@ describe("judgeSent: the record", () => {
     expect(judgeSent(rule, { ...record([]), truncated: true })).toMatchObject({ kind: "unreadable" });
   });
 
-  it("reads every sent record both engines answer in the golden files", () => {
+  it("reads every sent record both engines answer in the golden files, and passes every frame in them", () => {
     const records: unknown[] = [];
     const walk = (x: unknown): void => {
       if (Array.isArray(x)) x.forEach(walk);
@@ -159,6 +159,11 @@ describe("judgeSent: the record", () => {
       walk(JSON.parse(readFileSync(fileURLToPath(new URL(`../../dev/golden/${name}`, import.meta.url)), "utf8")));
     expect(records.length).toBeGreaterThan(100);
     for (const r of records) expect(SentLogSchema.safeParse(r).error?.issues[0], JSON.stringify(r).slice(0, 200)).toBeUndefined();
+    // The engines' gate let these frames go to the (simulated) car; the Mac's independent rule
+    // must pass them too, or every native car call would latch the bridge.
+    for (const r of records) expect(judgeSent(rule, r as never), JSON.stringify(r).slice(0, 200)).toBeNull();
+    const frames = records.reduce<number>((n, r) => n + SentLogSchema.parse(r).frames.length, 0);
+    expect(frames).toBeGreaterThan(0);
   });
 
   it("reads a record of 4096 frames", () => {
