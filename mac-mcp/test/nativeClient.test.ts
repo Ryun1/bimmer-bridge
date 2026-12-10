@@ -799,6 +799,50 @@ describe("NativeClient checkSent (C5: the Mac's second check of what the engine 
     expect(events).toEqual([{ what: "mac", reason: "frame_refused", ecu: "NVE_65", job: "IDENT" }]);
   });
 
+  it("a check that throws fails the request as an unusable record and latches (mac, no_record), so the next job is not written", async () => {
+    const latch: { text: string | null } = { text: null };
+    const { c, events } = checking(
+      [{ answer: { ok: true, result: jobResult, sent } }],
+      () => {
+        throw new Error("synthetic\nfault");
+      },
+      {
+        onLatch: (e) => {
+          events.push(e);
+          latch.text = "synthetic latched text";
+        },
+        latched: () => latch.text,
+        checkStopped: () => "Synthetic stopped sentence.",
+      },
+    );
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("telegram_check_unavailable");
+    expect(e.message).toBe(
+      "The engine did not say what it sent for this request (the record cannot be read: the check failed: synthetic fault), so this Mac could not check it; its result is not shown. " +
+        "Synthetic stopped sentence. Do not retry. Tell the user; only they can clear it. Do not run it yourself.",
+    );
+    expect(events).toEqual([{ what: "mac", reason: "no_record", ecu: "NVE_65", job: "IDENT" }]);
+    expect((await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }))).code).toBe("frame_refused");
+    expect(readLog().filter((x) => x.kind === "req")).toHaveLength(1);
+  });
+
+  it("a check that throws still fails the request when latching throws too", async () => {
+    const { c } = checking(
+      [{ answer: { ok: false, error: { code: "ediabas_error", message: "failed" }, sent } }],
+      () => {
+        throw new Error("synthetic");
+      },
+      {
+        onLatch: () => {
+          throw new Error("synthetic latch fault");
+        },
+      },
+    );
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("telegram_check_unavailable");
+    expect(e.message).toContain("(the record cannot be read: the check failed: synthetic)");
+  });
+
   it("is not asked for a request that runs no job, nor for a job lost before it answered", async () => {
     const { c, seen } = checking([{ answer: { ok: true, result: describeList } }, { exit: 1 }]);
     await c.describeJobs({ ecu: "NVE_65" });

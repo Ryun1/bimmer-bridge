@@ -2333,15 +2333,44 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
     expect(a.jobsSent()).toBe(1);
   });
 
-  it("(2) an ok live job whose record lists no frame is telegram_check_unavailable, and latched (no_record)", async () => {
+  it("(2) an ok live job whose whole record lists no frame returns its result and latches nothing: a job that only reads the cable writes none", async () => {
     const a = await stubApp();
     a.engine.setResponders({ "POST /ediabas/job": jobWith(record()) });
     const r = await a.call("ediabas_job", IDENT);
-    expect(r.text).toBe(unavailable("a job used the cable but no frame is listed"));
-    expect(a.latch()).toMatchObject({ ecu: "NVE_65", job: "IDENT", what: "mac", reason: "no_record", concept: null, frame: "", frameLength: 0 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("1234567");
+    expect(existsSync(a.engine.latchPath)).toBe(false);
     a.engine.setResponders({});
-    expect((await a.call("ediabas_job", IDENT)).text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: the engine did not say what it sent for a job\. /);
-    expect(a.jobsSent()).toBe(1);
+    expect((await a.call("ediabas_job", IDENT)).isError).toBeFalsy();
+    expect(a.jobsSent()).toBe(2);
+  });
+
+  it("(2) ediabas_vehicle_status: the fixed request (UTILITY, TMODE) lists no frame, its four readings are shown, nothing latches, and the next call goes", async () => {
+    const a = await stubApp();
+    const fixed = ["STATUS_ZUENDUNG", "STATUS_UBATT", "LESE_SPANNUNG_KL30", "LESE_SPANNUNG_KL15"];
+    a.engine.setResponders({
+      "POST /ediabas/jobs": (q) => {
+        const items = (q.body as { items: { ecu: string; job: string }[] }).items;
+        expect(items.map((it) => it.job)).toEqual(fixed);
+        return {
+          status: 200,
+          body: { items: items.map((it) => ({ ok: true, result: jobResult(it.ecu, it.job, [{ STAT_WERT: 12.5 }]), error: null })), durationMs: 5 },
+          sent: record(),
+        };
+      },
+    });
+    const r = await a.call("ediabas_vehicle_status");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).not.toContain("telegram_check_unavailable");
+    expect(r.text).toMatch(/Ignition \(UTILITY STATUS_ZUENDUNG\): job status OKAY/);
+    expect(r.text).toMatch(/Cable supply \(UTILITY STATUS_UBATT; from the cable, not a battery reading\): job status OKAY/);
+    expect(r.text).toMatch(/Cable KL30 \(TMODE LESE_SPANNUNG_KL30; from the cable, not a battery reading\): job status OKAY/);
+    expect(r.text).toMatch(/Cable KL15 \(TMODE LESE_SPANNUNG_KL15\): job status OKAY/);
+    expect(existsSync(a.engine.latchPath)).toBe(false);
+    const again = await a.call("ediabas_vehicle_status");
+    expect(again.isError).toBeFalsy();
+    expect(again.text).not.toMatch(/frame_refused|latched/);
+    expect(a.jobsSent()).toBe(2);
   });
 
   it.skipIf(process.getuid?.() === 0)("a finding whose latch cannot be written says the Mac holds it in memory, in place of the unlatch command", async () => {
@@ -2424,7 +2453,7 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
     expect(a.latch()).toMatchObject({ what: "mac", reason: "no_record", ecu: null, job: null });
   });
 
-  it("answered: a live jobs answer listing no frame is a finding when an item answered, and not when every item failed", async () => {
+  it("a live jobs answer whose whole record lists no frame is no finding, whether every item failed or one answered", async () => {
     const batch = (failAll: boolean) => (q: { body: unknown }) => {
       const items = (q.body as { items: { ecu: string; job: string }[] }).items;
       return {
@@ -2451,7 +2480,10 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
     fresh();
     const one = await stubApp();
     one.engine.setResponders({ "POST /ediabas/jobs": batch(false) });
-    expect((await one.call("ediabas_jobs", { jobs: items })).text).toBe(unavailable("a job used the cable but no frame is listed"));
+    const o = await one.call("ediabas_jobs", { jobs: items });
+    expect(o.isError).toBeFalsy();
+    expect(o.text).toContain("1 of 2 ran.");
+    expect(existsSync(one.engine.latchPath)).toBe(false);
   });
 
   it("an engine error with a refused frame in its record is telegram_not_allowed, and the latch is the Mac's check's (P13)", async () => {

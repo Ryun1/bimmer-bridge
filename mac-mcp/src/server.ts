@@ -307,24 +307,19 @@ function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
       return "no record in its answer";
     case "incomplete":
       return "the record is incomplete";
-    case "no_frames":
-      return "a job used the cable but no frame is listed";
     case "unreadable":
       return `the record cannot be read: ${f.detail}`;
   }
 }
 
 /**
- * The job engine's checkSent (C5): the Mac's own rule judges what the engine says it sent. A job
- * answered when it is ok; a jobs request when it is ok and an item has no error (an answer whose
- * items cannot be read counts as answered, so the check fails closed). A finding latches (S2)
- * before it is returned, so nothing more is written to the engine.
+ * The job engine's checkSent (C5): the Mac's own rule judges what the engine says it sent, for
+ * every job or jobs answer, ok or not. A finding latches (S2) before it is returned, so nothing
+ * more is written to the engine.
  */
 function sentChecker(rule: TelegramRule, macLatch: MacLatch, unlatch: string): NonNullable<NativeClientOptions["checkSent"]> {
   return (a) => {
-    const items = (a.result as { items?: unknown } | null | undefined)?.items;
-    const itemAnswered = !Array.isArray(items) || items.some((it) => (it as { error?: unknown } | null)?.error == null);
-    const f = judgeSent(rule, a.sent, a.ok && (a.method === "job" || itemAnswered));
+    const f = judgeSent(rule, a.sent);
     if (f === null) return null;
     if (f.kind === "refused") {
       macLatch.set({ what: "mac_check", reason: f.reason, ecu: a.ecu, job: a.job, concept: f.concept, frame: f.frame });
@@ -1680,6 +1675,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       latchedHint: () => requestLostLatchedSentence(macLatch, unlatchCommand),
       latched: () => latchedRefusal(null, macLatch, unlatchCommand),
       checkSent: sentChecker(telegramRule, macLatch, unlatchCommand),
+      checkStopped: () => bridgeStoppedSentence(macLatch, unlatchCommand),
       verifyBinary: verify(config.ediabasdPath),
       log,
     });

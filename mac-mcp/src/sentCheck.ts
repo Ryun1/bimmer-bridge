@@ -31,8 +31,8 @@ export type SentLog = z.infer<typeof SentLogSchema>;
 export type SentFinding =
   /** The rule refuses this frame (`index` in the record). */
   | { kind: "refused"; index: number; concept: number | null; frame: Uint8Array; reason: string }
-  /** No `sent` in the answer; the record says it is not complete; a live job that answered lists no frame. */
-  | { kind: "no_record" | "incomplete" | "no_frames" }
+  /** No `sent` in the answer, or the record says it is not complete. */
+  | { kind: "no_record" | "incomplete" }
   /** The record, or a frame in it, cannot be read. */
   | { kind: "unreadable"; detail: string };
 
@@ -53,14 +53,16 @@ function firstIssue(error: z.ZodError): string {
 }
 
 /**
- * Judges what the engine says it sent for one job or jobs request. `answered`: the job answer
- * was ok, or a jobs answer had at least one item without an error. Null when every frame is
- * allowed and the record is whole; otherwise the first finding, in this order: no record, a
- * record that cannot be read, an incomplete record, each frame in turn (unreadable or refused),
- * and a live request that answered with no frame listed. A rule that did not load refuses every
- * frame (`rule_unavailable`).
+ * Judges what the engine says it sent for one job or jobs request, ok or not. Null when every
+ * frame is allowed and the record is whole; otherwise the first finding, in this order: no
+ * record, a record that cannot be read, an incomplete record, then each frame in turn (unreadable
+ * or refused). A whole record that lists no frame is no finding, live or not: libkline logs every
+ * frame before it is written, and `complete` says the engine copied that log whole, so an empty
+ * list is a true "nothing was written" (a job that only reads the cable's lines, as UTILITY
+ * STATUS_ZUENDUNG does, opens the cable and writes no frame). A rule that did not load refuses
+ * every frame (`rule_unavailable`).
  */
-export function judgeSent(rule: TelegramRule, sent: unknown, answered: boolean): SentFinding | null {
+export function judgeSent(rule: TelegramRule, sent: unknown): SentFinding | null {
   if (sent === undefined) return { kind: "no_record" };
   const parsed = SentLogSchema.safeParse(sent);
   if (!parsed.success) return { kind: "unreadable", detail: firstIssue(parsed.error) };
@@ -73,6 +75,5 @@ export function judgeSent(rule: TelegramRule, sent: unknown, answered: boolean):
     const verdict = rule.evaluate(f.concept, bytes);
     if (!verdict.allowed) return { kind: "refused", index, concept: f.concept, frame: bytes, reason: verdict.reason ?? REASON_UNAVAILABLE };
   }
-  if (log.live && answered && log.frames.length === 0) return { kind: "no_frames" };
   return null;
 }

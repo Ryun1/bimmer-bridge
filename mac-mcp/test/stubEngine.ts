@@ -36,7 +36,7 @@ export type Reply =
   | { status: number; body: unknown; headers?: Record<string, string>; sent?: unknown }
   | { status: number; raw: Buffer; headers: Record<string, string>; sent?: unknown };
 
-/** An allowed $1A frame under KWP2000 (0x010F), as a real engine lists it. */
+/** An allowed $1A frame under BMW-FAST (0x010F), as a real engine lists it. */
 export const ALLOWED_FRAME = { concept: 0x010f, hex: "82 12 F1 1A 80", status: "sent" } as const;
 
 /** A whole record of a live request that sent `n` allowed frames. */
@@ -44,10 +44,26 @@ export function allowedSent(n: number): { live: boolean; complete: boolean; fram
   return { live: true, complete: true, frames: Array.from({ length: n }, () => ({ ...ALLOWED_FRAME })) };
 }
 
-/** What the engine says it sent for a job or jobs request, by default: one allowed frame per job when it answered, none when it refused. */
+/**
+ * SGBDs whose jobs read the cable's own lines (ignition, KL30 and KL15 from DSR) and write no
+ * frame, as on a real engine: such a job opens the cable, so its request is live, and lists none.
+ */
+const CABLE_ONLY_SGBDS = new Set(["UTILITY", "TMODE"]);
+
+function sendsFrame(item: unknown): boolean {
+  const ecu = (item as { ecu?: unknown } | null)?.ecu;
+  return !(typeof ecu === "string" && CABLE_ONLY_SGBDS.has(ecu.toUpperCase()));
+}
+
+/**
+ * What the engine says it sent for a job or jobs request, by default: one allowed frame per job
+ * when it answered, none for a job that only reads the cable (so a request of only those is live
+ * with no frame, as ediabas_vehicle_status's fixed readings are), and none when it refused.
+ */
 function defaultSent(method: string, params: Record<string, unknown>, ok: boolean): unknown {
   if (!ok) return { live: false, complete: true, frames: [] };
-  return allowedSent(method === "jobs" && Array.isArray(params.items) ? params.items.length : 1);
+  const items = method === "jobs" && Array.isArray(params.items) ? params.items : [params];
+  return allowedSent(items.filter(sendsFrame).length);
 }
 
 export type Responder = (r: StubRequest) => Reply;
