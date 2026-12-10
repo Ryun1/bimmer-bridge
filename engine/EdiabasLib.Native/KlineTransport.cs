@@ -365,10 +365,27 @@ namespace EdiabasLib.Native
             {
                 if (_handle != IntPtr.Zero)
                 {
-                    _replayMismatch ??= ReadMismatch(_handle);
-                    _replayRemaining = ReadRemaining(_handle);
-                    KeepSent(_handle);
-                    KlineNative.kline_close(_handle);
+                    // The sent log first, and the handle closed whatever throws: a log that
+                    // could not be copied makes SentComplete false (fail closed).
+                    try
+                    {
+                        try
+                        {
+                            KeepSent(_handle);
+                        }
+                        catch (Exception)
+                        {
+                            _sentOverflow = true;
+                        }
+
+                        _replayMismatch ??= ReadMismatch(_handle);
+                        _replayRemaining = ReadRemaining(_handle);
+                    }
+                    finally
+                    {
+                        KlineNative.kline_close(_handle);
+                        _handle = IntPtr.Zero;
+                    }
                 }
                 _handle = IntPtr.Zero;
             }

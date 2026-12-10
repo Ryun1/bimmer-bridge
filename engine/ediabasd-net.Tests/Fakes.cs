@@ -105,7 +105,14 @@ public sealed class FakeCable : ILiveCable
         (Interface as FakeInterface)?.Cancelled.Set();
     }
 
-    public void Dispose() => Disposed = true;
+    /// Makes Dispose throw (after marking the cable disposed).
+    public bool ThrowOnDispose { get; set; }
+
+    public void Dispose()
+    {
+        Disposed = true;
+        if (ThrowOnDispose) throw new IOException("the cable could not be closed");
+    }
 }
 
 /// Hosts for tests that never depend on what is plugged into the machine: no other process

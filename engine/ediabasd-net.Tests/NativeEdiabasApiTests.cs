@@ -727,6 +727,23 @@ public sealed class NativeEdiabasApiTests : IDisposable
     }
 
     [Fact]
+    public void LastSent_WhenTheCablesDisposeThrows_IsNotComplete_AndKeepsTheFramesItHas()
+    {
+        // Fail closed: a Dispose that throws may have left a session's frames uncopied.
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()) { Opens = 1, Sent = [IdentSent], ThrowOnDispose = true });
+        using var api = Api(cables);
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Wait(api);
+        Assert.Throws<IOException>(api.End);
+        var sent = api.LastSent;
+        Assert.True(sent.Live);
+        Assert.False(sent.Complete);
+        Assert.Equal([new SentFrame(0x010Fu, "82 12 F1 1A 80 1F", "sent")], sent.Frames);
+        Assert.True(((FakeCable)cables.Last!).Disposed);
+    }
+
+    [Fact]
     public void LastSent_PastTheFrameCap_OrACableMissingFrames_IsNotComplete()
     {
         var many = Enumerable.Repeat(IdentSent, SentRecord.MaxFrames + 1).ToList();

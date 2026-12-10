@@ -209,28 +209,49 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
                 }
                 finally
                 {
-                    _cable.Dispose();
-                    KeepSent(_cable);
-                    _cable = null;
+                    // The cable's frames are kept whatever its Dispose does; a Dispose that
+                    // throws may have left a session's frames uncopied, so the record is then
+                    // not complete (fail closed, as a stuck request).
+                    var disposed = false;
+                    try
+                    {
+                        _cable.Dispose();
+                        disposed = true;
+                    }
+                    finally
+                    {
+                        if (!disposed) _requestComplete = false;
+                        KeepSent(_cable);
+                        _cable = null;
+                    }
                 }
             }
         }
     }
 
-    /// The closed cable's frames, added to the request's (at most SentRecord.MaxFrames).
+    /// The closed cable's frames, added to the request's (at most SentRecord.MaxFrames). Never
+    /// throws: frames that cannot be read make the record not complete.
     void KeepSent(ILiveCable cable)
     {
-        _requestLive |= cable.Opens > 0;
-        if (!cable.SentComplete) _requestComplete = false;
-        foreach (var frame in cable.Sent)
+        try
         {
-            if (_requestSent.Count >= SentRecord.MaxFrames)
+            _requestLive |= cable.Opens > 0;
+            if (!cable.SentComplete) _requestComplete = false;
+            foreach (var frame in cable.Sent)
             {
-                _requestComplete = false;
-                break;
-            }
+                if (_requestSent.Count >= SentRecord.MaxFrames)
+                {
+                    _requestComplete = false;
+                    break;
+                }
 
-            _requestSent.Add(frame);
+                _requestSent.Add(frame);
+            }
+        }
+        catch (Exception)
+        {
+            _requestLive = true;
+            _requestComplete = false;
         }
     }
 
