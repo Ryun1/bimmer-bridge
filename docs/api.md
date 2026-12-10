@@ -882,6 +882,9 @@ no installed engine can report it.
 - A request refused before it reached the job service (the latch, the gate identity, the
   params, the policy) or that ran no live job answers `{"live": false, "complete": true,
   "frames": []}`.
+- Only the answer's top-level `sent` counts. The Mac server judges it with its own copy of the
+  telegram rule after every answer and refuses every tool that sends jobs while `sentLog` is not
+  `1` ([safety.md](safety.md), rule 3a on native; [tools.md](tools.md#errors)).
 
 There is no `vehicle` method, as the agent has no vehicle endpoint: the MCP server reads vehicle
 status as `jobs` batches (one on the VM; on native two, the voltage sources apart, so a gate

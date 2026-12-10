@@ -666,6 +666,8 @@ describe("job lists", () => {
       stateDir: join(dir, "state"),
       stateDirFrom: "config",
       latchPath: join(dir, "state", "latch.json"),
+      // A car tool needs an engine that reports what it sends (C5).
+      sentLog: 1,
     };
     try {
       const server = buildServer({

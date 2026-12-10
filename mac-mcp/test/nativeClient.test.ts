@@ -741,3 +741,68 @@ describe("NativeClient onLatch (decision 2: what this Mac latches on)", () => {
     expect(e.message).toMatch(/ask again only if the result is still needed\.$/);
   });
 });
+
+describe("NativeClient checkSent (C5: the Mac's second check of what the engine sent)", () => {
+  const sent = { live: true, complete: true, frames: [{ concept: 271, hex: "82 12 F1 1A 80", status: "sent" }] };
+  const finding = () => new BridgeError("telegram_not_allowed", "synthetic finding");
+  type Seen = Parameters<NonNullable<ConstructorParameters<typeof NativeClient>[0]["checkSent"]>>[0];
+
+  function checking(script: unknown[], answer: (a: Seen) => BridgeError | null = () => null, extra: Partial<ConstructorParameters<typeof NativeClient>[0]> = {}) {
+    const seen: Seen[] = [];
+    const events: MacLatchEvent[] = [];
+    const c = client(script, {
+      checkSent: (a) => {
+        seen.push(a);
+        return answer(a);
+      },
+      onLatch: (e) => events.push(e),
+      ...extra,
+    });
+    return { c, seen, events };
+  }
+
+  it("sees the job answer's top-level sent, its names and ok, and an ok answer with no finding is returned", async () => {
+    const { c, seen } = checking([{ answer: { ok: true, result: jobResult, sent } }]);
+    expect((await c.runJob({ ecu: "NVE_65", job: "IDENT" })).jobStatus).toBe("OKAY");
+    expect(seen).toEqual([{ method: "job", target: "NVE_65 IDENT", ecu: "NVE_65", job: "IDENT", ok: true, result: jobResult, sent }]);
+  });
+
+  it("sees a jobs answer with no names, and an absent sent as undefined (a per-item sent is not read)", async () => {
+    const result = { items: [{ ok: true, result: jobResult, error: null, sent }] };
+    const { c, seen } = checking([{ answer: { ok: true, result } }]);
+    await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ method: "jobs", ecu: null, job: null, ok: true, result });
+    expect(seen[0]!.sent).toBeUndefined();
+  });
+
+  it("an error it returns is thrown in place of an ok answer", async () => {
+    const { c } = checking([{ answer: { ok: true, result: jobResult, sent } }], finding);
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("telegram_not_allowed");
+    expect(e.message).toBe("synthetic finding");
+  });
+
+  it("an error it returns replaces the engine's error, and a frame_refused answer then latches nothing more (P13)", async () => {
+    const frameRefused = { ok: false, error: { code: "frame_refused", message: "synthetic refusal", details: { what: "send", reason: "service", latched: false } }, sent };
+    const { c, seen, events } = checking([{ answer: frameRefused }], finding);
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("telegram_not_allowed");
+    expect(seen[0]).toMatchObject({ ok: false, sent });
+    expect(events).toEqual([]);
+  });
+
+  it("with no finding an engine error is the engine's, and frame_refused still latches", async () => {
+    const frameRefused = { ok: false, error: { code: "frame_refused", message: "synthetic refusal", details: { what: "send", reason: "service", latched: false } }, sent };
+    const { c, events } = checking([{ answer: frameRefused }]);
+    expect((await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }))).code).toBe("frame_refused");
+    expect(events).toEqual([{ what: "mac", reason: "frame_refused", ecu: "NVE_65", job: "IDENT" }]);
+  });
+
+  it("is not asked for a request that runs no job, nor for a job lost before it answered", async () => {
+    const { c, seen } = checking([{ answer: { ok: true, result: describeList } }, { exit: 1 }]);
+    await c.describeJobs({ ecu: "NVE_65" });
+    expect((await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }))).code).toBe("ediabas_request_lost");
+    expect(seen).toEqual([]);
+  });
+});

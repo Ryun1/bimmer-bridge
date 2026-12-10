@@ -77,6 +77,8 @@ export const NativeHealthSchema = z.object({
   stateDirFrom: z.enum(["config", "environment"]).nullable().optional(),
   traceDir: z.string().nullable().optional(),
   recordDir: z.string().nullable().optional(),
+  /** 1 when every job and jobs answer carries `sent`, what the engine sent (docs/api.md); absent from an engine before it. */
+  sentLog: z.number().int().optional(),
 });
 export type NativeHealth = z.infer<typeof NativeHealthSchema>;
 
@@ -135,6 +137,15 @@ export interface NativeClientOptions {
    * start with engine_unavailable and that message, and nothing is spawned; null lets it start.
    */
   verifyBinary?: (() => string | null) | undefined;
+  /**
+   * The Mac's own check of what the engine says it sent (sentCheck.ts), asked for every job or
+   * jobs answer, ok or not, before it becomes the call's result or error: an error it returns is
+   * thrown in place of either. `sent` is the answer's top-level record (undefined when absent);
+   * `ecu`/`job` are the job request's names, null for jobs; `target` names the request for a log.
+   */
+  checkSent?:
+    | ((a: { method: "job" | "jobs"; target: string; ecu: string | null; job: string | null; ok: boolean; result: unknown; sent: unknown }) => BridgeError | null)
+    | undefined;
   log: (m: string) => void;
 }
 
@@ -143,6 +154,7 @@ const ANSWER = z.object({
   ok: z.boolean(),
   result: z.unknown().optional(),
   error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }).nullable().optional(),
+  sent: z.unknown().optional(),
 });
 type Answer = z.infer<typeof ANSWER>;
 
@@ -339,6 +351,16 @@ export class NativeClient implements EdiabasBackend {
         }
         // A child that exited before answering (a config error exits 78) said why on stderr.
         throw engineUnavailable(this.opts.binary, why, this.opts.unavailableHint, outcome === "timeout" ? undefined : lastLine(child.stderr));
+      }
+      if (runsJob && this.opts.checkSent !== undefined) {
+        // First, so a finding (the more specific latch) is what is kept, and replaces the answer.
+        const names = jobNames(method, params);
+        const target = method === "job" ? describeTarget(params) : "jobs";
+        const finding = this.opts.checkSent({ method: method === "job" ? "job" : "jobs", target, ...names, ok: outcome.ok, result: outcome.result, sent: outcome.sent });
+        if (finding !== null) {
+          this.opts.log(`ediabasd ${what}: the Mac's check of what it sent failed the request (${finding.code})`);
+          throw finding;
+        }
       }
       if (!outcome.ok) {
         const err = outcome.error;

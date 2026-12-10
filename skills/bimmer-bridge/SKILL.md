@@ -62,7 +62,10 @@ substring there, not a regular expression. Traces and recordings hold the VIN: a
 with a note saying so, and that text stays in the conversation. Call `bridge_health` first and read it
 before any other tool: any `WARNING` line in it means no read until the user has dealt with it.
 `[frame_refused]` ends the session: the bridge is latched until the user clears it, so tell them
-and stop. `ediabas_describe` on native always reads the file offline: `table` and
+and stop. On native `[telegram_not_allowed]` and `[telegram_check_unavailable]` after a job come
+from this Mac's own check of what the engine says it sent: the call's result is not shown and the
+bridge is latched the same way (cleared by the owner's `ediabasd unlatch` in a terminal, not by a
+VM restart), so tell the user exactly what the message says and stop. `ediabas_describe` on native always reads the file offline: `table` and
 `fromFile: false` are for the VM backend only, and `namesOnly` works on any job list. The
 file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read the SGBD files
 through the engine, and `ediabas_find_jobs` searches arguments and results there too (an engine

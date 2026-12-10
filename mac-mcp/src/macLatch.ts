@@ -69,6 +69,16 @@ function spacedHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
 }
 
+/** A refused frame as latch.json keeps it: spaced upper-case hex of its first 64 bytes. */
+export function latchFrame(frame: Uint8Array): string {
+  return spacedHex(frame.subarray(0, FRAME_KEPT));
+}
+
+/** A concept as latch.json keeps it: four upper-case hex digits, or null. */
+export function latchConcept(concept: number | null): string | null {
+  return concept === null || !Number.isInteger(concept) || concept < 0 ? null : concept.toString(16).toUpperCase().padStart(4, "0");
+}
+
 function infoOf(e: MacLatchEvent, ms: number): LatchInfo {
   const at = utcSecond(ms);
   if (e.what === "mac") return { at, ecu: e.ecu, job: e.job, what: "mac", reason: e.reason, concept: null, frame: "", frameLength: 0 };
@@ -78,8 +88,8 @@ function infoOf(e: MacLatchEvent, ms: number): LatchInfo {
     job: e.job,
     what: "mac_check",
     reason: e.reason,
-    concept: e.concept === null || !Number.isInteger(e.concept) || e.concept < 0 ? null : e.concept.toString(16).toUpperCase().padStart(4, "0"),
-    frame: spacedHex(e.frame.subarray(0, FRAME_KEPT)),
+    concept: latchConcept(e.concept),
+    frame: latchFrame(e.frame),
     frameLength: e.frame.length,
   };
 }
@@ -327,6 +337,16 @@ export function requestLostLatchedSentence(mac: MacLatch, unlatch: string): stri
   const m = mac.memoryOnly();
   if (m !== null) return `This Mac has latched the bridge. ${memorySentence(m)}`;
   return `This Mac has latched the bridge: every job is refused until the owner runs "${unlatch}" in a terminal.`;
+}
+
+/**
+ * S3's "The bridge has stopped" sentence of the second check's errors, once this Mac has latched:
+ * the memory form when the latch could not be written.
+ */
+export function bridgeStoppedSentence(mac: MacLatch, unlatch: string): string {
+  const m = mac.memoryOnly();
+  if (m !== null) return `The bridge has stopped. ${memorySentence(m)}`;
+  return `The bridge has stopped: every job is refused until the owner runs "${unlatch}" in a terminal.`;
 }
 
 /** bridge_health's line for a latch this Mac holds in memory only; null when it holds none. */
