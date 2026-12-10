@@ -796,7 +796,9 @@ Response, one per line: `{"id": <the same>, "ok": true, "result": {…}}` or
 `{"id": <the same>, "ok": false, "error": {"code", "message", "details"}}`. A line that is not a
 request object gets `bad_request` with `"id": null`; the server carries on. Every answer to `job`
 and `jobs`, ok or not (the engine's own refusals included), carries `"sent"` after `"result"` or
-`"error"`: what the request handed to the cable (below); no other method's answer has it.
+`"error"`: what the request handed to the cable (below); no other method's answer has it, and
+neither has a `bad_request` for a line the server cannot read as a request (an unknown root key,
+a bad `method` field; nothing was sent for it).
 
 | `method` | `params` | `result` |
 |---|---|---|
@@ -869,9 +871,12 @@ no installed engine can report it.
 ```
 
 - `live`: a cable session was opened during this request.
-- `complete`: false only when the frames cannot all be listed: the request went stuck (its job
-  still owns the session; `frames` is then `[]`), or it sent more than 4096 frames (the first
-  4096 are listed).
+- `complete`: false only when the frames cannot all be listed, for example: the request went
+  stuck (its job still owns the session; `frames` is then `[]`), it sent more than 4096 frames
+  (the first 4096 are listed), the engine ran out of memory copying the log (Zig), or a cable
+  could not be closed cleanly or a frame could not be read from libkline (.NET). A whole record
+  with no frames means nothing was written: a job that only reads the cable's lines (`UTILITY`
+  `STATUS_ZUENDUNG`, `TMODE` `LESE_SPANNUNG_KL30`) opens the cable (`live: true`) and lists none.
 - `frames`: every frame libkline logged as handed to the cable, for every session of the
   request in order (a hang-up and connect within a job included), the screen's live resolution
   of a group and `ENDE` included. `concept` is the concept in force (an integer) or `null`;
